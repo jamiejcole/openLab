@@ -564,9 +564,6 @@ pub const MIDI_CAPTURE_UNUSABLE: &str =
     "That message cannot run an action: send a note, controller or program change.";
 pub const MIDI_BYTE_REFUSED: &str =
     "Type a number from 0 to 127, the same after > or <, or leave it empty for any.";
-pub const MIDI_LOG: &str = "Show log";
-pub const LOG_MIDI_IN: &str = "Log the MIDI messages received";
-pub const LOG_MIDI_OUT: &str = "Log the MIDI messages MIDI cues send";
 pub const MIDI_WAITING: &str = "\u{2026}";
 
 pub fn midi_not_connected(device: &str) -> String {

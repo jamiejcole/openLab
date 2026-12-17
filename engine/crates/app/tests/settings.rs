@@ -20,7 +20,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
 use openlab_core::protocol::WireCueState;
-use openlab_core::{Command, CueKind, CueProperty, MediaRef, OscRights};
+use openlab_core::{Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -727,4 +727,270 @@ fn add_cue(s: &mut Screen, kind: CueKind) {
     };
     s.h.state_mut().client.edit(key, add, None);
     s.settle();
+}
+
+/// A MIDI Show Control message in the lighting format: `F0 7F id 02 01 command [number] F7`.
+fn msc(id: u8, command: u8, number: Option<&str>) -> Vec<u8> {
+    let mut bytes = vec![0xF0, 0x7F, id, 0x02, 0x01, command];
+    if let Some(number) = number {
+        bytes.extend(number.bytes());
+    }
+    bytes.push(0xF7);
+    bytes
+}
+
+/// Lets the engine's answers to what was just played be taken in.
+fn quiet(s: &mut Screen) {
+    s.advance(0.1);
+}
+
+/// A row of the controls page set by hand: its message, then its two bytes.
+fn set_row(s: &mut Screen, action: &str, command: &str, byte1: &str, byte2: Option<&str>) {
+    pick(s, &format!("{action} Message"), command);
+    typed(s, &format!("{action} Byte 1"), byte1);
+    if let Some(byte2) = byte2 {
+        typed(s, &format!("{action} Byte 2"), byte2);
+    }
+}
+
+#[test]
+fn midi_workspace_controls_by_note_cc_and_program() {
+    let mut s = settings_after_plug(&[(KEYS, false)], words::PAGE_MIDI_CONTROLS);
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.click(words::MIDI_MUSICAL);
+    s.settle();
+    set_row(&mut s, "GO", "Note on", "60", None);
+    set_row(&mut s, "Panic All", "Control change", "7", Some("127"));
+    set_row(&mut s, "Playhead Next", "Program change", "4", None);
+    let controls = midi_controls(&s);
+    assert!(controls.musical);
+    assert_eq!(controls.controls.len(), 3);
+
+    // GO starts the cue standing by and the playhead moves on.
+    s.play(KEYS, &[0x90, 60, 64]);
+    until_state(&mut s, 1, WireCueState::Running);
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    // Playhead Next moves it one cue.
+    s.play(KEYS, &[0xC0, 4]);
+    s.until("the playhead moves", |s| {
+        s.advance(0.05);
+        s.standby().as_deref() == Some("3 \u{b7} cue 3")
+    });
+    // Panic All stops everything at once.
+    s.play(KEYS, &[0xB0, 7, 127]);
+    until_state(&mut s, 1, WireCueState::Idle);
+    // A control left at (None) does nothing, as one the message does not match.
+    s.play(KEYS, &[0xB0, 7, 100]);
+    s.play(KEYS, &[0xC0, 5]);
+    quiet(&mut s);
+    assert_eq!(s.standby().as_deref(), Some("3 \u{b7} cue 3"));
+
+    // A channel set on the page ignores the others.
+    pick(&mut s, words::MIDI_CHANNEL, "Channel 3");
+    s.play(KEYS, &[0x93, 60, 64]);
+    quiet(&mut s);
+    assert_eq!(state_of(&s, 3), WireCueState::Idle);
+    s.play(KEYS, &[0x92, 60, 64]);
+    until_state(&mut s, 3, WireCueState::Running);
+
+    // With the box off every row is silent.
+    s.click(words::MIDI_MUSICAL);
+    s.settle();
+    assert!(!midi_controls(&s).musical);
+    s.play(KEYS, &[0xB0, 7, 127]);
+    quiet(&mut s);
+    assert_eq!(state_of(&s, 3), WireCueState::Running);
+}
+
+#[test]
+fn midi_msc_go_stop_resume_with_device_id() {
+    let mut s = settings_after_plug(&[(KEYS, false)], words::PAGE_MIDI_CONTROLS);
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let key = s.window().key;
+    let numbers = Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: cue_id(3),
+            number: Some("1.0".to_owned()),
+        }],
+    };
+    s.h.state_mut().client.edit(key, numbers, None);
+    s.settle();
+    s.click(words::MIDI_MSC);
+    typed(&mut s, words::MIDI_MSC_DEVICE, "5");
+    let controls = midi_controls(&s);
+    assert!(controls.msc);
+    assert_eq!(controls.msc_device_id, 5);
+    // A device ID above what a device answers as is refused, with the old one kept.
+    typed(&mut s, words::MIDI_MSC_DEVICE, "127");
+    assert_eq!(midi_controls(&s).msc_device_id, 5);
+
+    // GO with no number starts the cue standing by and moves the playhead.
+    s.play(KEYS, &msc(5, 0x01, None));
+    until_state(&mut s, 1, WireCueState::Running);
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    // GO "2" starts that cue only; numbers are strings, so "1" is not "1.0".
+    s.play(KEYS, &msc(5, 0x01, Some("2")));
+    until_state(&mut s, 2, WireCueState::Running);
+    s.play(KEYS, &msc(5, 0x01, Some("1")));
+    quiet(&mut s);
+    assert_eq!(state_of(&s, 3), WireCueState::Idle);
+    // Another device ID does nothing; 127 is for every device.
+    s.play(KEYS, &msc(6, 0x02, None));
+    quiet(&mut s);
+    assert_eq!(state_of(&s, 1), WireCueState::Running);
+    s.play(KEYS, &msc(127, 0x02, None));
+    until_state(&mut s, 1, WireCueState::Paused);
+    s.play(KEYS, &msc(5, 0x03, Some("1")));
+    until_state(&mut s, 1, WireCueState::Running);
+    // A cut-off message is ignored and the show goes on.
+    s.play(KEYS, &[0xF0, 0x7F, 5, 0x02, 0xF7]);
+    quiet(&mut s);
+    assert_eq!(state_of(&s, 1), WireCueState::Running);
+}
+
+#[test]
+fn midi_capture_a_control_row() {
+    let mut s = settings_after_plug(&[(KEYS, false)], words::PAGE_MIDI_CONTROLS);
+    pick(&mut s, words::MIDI_CHANNEL, "Channel 3");
+    let capture = |s: &mut Screen| click_nth(s, words::CAPTURE, 0);
+    capture(&mut s);
+    assert!(s.window().midi_wait.is_some());
+    // A message on another channel could never run the row: it says so and goes on waiting.
+    s.play(KEYS, &[0x91, 64, 100]);
+    assert!(s.shows("came on channel 2"));
+    assert!(s.window().midi_wait.is_some());
+    s.play(KEYS, &[0x92, 64, 100]);
+    let row = *midi_controls(&s).controls.first().unwrap();
+    assert_eq!(row.action, OscControlAction::Go);
+    assert_eq!(row.command, openlab_core::MidiCommand::NoteOn);
+    assert_eq!(row.byte1, openlab_core::ByteMatch::Is(64));
+    assert_eq!(row.byte2, openlab_core::ByteMatch::Is(100));
+    assert!(s.window().midi_wait.is_none());
+    // A second click on Capture cancels with no change.
+    capture(&mut s);
+    assert!(s.window().midi_wait.is_some());
+    capture(&mut s);
+    assert!(s.window().midi_wait.is_none());
+    s.play(KEYS, &[0x92, 65, 90]);
+    assert_eq!(midi_controls(&s).controls, [row]);
+}
+
+#[test]
+fn midi_log_rows() {
+    let mut s = Screen::workspace();
+    s.plug(KEYS, false);
+    s.menu(strings::MENU_VIEW, strings::action(Action::Log));
+    // Nothing is logged while the box is off.
+    s.play(KEYS, &[0x90, 60, 64]);
+    quiet(&mut s);
+    let midi_rows = |s: &Screen| {
+        s.store()
+            .log
+            .iter()
+            .filter(|(_, e)| e.kind == openlab_core::protocol::LogKind::MidiIn)
+            .count()
+    };
+    assert_eq!(midi_rows(&s), 0);
+    s.click(strings::LOG_MIDI_IN);
+    s.settle();
+    s.play(KEYS, &[0x90, 61, 64]);
+    s.until("the row", |s| {
+        s.advance(0.05);
+        midi_rows(s) == 1
+    });
+    let line = s.store().log.iter().find(|(_, e)| e.kind == openlab_core::protocol::LogKind::MidiIn);
+    assert!(line.unwrap().1.message.contains("note on 61 64 channel 1"));
+    // The log window lists it.
+    assert!(s.shows("note on 61 64 channel 1"));
+}
+
+/// The engine's MIDI overrides as the status last said them.
+fn midi_overrides_now(s: &Screen) -> openlab_core::MidiOverrides {
+    s.store()
+        .status
+        .as_ref()
+        .map(|st| st.midi_overrides)
+        .unwrap_or_default()
+}
+
+/// Clicks an override switch and waits until the engine says it is as clicked.
+fn override_switch(s: &mut Screen, name: &str, check: fn(&openlab_core::MidiOverrides) -> bool) {
+    let before = check(&midi_overrides_now(s));
+    s.click(name);
+    s.until("the engine says the switch moved", |s| {
+        s.advance(0.3);
+        check(&midi_overrides_now(s)) != before
+    });
+}
+
+#[test]
+fn midi_overrides() {
+    let mut s = settings_after_plug(&[("Synth", true), (KEYS, false)], words::PAGE_MIDI_OUTPUTS);
+    s.click(words::NEW_MIDI_PATCH);
+    s.settle();
+    let patch = s.store().workspace().midi_patches[0].id;
+    s.key(CTRL, Key::Comma);
+    assert!(!s.window().settings_open);
+    let note = CueKind::Midi {
+        patch: Some(patch),
+        message: Box::default(),
+    };
+    let sysex = openlab_core::MidiCue {
+        message_type: openlab_core::MidiMessageType::Sysex,
+        sysex: "43 10 3E 0D".to_owned(),
+        ..Default::default()
+    };
+    add_cue(&mut s, note);
+    add_cue(&mut s, CueKind::Midi { patch: Some(patch), message: Box::new(sysex) });
+    s.add_waits(&[30.0]);
+    // Cue 3 starts by a note on 61.
+    let key = s.window().key;
+    let mut triggers = s.store().cue(cue_id(3)).unwrap().triggers.clone();
+    triggers.midi.enabled = true;
+    triggers.midi.byte1 = openlab_core::ByteMatch::Is(61);
+    let edit = common_set(3, CueProperty::Triggers { value: triggers });
+    s.h.state_mut().client.edit(key, edit, None);
+    s.settle();
+    let revision = s.store().revision();
+
+    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| m.voice_output_disabled);
+    // The note cue runs and sends nothing, with its mark; the SysEx cue is another kind.
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    let got = s.sent();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].1, [0xF0, 0x43, 0x10, 0x3E, 0x0D, 0xF7]);
+    let held = |s: &Screen, n: u128| {
+        openlab_app::ui::cue_list::held_back(s.store(), s.store().cue(cue_id(n)).unwrap())
+    };
+    assert!(held(&s, 1) && !held(&s, 2));
+    assert!(s.shows("1 \u{b7} cue 1, output switched off"));
+    assert!(s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
+    // The switch is the engine's memory only: the workspace is not edited.
+    assert_eq!(s.store().revision(), revision);
+    // Switched back on, the cue sends.
+    override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| m.voice_output_disabled);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    assert_eq!(s.sent().iter().filter(|(_, b)| b == &[0x90, 60, 64]).count(), 1);
+    // MIDI input off: a cue's trigger does nothing, and the footer says so.
+    override_switch(&mut s, words::OVERRIDE_VOICE_IN, |m| m.voice_input_disabled);
+    assert!(s.shows(strings::FOOTER_INPUT_OVERRIDE));
+    s.play(KEYS, &[0x90, 61, 64]);
+    quiet(&mut s);
+    assert_eq!(state_of(&s, 3), WireCueState::Idle);
+    override_switch(&mut s, words::OVERRIDE_VOICE_IN, |m| m.voice_input_disabled);
+    s.play(KEYS, &[0x90, 61, 64]);
+    until_state(&mut s, 3, WireCueState::Running);
+}
+
+fn common_set(n: u128, property: CueProperty) -> Command {
+    openlab_app::cues::set(cue_id(n), property)
 }

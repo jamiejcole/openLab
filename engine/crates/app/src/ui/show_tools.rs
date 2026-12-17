@@ -131,7 +131,7 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     let midi = status.map(|s| s.midi_overrides).unwrap_or_default();
     let mut open = true;
     let mut change = None;
-    little(view, words::OVERRIDES_TITLE, [360.0, 300.0], &mut open).show(ctx, |ui| {
+    little(view, words::OVERRIDES_TITLE, [380.0, 340.0], &mut open).show(ctx, |ui| {
         let (mut n, mut t, mut m) = (network, timecode, midi);
         let mut changed = ui.checkbox(&mut n, words::OVERRIDE_NETWORK).changed();
         changed |= ui.checkbox(&mut t, words::OVERRIDE_TIMECODE).changed();

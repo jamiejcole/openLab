@@ -1177,6 +1177,8 @@ pub const WARNINGS_RUNNING: &str = "While running";
 pub const CLEAR: &str = "Clear";
 pub const LOG_EMPTY: &str = "Nothing has been logged yet.";
 pub const LOG_ERRORS: &str = "Only problems";
+pub const LOG_MIDI_IN: &str = "MIDI received";
+pub const LOG_MIDI_OUT: &str = "MIDI sent";
 
 /// Why a cue broke while it played, or was made silent while paused.
 pub fn reason(reason: WireBrokenReason, state: WireCueState) -> &'static str {

@@ -5,9 +5,7 @@
 //! an input device sends (Capture).
 
 use eframe::egui::{Button, ComboBox, Grid, RichText, Ui, WidgetInfo};
-use openlab_core::{
-    ByteMatch, Command, MidiCommand, MidiControl, MidiControls, OscControlAction, WorkspaceSetting,
-};
+use openlab_core::{ByteMatch, MidiCommand, MidiControl, MidiControls, OscControlAction};
 
 use super::{note, number, text};
 use crate::strings::settings as words;
@@ -46,17 +44,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 ui.end_row();
             }
         });
-    super::heading(ui, words::MIDI_LOG);
-    let settings = &view.doc.store.workspace().settings;
-    let (mut input, mut output) = (settings.log_midi_in, settings.log_midi_out);
-    if ui.checkbox(&mut input, words::LOG_MIDI_IN).changed() {
-        let setting = WorkspaceSetting::LogMidiIn { value: input };
-        super::set(view, Command::SetWorkspaceSetting { setting });
-    }
-    if ui.checkbox(&mut output, words::LOG_MIDI_OUT).changed() {
-        let setting = WorkspaceSetting::LogMidiOut { value: output };
-        super::set(view, Command::SetWorkspaceSetting { setting });
-    }
 }
 
 fn channel(ui: &mut Ui, view: &mut View<'_>, controls: &MidiControls) {
