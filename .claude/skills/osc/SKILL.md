@@ -64,7 +64,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Reach is read from the addresses before handling. Un-prefixed messages, `/version`, `/workspaces` and undecodable packets reach every doc. `/workspace/{id}` reaches docs whose copy or list entry matches, else every not-ready doc (its name may be unknown yet). A bundle or TCP read waits whole if any message in it must.
 - Order is kept: input never overtakes earlier waiting input from the same peer, nor earlier waiting input reaching a doc it reaches. A TCP close waits behind its input. A TCP read from a peer that may ask in no ready doc waits undecoded so its frame limit is decided with the right copies.
 - Held input is bounded (`MAX_HELD_INPUTS`, 16 MiB); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
-- One TCP connection holds at most 64 KiB after its first held item (`MAX_HELD_BYTES_PER_PEER`): held input is replayed in arrival order, so a flooding peer would otherwise put a console's `/connect` behind tens of thousands of its messages.
+- One TCP connection holds at most 64 KiB in all (a larger first item is still held, alone) (`MAX_HELD_BYTES_PER_PEER`): held input is replayed in arrival order, so a flooding peer would otherwise put a console's `/connect` behind tens of thousands of its messages.
 - More is dropped, counted in `inputs_dropped`, and the connection closed: a gap in the byte stream would join the frames on either side of it into a message the peer never sent.
 - A lost `model_changed` is noticed only at the next broadcast; the copy can be stale until then. For this the engine refuses `go_from` for a cue no longer on that list (`not_in_list` warning) instead of firing the old playhead cue.
 

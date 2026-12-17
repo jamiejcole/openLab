@@ -1790,12 +1790,14 @@ impl Actor {
                 Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
             };
             if matches!(peer, Peer::Tcp { .. }) && bytes > 0 {
-                let mut held = self.held_input.iter().filter(|h| h.peer == peer);
-                // The first item is left out: it may be one whole frame larger than the cap.
-                if held.next().is_some()
-                    && held.fold(bytes, |sum, h| sum.saturating_add(h.bytes))
-                        > MAX_HELD_BYTES_PER_PEER
-                {
+                let held: usize = self
+                    .held_input
+                    .iter()
+                    .filter(|h| h.peer == peer)
+                    .map(|h| h.bytes)
+                    .sum();
+                // Counted in all; a first item larger than the cap is still held alone.
+                if held > 0 && held.saturating_add(bytes) > MAX_HELD_BYTES_PER_PEER {
                     self.listener.inputs_dropped += 1;
                     self.cut_off(peer);
                     self.publish();
