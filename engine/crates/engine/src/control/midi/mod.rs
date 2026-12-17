@@ -57,6 +57,9 @@ pub(super) struct Midi {
     /// Received packets dropped (too many waiting) already reported, and the report's pace.
     dropped_seen: u64,
     drops: Throttle,
+    /// The virtual devices a test drives through the protocol (`midi_plug` and the rest).
+    #[cfg(feature = "test-support")]
+    pub(super) virtual_midi: Option<VirtualMidi>,
 }
 
 /// The machine's MIDI, made on the MIDI thread.
@@ -91,6 +94,11 @@ impl Midi {
             overrides: MidiOverrides::default(),
             dropped_seen: 0,
             drops: Throttle::default(),
+            #[cfg(feature = "test-support")]
+            virtual_midi: match config {
+                MidiConfig::Virtual(midi) => Some(midi.clone()),
+                _ => None,
+            },
         }
     }
 

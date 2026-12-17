@@ -19,6 +19,10 @@ use crate::settings::PatchMapping;
 /// Longest `coalesce` key of a `command`, bytes.
 pub const MAX_COALESCE_KEY: usize = 128;
 
+/// Test support: the most bytes one `midi_play` plays into a virtual MIDI input.
+#[cfg(feature = "test-support")]
+pub const MAX_MIDI_PLAY_BYTES: usize = 4096;
+
 /// Longest key name of a `hotkey` message, bytes (key names are short: `"a"`, `"f5"`, `"space"`).
 pub const MAX_HOTKEY_KEY: usize = 64;
 
@@ -663,6 +667,32 @@ pub enum Request {
     SetDefaultDevice {
         device: String,
     },
+    /// Test support only: a virtual MIDI device named `name` is plugged in (`output` false: an
+    /// input), as a device a system lists. Answers `ok` once the engine's MIDI list has it.
+    /// An engine started with `--virtual-device` only. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiPlug {
+        name: String,
+        output: bool,
+    },
+    /// Test support only: the virtual MIDI devices named `name` (input and output) are
+    /// unplugged. Answers `ok` once the engine's MIDI list has lost them. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiUnplug {
+        name: String,
+    },
+    /// Test support only: `bytes` (one packet, 1 to [`MAX_MIDI_PLAY_BYTES`]) arrive from the
+    /// open virtual MIDI input `device`. Answers `ok` once the engine has acted on them, or
+    /// `not_found` when no input of that name is open. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiPlay {
+        device: String,
+        bytes: Vec<u8>,
+    },
+    /// Test support only: what the virtual MIDI outputs were sent since the last `midi_sent`,
+    /// once every send handed to the MIDI thread is done: answers `midi_sent`. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiSent,
     /// Test support only: the stage host draws its test card for `frame` on the connection's
     /// workspace's `stage` (docs/protocol.md section 5). Answers `ok` once sent. Workspace-bound.
     #[cfg(feature = "test-support")]
@@ -836,6 +866,24 @@ impl ClientMessage {
             {
                 Err(ProtocolError::OutOfRange {
                     field: "request.points",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::MidiPlug { name, .. } | Request::MidiUnplug { name },
+                ..
+            } if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.name",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::MidiPlay { bytes, .. },
+                ..
+            } if bytes.is_empty() || bytes.len() > MAX_MIDI_PLAY_BYTES => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.bytes",
                 })
             }
             #[cfg(feature = "test-support")]

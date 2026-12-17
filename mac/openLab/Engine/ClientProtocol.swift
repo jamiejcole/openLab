@@ -323,6 +323,14 @@ enum Request: Hashable, Sendable, Codable {
         /// `width` x `height` pixels, at points (fractions of the window); no colours when the
         /// stage host has no monitor window open for it.
         case monitorProbe(stage: ModelID, width: UInt32, height: UInt32, points: [[Double]])
+        /// Test support only: the engine's virtual MIDI devices. `midiPlug` lists one (`output`
+        /// false: an input), `midiUnplug` takes every device of the name away, `midiPlay` plays bytes
+        /// from an open input, each answered once the engine has the change; `midiSent` answers what
+        /// the outputs were sent since the last.
+        case midiPlug(name: String, output: Bool)
+        case midiUnplug(name: String)
+        case midiPlay(device: String, bytes: [UInt8])
+        case midiSent
     #endif
 
     /// Replies with a `snapshot` (the `workspaces` list on the app connection), so the engine
@@ -443,6 +451,10 @@ enum Request: Hashable, Sendable, Codable {
                     "monitor_probe",
                     [("stage", stage), ("width", width), ("height", height), ("points", points)]
                 )
+            case .midiPlug(let name, let output): return ("midi_plug", [("name", name), ("output", output)])
+            case .midiUnplug(let name): return ("midi_unplug", [("name", name)])
+            case .midiPlay(let device, let bytes): return ("midi_play", [("device", device), ("bytes", bytes)])
+            case .midiSent: return ("midi_sent", [])
         #endif
         }
     }
@@ -576,6 +588,12 @@ enum Request: Hashable, Sendable, Codable {
                 self = .displayProbe(
                     display: try c.decode(String.self, forKey: "display"),
                     points: try c.decode([[Double]].self, forKey: "points"))
+            case "midi_plug":
+                self = .midiPlug(name: try c.decode(String.self, forKey: "name"), output: try c.decode(Bool.self, forKey: "output"))
+            case "midi_unplug": self = .midiUnplug(name: try c.decode(String.self, forKey: "name"))
+            case "midi_play":
+                self = .midiPlay(device: try c.decode(String.self, forKey: "device"), bytes: try c.decode([UInt8].self, forKey: "bytes"))
+            case "midi_sent": self = .midiSent
             case "monitor_probe":
                 self = .monitorProbe(
                     stage: try c.decode(ModelID.self, forKey: "stage"),

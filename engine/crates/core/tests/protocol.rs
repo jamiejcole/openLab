@@ -494,6 +494,27 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 },
             },
         ),
+        (
+            "midi_plug",
+            Request::MidiPlug {
+                name: "Keys".into(),
+                output: false,
+            },
+        ),
+        (
+            "midi_unplug",
+            Request::MidiUnplug {
+                name: "Desk".into(),
+            },
+        ),
+        (
+            "midi_play",
+            Request::MidiPlay {
+                device: "Keys".into(),
+                bytes: vec![0x90, 60, 127],
+            },
+        ),
+        ("midi_sent", Request::MidiSent),
     ]
 }
 
@@ -2290,6 +2311,21 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_midi_sent",
+        server(ServerMessage::Result {
+            id: rid(64),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::MidiSent {
+                    messages: vec![openlab_core::protocol::MidiSentEntry {
+                        device: "Desk".into(),
+                        bytes: vec![0x90, 60, 64],
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
         "result_stage_probe",
         server(ServerMessage::Result {
             id: rid(63),
@@ -2857,7 +2893,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 26);
-    assert_eq!(all_requests().len(), 45);
+    assert_eq!(all_requests().len(), 49);
 }
 
 #[test]
@@ -3192,6 +3228,52 @@ fn a_drop_out_count_outside_the_limit_is_bad_request() {
     assert_eq!(drop_out(MAX_DROP_OUTS + 1), refused);
     assert!(drop_out(1).is_ok());
     assert!(drop_out(MAX_DROP_OUTS).is_ok());
+}
+
+/// Test support: a virtual MIDI request with an empty, over-long or control-character name, or
+/// a packet of no bytes or more than `MAX_MIDI_PLAY_BYTES`, is refused at decode.
+#[test]
+fn a_virtual_midi_request_out_of_range_is_bad_request() {
+    let decode = |request: Request| {
+        let text = serde_json::to_string(&ClientMessage::Request {
+            id: rid(1),
+            request,
+        })
+        .unwrap();
+        decode_client(&text)
+    };
+    let name = Err(ProtocolError::OutOfRange {
+        field: "request.name",
+    });
+    for bad in [String::new(), "x".repeat(256), "a\nb".into()] {
+        assert_eq!(
+            decode(Request::MidiPlug {
+                name: bad.clone(),
+                output: true
+            }),
+            name
+        );
+        assert_eq!(decode(Request::MidiUnplug { name: bad }), name);
+    }
+    let bytes = Err(ProtocolError::OutOfRange {
+        field: "request.bytes",
+    });
+    let play = |n: usize| {
+        decode(Request::MidiPlay {
+            device: "Keys".into(),
+            bytes: vec![0xF8; n],
+        })
+    };
+    assert_eq!(play(0), bytes);
+    assert_eq!(play(MAX_MIDI_PLAY_BYTES + 1), bytes);
+    assert!(play(MAX_MIDI_PLAY_BYTES).is_ok());
+    assert!(
+        decode(Request::MidiPlug {
+            name: "x".repeat(255),
+            output: false
+        })
+        .is_ok()
+    );
 }
 
 #[test]

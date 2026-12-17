@@ -507,6 +507,8 @@ extension ClientMessage {
                 case .restoreDevice, .setDefaultDevice, .dropOut, .stageTestCard: return true
                 // Answered when the stage host has drawn and read back the stage.
                 case .stageProbe, .displayProbe, .monitorProbe: return false
+                // Answered once the engine's MIDI thread has the change (it works in real time).
+                case .midiPlug, .midiUnplug, .midiPlay, .midiSent: return false
             #endif
             }
         }

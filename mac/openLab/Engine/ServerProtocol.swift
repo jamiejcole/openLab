@@ -1021,6 +1021,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
+        /// Test support: what the virtual MIDI outputs were sent, in order: the device and the bytes.
+        case midiSent([MidiSentMessage])
     #endif
     /// A data type this client does not know; the raw object is kept.
     case other(type: String, json: JSONValue)
@@ -1089,6 +1091,7 @@ enum ResultData: Sendable, Equatable, Decodable {
                 self = .stageProbe(
                     frame: try c.decodeIfPresent(UInt16.self, forKey: "frame"),
                     colours: try c.decode([[UInt8]].self, forKey: "colours"))
+            case "midi_sent": self = .midiSent(try c.decode([MidiSentMessage].self, forKey: "messages"))
         #endif
         default: self = .other(type: type, json: try JSONValue(from: decoder))
         }
@@ -1303,3 +1306,11 @@ enum ServerMessage: Sendable, Decodable {
         try JSONDecoder().decode(ServerMessage.self, from: Data(text.utf8))
     }
 }
+
+#if DEBUG
+    /// Test support: one message a virtual MIDI output was sent (`midi_sent`).
+    struct MidiSentMessage: Hashable, Sendable, Decodable {
+        let device: String
+        let bytes: [UInt8]
+    }
+#endif

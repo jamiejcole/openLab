@@ -1,0 +1,19 @@
+{
+  "type": "result",
+  "id": 64,
+  "ok": {
+    "data": {
+      "type": "midi_sent",
+      "messages": [
+        {
+          "device": "Desk",
+          "bytes": [
+            144,
+            60,
+            64
+          ]
+        }
+      ]
+    }
+  }
+}

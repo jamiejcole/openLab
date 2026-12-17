@@ -1691,6 +1691,14 @@ fn request_name(r: &Request) -> &'static str {
         Request::DropOut { .. } => "drop_out",
         #[cfg(feature = "test-support")]
         Request::SetDefaultDevice { .. } => "set_default_device",
+        #[cfg(feature = "test-support")]
+        Request::MidiPlug { .. } => "midi_plug",
+        #[cfg(feature = "test-support")]
+        Request::MidiUnplug { .. } => "midi_unplug",
+        #[cfg(feature = "test-support")]
+        Request::MidiPlay { .. } => "midi_play",
+        #[cfg(feature = "test-support")]
+        Request::MidiSent => "midi_sent",
     }
 }
 

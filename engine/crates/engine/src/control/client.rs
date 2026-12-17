@@ -563,6 +563,18 @@ impl Control {
                     return Ok(self.set_default_device(id, &device, to));
                 }
                 #[cfg(feature = "test-support")]
+                Request::MidiPlug { name, output } => {
+                    return Ok(self.midi_plug(id, &name, output, to));
+                }
+                #[cfg(feature = "test-support")]
+                Request::MidiUnplug { name } => return Ok(self.midi_unplug(id, &name, to)),
+                #[cfg(feature = "test-support")]
+                Request::MidiPlay { device, bytes } => {
+                    return Ok(self.midi_play(id, &device, &bytes, to));
+                }
+                #[cfg(feature = "test-support")]
+                Request::MidiSent => return Ok(self.midi_sent(id, to)),
+                #[cfg(feature = "test-support")]
                 Request::DisplayProbe { display, points } => {
                     self.display_probe(id, display, points, to);
                 }

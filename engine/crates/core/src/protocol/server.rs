@@ -342,6 +342,10 @@ pub enum ResultData {
         routes: Vec<RouteEntry>,
         stages: Vec<StageEntry>,
     },
+    /// Test support: answer to `midi_sent`: each message the virtual MIDI outputs were sent, in
+    /// order.
+    #[cfg(feature = "test-support")]
+    MidiSent { messages: Vec<MidiSentEntry> },
     /// Test support: answer to `stage_probe`: the test card's frame number if the stage shows
     /// one, and the colour (RGBA) at each point asked for.
     #[cfg(feature = "test-support")]
@@ -350,6 +354,14 @@ pub enum ResultData {
         frame: Option<u16>,
         colours: Vec<[u8; 4]>,
     },
+}
+
+/// Test support: one message a virtual MIDI output was sent: the device and the bytes.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MidiSentEntry {
+    pub device: String,
+    pub bytes: Vec<u8>,
 }
 
 /// One output route on this machine: the display chosen for it (absent: none), and where it is
