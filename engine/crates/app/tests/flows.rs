@@ -736,6 +736,47 @@ fn the_installed_app_checks_itself_makes_a_workspace_plays_a_sound_pictures_its_
     assert_eq!((picture.info().width, picture.info().height), (1280, 800));
 }
 
+/// An engine still playing a show after its app was killed is not the self-check's to use: it
+/// fails at once and leaves the show, its cues and the engine as they were.
+#[test]
+fn a_self_check_on_an_engine_playing_a_show_fails_and_leaves_the_show_alone() {
+    use openlab_app::ui::self_check::{REPORT, SOUND, WORKSPACE};
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.ends_with_app = false;
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0, 30.0]);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert!(s.store().is_playing());
+    let pid = read_info(&launch.info_path()).unwrap().pid;
+    let dir = s.killed();
+
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    let folder = s.dir.path().join("check");
+    std::fs::create_dir(&folder).unwrap();
+    s.picks.borrow_mut().push_back(folder.join(WORKSPACE));
+    let why = self_check(&mut s, &folder).unwrap_err();
+    assert!(why.contains("already has a workspace open"), "{why}");
+    assert!(s.h.state().has_ended());
+    let report = std::fs::read_to_string(folder.join(REPORT)).unwrap();
+    assert!(report.starts_with("FAIL"), "{report}");
+    assert!(!folder.join(SOUND).exists() && !folder.join(WORKSPACE).exists());
+    let dir = s.killed();
+
+    assert!(SystemProcesses::new(launch.clone()).is_engine(pid));
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    assert_eq!(read_info(&launch.info_path()).unwrap().pid, pid);
+    s.until("the show", |s| !s.h.state().windows().is_empty());
+    assert_eq!(s.h.state().windows().len(), 1);
+    assert_eq!(s.store().workspace().cue_lists[0].cues.len(), 2);
+    s.advance(1.0);
+    assert!(s.store().is_playing());
+    assert!(s.store().progress[&cue_id(1)].elapsed > 1.5);
+}
+
 #[test]
 fn a_question_fails_the_self_check_and_ends_the_app() {
     use openlab_app::ui::self_check::REPORT;

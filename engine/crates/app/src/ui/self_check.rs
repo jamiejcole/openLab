@@ -9,6 +9,10 @@
 //! Everything it leaves is in the folder: the sound, the workspace, `window.png` and
 //! `self-check.txt`, which ends with `PASS` or `FAIL` and why. A question or the alarm is a
 //! failure: nothing in this run asks the operator anything.
+//!
+//! It acts only on the workspace its own New made. An engine that already has a workspace open
+//! when it connects (one still playing a show after its app went) is not its to use: it fails at
+//! once and leaves that engine running, its shows untouched.
 
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
@@ -17,13 +21,13 @@ use std::time::Duration;
 
 use eframe::egui::{self, ColorImage, Context};
 use openlab_core::CueId;
-use openlab_core::protocol::DeviceState;
+use openlab_core::protocol::{DeviceState, DocId, ResultData};
 
 use super::actions::Action;
 use super::files::{Picker, Wanted};
 use super::window::Do;
 use super::{App, transport};
-use crate::client::DocKey;
+use crate::client::{Call, DocKey};
 use crate::store::{self, Store};
 
 /// The argument that starts it, followed by the folder.
@@ -58,7 +62,13 @@ pub type Outcome = Arc<Mutex<Option<Result<String, String>>>>;
 #[derive(Debug)]
 enum Step {
     Connecting,
-    Opening,
+    Opening {
+        call: Call,
+    },
+    /// The engine made the workspace; its window is on its way.
+    Binding {
+        doc: DocId,
+    },
     Adding {
         key: DocKey,
     },
@@ -90,6 +100,8 @@ enum Step {
 pub struct SelfCheck {
     folder: PathBuf,
     step: Step,
+    /// The workspace its own New made, once the engine has said which.
+    own: Option<DocId>,
     outcome: Outcome,
     /// The window's picture, once the system has read it back.
     picture: Arc<Mutex<Option<Arc<ColorImage>>>>,
@@ -100,6 +112,7 @@ impl SelfCheck {
         Self {
             folder,
             step: Step::Connecting,
+            own: None,
             outcome,
             picture: Arc::default(),
         }
@@ -128,26 +141,54 @@ impl SelfCheck {
         let now = app.now();
         match std::mem::replace(&mut self.step, Step::Over) {
             Step::Connecting => {
-                if app.client.is_connected() && !app.client.is_reattaching() {
-                    app.act(ctx, None, Action::New);
-                    self.step = Step::Opening;
-                } else {
+                if !app.client.is_connected() || app.client.is_reattaching() {
                     self.step = Step::Connecting;
+                } else if app.client.listed() > 0 || !app.client.docs().is_empty() {
+                    let why = format!(
+                        "the engine already has a workspace open ({}): a show may be running \
+                         on it, so it is left alone; quit openLab and end its engine first",
+                        app.client.listed().max(app.client.docs().len())
+                    );
+                    self.fail(app, why);
+                } else {
+                    let call = app.client.new_workspace();
+                    self.step = Step::Opening { call };
                 }
             }
-            Step::Opening => match app.windows.first().map(|w| w.key) {
-                Some(key) => {
-                    let sound = self.folder.join(SOUND);
-                    if let Err(e) = wav(&sound, SOUND_SECONDS) {
-                        return self.fail(app, format!("could not write {}: {e}", sound.display()));
+            Step::Opening { call } => match call.take() {
+                None => self.step = Step::Opening { call },
+                Some(Ok(body)) => match body.data {
+                    Some(ResultData::Opened { doc }) => {
+                        self.own = Some(doc);
+                        self.step = Step::Binding { doc };
                     }
-                    app.carry_out(ctx, key, vec![Do::Files(vec![sound])]);
-                    self.step = Step::Adding { key };
-                }
-                None => self.step = Step::Opening,
+                    other => self.fail(app, format!("New answered {other:?}")),
+                },
+                Some(Err(failure)) => self.fail(app, format!("New failed: {failure:?}")),
             },
+            Step::Binding { doc } => {
+                let key = app
+                    .client
+                    .docs()
+                    .iter()
+                    .find(|d| d.id == doc && !d.detached)
+                    .map(|d| d.key)
+                    .filter(|key| app.windows.iter().any(|w| w.key == *key));
+                match key {
+                    Some(key) => {
+                        let sound = self.folder.join(SOUND);
+                        if let Err(e) = wav(&sound, SOUND_SECONDS) {
+                            let why = format!("could not write {}: {e}", sound.display());
+                            return self.fail(app, why);
+                        }
+                        app.carry_out(ctx, key, vec![Do::Files(vec![sound])]);
+                        self.step = Step::Adding { key };
+                    }
+                    None => self.step = Step::Binding { doc },
+                }
+            }
             Step::Adding { key } => {
-                let ready = app.windows.first().and_then(|w| {
+                let ready = app.windows.iter().find(|w| w.key == key).and_then(|w| {
                     let store = &app.client.doc(key)?.store;
                     let cue = store.playhead(w.list)?;
                     store.durations.contains_key(&cue).then_some(cue)
@@ -231,11 +272,23 @@ impl SelfCheck {
         }
     }
 
-    /// Ends the run with `why`, and the app with it: the engine is told goodbye, as at a quit.
+    /// Ends the run with `why`, and the app with it. The engine is told to quit too only when
+    /// every workspace it has open is the one this run made: a show of anyone else's plays on.
     fn fail(&mut self, app: &mut App, why: String) {
         self.end(Err(why));
-        app.client.end(true);
+        let shutdown = only_own(&app.client, self.own_key(app), self.own);
+        app.client.end(shutdown);
         app.ended = true;
+    }
+
+    /// The key of the workspace this run made, once it has a window.
+    fn own_key(&self, app: &App) -> Option<DocKey> {
+        let own = self.own?;
+        app.client
+            .docs()
+            .iter()
+            .find(|d| d.id == own)
+            .map(|d| d.key)
     }
 
     fn end(&mut self, outcome: Result<String, String>) {
@@ -245,6 +298,14 @@ impl SelfCheck {
             slot.get_or_insert(outcome);
         }
     }
+}
+
+/// Whether the engine has no workspace open but the run's own (`key` once bound, `doc` as the
+/// engine named it), so ending the engine with the app ends nothing else.
+fn only_own(client: &crate::client::Client, key: Option<DocKey>, doc: Option<DocId>) -> bool {
+    let own_now = key.and_then(|k| client.doc(k)).map(|d| d.id).or(doc);
+    client.docs().iter().all(|d| key == Some(d.key))
+        && client.workspaces.iter().all(|w| own_now == Some(w.doc))
 }
 
 enum Went {
