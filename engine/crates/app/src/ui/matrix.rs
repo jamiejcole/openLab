@@ -54,6 +54,22 @@ pub struct Board<'a> {
 /// The bottom of a meter: at or below it the bar is empty.
 pub const METER_FLOOR_DB: f32 = -60.0;
 
+/// How full a meter bar is for a level in dB, from 0 to 1.
+pub fn meter_fill(db: f32) -> f32 {
+    ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
+}
+
+/// A meter bar's colour for a level in dB: red from -3, yellow from -12.
+pub fn meter_colour(look: &Look, db: f32) -> Color32 {
+    if db >= -3.0 {
+        look.red
+    } else if db >= -12.0 {
+        look.yellow
+    } else {
+        look.green
+    }
+}
+
 pub enum Event {
     Select(Slot),
     /// A fader or a box was moved: `first` for the first move of a drag.
@@ -205,7 +221,7 @@ impl Board<'_> {
     /// A bar just right of an output's fader, from the floor to full scale.
     fn meter(&self, ui: &mut Ui, look: &Look, output: u32, track: Rect, db: Option<f32>) {
         let db = db.filter(|d| d.is_finite()).unwrap_or(METER_FLOOR_DB);
-        let part = ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
+        let part = meter_fill(db);
         let inner = track.shrink2(vec2(0.0, 6.0));
         let groove = Rect::from_min_size(
             pos2(track.right() + 2.0, inner.top()),
@@ -228,13 +244,7 @@ impl Board<'_> {
         let painter = ui.painter_at(groove);
         painter.rect_filled(groove, CornerRadius::same(2), look.well);
         if part > 0.0 {
-            let colour = if db >= -0.5 {
-                look.red
-            } else if db >= -12.0 {
-                look.yellow
-            } else {
-                look.green
-            };
+            let colour = meter_colour(look, db);
             let mut bar = groove;
             bar.set_top(groove.bottom() - groove.height() * part);
             painter.rect_filled(bar, CornerRadius::same(2), colour);

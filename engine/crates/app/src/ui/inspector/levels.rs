@@ -242,7 +242,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let locked = view.doc.show_mode();
     let height = ui.available_height();
     let mut events = Vec::new();
-    let meters = (matches!(side, Side::Cue | Side::Trim) && !picked.gangs)
+    let meters = matches!(side, Side::Cue | Side::Trim)
         .then(|| held_meters(ui, store, chosen, shape.outputs));
     ui.horizontal_top(|ui| {
         // Too short for all its controls, the column scrolls.
@@ -291,7 +291,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
 }
 
 /// How fast a meter falls once the sound under it has gone, in dB a second.
-const METER_FALL_DB: f32 = 30.0;
+const METER_FALL_DB: f32 = 20.0;
 
 /// What a meter held when it was last drawn, and when.
 #[derive(Clone, Default)]
@@ -310,7 +310,7 @@ fn held_meters(ui: &Ui, store: &Store, chosen: Chosen<'_>, outputs: u32) -> Vec<
     let now = ui.input(|i| i.time);
     let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     held.db.resize(outputs as usize, floor);
-    let fall = METER_FALL_DB * (now - held.time).clamp(0.0, 0.25) as f32;
+    let fall = METER_FALL_DB * (now - held.time).max(0.0) as f32;
     for db in &mut held.db {
         *db = (*db - fall).max(floor);
     }

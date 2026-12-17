@@ -10,8 +10,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 use crate::common::{ENGINE, Engine, HANG};
+use crate::session::{App, VRATE, Ws, advance_by, elapsed, go, ok_call, open_show, three_cue_show};
 use futures_util::{SinkExt, StreamExt};
-use openlab_core::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, encode_client};
+use openlab_core::protocol::{
+    ClientMessage, Outcome, PROTOCOL_VERSION, RequestId, ServerMessage, WireCueState, encode_client,
+};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -77,6 +80,22 @@ async fn an_app_killed_while_a_show_plays_is_started_again_by_the_engine() {
         "{welcome:?}"
     );
 
+    // The show: a second connection (not the app's) opens a workspace and plays its first cue on
+    // the stepped device, and keeps its connection through what follows.
+    let (mut tester, _) = App::connect_to(info.port, &info.token).await;
+    let show = three_cue_show(support.path());
+    let doc = open_show(&mut tester, 1, &show).await;
+    let settled = tester.call(2, advance_by(0)(RequestId(2))).await;
+    assert!(matches!(settled, Outcome::Ok(_)), "{settled:?}");
+    let (mut ws, _) = Ws::connect_to(info.port, &info.token, doc).await;
+    ws.next_id = 100;
+    ws.transport(go()).await;
+    ok_call(&mut ws, advance_by(VRATE / 10)).await;
+    ws.wait("cue 1 running", |c| {
+        c.state(1) == Some(WireCueState::Running)
+    })
+    .await;
+
     // What the operator's machine does to a crashed app: the process ends, the connection with it.
     let (told, started) = mpsc::channel();
     std::thread::spawn(move || {
@@ -95,5 +114,13 @@ async fn an_app_killed_while_a_show_plays_is_started_again_by_the_engine() {
         .unwrap()
         .expect("the engine did not start the app again");
     assert_eq!(said, "started");
-    assert!(engine.wait_for("relaunching the app"), "{:?}", engine.seen);
+
+    // The show went on: the cue still runs and time still moves it.
+    let before = elapsed(&ws, 1).unwrap_or_default();
+    ok_call(&mut ws, advance_by(VRATE / 10)).await;
+    ws.wait("cue 1 progressing after the relaunch", |c| {
+        elapsed(c, 1).is_some_and(|e| e >= before + 0.066)
+    })
+    .await;
+    assert_eq!(ws.state(1), Some(WireCueState::Running));
 }
