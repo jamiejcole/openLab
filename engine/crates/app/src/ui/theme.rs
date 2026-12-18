@@ -85,77 +85,116 @@ pub fn install(ctx: &egui::Context) -> bool {
     true
 }
 
-/// The colours the app's own drawing uses.
+/// The colours the app draws with: the macOS app's, which are AppKit's system colours in each
+/// appearance (read from AppKit in sRGB) and a few of its own. Colours AppKit gives with an alpha
+/// keep it, so they blend over what is under them as AppKit's do.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub dark: bool,
-    /// Behind everything.
+    /// Behind everything (`windowBackgroundColor`).
     pub window: Color32,
-    /// Cue list rows, and every other one.
+    /// Table rows, and every other one (`alternatingContentBackgroundColors`).
     pub row: Color32,
     pub row_alt: Color32,
-    /// Bars, headers and wells.
+    /// Bars and headers: the window's own colour, as AppKit draws a header on it.
     pub bar: Color32,
+    /// Inside a text box (`textBackgroundColor`).
     pub well: Color32,
+    /// Lines between parts (`separatorColor`).
     pub line: Color32,
+    /// Text (`labelColor`) and quieter text (`secondaryLabelColor`).
     pub text: Color32,
     pub dim: Color32,
+    /// Still quieter: placeholders and disabled text (`tertiaryLabelColor`).
+    pub faint: Color32,
+    /// A selection in the front window (`selectedContentBackgroundColor`), and in a window
+    /// behind (`unemphasizedSelectedContentBackgroundColor`).
     pub selection: Color32,
-    /// On a selected row.
+    pub selection_behind: Color32,
+    /// On a selected row (`alternateSelectedControlTextColor`).
     pub on_selection: Color32,
+    /// The accent (`controlAccentColor`) and the focus ring (`keyboardFocusIndicatorColor`).
+    pub accent: Color32,
+    pub focus: Color32,
+    /// The system's own colours (`systemGreen` and so on).
     pub green: Color32,
     pub yellow: Color32,
     pub red: Color32,
     pub orange: Color32,
     pub blue: Color32,
+    /// Paused, loaded and every warning: the system yellow on dark, a deeper gold on light.
+    pub caution: Color32,
+    /// The GO button's face and its words.
     pub go: Color32,
     pub on_go: Color32,
+}
+
+/// AppKit's white or black at an alpha, as it gives its label and separator colours.
+fn ink(dark: bool, alpha: f32) -> Color32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let a = (alpha * 255.0 + 0.5) as u8;
+    if dark {
+        Color32::from_white_alpha(a)
+    } else {
+        Color32::from_black_alpha(a)
+    }
 }
 
 impl Look {
     pub fn of(dark: bool) -> Self {
         let rgb = Color32::from_rgb;
+        let go = rgb(110, 110, 143);
         if dark {
             Self {
                 dark,
-                window: rgb(38, 40, 43),
-                row: rgb(30, 31, 34),
-                row_alt: rgb(37, 39, 42),
-                bar: rgb(52, 55, 59),
-                well: rgb(22, 23, 25),
-                line: rgb(74, 78, 83),
-                text: rgb(232, 234, 237),
-                dim: rgb(140, 146, 153),
-                selection: rgb(28, 92, 166),
+                window: rgb(30, 30, 30),
+                row: rgb(30, 30, 30),
+                row_alt: rgb(41, 41, 41),
+                bar: rgb(30, 30, 30),
+                well: rgb(30, 30, 30),
+                line: ink(true, 0.098),
+                text: ink(true, 0.847),
+                dim: ink(true, 0.549),
+                faint: ink(true, 0.247),
+                selection: rgb(0, 89, 209),
+                selection_behind: rgb(70, 70, 70),
                 on_selection: Color32::WHITE,
-                green: rgb(64, 200, 96),
-                yellow: rgb(246, 200, 48),
-                red: rgb(240, 74, 66),
-                orange: rgb(255, 150, 40),
-                blue: rgb(88, 166, 255),
-                go: rgb(60, 92, 78),
+                accent: rgb(0, 122, 255),
+                focus: Color32::from_rgba_unmultiplied(26, 169, 255, 127),
+                green: rgb(48, 209, 88),
+                yellow: rgb(255, 214, 0),
+                red: rgb(255, 66, 69),
+                orange: rgb(255, 146, 48),
+                blue: rgb(0, 145, 255),
+                caution: rgb(255, 214, 0),
+                go,
                 on_go: Color32::WHITE,
             }
         } else {
             Self {
                 dark,
-                window: rgb(240, 241, 243),
+                window: Color32::WHITE,
                 row: Color32::WHITE,
-                row_alt: rgb(245, 246, 248),
-                bar: rgb(224, 227, 231),
+                row_alt: rgb(244, 245, 245),
+                bar: Color32::WHITE,
                 well: Color32::WHITE,
-                line: rgb(190, 195, 202),
-                text: rgb(28, 30, 34),
-                dim: rgb(104, 110, 118),
-                selection: rgb(0, 103, 192),
+                line: ink(false, 0.098),
+                text: ink(false, 0.847),
+                dim: ink(false, 0.498),
+                faint: ink(false, 0.259),
+                selection: rgb(0, 100, 225),
+                selection_behind: rgb(220, 220, 220),
                 on_selection: Color32::WHITE,
-                green: rgb(22, 140, 54),
-                yellow: rgb(184, 134, 0),
-                red: rgb(204, 32, 32),
-                orange: rgb(208, 104, 0),
-                blue: rgb(0, 103, 192),
-                go: rgb(206, 228, 214),
-                on_go: rgb(16, 60, 34),
+                accent: rgb(0, 122, 255),
+                focus: Color32::from_rgba_unmultiplied(0, 103, 244, 127),
+                green: rgb(52, 199, 89),
+                yellow: rgb(255, 204, 0),
+                red: rgb(255, 56, 60),
+                orange: rgb(255, 141, 40),
+                blue: rgb(0, 136, 255),
+                caution: rgb(184, 135, 0),
+                go,
+                on_go: Color32::WHITE,
             }
         }
     }
