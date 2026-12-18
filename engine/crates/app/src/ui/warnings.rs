@@ -247,9 +247,9 @@ pub fn rows(store: &Store) -> Vec<Row> {
         }
         if code == "patch_no_system_output" {
             let key = "s:system-output".to_owned();
-            if !latest.contains_key(&key) {
-                order.push((key.clone(), Slot::SystemOutput));
-                latest.insert(key, (w, 1));
+            if let std::collections::hash_map::Entry::Vacant(slot) = latest.entry(key.clone()) {
+                order.push((key, Slot::SystemOutput));
+                slot.insert((w, 1));
             }
             continue;
         }
@@ -257,7 +257,7 @@ pub fn rows(store: &Store) -> Vec<Row> {
             (device, code.as_str(), patch)
         {
             let key = format!("b:{device}:{patch}");
-            if !beyond.contains_key(&key) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = beyond.entry(key.clone()) {
                 let name = store
                     .workspace()
                     .patches
@@ -266,8 +266,8 @@ pub fn rows(store: &Store) -> Vec<Row> {
                     .map(|p| p.name.clone())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| strings::problems::UNTITLED_PATCH.to_owned());
-                order.push((key.clone(), Slot::Beyond));
-                beyond.insert(key, (device.clone(), name));
+                order.push((key, Slot::Beyond));
+                slot.insert((device.clone(), name));
             }
             continue;
         }
@@ -402,9 +402,9 @@ fn middle_cut(text: &str, limit: usize) -> String {
     }
     let head = (limit - 1) / 2;
     let tail = limit - 1 - head;
-    let mut out: String = chars[..head].iter().collect();
+    let mut out: String = chars.iter().take(head).collect();
     out.push('\u{2026}');
-    out.extend(&chars[chars.len() - tail..]);
+    out.extend(chars.iter().skip(chars.len().saturating_sub(tail)));
     out
 }
 
