@@ -414,6 +414,8 @@ pub struct Entry<'h> {
     pub hint: &'h str,
     /// Several lines, this high.
     pub tall: Option<f32>,
+    /// The text drawn faint, as a value that is kept but off.
+    pub faint: bool,
 }
 
 impl<'h> Entry<'h> {
@@ -424,6 +426,7 @@ impl<'h> Entry<'h> {
             centred: false,
             hint: "",
             tall: None,
+            faint: false,
         }
     }
     /// A time or number field, 80 points wide as the macOS app's.
@@ -440,6 +443,10 @@ impl<'h> Entry<'h> {
     }
     pub const fn hint(mut self, hint: &'h str) -> Self {
         self.hint = hint;
+        self
+    }
+    pub const fn faint(mut self, faint: bool) -> Self {
+        self.faint = faint;
         self
     }
     pub const fn tall(mut self, height: f32) -> Self {
@@ -472,7 +479,7 @@ pub fn entry(
             ctl::field_bezel(ui.painter(), rect, entry.size, focused, &look);
         }
         let hint = if mixed { strings::MIXED } else { entry.hint };
-        let colour = ctl::ink(&look, ui.is_enabled());
+        let colour = ctl::ink(&look, ui.is_enabled() && !entry.faint);
         let edit = match entry.tall {
             Some(_) => TextEdit::multiline(typing).desired_rows(1),
             None => TextEdit::singleline(typing),
@@ -492,19 +499,18 @@ pub fn entry(
         match entry.tall {
             Some(_) => {
                 let inner = rect.shrink2(egui::vec2(4.0, 4.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                    ScrollArea::vertical()
-                        .id_salt(("entry", id))
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            ui.add_sized(
-                                egui::vec2(inner.width() - 12.0, inner.height()),
-                                edit.desired_width(inner.width() - 12.0),
-                            )
-                        })
-                        .inner
-                })
-                .inner
+                // A child of its own: the bezel already took the room in the row.
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                ScrollArea::vertical()
+                    .id_salt(("entry", id))
+                    .auto_shrink(false)
+                    .show(&mut child, |ui| {
+                        ui.add_sized(
+                            egui::vec2(inner.width() - 12.0, inner.height()),
+                            edit.desired_width(inner.width() - 12.0),
+                        )
+                    })
+                    .inner
             }
             None => {
                 // The text's own line, centred in the bezel as AppKit centres it.
@@ -514,11 +520,10 @@ pub fn entry(
                     egui::vec2(rect.width() - 12.0, row),
                 );
                 // A text edit is at least the theme's control height; the bezel is the field.
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                    ui.spacing_mut().interact_size.y = row;
-                    ui.add_sized(inner.size(), edit.desired_width(inner.width()))
-                })
-                .inner
+                // A child of its own: the bezel already took the room in the row.
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                child.spacing_mut().interact_size.y = row;
+                child.add_sized(inner.size(), edit.desired_width(inner.width()))
             }
         }
     })
@@ -606,15 +611,51 @@ pub fn tick(
     name: &str,
     read: impl Fn(&Cue) -> bool,
 ) -> Option<bool> {
+    tick_sized(ui, chosen, name, Size::Small, read)
+}
+
+/// [`tick`] at a control size of its own.
+pub fn tick_sized(
+    ui: &mut Ui,
+    chosen: Chosen<'_>,
+    name: &str,
+    size: Size,
+    read: impl Fn(&Cue) -> bool,
+) -> Option<bool> {
     let now = chosen.same(read);
     let mark = match now {
         None => ctl::Tick::Mixed,
         Some(true) => ctl::Tick::On,
         Some(false) => ctl::Tick::Off,
     };
-    ctl::check(ui, mark, name, Size::Small)
+    ctl::check(ui, mark, name, size)
         .clicked()
         .then_some(now != Some(true))
+}
+
+/// Whether an Audio or Video cue's levels send any channel to an output: a crosspoint unmuted
+/// above silence.
+fn routed(cue: &Cue) -> bool {
+    matches!(cue.kind, CueKind::Audio { .. } | CueKind::Video { .. })
+        && cue.kind.levels().is_some_and(|l| {
+            l.crosspoints
+                .iter()
+                .any(|c| !c.mute && c.db > openlab_core::SILENCE_DB)
+        })
+}
+
+/// The width a pop-up needs for the widest of its items, as AppKit sizes one.
+pub fn popup_width<'a>(ui: &Ui, items: impl IntoIterator<Item = &'a str>, size: Size) -> f32 {
+    let room = match size {
+        Size::Regular => 12.0 + 36.0,
+        Size::Small => 10.0 + 30.0,
+        Size::Mini => 8.0 + 24.0,
+    };
+    items
+        .into_iter()
+        .map(|t| ctl::text_width(ui, t, size).ceil())
+        .fold(0.0, f32::max)
+        + room
 }
 
 /// A small pop-up over a setting of the chosen cues: the item picked, when it is another.
@@ -726,11 +767,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         ),
     );
     let shown = tabs.iter().position(|t| *t == view.win.inspector.tab);
+    // Levels is marked while the cue sends a channel anywhere, as on the Mac.
+    let routed = !chosen.many() && routed(chosen.first());
     let parts: Vec<ctl::Tab<'_>> = tabs
         .iter()
         .map(|t| ctl::Tab {
             title: strings::tab(*t),
-            marked: false,
+            marked: *t == Tab::Levels && routed,
         })
         .collect();
     let picked = ui
@@ -919,14 +962,21 @@ pub fn label(ui: &mut Ui, width: f32, text: &str) {
 
 /// [`label`] beside a control `height` high.
 pub fn label_sized(ui: &mut Ui, width: f32, text: &str, height: f32) {
+    label_at(ui, width, text, height, true);
+}
+
+/// A row's label in the small secondary font, at the right of its `width` or at its left.
+pub fn label_at(ui: &mut Ui, width: f32, text: &str, height: f32, right: bool) {
     let look = Look::from(ui);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let galley = ctl::truncated(ui, text, Size::Small, width, look.label_dim);
-    let at = egui::pos2(
-        rect.right() - galley.size().x - ctl::LABEL_INSET,
-        rect.center().y - galley.size().y / 2.0,
-    );
+    let x = if right {
+        rect.right() - galley.size().x - ctl::LABEL_INSET
+    } else {
+        rect.left() + ctl::LABEL_INSET
+    };
+    let at = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at.round(), galley, look.label_dim);
 }
 

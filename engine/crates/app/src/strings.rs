@@ -484,7 +484,7 @@ pub const HOTKEY: &str = "Hotkey";
 pub const HOTKEY_ON: &str = "Hotkey on";
 pub const HOTKEY_SET: &str = "Set hotkey";
 pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
-pub const HOTKEY_PRESS: &str = "Press a key";
+pub const HOTKEY_PRESS: &str = "Press a key\u{2026}";
 pub const HOTKEY_NONE: &str = "Click to set";
 pub const HOTKEY_RESERVED: &str = "Esc and the arrow keys cannot be hotkeys.";
 pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace.";
@@ -495,19 +495,20 @@ pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
 pub const CLOCK_FACE: &str = "Clock face";
 pub const CLOCK_24: &str = "24-hour";
-pub const CLOCK_AM: &str = "am";
-pub const CLOCK_PM: &str = "pm";
-pub const WHEN_STARTS: &str = "When this cue starts:";
+pub const CLOCK_AM: &str = "AM";
+pub const CLOCK_PM: &str = "PM";
+pub const WHEN_STARTS: &str = "As this cue's action starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
 pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
-pub const DUCK_OTHERS: &str = "Change the level of the list's other audio cues while it runs";
+pub const DUCK_OTHERS: &str = "Duck the list's other audio cues while it runs";
+pub const BOOST_OTHERS: &str = "Boost the list's other audio cues while it runs";
 pub const DUCK_BY: &str = "by";
 pub const DUCK_LEVEL: &str = "Change in dB";
 pub const DUCK_TIME: &str = "Time to change it";
-pub const SECOND: &str = "Triggered again while playing:";
-pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
+pub const SECOND: &str = "When triggered a second time while playing";
+pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
 
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
@@ -528,6 +529,35 @@ pub const VIDEO_FORMAT: &str = "Video format";
 pub const OUTPUT_FORMAT: &str = "Output format";
 pub const NOT_READ: &str = "Not read";
 pub const EDIT_PATCH: &str = "Edit\u{2026}";
+
+// The Triggers tab's words (the macOS app's)
+pub const TRIGGERS_HOTKEY: &str = "Hotkey:";
+pub const TRIGGERS_MIDI: &str = "MIDI:";
+pub const TRIGGERS_CLOCK: &str = "Time of day:";
+pub const HOTKEY_CLEAR_BUTTON: &str = "Clear";
+pub const DUCK_DB_OVER: &str = "dB over";
+pub const CLOCK_DAYS: &str = "Days";
+pub const CLOCK_EVERY_DAY: &str = "Every day";
+pub const CLOCK_WEEKDAYS: &str = "Weekdays";
+pub const CLOCK_WEEKENDS: &str = "Weekends";
+pub const CLOCK_LAST_DAY: &str = "A time-of-day trigger needs at least one day.";
+pub const MIDI_WAITING_MARK: &str = "\u{2026}";
+
+pub fn weekday_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Sunday => "Sunday",
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+    }
+}
+
+pub fn midi_channel(n: u8) -> String {
+    format!("Channel {n}")
+}
 
 pub fn inspector_window_title(workspace: &str, cue: &str) -> String {
     format!("{workspace} \u{2014} {cue}")
@@ -1059,13 +1089,13 @@ pub fn others(scope: OthersScope) -> &'static str {
 pub fn second_trigger(second: SecondTrigger) -> &'static str {
     match second {
         SecondTrigger::Nothing => "Do nothing",
-        SecondTrigger::Panic => "Fade out and stop",
+        SecondTrigger::Panic => "Panic (fade out)",
         SecondTrigger::Stop => "Stop",
-        SecondTrigger::HardStop => "Stop at once",
-        SecondTrigger::HardStopAndRestart => "Start again from the top",
-        SecondTrigger::Devamp => "Leave the loop (devamp)",
-        SecondTrigger::PlayNext => "Play the next in the playlist",
-        SecondTrigger::PlayPrevious => "Play the previous in the playlist",
+        SecondTrigger::HardStop => "Hard stop",
+        SecondTrigger::HardStopAndRestart => "Hard stop and restart",
+        SecondTrigger::Devamp => "Devamp",
+        SecondTrigger::PlayNext => "Play next (playlist)",
+        SecondTrigger::PlayPrevious => "Play previous (playlist)",
     }
 }
 
