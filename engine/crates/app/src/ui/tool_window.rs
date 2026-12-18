@@ -435,7 +435,7 @@ pub(crate) mod tests {
     pub(crate) fn drawn(
         events: Vec<Event>,
         set: impl FnOnce(&mut super::super::window::Window),
-        draw: impl FnOnce(&Context, &mut View<'_>),
+        draw: impl FnOnce(&mut Ui, &mut View<'_>),
     ) -> (Vec<Do>, super::super::window::Window) {
         let doc = doc();
         let mut win = super::super::window::Window::new(&doc, crate::prefs::Layout::default());
@@ -466,7 +466,7 @@ pub(crate) mod tests {
                     recent: &[],
                     now: 0.0,
                 };
-                draw(ui.ctx(), &mut view);
+                draw(ui, &mut view);
             }
         });
         done.textures_delta.clear();
@@ -576,7 +576,7 @@ pub(crate) mod tests {
                 let list = w.list;
                 w.open_list_window(list);
             },
-            super::super::list_window::windows,
+            |ui, view| super::super::list_window::windows(ui.ctx(), view),
         );
         assert!(win.tool_has_keys);
         assert!(
@@ -625,13 +625,13 @@ pub(crate) mod tests {
         let (out, _) = drawn(
             vec![key(Key::Z, Modifiers::COMMAND)],
             |w| w.settings_open = true,
-            super::super::settings::window,
+            |ui, view| super::super::settings::window(ui.ctx(), view),
         );
         assert!(out.iter().any(|d| matches!(d, Do::Act(Action::Undo))));
         let (out, _) = drawn(
             vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
             |w| w.settings_open = true,
-            super::super::settings::window,
+            |ui, view| super::super::settings::window(ui.ctx(), view),
         );
         assert!(out.iter().any(|d| matches!(d, Do::Act(Action::Redo))));
     }

@@ -1203,7 +1203,7 @@ mod window_tests {
                 w.inspector.popped = true;
                 w.layout.inspector = true;
             },
-            window,
+            |ui, view| window(ui.ctx(), view),
         );
         assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))));
         assert!(

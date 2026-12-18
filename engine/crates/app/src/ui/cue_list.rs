@@ -222,6 +222,22 @@ fn target_width(ui: &Ui, store: &Store, list: openlab_core::CueListId, size: Row
     TARGET.max(TARGET_MOST.min((widest + 12.0).ceil()))
 }
 
+/// [`target_width`], worked out again only when the show has changed: it lays out every patch
+/// name the list's cues use.
+fn cached_target_width(ui: &Ui, view: &mut View<'_>, size: RowSize) -> f32 {
+    let store = &view.doc.store;
+    let list = view.win.list;
+    let edits = store.edits();
+    match view.win.target_widths.get(&list) {
+        Some((at, was, width)) if *at == edits && *was == size => *width,
+        _ => {
+            let width = target_width(ui, store, list, size);
+            view.win.target_widths.insert(list, (edits, size, width));
+            width
+        }
+    }
+}
+
 /// Where a column's cell is in a row, at the medium size with no patch names: how a test finds a
 /// cell to press.
 pub fn column(row: Rect, field: Field) -> Rect {
@@ -234,7 +250,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
     let size = view.doc.store.workspace().settings.cue_list_row_size;
-    let target = target_width(ui, &view.doc.store, view.win.list, size);
+    let target = cached_target_width(ui, view, size);
     let least = time_least(size);
     let (header, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
     let columns = Columns::new(header, size, target, least);
@@ -1616,6 +1632,34 @@ pub fn pause_resume(store: &Store, ids: &[CueId]) -> Vec<TransportAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Target column's width is worked out once per change of the show, not each frame: a
+    /// width kept for the store's edit count is used as it is; one kept for an older count is
+    /// worked out again.
+    #[test]
+    fn the_target_width_is_worked_out_once_per_change() {
+        use crate::ui::tool_window::tests::drawn;
+        let size = RowSize::Medium;
+        let (_, win) = drawn(
+            Vec::new(),
+            |_| {},
+            |ui, view| {
+                let edits = view.doc.store.edits();
+                let list = view.win.list;
+                view.win.target_widths.insert(list, (edits, size, 999.0));
+                assert_eq!(cached_target_width(ui, view, size), 999.0, "kept");
+                view.win
+                    .target_widths
+                    .insert(list, (edits.wrapping_sub(1), size, 999.0));
+                assert_eq!(cached_target_width(ui, view, size), TARGET, "worked out");
+                view.win
+                    .target_widths
+                    .insert(list, (edits, RowSize::Large, 999.0));
+                assert_eq!(cached_target_width(ui, view, size), TARGET, "another size");
+            },
+        );
+        assert_eq!(win.target_widths.len(), 1);
+    }
 
     fn ends(c: &Columns) -> Vec<f32> {
         c.all().iter().map(|s| s.1).collect()
