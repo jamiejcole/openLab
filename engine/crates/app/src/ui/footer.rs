@@ -105,8 +105,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 fn left_group(ui: &mut Ui, view: &mut View<'_>) {
     let show_mode = view.doc.show_mode();
     let parts = [
-        Segment::text(strings::MODE_EDIT),
-        Segment::text(strings::MODE_SHOW),
+        Segment::named(strings::MODE_EDIT, strings::action(Action::EditMode)),
+        Segment::named(strings::MODE_SHOW, strings::action(Action::ShowMode)),
     ];
     let chosen = Some(usize::from(show_mode));
     match controls::segments(ui, "mode-switch", &parts, chosen, Size::Regular, None) {

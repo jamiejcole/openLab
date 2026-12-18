@@ -766,6 +766,8 @@ fn chevrons(painter: &egui::Painter, rect: Rect, size: Size, pulls_down: bool, c
 pub struct Segment<'a> {
     pub content: Content<'a>,
     pub enabled: bool,
+    /// What a screen reader calls it, when not its words.
+    pub name: Option<&'a str>,
 }
 
 impl<'a> Segment<'a> {
@@ -773,12 +775,22 @@ impl<'a> Segment<'a> {
         Self {
             content: Content::Text(text),
             enabled: true,
+            name: None,
+        }
+    }
+    /// Words shown, and a fuller name a screen reader says, as a segment the control's own label
+    /// explains.
+    pub fn named(text: &'a str, name: &'a str) -> Self {
+        Self {
+            name: Some(name),
+            ..Self::text(text)
         }
     }
     pub fn icon(drawing: &'static str, name: &'a str) -> Self {
         Self {
             content: Content::Icon(drawing, name),
             enabled: true,
+            name: None,
         }
     }
 }
@@ -821,9 +833,9 @@ pub fn segments(
             id.with(i),
             if live { Sense::click() } else { Sense::hover() },
         );
-        let name = match part.content {
+        let name = part.name.unwrap_or(match part.content {
             Content::Text(text) | Content::Icon(_, text) => text,
-        };
+        });
         let is_chosen = chosen == Some(i);
         response.widget_info(|| {
             if chosen.is_some() {

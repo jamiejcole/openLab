@@ -1353,7 +1353,7 @@ fn midi_trigger_in_show_mode_and_while_playing() {
             value: SecondTrigger::Stop,
         },
     );
-    s.click(strings::MODE_SHOW);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.key(PLAIN, Key::Space);
     until_state(&mut s, 1, WireCueState::Running);
     // The note starts cue 2 with no dialog; the same note again applies its second trigger.

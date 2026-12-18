@@ -264,15 +264,16 @@ mod tests {
 
     #[test]
     fn the_go_area_is_sized_as_the_macs() {
-        // The Mac's default window: GO is at its least width and as tall as the boxes beside it.
+        // The Mac's default window: GO is as tall as the boxes beside it, its words sized by its
+        // own share of the window.
         let m = Metrics::of(false, vec2(1200.0, 800.0));
-        assert_eq!(m.go, vec2(84.0, 78.0));
+        assert_eq!(m.go, vec2(84.0, 84.0));
         assert_eq!(m.standby_box, 34.0);
-        assert_eq!(m.height, 98.0);
+        assert_eq!(m.height, 104.0);
         assert!((m.go_font - 33.6).abs() < 1e-3);
         // Show Mode: a larger button, the line twice as large, the notes 1.7 times.
         let s = Metrics::of(true, vec2(1200.0, 800.0));
-        assert_eq!(s.go, vec2(144.0, 136.0));
+        assert_eq!(s.go, vec2(144.0, 142.0));
         assert_eq!(s.standby_font, 44.0);
         assert_eq!(s.notes_font, 22.0);
         // The least window keeps GO at its least.

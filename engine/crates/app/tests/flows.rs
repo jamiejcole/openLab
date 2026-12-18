@@ -152,12 +152,12 @@ fn space_plays_the_cue_standing_by_and_esc_fades_out_then_stops() {
 fn go_and_panic_work_wherever_the_focus_is_but_a_space_typed_is_text() {
     let mut s = Screen::workspace();
     s.add_waits(&[30.0, 30.0]);
-    s.click(strings::MODE_SHOW);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.key(NONE, Key::Space);
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
     s.key(NONE, Key::Escape);
     s.advance(3.0);
-    s.click(strings::MODE_EDIT);
+    s.click(strings::action(openlab_app::ui::actions::Action::EditMode));
     s.settle();
 
     let first = s.row("1 \u{b7} cue 1").center();
