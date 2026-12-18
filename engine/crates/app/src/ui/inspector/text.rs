@@ -124,7 +124,10 @@ fn editor(
     let size = ((now.font_size as f32) * zoom).clamp(1.0, MOST_SHOWN);
     let ink = colour(&now.text_colour);
     let behind = now.background.as_deref().map(colour);
-    let font = face(ui.ctx(), &now.font, size);
+    let (font, lines) = crate::ui::cue_fonts::face_and_lines(ui.ctx(), &now.font, size);
+    // A line as tall as the stage makes it, the glyphs at its foot (egui's default), so the
+    // first baseline falls where the stage's does.
+    let natural = lines.map(|l| l.height * size);
     let room = (area.width() - 2.0 * 4.0 - ui.spacing().scroll.bar_width).max(20.0);
     #[allow(clippy::cast_possible_truncation)]
     let wrap = now
@@ -146,7 +149,9 @@ fn editor(
                 font_id: font.clone(),
                 color: ink,
                 background: behind.unwrap_or(Color32::TRANSPARENT),
-                line_height: Some(ui.fonts_mut(|f| f.row_height(&font)) * line_spacing),
+                line_height: Some(
+                    natural.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font))) * line_spacing,
+                ),
                 ..TextFormat::default()
             },
         );

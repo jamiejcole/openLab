@@ -35,11 +35,19 @@ struct Faces {
     /// The definitions the app's own fonts were installed with, which every rebuild starts from.
     base: Option<Arc<FontDefinitions>>,
     /// Loaded faces, the one drawn longest ago first: (font name, family name, face).
-    kept: Vec<(String, String, FontData)>,
+    kept: Vec<(String, String, Loaded)>,
     /// Names this machine has no usable face for; each was logged once.
     missing: HashSet<String>,
     /// Lookups under way, by font name.
-    asked: HashMap<String, mpsc::Receiver<Option<FontData>>>,
+    asked: HashMap<String, mpsc::Receiver<Option<Loaded>>>,
+}
+
+/// A face read from its file.
+#[derive(Clone)]
+struct Loaded {
+    data: FontData,
+    /// Where its lines fall on the stage; none: as egui lays them out.
+    lines: Option<Lines>,
 }
 
 type Shared = Arc<Mutex<Faces>>;
@@ -83,6 +91,12 @@ fn family_of(font: &str) -> String {
 /// A Text cue's `font` at `size`: the font itself once it is loaded; until then, and where this
 /// machine has none, the stage's fallback. Never reads a file on the calling thread.
 pub fn face(ctx: &egui::Context, font: &str, size: f32) -> FontId {
+    face_and_lines(ctx, font, size).0
+}
+
+/// [`face`], and where its lines fall on the stage (none: as egui lays them out, as for the
+/// fallback).
+pub fn face_and_lines(ctx: &egui::Context, font: &str, size: f32) -> (FontId, Option<Lines>) {
     let name = stage_name(font).to_owned();
     let family = family_of(&name);
     let installed = ctx.fonts(|f| {
@@ -97,12 +111,13 @@ pub fn face(ctx: &egui::Context, font: &str, size: f32) -> FontId {
         let entry = faces.kept.remove(at);
         faces.kept.push(entry);
         if installed {
-            return FontId::new(size, FontFamily::Name(family.into()));
+            let lines = faces.kept.last().and_then(|k| k.2.lines);
+            return (FontId::new(size, FontFamily::Name(family.into())), lines);
         }
-        return fallback(size);
+        return (fallback(size), None);
     }
     if faces.missing.contains(&name) {
-        return fallback(size);
+        return (fallback(size), None);
     }
     let arrived = faces.asked.get(&name).map(mpsc::Receiver::try_recv);
     match arrived {
@@ -124,11 +139,11 @@ pub fn face(ctx: &egui::Context, font: &str, size: f32) -> FontId {
         None if faces.asked.len() < MOST_LOOKUPS => faces.ask(ctx, name),
         None => {}
     }
-    fallback(size)
+    (fallback(size), None)
 }
 
 impl Faces {
-    fn keep(&mut self, name: String, family: String, data: FontData) {
+    fn keep(&mut self, name: String, family: String, data: Loaded) {
         self.kept.push((name, family, data));
         while self.kept.len() > MOST_FACES {
             self.kept.remove(0);
@@ -181,7 +196,7 @@ impl Faces {
 
 /// `base` with each kept face as a family of its own, the app's text faces behind it for the
 /// characters it lacks.
-fn with_faces(base: &FontDefinitions, kept: &[(String, String, FontData)]) -> FontDefinitions {
+fn with_faces(base: &FontDefinitions, kept: &[(String, String, Loaded)]) -> FontDefinitions {
     let mut fonts = base.clone();
     let behind = base
         .families
@@ -191,7 +206,7 @@ fn with_faces(base: &FontDefinitions, kept: &[(String, String, FontData)]) -> Fo
     for (_, family, data) in kept {
         fonts
             .font_data
-            .insert(family.clone(), Arc::new(data.clone()));
+            .insert(family.clone(), Arc::new(data.data.clone()));
         let mut list = vec![family.clone()];
         list.extend(behind.iter().cloned());
         fonts
@@ -262,7 +277,7 @@ fn font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The face named `wanted` among the font files in `dirs`, read and checked as egui parses it.
-fn look_up(dirs: &[PathBuf], wanted: &str) -> Option<FontData> {
+fn look_up(dirs: &[PathBuf], wanted: &str) -> Option<Loaded> {
     for path in font_files(dirs) {
         let Ok(mut file) = File::open(&path) else {
             continue;
@@ -276,7 +291,7 @@ fn look_up(dirs: &[PathBuf], wanted: &str) -> Option<FontData> {
 
 /// The face at `index` of the file at `path`, if it is a font egui can draw: egui stops the
 /// program on one it cannot parse.
-fn load(path: &Path, index: u32) -> Option<FontData> {
+fn load(path: &Path, index: u32) -> Option<Loaded> {
     let size = std::fs::metadata(path).ok()?.len();
     if size > MOST_FILE {
         return None;
@@ -286,7 +301,75 @@ fn load(path: &Path, index: u32) -> Option<FontData> {
         return None;
     }
     let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes);
-    parses(&blob, index).then(|| FontData::from_blob(blob, index))
+    if !parses(&blob, index) {
+        return None;
+    }
+    let lines = lines(&blob, index);
+    Some(Loaded {
+        data: FontData::from_blob(blob, index),
+        lines,
+    })
+}
+
+/// Where a face's lines fall as the stage lays them out, in parts of its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lines {
+    /// A line's height at a spacing of 1.
+    pub height: f32,
+    /// How far below egui's baseline the stage's is: the stage measures a line from the face's
+    /// Windows ascent (as Core Text and DirectWrite do), egui from its horizontal header's.
+    pub drop: f32,
+}
+
+/// The face's [`Lines`]: the stage's line is its Windows ascent and descent (DirectWrite adds
+/// the header's line gap below them); egui's ascent is chosen as egui's font reader chooses it.
+fn lines(blob: &Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Option<Lines> {
+    use read_fonts::TableProvider as _;
+    use read_fonts::tables::os2::SelectionFlags;
+    let bytes: &[u8] = (**blob).as_ref();
+    let font = read_fonts::FontRef::from_index(bytes, index).ok()?;
+    let em = f32::from(font.head().ok()?.units_per_em());
+    if em < 16.0 {
+        return None;
+    }
+    let os2 = font.os2().ok();
+    let hhea = font.hhea().ok();
+    let header = hhea.as_ref().map(|h| {
+        (
+            h.ascender().to_i16(),
+            h.descender().to_i16(),
+            h.line_gap().to_i16(),
+        )
+    });
+    let typo = os2
+        .as_ref()
+        .map(|o| (o.s_typo_ascender(), o.s_typo_descender()));
+    let use_typo = os2
+        .as_ref()
+        .is_some_and(|o| o.fs_selection().contains(SelectionFlags::USE_TYPO_METRICS));
+    let egui_ascent = match (use_typo, typo, header) {
+        (true, Some((a, _)), _) => a,
+        (_, _, Some((a, d, _))) if a != 0 || d != 0 => a,
+        (_, Some((a, _)), _) => a,
+        _ => return None,
+    };
+    let gap = if cfg!(windows) {
+        header.map_or(0, |h| h.2.max(0))
+    } else {
+        0
+    };
+    let (ascent, descent) = match &os2 {
+        Some(o) if o.us_win_ascent() > 0 => {
+            (f32::from(o.us_win_ascent()), f32::from(o.us_win_descent()))
+        }
+        _ => {
+            let (a, d, _) = header?;
+            (f32::from(a), -f32::from(d))
+        }
+    };
+    let height = (ascent + descent + f32::from(gap)) / em;
+    let drop = (ascent - f32::from(egui_ascent)) / em;
+    (height > 0.0 && height < 4.0 && drop.abs() < 2.0).then_some(Lines { height, drop })
 }
 
 /// Whether both of egui's parsers read the face: its shaper's and its outlines'.
@@ -493,7 +576,7 @@ mod tests {
 
     /// Waits for the lookup of `font` started by a frame and hands its answer back to the
     /// next frame, which then finds it at once.
-    fn answer(ctx: &egui::Context, font: &str) -> Option<FontData> {
+    fn answer(ctx: &egui::Context, font: &str) -> Option<Loaded> {
         let faces = shared(ctx);
         let rx = faces
             .lock()
@@ -566,6 +649,14 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(widths[0] < widths[1], "{widths:?}");
+        // Its lines fall as the stage's: on the Mac, Helvetica Bold at 72 points is a picture 86
+        // tall with its baseline 69 down; on Windows Arial Bold is laid out by its own metrics.
+        let (_, lines) = face_and_lines(&ctx, font, 72.0);
+        let lines = lines.expect("the face's line metrics are read");
+        if !cfg!(windows) {
+            assert_eq!((lines.height * 72.0).ceil(), 86.0, "{lines:?}");
+            assert!(((0.77 + lines.drop) * 72.0 - 69.0).abs() < 1.0, "{lines:?}");
+        }
     }
 
     /// The faces kept stop at the cap, the one drawn longest ago let go first, and each kept
@@ -573,7 +664,10 @@ mod tests {
     #[test]
     fn faces_kept_stop_at_the_cap() {
         let mut faces = Faces::default();
-        let data = FontData::from_owned(vec![0, 1, 0, 0]);
+        let data = Loaded {
+            data: FontData::from_owned(vec![0, 1, 0, 0]),
+            lines: None,
+        };
         for i in 0..MOST_FACES + 3 {
             faces.keep(format!("F{i}"), family_of(&format!("F{i}")), data.clone());
         }
