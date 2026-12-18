@@ -4,13 +4,17 @@
 // beside them and compared. Also writes colours.txt: the system colours the app draws with, as sRGB
 // in each appearance.
 //
-//   swift mac/scripts/appkit-twins.swift OUT_DIR
+//   swift mac/scripts/appkit-twins.swift OUT_DIR [--active]
 //
 // Writes OUT_DIR/<dark|light>-<1|2>x-<sample>.png. Each canvas is filled with the window background
-// and the control sits at a fixed frame in it; the window is never shown and claims to be key, so
-// controls draw as in the front window.
+// and the control sits at a fixed frame in it. By default the window is never shown, and AppKit
+// draws controls as in a window behind (grey default button and selection). With --active the
+// script makes itself the active app and each window key (placed off every screen), so controls
+// draw as in the front window; that takes the keys from other apps for a moment, so run it under
+// the machine's mac-test lock.
 
 import AppKit
+import UniformTypeIdentifiers
 
 final class KeyWindow: NSWindow {
     override var isKeyWindow: Bool { true }
@@ -222,7 +226,11 @@ func samples() -> [Sample] {
     add("borderless-pressed", 60, 40, icon) { imageButton("gearshape", bezel: .rounded, highlighted: true, bordered: false) }
     add("roundrect", 140, 40, NSRect(x: 10, y: 10, width: 100, height: 20)) { button("Edit", bezel: .roundRect) }
     add("inline", 140, 40, NSRect(x: 10, y: 11, width: 60, height: 18)) { button("Edit", bezel: .inline) }
-    add("smallsquare", 60, 40, NSRect(x: 10, y: 9, width: 24, height: 22)) { imageButton("plus", bezel: .smallSquare) }
+    // A matrix's mute and solo: a toggle with a letter.
+    add("smallsquare", 60, 40, NSRect(x: 10, y: 9, width: 24, height: 22)) { button("M", bezel: .smallSquare) }
+    add("smallsquare-on", 60, 40, NSRect(x: 10, y: 9, width: 24, height: 22)) {
+        let b = button("M", bezel: .smallSquare); b.setButtonType(.pushOnPushOff); b.state = .on; return b
+    }
     add("regularsquare", 80, 70, NSRect(x: 10, y: 10, width: 44, height: 44)) { imageButton("play.fill", bezel: .regularSquare) }
     add("help", 60, 40, NSRect(x: 10, y: 7, width: 25, height: 25)) { button("", bezel: .helpButton) }
     add("disclosure-closed", 40, 30, NSRect(x: 10, y: 6, width: 13, height: 13)) {
@@ -240,7 +248,9 @@ func samples() -> [Sample] {
         segments(["folder", "speaker.wave.2", "play.rectangle"], style: .texturedRounded, enabled: false, symbols: true,
                  tracking: .momentary)
     }
-    let pair = NSRect(x: 10, y: 8, width: 110, height: 24)
+    // At their own fitting width, as the macOS app's mode switch is laid out.
+    let pairWidth = segments(["Edit", "Show"], style: .rounded, selected: 0).fittingSize.width
+    let pair = NSRect(x: 10, y: 8, width: pairWidth, height: 24)
     add("segments-select", 140, 40, pair) { segments(["Edit", "Show"], style: .rounded, selected: 0) }
     add("segments-select-disabled", 140, 40, pair) { segments(["Edit", "Show"], style: .rounded, selected: 0, enabled: false) }
     add("segments-textured-select", 140, 40, pair) { segments(["Edit", "Show"], style: .texturedRounded, selected: 0) }
@@ -284,19 +294,30 @@ func samples() -> [Sample] {
     add("slider-disabled", 180, 40, NSRect(x: 10, y: 10, width: 160, height: 21)) {
         let s = NSSlider(value: 0.4, minValue: 0, maxValue: 1, target: nil, action: nil); s.isEnabled = false; return s
     }
-    add("progress", 180, 30, NSRect(x: 10, y: 10, width: 160, height: 6)) {
-        let p = NSProgressIndicator(); p.style = .bar; p.isIndeterminate = false; p.doubleValue = 40
-        p.controlSize = .small; return p
+    // The launcher's spinner: small, standing still.
+    add("spinner", 40, 40, NSRect(x: 12, y: 12, width: 16, height: 16)) {
+        let p = NSProgressIndicator(); p.style = .spinning; p.controlSize = .small; p.isIndeterminate = true
+        return p
     }
     add("colourwell", 80, 40, NSRect(x: 10, y: 8, width: 44, height: 24)) {
         let w = NSColorWell(); w.color = .systemRed; return w
     }
-    add("path", 300, 40, NSRect(x: 10, y: 9, width: 280, height: 22)) {
-        let p = NSPathControl(); p.pathStyle = .standard
-        p.url = URL(fileURLWithPath: "/Users/Shared/Show/media/a.wav"); p.isEditable = false
-        p.backgroundColor = .clear
-        (p.cell as? NSPathCell)?.isBezeled = true
-        return p
+    // The inspector's Target path, as the macOS app sets it up: small, in a bordered box 20 high,
+    // its items the folders and the file with generic icons.
+    add("path", 300, 40, NSRect(x: 10, y: 10, width: 280, height: 20)) {
+        let p = NSPathControl(); p.pathStyle = .standard; p.isEditable = false
+        p.controlSize = .small; p.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let items = ["Show", "media", "a.wav"].enumerated().map { (i, name) -> NSPathControlItem in
+            let item = NSPathControlItem(); item.title = name
+            item.image = NSWorkspace.shared.icon(for: i == 2 ? .wav : .folder); item.image?.size = NSSize(width: 16, height: 16)
+            return item
+        }
+        p.pathItems = items
+        let box = NSBox(); box.boxType = .custom; box.borderType = .lineBorder; box.borderWidth = 1; box.cornerRadius = 3
+        box.borderColor = .tertiaryLabelColor
+        box.fillColor = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.08) : .textBackgroundColor }
+        box.titlePosition = .noTitle; box.contentViewMargins = NSSize(width: 2, height: 1); box.contentView = p
+        return box
     }
     add("separator", 180, 20, NSRect(x: 10, y: 9, width: 160, height: 1)) {
         let b = NSBox(); b.boxType = .separator; return b
@@ -316,12 +337,6 @@ func samples() -> [Sample] {
     add("table", 260, 110, tableFrame) { table(selected: nil, emphasized: true, alternate: true) }
     add("table-selected", 260, 110, tableFrame) { table(selected: 1, emphasized: true, alternate: true) }
     add("tabstrip", 240, 40, NSRect(x: 10, y: 8, width: 220, height: 24)) { TabStrip() }
-    // Tab view with its own tabs.
-    add("tabview", 300, 80, NSRect(x: 10, y: 6, width: 280, height: 70)) {
-        let t = NSTabView()
-        for name in ["General", "Audio"] { let i = NSTabViewItem(identifier: name); i.label = name; t.addTabViewItem(i) }
-        return t
-    }
     return out
 }
 
@@ -331,12 +346,19 @@ func render(_ sample: Sample, dark: Bool, scale: CGFloat) -> NSBitmapImageRep? {
     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     let host = FocusHost(frame: NSRect(origin: .zero, size: sample.canvas))
     window.contentView = host
+    defer { if active { window.orderOut(nil) } }
     var drawn: NSBitmapImageRep?
     window.appearance?.performAsCurrentDrawingAppearance {
         let view = sample.make()
         view.frame = sample.frame
         host.addSubview(view)
         if sample.focus { host.focused = view }
+        if active {
+            window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+            window.makeKeyAndOrderFront(nil)
+            if let table = (view as? NSScrollView)?.documentView as? NSTableView { window.makeFirstResponder(table) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         host.layoutSubtreeIfNeeded()
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(sample.canvas.width * scale), pixelsHigh: Int(sample.canvas.height * scale),
@@ -385,14 +407,19 @@ func colourLine(_ name: String, _ colour: NSColor) -> String {
 }
 
 let arguments = CommandLine.arguments
-guard arguments.count == 2 else {
-    FileHandle.standardError.write("usage: swift appkit-twins.swift OUT_DIR\n".data(using: .utf8)!)
+let active = arguments.count == 3 && arguments[2] == "--active"
+guard arguments.count == 2 || active else {
+    FileHandle.standardError.write("usage: swift appkit-twins.swift OUT_DIR [--active]\n".data(using: .utf8)!)
     exit(2)
 }
 let out = URL(fileURLWithPath: arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 _ = NSApplication.shared
-NSApp.setActivationPolicy(.prohibited)
+NSApp.setActivationPolicy(active ? .accessory : .prohibited)
+if active {
+    NSApp.activate(ignoringOtherApps: true)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+}
 var colourText = ""
 for dark in [true, false] {
     let theme = dark ? "dark" : "light"

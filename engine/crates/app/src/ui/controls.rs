@@ -8,8 +8,8 @@
 //! and the default button take the accent colour, as in the front window.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::theme::Look;
@@ -68,7 +68,7 @@ impl Size {
     pub fn field_height(self) -> f32 {
         match self {
             Self::Regular => 24.0,
-            Self::Small => 22.0,
+            Self::Small => 21.0,
             Self::Mini => 18.0,
         }
     }
@@ -145,6 +145,20 @@ pub fn tone(look: &Look, alpha: f32) -> Color32 {
     }
 }
 
+/// The painter a control draws with. A disabled `Ui` fades everything in it by half; AppKit
+/// draws a disabled control with its own colours instead, which these controls choose, so the
+/// fade is taken off again.
+fn crisp(ui: &Ui) -> egui::Painter {
+    let mut painter = ui.painter().clone();
+    if !ui.is_enabled() {
+        let fade = ui.visuals().disabled_alpha();
+        if fade > 0.0 {
+            painter.set_opacity((painter.opacity() / fade).min(1.0));
+        }
+    }
+    painter
+}
+
 /// A button's or pop-up's face. AppKit draws no other change on hover.
 pub fn face(look: &Look, state: State) -> Color32 {
     tone(
@@ -162,7 +176,7 @@ pub fn chosen_face(look: &Look, state: State) -> Color32 {
     tone(
         look,
         match state {
-            State::Disabled => 0.06,
+            State::Disabled => 0.068,
             State::Pressed => 0.2,
             State::Normal | State::Hovered => 0.126,
         },
@@ -223,6 +237,10 @@ pub enum Bezel {
     Borderless,
     /// A face that fills its frame (`regularSquare`), for big buttons.
     Square,
+    /// A flat square with a thin edge (`smallSquare`), as a matrix's mute and solo.
+    SmallSquare,
+    /// A round button with a question mark (`helpButton`); its content is only its name.
+    Help,
 }
 
 /// A button as AppKit draws it.
@@ -288,6 +306,8 @@ impl<'a> Button<'a> {
         let s = self.size;
         let (pad, height) = match self.bezel {
             Bezel::Push | Bezel::RoundRect | Bezel::Square => (s.pad(), s.height()),
+            Bezel::SmallSquare => (4.0, s.height() - 4.0),
+            Bezel::Help => return vec2(HELP_SIDE, HELP_SIDE),
             Bezel::Inline => (3.0, s.line() + 2.0),
             Bezel::Textured => (8.0, s.height() - 1.0),
             Bezel::Borderless => (0.0, s.line()),
@@ -324,12 +344,16 @@ impl<'a> Button<'a> {
 
     fn paint(&self, ui: &Ui, rect: Rect, response: &Response) {
         let look = Look::from(ui);
-        let painter = ui.painter();
+        let painter = &crisp(ui);
         let mut state = State::of(ui, response);
         if self.on && state != State::Disabled {
             state = State::Pressed;
         }
+        if self.bezel == Bezel::Help {
+            return help_mark(painter, rect, state, &look, ringed(ui, response));
+        }
         let radius = match self.bezel {
+            Bezel::SmallSquare => 0.0,
             Bezel::Inline => rect.height() / 2.0,
             Bezel::Textured => self.size.radius(),
             _ => self.size.radius().min(rect.height() / 2.0),
@@ -343,16 +367,29 @@ impl<'a> Button<'a> {
             } else {
                 look.accent
             }),
+            // Measured: a flat face a step off the window, under an edge of the tertiary colour.
+            Bezel::SmallSquare => Some(match (state, look.dark) {
+                (State::Pressed, true) => tone(&look, 0.45),
+                (State::Pressed, false) => tone(&look, 0.17),
+                (_, true) => tone(&look, 0.133),
+                (_, false) => tone(&look, 0.031),
+            }),
             _ => Some(face(&look, state)),
         };
         if let Some(fill) = fill {
             painter.rect_filled(rect, rounded(radius), fill);
+        }
+        if self.bezel == Bezel::SmallSquare {
+            let edge = tone(&look, if look.dark { 0.24 } else { 0.28 });
+            painter.rect_stroke(rect, 0, Stroke::new(1.0, edge), StrokeKind::Inside);
         }
         if ringed(ui, response) {
             focus_ring(painter, rect, radius, &look);
         }
         let colour = if accent {
             Color32::WHITE
+        } else if self.bezel == Bezel::SmallSquare && state != State::Disabled {
+            look.label
         } else if self.bezel == Bezel::Borderless && state == State::Pressed {
             look.dim
         } else {
@@ -386,6 +423,63 @@ impl<'a> Button<'a> {
     }
 }
 
+/// A help button's side: AppKit's round bezel.
+const HELP_SIDE: f32 = 24.0;
+
+/// The help button's round face and its question mark, drawn in the face's middle.
+fn help_mark(painter: &egui::Painter, rect: Rect, state: State, look: &Look, ring: bool) {
+    let side = rect.width().min(rect.height());
+    let centre = rect.center();
+    painter.circle_filled(centre, side / 2.0, face(look, state));
+    if ring {
+        focus_ring(
+            painter,
+            Rect::from_center_size(centre, vec2(side, side)),
+            side / 2.0,
+            look,
+        );
+    }
+    painter.text(
+        centre,
+        Align2::CENTER_CENTER,
+        "?",
+        FontId::proportional(17.0),
+        ink(look, state != State::Disabled),
+    );
+}
+
+/// How far inside its frame AppKit draws a label's text.
+pub const LABEL_INSET: f32 = 2.0;
+
+/// A label as an `NSTextField` label: `text` in `font` and `colour`, 2 points inside a frame
+/// as wide as the text and the insets, cut at its tail with an ellipsis where `width` is less.
+pub fn label(
+    ui: &mut Ui,
+    text: &str,
+    font: FontId,
+    colour: Color32,
+    width: Option<f32>,
+) -> Response {
+    let painter = crisp(ui);
+    let whole = painter.layout_no_wrap(text.to_owned(), font.clone(), colour);
+    let natural = whole.size().x.ceil() + 2.0 * LABEL_INSET;
+    let frame = width.unwrap_or(natural);
+    let (rect, response) = ui.allocate_exact_size(vec2(frame, whole.size().y), Sense::hover());
+    let room = (frame - 2.0 * LABEL_INSET).max(0.0);
+    let galley = if whole.size().x > room {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        painter.layout_job(job)
+    } else {
+        whole
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        painter.galley(pos2(rect.left() + LABEL_INSET, rect.top()), galley, colour);
+    }
+    response
+}
+
 /// A push button with a title, at the regular size.
 pub fn push(ui: &mut Ui, text: &str) -> Response {
     Button::new(text).show(ui)
@@ -393,7 +487,7 @@ pub fn push(ui: &mut Ui, text: &str) -> Response {
 
 /// The width `text` takes in the system font at `size`.
 pub fn text_width(ui: &Ui, text: &str, size: Size) -> f32 {
-    ui.painter()
+    crisp(ui)
         .layout_no_wrap(text.to_owned(), font(size), Color32::WHITE)
         .size()
         .x
@@ -409,7 +503,7 @@ pub fn truncated(
 ) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font(size), colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    ui.painter().layout_job(job)
+    crisp(ui).layout_job(job)
 }
 
 /// A check box's three states.
@@ -446,7 +540,7 @@ pub fn check(ui: &mut Ui, tick: Tick, text: &str, size: Size) -> Response {
             pos2(response.rect.left(), response.rect.center().y - side / 2.0),
             vec2(side, side),
         );
-        let painter = ui.painter();
+        let painter = &crisp(ui);
         let radius = side * 0.3;
         let lit = tick != Tick::Off && state != State::Disabled;
         let fill = if lit {
@@ -506,7 +600,7 @@ pub fn radio(ui: &mut Ui, on: bool, text: &str) -> Response {
         let state = State::of(ui, &response);
         let side = Size::Regular.mark();
         let centre = pos2(response.rect.left() + side / 2.0, response.rect.center().y);
-        let painter = ui.painter();
+        let painter = &crisp(ui);
         let lit = on && state != State::Disabled;
         let fill = if lit {
             look.accent
@@ -547,7 +641,7 @@ fn mark_and_title(ui: &mut Ui, text: &str, size: Size, role: Role, on: bool) -> 
     response.widget_info(|| WidgetInfo::selected(role, enabled, on, text));
     if !text.is_empty() && ui.is_rect_visible(rect) {
         let look = Look::from(ui);
-        ui.painter().text(
+        crisp(ui).text(
             pos2(rect.left() + size.mark() + size.mark_gap(), rect.center().y),
             Align2::LEFT_CENTER,
             text,
@@ -580,7 +674,7 @@ pub fn popup<R>(
     if ui.is_rect_visible(rect) {
         let look = Look::from(ui);
         let state = State::of(ui, &response);
-        let painter = ui.painter();
+        let painter = &crisp(ui);
         let radius = size.radius();
         painter.rect_filled(rect, rounded(radius), face(&look, state));
         if ringed(ui, &response) {
@@ -679,18 +773,8 @@ pub fn segments(
     let look = Look::from(ui);
     let radius = size.radius();
     let enabled = ui.is_enabled();
-    ui.painter().rect_filled(
-        rect,
-        rounded(radius),
-        face(
-            &look,
-            if enabled {
-                State::Normal
-            } else {
-                State::Disabled
-            },
-        ),
-    );
+    // A disabled segmented control keeps its face; only its words and chosen segment dim.
+    crisp(ui).rect_filled(rect, rounded(radius), face(&look, State::Normal));
     let mut clicked = None;
     let mut x = rect.left();
     for (i, (part, w)) in parts.iter().zip(&widths).enumerate() {
@@ -732,14 +816,13 @@ pub fn segments(
             },
         };
         if is_chosen {
-            ui.painter()
-                .rect_filled(cell, corners, chosen_face(&look, state));
+            crisp(ui).rect_filled(cell, corners, chosen_face(&look, state));
         } else if state == State::Pressed {
-            ui.painter().rect_filled(cell, corners, tone(&look, 0.1));
+            crisp(ui).rect_filled(cell, corners, tone(&look, 0.1));
         }
         if i + 1 < parts.len() && chosen != Some(i) && chosen != Some(i + 1) {
             let line_x = cell.right() + 0.5;
-            ui.painter().line_segment(
+            crisp(ui).line_segment(
                 [
                     pos2(line_x, rect.top() + rect.height() * 0.25),
                     pos2(line_x, rect.bottom() - rect.height() * 0.25),
@@ -750,7 +833,7 @@ pub fn segments(
         let colour = ink(&look, live);
         match part.content {
             Content::Text(text) => {
-                ui.painter().text(
+                crisp(ui).text(
                     cell.center(),
                     Align2::CENTER_CENTER,
                     text,
@@ -761,7 +844,7 @@ pub fn segments(
             Content::Icon(drawing, _) => {
                 let side = size.line();
                 super::svg::paint(
-                    ui.painter(),
+                    &crisp(ui),
                     Rect::from_center_size(cell.center(), vec2(side, side)),
                     drawing,
                     colour,
@@ -803,7 +886,7 @@ pub fn tab_strip(
         let response = ui.interact(rect, id.with(i), Sense::click());
         let is_chosen = chosen == Some(i);
         response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, is_chosen, tab.title));
-        let painter = ui.painter();
+        let painter = &crisp(ui);
         if is_chosen {
             painter.rect_filled(rect, 0, tone(&look, 0.1));
             painter.rect_filled(
@@ -884,21 +967,342 @@ pub fn field(
     let height = size.field_height();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let inner = rect.shrink2(vec2(6.0, (height - size.line()) / 2.0));
-    let bezel = ui.painter().add(Shape::Noop);
+    let bezel = crisp(ui).add(Shape::Noop);
     let response = ui.put(
         inner,
         egui::TextEdit::singleline(text)
             .frame(egui::Frame::NONE)
             .font(font(size))
             .text_color(ink(&look, ui.is_enabled()))
-            .hint_text(egui::RichText::new(hint).color(look.faint))
+            .hint_text(egui::RichText::new(hint).color(look.dim))
             .margin(Vec2::ZERO),
     );
-    ui.painter()
-        .set(bezel, bezel_shapes(rect, size, response.has_focus(), &look));
+    crisp(ui).set(bezel, bezel_shapes(rect, size, response.has_focus(), &look));
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::TextInput, enabled, name));
     response
+}
+
+/// A search field as AppKit's: a capsule edge round no face, a magnifier, the words after it.
+/// Its height is the capsule's, two points over a text field's.
+pub fn search(
+    ui: &mut Ui,
+    text: &mut String,
+    width: f32,
+    size: Size,
+    name: &str,
+    hint: &str,
+) -> Response {
+    let look = Look::from(ui);
+    let height = size.field_height() + 2.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let scale = size.font() / 13.0;
+    let text_left = 25.5 * scale;
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + text_left, rect.center().y - size.line() / 2.0),
+        pos2(
+            rect.right() - height / 2.0,
+            rect.center().y + size.line() / 2.0,
+        ),
+    );
+    let response = ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .frame(egui::Frame::NONE)
+            .font(font(size))
+            .text_color(ink(&look, ui.is_enabled()))
+            .hint_text(egui::RichText::new(hint).color(look.dim))
+            .margin(Vec2::ZERO),
+    );
+    let painter = &crisp(ui);
+    let edge = tone(&look, if look.dark { 0.084 } else { 0.09 });
+    painter.rect_stroke(
+        rect,
+        rounded(height / 2.0),
+        Stroke::new(1.0, edge),
+        StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        focus_ring(painter, rect, height / 2.0, &look);
+    }
+    // The magnifier: a ring and its handle, eight points in.
+    let glass = 11.5 * scale;
+    let at = Rect::from_min_size(
+        pos2(rect.left() + 8.0 * scale, rect.center().y - glass / 2.0),
+        vec2(glass, glass),
+    );
+    let ring_r = glass * 0.36;
+    let centre = at.min + vec2(ring_r + 0.75, ring_r + 0.75);
+    let stroke = Stroke::new(1.3 * scale, look.dim);
+    painter.circle_stroke(centre, ring_r, stroke);
+    let d = std::f32::consts::FRAC_1_SQRT_2;
+    painter.line_segment(
+        [centre + vec2(d, d) * ring_r, at.max - vec2(0.75, 0.75)],
+        Stroke::new(1.6 * scale, look.dim),
+    );
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::SearchInput, enabled, name));
+    response
+}
+
+/// AppKit's small spinner (16 points): eight spokes, the brightest turning once a second.
+/// `turning` false draws it standing still.
+pub fn spinner(ui: &mut Ui, name: &str, turning: bool) -> Response {
+    let side = 16.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, name));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let look = Look::from(ui);
+    // Measured from AppKit's still spinner, clockwise from the top: the same in both looks.
+    const ALPHAS: [f32; 8] = [0.28, 0.03, 0.07, 0.12, 0.15, 0.15, 0.21, 0.29];
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let step = if turning {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(125));
+        (ui.input(|i| i.time) * 8.0) as usize % 8
+    } else {
+        0
+    };
+    let painter = &crisp(ui);
+    let centre = rect.center();
+    for (i, alpha) in ALPHAS.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let angle = std::f32::consts::TAU * ((i + step) % 8) as f32 / 8.0;
+        let dir = vec2(angle.sin(), -angle.cos());
+        painter.line_segment(
+            [centre + dir * 4.1, centre + dir * 7.0],
+            Stroke::new(1.9, tone(&look, *alpha)),
+        );
+    }
+    response
+}
+
+/// What a path item's icon shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathIcon {
+    Folder,
+    Drive,
+    File,
+    /// The ellipsis standing for folders left out: no icon.
+    None,
+}
+
+/// One item of a path: its icon and title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathItem {
+    pub icon: PathIcon,
+    pub title: String,
+}
+
+/// The longest title a path item shows; a longer one is cut in its middle, its extension kept.
+const PATH_TITLE_MOST: usize = 20;
+
+/// `title` cut in its middle to [`PATH_TITLE_MOST`] characters, its extension (up to eight
+/// letters) kept, as the macOS app shortens a path item.
+pub fn path_title(title: &str) -> String {
+    fn cut(text: &str, limit: usize) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= limit || limit <= 2 {
+            return text.to_owned();
+        }
+        let head = (limit - 1) / 2;
+        let tail = limit - 1 - head;
+        let mut out: String = chars.iter().take(head).collect();
+        out.push('\u{2026}');
+        out.extend(chars.iter().skip(chars.len() - tail));
+        out
+    }
+    if title.chars().count() <= PATH_TITLE_MOST {
+        return title.to_owned();
+    }
+    match title.rsplit_once('.') {
+        Some((base, ext)) if !ext.is_empty() && ext.chars().count() <= 8 && !base.is_empty() => {
+            let room = PATH_TITLE_MOST.saturating_sub(ext.chars().count() + 1);
+            format!("{}.{ext}", cut(base, room))
+        }
+        _ => cut(title, PATH_TITLE_MOST),
+    }
+}
+
+/// The items a path shows in `width` when the whole does not fit: the first and the last, an
+/// ellipsis for the middle and as many of the items just before the last as fit, as the macOS
+/// app's Target path does. `widths` are the items' widths; gives the indices to show, `None`
+/// standing for the ellipsis.
+pub fn path_fit(widths: &[f32], ellipsis: f32, width: f32) -> Vec<Option<usize>> {
+    let all: Vec<Option<usize>> = (0..widths.len()).map(Some).collect();
+    if widths.iter().sum::<f32>() <= width || widths.len() <= 2 {
+        return all;
+    }
+    let (Some(first), Some(last)) = (widths.first(), widths.last()) else {
+        return all;
+    };
+    let mut head = true;
+    let mut used = first + last + ellipsis;
+    if used > width {
+        head = false;
+        used -= first;
+    }
+    let mut tail = 0;
+    let mut index = widths.len() - 2;
+    while index >= 1 {
+        let Some(w) = widths.get(index) else { break };
+        if used + w > width {
+            break;
+        }
+        used += w;
+        tail += 1;
+        index -= 1;
+    }
+    let mut shown = Vec::new();
+    if head {
+        shown.push(Some(0));
+    }
+    shown.push(None);
+    shown.extend((widths.len() - 1 - tail..widths.len()).map(Some));
+    shown
+}
+
+/// A file's path as the inspector's Target shows it: in a thin box 20 points high,
+/// each item its icon, title and a chevron. A path too long for `width` gives up its middle.
+pub fn path_control(ui: &mut Ui, items: &[PathItem], width: f32, name: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, PATH_HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    let value = items
+        .iter()
+        .map(|i| i.title.as_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::Label, enabled, name);
+        info.value = None;
+        info.current_text_value = Some(value.clone());
+        info
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let look = Look::from(ui);
+    let painter = &crisp(ui);
+    let fill = if look.dark {
+        Color32::from_white_alpha(20)
+    } else {
+        look.well
+    };
+    painter.rect_filled(rect, rounded(3.0), fill);
+    painter.rect_stroke(
+        rect,
+        rounded(3.0),
+        Stroke::new(1.0, look.faint),
+        StrokeKind::Inside,
+    );
+    let titles: Vec<String> = items.iter().map(|i| path_title(&i.title)).collect();
+    // The macOS app measures its items in the control's small font though AppKit draws them in
+    // the regular one, so it decides what to leave out by that measure; this keeps to it.
+    let item_width = |t: &str| text_width(ui, t, Size::Small).ceil() + PATH_ITEM_EXTRA;
+    let widths: Vec<f32> = titles.iter().map(|t| item_width(t)).collect();
+    let room = rect.width() - 2.0 * PATH_MARGIN;
+    let shown = path_fit(&widths, item_width("\u{2026}"), room);
+    let painter = painter.with_clip_rect(rect.shrink(1.0));
+    let baseline = rect.top() + PATH_BASELINE;
+    let mut x = rect.left() + PATH_MARGIN + PATH_LEAD;
+    let ink = if enabled { look.dim } else { look.faint };
+    for (n, at) in shown.iter().enumerate() {
+        let (icon, title) = match at {
+            Some(i) => (
+                items.get(*i).map_or(PathIcon::None, |item| item.icon),
+                titles.get(*i).map_or("", String::as_str),
+            ),
+            None => (PathIcon::None, "\u{2026}"),
+        };
+        if icon != PathIcon::None {
+            let r = Rect::from_min_size(pos2(x, rect.center().y - 8.0), vec2(16.0, 16.0));
+            path_icon(&painter, r, icon, &look);
+            x += 16.0 + 4.0;
+        }
+        let drawn = text_on_baseline(
+            &painter,
+            pos2(x, baseline),
+            Align::Min,
+            title,
+            font(Size::Regular),
+            ink,
+        );
+        x = drawn.right() + 6.0;
+        if n + 1 < shown.len() {
+            let c = pos2(x + 0.75, rect.center().y);
+            painter.line_segment(
+                [c + vec2(-1.0, -3.0), c + vec2(1.0, 0.0)],
+                Stroke::new(1.2, ink),
+            );
+            painter.line_segment(
+                [c + vec2(1.0, 0.0), c + vec2(-1.0, 3.0)],
+                Stroke::new(1.2, ink),
+            );
+            x += 3.5 + 6.0;
+        }
+    }
+    response
+}
+
+/// The path box's height, the room inside its edge, and each item's room beyond its title: the
+/// icon (16), the gap after it (4), before and after the chevron (6 and 6), the chevron (3.5),
+/// and a little more the Mac's control keeps.
+const PATH_HEIGHT: f32 = 20.0;
+const PATH_MARGIN: f32 = 2.0;
+const PATH_LEAD: f32 = 7.0;
+const PATH_ITEM_EXTRA: f32 = 40.0;
+const PATH_BASELINE: f32 = 14.5;
+
+/// A path item's icon: our own plain drawings of a folder, a drive and a page.
+fn path_icon(painter: &egui::Painter, r: Rect, icon: PathIcon, look: &Look) {
+    let edge = Stroke::new(1.0, tone(look, 0.25));
+    match icon {
+        PathIcon::Folder => {
+            let blue = Color32::from_rgb(100, 180, 235);
+            let tab = Rect::from_min_size(r.min + vec2(1.0, 2.5), vec2(6.5, 3.0));
+            painter.rect_filled(tab, rounded(1.0), blue.gamma_multiply(0.85));
+            let body = Rect::from_min_max(r.min + vec2(1.0, 4.0), r.max - vec2(1.0, 2.5));
+            painter.rect_filled(body, rounded(1.5), blue);
+        }
+        PathIcon::Drive => {
+            let body = Rect::from_min_max(r.min + vec2(1.5, 3.0), r.max - vec2(1.5, 3.0));
+            painter.rect_filled(body, rounded(2.0), Color32::from_gray(190));
+            painter.rect_stroke(body, rounded(2.0), edge, StrokeKind::Inside);
+        }
+        PathIcon::File => {
+            let page = Rect::from_min_max(r.min + vec2(3.0, 1.0), r.max - vec2(3.0, 1.0));
+            let fold = 3.5;
+            let points = vec![
+                page.left_top(),
+                pos2(page.right() - fold, page.top()),
+                pos2(page.right(), page.top() + fold),
+                page.right_bottom(),
+                page.left_bottom(),
+            ];
+            painter.add(Shape::convex_polygon(
+                points.clone(),
+                Color32::from_gray(250),
+                edge,
+            ));
+            painter.line_segment(
+                [
+                    pos2(page.right() - fold, page.top()),
+                    pos2(page.right() - fold, page.top() + fold),
+                ],
+                edge,
+            );
+            painter.line_segment(
+                [
+                    pos2(page.right() - fold, page.top() + fold),
+                    pos2(page.right(), page.top() + fold),
+                ],
+                edge,
+            );
+        }
+        PathIcon::None => {}
+    }
 }
 
 /// AppKit's stepper: two arrows on one face, 20 by 26 points. Returns +1, -1 or 0.
@@ -913,7 +1317,7 @@ pub fn stepper(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, name: 
     let down = ui.interact(bottom, id.with("down"), Sense::click());
     up.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{name} +")));
     down.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{name} −")));
-    let painter = ui.painter();
+    let painter = &crisp(ui);
     let base = if enabled {
         State::Normal
     } else {
@@ -989,7 +1393,7 @@ pub fn slider(ui: &mut Ui, value: &mut f32, width: f32, name: &str) -> Response 
         info
     });
     let look = Look::from(ui);
-    let painter = ui.painter();
+    let painter = &crisp(ui);
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
     painter.rect_filled(
         track,
@@ -1044,7 +1448,7 @@ pub fn disclosure(ui: &mut Ui, open: bool, name: &str) -> Response {
             pos2(c.x - s / 2.0, c.y + s),
         ]
     };
-    ui.painter().add(Shape::line(
+    crisp(ui).add(Shape::line(
         points,
         Stroke::new(1.5, if enabled { look.dim } else { look.faint }),
     ));
@@ -1058,7 +1462,7 @@ pub fn colour_well(ui: &mut Ui, colour: Color32, name: &str) -> Response {
     response.widget_info(|| WidgetInfo::labeled(Role::ColorWell, enabled, name));
     let look = Look::from(ui);
     let state = State::of(ui, &response);
-    let painter = ui.painter();
+    let painter = &crisp(ui);
     painter.rect_filled(rect, rounded(12.0), face(&look, state));
     let swatch = rect.shrink(3.0);
     painter.rect_filled(swatch, rounded(swatch.height() / 2.0), colour);
@@ -1069,32 +1473,87 @@ pub fn colour_well(ui: &mut Ui, colour: Color32, name: &str) -> Response {
 pub fn separator(ui: &mut Ui, width: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
     let look = Look::from(ui);
-    ui.painter().rect_filled(rect, 0, look.line);
+    crisp(ui).rect_filled(rect, 0, look.line);
     response
 }
 
-/// A table header cell: its title in the small system font, a short line at its right.
-pub fn header_cell(painter: &egui::Painter, cell: Rect, title: &str, look: &Look, last: bool) {
-    painter.text(
-        pos2(cell.left() + 8.0, cell.center().y),
-        Align2::LEFT_CENTER,
+/// Draws `text` with its baseline at `at.y`, aligned to `at.x` as `align` says, and gives
+/// the rect it takes. Measured from a Mac picture, a baseline places text exactly where the
+/// top of a galley does not: a galley's height and baseline are whole points, AppKit's not.
+pub fn text_on_baseline(
+    painter: &egui::Painter,
+    at: Pos2,
+    align: Align,
+    text: &str,
+    font: FontId,
+    colour: Color32,
+) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, colour);
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|r| r.row.glyphs.first())
+        .map_or(galley.size().y * 0.8, |g| g.pos.y);
+    let x = match align {
+        Align::Min => at.x,
+        Align::Center => at.x - galley.size().x / 2.0,
+        Align::Max => at.x - galley.size().x,
+    };
+    let rect = Rect::from_min_size(pos2(x, at.y - baseline), galley.size());
+    painter.galley(rect.min, galley, colour);
+    rect
+}
+
+/// An AppKit table's columns (the full-width style): the first starts [`TABLE_LEAD`] in from
+/// the table's left, and each next one [`CELL_SPACING`] after the one before. Gives each
+/// column's left and right.
+pub fn table_columns(left: f32, widths: &[f32]) -> Vec<(f32, f32)> {
+    let mut x = left + TABLE_LEAD;
+    widths
+        .iter()
+        .map(|w| {
+            let column = (x, x + w);
+            x += w + CELL_SPACING;
+            column
+        })
+        .collect()
+}
+
+/// Where a table's first column starts, and the room between two columns.
+pub const TABLE_LEAD: f32 = 8.0;
+pub const CELL_SPACING: f32 = 17.0;
+
+/// A table header cell over the column from `left` to `right` in a header `top` down: its
+/// title in the small system font from the column's left, on AppKit's baseline, and, unless it is
+/// the last, the short line AppKit draws in the spacing after it.
+pub fn header_cell(
+    painter: &egui::Painter,
+    top: f32,
+    (left, right): (f32, f32),
+    title: &str,
+    look: &Look,
+    last: bool,
+) {
+    text_on_baseline(
+        painter,
+        pos2(left, top + HEADER_BASELINE),
+        Align::Min,
         title,
-        font(Size::Regular),
+        font(Size::Small),
         look.text,
     );
     if !last {
+        let x = right + 6.5;
         painter.line_segment(
-            [
-                pos2(cell.right() - 0.5, cell.top() + 6.0),
-                pos2(cell.right() - 0.5, cell.bottom() - 6.0),
-            ],
+            [pos2(x, top + 6.0), pos2(x, top + 21.5)],
             Stroke::new(1.0, look.line),
         );
     }
 }
 
-/// The height AppKit gives a table header.
+/// The height AppKit gives a table header, and its title's baseline.
 pub const HEADER_HEIGHT: f32 = 28.0;
+pub const HEADER_BASELINE: f32 = 18.25;
 
 /// A row's background: banded, or the selection in the front window or behind.
 pub fn row_fill(look: &Look, index: usize, selected: bool, front: bool) -> Color32 {
@@ -1156,5 +1615,44 @@ mod tests {
         };
         assert!((both(&light) - 205.0).abs() <= 1.0);
         assert!((both(&dark) - 74.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn a_long_path_title_is_cut_in_its_middle_keeping_its_extension() {
+        assert_eq!(path_title("a.wav"), "a.wav");
+        assert_eq!(path_title("abcdefghijklmnopqrst"), "abcdefghijklmnopqrst");
+        let cut = path_title("a very long recording of the overture.wav");
+        assert_eq!(cut, "a very \u{2026}overture.wav");
+        assert_eq!(cut.chars().count(), 20);
+        // No extension, or one too long to be one: cut as a whole.
+        assert_eq!(
+            path_title("abcdefghijklmnopqrstuvwxyz"),
+            "abcdefghi\u{2026}qrstuvwxyz"
+        );
+        assert_eq!(
+            path_title("abcdefghijk.lmnopqrstuvwxyz").chars().count(),
+            20
+        );
+    }
+
+    #[test]
+    fn a_path_too_long_gives_up_its_middle_folders_first() {
+        let widths = [50.0, 60.0, 70.0, 80.0, 90.0];
+        let all: Vec<Option<usize>> = (0..5).map(Some).collect();
+        assert_eq!(path_fit(&widths, 30.0, 350.0), all);
+        // The first and the file stay, then the folders nearest the file as room allows.
+        assert_eq!(
+            path_fit(&widths, 30.0, 260.0),
+            vec![Some(0), None, Some(3), Some(4)]
+        );
+        assert_eq!(path_fit(&widths, 30.0, 180.0), vec![Some(0), None, Some(4)]);
+        // With no room for the first, only the ellipsis and the file.
+        assert_eq!(path_fit(&widths, 30.0, 100.0), vec![None, Some(4)]);
+        // Two items are never cut.
+        assert_eq!(
+            path_fit(&[200.0, 200.0], 30.0, 50.0),
+            vec![Some(0), Some(1)]
+        );
+        assert_eq!(path_fit(&[], 30.0, 50.0), Vec::<Option<usize>>::new());
     }
 }

@@ -110,9 +110,7 @@ fn borderless(ui: &mut Ui, f: Rect) -> Response {
 fn roundrect(ui: &mut Ui, f: Rect) -> Response {
     Button::new("Edit")
         .bezel(Bezel::RoundRect)
-        .size(Size::Small)
         .width(f.width())
-        .height(f.height())
         .show(ui)
 }
 fn inline(ui: &mut Ui, f: Rect) -> Response {
@@ -146,10 +144,9 @@ fn toolbar_segments(ui: &mut Ui, f: Rect) -> Response {
     segments(ui, "tools", &parts, None, Size::Regular, Some(w));
     ui.response()
 }
-fn select_segments(ui: &mut Ui, f: Rect) -> Response {
+fn select_segments(ui: &mut Ui, _: Rect) -> Response {
     let parts = [Segment::text("Edit"), Segment::text("Show")];
-    let w = (f.width() - 1.0) / 2.0;
-    segments(ui, "mode", &parts, Some(0), Size::Regular, Some(w));
+    segments(ui, "mode", &parts, Some(0), Size::Regular, None);
     ui.response()
 }
 fn popup_regular(ui: &mut Ui, f: Rect) -> Response {
@@ -194,6 +191,43 @@ fn field_with(ui: &mut Ui, f: Rect, text: &str, hint: &str, size: Size) -> Respo
     let r = controls::field(ui, &mut value, f.width(), size, "Time", hint);
     ui.data_mut(|d| d.insert_temp(id, value));
     r
+}
+fn small_square(ui: &mut Ui, f: Rect) -> Response {
+    Button::new("M")
+        .bezel(Bezel::SmallSquare)
+        .width(f.width())
+        .height(f.height())
+        .show(ui)
+}
+fn small_square_on(ui: &mut Ui, f: Rect) -> Response {
+    Button::new("M")
+        .bezel(Bezel::SmallSquare)
+        .on(true)
+        .width(f.width())
+        .height(f.height())
+        .show(ui)
+}
+fn help(ui: &mut Ui, _: Rect) -> Response {
+    Button::new("Help").bezel(Bezel::Help).show(ui)
+}
+fn search_field(ui: &mut Ui, f: Rect) -> Response {
+    let mut text = String::new();
+    controls::search(ui, &mut text, f.width(), Size::Regular, "Search", "Search")
+}
+fn spinner(ui: &mut Ui, _: Rect) -> Response {
+    controls::spinner(ui, "Starting", false)
+}
+fn path(ui: &mut Ui, f: Rect) -> Response {
+    let item = |icon, title: &str| controls::PathItem {
+        icon,
+        title: title.to_owned(),
+    };
+    let items = [
+        item(controls::PathIcon::Folder, "Show"),
+        item(controls::PathIcon::Folder, "media"),
+        item(controls::PathIcon::File, "a.wav"),
+    ];
+    controls::path_control(ui, &items, f.width(), "Target")
 }
 fn field(ui: &mut Ui, f: Rect) -> Response {
     field_with(ui, f, "00:00.000", "", Size::Regular)
@@ -242,15 +276,17 @@ fn line(ui: &mut Ui, f: Rect) -> Response {
 }
 fn label_at(ui: &mut Ui, size: f32, secondary: bool) -> Response {
     let look = Look::from(ui);
-    ui.label(
-        egui::RichText::new(if size > 20.0 {
-            "1 · Intro"
-        } else {
-            "Pre-Wait 00:00.00"
-        })
-        .size(size)
-        .color(if secondary { look.dim } else { look.text }),
-    )
+    let (text, font) = if size > 20.0 {
+        ("1 · Intro", theme::display(size))
+    } else {
+        ("Pre-Wait 00:00.00", egui::FontId::proportional(size))
+    };
+    let colour = if secondary {
+        look.label_dim
+    } else {
+        look.label
+    };
+    controls::label(ui, text, font, colour, None)
 }
 fn label_13(ui: &mut Ui, _: Rect) -> Response {
     label_at(ui, 13.0, false)
@@ -270,52 +306,46 @@ fn label_22(ui: &mut Ui, _: Rect) -> Response {
 fn table_with(ui: &mut Ui, f: Rect, selected: Option<usize>) -> Response {
     let look = Look::from(ui);
     let painter = ui.painter().clone();
-    let header = Rect::from_min_size(f.min, vec2(f.width(), controls::HEADER_HEIGHT));
-    let split = header.left() + 85.0;
-    controls::header_cell(
-        &painter,
-        Rect::from_min_max(header.min, pos2(split, header.bottom())),
-        "Number",
-        &look,
-        false,
-    );
-    controls::header_cell(
-        &painter,
-        Rect::from_min_max(pos2(split, header.top()), header.max),
-        "Name",
-        &look,
-        true,
-    );
+    // The twin's table: columns of 70 and 180 points, rows of 20, each cell a label 2 points in
+    // and 1 down.
+    let columns = controls::table_columns(f.left(), &[70.0, 180.0]);
+    for (i, (column, title)) in columns.iter().zip(["Number", "Name"]).enumerate() {
+        controls::header_cell(&painter, f.top(), *column, title, &look, i == 1);
+    }
+    let header_bottom = f.top() + controls::HEADER_HEIGHT;
     painter.line_segment(
         [
-            pos2(header.left(), header.bottom() - 0.5),
-            pos2(header.right(), header.bottom() - 0.5),
+            pos2(f.left(), header_bottom - 0.5),
+            pos2(f.right(), header_bottom - 0.5),
         ],
         egui::Stroke::new(1.0, look.line),
     );
     for i in 0..4 {
         let row = Rect::from_min_size(
-            pos2(f.left(), header.bottom() + 20.0 * i as f32),
+            pos2(f.left(), header_bottom + 20.0 * i as f32),
             vec2(f.width(), 20.0),
         );
         let chosen = selected == Some(i);
         painter.rect_filled(row, 0, controls::row_fill(&look, i, chosen, true));
-        let ink = if chosen { look.on_selection } else { look.text };
+        let ink = if chosen {
+            look.on_selection
+        } else {
+            look.label
+        };
         let font = controls::font(Size::Regular);
-        painter.text(
-            pos2(row.left() + 10.0, row.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!("{}", i + 1),
-            font.clone(),
-            ink,
-        );
-        painter.text(
-            pos2(split + 2.0, row.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!("Row {}", i + 1),
-            font,
-            ink,
-        );
+        for (column, text) in columns
+            .iter()
+            .zip([format!("{}", i + 1), format!("Row {}", i + 1)])
+        {
+            controls::text_on_baseline(
+                &painter,
+                pos2(column.0 + 2.0, row.top() + 1.0 + 12.57),
+                Align::Min,
+                &text,
+                font.clone(),
+                ink,
+            );
+        }
     }
     ui.allocate_rect(f, egui::Sense::hover())
 }
@@ -349,10 +379,11 @@ fn samples() -> Vec<Sample> {
     let wide = at(10.0, 8.0, 120.0, 24.0);
     let small = at(10.0, 10.0, 100.0, 20.0);
     let icon = at(10.0, 8.0, 36.0, 24.0);
-    let toolbar = at(10.0, 6.0, 110.0, 24.0);
+    // Where AppKit draws each control's bezel in the twin's frame, which is what it lays out.
+    let toolbar = at(13.0, 6.0, 104.0, 24.0);
     let pair = at(10.0, 8.0, 110.0, 24.0);
-    let pop = at(10.0, 8.0, 160.0, 24.0);
-    let text = at(10.0, 8.0, 160.0, 24.0);
+    let pop = at(10.0, 9.0, 160.0, 24.0);
+    let text = at(9.0, 8.0, 162.0, 24.0);
     let tick = at(10.0, 10.0, 140.0, 18.0);
     vec![
         sample("push", [140.0, 40.0], wide, push),
@@ -371,7 +402,7 @@ fn samples() -> Vec<Sample> {
         sample(
             "roundrect",
             [140.0, 40.0],
-            at(10.0, 10.0, 100.0, 20.0),
+            at(10.0, 8.0, 100.0, 24.0),
             roundrect,
         ),
         sample("inline", [140.0, 40.0], at(10.0, 11.0, 60.0, 18.0), inline),
@@ -381,6 +412,27 @@ fn samples() -> Vec<Sample> {
             at(10.0, 10.0, 44.0, 44.0),
             regular_square,
         ),
+        sample(
+            "smallsquare",
+            [60.0, 40.0],
+            at(10.0, 10.0, 24.0, 20.0),
+            small_square,
+        ),
+        sample(
+            "smallsquare-on",
+            [60.0, 40.0],
+            at(10.0, 10.0, 24.0, 20.0),
+            small_square_on,
+        ),
+        sample("help", [60.0, 40.0], at(11.0, 8.0, 24.0, 24.0), help),
+        sample(
+            "search",
+            [180.0, 40.0],
+            at(9.0, 7.0, 162.0, 26.0),
+            search_field,
+        ),
+        sample("spinner", [40.0, 40.0], at(12.0, 12.0, 16.0, 16.0), spinner),
+        sample("path", [300.0, 40.0], at(10.0, 10.0, 280.0, 20.0), path),
         sample(
             "disclosure-closed",
             [40.0, 30.0],
@@ -417,7 +469,7 @@ fn samples() -> Vec<Sample> {
         sample(
             "popup-small",
             [180.0, 40.0],
-            at(10.0, 10.0, 140.0, 20.0),
+            at(10.0, 11.0, 140.0, 20.0),
             popup_small,
         ),
         sample(
@@ -428,12 +480,18 @@ fn samples() -> Vec<Sample> {
         ),
         sample("field", [180.0, 40.0], text, field),
         sample("field-placeholder", [180.0, 40.0], text, field_placeholder),
+        sample(
+            "segments-textured-select",
+            [140.0, 40.0],
+            pair,
+            select_segments,
+        ),
         sample("field-focused", [180.0, 40.0], text, field).focused(),
         sample("field-disabled", [180.0, 40.0], text, field_disabled).disabled(),
         sample(
             "field-small",
             [180.0, 40.0],
-            at(10.0, 9.0, 160.0, 21.0),
+            at(9.0, 9.0, 162.0, 21.0),
             field_small,
         ),
         sample("check-off", [160.0, 38.0], tick, check_off),
@@ -461,13 +519,13 @@ fn samples() -> Vec<Sample> {
         sample(
             "slider",
             [180.0, 40.0],
-            at(10.0, 9.0, 160.0, 21.0),
+            at(10.0, 10.0, 160.0, 21.0),
             the_slider,
         ),
         sample(
             "slider-disabled",
             [180.0, 40.0],
-            at(10.0, 9.0, 160.0, 21.0),
+            at(10.0, 10.0, 160.0, 21.0),
             the_slider,
         )
         .disabled(),
@@ -476,7 +534,7 @@ fn samples() -> Vec<Sample> {
         sample(
             "label-13",
             [200.0, 30.0],
-            at(10.0, 7.0, 180.0, 17.0),
+            at(10.0, 6.0, 180.0, 17.0),
             label_13,
         ),
         sample(
@@ -488,13 +546,13 @@ fn samples() -> Vec<Sample> {
         sample(
             "label-9",
             [200.0, 30.0],
-            at(10.0, 8.0, 180.0, 12.0),
+            at(10.0, 10.0, 180.0, 12.0),
             label_9,
         ),
         sample(
             "label-secondary",
             [200.0, 30.0],
-            at(10.0, 7.0, 180.0, 17.0),
+            at(10.0, 6.0, 180.0, 17.0),
             label_secondary,
         ),
         sample(
@@ -521,9 +579,15 @@ fn draw(s: &Sample, ui: &mut Ui) -> Response {
         0,
         look.window,
     );
+    // A label's text starts at its frame's top, as an AppKit label's; a control is centred.
+    let align = if s.name.starts_with("label") {
+        Align::Min
+    } else {
+        Align::Center
+    };
     let builder = UiBuilder::new()
         .max_rect(s.frame)
-        .layout(Layout::left_to_right(Align::Center));
+        .layout(Layout::left_to_right(align));
     let draw = s.draw;
     let frame = s.frame;
     let enabled = s.enabled;
