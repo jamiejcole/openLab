@@ -15,6 +15,8 @@ pub const GAP: f64 = 0.002;
 /// How near a press must be to a point to take it.
 const GRAB: f32 = 6.0;
 pub const YELLOW: Color32 = Color32::from_rgb(240, 220, 40);
+/// A custom shape's guide line through its points.
+pub const GUIDE: Color32 = Color32::from_rgb(110, 110, 220);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -23,6 +25,21 @@ pub enum Phase {
     Ended,
     /// A change in one go.
     Once,
+}
+
+/// `shape` ready to draw on the rising graph or the falling one: its fixed ends at the bottom
+/// left and top right, or at the top left and bottom right.
+pub fn eval(shape: &CurveShape, rising: bool) -> ShapeEval {
+    let mut eval = ShapeEval::rising(shape);
+    if !rising {
+        if let Some(v) = eval.vs.first_mut() {
+            *v = 1.0;
+        }
+        if let Some(v) = eval.vs.last_mut() {
+            *v = 0.0;
+        }
+    }
+    eval
 }
 
 pub fn has_points(kind: CurveType) -> bool {
@@ -256,15 +273,14 @@ impl Graph<'_> {
                 .chain(shape.points.iter().map(|p| at(p.t, p.v)))
                 .chain(std::iter::once(at(1.0, end)))
                 .collect();
-            let guide = Color32::from_rgb(110, 110, 220);
             painter.extend(Shape::dashed_line(
                 &knots,
-                Stroke::new(1.0, guide),
+                Stroke::new(1.0, GUIDE),
                 3.0,
                 3.0,
             ));
         }
-        let eval = ShapeEval::rising(shape);
+        let eval = eval(shape, self.rising);
         let steps = (rect.width() as usize).max(2);
         let line: Vec<Pos2> = (0..=steps)
             .map(|i| {

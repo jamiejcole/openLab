@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use openlab_core::protocol::{WAVEFORM_PEAK_SCALE, WaveformData};
 use openlab_core::{
-    BuiltInFadeShape, CurvePoint, CurveShape, CurveType, FadeCueCurve, PlayCount, ShapeEval,
+    BuiltInFadeShape, CurvePoint, CurveType, FadeCueCurve, FadeCurve, PlayCount,
 };
 
 use super::curve;
@@ -20,8 +20,9 @@ use crate::slices::{Change, MIN_LENGTH, Seen, round_ms};
 const RULER: f32 = 18.0;
 /// The trim handles' flags: this wide in the ruler.
 const HANDLE: f32 = 8.0;
-/// The band along the bottom where each slice's count is drawn.
+/// The band along the bottom where each slice's count is drawn, and each count's width there.
 const COUNT_BAND: f32 = 16.0;
+pub const COUNT_WIDTH: f32 = 50.0;
 /// Where the fades' envelope runs: inside the waves by this much at the top and bottom.
 const FADE_INSET: f32 = 3.0;
 const GRAB: f32 = 5.0;
@@ -165,8 +166,14 @@ impl Wave<'_> {
         ))
     }
 
+    /// An Audio cue's built-in fades' own shape: the one stored, or straight lines while none
+    /// is and the fades take the linear curve, so a point can be put on them.
     fn shape(&self) -> Option<BuiltInFadeShape> {
-        self.seen.shape.clone().flatten()
+        match self.seen.shape.as_ref()? {
+            Some(shape) => Some(shape.clone()),
+            None if self.seen.fade_in.curve == FadeCurve::Linear => Some(crate::slices::straight()),
+            None => None,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -213,6 +220,8 @@ impl Wave<'_> {
                     to: m.time,
                     out: false,
                 })
+            } else if self.count_at(origin, waves, x).is_some() {
+                None
             } else {
                 let t = t_at(origin.x).max(0.0);
                 Some(Drag::Section(t, t))
@@ -248,7 +257,10 @@ impl Wave<'_> {
                         let span = (right - left).max(1e-6);
                         let p = CurvePoint {
                             t: (t_at(pointer.x) - left) / span,
-                            v: f64::from((waves.bottom() - pointer.y) / waves.height().max(1.0)),
+                            v: f64::from(
+                                (waves.bottom() - FADE_INSET - pointer.y)
+                                    / (waves.height() - 2.0 * FADE_INSET).max(1.0),
+                            ),
                         };
                         if let Some(moved) = curve::moving(*index, p, points) {
                             *points = moved;
@@ -268,10 +280,12 @@ impl Wave<'_> {
         {
             response.request_focus();
             let t = round_ms(t_at(pointer.x).max(0.0));
-            if (response.double_clicked() || response.triple_clicked())
-                && pointer.y > waves.bottom() - COUNT_BAND
-            {
-                events.push(Event::Count(self.slice_at(t)));
+            // A press on a slice's count is for typing it (a double-click): it neither moves
+            // the cue nor places the line.
+            if let Some(which) = self.count_at(pointer, waves, x) {
+                if response.double_clicked() || response.triple_clicked() {
+                    events.push(Event::Count(which));
+                }
             } else {
                 let marks = Marks {
                     insertion: Some(t),
@@ -311,8 +325,67 @@ impl Wave<'_> {
     }
 
     /// The marker of the slice at `t`, `None` for the last slice.
-    fn slice_at(&self, t: f64) -> Option<f64> {
-        self.seen.slices.iter().find(|m| m.time > t).map(|m| m.time)
+    /// Each slice's start and end, and the marker that ends it (`None` for the last); none
+    /// without markers, as there are no counts to show.
+    fn slices(&self) -> Vec<(f64, f64, Option<f64>)> {
+        let seen = self.seen;
+        let Some(end) = seen.end_or(self.file) else {
+            return Vec::new();
+        };
+        if seen.slices.is_empty() {
+            return Vec::new();
+        }
+        let mut from = seen.start;
+        let mut out: Vec<_> = seen
+            .slices
+            .iter()
+            .map(|m| {
+                let slice = (from, m.time, Some(m.time));
+                from = m.time;
+                slice
+            })
+            .collect();
+        out.push((from, end, None));
+        out
+    }
+
+    /// Where the count of the slice `which` names is drawn, centred over the part of the slice
+    /// in view along the bottom of the waves.
+    fn count_box(
+        &self,
+        waves: Rect,
+        x: &dyn Fn(f64) -> f32,
+        (from, to): (f64, f64),
+    ) -> Rect {
+        let mid = (x(from).max(waves.left()) + x(to).min(waves.right())) / 2.0;
+        Rect::from_center_size(
+            pos2(mid, waves.bottom() - COUNT_BAND / 2.0),
+            vec2(COUNT_WIDTH, COUNT_BAND),
+        )
+    }
+
+    /// The slice whose drawn count is under `at`.
+    fn count_at(&self, at: Pos2, waves: Rect, x: &dyn Fn(f64) -> f32) -> Option<Option<f64>> {
+        self.slices()
+            .into_iter()
+            .find(|(from, to, _)| self.count_box(waves, x, (*from, *to)).contains(at))
+            .map(|(.., which)| which)
+    }
+
+    /// Where the count of the slice ended by `which` is drawn in the picture drawn in `rect`.
+    pub fn count_rect(&self, rect: Rect, which: Option<f64>) -> Option<Rect> {
+        let (a, b) = self.view()?;
+        let waves = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), rect.max);
+        let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
+        let (from, to, _) = self
+            .slices()
+            .into_iter()
+            .find(|(.., w)| match (w, which) {
+                (Some(t), Some(u)) => (t - u).abs() < 1e-9,
+                (None, None) => true,
+                _ => false,
+            })?;
+        Some(self.count_box(waves, &x, (from, to)))
     }
 
     /// A point of a hand-drawn fade under the pointer.
@@ -326,10 +399,11 @@ impl Wave<'_> {
             if right - left <= 0.0 {
                 continue;
             }
+            let area = waves.shrink2(vec2(0.0, FADE_INSET));
             let place = |p: &CurvePoint| {
                 pos2(
                     x(left + p.t * (right - left)),
-                    waves.bottom() - p.v as f32 * waves.height(),
+                    area.bottom() - p.v as f32 * area.height(),
                 )
             };
             if let Some(index) = side
@@ -343,13 +417,12 @@ impl Wave<'_> {
                     index,
                 });
             }
-            // A press on a custom curve adds a point there.
+            // A press on the line adds a point there.
             let t = (f64::from(at.x - x(left)) / f64::from(x(right) - x(left))).clamp(0.0, 1.0);
-            let drawn = ShapeEval::rising(side).drawn(rising, t);
-            let y = waves.bottom() - drawn as f32 * waves.height();
+            let drawn = curve::eval(side, rising).drawn(rising, t);
+            let y = area.bottom() - drawn as f32 * area.height();
             let on_line = (y - at.y).abs() <= GRAB + 2.0 && at.x > x(left) && at.x < x(right);
-            if custom(side)
-                && on_line
+            if on_line
                 && let Some((points, index)) =
                     curve::adding(CurvePoint { t, v: drawn }, &side.points)
             {
@@ -686,6 +759,13 @@ impl Wave<'_> {
         let yellow = YELLOW;
         let area = waves.shrink2(vec2(0.0, FADE_INSET));
         let at = |t: f64, v: f64| pos2(x(t), area.bottom() - v as f32 * area.height());
+        // Full level between the fades.
+        if fade_out >= fade_in {
+            painter.line_segment(
+                [at(fade_in, 1.0), at(fade_out, 1.0)],
+                Stroke::new(1.5, yellow),
+            );
+        }
         for (rising, side, left, right) in [
             (true, &shape.0, from, fade_in),
             (false, &shape.1, fade_out, to),
@@ -699,7 +779,7 @@ impl Wave<'_> {
             if right - left <= 0.0 {
                 continue;
             }
-            let eval = ShapeEval::rising(side);
+            let eval = curve::eval(side, rising);
             let steps = ((x(right) - x(left)).abs() as usize).clamp(2, 400);
             let line: Vec<Pos2> = (0..=steps)
                 .map(|i| {
@@ -707,6 +787,20 @@ impl Wave<'_> {
                     at(left + u * (right - left), eval.drawn(rising, u))
                 })
                 .collect();
+            // A custom shape's guide: straight from point to point, which the curve passes near.
+            if side.kind == CurveType::Custom {
+                let (first, last) = if rising { (0.0, 1.0) } else { (1.0, 0.0) };
+                let knots: Vec<Pos2> = std::iter::once(at(left, first))
+                    .chain(side.points.iter().map(|p| at(left + p.t * (right - left), p.v)))
+                    .chain(std::iter::once(at(right, last)))
+                    .collect();
+                painter.extend(Shape::dashed_line(
+                    &knots,
+                    Stroke::new(1.0, curve::GUIDE),
+                    3.0,
+                    3.0,
+                ));
+            }
             painter.add(Shape::line(line, Stroke::new(1.5, yellow)));
             if curve::has_points(side.kind) {
                 for p in &side.points {
@@ -834,9 +928,4 @@ fn paint_peaks(
     if let Some(done) = column {
         draw(done);
     }
-}
-
-/// A shape whose points are drawn near, not through.
-fn custom(shape: &CurveShape) -> bool {
-    shape.kind == CurveType::Custom
 }

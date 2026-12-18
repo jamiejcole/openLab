@@ -153,7 +153,8 @@ pub enum Change {
 }
 
 /// A shape of its own for an Audio cue's fades: straight, kept to the trims.
-fn straight() -> BuiltInFadeShape {
+/// The built-in fades' shape before one is stored: straight lines, kept to the trims.
+pub fn straight() -> BuiltInFadeShape {
     let line = CurveShape {
         kind: CurveType::Linear,
         ..CurveShape::default()

@@ -162,7 +162,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         });
         let size = vec2(ui.available_width(), height);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        events = picture(ui, view, cue, &now, rect, free);
+        events = picture(ui, view, chosen, &now, rect, free);
     });
     ui.add_space(SPACING);
     ui.add_enabled_ui(free, |ui| buttons(ui, view, chosen, &now, &mut events));
@@ -222,9 +222,6 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
                     .color(look.label_dim),
             );
         });
-        if let Some(which) = view.win.inspector.wave.count {
-            slice_count(ui, view, chosen, which);
-        }
     } else {
         let endless = chosen.same(|c| seen(c).map(|s| s.last == PlayCount::Endless));
         ui.horizontal(|ui| {
@@ -364,8 +361,15 @@ fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     });
 }
 
-/// The field a slice's count is typed in.
-fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Option<f64>) {
+/// The field a slice's count is typed in, over the count in the picture (`at`), as the macOS
+/// app's: it goes when it loses the keys.
+fn slice_count(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    which: Option<f64>,
+    at: Rect,
+) {
     let read = move |c: &Cue| {
         let s = seen(c)?;
         Some(match which {
@@ -378,47 +382,45 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
             None => s.last,
         })
     };
-    let index = seen(chosen.first()).map_or(0, |s| {
-        which.map_or(s.slices.len(), |t| {
-            s.slices.iter().filter(|m| m.time < t).count()
-        })
-    });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        label(ui, LABELS, &strings::slice_plays(index + 1));
-        let response = entry(
-            ui,
-            view,
-            chosen,
-            strings::SLICE_COUNT,
-            move |c| read(c).map(waveform::count_text).unwrap_or_default(),
-            move |store, cue, text| {
-                let n = slices::play_count(&text.replace('\u{221e}', "inf"))?;
-                let change = match which {
-                    Some(t) => Change::SliceCount(t, n),
-                    None => Change::PlayCount(n),
-                };
-                commit(store, cue, Ok(change))
-            },
-            Entry::new(COUNT_FIELD).right(),
-        );
-        let state = &mut view.win.inspector.wave;
-        if response.lost_focus() {
-            state.count = None;
-        } else if !response.has_focus() {
-            response.request_focus();
-        }
-    });
+    let field = Entry::new(waveform::COUNT_WIDTH).small().centred();
+    let place = Rect::from_center_size(
+        at.center(),
+        vec2(waveform::COUNT_WIDTH, Size::Small.field_height()),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    let response = entry(
+        &mut child,
+        view,
+        chosen,
+        strings::SLICE_COUNT,
+        move |c| read(c).map(waveform::count_text).unwrap_or_default(),
+        move |store, cue, text| {
+            let n = slices::play_count(&text.replace('\u{221e}', "inf"))?;
+            let change = match which {
+                Some(t) => Change::SliceCount(t, n),
+                None => Change::PlayCount(n),
+            };
+            commit(store, cue, Ok(change))
+        },
+        field,
+    );
+    let state = &mut view.win.inspector.wave;
+    if response.lost_focus() {
+        state.count = None;
+    } else if !response.has_focus() {
+        response.request_focus();
+    }
 }
 
 fn picture(
     ui: &mut Ui,
     view: &mut View<'_>,
-    cue: &Cue,
+    chosen: Chosen<'_>,
     now: &Seen,
     rect: Rect,
     free: bool,
 ) -> Vec<Event> {
+    let cue = chosen.first();
     let store = &view.doc.store;
     let file = file_length(store, cue);
     let audio = matches!(cue.kind, CueKind::Audio { .. });
@@ -460,6 +462,15 @@ fn picture(
         }
     }
     let events = wave.show(ui, rect);
+    let typing = view.win.inspector.wave.count;
+    if free
+        && let Some((which, at)) =
+            typing.and_then(|w| wave.count_rect(rect, w).map(|at| (w, at)))
+    {
+        slice_count(ui, view, chosen, which, at);
+    } else if typing.is_some() {
+        view.win.inspector.wave.count = None;
+    }
     if view.win.inspector.wave.peaks.is_none() {
         view.win.inspector.wave.peaks = peaks;
     }
@@ -717,23 +728,26 @@ fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
     let locked = shape.is_none_or(|s| s.lock);
     let look = Look::from(&*ui);
     let (response, picked) = ctl::popup(ui, shown, Some(width), Size::Regular, false, |ui| {
+        // The menu as wide as the button, inside its own margins.
+        let width = width - 12.0;
         ui.set_min_width(width);
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut picked = None;
-        if fade_item(ui, shown == linear, linear, &look) {
+        if fade_item(ui, width, shown == linear, linear, &look) {
             picked = Some(FadeItem::Linear);
         }
-        if shapes && fade_item(ui, shown == custom, custom, &look) {
+        if shapes && fade_item(ui, width, shown == custom, custom, &look) {
             picked = Some(FadeItem::Custom);
         }
         if let Some(curve) = stored {
             let name = strings::fade_curve(curve);
-            if fade_item(ui, shown == name, name, &look) {
+            if fade_item(ui, width, shown == name, name, &look) {
                 picked = Some(FadeItem::Stored);
             }
         }
         if shapes {
             ui.separator();
-            if fade_item(ui, locked, strings::FADES_TO_TRIMS, &look) {
+            if fade_item(ui, width, locked, strings::FADES_TO_TRIMS, &look) {
                 picked = Some(FadeItem::Lock);
             }
         }
@@ -774,9 +788,9 @@ enum FadeItem {
 }
 
 /// A menu item with a tick while it is the one shown (or, for the lock, while it is on).
-fn fade_item(ui: &mut Ui, on: bool, text: &str, look: &Look) -> bool {
-    let width = ui.available_width().max(ctl::text_width(ui, text, Size::Regular) + 30.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), egui::Sense::click());
+fn fade_item(ui: &mut Ui, width: f32, on: bool, text: &str, look: &Look) -> bool {
+    let width = width.max(ctl::text_width(ui, text, Size::Regular) + 30.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(rect, 3.0, look.accent);
     }

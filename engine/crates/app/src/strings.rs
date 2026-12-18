@@ -987,10 +987,6 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
     }
 }
 
-pub fn slice_plays(slice: usize) -> String {
-    format!("Slice {slice}")
-}
-
 pub fn level_output(output: u32) -> String {
     format!("Output {output} level")
 }
