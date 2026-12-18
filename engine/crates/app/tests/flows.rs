@@ -371,6 +371,24 @@ fn two_thousand_cues_are_listed_and_only_those_in_view_are_drawn() {
     assert!((5..60).contains(&drawn(&s)), "{}", drawn(&s));
 }
 
+/// The cue sheet as the macOS app's: its one button selects the cue typed, the corner button
+/// puts it away with nothing chosen.
+#[test]
+fn the_cue_sheet_selects_with_its_button_and_closes_from_its_corner() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    s.key(CTRL, Key::J);
+    s.type_text("2");
+    s.click(strings::PROMPT_SELECT);
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    s.key(CTRL, Key::J);
+    s.type_text("3");
+    s.click(strings::PROMPT_CLOSE);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+}
+
 #[test]
 fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     let mut s = Screen::workspace();

@@ -7,7 +7,7 @@ use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit, Ui};
 use openlab_core::protocol::RecoveryEntryInfo;
 use openlab_core::{Cue, CueListId};
 
-use super::controls::Button;
+use super::controls::{Button, Size};
 use super::theme::Look;
 use crate::{paste, strings};
 
@@ -120,6 +120,8 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     let wide = width(&question.kind);
     let (side, top, bottom) = if alert(&question.kind).is_some() {
         (15, 20, 16)
+    } else if question.kind == Kind::SelectCue {
+        (20, 30, 16)
     } else {
         (20, 20, 16)
     };
@@ -326,6 +328,9 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if let Some(spec) = alert(&question.kind) {
         return show_alert(ui, &title(&question.kind), &spec);
     }
+    if question.kind == Kind::SelectCue {
+        return cue_prompt(ui, question);
+    }
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
     ui.add(heading);
@@ -346,10 +351,6 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             field(ui, question, strings::LOAD_TIME, false);
             confirm(ui, question, &mut reply, enter);
         }
-        Kind::SelectCue => {
-            field(ui, question, strings::SELECT_PROMPT, false);
-            confirm(ui, question, &mut reply, enter);
-        }
         Kind::RenameList { .. } => {
             field(ui, question, strings::LIST_NAME, false);
             confirm(ui, question, &mut reply, enter);
@@ -359,12 +360,78 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::ClosePlaying
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
-        | Kind::DeleteList { .. } => {}
+        | Kind::DeleteList { .. }
+        | Kind::SelectCue => {}
         Kind::QlabImport(_) => {}
         Kind::PasteProperties { .. } => paste_properties(ui, question, &mut reply, enter),
     }
     reply
 }
+
+/// The cue number sheet as the macOS app's: a close button in the corner, the field and the one
+/// button under it at the right, 170 points each. Its title is the sheet's, so not drawn.
+fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
+    let look = Look::from(ui);
+    let width = ui.available_width();
+    let inner = ui.max_rect();
+    let mut reply = None;
+    // The corner button sits 8 and 6 points in from the sheet's edge, inside its margin.
+    let corner = egui::Rect::from_min_size(
+        inner.min - egui::vec2(20.0 - 8.0, 30.0 - 6.0),
+        egui::vec2(16.0, 16.0),
+    );
+    // A child, so the corner outside the margin does not move the sheet.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+    let close = Button::icon("field-clear", strings::PROMPT_CLOSE)
+        .bezel(super::controls::Bezel::Borderless)
+        .show(&mut child)
+        .clicked();
+    if close {
+        reply = Some(Reply::No);
+    }
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+    let label = strings::SELECT_PROMPT;
+    // As AppKit's sheet, it grows when the words and the field need more than its width.
+    let width = width
+        .max(super::controls::text_width(ui, label, Size::Regular).ceil() + 8.0 + PROMPT_FIELD);
+    let height = Size::Regular.field_height();
+    let right = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, height), right, |ui| {
+        let field = super::controls::field(
+            ui,
+            &mut question.text,
+            PROMPT_FIELD,
+            Size::Regular,
+            label,
+            "",
+        );
+        if question.new {
+            field.request_focus();
+            question.new = false;
+        }
+        ui.label(egui::RichText::new(label).color(look.label));
+    });
+    if let Some(problem) = question.problem {
+        ui.label(RichText::new(problem).color(look.red));
+    }
+    let button = Button::new(strings::PROMPT_SELECT)
+        .default_button(true)
+        .width(PROMPT_FIELD);
+    let size = button.fitting(ui);
+    // AppKit's ten points run between the bezels' edges, not the rows'.
+    ui.add_space(-5.0);
+    ui.allocate_ui_with_layout(egui::vec2(width, size.y), right, |ui| {
+        if button.show(ui).clicked() {
+            reply = Some(Reply::Yes);
+        }
+    });
+    if ui.input(|i| i.key_pressed(Key::Enter)) {
+        reply = Some(Reply::Yes);
+    }
+    reply
+}
+
+const PROMPT_FIELD: f32 = 170.0;
 
 /// A tick per property, under its category, with ticks for all and none.
 fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Reply>, enter: bool) {

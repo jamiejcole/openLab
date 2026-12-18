@@ -486,6 +486,7 @@ impl Run<'_> {
             }
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.
+            ("cue_prompt", "select") => self.act(Action::SelectCue),
             ("delete_list", name) => {
                 if !self.s.shows(strings::NEW_LIST) {
                     self.act(Action::ToggleSidebar);

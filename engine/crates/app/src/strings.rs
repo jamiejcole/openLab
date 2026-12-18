@@ -1693,3 +1693,7 @@ pub const ABOUT_LICENCE: &str = "Licensed under the GNU General Public License (
 pub fn about_version(version: &str) -> String {
     format!("Version {version}")
 }
+
+// The cue number sheet
+pub const PROMPT_SELECT: &str = "Select It";
+pub const PROMPT_CLOSE: &str = "Close";

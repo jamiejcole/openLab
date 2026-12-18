@@ -51,6 +51,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A question is a sheet hung under the window's menu bar, as the Mac's: the yes/no ones (a problem, quit or close while playing, unsaved changes, recovery, delete list) are AppKit alerts, 260 wide: the app's icon, a bold title, the words, then the buttons, side by side with the default at the right when there are two, else stacked with the default on top.
   The first button is the default and Return answers it; quit and close while playing put Cancel first, so a stray Return keeps the show going. Esc is Cancel where there is one (and panics, as everywhere).
+- The cue number sheet (Ctrl-J) is the Mac's: a close button in its corner, the words and a 170-point field, one default button of the same width under it at the right; no title drawn. It grows to fit its words.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
 - New cue keys: Ctrl+0, 1, 3, 5, 7, 8 and 9 add the first seven types in the toolbox's order, by place, as Cmd and that digit do on the Mac (`actions::DIGITS`); 2, 4 and 6 add nothing, and the types after the seventh have no key.
 
