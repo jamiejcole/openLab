@@ -483,10 +483,8 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
     s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
     assert!(s.shows(&words::missing_count(1)));
     s.picks.borrow_mut().push_back(found.clone());
-    s.click(words::SEARCH_FOLDER);
-    s.until("the search", |s| {
-        s.shows(words::RELINK) && !s.shows(words::SEARCHING)
-    });
+    s.click(strings::MISSING_CHOOSE);
+    s.until("the search", |s| s.shows(&strings::missing_found(1, 1)));
     s.click(words::RELINK);
     s.settle();
     let media = s
@@ -500,6 +498,9 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
         .to_owned();
     assert!(media.ends_with("found/gone.wav"), "{media}");
     s.until("the file found", |s| s.store().problems(id).is_empty());
+    // Close puts the window away, as the Mac's.
+    s.click(strings::MISSING_CLOSE);
+    assert!(!s.shows(strings::MISSING_CHOOSE));
 }
 
 #[test]

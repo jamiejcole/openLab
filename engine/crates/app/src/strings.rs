@@ -1697,3 +1697,17 @@ pub fn about_version(version: &str) -> String {
 // The cue number sheet
 pub const PROMPT_SELECT: &str = "Select It";
 pub const PROMPT_CLOSE: &str = "Close";
+
+// The Find Missing Files window
+pub const MISSING_INTRO: &str = "Choose a folder to search, sub-folders included, for the files your cues cannot find. Tick the files to use, then Relink.";
+pub const MISSING_CHOOSE: &str = "Choose Folder\u{2026}";
+pub const MISSING_CLOSE: &str = "Close";
+pub const MISSING_COLUMNS: [&str; 3] = ["Use", "Used by", "File found"];
+
+pub fn missing_found(found: usize, missing: usize) -> String {
+    if missing == 1 {
+        format!("Found {found} of 1 missing file.")
+    } else {
+        format!("Found {found} of {missing} missing files.")
+    }
+}

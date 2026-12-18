@@ -481,12 +481,17 @@ impl Run<'_> {
     fn status_step(&mut self, step: &str, what: &str) -> bool {
         match (step, what) {
             ("focus", "about") => {
-                self.s.menu(words::MENU_TOOLS, strings::action(Action::About));
+                self.s
+                    .menu(words::MENU_TOOLS, strings::action(Action::About));
                 self.focus = "about".into();
             }
+            ("focus", "missing") => {
+                self.act(Action::FindMissing);
+                self.focus = "missing".into();
+            }
+            ("cue_prompt", "select") => self.act(Action::SelectCue),
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.
-            ("cue_prompt", "select") => self.act(Action::SelectCue),
             ("delete_list", name) => {
                 if !self.s.shows(strings::NEW_LIST) {
                     self.act(Action::ToggleSidebar);

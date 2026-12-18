@@ -446,7 +446,6 @@ pub fn missing_title(workspace: &str) -> String {
     format!("{MISSING_TITLE} \u{2014} {workspace}")
 }
 pub const NOTHING_MISSING: &str = "No cue is missing its file.";
-pub const SEARCH_FOLDER: &str = "Search a Folder\u{2026}";
 pub const SEARCHING: &str = "Searching\u{2026}";
 pub const CHOOSE_ONE: &str = "Found more than once: choose";
 pub const LEAVE_IT: &str = "Leave it";
@@ -460,10 +459,6 @@ pub fn missing_count(count: usize) -> String {
     } else {
         format!("{count} cues are missing their files.")
     }
-}
-
-pub fn searched(folder: &str) -> String {
-    format!("Found in {folder}:")
 }
 
 pub fn not_found(count: usize) -> String {
