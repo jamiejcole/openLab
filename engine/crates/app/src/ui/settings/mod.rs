@@ -708,11 +708,16 @@ fn appkit_field(
     let height = size.field_height();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let inner = rect.shrink2(vec2(6.0, (height - size.line()) / 2.0));
-    // The bezel under the words, with the focus ring while the field has the keys.
+    // The bezel under the words, with the focus ring while the field has the keys. Off, it
+    // keeps its bezel and shows its words in the faint ink, not faded twice, as AppKit's.
     let focused = ui.memory(|m| m.has_focus(id));
-    controls::field_bezel(ui.painter(), rect, size, focused, &look);
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(1.0);
+    controls::field_bezel(&painter, rect, size, focused, &look);
     let colour = controls::ink(&look, ui.is_enabled());
-    ui.put(
+    let mut words = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    words.set_opacity(1.0);
+    words.put(
         inner,
         TextEdit::singleline(text)
             .id(id)
@@ -990,4 +995,55 @@ pub(super) fn text_height(ui: &Ui, text: &str, width: f32, font: egui::FontId) -
         section.format.line_height = Some(line);
     }
     ui.painter().layout_job(job).size().y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The colours a field paints, enabled or off.
+    fn painted(enabled: bool) -> Vec<egui::Color32> {
+        let ctx = egui::Context::default();
+        assert!(
+            super::super::theme::install(&ctx),
+            "no system font could be read"
+        );
+        let mut text = "00:00.000".to_owned();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                appkit_field(
+                    ui,
+                    &mut text,
+                    Id::unique("field"),
+                    80.0,
+                    egui::Align::Min,
+                    controls::Size::Regular,
+                );
+            });
+        });
+        out.textures_delta.clear();
+        fn visit(shape: &egui::Shape, colours: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, colours)),
+                egui::Shape::Rect(r) => colours.extend([r.fill, r.stroke.color]),
+                egui::Shape::Text(t) => colours.push(t.fallback_color),
+                _ => {}
+            }
+        }
+        let mut colours = Vec::new();
+        for clipped in &out.shapes {
+            visit(&clipped.shape, &mut colours);
+        }
+        colours
+    }
+
+    /// An off field keeps its bezel as an enabled one draws it, as AppKit's does; only its
+    /// words are quieter.
+    #[test]
+    fn an_off_field_keeps_its_bezel() {
+        let on = painted(true);
+        let off = painted(false);
+        assert!(on.len() >= 2, "{on:?}");
+        assert_eq!(off.get(..2), on.get(..2), "the bezel's fill and edge");
+    }
 }
