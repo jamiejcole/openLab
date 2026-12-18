@@ -131,6 +131,9 @@ pub struct Place {
     pub list: bool,
     /// A question waits for an answer: only GO, panic and the key map work under it.
     pub question: bool,
+    /// The question is a sheet that takes the keys itself (the paste sheet's Space, arrows and
+    /// quick-set letters): none of them is the app's. Esc is still the panic.
+    pub sheet: bool,
     /// A cue's hotkey is being set: the next key is it.
     pub recording: bool,
 }
@@ -211,6 +214,9 @@ fn press(
     }
     if place.recording {
         return once(Press::Record(hotkey(key, modifiers)));
+    }
+    if place.sheet {
+        return None;
     }
     let types = !modifiers.command && !modifiers.ctrl;
     if types && place.typing {

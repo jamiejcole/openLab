@@ -383,6 +383,7 @@ impl App {
                 typing: ui.ctx().text_edit_focused(),
                 list: false,
                 question: !self.questions.is_empty(),
+                sheet: self.question().is_some_and(Question::takes_keys),
                 recording: false,
             },
         );
@@ -517,6 +518,10 @@ impl App {
                 typing,
                 list: !question && !window.inspector.has_keys(&ctx),
                 question,
+                sheet: self
+                    .questions
+                    .front()
+                    .is_some_and(|(d, q)| *d == Some(key) && q.takes_keys()),
                 recording,
             };
             // Windows drawn inside this one share its input: a list window clicked last has the keys.

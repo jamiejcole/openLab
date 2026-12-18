@@ -449,11 +449,20 @@ impl App {
             Some((_, 0, _)) => self.say(key, strings::NOTHING_SELECTED),
             Some((_, _, offered)) if offered.is_empty() => self.say(key, strings::NO_PROPERTIES),
             Some((source, count, offered)) => {
+                let default = self.prefs.paste_default();
+                let previous = self.prefs.paste_previous();
+                let visible: Vec<paste::Prop> = offered
+                    .iter()
+                    .flat_map(|(_, props)| props.iter().copied())
+                    .collect();
                 let kind = Kind::PasteProperties {
                     source: Box::new(source),
                     count,
+                    ticked: default.properties(&visible, &previous),
                     offered,
-                    ticked: Vec::new(),
+                    previous,
+                    default,
+                    highlighted: 0,
                 };
                 self.questions.push_back((Some(key), Question::new(kind)));
             }
@@ -901,6 +910,13 @@ impl App {
                 }
                 _ => {}
             },
+            Kind::SelectCue { playhead } if reply == Reply::Playhead => {
+                if let (Some(key), Some(cue)) = (doc, *playhead) {
+                    self.reveal(key, cue);
+                }
+            }
+            // What the pop-up chose stays for the next sheets, whether this one pastes or not.
+            Kind::PasteProperties { default, .. } if !yes => self.prefs.set_paste_default(*default),
             _ if !yes => {}
             Kind::Renumber => {
                 let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
@@ -933,13 +949,7 @@ impl App {
                 }
                 _ => again = Some(strings::BAD_TIME),
             },
-            Kind::SelectCue { .. } | Kind::MovePlayhead if reply == Reply::No => {}
             // The sheet closes and a notice says why nothing was chosen, as the Mac's does.
-            Kind::SelectCue { playhead } if reply == Reply::Playhead => {
-                if let (Some(key), Some(cue)) = (doc, *playhead) {
-                    self.reveal(key, cue);
-                }
-            }
             Kind::SelectCue { .. } | Kind::MovePlayhead => {
                 let text = question.text.trim();
                 if let Some(key) = doc {
@@ -967,7 +977,14 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Kind::PasteProperties { source, ticked, .. } => {
+            Kind::PasteProperties {
+                source,
+                ticked,
+                default,
+                ..
+            } => {
+                self.prefs.set_paste_default(*default);
+                self.prefs.set_paste_previous(ticked);
                 let command = doc.and_then(|key| {
                     let doc_ref = self.doc(key)?;
                     let window = self.windows.iter().find(|w| w.key == key)?;

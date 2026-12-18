@@ -903,8 +903,35 @@ pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
 pub const NOTHING_SELECTED: &str = "Select the cues to paste the properties onto.";
 pub const NO_PROPERTIES: &str = "The selected cues can take none of the copied cue's properties.";
 pub const PASTE_APPLY: &str = "Paste";
-pub const TICK_ALL: &str = "Tick All";
-pub const TICK_NONE: &str = "Untick All";
+pub const PASTE_HINT: &str = "Space ticks the highlighted row";
+pub const PASTE_QUICK: &str = "Quick sets:";
+pub const PASTE_OPEN_WITH: &str = "Open with:";
+
+/// A quick set's words in the list: a flip of its boxes, but for the two that tick or clear all.
+pub fn paste_quick_set(preset: crate::paste::Preset) -> String {
+    use crate::paste::Preset;
+    match preset {
+        Preset::All => "Tick all, or clear all".to_owned(),
+        Preset::Clear => "Untick all".to_owned(),
+        other => format!("Flip {}", paste_default_name(other)),
+    }
+}
+
+/// A quick set's name, as the pop-up of the set the sheet opens with lists it.
+pub fn paste_default_name(preset: crate::paste::Preset) -> String {
+    use crate::paste::Preset;
+    match preset {
+        Preset::All => "every box",
+        Preset::Clear => "untick all",
+        Preset::Previous => "last applied set",
+        Preset::AudioLevelsAndPatch => "audio levels with patch",
+        Preset::VideoGeometry => "video placement",
+        Preset::FadeCurve => "fade shape",
+        Preset::AudioLevels => "audio volumes",
+        Preset::AudioPatch => "audio output",
+    }
+    .to_owned()
+}
 
 pub fn paste_title(name: &str, count: usize) -> String {
     let name = if name.is_empty() {

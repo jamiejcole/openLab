@@ -58,6 +58,12 @@ pub enum Kind {
         count: usize,
         offered: Vec<(paste::Category, Vec<paste::Prop>)>,
         ticked: Vec<paste::Prop>,
+        /// The set last pasted, for the quick set that ticks it again.
+        previous: Vec<paste::Prop>,
+        /// The quick set the sheet opens with, kept for the next sheets.
+        default: paste::Preset,
+        /// The row Up, Down and Space act on.
+        highlighted: usize,
     },
 }
 
@@ -76,6 +82,11 @@ pub struct Question {
 }
 
 impl Question {
+    /// The sheet takes the keys itself: Space, the arrows and its quick sets' letters.
+    pub fn takes_keys(&self) -> bool {
+        matches!(self.kind, Kind::PasteProperties { .. })
+    }
+
     pub fn new(kind: Kind) -> Self {
         Self::with(kind, String::new())
     }
@@ -484,11 +495,45 @@ const PROMPT_FIELD: f32 = 170.0;
 fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Reply>, enter: bool) {
     let title = title(&question.kind);
     let Kind::PasteProperties {
-        offered, ticked, ..
+        offered,
+        ticked,
+        previous,
+        default,
+        highlighted,
+        ..
     } = &mut question.kind
     else {
         return;
     };
+    let visible: Vec<paste::Prop> = offered
+        .iter()
+        .flat_map(|(_, props)| props.iter().copied())
+        .collect();
+    let rows_in_all: usize = offered.iter().map(|(_, props)| 1 + props.len()).sum();
+    // The sheet's own keys: Up and Down move the highlight, Space ticks its row, a quick set's key
+    // flips its boxes.
+    let (up, down, space, quick) = ui.input(|i| {
+        let plain = i.modifiers.is_none();
+        (
+            plain && i.key_pressed(Key::ArrowUp),
+            plain && i.key_pressed(Key::ArrowDown),
+            plain && i.key_pressed(Key::Space),
+            paste::Preset::ALL
+                .into_iter()
+                .find(|p| plain && i.key_pressed(p.key())),
+        )
+    });
+    if up {
+        *highlighted = highlighted.saturating_sub(1);
+    }
+    if down {
+        *highlighted = (*highlighted + 1).min(rows_in_all.saturating_sub(1));
+    }
+    if let Some(preset) = quick {
+        *ticked = preset.toggled(ticked, &visible, previous);
+    }
+    let moved = up || down || space;
+    let space_on = space.then_some(*highlighted);
     let look = Look::from(ui);
     let width = ui.available_width();
     let top = ui.max_rect().top();
@@ -531,6 +576,7 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
             let row_width = ui.available_width();
             let line = egui::Layout::left_to_right(egui::Align::Center);
             ui.add_space(6.0);
+            let mut at = 0;
             for (n, (category, props)) in offered.iter().enumerate() {
                 if n > 0 {
                     ui.add_space(10.0 - ui.spacing().item_spacing.y);
@@ -542,12 +588,27 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
                     _ => Tick::Mixed,
                 };
                 let name = strings::paste_category(*category);
-                let flip = ui
-                    .allocate_ui_with_layout(egui::vec2(row_width, 20.0), line, |ui| {
-                        ui.add_space(8.0 + 4.0);
-                        category_tick(ui, tick, name, &look)
-                    })
-                    .inner;
+                let here = at;
+                at += 1;
+                let backing = ui.painter().add(egui::Shape::Noop);
+                let row = ui.allocate_ui_with_layout(egui::vec2(row_width, 20.0), line, |ui| {
+                    ui.add_space(8.0 + 4.0);
+                    category_tick(ui, tick, name, &look)
+                });
+                let mut flip = row.inner;
+                paste_row(
+                    ui,
+                    backing,
+                    row.response.rect,
+                    here,
+                    highlighted,
+                    moved,
+                    &look,
+                );
+                if flip {
+                    *highlighted = here;
+                }
+                flip |= space_on == Some(here);
                 if flip {
                     ticked.retain(|p| !props.contains(p));
                     if tick != Tick::On {
@@ -556,20 +617,34 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
                 }
                 for prop in props {
                     let on = ticked.contains(prop);
-                    let clicked = ui
-                        .allocate_ui_with_layout(egui::vec2(row_width, 20.0), line, |ui| {
-                            ui.add_space(8.0 + 20.0 + 4.0);
-                            let tick = if on { Tick::On } else { Tick::Off };
-                            super::controls::check(
-                                ui,
-                                tick,
-                                strings::paste_property(*prop),
-                                Size::Regular,
-                            )
-                            .clicked()
-                        })
-                        .inner;
+                    let here = at;
+                    at += 1;
+                    let backing = ui.painter().add(egui::Shape::Noop);
+                    let row = ui.allocate_ui_with_layout(egui::vec2(row_width, 20.0), line, |ui| {
+                        ui.add_space(8.0 + 20.0 + 4.0);
+                        let tick = if on { Tick::On } else { Tick::Off };
+                        super::controls::check(
+                            ui,
+                            tick,
+                            strings::paste_property(*prop),
+                            Size::Regular,
+                        )
+                        .clicked()
+                    });
+                    paste_row(
+                        ui,
+                        backing,
+                        row.response.rect,
+                        here,
+                        highlighted,
+                        moved,
+                        &look,
+                    );
+                    let clicked = row.inner;
                     if clicked {
+                        *highlighted = here;
+                    }
+                    if clicked || space_on == Some(here) {
                         ticked.retain(|p| p != prop);
                         if !on {
                             ticked.push(*prop);
@@ -583,18 +658,7 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
         egui::pos2(list.right() + 10.0, list.top()),
         egui::vec2(PASTE_SIDE, list_height),
     );
-    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(side));
-    column.spacing_mut().item_spacing.y = 6.0;
-    let small = |name| Button::new(name).size(Size::Small);
-    if small(strings::TICK_ALL).show(&mut column).clicked() {
-        *ticked = offered
-            .iter()
-            .flat_map(|(_, props)| props.iter().copied())
-            .collect();
-    }
-    if small(strings::TICK_NONE).show(&mut column).clicked() {
-        ticked.clear();
-    }
+    quick_sets(ui, side, ticked, &visible, previous, default, &look);
     let any = !ticked.is_empty();
     ui.add_space(14.0);
     let right = egui::Layout::right_to_left(egui::Align::Center);
@@ -623,6 +687,140 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
     });
     if enter && any {
         *reply = Some(Reply::Yes);
+    }
+}
+
+/// The highlight behind a row the keys act on: the selection colour at a strength the box and its
+/// title stay readable on, 8 points in from the list at each side; the list follows it when a key
+/// moved it.
+fn paste_row(
+    ui: &mut Ui,
+    backing: egui::layers::ShapeIdx,
+    rect: egui::Rect,
+    at: usize,
+    highlighted: &usize,
+    moved: bool,
+    look: &Look,
+) {
+    if *highlighted != at {
+        return;
+    }
+    let bar = egui::Rect::from_x_y_ranges(rect.left() + 8.0..=rect.right() - 8.0, rect.y_range());
+    ui.painter().set(
+        backing,
+        egui::epaint::RectShape::filled(bar, 4.0, look.selection.gamma_multiply(0.45)),
+    );
+    if moved {
+        ui.scroll_to_rect(bar.expand2(egui::vec2(0.0, 2.0)), None);
+    }
+}
+
+/// The right column of the paste sheet: a hint, the quick sets with their keys, and at the foot
+/// the pop-up of the set the sheet opens with (PastePropertiesSheet.buildPresets).
+fn quick_sets(
+    ui: &mut Ui,
+    side: egui::Rect,
+    ticked: &mut Vec<paste::Prop>,
+    visible: &[paste::Prop],
+    previous: &[paste::Prop],
+    default: &mut paste::Preset,
+    look: &Look,
+) {
+    let small = |ui: &Ui, text: &str, colour| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.0), colour)
+    };
+    let inner = side.shrink2(egui::vec2(8.0, 6.0));
+    let mut y = inner.top();
+    for (text, after) in [(strings::PASTE_HINT, 6.0), (strings::PASTE_QUICK, 10.0)] {
+        let galley = small(ui, text, look.label);
+        let height = galley.size().y.ceil() + 1.0;
+        let said = egui::Rect::from_min_size(egui::pos2(inner.left(), y), galley.size());
+        ui.interact(
+            said,
+            ui.scope_id().with(("quick words", text)),
+            egui::Sense::hover(),
+        )
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        ui.painter()
+            .galley(egui::pos2(inner.left(), y), galley, look.label);
+        y += height + after;
+    }
+    for preset in paste::Preset::ALL {
+        let row =
+            egui::Rect::from_min_size(egui::pos2(inner.left(), y), egui::vec2(inner.width(), 22.0));
+        let response = ui.interact(
+            row,
+            ui.scope_id().with(("quick set", preset.key_name())),
+            egui::Sense::click(),
+        );
+        let words = strings::paste_quick_set(preset);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &words));
+        let key = small(ui, preset.key_name(), look.label);
+        let centre = row.center().y;
+        ui.painter().galley(
+            egui::pos2(row.left() + 6.0, centre - key.size().y / 2.0),
+            key,
+            look.label,
+        );
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            words,
+            egui::FontId::proportional(11.0),
+            look.label,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - 28.0 - 4.0);
+        let title = ui.painter().layout_job(job);
+        ui.painter().galley(
+            egui::pos2(row.left() + 28.0, centre - title.size().y / 2.0),
+            title,
+            look.label,
+        );
+        if response.clicked() {
+            *ticked = preset.toggled(ticked, visible, previous);
+        }
+        y += 22.0;
+    }
+    // The foot rides at the bottom of the column: its label, then the pop-up.
+    let label = small(ui, strings::PASTE_OPEN_WITH, look.label);
+    let pop_height = Size::Small.height();
+    let foot = egui::Rect::from_min_size(
+        egui::pos2(inner.left(), inner.bottom() - pop_height),
+        egui::vec2(inner.width(), pop_height),
+    );
+    ui.painter().galley(
+        egui::pos2(foot.left(), foot.center().y - label.size().y / 2.0),
+        label.clone(),
+        look.label,
+    );
+    let left = foot.left() + label.size().x + 6.0;
+    let mut foot_ui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(
+        egui::pos2(left, foot.top()),
+        foot.max,
+    )));
+    let chosen = strings::paste_default_name(*default);
+    let width = foot.right() - left;
+    let (_, picked) = super::controls::popup(
+        &mut foot_ui,
+        &chosen,
+        Some(width),
+        Size::Small,
+        false,
+        |ui| {
+            let mut picked = None;
+            for preset in paste::Preset::ALL {
+                if ui
+                    .selectable_label(preset == *default, strings::paste_default_name(preset))
+                    .clicked()
+                {
+                    picked = Some(preset);
+                    ui.close();
+                }
+            }
+            picked
+        },
+    );
+    if let Some(Some(preset)) = picked {
+        *default = preset;
     }
 }
 

@@ -52,6 +52,9 @@ impl Default for Layout {
 struct Stored {
     recent: Vec<String>,
     layouts: BTreeMap<String, Layout>,
+    /// The paste sheet's quick set it opens with, and the properties last pasted.
+    paste_default: Option<String>,
+    paste_previous: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -95,6 +98,39 @@ impl Prefs {
     pub fn clear_recent(&mut self) {
         self.stored.recent.clear();
         self.save();
+    }
+
+    /// The quick set the paste sheet opens with: untick all until another is chosen.
+    pub fn paste_default(&self) -> crate::paste::Preset {
+        self.stored
+            .paste_default
+            .as_deref()
+            .and_then(crate::paste::Preset::from_name)
+            .unwrap_or(crate::paste::Preset::Clear)
+    }
+
+    pub fn set_paste_default(&mut self, preset: crate::paste::Preset) {
+        if self.paste_default() != preset {
+            self.stored.paste_default = Some(preset.name());
+            self.save();
+        }
+    }
+
+    /// The properties the paste sheet last pasted.
+    pub fn paste_previous(&self) -> Vec<crate::paste::Prop> {
+        self.stored
+            .paste_previous
+            .iter()
+            .filter_map(|n| crate::paste::Prop::from_name(n))
+            .collect()
+    }
+
+    pub fn set_paste_previous(&mut self, ticked: &[crate::paste::Prop]) {
+        let names: Vec<String> = ticked.iter().map(|p| p.name()).collect();
+        if self.stored.paste_previous != names {
+            self.stored.paste_previous = names;
+            self.save();
+        }
     }
 
     pub fn layout(&self, path: Option<&str>) -> Layout {

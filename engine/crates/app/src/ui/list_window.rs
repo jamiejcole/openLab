@@ -193,6 +193,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             typing: ui.ctx().text_edit_focused(),
             list: true,
             question: false,
+            sheet: false,
             recording: false,
         };
         for press in keys::take(ui.ctx(), Some(view.doc), place) {

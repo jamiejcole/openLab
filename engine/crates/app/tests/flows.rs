@@ -420,7 +420,9 @@ fn the_cue_sheet_moves_the_playhead_and_takes_the_one_standing_by() {
         s.standby().as_deref() == Some("3 \u{b7} cue 3")
     });
     // The selection follows the playhead, as a click moves it.
-    s.until("the selection follows", |s| s.selected() == ["3 \u{b7} cue 3"]);
+    s.until("the selection follows", |s| {
+        s.selected() == ["3 \u{b7} cue 3"]
+    });
 
     s.key(CTRL, Key::J);
     assert!(s.shows(strings::PROMPT_PLAYHEAD));
@@ -463,6 +465,59 @@ fn a_category_tick_in_the_paste_sheet_pastes_all_its_properties() {
         s.row_names().iter().any(|r| r == "2 \u{b7} cue 1")
     });
     assert!(!s.shows(strings::PASTE_APPLY));
+}
+
+/// The paste sheet's own keys and quick sets: Space ticks the highlighted row, the quick set's key
+/// flips its boxes, and the set the sheet opens with is chosen in its pop-up and kept.
+#[test]
+fn the_paste_sheet_takes_its_keys_and_opens_with_the_set_chosen() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.copy();
+    let open = |s: &mut Screen, row: &str| {
+        s.click_at(s.row(row).center(), NONE);
+        s.menu(
+            strings::menu::EDIT,
+            strings::action(openlab_app::ui::actions::Action::PasteProperties),
+        );
+        s.paste();
+        assert!(s.shows(strings::PASTE_APPLY));
+    };
+    // Nothing is ticked: Paste waits. Space ticks the first row, a category: all of Basics.
+    open(&mut s, "2 \u{b7} cue 2");
+    assert!(s.shows(strings::PASTE_HINT) && s.shows(strings::PASTE_QUICK));
+    s.key(NONE, Key::Space);
+    s.settle();
+    s.click(strings::PASTE_APPLY);
+    s.until("the name is pasted", |s| {
+        s.row_names().iter().any(|r| r == "2 \u{b7} cue 1")
+    });
+    // The key of "every box" ticks all, the key of "untick all" clears them again.
+    open(&mut s, "3 \u{b7} cue 3");
+    let basics = |s: &Screen| {
+        s.h.get_by_role_and_label(Role::CheckBox, "Basics")
+            .accesskit_node()
+            .toggled()
+    };
+    assert_eq!(basics(&s), Some(eframe::egui::accesskit::Toggled::False));
+    s.key(NONE, Key::A);
+    assert_eq!(basics(&s), Some(eframe::egui::accesskit::Toggled::True));
+    s.key(NONE, Key::C);
+    assert_eq!(basics(&s), Some(eframe::egui::accesskit::Toggled::False));
+    // Choosing what the sheet opens with is kept when the sheet is cancelled.
+    s.click("untick all");
+    s.click("last applied set");
+    s.settle();
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(!s.shows(strings::PASTE_APPLY));
+    // The next sheet opens with the last set pasted ticked: Paste is ready with no tick given.
+    open(&mut s, "3 \u{b7} cue 3");
+    s.click(strings::PASTE_APPLY);
+    s.until("the name is pasted again", |s| {
+        s.row_names().iter().any(|r| r == "3 \u{b7} cue 1")
+    });
 }
 
 #[test]
