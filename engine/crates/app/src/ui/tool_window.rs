@@ -327,6 +327,9 @@ pub fn show<R>(
     let mut frames = std::mem::take(&mut view.win.tools);
     let owner = view.win.key.0;
     let room = view.win.below_go;
+    // The Keyboard page waits for a key to give a command: in a window of its own, the key comes
+    // to this window.
+    let capturing = which.tool == Tool::Settings && view.win.settings.capture.is_some();
     let shown = show_in(
         ctx,
         &mut frames,
@@ -336,11 +339,26 @@ pub fn show<R>(
         title,
         room,
         open,
-        |ui| add(ui, view),
+        |ui| {
+            if capturing && !ui.ctx().embed_viewports() {
+                let place = keys::Place {
+                    typing: false,
+                    list: false,
+                    question: false,
+                    sheet: false,
+                    recording: true,
+                    page_takes_new: false,
+                };
+                let presses = workspace_keys(ui.ctx(), view.doc, place);
+                view.out.extend(presses.into_iter().map(Do::Press));
+            }
+            add(ui, view)
+        },
     );
     view.win.tools = frames;
+    // The panic Esc is everywhere: it also ends a capture and the typing in the window.
     if shown.escape {
-        view.out.push(Do::Act(Action::Panic));
+        view.out.push(Do::Press(Press::Act(Action::Panic)));
     }
     if let Some(action) = shown.undo {
         view.out.push(Do::Act(action));
@@ -617,6 +635,34 @@ pub(crate) mod tests {
         });
         done.textures_delta.clear();
         assert_eq!(seen, Some((true, Some(true))));
+    }
+
+    /// The Keyboard page's capture takes the next key pressed in the settings window, and Esc
+    /// there is the whole panic, which ends the capture.
+    #[test]
+    fn the_settings_window_takes_the_key_a_capture_waits_for() {
+        let capture = |w: &mut super::super::window::Window| {
+            w.settings_open = true;
+            w.settings.capture = Some(openlab_core::TransportKey::PauseAll);
+        };
+        let (out, _) = drawn(vec![key(Key::F6, Modifiers::NONE)], capture, |ui, view| {
+            super::super::settings::window(ui.ctx(), view)
+        });
+        let f6 = keys::hotkey(Key::F6, Modifiers::NONE);
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::Press(Press::Record(h)) if *h == f6))
+        );
+        let (out, _) = drawn(
+            vec![key(Key::Escape, Modifiers::NONE)],
+            capture,
+            |ui, view| super::super::settings::window(ui.ctx(), view),
+        );
+        let panics = out
+            .iter()
+            .filter(|d| matches!(d, Do::Press(Press::Act(Action::Panic))))
+            .count();
+        assert_eq!(panics, 1, "one panic, which ends the capture");
     }
 
     /// The settings window and its editors undo and redo the workspace's edits by their keys.
