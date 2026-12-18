@@ -26,12 +26,19 @@ pub fn key_of(name: &str) -> Option<TransportKey> {
     serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
 }
 
+/// A column's width and what is left of it beside a key box. Never negative: on a window's
+/// first frame there is no room yet, and egui refuses a cell of negative size.
+fn columns(width: f32) -> (f32, f32) {
+    let column = ((width - COLUMN_GAP) / 2.0).floor().max(0.0);
+    (column, (column - KEY_BOX - SPACING).max(0.0))
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let hotkeys = view.doc.store.workspace().settings.hotkeys.clone();
     let slots = hotkeys.slots();
     let (workspace, editing) = slots.split_at(7);
     let width = ui.available_width();
-    let column = ((width - COLUMN_GAP) / 2.0).floor();
+    let (column, room) = columns(width);
     let mut bottom = 0.0_f32;
     for (i, (title, part)) in [
         (words::KEYS_WORKSPACE, workspace),
@@ -72,7 +79,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     controls::font(Size::Regular),
                     colour,
                 );
-                let room = column - KEY_BOX - SPACING;
                 let mut cell = form.cell(ui, x + KEY_BOX + SPACING, room, line);
                 controls::label(
                     &mut cell,
@@ -216,4 +222,18 @@ pub fn record(key: TransportKey, pressed: Option<Hotkey>) -> Result<Command, &'s
         value: Some(pressed),
     };
     Ok(Command::SetWorkspaceSetting { setting })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_with_no_room_yet_asks_for_no_negative_size() {
+        for width in [0.0, 1.0, COLUMN_GAP, 100.0, 900.0] {
+            let (column, room) = columns(width);
+            assert!(column >= 0.0 && room >= 0.0, "{width}: {column} {room}");
+        }
+        assert_eq!(columns(0.0), (0.0, 0.0));
+    }
 }
