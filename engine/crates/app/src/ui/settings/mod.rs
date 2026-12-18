@@ -180,6 +180,10 @@ pub struct State {
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
     /// The output route whose settings show under its row (its Edit button is on).
     route_editing: Option<openlab_core::RouteId>,
+    /// The size of the show's backups folder in bytes, once read; and the read under way, off
+    /// this thread, since a folder of thousands of backups on a slow disk takes a while.
+    pub(super) backups_size: Option<u64>,
+    pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
     /// A stage just added, whose editor opens once the engine has it.
     stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
@@ -542,6 +546,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
                 }),
             ));
         }
+        Page::General => general::read_backups_size(view),
         Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {
                 if let ResultData::Displays { displays, .. } = data {

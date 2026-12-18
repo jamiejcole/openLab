@@ -884,6 +884,43 @@ pub const BACKUP_COPIES: &str = "Automatically make backup copies of this worksp
 pub const BACKUP_COPIES_NOTE: &str = "Each autosave also puts a copy in a backups folder beside the show file, once it has been saved.";
 pub const BACKUP_BEFORE_SAVING: &str = "Make a backup copy before saving";
 pub const ROTATE_BACKUPS: &str = "Rotate backups";
+/// The button that shows the backups folder, named as each system's file browser is.
+pub const REVEAL_BACKUPS: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Show in Explorer"
+};
+
+pub fn reveal_failed(error: &str) -> String {
+    format!("The backups folder did not open: {error}")
+}
+
+/// "Backups size: 1.9 MB", in the decimal units a file browser uses.
+pub fn backups_size(bytes: u64) -> String {
+    format!("Backups size: {}", byte_count(bytes))
+}
+
+/// "0 bytes", "1 byte", "12 KB", "1.9 MB", "2.25 GB": whole kilobytes, a tenth of a megabyte,
+/// a hundredth of anything larger.
+pub fn byte_count(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["GB", "TB", "PB", "EB"];
+    match bytes {
+        1 => "1 byte".to_owned(),
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{} KB", (bytes as f64 / 1e3).round()),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => {
+            let mut value = bytes as f64 / 1e9;
+            let mut unit = 0;
+            while value >= 1000.0 && unit + 1 < UNITS.len() {
+                value /= 1000.0;
+                unit += 1;
+            }
+            let name = UNITS.get(unit).copied().unwrap_or("EB");
+            format!("{value:.2} {name}")
+        }
+    }
+}
 pub const ROTATE_NOTE: &str =
     "Keeps the newest 20 from the last hour, then one an hour for a day, then one a day.";
 pub const NUMBER_STEP: &str = "Number new cues, step";

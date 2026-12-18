@@ -65,6 +65,45 @@ fn go_to(s: &mut Screen, name: &str) {
     assert_eq!(s.window().settings_page, page);
 }
 
+/// The General page's backups row: nothing to show before the show is saved; once it is, the
+/// size of its backups folder beside the button that shows the folder, as the macOS app's.
+#[test]
+fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    let reveal = |s: &Screen| {
+        s.h.get_by_label(words::REVEAL_BACKUPS)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(reveal(&s), "nothing to show before the first save");
+    assert!(!s.shows(&words::backups_size(0)));
+
+    let folder = s.dir.path().join("show");
+    std::fs::create_dir(&folder).unwrap();
+    s.picks
+        .borrow_mut()
+        .push_back(folder.join("Hamlet.openlab"));
+    s.key(CTRL | Modifiers::SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+    let backups = folder.join("Hamlet backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("by hand.openlab"), vec![0u8; 2_500]).unwrap();
+    let size = || {
+        std::fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().unwrap().len())
+            .sum::<u64>()
+    };
+
+    // The page is read again when it is shown again.
+    go_to(&mut s, words::PAGE_AUDIO);
+    go_to(&mut s, strings::PAGE_GENERAL);
+    s.until("the size", |s| s.shows(&words::backups_size(size())));
+    assert!(size() >= 2_500);
+    assert!(!reveal(&s));
+}
+
 /// The settings window closed and opened again comes back on the page it was left on, as the
 /// macOS app's, which is hidden and shown again rather than made anew.
 #[test]
