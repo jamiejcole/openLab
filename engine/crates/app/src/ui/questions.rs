@@ -608,6 +608,35 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
         egui::StrokeKind::Inside,
     );
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+    // A list longer than the sheet shows its scroller, AppKit's legacy one: 15 points across
+    // beside the rows, its knob always drawn (PastePropertiesSheet.swift:105).
+    inside.spacing_mut().scroll = egui::style::ScrollStyle {
+        bar_width: 8.0,
+        bar_inner_margin: 4.0,
+        bar_outer_margin: 3.0,
+        foreground_color: true,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        fade: egui::style::ScrollFadeStyle {
+            strength: 0.0,
+            ..Default::default()
+        },
+        ..egui::style::ScrollStyle::solid()
+    };
+    // AppKit's grey knob in each appearance; the scroll area draws it in the widgets' ink.
+    let knob = egui::Color32::from_gray(if look.dark { 149 } else { 124 });
+    let widgets = &mut inside.visuals_mut().widgets;
+    for widget in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        widget.fg_stroke.color = knob;
+    }
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(&mut inside, |ui| {
