@@ -11,7 +11,11 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Drawn with wgpu: DirectX 12 on Windows, which falls back to the software adapter (WARP) on a machine or runner without a usable graphics chip.
 - The wire types are `openlab-core`'s own (`protocol`, the model). The workspace lints apply: no `unwrap`, `expect`, `panic!` or indexing outside tests.
 - Fonts are the system's (`ui/theme.rs`: Segoe UI and Segoe UI Symbol; the system font on macOS). None is shipped, so egui's own are off; on macOS the system font is drawn at its text optical size (17), as AppKit draws it.
-- The look follows the macOS app: its palette (AppKit's system colours, `theme::Look`), type scale, controls (`ui/controls.rs`: AppKit's sizes, insets, corners, faces and focus ring for every control and state; egui's own widgets take the same faces until a surface uses these), layout and sizes; the window's frame and fonts stay Windows'.
+- The look follows the macOS app: its palette (AppKit's system colours, `theme::Look`), type scale, controls, layout and sizes; the window's frame and fonts stay Windows'. Text of 20 points and more uses the display cut (`theme::display`), as AppKit's.
+- `ui/controls.rs` holds a twin of each AppKit control the macOS app uses, at AppKit's sizes, insets, corners, faces and focus ring for every state.
+  - Buttons (push, round-rect, inline, textured, square, small square, help), check and radio, pop-up, segments, tab strip, field, search, stepper, slider, disclosure, colour well, spinner, the Target path box, labels (`label`, 2 points in, label colours `look.label` and `label_dim`), table header cells and columns.
+  - egui's own widgets take the same faces until a surface uses these.
+- A control draws with `crisp`, which keeps a disabled control's own measured colours instead of egui's fade.
 - Icons are the Mac's own SVG drawings, read from `mac/openLab/Assets.xcassets/Icons` and rasterised at the size shown (`ui/svg.rs`, `icons::drawing`); a few still drawn as shapes (`ui/icons.rs`).
 - All text is in `strings.rs`, in our own words.
 - Behaviour is the macOS app's; Ctrl stands where Command does.
