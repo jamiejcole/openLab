@@ -517,6 +517,7 @@ pub const NO_FILE_YET: &str = "No file yet: double-click here or use the folder 
 pub const FILE_MISSING: &str = "The file cannot be found. Choose it again.";
 pub const FILE_UNSUPPORTED: &str = "This file cannot be played. Choose another.";
 pub const CLEAR_TARGET: &str = "Clear target";
+pub const REVEAL_FILE: &str = "Show in Explorer";
 pub const PATCH_MISSING: &str = "Its patch no longer exists. Choose another.";
 
 pub const VIDEO_FORMAT: &str = "Video format";
@@ -834,8 +835,25 @@ pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
 // I/O of Video and Text cues
 pub const STAGE: &str = "Stage";
 pub const VIDEO_CLOCK: &str = "Clock";
-pub const CLOCK_VIDEO: &str = "Display (smoothest picture)";
-pub const CLOCK_AUDIO: &str = "Audio device (in step with sound)";
+pub const CLOCK_VIDEO: &str = "Video clock";
+pub const CLOCK_AUDIO: &str = "Audio clock";
+pub const STAGE_MONITOR: &str = "Monitor";
+pub const STAGE_MONITOR_NAME: &str = "Open the stage's monitor window";
+pub const STAGE_MONITOR_TIP: &str = "Open a monitor window: a live copy of this cue's stage picture, whether or not a display shows it";
+pub const EDIT_STAGE: &str = "Edit\u{2026}";
+pub const EDIT_STAGE_NAME: &str = "Open the stage's editor";
+/// A stage as the stage pop-up names it: its name, then where it goes.
+pub fn stage_title(name: &str, goes: &[String]) -> String {
+    if goes.is_empty() {
+        format!("{name} (not routed)")
+    } else {
+        format!("{name} ({})", goes.join(", "))
+    }
+}
+/// A route that has no display, where a stage goes.
+pub fn route_no_display(route: &str) -> String {
+    format!("{route}: no display")
+}
 pub const SOUND_FORMAT: &str = "Sound";
 pub const FIRST_TRACK_PLAYS: &str = "The first track plays.";
 
@@ -848,7 +866,7 @@ pub fn track_missing(n: usize) -> String {
 }
 
 pub fn pixel_size(width: u32, height: u32) -> String {
-    format!("{width}\u{d7}{height}")
+    format!("{width} \u{d7} {height}")
 }
 
 /// A picture file as its probe read it.

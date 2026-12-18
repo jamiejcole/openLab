@@ -4,13 +4,14 @@
 //! stage its picture is drawn on.
 
 use eframe::egui::{self, Ui};
+use openlab_core::protocol::Request;
 use openlab_core::{CueKind, CueProperty, PatchId, StageId, VideoClock};
 
 use super::{Chosen, basics, change, label_sized, pick, set};
 use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::theme::Look;
-use crate::ui::window::View;
+use crate::ui::window::{Do, View};
 
 /// The labels' column: as wide as the longest of them, as the macOS app's grid.
 fn labels_width(ui: &Ui) -> f32 {
@@ -29,12 +30,15 @@ fn labels_width(ui: &Ui) -> f32 {
 
 /// A row of the grid: the label at the right of its column, then what `add` draws.
 fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut Ui)) {
+    // The row is as high as its controls: a horizontal layout starts at the interact height.
+    let keep = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = height;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.spacing_mut().interact_size.y = height;
         label_sized(ui, labels, title, height);
         add(ui);
     });
+    ui.spacing_mut().interact_size.y = keep;
 }
 
 /// A value of the grid in the small font.
@@ -126,7 +130,12 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
             None => strings::NOT_READ.to_owned(),
         };
         row(ui, labels, strings::VIDEO_FORMAT, line, |ui| {
-            let clock_width = 120.0;
+            // The clock pop-up keeps its whole title at the row's right; the format takes the rest.
+            let clock_width = [strings::CLOCK_VIDEO, strings::CLOCK_AUDIO]
+                .iter()
+                .map(|t| ctl::text_width(ui, t, Size::Small).ceil())
+                .fold(0.0, f32::max)
+                + CLOCK_INSETS;
             let room = (ui.available_width() - clock_width - 8.0).max(40.0);
             ui.allocate_ui(egui::vec2(room, line), |ui| value(ui, &format, line));
             let items = [
@@ -214,9 +223,46 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
     });
 }
 
+/// A small pop-up's room round its title: its left inset and its chevrons.
+const CLOCK_INSETS: f32 = 40.0;
+
+/// Where a stage goes, as the stage pop-up says it: each route's display here, a display that
+/// is not connected, or that the route has none.
+fn destinations(store: &crate::store::Store, stage: &openlab_core::Stage) -> Vec<String> {
+    let routes = &store.workspace().routes;
+    let mut names: Vec<String> = Vec::new();
+    for route in routes {
+        if !stage.regions.iter().any(|r| r.route == Some(route.id)) {
+            continue;
+        }
+        let mapping = store
+            .routes
+            .iter()
+            .find(|e| e.route == route.id)
+            .and_then(|e| e.mapping.as_ref());
+        let name = match mapping {
+            Some(m) => store
+                .displays
+                .iter()
+                .find(|d| d.id == m.display)
+                .map_or_else(
+                    || strings::settings::display_absent(&m.name),
+                    |d| d.name.clone(),
+                ),
+            None => strings::route_no_display(&route.name),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The stage row, as the Mac's: the stage pop-up (each stage with where it goes) taking the
+/// row's room, then Monitor, the stage's size and Edit… at its right.
 fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) {
-    let workspace = view.doc.store.workspace();
-    let stages = &workspace.stages;
+    let store = &view.doc.store;
+    let stages = &store.workspace().stages;
     // A stage that is gone reads as none, as the cue plays on none.
     let now = chosen.same(|c| {
         stage_of(&c.kind)
@@ -224,24 +270,87 @@ fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) 
             .filter(|id| stages.iter().any(|s| s.id == *id))
     });
     let mut items = vec![(None, strings::NO_STAGE.to_owned())];
-    items.extend(stages.iter().map(|s| (Some(s.id), s.name.clone())));
-    let size = now
-        .flatten()
+    items.extend(stages.iter().map(|s| {
+        (
+            Some(s.id),
+            strings::stage_title(&s.name, &destinations(store, s)),
+        )
+    }));
+    // The stage every shown cue is on, if it is in the workspace: what Monitor and Edit… open.
+    let watched = now.flatten();
+    let size = watched
         .and_then(|id| stages.iter().find(|s| s.id == id))
         .map(|s| strings::pixel_size(s.width, s.height));
+    let video = store.video != Some(false);
     let line = Size::Small.height();
     row(ui, labels, strings::STAGE, line, |ui| {
-        let size_width = size.as_ref().map_or(0.0, |s| {
-            ctl::text_width(ui, s, Size::Small).ceil() + 4.0 + 8.0
-        });
-        let width = (ui.available_width() - size_width).max(200.0);
+        let buttons = ctl::Button::new(strings::STAGE_MONITOR)
+            .size(Size::Small)
+            .fitting(ui)
+            .x
+            + ctl::Button::new(strings::EDIT_STAGE)
+                .size(Size::Small)
+                .fitting(ui)
+                .x;
+        let size_width = size
+            .as_ref()
+            .map_or(0.0, |s| ctl::text_width(ui, s, Size::Small).ceil() + 4.0);
+        let width = (ui.available_width() - buttons - size_width - 3.0 * 8.0).max(200.0);
         if let Some(stage) = pick(ui, strings::STAGE, width, now.as_ref(), &items) {
             set(view, chosen, |_| CueProperty::Stage { value: stage });
         }
-        if let Some(size) = size {
-            value(ui, &size, line);
+        // Watching and opening the editor change no cue: they work in Show Mode too.
+        let monitor = ui
+            .add_enabled_ui(watched.is_some() && video, |ui| {
+                ctl::Button::new(strings::STAGE_MONITOR)
+                    .size(Size::Small)
+                    .show(ui)
+                    .on_hover_text(strings::STAGE_MONITOR_TIP)
+            })
+            .inner;
+        if monitor.clicked()
+            && let Some(stage) = watched
+        {
+            open_monitor(view, stage);
+        }
+        if let Some(size) = &size {
+            value(ui, size, line);
+        }
+        let edit = ui
+            .add_enabled_ui(watched.is_some(), |ui| {
+                ctl::Button::new(strings::EDIT_STAGE)
+                    .size(Size::Small)
+                    .show(ui)
+                    .on_hover_text(strings::EDIT_STAGE_NAME)
+            })
+            .inner;
+        if edit.clicked()
+            && let Some(stage) = watched
+        {
+            edit_stage(view, stage);
         }
     });
+}
+
+/// Opens the stage's monitor window, or brings it to the front; a refusal is said.
+fn open_monitor(view: &mut View<'_>, stage: StageId) {
+    view.out.push(Do::Ask(
+        Request::SetStageMonitor { stage, open: true },
+        Box::new(move |app, key, answer| {
+            if let Err(failure) = answer
+                && let Some(doc) = app.client.doc_mut(key)
+            {
+                doc.notice(strings::failure(&failure));
+            }
+        }),
+    ));
+}
+
+/// Opens the stage's editor, which is the settings window's here, on the Video page.
+fn edit_stage(view: &mut View<'_>, stage: StageId) {
+    view.win.settings_open = true;
+    view.win.settings_page = crate::ui::settings::Page::Video;
+    view.win.settings.stage = Some(stage);
 }
 
 fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, labels: f32) {

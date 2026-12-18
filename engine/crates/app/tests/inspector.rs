@@ -305,7 +305,7 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
         ""
     );
     assert_eq!(field(&s, strings::TARGET), strings::MIXED);
-    for name in [strings::CLEAR_TARGET, strings::CHOOSE] {
+    for name in [strings::CLEAR_TARGET, strings::REVEAL_FILE, strings::CHOOSE] {
         assert!(
             s.h.query_by_role_and_label(Role::Button, name).is_none(),
             "{name}"
@@ -321,6 +321,11 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
         s.h.query_by_role_and_label(Role::Button, strings::CHOOSE)
             .is_some()
     );
+    // With a file, the file can be cleared and shown in the file browser, as on the Mac.
+    for name in [strings::CLEAR_TARGET, strings::REVEAL_FILE] {
+        let node = s.h.get_by_role_and_label(Role::Button, name);
+        assert!(!node.accesskit_node().is_disabled(), "{name}");
+    }
 }
 
 /// An Audio cue of a 2-second stereo file, selected.
@@ -692,12 +697,13 @@ fn picture(s: &Screen) -> openlab_core::VideoGeometry {
 fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Text", "I/O");
-    assert_eq!(popup(&s, "Stage"), "Stage 1");
-    assert!(s.shows("1920\u{d7}1080"));
+    // The stage says where it goes, as the Mac's pop-up.
+    assert_eq!(popup(&s, "Stage"), "Stage 1 (Output 1: no display)");
+    assert!(s.shows("1920 \u{d7} 1080"));
     choose(&mut s, "Stage", "No stage");
     assert!(matches!(cue(&s).kind, CueKind::Text { stage: None, .. }));
     undo(&mut s);
-    assert_eq!(popup(&s, "Stage"), "Stage 1");
+    assert_eq!(popup(&s, "Stage"), "Stage 1 (Output 1: no display)");
 
     press(&mut s, Role::Tab, "Geometry");
     choose(&mut s, "Placement", "Custom");
@@ -811,12 +817,35 @@ fn the_text_bar_steps_the_spacing_clears_the_background_and_zooms_only_the_view(
     assert_eq!(style(&s), before, "a zoom sends nothing");
 }
 
+/// The stage row's Monitor opens the stage's monitor window and Edit… its editor, as the Mac's;
+/// with no stage chosen both are off.
+#[test]
+fn the_stage_rows_monitor_and_edit_open_the_stages_monitor_and_editor() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Video", "I/O");
+    choose(&mut s, "Stage", "No stage");
+    for name in [strings::STAGE_MONITOR, strings::EDIT_STAGE] {
+        let node = s.h.get_by_role_and_label(Role::Button, name);
+        assert!(node.accesskit_node().is_disabled(), "{name} is off");
+    }
+    undo(&mut s);
+
+    press(&mut s, Role::Button, strings::STAGE_MONITOR);
+    // The engine says so in its next video outputs, which wait for its clock.
+    s.until("the monitor is open", |s| {
+        s.advance(0.5);
+        s.store().stages.iter().any(|e| e.monitor)
+    });
+    press(&mut s, Role::Button, strings::EDIT_STAGE);
+    s.until("the stage editor", |s| s.shows("Stage: Stage 1"));
+}
+
 #[test]
 fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Video", "I/O");
-    assert_eq!(popup(&s, "Stage"), "Stage 1");
-    choose(&mut s, "Clock", "Audio device (in step with sound)");
+    assert_eq!(popup(&s, "Stage"), "Stage 1 (Output 1: no display)");
+    choose(&mut s, "Clock", strings::CLOCK_AUDIO);
     let clock = |s: &Screen| match &cue(s).kind {
         CueKind::Video { sound, .. } => sound.clock,
         _ => panic!("a Video cue"),

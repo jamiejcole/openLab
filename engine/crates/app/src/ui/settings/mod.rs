@@ -32,6 +32,7 @@ use openlab_core::protocol::{
 use openlab_core::stage_link::Display;
 use openlab_core::{Command, OscControlAction, PatchId, RegionId, StageId, TransportKey};
 
+pub(crate) use general::reveal;
 pub(crate) use keys::record as record_key;
 
 use super::controls::{self, Button, Segment};

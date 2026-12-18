@@ -340,12 +340,39 @@ fn file_note(store: &Store, cue: &Cue) -> Option<(&'static str, String)> {
     })
 }
 
+/// Shows the file selected in this computer's file browser, or its folder when the file is gone.
+/// Looked for on a thread of its own: a stalled disk never holds the window.
+fn reveal_file(path: String) {
+    let spawned = std::thread::Builder::new()
+        .name("reveal file".to_owned())
+        .spawn(move || {
+            let file = std::path::PathBuf::from(&path);
+            let shown = if file.is_file() {
+                crate::ui::settings::reveal(&file, false)
+            } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
+                crate::ui::settings::reveal(folder, true)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = shown {
+                crate::applog::log(&format!(
+                    "showing {path} in the file browser failed: {error}"
+                ));
+            }
+        });
+    if let Err(error) = spawned {
+        crate::applog::log(&format!(
+            "showing a file in the file browser failed: {error}"
+        ));
+    }
+}
+
 /// A little borderless glyph button of the Target row.
 fn glyph(ui: &mut Ui, drawing: &'static str, name: &str) -> egui::Response {
     ctl::Button::icon(drawing, name)
         .bezel(ctl::Bezel::Borderless)
         .width(16.0)
-        .height(Size::Regular.field_height())
+        .height(Size::Small.height())
         .show(ui)
         .on_hover_text(name)
 }
@@ -379,10 +406,10 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     let buttons = if several {
         0.0
     } else {
-        16.0 + if choose_button { 4.0 + 60.0 } else { 0.0 }
+        2.0 * 16.0 + 4.0 + if choose_button { 4.0 + 60.0 } else { 0.0 }
     };
     let note_width = note.as_ref().map_or(0.0, |(words, _)| {
-        ctl::text_width(ui, words, Size::Regular).ceil() + 4.0 + 6.0
+        ctl::text_width(ui, words, Size::Small).ceil() + 4.0 + 6.0
     });
     let width = (ui.available_width() - buttons - note_width - 6.0).max(40.0);
     if mixed || path.is_empty() {
@@ -391,15 +418,15 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         } else {
             strings::NO_FILE_YET
         };
-        let height = Size::Regular.field_height();
+        let height = Size::Small.field_height();
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, false, strings::TARGET);
             info.current_text_value = Some(words.to_owned());
             info
         });
-        ctl::field_bezel(ui.painter(), rect, Size::Regular, false, &look);
-        let galley = ctl::truncated(ui, words, Size::Regular, rect.width() - 12.0, look.faint);
+        ctl::field_bezel(ui.painter(), rect, Size::Small, false, &look);
+        let galley = ctl::truncated(ui, words, Size::Small, rect.width() - 12.0, look.faint);
         ui.painter().galley(
             egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -417,9 +444,9 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         }
     }
     if let Some((words, tip)) = note {
-        let galley = ctl::truncated(ui, words, Size::Regular, note_width, look.orange);
+        let galley = ctl::truncated(ui, words, Size::Small, note_width, look.orange);
         let (rect, response) = ui.allocate_exact_size(
-            vec2(galley.size().x + 4.0, Size::Regular.field_height()),
+            vec2(galley.size().x + 4.0, Size::Small.height()),
             Sense::hover(),
         );
         ui.painter().galley(
@@ -440,6 +467,14 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         .inner;
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Media { value: None });
+    }
+    let reveal = ui
+        .add_enabled_ui(!path.is_empty() && !mixed, |ui| {
+            glyph(ui, "field-reveal", strings::REVEAL_FILE)
+        })
+        .inner;
+    if reveal.clicked() {
+        reveal_file(whole_path(store, &path));
     }
     if !choose_button {
         return;

@@ -111,6 +111,10 @@ pub struct Store {
     pub midi_captured: Option<VoiceMessage>,
     pub routes: Vec<RouteEntry>,
     pub stages: Vec<StageEntry>,
+    /// The displays the stage host lists, and whether this machine plays video at all (`None`:
+    /// not said), as the engine's last `video_outputs` said.
+    pub displays: Vec<openlab_core::stage_link::Display>,
+    pub video: Option<bool>,
 }
 
 /// The MIDI input and output devices by name.
@@ -176,6 +180,8 @@ impl Store {
             midi_captured: None,
             routes: Vec::new(),
             stages: Vec::new(),
+            displays: Vec::new(),
+            video: None,
         };
         store.states = snapshot
             .cue_states
@@ -362,9 +368,16 @@ impl Store {
                     self.log.pop_front();
                 }
             }
-            ServerMessage::VideoOutputs { routes, stages, .. } => {
+            ServerMessage::VideoOutputs {
+                displays,
+                video,
+                routes,
+                stages,
+            } => {
                 self.routes = routes;
                 self.stages = stages;
+                self.displays = displays;
+                self.video = video;
             }
             ServerMessage::MediaCopyProgress {
                 cues, on_demand, ..

@@ -346,7 +346,7 @@ fn backups_row(form: &mut Form, ui: &mut Ui, view: &mut View<'_>, box_x: f32) {
 }
 
 /// Shows `path` in this computer's file browser: a folder opened, a file selected in its own.
-fn reveal(path: &Path, folder: bool) -> std::io::Result<()> {
+pub(crate) fn reveal(path: &Path, folder: bool) -> std::io::Result<()> {
     let mut command = if cfg!(windows) {
         let mut c = std::process::Command::new("explorer");
         if folder {
