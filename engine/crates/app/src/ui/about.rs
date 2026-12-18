@@ -119,7 +119,12 @@ fn contents(ui: &mut Ui, look: super::theme::Look) {
         ),
     ];
     for (text, font, colour) in parts {
+        // AppKit's line for 11-point text is 14 points, a point taller than egui's.
+        let line = (font.size == 11.0).then_some(14.0);
         let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, WRAP);
+        if let Some(section) = job.sections.first_mut() {
+            section.format.line_height = line;
+        }
         job.halign = egui::Align::Center;
         let galley = painter.layout_job(job);
         let size = galley.size();
@@ -130,7 +135,7 @@ fn contents(ui: &mut Ui, look: super::theme::Look) {
         y = rect.bottom() + SPACING;
     }
     let used = Rect::from_min_max(inside.min, pos2(inside.left() + WIDTH, y - SPACING + TOP))
-        .shrink(inside.left() - ui.max_rect().left());
+        .shrink(ui.max_rect().left() - inside.left());
     ui.expand_to_include_rect(used);
 }
 

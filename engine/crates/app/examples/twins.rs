@@ -479,8 +479,7 @@ impl Run<'_> {
     fn status_step(&mut self, step: &str, what: &str) -> bool {
         match (step, what) {
             ("focus", "about") => {
-                self.s
-                    .menu(words::MENU_TOOLS, strings::action(Action::About));
+                self.s.menu(words::MENU_TOOLS, strings::action(Action::About));
                 self.focus = "about".into();
             }
             ("tab", page) if self.focus == "status" => {
