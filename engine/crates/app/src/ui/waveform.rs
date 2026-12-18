@@ -613,6 +613,10 @@ impl Wave<'_> {
     }
 
     fn paint(&self, ui: &Ui, rect: Rect, waves: Rect, (a, b): (f64, f64), drag: Option<&Drag>) {
+        // Narrower than a point there is nothing to see, and the handles' edges would cross.
+        if too_narrow(rect) {
+            return;
+        }
         let painter = ui.painter_at(rect);
         let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
         let colours = Colours::of(self.dark);
@@ -768,7 +772,7 @@ impl Wave<'_> {
         (a, b): (f64, f64),
         (start, end): (f64, Option<f64>),
     ) {
-        if self.file.is_none() || b <= a || rect.width() <= 0.0 {
+        if self.file.is_none() || b <= a || too_narrow(rect) {
             return;
         }
         let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
@@ -1034,5 +1038,50 @@ fn paint_peaks(
     }
     if let Some(done) = column {
         draw(done);
+    }
+}
+
+/// Under a point wide (or of no width at all) nothing is drawn.
+fn too_narrow(rect: Rect) -> bool {
+    rect.width().is_nan() || rect.width() < 1.0
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A waveform squeezed under a point wide (a narrow inspector) draws nothing and does not
+    /// panic: the trim handles' edges would cross.
+    #[test]
+    fn a_waveform_under_a_point_wide_draws_nothing() {
+        let workspace = openlab_core::Workspace::new_empty(
+            openlab_core::WorkspaceId(uuid::Uuid::from_u128(1)),
+            openlab_core::CueListId(uuid::Uuid::from_u128(2)),
+            openlab_core::PatchId(uuid::Uuid::from_u128(3)),
+            openlab_core::NetworkPatchId(uuid::Uuid::from_u128(4)),
+        );
+        let cue = crate::cues::new_cue("audio", &workspace, None).unwrap();
+        let mut seen = crate::slices::seen(&cue.kind).unwrap();
+        seen.end = Some(8.0);
+        let wave = Wave {
+            id: Id::unique("narrow"),
+            seen: &seen,
+            file: Some(10.0),
+            peaks: None,
+            marks: Marks::default(),
+            position: Some(1.0),
+            editable: true,
+            dark: false,
+            empty: "",
+        };
+        let ctx = egui::Context::default();
+        let mut done = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for width in [0.5, 0.0] {
+                let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 80.0));
+                let _ = wave.show(ui, rect);
+            }
+        });
+        done.textures_delta.clear();
     }
 }
