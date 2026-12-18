@@ -67,14 +67,21 @@ impl Choice {
     }
 }
 
-/// `path` from the searched folder down; the whole path when it lies elsewhere.
+/// `path` from the searched folder down, in this system's separators; the whole path when it
+/// lies elsewhere. The engine sends paths in the show file's form, with `/`, while the folder
+/// chosen is this system's own, so the two are compared with either separator alike.
 fn shown_from(folder: Option<&str>, path: &str) -> String {
+    let alike = |s: &str| s.replace('\\', "/");
+    let path_alike = alike(path);
     folder
-        .map(|f| f.trim_end_matches(['/', '\\']))
-        .and_then(|f| path.strip_prefix(f))
-        .and_then(|rest| rest.strip_prefix(['/', '\\']))
-        .unwrap_or(path)
-        .to_owned()
+        .map(|f| alike(f).trim_end_matches('/').to_owned())
+        .and_then(|f| {
+            path_alike
+                .strip_prefix(f.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+                .map(|rest| rest.replace('/', std::path::MAIN_SEPARATOR_STR))
+        })
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// The cues whose files are missing now.
@@ -654,3 +661,29 @@ pub fn choice(ui: &mut Ui, choice: &mut Choice) -> Option<Reply> {
 
 const CHOICE_HEIGHT: f32 = 300.0;
 const CHOICE_ROW: f32 = 22.0;
+
+#[cfg(test)]
+mod tests {
+    use super::shown_from;
+    use std::path::MAIN_SEPARATOR;
+
+    /// A file the engine found, in the show file's form with `/`, is listed from the searched
+    /// folder down even when that folder is written with this system's `\`.
+    #[test]
+    fn a_found_file_is_listed_from_the_searched_folder_whatever_its_separators() {
+        let want = format!("a{MAIN_SEPARATOR}gone.wav");
+        assert_eq!(
+            shown_from(Some(r"C:\show\found"), "C:/show/found/a/gone.wav"),
+            want
+        );
+        assert_eq!(
+            shown_from(Some("/show/found/"), "/show/found/a/gone.wav"),
+            want
+        );
+        assert_eq!(
+            shown_from(Some("/show/found"), "/elsewhere/gone.wav"),
+            "/elsewhere/gone.wav"
+        );
+        assert_eq!(shown_from(None, "x/gone.wav"), "x/gone.wav");
+    }
+}

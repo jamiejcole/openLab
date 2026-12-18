@@ -654,7 +654,7 @@ mod tests {
     }
 
     /// A new Text cue's font is found on this system as the stage finds it, and once loaded is
-    /// drawn in itself: narrower than the fallback's bold.
+    /// drawn in itself, not in the fallback's bold.
     #[test]
     fn a_text_cues_font_is_drawn_in_itself_once_loaded() {
         let ctx = egui::Context::default();
@@ -686,7 +686,9 @@ mod tests {
             }
         });
         out.textures_delta.clear();
-        assert!(widths[0] < widths[1], "{widths:?}");
+        // Laid out in a face of its own: on the Mac Helvetica Bold is narrower than the
+        // system's bold, on Windows Arial Bold wider than Segoe UI's.
+        assert_ne!(widths[0], widths[1], "{widths:?}");
         // Its lines fall as the stage's: on the Mac, Helvetica Bold at 72 points is a picture 86
         // tall with its baseline 69 down; on Windows Arial Bold is laid out by its own metrics.
         let (_, lines) = face_and_lines(&ctx, font, 72.0);
