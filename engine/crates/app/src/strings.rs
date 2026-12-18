@@ -318,6 +318,8 @@ pub fn action(action: Action) -> &'static str {
         Action::JumpToTargets => "Go to Target",
         Action::ToggleInspector => "Inspector",
         Action::ToggleToolbar => "Cue Types",
+        Action::ToggleMasthead => "GO Area",
+        Action::ToggleToolbox => "Toolbox",
         Action::ToggleSidebar => "Lists and Active Cues",
         Action::ShowLists => "Cue Lists",
         Action::ShowActive => "Active Cues",
@@ -1632,4 +1634,72 @@ pub fn midi_cue_name(message: &openlab_core::MidiCue) -> String {
         T::Msc => format!("MSC {}", midi_msc_command(message.msc_command)),
         T::Sysex => "MIDI SysEx".to_owned(),
     }
+}
+
+// The main window: footer, toolbox, sidebar, cue list, list window and launcher
+pub const FOOTER_SETTINGS_TIP: &str = "Workspace Settings";
+pub const FOOTER_WARNINGS_TIP: &str = "Show the Warnings list";
+pub const FOOTER_ALARM: &str = "ALARM:";
+pub const FOOTER_DEVICE_LOST: &str = "Audio device lost";
+pub const FOOTER_DEVICE_FAILED: &str = "Audio device failed";
+pub const COPY_NOTICE_STOPPED: &str =
+    "Copying media into the show folder was stopped; no cue was changed.";
+pub const COPY_NOTICE_CUE_GONE: &str = "(deleted cue)";
+
+pub fn footer_output_lost(device: &str) -> String {
+    format!("Audio device lost: {device}")
+}
+
+pub fn footer_output_failed(device: &str) -> String {
+    format!("Audio device failed: {device}")
+}
+
+/// What a footer toggle's tooltip says.
+pub fn footer_toggle_tip(action: Action) -> &'static str {
+    match action {
+        Action::ToggleToolbox => "Show or hide the toolbox",
+        Action::ToggleMasthead => "Show or hide the GO button, standby line and cue toolbar",
+        Action::ToggleInspector => "Show or hide the inspector",
+        Action::ToggleSidebar => "Show or hide the sidebar",
+        other => self::action(other),
+    }
+}
+
+pub fn warnings_count(count: usize) -> String {
+    if count == 1 {
+        "1 warning".to_owned()
+    } else {
+        format!("{count} warnings")
+    }
+}
+
+pub fn copy_notice(copied: u64, already: u64, failed: u64) -> String {
+    let mut text =
+        format!("Media copied into the show folder: {copied} new, {already} already there.");
+    if failed > 0 {
+        text.push_str(&format!(" {failed} could not be copied."));
+    }
+    text
+}
+
+pub fn copy_failure(
+    cue: &str,
+    file: &str,
+    reason: openlab_core::protocol::MediaCopyReason,
+) -> String {
+    use openlab_core::protocol::MediaCopyReason as R;
+    let why = match reason {
+        R::Missing => "the file is missing",
+        R::Unreadable => "the file cannot be read",
+        R::DiskFull => "the disk is full",
+        R::ReadOnly => "the show folder cannot be written",
+        R::NotResponding => "a disk stopped responding",
+        R::BadName => "the file's name cannot be used",
+        R::Other => "it could not be copied",
+    };
+    format!("Cue {cue}, {file}: {why}")
+}
+
+pub fn copy_more(count: u64) -> String {
+    format!("and {count} more (see the log)")
 }

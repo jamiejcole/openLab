@@ -173,6 +173,8 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     let show_mode = items.view.doc.show_mode();
     items.ticked(ui, Action::ToggleInspector, layout.inspector);
     items.ticked(ui, Action::ToggleToolbar, layout.toolbar);
+    items.ticked(ui, Action::ToggleMasthead, layout.masthead);
+    items.ticked(ui, Action::ToggleToolbox, layout.toolbox);
     items.ticked(ui, Action::ToggleSidebar, layout.sidebar);
     ui.separator();
     items.item(ui, Action::ShowLists);

@@ -64,6 +64,8 @@ pub enum Action {
 
     ToggleInspector,
     ToggleToolbar,
+    ToggleMasthead,
+    ToggleToolbox,
     ToggleSidebar,
     ShowLists,
     ShowActive,
@@ -118,7 +120,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::Renumber, CTRL, Key::R),
     (Action::DeleteNumbers, CTRL, Key::D),
     (Action::ToggleInspector, CTRL, Key::I),
-    (Action::ToggleToolbar, CTRL, Key::K),
+    (Action::ToggleToolbox, CTRL, Key::K),
     (Action::ToggleSidebar, CTRL, Key::L),
     (Action::Warnings, CTRL, Key::B),
     (Action::SelectCue, CTRL, Key::J),

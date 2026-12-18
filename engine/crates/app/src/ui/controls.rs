@@ -354,7 +354,9 @@ impl<'a> Button<'a> {
         let look = Look::from(ui);
         let painter = &crisp(ui);
         let mut state = State::of(ui, response);
-        if self.on && state != State::Disabled {
+        // A textured toggle that is on keeps its own look; others are drawn pressed in.
+        let textured_on = self.bezel == Bezel::Textured && self.on && state != State::Pressed;
+        if self.on && state != State::Disabled && self.bezel != Bezel::Textured {
             state = State::Pressed;
         }
         if self.bezel == Bezel::Help {
@@ -369,6 +371,7 @@ impl<'a> Button<'a> {
         let accent = self.default && state != State::Disabled;
         let fill = match self.bezel {
             Bezel::Borderless => None,
+            Bezel::Textured if textured_on => Some(tone(&look, TEXTURED_EDGE)),
             Bezel::Textured => (state == State::Pressed).then(|| tone(&look, 0.1)),
             _ if accent => Some(if state == State::Pressed {
                 look.accent.gamma_multiply(0.8)
@@ -431,7 +434,9 @@ impl<'a> Button<'a> {
             Content::Icon(drawing, _) => {
                 let side = self.size.line().min(rect.height());
                 // A textured button draws its picture in the accent colour unless told another.
-                let tint = self.tint.or((self.bezel == Bezel::Textured).then_some(look.accent));
+                let tint = self
+                    .tint
+                    .or((self.bezel == Bezel::Textured).then_some(look.accent));
                 let colour = match tint {
                     Some(tint) if state == State::Disabled => tint.gamma_multiply(TEXTURED_DIM),
                     Some(tint) => tint,

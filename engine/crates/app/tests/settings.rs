@@ -680,7 +680,7 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     s.key(NONE, Key::Escape);
     assert!(!s.shows(strings::FIND_LABEL));
     assert!(!s.window().find.open);
-    s.click(strings::action(Action::ShowMode));
+    s.click(strings::MODE_SHOW);
     s.settle();
     s.key(CTRL, Key::F);
     assert!(!s.shows(strings::FIND_LABEL));

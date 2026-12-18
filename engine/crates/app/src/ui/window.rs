@@ -139,6 +139,9 @@ pub struct Window {
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
+    /// The footer's line of the newest copy into the show folder, and the copies seen.
+    pub notice: Option<super::footer::Notice>,
+    copies_seen: u64,
 }
 
 impl Window {
@@ -156,7 +159,8 @@ impl Window {
             sidebar_tab: SidebarTab::default(),
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
-            elapsed: [false; 3],
+            // The Mac's time columns start counting up.
+            elapsed: [true; 3],
             scroll_to: None,
             scrolled: 0.0,
             below_go: egui::Rect::NOTHING,
@@ -184,6 +188,8 @@ impl Window {
             placed: false,
             notices_seen: 0,
             notice_at: 0.0,
+            notice: None,
+            copies_seen: doc.store.copies_ended,
         }
     }
 
@@ -265,6 +271,12 @@ impl Window {
         if doc.notice_count != self.notices_seen {
             self.notices_seen = doc.notice_count;
             self.notice_at = now;
+        }
+        if store.copies_ended != self.copies_seen {
+            self.copies_seen = store.copies_ended;
+            if let Some(report) = &store.copied {
+                self.notice = super::footer::copy_notice(store, report, now);
+            }
         }
         chose
     }
@@ -381,9 +393,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     Panel::top("menu")
         .frame(bar)
         .show(ui, |ui| menus::bar(ui, view));
+    // The footer is the window's own colour, 36 points high, as on the Mac.
     Panel::bottom("footer")
-        .frame(bar.inner_margin(Margin::symmetric(8, 4)))
-        .show(ui, |ui| footer::show(ui, view));
+        .frame(plain)
+        .exact_size(footer::HEIGHT)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            footer::show(ui, view);
+            footer::wake(ui, view);
+        });
 
     // Little windows open over all but the menu bar, footer and GO area, inspector included.
     let whole = ui.available_rect_before_wrap();
@@ -413,10 +431,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .frame(plain)
             .show(ui, |ui| sidebar::show(ui, view));
     }
-    Panel::top("masthead")
-        .frame(plain.inner_margin(Margin::symmetric(8, 8)))
-        .show_separator_line(false)
-        .show(ui, |ui| masthead::show(ui, view));
+    if view.win.layout.masthead {
+        Panel::top("masthead")
+            .frame(plain)
+            .show_separator_line(false)
+            .show(ui, |ui| masthead::show(ui, view));
+    }
     view.win.below_go = egui::Rect::from_min_max(
         egui::pos2(whole.left(), ui.available_rect_before_wrap().top()),
         whole.max,
@@ -424,24 +444,27 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if show_mode {
         view.win.find.close();
     }
+    // Find takes the cue toolbar's row while it is open.
     if view.win.find.open {
         Panel::top("find")
-            .frame(plain.inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
             .show(ui, |ui| super::find::bar(ui, view));
     } else if !show_mode && view.win.layout.toolbar {
         Panel::top("toolbar")
-            .frame(plain.inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
             .show(ui, |ui| toolbar::show(ui, view));
+    }
+    if !show_mode && view.win.layout.toolbox {
+        Panel::left("toolbox")
+            .frame(plain)
+            .exact_size(super::toolbox::WIDTH)
+            .show_separator_line(false)
+            .resizable(false)
+            .show(ui, |ui| super::toolbox::show(ui, view));
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
@@ -485,6 +508,8 @@ pub const INSPECTOR_LEAST: f32 = 180.0;
 /// sideways scroll bar under it, under the header.
 pub const LIST_LEAST_WIDTH: f32 = 200.0;
 pub const LIST_LEAST_HEIGHT: f32 = 71.0;
+/// The cue toolbar's and the find bar's height.
+pub const BAR_HEIGHT: f32 = 36.0;
 /// What stands over the list at the least: the GO area (56 points and its margins), the cue
 /// toolbar (36) and the list's header (28).
 const ABOVE_LIST: f32 = 140.0;

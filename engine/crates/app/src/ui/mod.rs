@@ -37,6 +37,7 @@ pub mod svg;
 pub mod theme;
 pub mod tool_window;
 mod toolbar;
+mod toolbox;
 pub mod transport;
 mod warnings;
 mod waveform;

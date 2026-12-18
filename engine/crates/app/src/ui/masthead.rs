@@ -3,8 +3,7 @@
 //! The top of the window: the GO button, the cue standing by and its notes.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Frame, Margin, RichText, Role, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, vec2,
+    self, Align2, Color32, FontId, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 use openlab_core::Cue;
 
@@ -13,18 +12,67 @@ use super::inspector::{Chosen, basics};
 use super::window::View;
 use crate::{cues, strings};
 
+/// The GO area's sizes for a window of `window` points: the macOS app's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub go: egui::Vec2,
+    pub go_font: f32,
+    pub standby_font: f32,
+    pub notes_font: f32,
+    /// The standing-by box's height.
+    pub standby_box: f32,
+    /// The whole area's height.
+    pub height: f32,
+}
+
+/// The standing-by line's size and the notes box's height, outside Show Mode; Show Mode makes
+/// the line twice as large and the notes 1.7 times.
+const STANDBY_FONT: f32 = 22.0;
+const NOTES_FONT: f32 = 13.0;
+const NOTES_HEIGHT: f32 = 44.0;
+/// The room round the area's row, between the button and the boxes, and between the boxes.
+const SIDE: f32 = 12.0;
+const TOP: f32 = 10.0;
+const GAP: f32 = 12.0;
+const BOX_GAP: f32 = 6.0;
+/// The standing-by box's text inset.
+const INSET: egui::Vec2 = vec2(6.0, 3.0);
+
+impl Metrics {
+    pub fn of(show_mode: bool, window: egui::Vec2) -> Self {
+        let share = if show_mode {
+            vec2(0.12, 0.13)
+        } else {
+            vec2(0.07, 0.09)
+        };
+        let go = vec2(
+            (window.x * share.x).round().max(80.0),
+            (window.y * share.y).round().max(56.0),
+        );
+        let (standby_font, notes_font, notes_height) = if show_mode {
+            (STANDBY_FONT * 2.0, NOTES_FONT * 1.7, NOTES_HEIGHT * 1.7)
+        } else {
+            (STANDBY_FONT, NOTES_FONT, NOTES_HEIGHT)
+        };
+        let standby_box = (standby_font * 1.25).ceil() + 2.0 * INSET.y;
+        let column = standby_box + BOX_GAP + notes_height.round();
+        let tall = go.y.max(column);
+        Self {
+            go: vec2(go.x, tall),
+            go_font: (go.y * 0.5).min(go.x * 0.4),
+            standby_font,
+            notes_font: notes_font.round(),
+            standby_box,
+            height: tall + 2.0 * TOP,
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let show_mode = view.doc.show_mode();
-    let window = ui.ctx().content_rect().size();
-    let share = if show_mode {
-        vec2(0.12, 0.13)
-    } else {
-        vec2(0.08, 0.1)
-    };
-    let size = vec2(
-        (window.x * share.x).clamp(88.0, 220.0),
-        (window.y * share.y).clamp(62.0, 150.0),
-    );
+    // The window's inside below its menu bar, as the Mac's content view.
+    let window = ui.ctx().content_rect().size() - vec2(0.0, super::window::MENU_BAR);
+    let m = Metrics::of(show_mode, window);
     let doc = view.doc;
     let store = &doc.store;
     let standby = store.playhead(view.win.list).and_then(|id| store.cue(id));
@@ -35,52 +83,67 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .typing_for(NOTES_FIELD)
         .and_then(|id| store.cue(id))
         .or(standby);
-    ui.horizontal_top(|ui| {
-        go(ui, view, size);
-        ui.add_space(2.0);
-        ui.vertical(|ui| {
-            let width = ui.available_width();
-            standing_by(ui, view, standby, width, (size.y * 0.42).max(26.0));
-            ui.add_space(2.0);
-            let left = (size.y - (size.y * 0.42).max(26.0) - 8.0).max(24.0);
-            notes(ui, view, noted, width, left, show_mode);
-        });
-    });
+    let whole = ui.max_rect();
+    let area = egui::Rect::from_min_size(whole.min, vec2(whole.width(), m.height));
+    ui.allocate_rect(area, Sense::hover());
+    let go_rect = egui::Rect::from_min_size(area.min + vec2(SIDE, TOP), m.go);
+    let right = egui::Rect::from_min_max(
+        egui::pos2(go_rect.right() + GAP, go_rect.top()),
+        egui::pos2(area.right() - SIDE, go_rect.bottom()),
+    );
+    go(ui, view, go_rect, m.go_font);
+    if right.width() < 1.0 {
+        return;
+    }
+    let standby_rect = egui::Rect::from_min_size(right.min, vec2(right.width(), m.standby_box));
+    standing_by(ui, view, standby, standby_rect, m.standby_font);
+    let notes_rect = egui::Rect::from_min_max(
+        egui::pos2(right.left(), standby_rect.bottom() + BOX_GAP),
+        right.max,
+    );
+    notes(ui, view, noted, notes_rect, m.notes_font, show_mode);
 }
 
 /// The notes field here: apart from the inspector's, which may be open on the same cue.
 const NOTES_FIELD: &str = "Notes of the cue standing by";
 
-fn go(ui: &mut Ui, view: &mut View<'_>, size: egui::Vec2) {
+fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32) {
     let look = view.look;
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
     let on = view.bound;
     response.widget_info(|| WidgetInfo::labeled(Role::Button, on, strings::action(Action::Go)));
     let blocked = view.win.flash_until > view.now;
     let protected = view.doc.store.go_protected;
-    let edge = if !on {
-        look.dim
-    } else if protected || blocked {
-        look.red
+    let painter = ui.painter();
+    // A GO the protection held back: a red flash round the button.
+    if blocked {
+        painter.rect_filled(rect.expand(8.0), 14.0, look.red.gamma_multiply(0.9));
+    }
+    let (edge, width) = if !on {
+        (look.dim, 3.0)
+    } else if protected {
+        (look.red, 4.0)
     } else {
-        look.green
+        (look.green, 3.0)
     };
-    let fill = if blocked {
-        look.red
-    } else if response.is_pointer_button_down_on() {
+    let fill = if response.is_pointer_button_down_on() {
         look.go.gamma_multiply(0.7)
     } else {
         look.go
     };
-    let painter = ui.painter();
-    painter.rect(rect, 5.0, fill, Stroke::new(3.0, edge), StrokeKind::Inside);
-    let font = FontId::proportional((size.y * 0.5).min(size.x * 0.36));
+    painter.rect(
+        rect,
+        4.0,
+        fill,
+        Stroke::new(width, edge),
+        StrokeKind::Inside,
+    );
     let text = if on { look.on_go } else { look.dim };
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
         strings::action(Action::Go),
-        font,
+        FontId::proportional(font),
         text,
     );
     // On the press, not the release: GO is when the finger goes down.
@@ -92,25 +155,28 @@ fn go(ui: &mut Ui, view: &mut View<'_>, size: egui::Vec2) {
     }
 }
 
-fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, width: f32, height: f32) {
+/// The box under GO's top that names the cue standing by.
+fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, rect: egui::Rect, font: f32) {
     let look = view.look;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, look.bar);
+    let response = ui.interact(rect, ui.scope_id().with("standing-by"), Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, box_fill(&look));
     let store = &view.doc.store;
-    let (text, colour) = match cue {
-        Some(cue) => (cues::title(store, cue), look.text),
-        None => (strings::NOTHING_STANDING_BY.to_owned(), look.dim),
+    let text = match cue {
+        Some(cue) => cues::title(store, cue),
+        None => strings::NOTHING_STANDING_BY.to_owned(),
     };
-    let broken = cue.is_some_and(|c| !store.problems(c.id).is_empty());
-    let colour = if broken { look.red } else { colour };
-    let font = FontId::proportional((height * 0.5).min(24.0));
+    let font = if font >= 20.0 {
+        super::theme::display(font)
+    } else {
+        FontId::proportional(font)
+    };
     super::cue_list::clipped(
         ui.painter(),
-        rect.shrink2(vec2(8.0, 0.0)),
+        rect.shrink2(INSET),
         0.0,
         &text,
         &font,
-        colour,
+        look.text,
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
     if let Some(cue) = cue
@@ -120,39 +186,97 @@ fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, width: f32, heig
     }
 }
 
+/// The boxes' fill: a grey a step off the window.
+fn box_fill(look: &super::theme::Look) -> Color32 {
+    if look.dark {
+        Color32::from_gray(77)
+    } else {
+        Color32::from_gray(230)
+    }
+}
+
 fn notes(
     ui: &mut Ui,
     view: &mut View<'_>,
     cue: Option<&Cue>,
-    width: f32,
-    height: f32,
+    rect: egui::Rect,
+    font: f32,
     show_mode: bool,
 ) {
     let look = view.look;
-    let frame = |fill: Color32| {
-        Frame::new()
-            .fill(fill)
-            .stroke(Stroke::new(1.0, look.line))
-            .corner_radius(3.0)
-            .inner_margin(Margin::symmetric(6, 2))
-    };
+    ui.painter().rect(
+        rect.shrink(0.5),
+        3.0,
+        box_fill(&look),
+        Stroke::new(1.0, look.line),
+        StrokeKind::Middle,
+    );
+    let inner = rect.shrink2(vec2(4.0, 3.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    // The box is the field: the text edit inside it draws no frame of its own.
+    child.style_mut().override_font_id = Some(FontId::proportional(font));
+    let visuals = child.visuals_mut();
+    visuals.extreme_bg_color = Color32::TRANSPARENT;
+    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    for w in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        w.bg_stroke = Stroke::NONE;
+    }
+    child.spacing_mut().text_edit_width = inner.width();
+    // A text edit's own margin is the button padding: the Mac's text sits 4 points in from the
+    // box's inset and right under its top.
+    child.spacing_mut().button_padding = vec2(3.5, 0.0);
     match cue {
         Some(cue) if !show_mode => {
             let cue = Chosen::one(&cue);
-            basics::notes(ui, view, cue, width - 2.0, height, NOTES_FIELD);
+            basics::notes(
+                &mut child,
+                view,
+                cue,
+                inner.width(),
+                inner.height(),
+                NOTES_FIELD,
+            );
         }
         _ => {
             let text = cue.map_or("", |c| c.notes.as_str());
-            let size = if show_mode { 17.0 } else { 13.0 };
-            frame(look.well).show(ui, |ui| {
-                ui.set_min_size(vec2(width - 14.0, height - 6.0));
-                ui.set_max_height(height - 6.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("show-notes")
-                    .max_height(height - 6.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| ui.label(RichText::new(text).size(size)));
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("show-notes")
+                .max_height(inner.height())
+                .auto_shrink([false, false])
+                .show(&mut child, |ui| {
+                    if text.is_empty() {
+                        ui.label(RichText::new(strings::NOTES).color(look.faint));
+                    } else {
+                        ui.label(RichText::new(text).color(look.text));
+                    }
+                });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_go_area_is_sized_as_the_macs() {
+        // The Mac's default window: GO is at its least width and as tall as the boxes beside it.
+        let m = Metrics::of(false, vec2(1200.0, 800.0));
+        assert_eq!(m.go, vec2(84.0, 78.0));
+        assert_eq!(m.standby_box, 34.0);
+        assert_eq!(m.height, 98.0);
+        assert!((m.go_font - 33.6).abs() < 1e-3);
+        // Show Mode: a larger button, the line twice as large, the notes 1.7 times.
+        let s = Metrics::of(true, vec2(1200.0, 800.0));
+        assert_eq!(s.go, vec2(144.0, 136.0));
+        assert_eq!(s.standby_font, 44.0);
+        assert_eq!(s.notes_font, 22.0);
+        // The least window keeps GO at its least.
+        let least = Metrics::of(false, vec2(800.0, 500.0));
+        assert_eq!(least.go.x, 80.0);
     }
 }
