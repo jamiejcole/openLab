@@ -468,6 +468,9 @@ pub const STAGE_NAME: &str = "Stage";
 pub const ROUTE_NAME: &str = "Output";
 pub const NEW_STAGE: &str = "New Stage";
 pub const NEW_ROUTE: &str = "Add Output Route";
+/// The add pull-downs' titles, which name the key that opens them on their page.
+pub const NEW_STAGE_KEY: &str = "New Stage  Ctrl+N";
+pub const NEW_ROUTE_KEY: &str = "Add Output Route  Ctrl+N";
 pub const COL_LAYER: &str = "Layer";
 pub const KEEP_BLACK: &str = "Black between cues";
 pub const MONITOR: &str = "Monitor";

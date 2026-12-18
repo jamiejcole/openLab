@@ -405,6 +405,7 @@ impl App {
                 question: !self.questions.is_empty(),
                 sheet: self.question().is_some_and(Question::takes_keys),
                 recording: false,
+                page_takes_new: false,
             },
         );
         let look = Look::from(ui);
@@ -543,6 +544,12 @@ impl App {
                     .front()
                     .is_some_and(|(d, q)| *d == Some(key) && q.takes_keys()),
                 recording,
+                page_takes_new: ctx.embed_viewports()
+                    && window.settings_open
+                    && matches!(
+                        window.settings_page,
+                        settings::Page::Video | settings::Page::VideoOutputs
+                    ),
             };
             // Windows drawn inside this one share its input: a list window clicked last has the keys.
             if ctx.embed_viewports() && window.keys_in.is_some() {

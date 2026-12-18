@@ -570,8 +570,12 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     go_to(&mut s, words::PAGE_VIDEO);
     s.settle();
     let stages = s.store().workspace().stages.len();
-    s.click(words::NEW_STAGE);
-    s.settle();
+    // The pull-down names its key, and Ctrl+N on the page opens it: no new workspace.
+    let add = s.h.get_by_role_and_label(Role::ComboBox, words::NEW_STAGE);
+    let title = add.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(title.as_deref(), Some(words::NEW_STAGE_KEY));
+    s.key(CTRL, Key::N);
+    assert_eq!(s.h.state().windows().len(), 1);
     s.click(words::ADD_EMPTY_STAGE);
     s.until("the stage", |s| {
         s.store().workspace().stages.len() == stages + 1

@@ -399,7 +399,27 @@ enum NewStage {
     OnRoute(RouteId),
 }
 
+/// Ctrl+N on the page opens its add pull-down, as Command-N does on the Mac.
+fn new_key_pressed(ui: &Ui) -> bool {
+    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+    ui.input_mut(|i| i.consume_shortcut(&shortcut))
+}
+
+/// The add pull-down is named by what it does, not by its key, and opens when the key was
+/// pressed.
+fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed: bool) {
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), name);
+        info.current_text_value = Some(title.to_owned());
+        info
+    });
+    if pressed && ui.is_enabled() {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(response));
+    }
+}
+
 pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
+    let new_key = new_key_pressed(ui);
     let look = view.look;
     let doc = view.doc;
     let stages = doc.store.workspace().stages.clone();
@@ -407,11 +427,11 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
     let mut form = Form::new(ui);
     let mut picked = None;
     let mut add = |ui: &mut Ui, h: f32| {
-        let w = controls::text_width(ui, words::NEW_STAGE, Size::Small).ceil() + 40.0;
+        let w = controls::text_width(ui, words::NEW_STAGE_KEY, Size::Small).ceil() + 40.0;
         let mut cell = form_cell(ui, 0.0, w, h);
-        let (_, chosen) = controls::popup(
+        let (response, chosen) = controls::popup(
             &mut cell,
-            words::NEW_STAGE,
+            words::NEW_STAGE_KEY,
             Some(w),
             Size::Small,
             true,
@@ -431,6 +451,13 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                 }
                 chosen
             },
+        );
+        add_key(
+            ui,
+            &response,
+            words::NEW_STAGE,
+            words::NEW_STAGE_KEY,
+            new_key,
         );
         picked = chosen.flatten();
         w
@@ -609,6 +636,7 @@ enum NewRoute {
 }
 
 pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
+    let new_key = new_key_pressed(ui);
     let look = view.look;
     let routes = view.doc.store.workspace().routes.clone();
     let displays = view.win.settings.displays.clone().unwrap_or_default();
@@ -622,11 +650,11 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
     let mut form = Form::new(ui);
     let mut picked = None;
     let mut add = |ui: &mut Ui, h: f32| {
-        let w = controls::text_width(ui, words::NEW_ROUTE, Size::Small).ceil() + 40.0;
+        let w = controls::text_width(ui, words::NEW_ROUTE_KEY, Size::Small).ceil() + 40.0;
         let mut cell = form_cell(ui, 0.0, w, h);
-        let (_, chosen) = controls::popup(
+        let (response, chosen) = controls::popup(
             &mut cell,
-            words::NEW_ROUTE,
+            words::NEW_ROUTE_KEY,
             Some(w),
             Size::Small,
             true,
@@ -649,6 +677,13 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                 }
                 chosen
             },
+        );
+        add_key(
+            ui,
+            &response,
+            words::NEW_ROUTE,
+            words::NEW_ROUTE_KEY,
+            new_key,
         );
         picked = chosen.flatten();
         w

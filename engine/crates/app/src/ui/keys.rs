@@ -136,6 +136,9 @@ pub struct Place {
     pub sheet: bool,
     /// A cue's hotkey is being set: the next key is it.
     pub recording: bool,
+    /// The settings window, drawn inside this one (where the system gives no windows of their
+    /// own), shows a page that takes Ctrl+N for its add pull-down: the key is the page's.
+    pub page_takes_new: bool,
 }
 
 /// Takes the key events that are the app's out of the input, and says what they ask for.
@@ -216,6 +219,9 @@ fn press(
         return once(Press::Record(hotkey(key, modifiers)));
     }
     if place.sheet {
+        return None;
+    }
+    if place.page_takes_new && key == Key::N && modifiers.command && !modifiers.shift {
         return None;
     }
     let types = !modifiers.command && !modifiers.ctrl;

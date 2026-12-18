@@ -198,6 +198,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             question: false,
             sheet: false,
             recording: false,
+            page_takes_new: false,
         };
         for press in keys::take(ui.ctx(), Some(view.doc), place) {
             view.out.push(Do::PressIn(lw.id, press));
