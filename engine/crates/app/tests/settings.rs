@@ -277,8 +277,18 @@ fn a_network_destination_is_added_and_edited() {
     typed(&mut s, &words::row_field(words::COL_PORT, row), "9000");
     let patch = patches(&s)[row].clone();
     assert_eq!((patch.host.as_str(), patch.port), ("10.0.0.7", 9000));
+    // A second destination's grip dragged above the first row puts it first.
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let second = patches(&s)[row + 1].id;
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[row + 1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[0].id, second);
+    let row = patches(&s).iter().position(|p| p.id == patch.id).unwrap();
     click_nth(&mut s, words::REMOVE, row);
-    assert_eq!(patches(&s).len(), count);
+    assert_eq!(patches(&s).len(), count + 1);
 }
 
 #[test]
@@ -292,11 +302,20 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     let patches = |s: &Screen| s.store().workspace().patches.clone();
     assert_eq!(patches(&s).len(), 2);
     let new = patches(&s)[1].id;
+    // Its grip dragged above the first row puts it first, and back.
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[0].id, new);
+    s.drag(grips[0], grips[1] + egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[1].id, new);
 
     // Editing opens the patch editor on it: a level typed into the matrix routes cue output 1 to
     // device output 2.
-    click_nth(&mut s, words::EDIT, 1);
     let name = patches(&s)[1].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
     assert!(s.shows(&words::patch_editor_title(&name)));
     let cell = words::crosspoint(0, 1);
     typed(&mut s, &cell, "-6");
@@ -333,7 +352,9 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
     s.key(CTRL, Key::Comma);
     go_to(&mut s, words::PAGE_AUDIO);
     s.until("the mappings", |s| s.window().settings.mappings.is_some());
-    click_nth(&mut s, words::EDIT, 0);
+    let first = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&first));
+    s.settle();
     let patch = s.store().workspace().patches[0].id;
     let peak = |s: &Screen| {
         let meters = &s.store().meters.outputs;

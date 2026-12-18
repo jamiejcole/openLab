@@ -182,13 +182,13 @@ pub fn osc_state(port: u16, open: bool, error: Option<&str>) -> String {
 }
 
 // Network Outputs
-pub const NETWORK_NOTE: &str =
-    "Where Network cues send to: an address and port, and the network to send them on.";
+pub const NETWORK_NOTE: &str = "Each destination is a device or program that Network cues send to, and the connection it is sent from.";
+pub const NETWORK_EMPTY: &str = "No network destinations yet. Choose New Destination to add one, then send messages to it from Network cues.";
 pub const NETWORK_NAME: &str = "Network";
 pub const NEW_DESTINATION: &str = "New Destination";
 pub const COL_HOST: &str = "Address";
 pub const COL_PORT: &str = "Port";
-pub const COL_PROTOCOL: &str = "Protocol";
+pub const COL_PROTOCOL: &str = "Network";
 pub const COL_INTERFACE: &str = "Interface";
 
 pub fn protocol(protocol: NetworkProtocol) -> &'static str {
@@ -200,9 +200,21 @@ pub fn protocol(protocol: NetworkProtocol) -> &'static str {
 
 // Audio Outputs
 pub const LIMITS: &str = "Volume limits";
-pub const LIMIT_MAX: &str = "Loudest a fader goes (dB)";
-pub const LIMIT_MIN: &str = "Silent at or below (dB)";
-pub const LIMITS_NOTE: &str = "Levels above the loudest are brought down to it.";
+pub const LIMIT_MAX: &str = "Maximum";
+pub const LIMIT_MIN: &str = "Minimum";
+pub const LIMIT_MAX_SHORT: &str = "Max";
+pub const LIMIT_MIN_SHORT: &str = "Min";
+pub const LIMIT_MAX_NOTE: &str = "The loudest any fader or output can be set.";
+pub const LIMIT_MIN_NOTE: &str = "Levels at or below this read as off.";
+pub const DB: &str = "dB";
+pub const REMOVE_PATCH_HELP: &str = "Remove this patch";
+/// An audio patch's button to its editor.
+pub const PATCH_EDIT: &str = "Edit";
+
+/// The Edit button of a patch, for a screen reader.
+pub fn patch_edit_for(patch: &str) -> String {
+    format!("{PATCH_EDIT} {patch}")
+}
 pub const PATCHES: &str = "Output patches";
 pub const PATCHES_NOTE: &str = "Each patch sends cues to an audio device on this computer.";
 pub const PATCH_NAME: &str = "Patch";
