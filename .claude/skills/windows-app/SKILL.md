@@ -6,6 +6,9 @@ description: "Load when changing or reviewing the Windows app (engine/crates/app
 
 Must not break: Esc (panic) works in every window and never depends on what has the focus there, nor does GO in a workspace window, a list window or the inspector's (as on the Mac, other tool windows take no GO); nothing the app draws or is sent can panic it; Show Mode opens no dialog by itself and sends no edit; the engine plays on when the app goes away.
 
+## Looks like the Mac
+- Every surface is the macOS app's, drawn from its code at its sizes (CLAUDE.md "Windows app"): the controls in `ui/controls.rs`, the palette and fonts in `ui/theme.rs`, the Mac's own icons through `ui/svg.rs`. A change is shown by a pair: `--example twins` (below) beside the Mac's `make ui-shots` of the same scenario.
+
 ## Stack
 - Rust, egui/eframe, one crate: `engine/crates/app` (package `openlab-app`, a library and the program). It ships on Windows only; it builds and runs on macOS so that its tests run there.
 - Drawn with wgpu: DirectX 12 on Windows, which falls back to the software adapter (WARP) on a machine or runner without a usable graphics chip.

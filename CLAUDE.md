@@ -51,6 +51,7 @@ This file is the only copy of every rule below; other files link here instead of
 
 ## Windows app
 - Rust with eframe/egui, drawn with wgpu (DX12, WARP with no GPU); system fonts, none bundled. User-facing strings go through `strings.rs`. Views push `Do`s and never touch the client. Skill `windows-app`.
+- It looks and behaves as the macOS app does, every surface and window size (owner decision 2026-12-18): each surface is built from the Mac app's code and checked by a Windows/Mac shot pair (`twins` example, `make ui-shots`); a difference left is reported.
 
 ## macOS app
 - Swift 6, AppKit only, macOS 12.0 target: no SwiftUI, no Observation, no newer API without an `#available` fallback. No third-party Swift packages. Assets are original or SF Symbols.
