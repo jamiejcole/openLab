@@ -650,7 +650,7 @@ impl Screen {
     /// Presses and lets go of a key, with the text the system makes of it.
     pub fn key(&mut self, modifiers: Modifiers, key: Key) {
         self.key_down(modifiers, key, false);
-        self.h.key_up_modifiers(modifiers, key);
+        self.key_up(modifiers, key);
         self.frame();
         self.settle();
     }
@@ -670,8 +670,19 @@ impl Screen {
     /// As [`Screen::key`], without waiting for the engine to answer what the key sent.
     pub fn key_unanswered(&mut self, modifiers: Modifiers, key: Key) {
         self.key_down(modifiers, key, false);
-        self.h.key_up_modifiers(modifiers, key);
+        self.key_up(modifiers, key);
         self.frame();
+    }
+
+    fn key_up(&mut self, modifiers: Modifiers, key: Key) {
+        let event = Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        self.send(event, modifiers);
     }
 
     /// Stops the engine's process until the guard goes, as an engine too busy to answer looks to
