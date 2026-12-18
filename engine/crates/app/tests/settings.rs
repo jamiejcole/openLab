@@ -636,12 +636,17 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     assert!(s.shows(&strings::find_found(2)));
     assert_eq!(s.window().find.matches, [ids[0], ids[2]]);
     // Next starts after the selected cue; Return steps on, wrapping round.
+    // Each step moves the playhead through the engine; its answer is taken before the next
+    // step, so the step starts from the cue it chose.
     s.key(NONE, Key::Enter);
+    s.settle();
     assert_eq!(s.selected(), ["3 \u{b7} more rain.wav"]);
     assert!(s.shows(&strings::find_of(2, 2)));
     s.key(NONE, Key::Enter);
+    s.settle();
     assert_eq!(s.selected(), ["1 \u{b7} rain.wav"]);
     s.key(CTRL | Modifiers::SHIFT, Key::G);
+    s.settle();
     assert_eq!(s.selected(), ["3 \u{b7} more rain.wav"]);
     s.click(strings::FIND_SELECT_FOUND);
     s.settle();
