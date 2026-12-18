@@ -191,6 +191,11 @@ pub struct State {
     stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
     pub problem: Option<String>,
+    /// The open cue's and close cue's boxes ticked with no cue named yet: the field waits for a
+    /// number, and nothing is stored until one is given.
+    start_waiting: [bool; 2],
+    /// The field of a box just ticked takes the keys on its next drawing.
+    start_focus: Option<usize>,
     pub import: Option<transfer::Import>,
     /// A settings file being read or written.
     pub job: Option<transfer::Job>,

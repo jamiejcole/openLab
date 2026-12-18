@@ -910,6 +910,8 @@ pub const KEY_UP: &str = "Wait for the GO key to be released before the next GO"
 pub const PANIC_TIME: &str = "Panic fade time";
 pub const SECONDS: &str = "seconds";
 pub const OPEN_CUE_NUMBER: &str = "When the workspace opens, start cue number:";
+/// A ticked open or close cue box left with no number given.
+pub const START_CUE_EMPTY: &str = "Type the number of a cue.";
 pub const CLOSE_CUE_NUMBER: &str = "Before the workspace closes, offer cue number:";
 pub const AUTOSAVE_THIS: &str = "Autosave this workspace";
 pub const BACKUP_COPIES: &str = "Automatically make backup copies of this workspace";

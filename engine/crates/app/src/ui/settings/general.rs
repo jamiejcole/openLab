@@ -426,7 +426,7 @@ fn start_cues(
     let line = controls::Size::Regular.line();
     let field_h = controls::Size::Regular.field_height();
     let mut problem = None;
-    for (opening, on, cue) in rows {
+    for (row, (opening, on, cue)) in rows.into_iter().enumerate() {
         let make = move |on: bool, cue: Option<CueId>| {
             if opening {
                 WorkspaceSetting::OpenCue { on, cue }
@@ -439,30 +439,62 @@ fn start_cues(
         } else {
             words::CLOSE_CUE_NUMBER
         };
+        // As the Mac's: the box is always there to tick. Ticked with a cue kept from before,
+        // that cue runs again; with none, the field takes the keys and waits for a number. The
+        // field is open only while the box is ticked; unticking keeps the cue.
+        let waiting = view.win.settings.start_waiting[row];
+        let ticked = on || waiting;
         let mut cell = form.cell(ui, 0.0, check_width(ui, name), line);
-        // The box can be ticked once a cue is named.
-        cell.add_enabled_ui(cue.is_some(), |ui| {
-            if controls::check(ui, tick_of(on), name, controls::Size::Regular).clicked() {
-                out.push(make(!on, cue));
+        let clicked =
+            controls::check(&mut cell, tick_of(ticked), name, controls::Size::Regular).clicked();
+        if clicked {
+            let state = &mut view.win.settings;
+            if ticked {
+                state.start_waiting[row] = false;
+                if on {
+                    out.push(make(false, cue));
+                }
+            } else if cue.is_some() {
+                out.push(make(true, cue));
+            } else {
+                state.start_waiting[row] = true;
+                state.start_focus = Some(row);
             }
-        });
+        }
         let shown = title(cue);
+        // A tick just given opens the field in this same drawing, so it can take the keys.
+        let open = on || view.win.settings.start_waiting[row];
         let mut cell = form.cell(ui, box_x, BOX, field_h);
-        if let Some(typed) = super::field(
-            &mut cell,
-            &mut view.win.settings,
-            name,
-            &shown,
-            BOX,
-            Align::Max,
-        ) {
+        // The click that ticked the box would take the keys back from the field: they are
+        // given on the next drawing.
+        let focusing = !clicked && view.win.settings.start_focus == Some(row);
+        if focusing {
+            view.win.settings.start_focus = None;
+        }
+        let (typed, held) = cell
+            .add_enabled_ui(open, |ui| {
+                let id = ui.make_persistent_id(name);
+                if focusing {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+                let typed = super::field(ui, &mut view.win.settings, name, &shown, BOX, Align::Max);
+                (typed, ui.memory(|m| m.has_focus(id)))
+            })
+            .inner;
+        if let Some(typed) = typed {
+            view.win.settings.start_waiting[row] = false;
             match typed.trim() {
-                "" => out.push(make(false, None)),
+                "" if on => out.push(make(false, None)),
+                "" => problem = Some(words::START_CUE_EMPTY),
                 typed => match cues::find(store, typed) {
                     Some(found) => out.push(make(true, Some(found))),
                     None => problem = Some(strings::NO_SUCH_CUE),
                 },
             }
+        } else if waiting && !clicked && !focusing && !held {
+            // The keys left the field with nothing given: the tick is not kept.
+            view.win.settings.start_waiting[row] = false;
+            problem = Some(words::START_CUE_EMPTY);
         }
         form.next(field_h, 0.0);
         if opening {

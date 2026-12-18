@@ -761,6 +761,59 @@ fn a_groups_template_takes_its_mode_and_triggers_from_their_tabs() {
     ));
 }
 
+#[test]
+fn the_open_cue_box_is_ticked_first_then_takes_a_number_and_unticking_keeps_the_cue() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let open = |s: &Screen| {
+        let set = &s.store().workspace().settings;
+        (set.open_cue_on, set.open_cue)
+    };
+    let field_on = |s: &Screen| {
+        !s.h.get_by_role_and_label(Role::TextInput, words::OPEN_CUE_NUMBER)
+            .accesskit_node()
+            .is_disabled()
+    };
+    let tick = |s: &mut Screen| {
+        let at =
+            s.h.get_by_role_and_label(Role::CheckBox, words::OPEN_CUE_NUMBER)
+                .rect()
+                .center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    // Nothing named yet: the box can be ticked, the number field waits shut.
+    assert!(!field_on(&s));
+    tick(&mut s);
+    // The tick opens the field with the keys in it, and stores nothing yet.
+    assert!(field_on(&s));
+    assert_eq!(open(&s), (false, None));
+    s.type_text("1");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(open(&s), (true, Some(cue_id(1))));
+    // Unticked, the cue is kept and the field shut; ticked again, that cue runs again.
+    tick(&mut s);
+    assert_eq!(open(&s), (false, Some(cue_id(1))));
+    assert!(!field_on(&s));
+    tick(&mut s);
+    assert_eq!(open(&s), (true, Some(cue_id(1))));
+
+    // The close cue's box ticked and left with no number given: not kept, and said so.
+    let at =
+        s.h.get_by_role_and_label(Role::CheckBox, words::CLOSE_CUE_NUMBER)
+            .rect()
+            .center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(s.shows(words::START_CUE_EMPTY));
+    assert!(!s.store().workspace().settings.close_cue_on);
+}
+
 /// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.
 fn saved_with_open_cue(s: &mut Screen, file: &std::path::Path) {
     s.add_waits(&[30.0]);
