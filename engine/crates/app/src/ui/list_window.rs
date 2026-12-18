@@ -135,6 +135,11 @@ impl ListWindow {
     }
 }
 
+/// The system's window of the list window `id` of the workspace `key`.
+pub(super) fn viewport(key: crate::client::DocKey, id: u64) -> egui::ViewportId {
+    tool_window::viewport(key.0, Which::part(Tool::List, u128::from(id)))
+}
+
 /// Draws every list window of the workspace window, and forgets those closed and those whose
 /// list is gone.
 pub fn windows(ctx: &Context, view: &mut View<'_>) {

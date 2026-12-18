@@ -116,7 +116,11 @@ impl App {
             .map(|w| std::mem::take(&mut w.select_when_made))
             .unwrap_or_default();
         self.trade_list_window(key, id);
+        let before = self.window_mut(key).and_then(|w| w.acting_in.replace(id));
         then(self, ctx, key);
+        if let Some(window) = self.window_mut(key) {
+            window.acting_in = before;
+        }
         self.trade_list_window(key, id);
         if let Some(window) = self.window_mut(key) {
             let made = std::mem::replace(&mut window.select_when_made, waiting);
@@ -135,6 +139,20 @@ impl App {
                 lw.trade(window);
             }
             window.list_windows = all;
+        }
+    }
+
+    /// The window the clipboard is asked of: the list window a command came from, where it is a
+    /// window of its own, so the paste comes back there and lands on its selection.
+    fn paste_viewport(&self, ctx: &Context, key: DocKey) -> ViewportId {
+        let list = self
+            .windows
+            .iter()
+            .find(|w| w.key == key)
+            .and_then(|w| w.acting_in);
+        match list {
+            Some(id) if !ctx.embed_viewports() => super::list_window::viewport(key, id),
+            _ => ctx.viewport_id(),
         }
     }
 
@@ -197,7 +215,12 @@ impl App {
                     self.paste(key, &text);
                 }
             }
-            Press::PasteProperties(text) => self.paste_properties(key, &text),
+            Press::PasteProperties(text) => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_properties = false;
+                }
+                self.paste_properties(key, &text);
+            }
             Press::Record(hotkey) if self.capturing(key) => {
                 let edit = self.with(key, |_, window| {
                     let slot = window.settings.capture.take()?;
@@ -436,19 +459,16 @@ impl App {
         }
         let asked = self.with(key, |doc, window| {
             let source = paste::source(text)?;
-            let selected: Vec<_> = window
-                .selected(doc)
-                .iter()
-                .filter_map(|id| doc.store.cue(*id))
-                .collect();
+            let targets = window.selected(doc);
+            let selected: Vec<_> = targets.iter().filter_map(|id| doc.store.cue(*id)).collect();
             let offered = paste::offered(&doc.store, &source, &selected);
-            Some((source, selected.len(), offered))
+            Some((source, targets, offered))
         });
         match asked {
             None => self.say(key, strings::NOTHING_TO_PASTE),
-            Some((_, 0, _)) => self.say(key, strings::NOTHING_SELECTED),
+            Some((_, targets, _)) if targets.is_empty() => self.say(key, strings::NOTHING_SELECTED),
             Some((_, _, offered)) if offered.is_empty() => self.say(key, strings::NO_PROPERTIES),
-            Some((source, count, offered)) => {
+            Some((source, targets, offered)) => {
                 let default = self.prefs.paste_default();
                 let previous = self.prefs.paste_previous();
                 let visible: Vec<paste::Prop> = offered
@@ -457,7 +477,7 @@ impl App {
                     .collect();
                 let kind = Kind::PasteProperties {
                     source: Box::new(source),
-                    count,
+                    targets,
                     ticked: default.properties(&visible, &previous),
                     offered,
                     previous,
@@ -656,12 +676,20 @@ impl App {
                     self.delete(key);
                 }
             }
-            Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Action::Paste => {
+                ctx.send_viewport_cmd_to(
+                    self.paste_viewport(ctx, key),
+                    ViewportCommand::RequestPaste,
+                );
+            }
             Action::PasteProperties => {
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = true;
                 }
-                ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                ctx.send_viewport_cmd_to(
+                    self.paste_viewport(ctx, key),
+                    ViewportCommand::RequestPaste,
+                );
             }
             Action::Delete => self.delete(key),
             Action::Add(kind) => self.add(key, kind),
@@ -689,8 +717,11 @@ impl App {
                 }
                 self.carry_out(ctx, key, out);
             }
+            // The question keeps the cues it is about: a list window's selection is its own only
+            // while this runs, and the answer comes later.
             Action::Renumber => {
-                let mut question = Question::with(Kind::Renumber, "1".to_owned());
+                let cues = self.selected(key);
+                let mut question = Question::with(Kind::Renumber { cues }, "1".to_owned());
                 let step = self
                     .doc(key)
                     .map_or(1.0, |d| d.store.workspace().settings.auto_number_increment);
@@ -712,10 +743,10 @@ impl App {
                     Kind::SelectCue { playhead }
                 } else if action == Action::MovePlayheadToCue {
                     Kind::MovePlayhead
-                } else if self.selected(key).is_empty() {
-                    return;
+                } else if let Some(cue) = self.selected(key).last().copied() {
+                    Kind::LoadToTime { cue }
                 } else {
-                    Kind::LoadToTime
+                    return;
                 };
                 self.questions.push_back((Some(key), Question::new(kind)));
             }
@@ -934,14 +965,20 @@ impl App {
                     self.start_open_cue(key, *cue, number.clone());
                 }
             }
-            Kind::Renumber => {
+            Kind::Renumber { cues } => {
                 let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
                 let (start, step) = (number(&question.text), number(&question.second));
                 match (doc, start, step) {
                     (Some(key), Some(start), Some(increment))
                         if start >= 0.0 && increment > 0.0 =>
                     {
-                        let ids = self.selected(key);
+                        let ids: Vec<CueId> = self
+                            .doc(key)
+                            .map(|d| {
+                                let alive = cues.iter().filter(|id| d.store.cue(**id).is_some());
+                                alive.copied().collect()
+                            })
+                            .unwrap_or_default();
                         if !ids.is_empty() {
                             let command = Command::Renumber {
                                 ids,
@@ -956,9 +993,10 @@ impl App {
                     _ => again = Some(strings::RENUMBER_BAD),
                 }
             }
-            Kind::LoadToTime => match (doc, times::parse(&question.text)) {
+            Kind::LoadToTime { cue } => match (doc, times::parse(&question.text)) {
                 (Some(key), Some(at)) => {
-                    if let Some(cue) = self.selected(key).last().copied() {
+                    if self.doc(key).is_some_and(|d| d.store.cue(*cue).is_some()) {
+                        let cue = *cue;
                         self.client
                             .transport(key, TransportAction::Load { cue, at });
                     }
@@ -996,6 +1034,7 @@ impl App {
             Kind::QlabNotes(_) => {}
             Kind::PasteProperties {
                 source,
+                targets,
                 ticked,
                 default,
                 ..
@@ -1004,9 +1043,7 @@ impl App {
                 self.prefs.set_paste_previous(ticked);
                 let command = doc.and_then(|key| {
                     let doc_ref = self.doc(key)?;
-                    let window = self.windows.iter().find(|w| w.key == key)?;
-                    let selected: Vec<_> = window
-                        .selected(doc_ref)
+                    let selected: Vec<_> = targets
                         .iter()
                         .filter_map(|id| doc_ref.store.cue(*id))
                         .collect();

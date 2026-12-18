@@ -1901,3 +1901,98 @@ fn a_list_windows_row_menu_and_keys_act_on_its_own_selection() {
     assert_eq!(s.selected().len(), 2);
     assert!(s.window().list_windows[0].selection().len() < 2);
 }
+
+/// Three waits with the playhead not locked to the selection, `ours` chosen in the workspace
+/// window and `theirs` in a list window, which has the keys. Their ids, top to bottom.
+fn chosen_in_both(s: &mut Screen, ours: usize, theirs: usize) -> Vec<openlab_core::CueId> {
+    use openlab_app::ui::actions::Action;
+    s.add_waits(&[5.0, 5.0, 5.0]);
+    let key = s.window().key;
+    s.h.state_mut().client.edit_settings(
+        key,
+        Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::LockPlayhead { value: false },
+        },
+        None,
+    );
+    s.settle();
+    let ids: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    let name =
+        |s: &Screen, i: usize| openlab_app::cues::title(s.store(), s.store().cue(ids[i]).unwrap());
+    let mine = name(s, ours);
+    s.click_at(s.row(&mine).center(), NONE);
+    s.settle();
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    let other = name(s, theirs);
+    s.click_at(all_at(s, &other)[1].center(), NONE);
+    s.settle();
+    assert_eq!(s.selected(), [mine], "the workspace window keeps its own");
+    let lw = s.window().list_windows[0].selection();
+    assert!(lw.contains(ids[theirs]) && lw.len() == 1);
+    ids
+}
+
+/// Load to Time asked in a list window loads that window's cue, not the workspace window's.
+#[test]
+fn load_to_time_from_a_list_window_loads_its_own_cue() {
+    let mut s = Screen::workspace();
+    let ids = chosen_in_both(&mut s, 0, 2);
+    s.key(CTRL, Key::T);
+    assert!(s.shows(strings::LOAD_TITLE));
+    s.type_text("2");
+    s.key(NONE, Key::Enter);
+    s.until("the list window's cue is loaded", |s| {
+        s.store().state(ids[2]).state == WireCueState::Loaded
+    });
+    assert_eq!(s.store().state(ids[0]).state, WireCueState::Idle);
+}
+
+/// Renumber asked in a list window renumbers that window's cues.
+#[test]
+fn renumber_from_a_list_window_renumbers_its_own_cues() {
+    let mut s = Screen::workspace();
+    chosen_in_both(&mut s, 0, 2);
+    s.key(CTRL, Key::R);
+    assert!(s.shows(strings::RENUMBER_TITLE));
+    s.key(CTRL, Key::A);
+    s.type_text("20");
+    s.key(NONE, Key::Enter);
+    s.until("the list window's cue is renumbered", |s| {
+        s.row_names().iter().any(|r| r == "20 \u{b7} cue 3")
+    });
+    assert!(s.row_names().iter().any(|r| r == "1 \u{b7} cue 1"));
+}
+
+/// Paste Properties asked in a list window pastes onto that window's cues.
+#[test]
+fn paste_properties_from_a_list_window_pastes_onto_its_own_cues() {
+    let mut s = Screen::workspace();
+    let ids = chosen_in_both(&mut s, 0, 2);
+    // The workspace window copies its cue, then chooses another.
+    // At the rows' left, which the list window does not cover.
+    let left = |s: &Screen, name: &str| {
+        let row = all_at(s, name)[0];
+        pos2(row.left() + 100.0, row.center().y)
+    };
+    s.click_at(left(&s, "1 \u{b7} cue 1"), NONE);
+    s.copy();
+    s.click_at(left(&s, "2 \u{b7} cue 2"), NONE);
+    s.settle();
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+    // Back in the list window, which still has cue 3 chosen.
+    s.click_at(all_at(&s, "3 \u{b7} cue 3")[1].center(), NONE);
+    s.settle();
+    assert!(s.window().list_windows[0].selection().contains(ids[2]));
+    s.key(CTRL | SHIFT, Key::V);
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY));
+    let basics = s.h.get_by_role_and_label(Role::CheckBox, "Basics").rect();
+    s.click_at(basics.center(), NONE);
+    s.click(strings::PASTE_APPLY);
+    s.until("the list window's cue takes the name", |s| {
+        s.row_names().iter().any(|r| r == "3 \u{b7} cue 1")
+    });
+    assert!(s.row_names().iter().any(|r| r == "2 \u{b7} cue 2"));
+}

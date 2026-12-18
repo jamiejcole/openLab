@@ -33,8 +33,14 @@ pub enum Kind {
     Recover {
         entries: Vec<RecoveryEntryInfo>,
     },
-    Renumber,
-    LoadToTime,
+    /// The cues to renumber: those chosen in the window it was asked from.
+    Renumber {
+        cues: Vec<CueId>,
+    },
+    /// The cue to load: the last chosen in the window it was asked from.
+    LoadToTime {
+        cue: CueId,
+    },
     /// The cue to choose by its number; `playhead`: the cue standing by, for the button that
     /// takes it.
     SelectCue {
@@ -65,7 +71,8 @@ pub enum Kind {
     /// Which properties of the copied cue go onto the selected cues.
     PasteProperties {
         source: Box<Cue>,
-        count: usize,
+        /// The cues they go onto: those chosen in the window it was asked from.
+        targets: Vec<CueId>,
         offered: Vec<(paste::Category, Vec<paste::Prop>)>,
         ticked: Vec<paste::Prop>,
         /// The set last pasted, for the quick set that ticks it again.
@@ -362,8 +369,8 @@ fn title(kind: &Kind) -> String {
         Kind::Unsaved { name } => strings::unsaved_title(name),
         Kind::Recovery { .. } => strings::RECOVERY_TITLE.to_owned(),
         Kind::Recover { .. } => strings::RECOVER_TITLE.to_owned(),
-        Kind::Renumber => strings::RENUMBER_TITLE.to_owned(),
-        Kind::LoadToTime => strings::LOAD_TITLE.to_owned(),
+        Kind::Renumber { .. } => strings::RENUMBER_TITLE.to_owned(),
+        Kind::LoadToTime { .. } => strings::LOAD_TITLE.to_owned(),
         Kind::SelectCue { .. } => strings::SELECT_TITLE.to_owned(),
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
@@ -374,9 +381,9 @@ fn title(kind: &Kind) -> String {
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
         Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
         Kind::MissingFile(_) => strings::settings::MISSING_TITLE.to_owned(),
-        Kind::PasteProperties { source, count, .. } => {
-            strings::paste_title(&paste_label(source), *count)
-        }
+        Kind::PasteProperties {
+            source, targets, ..
+        } => strings::paste_title(&paste_label(source), targets.len()),
     }
 }
 
@@ -410,12 +417,12 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     let kind = question.kind.clone();
     match &kind {
         Kind::Recover { entries } => recover(ui, question, entries, &mut reply),
-        Kind::Renumber => {
+        Kind::Renumber { .. } => {
             field(ui, question, strings::RENUMBER_START, false);
             field(ui, question, strings::RENUMBER_STEP, true);
             confirm(ui, question, &mut reply, enter);
         }
-        Kind::LoadToTime => {
+        Kind::LoadToTime { .. } => {
             field(ui, question, strings::LOAD_TIME, false);
             confirm(ui, question, &mut reply, enter);
         }

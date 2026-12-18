@@ -117,8 +117,10 @@ const CTRL_ALT: Modifiers = Modifiers {
     ..Modifiers::COMMAND
 };
 
-/// The menu commands' keys. Cut, copy and paste come from the system as events of their own.
+/// The menu commands' keys. Cut, copy and paste come from the system as events of their own;
+/// Ctrl+Shift+V comes as a key, and asks the system for the clipboard.
 const CHORDS: &[(Action, Modifiers, Key)] = &[
+    (Action::PasteProperties, CTRL_SHIFT, Key::V),
     (Action::New, CTRL, Key::N),
     (Action::Open, CTRL, Key::O),
     (Action::Close, CTRL, Key::W),
@@ -236,7 +238,6 @@ pub fn chord_text(action: Action, toolbox: &[&'static str]) -> String {
         Action::Cut => (CTRL, Key::X),
         Action::Copy => (CTRL, Key::C),
         Action::Paste => (CTRL, Key::V),
-        Action::PasteProperties => (CTRL_SHIFT, Key::V),
         Action::Panic => return "Esc".to_owned(),
         Action::Add(kind) => {
             let at = toolbox.iter().position(|k| *k == kind);

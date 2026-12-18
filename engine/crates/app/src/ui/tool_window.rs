@@ -286,7 +286,7 @@ pub fn front(ctx: &Context, owner: u64, which: Which) {
     }
 }
 
-fn viewport(owner: u64, which: Which) -> ViewportId {
+pub(super) fn viewport(owner: u64, which: Which) -> ViewportId {
     ViewportId::from_hash_of(("tool window", owner, which))
 }
 

@@ -99,6 +99,13 @@ pub struct Window {
     /// The list window that has the keys while windows share one input (the one last clicked),
     /// none when the workspace window has them.
     pub keys_in: Option<u64>,
+    /// The list window a command is being carried out for, while it is.
+    pub acting_in: Option<u64>,
+    /// A window of its own that takes this workspace's keys (a list window, the inspector's)
+    /// had the system's keys in this pass.
+    pub tool_has_keys: bool,
+    /// A question waits over this window: keys in its other windows are taken as under it.
+    pub asking: bool,
     /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
     pub sidebar_open: std::collections::HashSet<CueListId>,
     pub inspector: inspector::State,
@@ -180,6 +187,9 @@ impl Window {
             list_windows_made: 0,
             in_list_window: false,
             keys_in: None,
+            acting_in: None,
+            tool_has_keys: false,
+            asking: false,
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.
