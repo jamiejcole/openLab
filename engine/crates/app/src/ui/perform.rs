@@ -42,6 +42,7 @@ impl App {
                 Do::PressIn(id, press) => self.in_list_window(ctx, key, id, |app, ctx, key| {
                     app.press(ctx, key, press);
                 }),
+                Do::Press(press) => self.press(ctx, key, press),
                 Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
                 Do::Settings(command) => {
                     let held = sent::whole(&command).then(|| command.clone());

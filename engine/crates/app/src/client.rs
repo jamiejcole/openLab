@@ -129,6 +129,25 @@ pub struct Doc {
 
 const MAX_NOTICES: usize = 100;
 
+#[cfg(test)]
+impl Doc {
+    /// A workspace open in no engine, for the unit tests of what reads one.
+    pub(crate) fn unattached(store: Store) -> Self {
+        Self {
+            key: DocKey(1),
+            store,
+            notices: VecDeque::new(),
+            notice_count: 0,
+            id: DocId(1),
+            conn: ConnId(1),
+            detached: false,
+            restore_show_mode: false,
+            turned_down: HashSet::new(),
+            snapshot_asked: false,
+        }
+    }
+}
+
 impl Doc {
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();

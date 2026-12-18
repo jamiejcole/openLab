@@ -27,6 +27,8 @@ pub enum Do {
     ActIn(u64, Action),
     /// A key pressed in a list window.
     PressIn(u64, super::keys::Press),
+    /// A key pressed in another window of its own that has the workspace's keys.
+    Press(super::keys::Press),
     /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
     /// undo step.
     Edit(Command, Option<String>),

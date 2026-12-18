@@ -28,6 +28,7 @@ use eframe::egui::{
 use openlab_core::{Command, Cue, CueId, CueKind};
 
 use super::controls::{self as ctl, Size};
+use super::keys;
 use super::theme::Look;
 use super::tool_window::{self, Spec, Tool, Which};
 use super::window::{Do, View};
@@ -1085,6 +1086,21 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.below_go,
         &mut open,
         |ui| {
+            // As on the Mac, the inspector's window has the workspace's keys while in front:
+            // GO, the key map, the menu commands and the hotkeys, not the list's own.
+            if !ui.ctx().embed_viewports() {
+                view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
+                let place = keys::Place {
+                    typing: ui.ctx().text_edit_focused(),
+                    list: false,
+                    question: view.win.asking,
+                    sheet: false,
+                    recording: view.win.inspector.recording.is_some(),
+                    page_takes_new: false,
+                };
+                let presses = tool_window::workspace_keys(ui.ctx(), view.doc, place);
+                view.out.extend(presses.into_iter().map(Do::Press));
+            }
             let look = view.look;
             // Edge to edge: the window's own margin is the inspector's.
             let whole = ui.clip_rect().intersect(ui.max_rect().expand(8.0));
@@ -1163,4 +1179,37 @@ pub fn short(text: &mut String) -> TextEdit<'_> {
     TextEdit::singleline(text)
         .desired_width(80.0)
         .margin(egui::vec2(6.0, 4.0))
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::ui::keys::Press;
+    use crate::ui::tool_window::tests::{drawn, key};
+    use egui::{Key, Modifiers};
+
+    /// The inspector popped out into a window of its own has the workspace's keys while in
+    /// front, as on the Mac: GO and a cue's hotkey work there, and it says it has the keys so a
+    /// held hotkey is let go of only when its key comes up.
+    #[test]
+    fn the_inspectors_window_in_front_takes_go_and_the_hotkeys() {
+        let events = vec![
+            key(Key::Space, Modifiers::NONE),
+            key(Key::F5, Modifiers::NONE),
+        ];
+        let (out, win) = drawn(
+            events,
+            |w| {
+                w.inspector.popped = true;
+                w.layout.inspector = true;
+            },
+            window,
+        );
+        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))));
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if h.key == "f5"))
+        );
+        assert!(win.tool_has_keys);
+    }
 }

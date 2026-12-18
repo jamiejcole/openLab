@@ -196,16 +196,25 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
     if pressed {
         view.win.keys_in = Some(lw.id);
     }
-    if !ui.ctx().embed_viewports() || view.win.keys_in == Some(lw.id) {
+    let own = !ui.ctx().embed_viewports();
+    if own || view.win.keys_in == Some(lw.id) {
+        if own {
+            view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
+        }
         let place = Place {
             typing: ui.ctx().text_edit_focused(),
             list: true,
-            question: false,
+            question: view.win.asking,
             sheet: false,
             recording: false,
             page_takes_new: false,
         };
-        for press in keys::take(ui.ctx(), Some(view.doc), place) {
+        let presses = if own {
+            tool_window::workspace_keys(ui.ctx(), view.doc, place)
+        } else {
+            keys::take(ui.ctx(), Some(view.doc), place)
+        };
+        for press in presses {
             view.out.push(Do::PressIn(lw.id, press));
         }
     }

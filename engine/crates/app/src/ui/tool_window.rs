@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Windows of their own beside a workspace window (the settings, the status, the editors), as
 //! the macOS app opens them: each at the Mac's size, never under its least, centred over the
-//! window that opened it the first time and where it was left after that. The window keeps the
-//! keys from the workspace window, as a window in front does on the Mac: GO and the hotkeys do
-//! nothing there, Esc still panics, Ctrl+W closes it.
+//! window that opened it the first time and where it was left after that. As on the Mac, only a
+//! list window and the inspector's take the workspace's keys (GO, the key map, the menu commands
+//! and the hotkeys, [`workspace_keys`]); in the others GO and the hotkeys do nothing. Esc panics
+//! in every one and goes on to what it closes or ends there, Ctrl+W closes it, and the settings
+//! window and its editors undo and redo the workspace's edits.
 //!
 //! Where the system gives no windows of their own (the headless test harness), the same window
 //! is drawn inside the workspace window, over the list, as before.
@@ -15,8 +17,10 @@ use eframe::egui::{
     ViewportCommand, ViewportId, pos2, vec2,
 };
 
-use super::actions::Action;
+use super::actions::{self, Action};
+use super::keys::{self, Press};
 use super::window::{Do, SCREEN_RESERVE, View};
+use crate::client::Doc;
 
 /// The windows a workspace window opens beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -81,6 +85,13 @@ impl Tool {
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
         }
+    }
+
+    /// Ctrl+Z and Ctrl+Shift+Z there undo and redo the workspace's edits, as the Mac's settings
+    /// window and its editors do. A list window and the inspector's take them with the rest of
+    /// the workspace's keys.
+    pub const fn undoes(self) -> bool {
+        matches!(self, Self::Settings | Self::PatchEditor | Self::StageEditor)
     }
 }
 
@@ -164,12 +175,14 @@ pub fn first_place(spec: Spec, owner: Option<Rect>, monitor: Option<Vec2>) -> Pl
 const TITLE_BAR: f32 = 31.0;
 
 /// What a window did in this pass besides what it drew.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Shown<R> {
     /// What the contents returned; `None` when the window is closed.
     pub inner: Option<R>,
     /// Esc was pressed while the window had the keys.
     pub escape: bool,
+    /// Undo or Redo asked for by its key, where the window [undoes](Tool::undoes).
+    pub undo: Option<Action>,
 }
 
 /// Draws `which` as a window of its own while `open`, titled `title`, with `add` drawing its
@@ -190,10 +203,7 @@ pub fn show_in<R>(
 ) -> Shown<R> {
     if !*open {
         frames.closed(which);
-        return Shown {
-            inner: None,
-            escape: false,
-        };
+        return Shown::default();
     }
     if ctx.embed_viewports() {
         let inner = inside(ctx, owner, which, spec, title, room, open, add);
@@ -202,7 +212,7 @@ pub fn show_in<R>(
         }
         return Shown {
             inner,
-            escape: false,
+            ..Shown::default()
         };
     }
     let (owner_rect, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
@@ -221,9 +231,10 @@ pub fn show_in<R>(
     let id = viewport(owner, which);
     // The system calls a window's drawing once a pass; `add` is taken by that call.
     let mut add = Some(add);
-    let (inner, escape, close, seen) = ctx.show_viewport_immediate(id, builder, |ui, _| {
-        let (escape, close, seen) = ui.input_mut(|i| {
-            let escape = i.consume_key(Modifiers::NONE, Key::Escape);
+    let undoes = which.tool.undoes();
+    let (inner, escape, undo, close, seen) = ctx.show_viewport_immediate(id, builder, |ui, _| {
+        let (escape, undo) = own_keys(ui.ctx(), undoes);
+        let (close, seen) = ui.input_mut(|i| {
             let close = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W))
                 || i.viewport().close_requested();
             let v = i.viewport();
@@ -231,12 +242,12 @@ pub fn show_in<R>(
                 corner: v.outer_rect.map(|o| o.min),
                 size: inner.size(),
             });
-            (escape, close, seen)
+            (close, seen)
         });
         let inner = add
             .take()
             .map(|add| egui::CentralPanel::default().show(ui, add).inner);
-        (inner, escape, close, seen)
+        (inner, escape, undo, close, seen)
     });
     if let Some(seen) = seen.filter(|s| s.size.x > 1.0 && s.size.y > 1.0) {
         frames.seen.insert(which, seen);
@@ -245,7 +256,62 @@ pub fn show_in<R>(
         *open = false;
         frames.closed(which);
     }
-    Shown { inner, escape }
+    Shown {
+        inner,
+        escape,
+        undo,
+    }
+}
+
+impl<R> Default for Shown<R> {
+    fn default() -> Self {
+        Self {
+            inner: None,
+            escape: false,
+            undo: None,
+        }
+    }
+}
+
+/// The keys every window of its own takes first: whether Esc was pressed, left in the input so a
+/// pop-up it closes or a field it ends sees it too, and, where `undoes`, Undo or Redo by its key,
+/// taken out, unless a field being typed in keeps it for its own text.
+fn own_keys(ctx: &Context, undoes: bool) -> (bool, Option<Action>) {
+    let typing = ctx.text_edit_focused();
+    ctx.input_mut(|i| {
+        let escape = i.key_pressed(Key::Escape);
+        let mut undo = None;
+        if undoes && !typing {
+            i.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                match actions::of_key(*modifiers, *key, None, &[]) {
+                    Some(action @ (Action::Undo | Action::Redo)) if undo.is_none() => {
+                        undo = Some(action);
+                        false
+                    }
+                    _ => true,
+                }
+            });
+        }
+        (escape, undo)
+    })
+}
+
+/// The workspace's keys pressed in a window of its own that takes them, as on the Mac a list
+/// window and the inspector's do: taken as the workspace window takes its own (`list`: the
+/// list's keys too). Esc is left out: [`show_in`] made it a panic already.
+pub fn workspace_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
+    let mut presses = keys::take(ctx, Some(doc), place);
+    presses.retain(|p| *p != Press::Act(Action::Panic));
+    presses
 }
 
 /// [`show_in`] for a workspace window: its frames, viewport and room are the view's, and Esc
@@ -275,6 +341,9 @@ pub fn show<R>(
     view.win.tools = frames;
     if shown.escape {
         view.out.push(Do::Act(Action::Panic));
+    }
+    if let Some(action) = shown.undo {
+        view.out.push(Do::Act(action));
     }
     shown.inner
 }
@@ -322,8 +391,277 @@ fn inside<R>(
 }
 
 #[cfg(test)]
-mod tests {
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+pub(crate) mod tests {
     use super::*;
+    use egui::{Event, RawInput};
+    use openlab_core::protocol::{DocumentState, Snapshot};
+    use openlab_core::{CueListId, NetworkPatchId, PatchId, Position, Workspace, WorkspaceId};
+
+    pub(crate) fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Runs one pass with `events` and gives what `inside` returned and the events left.
+    fn pass<R>(events: Vec<Event>, inside: impl FnOnce(&Context) -> R) -> (R, Vec<Event>) {
+        let ctx = Context::default();
+        let mut inside = Some(inside);
+        let mut out = None;
+        let mut left = Vec::new();
+        let input = RawInput {
+            events,
+            ..RawInput::default()
+        };
+        let mut done = ctx.run_ui(input, |ui| {
+            if let Some(inside) = inside.take() {
+                out = Some(inside(ui.ctx()));
+                left = ui.input(|i| i.events.clone());
+            }
+        });
+        done.textures_delta.clear();
+        (out.unwrap(), left)
+    }
+
+    /// Draws `draw` in one pass of a workspace window whose windows are windows of their own
+    /// (with no system here to give them, egui draws each inside, but the code takes the path of
+    /// a window of its own and reads the keys of the window it is in), with `events` in the input
+    /// and the window in front. What it asked for, and the window.
+    pub(crate) fn drawn(
+        events: Vec<Event>,
+        set: impl FnOnce(&mut super::super::window::Window),
+        draw: impl FnOnce(&Context, &mut View<'_>),
+    ) -> (Vec<Do>, super::super::window::Window) {
+        let doc = doc();
+        let mut win = super::super::window::Window::new(&doc, crate::prefs::Layout::default());
+        set(&mut win);
+        let ctx = Context::default();
+        ctx.set_embed_viewports(false);
+        let mut input = RawInput {
+            events,
+            ..RawInput::default()
+        };
+        input.viewports.insert(
+            ViewportId::ROOT,
+            egui::ViewportInfo {
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        let mut out = Vec::new();
+        let mut draw = Some(draw);
+        let mut done = ctx.run_ui(input, |ui| {
+            if let Some(draw) = draw.take() {
+                let mut view = View {
+                    doc: &doc,
+                    win: &mut win,
+                    out: &mut out,
+                    look: super::super::theme::Look::of(false),
+                    bound: true,
+                    recent: &[],
+                    now: 0.0,
+                };
+                draw(ui.ctx(), &mut view);
+            }
+        });
+        done.textures_delta.clear();
+        (out, win)
+    }
+
+    /// A workspace whose one cue plays on F5.
+    pub(crate) fn doc() -> Doc {
+        let id = uuid::Uuid::from_u128;
+        let list = CueListId(id(2));
+        let mut workspace = Workspace::new_empty(
+            WorkspaceId(id(1)),
+            list,
+            PatchId(id(3)),
+            NetworkPatchId(id(4)),
+        );
+        let mut cue = crate::cues::new_cue("memo", &workspace, None).unwrap();
+        cue.triggers.hotkey = keys::hotkey(Key::F5, Modifiers::NONE);
+        cue.triggers.hotkey_enabled = true;
+        let at = Position {
+            list,
+            parent: None,
+            index: 0,
+        };
+        workspace
+            .apply(openlab_core::Command::AddCue {
+                at,
+                cue,
+                auto_number: false,
+            })
+            .unwrap();
+        Doc::unattached(crate::store::Store::new(Snapshot {
+            revision: 1,
+            runtime_seq: 0,
+            document: DocumentState::default(),
+            workspace,
+            cue_states: Vec::new(),
+            problems: Vec::new(),
+            group_warnings: Vec::new(),
+            playheads: Vec::new(),
+            previewing: Vec::new(),
+            played: Vec::new(),
+            playlist_next: Vec::new(),
+            warnings: Vec::new(),
+            media_durations: Vec::new(),
+        }))
+    }
+
+    fn place(list: bool, typing: bool) -> keys::Place {
+        keys::Place {
+            typing,
+            list,
+            question: false,
+            sheet: false,
+            recording: false,
+            page_takes_new: false,
+        }
+    }
+
+    /// The inspector's window (no list keys) takes GO, the hotkeys and the menu commands, as the
+    /// workspace window does, and leaves Esc in the input for the field or pop-up it ends: the
+    /// window's own Esc made the panic already, so it is not made twice.
+    #[test]
+    fn a_window_with_the_workspaces_keys_takes_go_and_the_hotkeys_and_leaves_esc() {
+        let doc = doc();
+        let events = vec![
+            key(Key::Space, Modifiers::NONE),
+            key(Key::F5, Modifiers::NONE),
+            key(Key::Z, Modifiers::COMMAND),
+            key(Key::Escape, Modifiers::NONE),
+            key(Key::Delete, Modifiers::NONE),
+        ];
+        let (presses, left) = pass(events, |ctx| workspace_keys(ctx, &doc, place(false, false)));
+        assert_eq!(
+            presses,
+            vec![
+                Press::GoKey,
+                Press::HotkeyDown(keys::hotkey(Key::F5, Modifiers::NONE).unwrap()),
+                Press::Act(Action::Undo),
+            ]
+        );
+        assert_eq!(
+            left,
+            vec![
+                key(Key::Escape, Modifiers::NONE),
+                key(Key::Delete, Modifiers::NONE),
+            ],
+            "Esc goes on, and Delete is the inspector's"
+        );
+        // While a field is typed in, Space is its own; GO by key is not taken.
+        let events = vec![key(Key::Space, Modifiers::NONE)];
+        let (presses, _) = pass(events, |ctx| workspace_keys(ctx, &doc, place(false, true)));
+        assert!(presses.is_empty());
+        // A list window takes the list's keys too.
+        let events = vec![key(Key::Delete, Modifiers::NONE)];
+        let (presses, _) = pass(events, |ctx| workspace_keys(ctx, &doc, place(true, false)));
+        assert_eq!(presses, vec![Press::Act(Action::Delete)]);
+    }
+
+    /// A list window in front takes the workspace's keys and says it has them, so a hotkey held
+    /// there is not let go of before its key comes up.
+    #[test]
+    fn a_list_window_in_front_has_the_keys_for_held_hotkeys() {
+        let (out, win) = drawn(
+            vec![key(Key::Space, Modifiers::NONE)],
+            |w| {
+                let list = w.list;
+                w.open_list_window(list);
+            },
+            super::super::list_window::windows,
+        );
+        assert!(win.tool_has_keys);
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::PressIn(_, Press::GoKey))),
+            "GO in the list window"
+        );
+    }
+
+    /// A tool window that does not have the workspace's keys (here the status window) leaves Esc
+    /// in its input after the panic, for a pop-up it closes or a field it ends.
+    #[test]
+    fn esc_in_a_tool_window_panics_and_goes_on() {
+        let mut frames = Frames::default();
+        let mut open = true;
+        let ctx = Context::default();
+        ctx.set_embed_viewports(false);
+        let input = RawInput {
+            events: vec![key(Key::Escape, Modifiers::NONE)],
+            ..RawInput::default()
+        };
+        let mut seen = None;
+        let mut done = ctx.run_ui(input, |ui| {
+            let which = Which::of(Tool::Status);
+            let room = Rect::NOTHING;
+            let shown = show_in(
+                ui.ctx(),
+                &mut frames,
+                1,
+                which,
+                which.tool.spec(),
+                "s",
+                room,
+                &mut open,
+                |ui| ui.input(|i| i.key_pressed(Key::Escape)),
+            );
+            seen = Some((shown.escape, shown.inner));
+        });
+        done.textures_delta.clear();
+        assert_eq!(seen, Some((true, Some(true))));
+    }
+
+    /// The settings window and its editors undo and redo the workspace's edits by their keys.
+    #[test]
+    fn ctrl_z_in_the_settings_window_undoes() {
+        let (out, _) = drawn(
+            vec![key(Key::Z, Modifiers::COMMAND)],
+            |w| w.settings_open = true,
+            super::super::settings::window,
+        );
+        assert!(out.iter().any(|d| matches!(d, Do::Act(Action::Undo))));
+        let (out, _) = drawn(
+            vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)],
+            |w| w.settings_open = true,
+            super::super::settings::window,
+        );
+        assert!(out.iter().any(|d| matches!(d, Do::Act(Action::Redo))));
+    }
+
+    /// Every window of its own sees Esc and leaves it for a pop-up or field there; the settings
+    /// window and its editors take Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y as Undo and Redo, others not.
+    #[test]
+    fn esc_goes_on_and_the_settings_windows_take_undo() {
+        let undo_keys = || {
+            vec![
+                key(Key::Escape, Modifiers::NONE),
+                key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+            ]
+        };
+        let ((escape, undo), left) = pass(undo_keys(), |ctx| own_keys(ctx, true));
+        assert!(escape);
+        assert_eq!(undo, Some(Action::Redo));
+        assert_eq!(left, vec![key(Key::Escape, Modifiers::NONE)]);
+        let ((_, undo), _) = pass(vec![key(Key::Z, Modifiers::COMMAND)], |ctx| {
+            own_keys(ctx, true)
+        });
+        assert_eq!(undo, Some(Action::Undo));
+        let ((escape, undo), left) = pass(undo_keys(), |ctx| own_keys(ctx, false));
+        assert!(escape);
+        assert_eq!(undo, None);
+        assert_eq!(left, undo_keys());
+        assert!(Tool::Settings.undoes() && Tool::PatchEditor.undoes());
+        assert!(Tool::StageEditor.undoes());
+        assert!(!Tool::Status.undoes() && !Tool::Inspector.undoes() && !Tool::List.undoes());
+    }
 
     /// The first time, a window is centred across the window that opened it, a quarter of the
     /// spare height below its top, as AppKit centres one; on a small monitor it is made smaller,

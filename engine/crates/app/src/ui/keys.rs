@@ -17,7 +17,8 @@ use crate::cues::Field;
 ///
 /// So a key held while the keys move from one workspace window to another is let go when it
 /// comes up, not at the move; it is let go at once only in a frame where no workspace window has
-/// the keys (another program's or a settings window), since its key-up could then be lost.
+/// the keys, nor a list window or the inspector's of one (another program's or a settings window
+/// is in front), since its key-up could then be lost.
 #[derive(Debug, Default)]
 pub struct Held {
     keys: Vec<Hotkey>,
@@ -47,7 +48,8 @@ impl Held {
         self.focused = false;
     }
 
-    /// A workspace window drawn this frame, and whether it has the keys.
+    /// A workspace window drawn this frame, or a window of its own with its keys, and whether it
+    /// has the keys.
     pub fn window(&mut self, focused: bool) {
         self.focused |= focused;
     }
@@ -400,6 +402,20 @@ mod tests {
         assert_eq!(held.end_frame(), Some(vec![f5]));
         held.begin_frame();
         assert_eq!(held.end_frame(), Some(vec![]));
+    }
+
+    /// The workspace window behind its list window (or its inspector's) is told first that it
+    /// has no keys, then the window in front that it has them: the key stays down for its key-up.
+    #[test]
+    fn a_hotkey_held_in_a_list_window_in_front_stays_down() {
+        let f5 = hotkey(Key::F5, Modifiers::NONE).unwrap();
+        let mut held = Held::default();
+        held.begin_frame();
+        held.window(false);
+        held.down(f5.clone());
+        held.window(true);
+        assert_eq!(held.end_frame(), None);
+        assert_eq!(held.up(&f5), vec![f5]);
     }
 
     #[test]

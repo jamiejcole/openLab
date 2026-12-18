@@ -568,7 +568,10 @@ impl App {
         let hosts_preferences = (self.preferences)
             .host(|k| self.windows.iter().any(|w| w.key == k), first)
             == Some(key);
+        let mut tool_has_keys = false;
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            window.asking = question;
+            window.tool_has_keys = false;
             let mut view = View {
                 doc,
                 win: window,
@@ -591,7 +594,11 @@ impl App {
             if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
             }
+            tool_has_keys = view.win.tool_has_keys;
         }
+        // A list window or the inspector's in front has this workspace's keys: a hotkey held
+        // there is let go when its key comes up there.
+        self.held.window(tool_has_keys);
         if hosts_preferences {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
