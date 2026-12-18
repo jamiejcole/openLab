@@ -16,6 +16,8 @@ use super::theme::Look;
 pub enum Icon {
     /// A cue type, by its wire name.
     Kind(&'static str),
+    /// One of the macOS app's drawings, by its file name (`kind-audio`, `transport-pause`).
+    Drawing(&'static str),
     Running,
     Paused,
     Loaded,
@@ -111,7 +113,61 @@ impl Pen<'_> {
     }
 }
 
+/// The macOS app's drawing for this icon, where it has one.
+pub fn drawing(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Drawing(name) => name,
+        Icon::Kind(kind) => match kind {
+            "audio" => "kind-audio",
+            "video" => "kind-video",
+            "text" => "kind-text",
+            "timecode" => "kind-timecode",
+            "midi" => "kind-midi",
+            "group" => "kind-group",
+            "memo" => "kind-memo",
+            "wait" => "kind-wait",
+            "fade" => "kind-fade",
+            "start" => "kind-start",
+            "stop" => "kind-stop",
+            "pause" => "kind-pause",
+            "load" => "kind-load",
+            "reset" => "kind-reset",
+            "devamp" => "kind-devamp",
+            "go_to" => "kind-go-to",
+            "target" => "kind-target",
+            "arm" => "kind-arm",
+            "disarm" => "kind-disarm",
+            "network" => "kind-network",
+            _ => return None,
+        },
+        Icon::Running => "state-running",
+        Icon::Paused => "state-paused",
+        Icon::Loaded => "state-loaded",
+        Icon::Stopping => "state-stopping",
+        Icon::Broken => "state-broken",
+        Icon::Warning => "warning-marker",
+        Icon::Flag => "flagged",
+        Icon::Preview => "preview",
+        Icon::Continue => "continue-auto",
+        Icon::Follow => "continue-follow",
+        Icon::File => "target-file",
+        Icon::Inspector => "layout-inspector",
+        Icon::Sidebar => "layout-sidebar",
+        Icon::Toolbar => "layout-masthead",
+        Icon::Settings => "settings",
+        Icon::Close => "field-clear",
+        Icon::Locked => "colour-locked",
+        Icon::Unlocked => "colour-unlocked",
+        Icon::FileMissing | Icon::Open | Icon::Closed | Icon::Stop | Icon::Reset => return None,
+    })
+}
+
 pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
+    if let Some(name) = drawing(icon)
+        && super::svg::paint(painter, rect, name, colour)
+    {
+        return;
+    }
     let side = rect.width().min(rect.height());
     let rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
     let pen = Pen {
@@ -122,6 +178,7 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
     };
     match icon {
         Icon::Kind(kind) => draw_kind(&pen, kind),
+        Icon::Drawing(_) => pen.frame(0.14, 0.14, 0.86, 0.86),
         Icon::Running => pen.fill(&[(0.2, 0.1), (0.9, 0.5), (0.2, 0.9)]),
         Icon::Paused => {
             pen.solid(0.2, 0.14, 0.42, 0.86);

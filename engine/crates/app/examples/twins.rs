@@ -100,9 +100,28 @@ impl<'a> Run<'a> {
     fn step(&mut self, step: &Value) {
         let Some((action, value)) = step.as_object().and_then(|o| {
             let keys = [
-                "select", "tab", "key", "advance", "resize", "shot", "click", "focus", "tool",
-                "type", "list", "row_menu", "list_menu", "midi", "device", "cue_prompt",
-                "paste_properties", "open_menu", "choose", "hover", "menu_command", "scroll",
+                "select",
+                "tab",
+                "key",
+                "advance",
+                "resize",
+                "shot",
+                "click",
+                "focus",
+                "tool",
+                "type",
+                "list",
+                "row_menu",
+                "list_menu",
+                "midi",
+                "device",
+                "cue_prompt",
+                "paste_properties",
+                "open_menu",
+                "choose",
+                "hover",
+                "menu_command",
+                "scroll",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -197,7 +216,12 @@ impl<'a> Run<'a> {
 
     /// Clicks the first thing drawn with this whole name (the menu bar's comes first).
     fn click_first(&mut self, name: &str) -> bool {
-        let at = self.s.h.query_all_by_label(name).next().map(|n| n.rect().center());
+        let at = self
+            .s
+            .h
+            .query_all_by_label(name)
+            .next()
+            .map(|n| n.rect().center());
         if let Some(at) = at {
             self.s.click_at(at, Modifiers::NONE);
             self.s.settle();
@@ -241,7 +265,11 @@ impl<'a> Run<'a> {
                 .iter()
                 .map(|v| v.as_str().unwrap_or("").to_owned())
                 .collect(),
-            other => vec![other.as_str().map_or_else(|| other.to_string(), str::to_owned)],
+            other => vec![
+                other
+                    .as_str()
+                    .map_or_else(|| other.to_string(), str::to_owned),
+            ],
         };
         let titles = self.s.row_names();
         for (i, want) in wanted.iter().enumerate() {

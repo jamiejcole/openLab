@@ -32,6 +32,7 @@ pub mod sent;
 pub mod settings;
 mod show_tools;
 mod sidebar;
+pub mod svg;
 pub mod theme;
 mod toolbar;
 pub mod transport;
