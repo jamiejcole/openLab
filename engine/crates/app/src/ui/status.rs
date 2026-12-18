@@ -56,6 +56,8 @@ pub struct State {
     pub cleared_up_to: u64,
     /// The engine's newest records are on their way.
     pub log_asked: bool,
+    /// The Logs page has read the engine's newest records since the window opened.
+    pub tail_read: bool,
 }
 
 impl Default for State {
@@ -70,12 +72,16 @@ impl Default for State {
             least_level: 0,
             cleared_up_to: 0,
             log_asked: false,
+            tail_read: false,
         }
     }
 }
 
 /// Opens the window on `page`, or keeps it open and shows that page.
 pub fn open(win: &mut super::window::Window, page: Page) {
+    if !win.warnings_open {
+        win.status.tail_read = false;
+    }
     win.warnings_open = true;
     win.status.page = page;
 }
@@ -112,6 +118,8 @@ const PAGE_INSET: f32 = 3.0;
 
 fn contents(ui: &mut Ui, view: &mut View<'_>) {
     let inside = whole(ui);
+    // Every page fills the window: one with little on it does not make it smaller.
+    ui.expand_to_include_rect(ui.max_rect());
     let look = view.look;
     let painter = ui.painter().clone();
     let frame = Rect::from_min_max(
@@ -225,7 +233,8 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         .ceil()
         + 2.0 * controls::LABEL_INSET;
     let left = page.left() + 2.0 * PAGE_MARGIN;
-    let value_x = left + title_width + 12.0;
+    // Twelve points from the titles' ink to the values', as the Mac's grid.
+    let value_x = left + title_width + 12.0 - 2.0 * controls::LABEL_INSET;
     let copy = controls::Button::new(strings::STATUS_COPY);
     let copy_size = copy.fitting(ui);
     let id_width =
@@ -270,9 +279,9 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         titles[1],
     );
     let copy_rect = Rect::from_min_size(pos2(value_x + id_width + GAP, y), copy_size);
-    if ui
-        .scope_builder(UiBuilder::new().max_rect(copy_rect), |ui| copy.show(ui))
-        .inner
+    // Children that do not widen the window: what does not fit is cut, as the Mac's grid is.
+    if copy
+        .show(&mut ui.new_child(UiBuilder::new().max_rect(copy_rect)))
         .clicked()
     {
         ui.ctx().copy_text(id.clone());
@@ -299,7 +308,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
 /// A one-line value at `at`, `width` wide, cut at its tail, read out after its row's title.
 fn put_label(ui: &mut Ui, at: Pos2, text: &str, width: f32, colour: Color32, name: &str) {
     let rect = Rect::from_min_size(at, vec2(width, Size::Regular.line()));
-    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+    ui.new_child(UiBuilder::new().max_rect(rect)).scope(|ui| {
         let response =
             controls::label(ui, text, controls::font(Size::Regular), colour, Some(width));
         response.widget_info(|| {

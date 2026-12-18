@@ -20,6 +20,7 @@ const ICON: f32 = 64.0;
 const TOP: f32 = 24.0;
 const SPACING: f32 = 10.0;
 const WRAP: f32 = 280.0;
+const WIDTH: f32 = 320.0;
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if !view.win.about_open {
@@ -85,7 +86,8 @@ pub fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
 fn contents(ui: &mut Ui, look: super::theme::Look) {
     let inside = super::status::whole(ui);
     let painter = ui.painter().clone();
-    let centre = inside.center().x;
+    // The window is the column's width: drawn inside another, it is only as big as what it holds.
+    let centre = inside.left() + WIDTH / 2.0;
     let mut y = inside.top() + TOP;
     let icon = Rect::from_center_size(pos2(centre, y + ICON / 2.0), vec2(ICON, ICON));
     if let Some(texture) = texture(ui.ctx()) {
@@ -127,6 +129,9 @@ fn contents(ui: &mut Ui, look: super::theme::Look) {
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
         y = rect.bottom() + SPACING;
     }
+    let used = Rect::from_min_max(inside.min, pos2(inside.left() + WIDTH, y - SPACING + TOP))
+        .shrink(inside.left() - ui.max_rect().left());
+    ui.expand_to_include_rect(used);
 }
 
 #[cfg(test)]

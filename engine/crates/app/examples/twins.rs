@@ -310,6 +310,9 @@ impl<'a> Run<'a> {
     }
 
     fn tab(&mut self, step: &Value, id: &str) {
+        if self.status_step("tab", id) {
+            return;
+        }
         let name = if self.focus == "settings" {
             match id {
                 "general" => words::GROUP_GENERAL,
@@ -464,8 +467,43 @@ impl<'a> Run<'a> {
                 self.focus = "preferences".into();
             }
             "patch-editor" => self.note("focus patch-editor (drawn over the settings)".into()),
+            _ if self.status_step("focus", what) => {}
             _ => self.skip(step, "no such window here"),
         }
+    }
+}
+
+impl Run<'_> {
+    /// The status and About windows' steps: a page of the status window, the About window
+    /// brought up. False when the step is not one of theirs.
+    fn status_step(&mut self, step: &str, what: &str) -> bool {
+        match (step, what) {
+            ("focus", "about") => {
+                self.s
+                    .menu(words::MENU_TOOLS, strings::action(Action::About));
+                self.focus = "about".into();
+            }
+            ("tab", page) if self.focus == "status" => {
+                let name = match page {
+                    "warnings" => strings::STATUS_WARNINGS,
+                    "logs" => strings::STATUS_LOGS,
+                    "info" => strings::STATUS_INFO,
+                    _ => return false,
+                };
+                let tab = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Tab)
+                    .map(|n| n.rect().center());
+                let Some(at) = tab else { return false };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+            }
+            _ => return false,
+        }
+        self.note(format!("{step} {what}"));
+        true
     }
 }
 

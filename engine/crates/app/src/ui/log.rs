@@ -17,9 +17,10 @@ use crate::{cues, strings};
 /// How many records the page reads from the engine.
 const TAIL: u32 = 1_000;
 
-/// Reads the engine's newest records when some are missing, or when `again` asks.
+/// Reads the engine's newest records when the page is first shown in an opened window, as the
+/// Mac's does, and when some went missing since.
 pub fn read_tail(view: &mut View<'_>) {
-    if view.doc.store.log_gap {
+    if view.doc.store.log_gap || !view.win.status.tail_read {
         ask_tail(view);
     }
 }
@@ -29,6 +30,7 @@ fn ask_tail(view: &mut View<'_>) {
         return;
     }
     view.win.status.log_asked = true;
+    view.win.status.tail_read = true;
     view.out.push(Do::Ask(
         Request::LogTail { max: Some(TAIL) },
         Box::new(|app, key, answer| {
@@ -136,6 +138,8 @@ const WIDTHS: [f32; 3] = [100.0, 64.0, 80.0];
 const ROW: f32 = 24.0;
 const SEARCH_WIDTH: f32 = 180.0;
 const TICK_GAP: f32 = 12.0;
+/// The least room between the last tick and the search field.
+const SEARCH_GAP: f32 = 16.0;
 
 pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     let look = view.look;
@@ -144,7 +148,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     let top = page.top() + PAGE_MARGIN;
 
     // The ticks and the search field.
-    let bar_h = Size::Regular.field_height() + 2.0;
+    let bar_h = Size::Regular.field_height() + 1.0;
     let bar = Rect::from_min_max(pos2(left, top), pos2(right, top + bar_h));
     let settings = &view.doc.store.workspace().settings;
     let mut cue_starts = view.win.status.cue_starts;
@@ -172,7 +176,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     ];
     let mut set = None;
     let mut search = std::mem::take(&mut view.win.status.search);
-    ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| {
+    let ticks_end = ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = TICK_GAP;
             let tick = |on: bool| if on { Tick::On } else { Tick::Off };
@@ -197,9 +201,17 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                 }
             }
         });
+        ui.min_rect().right()
     });
-    let search_rect =
-        Rect::from_min_size(pos2(right - SEARCH_WIDTH, top), vec2(SEARCH_WIDTH, bar_h));
+    // The search field keeps to the right, but never over the ticks: a window too narrow for
+    // both is made wider, as the Mac's is.
+    let search_rect = Rect::from_min_size(
+        pos2(
+            (right - SEARCH_WIDTH).max(ticks_end.inner + SEARCH_GAP),
+            top,
+        ),
+        vec2(SEARCH_WIDTH, bar_h),
+    );
     ui.scope_builder(UiBuilder::new().max_rect(search_rect), |ui| {
         controls::search(
             ui,
@@ -298,6 +310,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         ui.set_clip_rect(body.intersect(ui.clip_rect()));
         ScrollArea::vertical()
             .auto_shrink(false)
+            // New records are followed while the list is at its end, as the Mac's.
             .stick_to_bottom(true)
             .id_salt("log rows")
             .show_rows(ui, ROW, lines.len(), |ui, range| {
@@ -315,7 +328,8 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                             look.label
                         }
                     };
-                    let baseline = rect.center().y + 4.0;
+                    // AppKit sets a row's text high in its row, not centred.
+                    let baseline = rect.top() + 10.5;
                     let cells = [
                         (line.time.as_str(), false, true),
                         (strings::log_level(line.level), true, false),

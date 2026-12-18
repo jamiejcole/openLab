@@ -1214,7 +1214,7 @@ fn workspace_status_lists_a_broken_cue_and_hides_it() {
     assert!(s.shows(strings::WARNINGS_ONE));
     let no_file = "No file is chosen";
     let row = warning_row(&s, no_file).expect("the broken cue's row");
-    assert_ne!(s.selected(), [audio_title.clone()]);
+    assert_ne!(s.selected(), std::slice::from_ref(&audio_title));
     s.click_at(row.center(), NONE);
     s.settle();
     assert_eq!(s.selected(), [audio_title]);

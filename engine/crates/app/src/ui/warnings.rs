@@ -56,6 +56,19 @@ pub fn rows(store: &Store) -> Vec<Row> {
             .cue(id)
             .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
     };
+    // A row's title is the cue's number and name two spaces apart, as the Mac's list of them.
+    let title = |id: CueId| {
+        store.cue(id).map_or_else(
+            || strings::CUE_GONE.to_owned(),
+            |c| {
+                let label = cues::label(store, c);
+                match c.number.as_deref().filter(|n| !n.is_empty()) {
+                    Some(number) => format!("{number}  {label}"),
+                    None => label.into_owned(),
+                }
+            },
+        )
+    };
     let mut broken: Vec<CueId> = store.broken().map(|(id, _)| id).collect();
     broken.sort_by_key(|id| store.index().path(*id));
     let mut rows: Vec<Row> = broken
@@ -66,7 +79,7 @@ pub fn rows(store: &Store) -> Vec<Row> {
                 key: format!("cue {id:?}"),
                 cue: Some(*id),
                 broken: true,
-                title: name(*id),
+                title: title(*id),
                 detail: problems
                     .iter()
                     .map(|p| strings::problem(p, &name))
@@ -86,7 +99,7 @@ pub fn rows(store: &Store) -> Vec<Row> {
     for (from, warning) in notices {
         let (text, cue) = strings::warning(warning, &name);
         let (title, detail) = match cue {
-            Some(cue) => (name(cue), text),
+            Some(cue) => (title(cue), text),
             None => (text, String::new()),
         };
         let key = format!("{from} {cue:?} {title} {detail}");
@@ -134,6 +147,8 @@ const INSET: f32 = 6.0;
 const MARKER: f32 = 16.0;
 const TOP: f32 = 4.0;
 const SPACING: f32 = 2.0;
+/// AppKit's line for a 12-point title is a point taller than egui's.
+const NUDGE: f32 = 1.0;
 /// Where a row's cell starts inside the list's edge.
 const CELL_LEAD: f32 = 7.0;
 
@@ -161,7 +176,7 @@ fn lay_out(ui: &Ui, row: &Row, width: f32, colours: (Color32, Color32)) -> Laid 
             column,
         )
     });
-    let mut h = TOP + title.size().y;
+    let mut h = TOP + title.size().y + NUDGE;
     if let Some(detail) = &detail {
         h += SPACING + detail.size().y;
     }
@@ -200,7 +215,8 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     let galley = painter.layout_job(job);
     let summary_rect = Rect::from_min_size(
         pos2(left, page.top() + PAGE_MARGIN),
-        vec2(right - left, Size::Regular.line()),
+        // AppKit's line for 13-point text is a point taller than egui's.
+        vec2(right - left, Size::Regular.line() + 1.0),
     );
     painter.galley(
         pos2(
@@ -286,7 +302,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                     let mut y = rect.top() + TOP;
                     let title_h = laid.title.size().y;
                     p.galley(pos2(text_x, y), laid.title, colours.0);
-                    y += title_h;
+                    y += title_h + NUDGE;
                     if let Some(detail) = laid.detail {
                         y += SPACING;
                         let h = detail.size().y;
