@@ -7,9 +7,9 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeCurve, FadeMode, GroupMode,
-    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem, TimecodeRate,
-    Weekday,
+    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeCurve, FadeMode,
+    GroupMode, NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem,
+    TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -730,6 +730,8 @@ pub const NEW_SLICES: &str = "New Slices";
 pub const TRIM_START: &str = "Start";
 pub const TRIM_END: &str = "End";
 pub const ENDLESS_MARK: &str = "\u{221e}";
+pub const STILL_FADE_IN: &str = "Fade in";
+pub const STILL_FADE_OUT: &str = "Fade out";
 pub const ZOOM_IN_ABOUT: &str = "Zoom in";
 pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
 

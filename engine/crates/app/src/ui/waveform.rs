@@ -10,9 +10,7 @@ use eframe::egui::{
     Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{WAVEFORM_PEAK_SCALE, WaveformData};
-use openlab_core::{
-    BuiltInFadeShape, CurvePoint, CurveType, FadeCueCurve, FadeCurve, PlayCount,
-};
+use openlab_core::{BuiltInFadeShape, CurvePoint, CurveType, FadeCueCurve, FadeCurve, PlayCount};
 
 use super::curve;
 use crate::slices::{Change, MIN_LENGTH, Seen, round_ms};
@@ -121,7 +119,8 @@ impl Wave<'_> {
             // No length to show: the ruler empty, the waves' ground with why in its middle.
             let waves = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), rect.max);
             let ruler = Rect::from_min_max(rect.min, pos2(rect.right(), waves.top()));
-            ui.painter().rect_filled(ruler, 0, Colours::of(self.dark).ruler);
+            ui.painter()
+                .rect_filled(ruler, 0, Colours::of(self.dark).ruler);
             ui.painter().rect_filled(waves, 0, WAVE_GROUND);
             ui.painter().text(
                 waves.center(),
@@ -351,12 +350,7 @@ impl Wave<'_> {
 
     /// Where the count of the slice `which` names is drawn, centred over the part of the slice
     /// in view along the bottom of the waves.
-    fn count_box(
-        &self,
-        waves: Rect,
-        x: &dyn Fn(f64) -> f32,
-        (from, to): (f64, f64),
-    ) -> Rect {
+    fn count_box(&self, waves: Rect, x: &dyn Fn(f64) -> f32, (from, to): (f64, f64)) -> Rect {
         let mid = (x(from).max(waves.left()) + x(to).min(waves.right())) / 2.0;
         Rect::from_center_size(
             pos2(mid, waves.bottom() - COUNT_BAND / 2.0),
@@ -377,14 +371,11 @@ impl Wave<'_> {
         let (a, b) = self.view()?;
         let waves = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), rect.max);
         let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
-        let (from, to, _) = self
-            .slices()
-            .into_iter()
-            .find(|(.., w)| match (w, which) {
-                (Some(t), Some(u)) => (t - u).abs() < 1e-9,
-                (None, None) => true,
-                _ => false,
-            })?;
+        let (from, to, _) = self.slices().into_iter().find(|(.., w)| match (w, which) {
+            (Some(t), Some(u)) => (t - u).abs() < 1e-9,
+            (None, None) => true,
+            _ => false,
+        })?;
         Some(self.count_box(waves, &x, (from, to)))
     }
 
@@ -613,7 +604,11 @@ impl Wave<'_> {
                 YELLOW.gamma_multiply(0.22),
             );
             for edge in [l, r] {
-                painter.vline(edge, waves.y_range(), Stroke::new(1.0, YELLOW.gamma_multiply(0.35)));
+                painter.vline(
+                    edge,
+                    waves.y_range(),
+                    Stroke::new(1.0, YELLOW.gamma_multiply(0.35)),
+                );
             }
         }
         if let Some(t) = self.marks.insertion {
@@ -655,11 +650,27 @@ impl Wave<'_> {
                         colours.marker,
                     );
                 }
-                count_label(&painter, rect, waves, x(left), x(time), m.play_count, colours.marker);
+                count_label(
+                    &painter,
+                    rect,
+                    waves,
+                    x(left),
+                    x(time),
+                    m.play_count,
+                    colours.marker,
+                );
                 left = time;
             }
             if let Some(end) = end {
-                count_label(&painter, rect, waves, x(left), x(end), seen.last, colours.marker);
+                count_label(
+                    &painter,
+                    rect,
+                    waves,
+                    x(left),
+                    x(end),
+                    seen.last,
+                    colours.marker,
+                );
             }
         }
         self.paint_fades(&painter, waves, &x, drag);
@@ -791,7 +802,11 @@ impl Wave<'_> {
             if side.kind == CurveType::Custom {
                 let (first, last) = if rising { (0.0, 1.0) } else { (1.0, 0.0) };
                 let knots: Vec<Pos2> = std::iter::once(at(left, first))
-                    .chain(side.points.iter().map(|p| at(left + p.t * (right - left), p.v)))
+                    .chain(
+                        side.points
+                            .iter()
+                            .map(|p| at(left + p.t * (right - left), p.v)),
+                    )
                     .chain(std::iter::once(at(right, last)))
                     .collect();
                 painter.extend(Shape::dashed_line(

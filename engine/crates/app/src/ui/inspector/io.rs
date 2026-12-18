@@ -7,9 +7,9 @@ use eframe::egui::{self, Ui};
 use openlab_core::{CueKind, CueProperty, PatchId, StageId, VideoClock};
 
 use super::{Chosen, basics, change, label_sized, pick, set};
+use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::theme::Look;
-use crate::strings;
 use crate::ui::window::View;
 
 /// The labels' column: as wide as the longest of them, as the macOS app's grid.
@@ -41,8 +41,10 @@ fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut
 fn value(ui: &mut Ui, text: &str, height: f32) {
     let look = Look::from(ui);
     let galley = ctl::truncated(ui, text, Size::Small, ui.available_width(), look.label);
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(galley.size().x + 4.0, height), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 4.0, height),
+        egui::Sense::hover(),
+    );
     ui.painter().galley(
         egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -98,7 +100,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         ui.add_space(12.0 - 8.0);
         let y = ui.cursor().top().round() + 0.5;
         ui.painter().line_segment(
-            [egui::pos2(whole.left() - 12.0, y), egui::pos2(whole.right() + 12.0, y)],
+            [
+                egui::pos2(whole.left() - 12.0, y),
+                egui::pos2(whole.right() + 12.0, y),
+            ],
             egui::Stroke::new(1.0, view.look.line),
         );
         ui.add_space(12.0);
@@ -109,7 +114,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) {
     let line = Size::Small.height();
     let store = &view.doc.store;
-    let video = chosen.iter().all(|c| matches!(c.kind, CueKind::Video { .. }));
+    let video = chosen
+        .iter()
+        .all(|c| matches!(c.kind, CueKind::Video { .. }));
     let one = (!chosen.many()).then(|| chosen.first());
     let media = one.and_then(|cue| store.durations.get(&cue.id));
     if video {
@@ -131,7 +138,8 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
                 _ => VideoClock::Video,
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(clock) = pick(ui, strings::VIDEO_CLOCK, clock_width, now.as_ref(), &items)
+                if let Some(clock) =
+                    pick(ui, strings::VIDEO_CLOCK, clock_width, now.as_ref(), &items)
                 {
                     change(view, chosen, None, |kind| {
                         if let CueKind::Video { sound, .. } = kind {
@@ -147,7 +155,9 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
             None if chosen.many() => strings::MIXED.to_owned(),
             None => strings::NOT_READ.to_owned(),
         };
-        row(ui, labels, strings::FORMAT, 16.0, |ui| value(ui, &format, 16.0));
+        row(ui, labels, strings::FORMAT, 16.0, |ui| {
+            value(ui, &format, 16.0)
+        });
     }
     let (Some(cue), Some(media)) = (one, media) else {
         return;
@@ -164,7 +174,11 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
     row(ui, labels, strings::SOUND_FORMAT, line, |ui| {
         if tracks.len() == 1 && known {
             if let Some(t) = tracks.first() {
-                value(ui, &strings::sound_format(&t.codec, t.channels, t.sample_rate), line);
+                value(
+                    ui,
+                    &strings::sound_format(&t.codec, t.channels, t.sample_rate),
+                    line,
+                );
             }
             return;
         }
@@ -217,9 +231,9 @@ fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) 
         .map(|s| strings::pixel_size(s.width, s.height));
     let line = Size::Small.height();
     row(ui, labels, strings::STAGE, line, |ui| {
-        let size_width = size
-            .as_ref()
-            .map_or(0.0, |s| ctl::text_width(ui, s, Size::Small).ceil() + 4.0 + 8.0);
+        let size_width = size.as_ref().map_or(0.0, |s| {
+            ctl::text_width(ui, s, Size::Small).ceil() + 4.0 + 8.0
+        });
         let width = (ui.available_width() - size_width).max(200.0);
         if let Some(stage) = pick(ui, strings::STAGE, width, now.as_ref(), &items) {
             set(view, chosen, |_| CueProperty::Stage { value: stage });

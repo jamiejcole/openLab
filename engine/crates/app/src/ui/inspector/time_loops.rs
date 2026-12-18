@@ -11,11 +11,11 @@ use openlab_core::protocol::{
 use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, PlayCount};
 
 use super::{Chosen, Entry, change, entry, label, popup_width, tick_sized};
+use crate::slices::{self, Change, Seen};
+use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::Look;
-use crate::slices::{self, Change, Seen};
-use crate::store::Store;
 use crate::ui::waveform::{self, Event, Marks, Wave};
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
@@ -146,6 +146,25 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 ui.horizontal(|ui| rate(ui, view, chosen));
             });
         });
+        return;
+    }
+    // A still has no timeline: its tab is the picture's note, then its fades, typed.
+    if still(&view.doc.store, cue) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let field = Size::Regular.field_height();
+        let height = (ui.available_height() - 2.0 * (field + SPACING)).max(LEAST_WAVE);
+        let size = vec2(ui.available_width(), height);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let mut events = picture(ui, view, chosen, &now, rect, free);
+        ui.add_space(SPACING);
+        ui.add_enabled_ui(free, |ui| {
+            line(ui, field, |ui| fades(ui, view, chosen, &now, &mut events));
+        });
+        ui.add_space(SPACING);
+        ui.add_enabled_ui(free, |ui| {
+            line(ui, field, |ui| still_fades(ui, view, chosen))
+        });
+        apply(view, chosen, events);
         return;
     }
     // The timeline takes the height the two rows under it leave, at least its least.
@@ -298,6 +317,47 @@ fn line<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// A still's fade lengths, typed: it has no timeline to drag them on.
+fn still_fades(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let look = view.look;
+    for rising in [true, false] {
+        let (words, name) = if rising {
+            (strings::STILL_FADE_IN, strings::STILL_FADE_IN)
+        } else {
+            (strings::STILL_FADE_OUT, strings::STILL_FADE_OUT)
+        };
+        ctl::label(ui, words, ctl::font(Size::Small), look.label_dim, None);
+        entry(
+            ui,
+            view,
+            chosen,
+            name,
+            move |c| {
+                seen(c)
+                    .map(|s| {
+                        times::precise(if rising {
+                            s.fade_in.duration
+                        } else {
+                            s.fade_out.duration
+                        })
+                    })
+                    .unwrap_or_default()
+            },
+            move |store, cue, text| {
+                let length = times::parse(text).ok_or(strings::BAD_TIME)?;
+                let change = Change::Fades {
+                    fade_in: rising.then_some(length),
+                    fade_out: (!rising).then_some(length),
+                    curve: None,
+                };
+                commit(store, cue, Ok(change))
+            },
+            Entry::short().right(),
+        );
+    }
+}
+
 /// A radio button in the column of play choices, as wide as the macOS app's.
 fn choice(ui: &mut Ui, on: bool, text: &str) -> egui::Response {
     let response = ctl::radio(ui, on, text);
@@ -363,13 +423,7 @@ fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 
 /// The field a slice's count is typed in, over the count in the picture (`at`), as the macOS
 /// app's: it goes when it loses the keys.
-fn slice_count(
-    ui: &mut Ui,
-    view: &mut View<'_>,
-    chosen: Chosen<'_>,
-    which: Option<f64>,
-    at: Rect,
-) {
+fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Option<f64>, at: Rect) {
     let read = move |c: &Cue| {
         let s = seen(c)?;
         Some(match which {
@@ -464,8 +518,7 @@ fn picture(
     let events = wave.show(ui, rect);
     let typing = view.win.inspector.wave.count;
     if free
-        && let Some((which, at)) =
-            typing.and_then(|w| wave.count_rect(rect, w).map(|at| (w, at)))
+        && let Some((which, at)) = typing.and_then(|w| wave.count_rect(rect, w).map(|at| (w, at)))
     {
         slice_count(ui, view, chosen, which, at);
     } else if typing.is_some() {
@@ -705,8 +758,8 @@ fn fades(
 fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
     let shapes = now.shape.is_some();
     let shape = now.shape.as_ref().and_then(|s| s.as_ref());
-    let stored = (shape.is_none() && now.fade_in.curve != FadeCurve::Linear)
-        .then_some(now.fade_in.curve);
+    let stored =
+        (shape.is_none() && now.fade_in.curve != FadeCurve::Linear).then_some(now.fade_in.curve);
     let linear = strings::fade_curve(FadeCurve::Linear);
     let custom = strings::curve_type(CurveType::Custom);
     let shown = match (shape, stored) {
@@ -755,7 +808,8 @@ fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
     });
     let enabled = ui.is_enabled();
     response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::FADE_SHAPE);
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::FADE_SHAPE);
         info.current_text_value = Some(shown.to_owned());
         info
     });

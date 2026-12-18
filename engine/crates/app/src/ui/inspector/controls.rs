@@ -214,7 +214,9 @@ pub fn video_fx(ui: &mut Ui) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(strings::VIDEO_FX_NOTE)
-                .font(crate::ui::controls::font(crate::ui::controls::Size::Regular))
+                .font(crate::ui::controls::font(
+                    crate::ui::controls::Size::Regular,
+                ))
                 .color(look.label_dim),
         )
         .wrap(),

@@ -408,7 +408,7 @@ fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     s.key(NONE, Key::Escape);
     s.key(NONE, Key::Escape);
 
-    s.click("I/O");
+    s.click("Basics");
     s.picks.borrow_mut().push_back(files[1].clone());
     s.click(strings::CHOOSE);
     s.settle();
@@ -418,7 +418,7 @@ fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     };
     s.until("the other file", |s| media(s).ends_with("b.wav"));
 
-    s.click("Time & Loops");
+    s.click("Timing & Loops");
     typed(&mut s, strings::START_TIME, "1.5");
     typed(&mut s, strings::END_TIME, "4");
     let cue = s.store().cue(id).unwrap();
@@ -858,7 +858,7 @@ fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
     let tone = s.window().rows.all()[0].cue;
     s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
     s.settle();
-    s.click("Time & Loops");
+    s.click("Timing & Loops");
     type_in(&mut s, "Playback rate", "2");
     // A slice mark one second in, its first pass endless.
     let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
@@ -866,9 +866,12 @@ fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
     s.click_at(pos2(x(1.0), wave.center().y + 20.0), NONE);
     s.click("New Slice");
     // The mark is drawn once the engine has taken the edit.
-    s.until("the slice", |s| s.shows("2 slices."));
-    s.double_click_at(pos2(x(0.8), wave.top() + 22.0));
+    s.until("the slice", |s| s.shows(&strings::slices(1)));
+    // The first slice's count, along the foot of the picture under the slice.
+    s.double_click_at(pos2(x(0.5), wave.bottom() - 8.0));
     type_in(&mut s, "Slice count", "inf");
+    // A press on a count does not move the cue: it is put in the first slice to play there.
+    s.click_at(pos2(x(0.5), wave.center().y + 20.0), NONE);
     s.click("GO");
     for _ in 0..4 {
         s.advance(0.5);
@@ -891,7 +894,7 @@ fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again(
     s.until("the length", |s| s.store().durations.len() == 1);
     s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
     s.settle();
-    s.click("Time & Loops");
+    s.click("Timing & Loops");
     type_in(&mut s, "Playback rate", "1.5");
     s.click("Keep pitch");
     s.settle();
@@ -915,7 +918,7 @@ fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again(
     }
     s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
     s.settle();
-    s.click("Time & Loops");
+    s.click("Timing & Loops");
     assert_eq!(field_text(&s, "Playback rate"), "1.5");
 }
 

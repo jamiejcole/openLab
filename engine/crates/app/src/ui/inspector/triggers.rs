@@ -10,7 +10,9 @@ use openlab_core::{
     VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
-use super::{Chosen, Entry, entry, label_at, label_sized, pick_sized, popup_width, set, tick_sized};
+use super::{
+    Chosen, Entry, entry, label_at, label_sized, pick_sized, popup_width, set, tick_sized,
+};
 use crate::store::Store;
 use crate::ui::actions;
 use crate::ui::controls::{self as ctl, Size};
@@ -38,16 +40,23 @@ struct Plan {
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let labels = [strings::TRIGGERS_HOTKEY, strings::TRIGGERS_MIDI, strings::TRIGGERS_CLOCK]
-        .iter()
-        .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
-        .fold(0.0, f32::max);
+    let labels = [
+        strings::TRIGGERS_HOTKEY,
+        strings::TRIGGERS_MIDI,
+        strings::TRIGGERS_CLOCK,
+    ]
+    .iter()
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .fold(0.0, f32::max);
     let mut plan = Plan {
         labels,
         wrapped: false,
     };
     // One line a row where the tab is wide enough; else each row's tail goes under it.
-    let wide = left_width(ui, view, chosen, &plan) + 2.0 * COLUMN_GAP + 1.0 + right_width(ui, chosen, &plan);
+    let wide = left_width(ui, view, chosen, &plan)
+        + 2.0 * COLUMN_GAP
+        + 1.0
+        + right_width(ui, chosen, &plan);
     plan.wrapped = ui.available_width() < wide;
     let top = ui.cursor().top();
     let row = ui.horizontal_top(|ui| {
@@ -235,13 +244,21 @@ fn left_width(ui: &Ui, view: &View<'_>, chosen: Chosen<'_>, plan: &Plan) -> f32 
     let hotkey = 100.0 + GAP + ctl::Button::new(strings::HOTKEY_CLEAR_BUTTON).fitting(ui).x;
     let (head, tail) = midi_widths(ui, view, chosen);
     let (clock_head, clock_tail) = clock_widths(ui, chosen);
-    lead + hotkey.max(head + GAP + tail).max(clock_head + GAP + clock_tail)
+    lead + hotkey
+        .max(head + GAP + tail)
+        .max(clock_head + GAP + clock_tail)
 }
 
 fn right_width(ui: &Ui, chosen: Chosen<'_>, _plan: &Plan) -> f32 {
     let check = |t: &str| 16.0 + 6.0 + ctl::text_width(ui, t, Size::Regular).ceil();
     let scopes = popup_width(ui, SCOPES.map(strings::others), Size::Small);
-    let fade = check(strings::FADE_OTHERS) + GAP + scopes + GAP + word_width(ui, strings::OVER) + GAP + TIME_FIELD;
+    let fade = check(strings::FADE_OTHERS)
+        + GAP
+        + scopes
+        + GAP
+        + word_width(ui, strings::OVER)
+        + GAP
+        + TIME_FIELD;
     let duck = check(strings::DUCK_OTHERS);
     let by = RIGHT_INDENT
         + word_width(ui, strings::DUCK_BY)
@@ -489,7 +506,15 @@ fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 change(view, &|m| m.command = to);
             }
             for which in [1, 2] {
-                byte(ui, view, chosen, which, command, enabled != Some(false), waiting);
+                byte(
+                    ui,
+                    view,
+                    chosen,
+                    which,
+                    command,
+                    enabled != Some(false),
+                    waiting,
+                );
             }
         },
         |ui, view| {
@@ -625,7 +650,11 @@ fn days_title(days: Weekdays) -> String {
         Weekday::Thursday,
         Weekday::Friday,
     ];
-    let only = |set: &[Weekday]| Weekday::ALL.iter().all(|d| days.contains(*d) == set.contains(d));
+    let only = |set: &[Weekday]| {
+        Weekday::ALL
+            .iter()
+            .all(|d| days.contains(*d) == set.contains(d))
+    };
     if days == Weekdays::EVERY_DAY {
         return strings::CLOCK_EVERY_DAY.to_owned();
     }
@@ -701,14 +730,23 @@ fn clock(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 strings::CLOCK,
                 |cue| clock_text(&cue.triggers.wall_clock),
                 clock_command,
-                Entry::new(72.0).hint("00:00:00").faint(enabled != Some(true)),
+                Entry::new(72.0)
+                    .hint("00:00:00")
+                    .faint(enabled != Some(true)),
             );
             // The same time on a 12-hour clock, AM or PM, or on 24 hours.
             let faces = faces();
             let width = popup_width(ui, faces.iter().map(|(_, t)| t.as_str()), Size::Small);
             let now = chosen.same(|c| face(&c.triggers.wall_clock));
             let picked = cell(ui, width, Size::Small.height(), |ui| {
-                pick_sized(ui, strings::CLOCK_FACE, width, Size::Small, now.as_ref(), &faces)
+                pick_sized(
+                    ui,
+                    strings::CLOCK_FACE,
+                    width,
+                    Size::Small,
+                    now.as_ref(),
+                    &faces,
+                )
             });
             if let Some(to) = picked {
                 change(view, &|c| {
@@ -753,7 +791,8 @@ fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         });
         let enabled = ui.is_enabled();
         response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::CLOCK_DAYS);
+            let mut info =
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::CLOCK_DAYS);
             info.current_text_value = Some(title.clone());
             info
         });
@@ -842,7 +881,14 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 let width = popup_width(ui, scopes.iter().map(|(_, t)| t.as_str()), Size::Small);
                 let now = chosen.same(|c| c.fade_and_stop_others.scope);
                 let picked = cell(ui, width, Size::Small.height(), |ui| {
-                    pick_sized(ui, strings::FADE_OTHERS_SCOPE, width, Size::Small, now.as_ref(), &scopes)
+                    pick_sized(
+                        ui,
+                        strings::FADE_OTHERS_SCOPE,
+                        width,
+                        Size::Small,
+                        now.as_ref(),
+                        &scopes,
+                    )
                 });
                 if let Some(to) = picked {
                     change(view, &|f| f.scope = to);
@@ -901,7 +947,9 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let on = ui
         .horizontal_top(|ui| {
             cell(ui, check_width(ui, words).min(room), LINE, |ui| {
-                tick_sized(ui, chosen, strings::DUCK_OTHERS, Size::Regular, |c| c.duck_others.enabled)
+                tick_sized(ui, chosen, strings::DUCK_OTHERS, Size::Regular, |c| {
+                    c.duck_others.enabled
+                })
             })
         })
         .inner;
@@ -1008,18 +1056,30 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         0.0,
         |ui, _| word(ui, strings::SECOND),
         |ui, view| {
-            if let Some(value) = pick_sized(ui, strings::SECOND, width, Size::Regular, now.as_ref(), &items) {
+            if let Some(value) = pick_sized(
+                ui,
+                strings::SECOND,
+                width,
+                Size::Regular,
+                now.as_ref(),
+                &items,
+            ) {
                 set(view, chosen, |_| CueProperty::SecondTrigger { value });
             }
         },
     );
     let on = ui
         .horizontal_top(|ui| {
-            cell(ui, check_width(ui, strings::SECOND_ON_RELEASE), LINE, |ui| {
-                tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
-                    c.second_trigger_on_release
-                })
-            })
+            cell(
+                ui,
+                check_width(ui, strings::SECOND_ON_RELEASE),
+                LINE,
+                |ui| {
+                    tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
+                        c.second_trigger_on_release
+                    })
+                },
+            )
         })
         .inner;
     if let Some(value) = on {

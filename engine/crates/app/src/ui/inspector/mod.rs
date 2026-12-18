@@ -394,13 +394,21 @@ pub fn typed(
     commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
     edit: impl for<'t> FnOnce(&'t mut String) -> TextEdit<'t>,
 ) -> egui::Response {
-    typed_in(ui, view, chosen, name, text, commit, |ui, typing, id, mixed| {
-        let mut field = edit(typing).id(id);
-        if mixed {
-            field = field.hint_text(strings::MIXED);
-        }
-        ui.add(field)
-    })
+    typed_in(
+        ui,
+        view,
+        chosen,
+        name,
+        text,
+        commit,
+        |ui, typing, id, mixed| {
+            let mut field = edit(typing).id(id);
+            if mixed {
+                field = field.hint_text(strings::MIXED);
+            }
+            ui.add(field)
+        },
+    )
 }
 
 /// How a typed field looks: AppKit's text field, `width` wide.
@@ -477,65 +485,76 @@ pub fn entry(
     entry: Entry<'_>,
 ) -> egui::Response {
     let look = view.look;
-    typed_in(ui, view, chosen, name, text, commit, |ui, typing, id, mixed| {
-        let rect = ui
-            .allocate_exact_size(egui::vec2(entry.width, entry.height()), egui::Sense::hover())
-            .0;
-        let focused = ui.memory(|m| m.has_focus(id));
-        if ui.is_rect_visible(rect) {
-            ctl::field_bezel(ui.painter(), rect, entry.size, focused, &look);
-        }
-        let hint = if mixed { strings::MIXED } else { entry.hint };
-        let colour = ctl::ink(&look, ui.is_enabled() && !entry.faint);
-        let edit = match entry.tall {
-            Some(_) => TextEdit::multiline(typing).desired_rows(1),
-            None => TextEdit::singleline(typing),
-        };
-        let edit = edit
-            .id(id)
-            .frame(Frame::NONE)
-            .font(ctl::font(entry.size))
-            .text_color(colour)
-            .hint_text(RichText::new(hint).color(look.faint))
-            .margin(egui::Vec2::ZERO)
-            .align(if entry.centred {
-                egui::Align2::CENTER_TOP
-            } else if entry.right {
-                egui::Align2::RIGHT_TOP
-            } else {
-                egui::Align2::LEFT_TOP
-            });
-        match entry.tall {
-            Some(_) => {
-                let inner = rect.shrink2(egui::vec2(4.0, 4.0));
-                // A child of its own: the bezel already took the room in the row.
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                ScrollArea::vertical()
-                    .id_salt(("entry", id))
-                    .auto_shrink(false)
-                    .show(&mut child, |ui| {
-                        ui.add_sized(
-                            egui::vec2(inner.width() - 12.0, inner.height()),
-                            edit.desired_width(inner.width() - 12.0),
-                        )
-                    })
-                    .inner
+    typed_in(
+        ui,
+        view,
+        chosen,
+        name,
+        text,
+        commit,
+        |ui, typing, id, mixed| {
+            let rect = ui
+                .allocate_exact_size(
+                    egui::vec2(entry.width, entry.height()),
+                    egui::Sense::hover(),
+                )
+                .0;
+            let focused = ui.memory(|m| m.has_focus(id));
+            if ui.is_rect_visible(rect) {
+                ctl::field_bezel(ui.painter(), rect, entry.size, focused, &look);
             }
-            None => {
-                // The text's own line, centred in the bezel as AppKit centres it.
-                let row = ui.fonts_mut(|f| f.row_height(&ctl::font(entry.size)));
-                let inner = egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
-                    egui::vec2(rect.width() - 12.0, row),
-                );
-                // A text edit is at least the theme's control height; the bezel is the field.
-                // A child of its own: the bezel already took the room in the row.
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                child.spacing_mut().interact_size.y = row;
-                child.add_sized(inner.size(), edit.desired_width(inner.width()))
+            let hint = if mixed { strings::MIXED } else { entry.hint };
+            let colour = ctl::ink(&look, ui.is_enabled() && !entry.faint);
+            let edit = match entry.tall {
+                Some(_) => TextEdit::multiline(typing).desired_rows(1),
+                None => TextEdit::singleline(typing),
+            };
+            let edit = edit
+                .id(id)
+                .frame(Frame::NONE)
+                .font(ctl::font(entry.size))
+                .text_color(colour)
+                .hint_text(RichText::new(hint).color(look.faint))
+                .margin(egui::Vec2::ZERO)
+                .align(if entry.centred {
+                    egui::Align2::CENTER_TOP
+                } else if entry.right {
+                    egui::Align2::RIGHT_TOP
+                } else {
+                    egui::Align2::LEFT_TOP
+                });
+            match entry.tall {
+                Some(_) => {
+                    let inner = rect.shrink2(egui::vec2(4.0, 4.0));
+                    // A child of its own: the bezel already took the room in the row.
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                    ScrollArea::vertical()
+                        .id_salt(("entry", id))
+                        .auto_shrink(false)
+                        .show(&mut child, |ui| {
+                            ui.add_sized(
+                                egui::vec2(inner.width() - 12.0, inner.height()),
+                                edit.desired_width(inner.width() - 12.0),
+                            )
+                        })
+                        .inner
+                }
+                None => {
+                    // The text's own line, centred in the bezel as AppKit centres it.
+                    let row = ui.fonts_mut(|f| f.row_height(&ctl::font(entry.size)));
+                    let inner = egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
+                        egui::vec2(rect.width() - 12.0, row),
+                    );
+                    // A text edit is at least the theme's control height; the bezel is the field.
+                    // A child of its own: the bezel already took the room in the row.
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                    child.spacing_mut().interact_size.y = row;
+                    child.add_sized(inner.size(), edit.desired_width(inner.width()))
+                }
             }
-        }
-    })
+        },
+    )
 }
 
 fn typed_in(
@@ -832,7 +851,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let room = egui::Rect::from_min_max(
         egui::pos2(whole.left() + EDGE, strip.bottom()),
-        egui::pos2(whole.right() - EDGE, (whole.bottom() - FOOT).max(strip.bottom())),
+        egui::pos2(
+            whole.right() - EDGE,
+            (whole.bottom() - FOOT).max(strip.bottom()),
+        ),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.set_clip_rect(room.intersect(ui.clip_rect()));
@@ -936,7 +958,10 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             let whole = ui.clip_rect().intersect(ui.max_rect().expand(8.0));
             let body = egui::Rect::from_min_max(
                 whole.min,
-                egui::pos2(whole.right(), (whole.bottom() - POPPED_FOOTER).max(whole.top())),
+                egui::pos2(
+                    whole.right(),
+                    (whole.bottom() - POPPED_FOOTER).max(whole.top()),
+                ),
             );
             let foot = egui::Rect::from_min_max(egui::pos2(whole.left(), body.bottom()), whole.max);
             ui.painter().rect_filled(whole, 0.0, look.window);

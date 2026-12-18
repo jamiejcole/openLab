@@ -139,7 +139,10 @@ impl<'a> Run<'a> {
                 self.note(format!("advance {value}"));
             }
             "resize" if self.focus == "inspector-window" => {
-                self.skip(step, "the inspector's window is drawn inside the workspace window here");
+                self.skip(
+                    step,
+                    "the inspector's window is drawn inside the workspace window here",
+                );
             }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
@@ -224,7 +227,10 @@ impl<'a> Run<'a> {
                 None => self.skip(step, "the waveform is not drawn"),
             },
             ("drag", "time-loops-waveform") => {
-                match (self.in_waveform(&step["from"]), self.in_waveform(&step["to"])) {
+                match (
+                    self.in_waveform(&step["from"]),
+                    self.in_waveform(&step["to"]),
+                ) {
                     (Some(from), Some(to)) => {
                         self.s.drag(from, to);
                         self.note(format!("drag waveform {} {}", step["from"], step["to"]));

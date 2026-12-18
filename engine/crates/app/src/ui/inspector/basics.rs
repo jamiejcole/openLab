@@ -9,10 +9,10 @@ use openlab_core::{
 };
 
 use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick, typed};
-use crate::ui::controls::{self as ctl, Size};
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::strings;
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
@@ -104,7 +104,8 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     caption(ui, strings::NAME);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(20.0, Size::Regular.field_height()), Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(20.0, Size::Regular.field_height()), Sense::hover());
         let kind = chosen.same(|c| c.kind.type_name());
         if let Some(kind) = kind {
             let icon = egui::Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
@@ -136,9 +137,22 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
             target(ui, view, chosen);
         } else {
             let look = view.look;
-            let galley = ctl::truncated(ui, strings::TAKES_NO_TARGET, Size::Regular, ui.available_width(), look.label_dim);
-            let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x, Size::Regular.field_height()), Sense::hover());
-            ui.painter().galley(egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0), galley, look.label_dim);
+            let galley = ctl::truncated(
+                ui,
+                strings::TAKES_NO_TARGET,
+                Size::Regular,
+                ui.available_width(),
+                look.label_dim,
+            );
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(galley.size().x, Size::Regular.field_height()),
+                Sense::hover(),
+            );
+            ui.painter().galley(
+                egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                look.label_dim,
+            );
         }
     });
     ui.add_space(6.0);
@@ -339,12 +353,16 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     };
     // The buttons keep their room; the path takes the rest.
     let buttons = 16.0 + if choose_button { 4.0 + 60.0 } else { 0.0 };
-    let note_width = note
-        .as_ref()
-        .map_or(0.0, |(words, _)| ctl::text_width(ui, words, Size::Regular).ceil() + 4.0 + 6.0);
+    let note_width = note.as_ref().map_or(0.0, |(words, _)| {
+        ctl::text_width(ui, words, Size::Regular).ceil() + 4.0 + 6.0
+    });
     let width = (ui.available_width() - buttons - note_width - 6.0).max(40.0);
     if mixed || path.is_empty() {
-        let words = if mixed { strings::MIXED } else { strings::NO_FILE_YET };
+        let words = if mixed {
+            strings::MIXED
+        } else {
+            strings::NO_FILE_YET
+        };
         let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
         ctl::field_bezel(ui.painter(), rect, Size::Regular, false, &look);
         let galley = ctl::truncated(ui, words, Size::Regular, rect.width() - 12.0, look.faint);
@@ -366,8 +384,10 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     }
     if let Some((words, tip)) = note {
         let galley = ctl::truncated(ui, words, Size::Regular, note_width, look.orange);
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(galley.size().x + 4.0, Size::Regular.field_height()), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(galley.size().x + 4.0, Size::Regular.field_height()),
+            Sense::hover(),
+        );
         ui.painter().galley(
             egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -377,7 +397,9 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     }
     ui.spacing_mut().item_spacing.x = 4.0;
     let clear = ui
-        .add_enabled_ui(!path.is_empty() && !mixed, |ui| glyph(ui, "field-clear", strings::CLEAR_TARGET))
+        .add_enabled_ui(!path.is_empty() && !mixed, |ui| {
+            glyph(ui, "field-clear", strings::CLEAR_TARGET)
+        })
         .inner;
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Media { value: None });
@@ -490,23 +512,28 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let shown = match target {
         None => strings::MIXED.to_owned(),
         Some(None) => strings::TARGET_NONE.to_owned(),
-        Some(Some(id)) => store
-            .cue(id)
-            .map_or_else(|| strings::TARGET_GONE.to_owned(), |t| cues::label(store, t).into_owned()),
+        Some(Some(id)) => store.cue(id).map_or_else(
+            || strings::TARGET_GONE.to_owned(),
+            |t| cues::label(store, t).into_owned(),
+        ),
     };
     let room = (ui.available_width() - 16.0 - 4.0 - 16.0 - 6.0).max(0.0);
     note_in(ui, &shown, look.label_dim, room);
     ui.spacing_mut().item_spacing.x = 4.0;
     let set_one = target.is_some_and(|t| t.is_some());
     let clear = ui
-        .add_enabled_ui(set_one, |ui| glyph(ui, "field-clear", strings::CLEAR_TARGET))
+        .add_enabled_ui(set_one, |ui| {
+            glyph(ui, "field-clear", strings::CLEAR_TARGET)
+        })
         .inner;
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Target { value: None });
     }
     let found = target.flatten().filter(|id| store.cue(*id).is_some());
     let jump = ui
-        .add_enabled_ui(found.is_some(), |ui| glyph(ui, "field-jump", strings::SHOW_TARGET))
+        .add_enabled_ui(found.is_some(), |ui| {
+            glyph(ui, "field-jump", strings::SHOW_TARGET)
+        })
         .inner;
     if jump.clicked()
         && let Some(id) = found
@@ -525,7 +552,10 @@ fn note(ui: &mut Ui, words: &str, colour: egui::Color32) {
 fn note_in(ui: &mut Ui, words: &str, colour: egui::Color32, room: f32) {
     let galley = ctl::truncated(ui, words, Size::Regular, room - 4.0, colour);
     let (rect, response) = ui.allocate_exact_size(
-        vec2((galley.size().x + 4.0).min(room), Size::Regular.field_height()),
+        vec2(
+            (galley.size().x + 4.0).min(room),
+            Size::Regular.field_height(),
+        ),
         Sense::hover(),
     );
     ui.painter().galley(
@@ -552,8 +582,8 @@ fn right(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
         );
         // The second colour is behind a lock: open, it can be chosen; closing it clears it.
         let second = chosen.same(|c| c.second_color);
-        let unlocked = view.win.inspector.second_unlocked
-            || second.is_none_or(|c| c != CueColor::None);
+        let unlocked =
+            view.win.inspector.second_unlocked || second.is_none_or(|c| c != CueColor::None);
         let drawing = if unlocked {
             "colour-unlocked"
         } else {
@@ -576,25 +606,18 @@ fn right(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
             }
         }
         ui.add_enabled_ui(unlocked, |ui| {
-            colour(
-                ui,
-                view,
-                chosen,
-                second,
-                strings::SECOND_COLOUR,
-                |value| CueProperty::SecondColor { value },
-            );
+            colour(ui, view, chosen, second, strings::SECOND_COLOUR, |value| {
+                CueProperty::SecondColor { value }
+            });
         });
     });
     ui.add_space(4.0);
-    let mut check = |ui: &mut Ui,
-                     name: &str,
-                     read: fn(&Cue) -> bool,
-                     property: fn(bool) -> CueProperty| {
-        if let Some(on) = tick(ui, chosen, name, read) {
-            set(view, chosen, |_| property(on));
-        }
-    };
+    let mut check =
+        |ui: &mut Ui, name: &str, read: fn(&Cue) -> bool, property: fn(bool) -> CueProperty| {
+            if let Some(on) = tick(ui, chosen, name, read) {
+                set(view, chosen, |_| property(on));
+            }
+        };
     check(
         ui,
         strings::FLAGGED,
@@ -654,7 +677,10 @@ fn colour(
                     view.look.text,
                 );
             }
-            let dot = egui::Rect::from_center_size(egui::pos2(rect.left() + 24.0, rect.center().y), vec2(12.0, 12.0));
+            let dot = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 24.0, rect.center().y),
+                vec2(12.0, 12.0),
+            );
             swatch(ui, dot, c, &view.look);
             ui.painter().text(
                 egui::pos2(rect.left() + 36.0, rect.center().y),

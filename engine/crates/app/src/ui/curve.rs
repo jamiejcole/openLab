@@ -348,6 +348,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_on_the_falling_graph_starts_full_and_ends_silent() {
+        let p = |t, v| CurvePoint { t, v };
+        let shape = CurveShape {
+            kind: CurveType::Linear,
+            points: vec![p(0.5, 0.2)],
+            ..CurveShape::default()
+        };
+        let falling = eval(&shape, false);
+        assert_eq!(falling.drawn(false, 0.0), 1.0);
+        assert!((falling.drawn(false, 0.5) - 0.2).abs() < 1e-9);
+        assert_eq!(falling.drawn(false, 1.0), 0.0);
+        let rising = eval(&shape, true);
+        assert_eq!(
+            (rising.drawn(true, 0.0), rising.drawn(true, 1.0)),
+            (0.0, 1.0)
+        );
+    }
+
+    #[test]
     fn a_point_with_no_room_between_its_neighbours_keeps_its_time() {
         let p = |t, v| CurvePoint { t, v };
         // Closer than the gap allows (as a show file may hold): there is no time to move it to.
