@@ -49,6 +49,7 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
         size: [1280.0, 800.0],
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     let shot = |s: &mut Screen, scene: &str| {
@@ -147,6 +148,7 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         size,
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     let shot = |s: &mut Screen, scene: &str| {
@@ -210,6 +212,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         size,
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     let shot = |s: &mut Screen, scene: &str| {
@@ -311,6 +314,7 @@ fn levels_playing(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         size,
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     s.click("New Workspace");

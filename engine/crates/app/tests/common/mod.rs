@@ -213,6 +213,8 @@ pub struct Look {
     pub theme: Theme,
     /// Draw with the graphics processor, for pictures of the window.
     pub pictures: bool,
+    /// Pixels per point, as a display's scale: 2 draws as a Retina or 200% screen does.
+    pub scale: f32,
 }
 
 impl Default for Look {
@@ -221,6 +223,7 @@ impl Default for Look {
             size: [1280.0, 800.0],
             theme: Theme::Dark,
             pictures: false,
+            scale: 1.0,
         }
     }
 }
@@ -253,11 +256,13 @@ impl Screen {
         let (handed, from_others) = mpsc::channel();
         let mut builder = Harness::builder()
             .with_size(look.size)
+            .with_pixels_per_point(look.scale)
             .with_theme(look.theme)
             .with_step_dt(1.0 / 60.0)
             .with_os(egui::os::OperatingSystem::Windows);
         if look.pictures {
-            builder = builder.wgpu();
+            // No pointer in a picture: the Mac's pictures of its window have none.
+            builder = builder.wgpu().with_render_cursor(false);
         }
         let prefs = Prefs::load(dir.path());
         let chosen = picks.clone();

@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Runs one of the macOS app's scenario files (`mac/scenarios/*.json`) on this app, so the two
+//! can be put side by side: `cargo run -p openlab-app --example twins -- SCENARIO.json OUT [SCALE]`.
+//! Writes `OUT/<nn>-<shot>.png`, numbered as the Mac's runner numbers them, and `OUT/steps.log`.
+//! A step this app has no counterpart for is logged as skipped and the run goes on. SCALE (1 or 2,
+//! default 2) is pixels per point, as the Mac's shots are drawn at 2.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use common::{Look, Screen, wav};
+use eframe::egui::{self, Key, Modifiers, Theme, vec2};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use openlab_app::strings::{self, settings as words};
+use openlab_app::ui::actions::Action;
+use serde_json::Value;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let scenario = PathBuf::from(args.next().expect("the scenario file"));
+    let out = PathBuf::from(args.next().expect("the folder for the pictures"));
+    let scale: f32 = args.next().map_or(2.0, |s| s.parse().expect("a scale"));
+    std::fs::create_dir_all(&out).unwrap();
+    let text = std::fs::read_to_string(&scenario).unwrap();
+    let plan: Value = serde_json::from_str(&text).unwrap();
+    let mut run = Run::start(&plan, scenario.parent().unwrap(), &out, scale);
+    for step in plan["steps"].as_array().cloned().unwrap_or_default() {
+        run.step(&step);
+    }
+    std::fs::write(out.join("steps.log"), &run.log).unwrap();
+    print!("{}", run.log);
+}
+
+struct Run<'a> {
+    s: Screen,
+    out: &'a Path,
+    shots: usize,
+    log: String,
+    /// What the steps act on: the workspace window, or the settings window over it.
+    focus: String,
+}
+
+impl<'a> Run<'a> {
+    fn start(plan: &Value, base: &Path, out: &'a Path, scale: f32) -> Self {
+        let theme = match plan["appearance"].as_str() {
+            Some("light") => Theme::Light,
+            _ => Theme::Dark,
+        };
+        let size = [
+            plan["window"]["width"].as_f64().unwrap_or(1200.0) as f32,
+            plan["window"]["height"].as_f64().unwrap_or(800.0) as f32,
+        ];
+        let look = Look {
+            size,
+            theme,
+            pictures: true,
+            scale,
+        };
+        let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+        let mut log = String::new();
+        match plan["show"].as_str().unwrap_or("new") {
+            "new" => {
+                s.click("New Workspace");
+                s.until("the workspace", |s| !s.h.state().windows().is_empty());
+            }
+            show => {
+                let file = open_copy(&mut s, show, base, plan);
+                writeln!(log, "show {show} from {}", file.display()).unwrap();
+            }
+        }
+        s.settle();
+        Self {
+            s,
+            out,
+            shots: 0,
+            log,
+            focus: "workspace".into(),
+        }
+    }
+
+    fn note(&mut self, line: String) {
+        self.log.push_str(&line);
+        self.log.push('\n');
+    }
+
+    fn skip(&mut self, step: &Value, why: &str) {
+        self.note(format!("skip {step}: {why}"));
+    }
+
+    fn step(&mut self, step: &Value) {
+        let Some((action, value)) = step.as_object().and_then(|o| {
+            let keys = [
+                "select", "tab", "key", "advance", "resize", "shot", "click", "focus", "tool",
+                "type", "list", "row_menu", "list_menu", "midi", "device", "cue_prompt",
+                "paste_properties", "open_menu", "choose", "hover", "menu_command", "scroll",
+            ];
+            keys.iter()
+                .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
+        }) else {
+            return self.skip(step, "no step this runner knows");
+        };
+        match action.as_str() {
+            "shot" => self.shot(value.as_str().unwrap_or("shot")),
+            "advance" => {
+                self.s.advance(value.as_f64().unwrap_or(0.1));
+                self.note(format!("advance {value}"));
+            }
+            "resize" => {
+                let w = value[0].as_f64().unwrap() as f32;
+                let h = value[1].as_f64().unwrap() as f32;
+                self.s.h.set_size(vec2(w, h));
+                self.s.frame();
+                self.s.frame();
+                self.note(format!("resize {w}x{h}"));
+            }
+            "select" => self.select(&value),
+            "tab" => self.tab(step, value.as_str().unwrap_or("")),
+            "key" => self.key(step, value.as_str().unwrap_or("")),
+            "click" => self.click(step, value.as_str().unwrap_or("")),
+            "focus" => self.focus(step, value.as_str().unwrap_or("")),
+            "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
+            "menu_command" => match value.as_str() {
+                Some("undo") => self.act(Action::Undo),
+                Some("redo") => self.act(Action::Redo),
+                _ => self.skip(step, "no such command here"),
+            },
+            "paste_properties" => {
+                let number = value.as_str().unwrap_or("");
+                self.select(&Value::String(number.into()));
+                self.s.copy();
+                self.act(Action::PasteProperties);
+                self.s.paste();
+            }
+            "midi" => {
+                let name = step["name"].as_str().unwrap_or("MIDI");
+                match value.as_str() {
+                    Some("plug") => self.s.plug(name, step["output"].as_bool() == Some(true)),
+                    Some("unplug") => self.s.unplug(name),
+                    _ => return self.skip(step, "MIDI step"),
+                }
+                self.s.advance(0.1);
+                self.note(format!("midi {value} {name}"));
+            }
+            _ => self.skip(step, "no counterpart in this app's runner"),
+        }
+    }
+
+    fn shot(&mut self, name: &str) {
+        self.s.settle();
+        self.s.frame();
+        self.shots += 1;
+        let path = self.out.join(format!("{:02}-{name}.png", self.shots));
+        self.s.h.render().unwrap().save(&path).unwrap();
+        self.note(format!("shot {}", path.display()));
+    }
+
+    fn act(&mut self, action: Action) {
+        let chord = match action {
+            Action::LoadToTime => Some((Modifiers::COMMAND, Key::T)),
+            Action::ToggleInspector => Some((Modifiers::COMMAND, Key::I)),
+            Action::ToggleToolbar => Some((Modifiers::COMMAND, Key::K)),
+            Action::ToggleSidebar => Some((Modifiers::COMMAND, Key::L)),
+            Action::Warnings => Some((Modifiers::COMMAND, Key::B)),
+            Action::Settings => Some((Modifiers::COMMAND, Key::Comma)),
+            Action::Undo => Some((Modifiers::COMMAND, Key::Z)),
+            Action::Redo => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)),
+            Action::SelectCue => Some((Modifiers::COMMAND, Key::J)),
+            Action::Find => Some((Modifiers::COMMAND, Key::F)),
+            _ => None,
+        };
+        match chord {
+            Some((m, k)) => self.s.key(m, k),
+            None => {
+                let menu = match action {
+                    Action::Preferences => strings::MENU_FILE,
+                    Action::PasteProperties => strings::MENU_EDIT,
+                    Action::FindMissing | Action::PreshowCheck | Action::Overrides => {
+                        words::MENU_TOOLS
+                    }
+                    _ => strings::MENU_VIEW,
+                };
+                self.menu(menu, strings::action(action));
+            }
+        }
+        self.note(format!("act {}", strings::action(action)));
+    }
+
+    /// Clicks the first thing drawn with this whole name (the menu bar's comes first).
+    fn click_first(&mut self, name: &str) -> bool {
+        let at = self.s.h.query_all_by_label(name).next().map(|n| n.rect().center());
+        if let Some(at) = at {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+        }
+        at.is_some()
+    }
+
+    fn menu(&mut self, menu: &str, item: &str) {
+        self.click_first(menu);
+        let at = self
+            .s
+            .h
+            .query_all_by_label_contains(item)
+            .next()
+            .map(|n| n.rect().center());
+        if let Some(at) = at {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+        }
+    }
+
+    /// Whether a row with this title is drawn now (a row scrolled out of view is not).
+    fn row_drawn(&self, title: &str) -> Option<egui::Rect> {
+        let state = format!("{title}, ");
+        self.s
+            .h
+            .query_all_by_label_contains(title)
+            .find(|n| {
+                let node = n.accesskit_node();
+                node.role() == egui::Role::ListItem
+                    && node
+                        .label()
+                        .is_some_and(|l| l == title || l.starts_with(&state))
+            })
+            .map(|n| n.rect())
+    }
+
+    fn select(&mut self, value: &Value) {
+        let wanted: Vec<String> = match value {
+            Value::Array(items) => items
+                .iter()
+                .map(|v| v.as_str().unwrap_or("").to_owned())
+                .collect(),
+            other => vec![other.as_str().map_or_else(|| other.to_string(), str::to_owned)],
+        };
+        let titles = self.s.row_names();
+        for (i, want) in wanted.iter().enumerate() {
+            let numbered = format!("{want} \u{b7} ");
+            let title = titles
+                .iter()
+                .find(|t| t.starts_with(&numbered))
+                .or_else(|| {
+                    titles
+                        .iter()
+                        .find(|t| *t == want || t.ends_with(&format!(" \u{b7} {want}")))
+                })
+                .cloned();
+            let Some(title) = title else {
+                self.note(format!("select {want}: no such row among {titles:?}"));
+                return;
+            };
+            let Some(at) = self.row_drawn(&title) else {
+                // Out of view: chosen by its number, as View > Select Cue does.
+                self.act(Action::SelectCue);
+                self.s.type_text(want);
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("select {title} by number"));
+                continue;
+            };
+            // The name column, clear of the status marks and the number.
+            let point = egui::pos2(at.left() + at.width() * 0.3, at.center().y);
+            let modifiers = if i == 0 {
+                Modifiers::NONE
+            } else {
+                Modifiers::COMMAND
+            };
+            self.s.click_at(point, modifiers);
+            self.s.settle();
+            self.note(format!("select {title}"));
+        }
+    }
+
+    fn tab(&mut self, step: &Value, id: &str) {
+        let name = if self.focus == "settings" {
+            match id {
+                "general" => words::GROUP_GENERAL,
+                "keys" => words::PAGE_KEYS,
+                "oscControls" => words::PAGE_OSC_CONTROLS,
+                "midiControls" => words::PAGE_MIDI_CONTROLS,
+                "cueTemplates" => words::PAGE_TEMPLATES,
+                "audio" => words::PAGE_AUDIO,
+                "midi" => words::PAGE_MIDI_OUTPUTS,
+                "video" => words::PAGE_VIDEO,
+                "videoRouting" => words::PAGE_VIDEO_OUTPUTS,
+                "network" => words::PAGE_NETWORK,
+                "osc" => words::PAGE_OSC,
+                "routing" => words::TAB_ROUTING,
+                "cueOutputs" => words::TAB_CUE_OUTPUTS,
+                "deviceOutputs" => words::TAB_DEVICE_OUTPUTS,
+                _ => return self.skip(step, "no such settings page here"),
+            }
+        } else {
+            match id {
+                "basics" => "Basics",
+                "triggers" => "Triggers",
+                "io" => "I/O",
+                "timeLoops" => "Time & Loops",
+                "levels" | "fadeLevels" => "Levels",
+                "trim" => "Trim",
+                "curve" => "Curve",
+                "fadeAudioFx" => "Audio FX",
+                "mode" => "Mode",
+                "loadTime" => "Load Time",
+                "newTarget" => "New Target",
+                "geometry" | "fadeGeometry" => strings::GEOMETRY,
+                "text" => strings::TEXT_TAB,
+                "devamp" | "network" | "timecode" | "midi" => "Settings",
+                _ => return self.skip(step, "no such inspector tab here"),
+            }
+        };
+        if !self.s.shows(name) {
+            return self.skip(step, "the tab is not drawn");
+        }
+        let node = self
+            .s
+            .h
+            .query_all_by_label(name)
+            .last()
+            .map(|n| n.rect().center());
+        if let Some(at) = node {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+            self.note(format!("tab {name}"));
+        }
+    }
+
+    fn key(&mut self, step: &Value, key: &str) {
+        let key = match key {
+            "space" | " " => Key::Space,
+            "escape" => Key::Escape,
+            "return" => Key::Enter,
+            "tab" => Key::Tab,
+            "delete" => Key::Backspace,
+            "up" => Key::ArrowUp,
+            "down" => Key::ArrowDown,
+            "left" => Key::ArrowLeft,
+            "right" => Key::ArrowRight,
+            other => match Key::from_name(&other.to_uppercase()) {
+                Some(k) => k,
+                None => return self.skip(step, "no such key"),
+            },
+        };
+        let mut modifiers = Modifiers::NONE;
+        for m in step["modifiers"].as_array().cloned().unwrap_or_default() {
+            match m.as_str() {
+                Some("shift") => modifiers |= Modifiers::SHIFT,
+                Some("command") => modifiers |= Modifiers::COMMAND,
+                Some("option") => modifiers |= Modifiers::ALT,
+                Some("control") => modifiers |= Modifiers::CTRL,
+                _ => {}
+            }
+        }
+        self.s.key(modifiers, key);
+        self.note(format!("key {key:?}"));
+    }
+
+    fn click(&mut self, step: &Value, id: &str) {
+        let x = step["at"][0].as_f64().unwrap_or(0.5);
+        match id {
+            "toggle-sidebar" => self.act(Action::ToggleSidebar),
+            "toggle-inspector" => self.act(Action::ToggleInspector),
+            "toggle-masthead" => self.act(Action::ToggleToolbar),
+            "mode-switch" => {
+                let name = if x < 0.5 {
+                    strings::action(Action::EditMode)
+                } else {
+                    strings::action(Action::ShowMode)
+                };
+                self.click_first(name);
+                self.note(format!("click {name}"));
+            }
+            "sidebar-tabs" => {
+                let name = if x < 0.5 {
+                    strings::action(Action::ShowLists)
+                } else {
+                    strings::action(Action::ShowActive)
+                };
+                let at = self.s.h.query_all_by_label_contains(name).next();
+                match at.map(|n| n.rect().center()) {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.note(format!("click {name}"));
+                    }
+                    None => self.skip(step, "the sidebar is not drawn"),
+                }
+            }
+            "go-button" => {
+                self.click_first("GO");
+                self.note("click GO".into());
+            }
+            "new-list-button" => {
+                self.click_first(strings::NEW_LIST);
+                self.note("click New List".into());
+            }
+            "settings-patch-edit-1" => {
+                self.click_first(words::EDIT);
+                self.note("click Edit".into());
+            }
+            _ => self.skip(step, "no counterpart for this control"),
+        }
+    }
+
+    fn focus(&mut self, step: &Value, what: &str) {
+        match what {
+            "settings" => {
+                if self.focus != "settings" {
+                    self.act(Action::Settings);
+                }
+                self.focus = "settings".into();
+            }
+            "workspace" => {
+                if self.focus == "settings" {
+                    self.act(Action::Settings);
+                } else if self.focus == "status" {
+                    self.act(Action::Warnings);
+                }
+                self.focus = "workspace".into();
+            }
+            "status" => {
+                self.act(Action::Warnings);
+                self.focus = "status".into();
+            }
+            "preferences" => {
+                self.act(Action::Preferences);
+                self.focus = "preferences".into();
+            }
+            "patch-editor" => self.note("focus patch-editor (drawn over the settings)".into()),
+            _ => self.skip(step, "no such window here"),
+        }
+    }
+}
+
+/// Copies a show (a test show's name, or a file beside the scenario) with its folder into the
+/// screen's folder, writes the scenario's media into it, and hands it to the app to open.
+fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../mac/TestShows");
+    let (folder, name) = if show.ends_with(".openlab") {
+        let file = base.join(show);
+        let name = file.file_name().unwrap().to_owned();
+        (file.parent().unwrap().to_owned(), name)
+    } else {
+        (root.join(show), format!("{show}.openlab").into())
+    };
+    let into = s.dir.path().join("show");
+    copy_dir(&folder, &into);
+    if let Some(media) = plan["media"].as_object() {
+        for (path, seconds) in media {
+            if path.ends_with(".wav") {
+                wav(&into.join(path), seconds.as_f64().unwrap_or(5.0));
+            }
+        }
+    }
+    let file = into.join(name);
+    s.hand_over(vec![file.clone()]);
+    s.until("the show", |s| !s.h.state().windows().is_empty());
+    s.settle();
+    file
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
