@@ -79,11 +79,9 @@ impl<'a> Run<'a> {
             }
             show => {
                 let file = open_copy(&mut s, show, base, plan);
-                // The demo show's media is missing unless the scenario brings it: its warning
-                // comes once the engine has looked.
-                if show == "Demo" && plan["media"].is_null() {
-                    s.until("the missing file", |s| s.store().broken().next().is_some());
-                }
+                // The engine looks at the show's media after it opens: each file is read or
+                // missing (its warning) before the first step, as the Mac's runner waits.
+                s.until("the media looked at", media_looked_at);
                 writeln!(log, "show {show} from {}", file.display()).unwrap();
             }
         }
@@ -152,15 +150,6 @@ impl<'a> Run<'a> {
             "advance" => {
                 self.s.advance(value.as_f64().unwrap_or(0.1));
                 self.note(format!("advance {value}"));
-            }
-            "resize" if self.focus == "list-window" => {
-                self.skip(step, "a list window here keeps the size it opened at");
-            }
-            "resize" if self.focus == "inspector-window" => {
-                self.skip(
-                    step,
-                    "the inspector's window is drawn inside the workspace window here",
-                );
             }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
@@ -446,6 +435,20 @@ impl<'a> Run<'a> {
         self.s.frame();
         self.shots += 1;
         let path = self.out.join(format!("{:02}-{name}.png", self.shots));
+        // The Mac's runner shoots the cue prompt's sheet alone.
+        if self.focus == "cue-prompt" {
+            let sheet = self
+                .s
+                .h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("question")));
+            if let Some(sheet) = sheet {
+                let scale = self.s.h.ctx.pixels_per_point();
+                let got = tool_shots::cut(&mut self.s, sheet, scale, &path);
+                self.note(format!("shot {} (the sheet {got:?})", path.display()));
+                return;
+            }
+        }
         self.s.h.render().unwrap().save(&path).unwrap();
         self.note(format!("shot {}", path.display()));
     }
@@ -835,10 +838,13 @@ impl<'a> Run<'a> {
             "workspace" => {
                 if self.focus == "settings" {
                     self.act(Action::Settings);
-                } else if self.focus == "status" {
-                    self.act(Action::Warnings);
                 }
+                // The Mac's other windows are windows of their own, out of the workspace
+                // window's picture; here they are drawn over it, so they are closed.
+                let closed = tool_shots::close_all(&mut self.s);
+                tool_shots::restore_room(&mut self.s);
                 self.focus = "workspace".into();
+                self.note(format!("focus workspace (closed {closed:?})"));
             }
             "status" => {
                 self.act(Action::Warnings);
@@ -885,10 +891,15 @@ impl<'a> Run<'a> {
             }
             "list-window" => {
                 if self.s.window().list_windows.is_empty() {
-                    if !self.s.window().layout.sidebar {
-                        self.act(Action::ShowLists);
+                    // Opened from the sidebar, which is put back as it was.
+                    let hidden = !self.s.window().layout.sidebar;
+                    if hidden {
+                        self.act(Action::ToggleSidebar);
                     }
                     self.click_first(strings::OPEN_IN_WINDOW);
+                    if hidden {
+                        self.act(Action::ToggleSidebar);
+                    }
                 }
                 self.focus = "list-window".into();
                 self.note("focus list-window (drawn over the workspace window)".into());
@@ -899,7 +910,8 @@ impl<'a> Run<'a> {
                     self.click_first(strings::POP_OUT);
                 }
                 self.focus = "inspector-window".into();
-                self.note("focus inspector-window".into());
+                let wide = self.s.h.ctx.content_rect().width();
+                self.note(format!("focus inspector-window (workspace {wide} wide)"));
             }
             "patch-editor" => {
                 self.note("focus patch-editor (drawn over the settings)".into());
@@ -917,8 +929,13 @@ impl Run<'_> {
     fn status_step(&mut self, step: &str, what: &str) -> bool {
         match (step, what) {
             ("focus", "about") => {
-                self.s.menu(strings::menu::HELP, strings::menu::ABOUT);
+                self.menu(strings::menu::HELP, strings::menu::ABOUT);
                 self.focus = "about".into();
+            }
+            ("click", "cue-prompt-close" | "paste-properties-cancel") => {
+                self.s.key(Modifiers::NONE, Key::Escape);
+                self.s.settle();
+                self.focus = "workspace".into();
             }
             ("focus", "missing") => {
                 self.act(Action::FindMissing);
@@ -950,6 +967,7 @@ impl Run<'_> {
                     Action::SelectCue
                 };
                 self.act(action);
+                self.focus = "cue-prompt".into();
             }
             ("click", "missing-file-choice-use") => {
                 self.s.click(words::FOUND_USE);
@@ -1052,6 +1070,25 @@ fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
     file
 }
 
+/// Every cue with a file has its length read or a problem.
+fn media_looked_at(s: &mut Screen) -> bool {
+    let store = s.store();
+    let mut stack: Vec<&openlab_core::Cue> = store
+        .workspace()
+        .cue_lists
+        .iter()
+        .flat_map(|l| l.cues.iter())
+        .collect();
+    while let Some(cue) = stack.pop() {
+        stack.extend(cue.children());
+        let has_file = cue.kind.media().is_some_and(|m| !m.as_str().is_empty());
+        if has_file && !store.durations.contains_key(&cue.id) && store.problems(cue.id).is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -1078,6 +1115,17 @@ mod tool_shots {
         /// The size each tool window was last asked to be, at least its own size.
         static SIZES: std::cell::RefCell<std::collections::HashMap<Which, egui::Vec2>> =
             std::cell::RefCell::default();
+        /// The workspace window's size before a tool window was sized, which grows it.
+        static ROOM: std::cell::Cell<Option<egui::Vec2>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The workspace window back at its size before tool windows were sized.
+    pub fn restore_room(s: &mut Screen) {
+        if let Some(room) = ROOM.with(std::cell::Cell::take) {
+            s.h.set_size(room);
+            s.frame();
+            s.frame();
+        }
     }
 
     impl Run<'_> {
@@ -1098,7 +1146,10 @@ mod tool_shots {
                 }
                 "shot" => {
                     let want = SIZES.with(|m| m.borrow().get(&which).copied());
-                    if want.is_none() {
+                    // The inspector's window opens at a size made from the workspace window's,
+                    // as the Mac's does.
+                    let own_size = which.tool == Tool::Inspector;
+                    if want.is_none() && !own_size {
                         let size = which.tool.spec().size;
                         SIZES.with(|m| m.borrow_mut().insert(which, size));
                         let got = resize(&mut self.s, which, size);
@@ -1193,6 +1244,8 @@ mod tool_shots {
             "preferences" => Which::of(Tool::Preferences),
             "status" => Which::of(Tool::Status),
             "about" => Which::of(Tool::About),
+            "inspector-window" => Which::of(Tool::Inspector),
+            "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
             "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
             "stage-editor" => Which::part(Tool::StageEditor, window.settings.stage?.0.as_u128()),
             _ => return None,
@@ -1225,6 +1278,10 @@ mod tool_shots {
     /// tool window's corner until its inside is that size.
     pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
         let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
+        if ROOM.with(std::cell::Cell::get).is_none() {
+            let was = s.h.ctx.content_rect().size();
+            ROOM.with(|r| r.set(Some(was)));
+        }
         s.h.set_size(room);
         s.frame();
         s.frame();
@@ -1246,11 +1303,58 @@ mod tool_shots {
         Some(egui::vec2(at.width(), at.height() - title_bar(s)))
     }
 
+    /// Closes the status, Preferences, About and list windows drawn over the workspace window,
+    /// by their title bars' close buttons: the ones closed.
+    pub fn close_all(s: &mut Screen) -> Vec<Tool> {
+        let mut closed = Vec::new();
+        let lists = s.window().list_windows.iter();
+        let lists: Vec<Which> = lists
+            .map(|l| Which::part(Tool::List, u128::from(l.id)))
+            .collect();
+        let tools = [Tool::Status, Tool::Preferences, Tool::About].map(Which::of);
+        for which in tools.into_iter().chain(lists) {
+            let tool = which.tool;
+            let shown = |s: &Screen| {
+                let owner = if tool == Tool::Preferences {
+                    u64::MAX
+                } else {
+                    s.window().key.0
+                };
+                let id = egui::Id::unique(("tool window", owner, which));
+                let layer = egui::LayerId::new(egui::Order::Middle, id);
+                s.h.ctx.memory(|m| m.areas().is_visible(&layer))
+            };
+            if !shown(s) {
+                continue;
+            }
+            let Some(at) = frame(s, which) else { continue };
+            // egui's close button sits at the title bar's right, inside the window margin.
+            let style = s.h.ctx.global_style();
+            let margin = f32::from(style.spacing.window_margin.right);
+            let button = style.spacing.interact_size.y;
+            let x = egui::pos2(
+                at.right() - margin - button / 2.0,
+                at.top() + title_bar(s) / 2.0,
+            );
+            s.click_at(x, Modifiers::NONE);
+            s.settle();
+            if !shown(s) {
+                closed.push(tool);
+            }
+        }
+        closed
+    }
+
     /// Writes the picture of the tool window's inside to `path`.
     pub fn shot(s: &mut Screen, which: Which, scale: f32, path: &Path) -> Option<egui::Vec2> {
         let at = frame(s, which)?;
         let inside =
             egui::Rect::from_min_max(egui::pos2(at.left(), at.top() + title_bar(s)), at.max);
+        cut(s, inside, scale, path)
+    }
+
+    /// Writes the picture of `inside`, in points, to `path`.
+    pub fn cut(s: &mut Screen, inside: egui::Rect, scale: f32, path: &Path) -> Option<egui::Vec2> {
         let image = s.h.render().ok()?;
         let (w, h) = (image.width() as usize, image.height() as usize);
         let px = |v: f32| (v * scale).round().max(0.0) as usize;

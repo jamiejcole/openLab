@@ -979,17 +979,23 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             );
             let foot = egui::Rect::from_min_max(egui::pos2(whole.left(), body.bottom()), whole.max);
             ui.painter().rect_filled(whole, 0.0, look.window);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                ui.add_enabled_ui(!locked, |ui| show(ui, view));
-            });
-            ui.scope_builder(
-                egui::UiBuilder::new().max_rect(foot.shrink2(egui::vec2(12.0, 0.0))),
-                |ui| {
-                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                        ctl::label(ui, &count, ctl::font(Size::Small), look.label_dim, None);
-                    });
-                },
+            // Drawn in children that do not count toward the window's size: the edge-to-edge
+            // parts reach past its inside, and counting them would widen the window each frame.
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(body));
+            inside.add_enabled_ui(!locked, |ui| show(ui, view));
+            let mut footer = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(foot.shrink2(egui::vec2(12.0, 0.0)))
+                    .layout(egui::Layout::left_to_right(Align::Center)),
             );
+            ctl::label(
+                &mut footer,
+                &count,
+                ctl::font(Size::Small),
+                look.label_dim,
+                None,
+            );
+            ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
         },
     );
     view.win.tools = frames;

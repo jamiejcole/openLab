@@ -1880,6 +1880,22 @@ fn the_inspector_pops_out_to_a_window_of_its_own_and_back() {
             .count(),
         1
     );
+    // Three quarters as wide as the workspace window, from 800 to 1200 points, as the Mac's,
+    // and it stays that wide as it is drawn again.
+    let wide = |s: &Screen| {
+        let tabs = s.h.get_by_role_and_label(Role::Tab, "Basics").rect();
+        let pop =
+            s.h.get_by_role_and_label(Role::Button, strings::POP_IN)
+                .rect();
+        // The tab strip is 4 points in from the left, the button 8 in from the right.
+        pop.right() + 8.0 - (tabs.left() - 4.0)
+    };
+    let want = (s.h.ctx.content_rect().width() * 0.75).clamp(800.0, 1200.0);
+    assert!((wide(&s) - want).abs() < 3.0, "{} {want}", wide(&s));
+    for _ in 0..20 {
+        s.frame();
+    }
+    assert!((wide(&s) - want).abs() < 3.0, "{} {want}", wide(&s));
     fill(&mut s, "Pre-Wait", "3");
     assert_eq!(cue(&s).pre_wait, 3.0);
     // The window is the workspace's own: the workspace's menus still reach the list.
