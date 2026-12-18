@@ -50,9 +50,16 @@ pub fn install(ctx: &egui::Context) -> bool {
             && is_font(&bytes)
         {
             let name = file.to_string_lossy().into_owned();
-            fonts
-                .font_data
-                .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+            let mut data = FontData::from_owned(bytes);
+            // The Mac's system font is one variable file; AppKit draws text up to 17 points
+            // with its text cut (optical size 17), wider than the file's default display cut.
+            if file.ends_with("SFNS.ttf") {
+                data = data.tweak(egui::FontTweak {
+                    coords: egui::epaint::text::VariationCoords::new([(b"opsz", 17.0)]),
+                    ..Default::default()
+                });
+            }
+            fonts.font_data.insert(name.clone(), Arc::new(data));
             names.push(name);
         }
     }
@@ -67,8 +74,8 @@ pub fn install(ctx: &egui::Context) -> bool {
         ctx.set_visuals_of(theme, visuals(&Look::of(theme == Theme::Dark)));
         ctx.style_mut_of(theme, |style| {
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            style.spacing.button_padding = egui::vec2(8.0, 3.0);
-            style.spacing.interact_size.y = 22.0;
+            style.spacing.button_padding = egui::vec2(12.0, 4.0);
+            style.spacing.interact_size.y = 24.0;
             style.interaction.selectable_labels = false;
             style.interaction.tooltip_delay = 0.6;
             for font in style.text_styles.values_mut() {
@@ -205,38 +212,49 @@ impl Look {
 }
 
 fn visuals(look: &Look) -> Visuals {
+    use super::controls::{State, face, tone};
     let mut v = if look.dark {
         Visuals::dark()
     } else {
         Visuals::light()
     };
-    let corner = CornerRadius::same(4);
+    // egui's own widgets, until each is one of `controls`: AppKit's faces and corners.
+    let corner = CornerRadius::same(6);
     v.panel_fill = look.window;
     v.window_fill = look.window;
     v.extreme_bg_color = look.well;
+    v.text_edit_bg_color = Some(look.well);
     v.faint_bg_color = look.row_alt;
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_stroke = Stroke::new(1.0, look.line);
     v.selection.bg_fill = look.selection;
     v.selection.stroke = Stroke::new(1.0, look.on_selection);
-    v.hyperlink_color = look.blue;
-    v.warn_fg_color = look.yellow;
+    v.hyperlink_color = look.accent;
+    v.warn_fg_color = look.caution;
     v.error_fg_color = look.red;
-    for (widget, fill) in [
-        (&mut v.widgets.noninteractive, look.window),
-        (&mut v.widgets.inactive, look.bar),
-        (&mut v.widgets.hovered, mix(look.bar, look.text, 0.12)),
-        (&mut v.widgets.active, mix(look.bar, look.text, 0.22)),
-        (&mut v.widgets.open, mix(look.bar, look.text, 0.12)),
+    for (widget, state) in [
+        (&mut v.widgets.noninteractive, State::Normal),
+        (&mut v.widgets.inactive, State::Normal),
+        (&mut v.widgets.hovered, State::Hovered),
+        (&mut v.widgets.active, State::Pressed),
+        (&mut v.widgets.open, State::Pressed),
     ] {
-        widget.bg_fill = fill;
-        widget.weak_bg_fill = fill;
+        widget.bg_fill = face(look, state);
+        widget.weak_bg_fill = face(look, state);
+        widget.bg_stroke = Stroke::NONE;
         widget.corner_radius = corner;
         widget.fg_stroke = Stroke::new(1.0, look.text);
         widget.expansion = 0.0;
     }
+    v.widgets.noninteractive.bg_fill = look.window;
+    v.widgets.noninteractive.weak_bg_fill = look.window;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, look.line);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, look.line);
+    // A text box's edge, as AppKit's field.
+    v.widgets.inactive.bg_stroke =
+        Stroke::new(1.0, tone(look, if look.dark { 0.04 } else { 0.09 }));
+    v.widgets.hovered.bg_stroke = v.widgets.inactive.bg_stroke;
+    v.widgets.active.bg_stroke = Stroke::new(2.0, look.focus);
     v
 }
 

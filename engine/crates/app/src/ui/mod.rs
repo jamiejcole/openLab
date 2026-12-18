@@ -6,6 +6,7 @@
 
 pub mod actions;
 mod alarm;
+pub mod controls;
 pub mod cue_list;
 mod curve;
 pub mod files;
