@@ -3,7 +3,8 @@
 //! the macOS app opens them: each at the Mac's size, never under its least, centred over the
 //! window that opened it the first time and where it was left after that. As on the Mac, only a
 //! list window and the inspector's take the workspace's keys (GO, the key map, the menu commands
-//! and the hotkeys, [`workspace_keys`]); in the others GO and the hotkeys do nothing. Esc panics
+//! and the hotkeys, [`workspace_keys`]); the settings window and the patch and stage editors
+//! take the cue hotkeys only; in the others GO and the hotkeys do nothing. Esc panics
 //! in every one and goes on to what it closes or ends there, Ctrl+W closes it, and the settings
 //! window and its editors undo and redo the workspace's edits.
 //!
@@ -314,6 +315,19 @@ pub fn workspace_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press
     presses
 }
 
+/// Only the cue hotkeys of the workspace's keys, for a window that takes no others. Any other
+/// key stays in the input for the window's own widgets.
+fn hotkey_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
+    let before = ctx.input(|i| i.events.clone());
+    let presses = workspace_keys(ctx, doc, place);
+    let wanted = |p: &Press| matches!(p, Press::HotkeyDown(_) | Press::HotkeyUp(_));
+    if presses.iter().all(wanted) {
+        return presses;
+    }
+    ctx.input_mut(|i| i.events = before);
+    presses.into_iter().filter(wanted).collect()
+}
+
 /// [`show_in`] for a workspace window: its frames, viewport and room are the view's, and Esc
 /// in the window panics as it does everywhere.
 pub fn show<R>(
@@ -329,6 +343,12 @@ pub fn show<R>(
     let room = view.win.below_go;
     // The Keyboard page waits for a key to give a command: in a window of its own, the key comes
     // to this window.
+    // The settings window and the editors (plain panic-key windows on the Mac) pass the cue
+    // hotkeys only: GO and the transport keys do nothing there.
+    let hotkeys_only = matches!(
+        which.tool,
+        Tool::Settings | Tool::PatchEditor | Tool::StageEditor
+    );
     let capturing = which.tool == Tool::Settings && view.win.settings.capture.is_some();
     let shown = show_in(
         ctx,
@@ -350,6 +370,19 @@ pub fn show<R>(
                     page_takes_new: false,
                 };
                 let presses = workspace_keys(ui.ctx(), view.doc, place);
+                view.out.extend(presses.into_iter().map(Do::Press));
+            }
+            if hotkeys_only && !capturing && !ui.ctx().embed_viewports() {
+                view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
+                let place = keys::Place {
+                    typing: ui.ctx().text_edit_focused(),
+                    list: false,
+                    question: view.win.asking,
+                    sheet: false,
+                    recording: false,
+                    page_takes_new: false,
+                };
+                let presses = hotkey_keys(ui.ctx(), view.doc, place);
                 view.out.extend(presses.into_iter().map(Do::Press));
             }
             add(ui, view)
@@ -601,6 +634,79 @@ pub(crate) mod tests {
             out.iter()
                 .any(|d| matches!(d, Do::PressIn(_, Press::GoKey))),
             "GO in the list window"
+        );
+    }
+
+    fn settings_in_front(events: Vec<Event>) -> (Vec<Do>, super::super::window::Window) {
+        drawn(
+            events,
+            |w| w.settings_open = true,
+            |ui, view| super::super::settings::window(ui.ctx(), view),
+        )
+    }
+
+    fn release(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// A cue's hotkey pressed with the settings window in front fires its cue, and the window
+    /// says it has the keys so the hotkey is not let go of while held.
+    #[test]
+    fn a_hotkey_pressed_in_the_settings_window_fires_and_stays_down_until_released() {
+        let f5 = keys::hotkey(Key::F5, Modifiers::NONE).unwrap();
+        let (out, win) = settings_in_front(vec![key(Key::F5, Modifiers::NONE)]);
+        assert!(win.tool_has_keys);
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if *h == f5)),
+            "hotkey down"
+        );
+        let (out, _) = settings_in_front(vec![release(Key::F5)]);
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::Press(Press::HotkeyUp(h)) if *h == f5)),
+            "hotkey up"
+        );
+    }
+
+    /// GO and the other workspace keys do nothing in the settings window, as on the Mac.
+    #[test]
+    fn go_in_the_settings_window_does_nothing() {
+        let (out, _) = settings_in_front(vec![
+            key(Key::Space, Modifiers::NONE),
+            key(Key::Z, Modifiers::COMMAND),
+        ]);
+        assert!(
+            !out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))),
+            "pressed"
+        );
+    }
+
+    /// A hotkey typed into a field of the settings window is the field's.
+    #[test]
+    fn a_hotkey_typed_into_a_settings_field_does_not_fire() {
+        let (out, _) = drawn(
+            vec![key(Key::F5, Modifiers::NONE)],
+            |w| w.settings_open = true,
+            |ui, view| {
+                // A field in focus, as the frame before had it.
+                let id = egui::Id::unique("typed");
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                super::super::settings::window(ui.ctx(), view);
+            },
+        );
+        assert!(
+            !out.iter()
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_)))),
+            "pressed"
         );
     }
 
