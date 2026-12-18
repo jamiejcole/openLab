@@ -11,8 +11,9 @@ use eframe::egui::{self, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, pos2,
 use openlab_core::protocol::{RelinkReport, Request, ResultData, WireProblem};
 use openlab_core::{Command, CueId, CueProperty, MediaRef};
 
-use super::controls::{self, Button, Size, Tick};
+use super::controls::{self, Bezel, Button, Size, Tick};
 use super::files::Wanted;
+use super::questions::{Kind, Question, Reply};
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::strings::settings as words;
@@ -26,6 +27,54 @@ pub struct State {
     pub report: Option<RelinkReport>,
     /// Each cue found and the file chosen for it; `None`: left as it is.
     pub chosen: BTreeMap<CueId, Option<String>>,
+    /// The file picked for a cue found more than once, kept while its tick is off.
+    pub picked: BTreeMap<CueId, String>,
+}
+
+/// The sheet that asks which of several same-named files a cue should use: Use This File hands
+/// back the one selected, Skip leaves the cue as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub cue: CueId,
+    question: String,
+    candidates: Vec<String>,
+    /// How each is listed: from the searched folder down.
+    shown: Vec<String>,
+    pub selected: usize,
+}
+
+impl Choice {
+    fn new(
+        cue: CueId,
+        title: &str,
+        candidates: &[String],
+        folder: Option<&str>,
+        selected: usize,
+    ) -> Self {
+        let first = candidates.first().map_or("", String::as_str);
+        let file = first.rsplit(['/', '\\']).next().unwrap_or(first);
+        Self {
+            cue,
+            question: words::found_question(title, candidates.len(), file),
+            shown: candidates.iter().map(|c| shown_from(folder, c)).collect(),
+            candidates: candidates.to_vec(),
+            selected,
+        }
+    }
+
+    pub fn file(&self, at: usize) -> Option<&String> {
+        self.candidates.get(at)
+    }
+}
+
+/// `path` from the searched folder down; the whole path when it lies elsewhere.
+fn shown_from(folder: Option<&str>, path: &str) -> String {
+    folder
+        .map(|f| f.trim_end_matches(['/', '\\']))
+        .and_then(|f| path.strip_prefix(f))
+        .and_then(|rest| rest.strip_prefix(['/', '\\']))
+        .unwrap_or(path)
+        .to_owned()
 }
 
 /// The cues whose files are missing now.
@@ -134,6 +183,12 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         }
     });
     ui.add_space(GAP);
+    let folder = view
+        .win
+        .settings
+        .missing
+        .as_ref()
+        .and_then(|m| m.folder.clone());
     let Some(state) = view.win.settings.missing.as_mut() else {
         return false;
     };
@@ -193,10 +248,24 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
             .id_salt("missing rows")
             .show(&mut rows, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                for found in &report.matches {
+                // Cue-list order, as the Mac's rows: one file, or several to choose from.
+                let mut rows: Vec<(CueId, Option<&String>, &[String])> = report
+                    .matches
+                    .iter()
+                    .map(|m| (m.cue, Some(&m.file), &[][..]))
+                    .chain(
+                        report
+                            .ambiguous
+                            .iter()
+                            .map(|a| (a.cue, None, a.candidates.as_slice())),
+                    )
+                    .collect();
+                rows.sort_by_key(|(cue, ..)| store.index().path(*cue));
+                for (cue, one, many) in rows {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                    let on = state.chosen.get(&found.cue).is_some_and(Option::is_some);
+                    let file = one.or_else(|| state.picked.get(&cue));
+                    let on = state.chosen.get(&cue).is_some_and(Option::is_some);
                     let (use_left, use_right) = use_column;
                     let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
                         pos2((use_left + use_right) / 2.0 - 8.0, rect.top()),
@@ -204,48 +273,72 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
                     )));
                     cell.set_height(ROW);
                     let tick = if on { Tick::On } else { Tick::Off };
-                    let label = name(found.cue);
+                    let label = name(cue);
                     let clicked = cell
-                        .centered_and_justified(|ui| controls::check(ui, tick, "", Size::Regular))
+                        .add_enabled_ui(file.is_some(), |ui| {
+                            ui.centered_and_justified(|ui| {
+                                controls::check(ui, tick, "", Size::Regular)
+                            })
+                            .inner
+                        })
                         .inner;
                     clicked.widget_info(|| {
                         egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label)
                     });
-                    if clicked.clicked() {
-                        state
-                            .chosen
-                            .insert(found.cue, (!on).then(|| found.file.clone()));
+                    if clicked.clicked()
+                        && let Some(file) = file
+                    {
+                        state.chosen.insert(cue, (!on).then(|| file.clone()));
                     }
                     cell_text(ui, rect, cue_column, &label, &look);
-                    cell_text(ui, rect, found_column, &found.file, &look);
-                }
-                for several in &report.ambiguous {
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                    cell_text(ui, rect, cue_column, &name(several.cue), &look);
-                    let now = state.chosen.get(&several.cue).cloned().flatten();
+                    if many.len() < 2 {
+                        if let Some(file) = one {
+                            cell_text(ui, rect, found_column, file, &look);
+                        }
+                        continue;
+                    }
+                    // Several: the file picked, or how many; Choose or Change opens the sheet.
                     let (left, right) = found_column;
+                    let said = match state.picked.get(&cue) {
+                        Some(file) => shown_from(folder.as_deref(), file),
+                        None => words::found_several(many.len()),
+                    };
+                    let colour = if file.is_some() {
+                        look.label
+                    } else {
+                        look.label_dim
+                    };
+                    let button = if file.is_some() {
+                        words::FOUND_CHANGE
+                    } else {
+                        words::FOUND_PICK
+                    };
                     let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
                         pos2(left, rect.top()),
                         pos2(right, rect.bottom()),
                     )));
                     cell.set_height(ROW);
-                    let shown = now.as_deref().unwrap_or(words::CHOOSE_ONE);
-                    let mut pick = None;
-                    cell.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        controls::popup(ui, shown, None, Size::Small, false, |ui| {
-                            if ui.button(words::LEAVE_IT).clicked() {
-                                pick = Some(None);
-                            }
-                            for file in &several.candidates {
-                                if ui.button(file).clicked() {
-                                    pick = Some(Some(file.clone()));
-                                }
-                            }
-                        });
+                    let mut open = false;
+                    cell.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        open = Button::new(button)
+                            .size(Size::Small)
+                            .bezel(Bezel::Inline)
+                            .show(ui)
+                            .clicked();
+                        let room = ui.available_width() - 6.0;
+                        let text = super::status::middle_cut(ui, &said, room);
+                        ui.label(RichText::new(text).color(colour));
                     });
-                    if let Some(pick) = pick {
-                        state.chosen.insert(several.cue, pick);
+                    if open {
+                        let selected = state
+                            .picked
+                            .get(&cue)
+                            .and_then(|p| many.iter().position(|c| c == p))
+                            .unwrap_or(0);
+                        view.out
+                            .push(Do::Question(Question::new(Kind::MissingFile(Box::new(
+                                Choice::new(cue, &name(cue), many, folder.as_deref(), selected),
+                            )))));
                     }
                 }
             });
@@ -355,6 +448,49 @@ fn summary(state: &State, missing: usize, busy: bool) -> String {
 }
 
 impl super::App {
+    /// Asks, one sheet after the other, which file each cue found more than once should use.
+    fn ask_which(
+        &mut self,
+        key: crate::client::DocKey,
+        folder: Option<String>,
+        asks: Vec<(CueId, Vec<String>)>,
+    ) {
+        let mut asks = asks;
+        if let Some(doc) = self.client.doc(key) {
+            asks.sort_by_key(|(cue, _)| doc.store.index().path(*cue));
+        }
+        for (cue, files) in asks {
+            let title = self.client.doc(key).map_or_else(String::new, |doc| {
+                doc.store.cue(cue).map_or_else(
+                    || strings::CUE_GONE.to_owned(),
+                    |c| cues::title(&doc.store, c),
+                )
+            });
+            let choice = Choice::new(cue, &title, &files, folder.as_deref(), 0);
+            let question = Question::new(Kind::MissingFile(Box::new(choice)));
+            self.questions.push_back((Some(key), question));
+        }
+    }
+
+    /// Use This File: the cue takes the file and its tick comes on.
+    pub(super) fn use_found_file(
+        &mut self,
+        key: crate::client::DocKey,
+        choice: &Choice,
+        at: usize,
+    ) {
+        let Some(file) = choice.file(at).cloned() else {
+            return;
+        };
+        if let Some(state) = self
+            .window_mut(key)
+            .and_then(|w| w.settings.missing.as_mut())
+        {
+            state.picked.insert(choice.cue, file.clone());
+            state.chosen.insert(choice.cue, Some(file));
+        }
+    }
+
     /// Searches a folder for the missing files, changing nothing.
     pub(super) fn search_folder(&mut self, key: crate::client::DocKey, folder: String) {
         if let Some(window) = self.window_mut(key)
@@ -386,7 +522,15 @@ impl super::App {
                             .iter()
                             .map(|m| (m.cue, Some(m.file.clone())))
                             .collect();
+                        state.picked.clear();
+                        let folder = state.folder.clone();
+                        let asks: Vec<_> = report
+                            .ambiguous
+                            .iter()
+                            .map(|a| (a.cue, a.candidates.clone()))
+                            .collect();
                         state.report = Some(*report);
+                        app.ask_which(key, folder, asks);
                     }
                 }
                 Err(failure) => {
@@ -399,3 +543,112 @@ impl super::App {
         });
     }
 }
+
+/// The choice sheet as the Mac's: the question over the files, one a row, then Skip at the left
+/// and Use This File at the right.
+pub fn choice(ui: &mut Ui, choice: &mut Choice) -> Option<Reply> {
+    use super::theme::Look;
+    let look = Look::from(ui);
+    let width = ui.available_width();
+    let top = ui.max_rect().top();
+    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+    let said = ui.painter().layout(
+        choice.question.clone(),
+        controls::font(Size::Regular),
+        look.label,
+        width,
+    );
+    let (at, response) = ui.allocate_exact_size(said.size(), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &choice.question));
+    ui.painter().galley(at.min, said, look.label);
+    ui.add_space(10.0);
+    let button_height = Button::new(strings::CANCEL).fitting(ui).y;
+    let bottom = top + CHOICE_HEIGHT - 16.0 - 16.0 - button_height - 14.0;
+    let left = ui.cursor().left();
+    let table = Rect::from_min_max(
+        pos2(left, ui.cursor().top()),
+        pos2(left + width, bottom.max(ui.cursor().top() + 60.0)),
+    );
+    ui.allocate_rect(table, Sense::hover());
+    ui.painter().rect_filled(table, 0, look.row);
+    let inner = table.shrink(1.0);
+    let mut rows = ui.new_child(UiBuilder::new().max_rect(inner));
+    rows.set_clip_rect(inner.intersect(rows.clip_rect()));
+    let count = choice.candidates.len();
+    let last = count.saturating_sub(1);
+    let moved = ui.input(|i| {
+        (i.key_pressed(egui::Key::ArrowDown) as isize)
+            - (i.key_pressed(egui::Key::ArrowUp) as isize)
+    });
+    if moved != 0 {
+        choice.selected = choice.selected.saturating_add_signed(moved).min(last);
+    }
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .id_salt("missing choice")
+        .show(&mut rows, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            for (i, shown) in choice.shown.iter().enumerate() {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), CHOICE_ROW), Sense::click());
+                let on = choice.selected == i;
+                response
+                    .widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, on, shown));
+                if response.clicked() {
+                    choice.selected = i;
+                }
+                ui.painter()
+                    .rect_filled(rect, 0, controls::row_fill(&look, i, on, true));
+                let colour = if on { look.on_selection } else { look.label };
+                let text = super::status::middle_cut(ui, shown, rect.width() - 8.0);
+                ui.painter().text(
+                    pos2(rect.left() + 4.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    controls::font(Size::Regular),
+                    colour,
+                );
+                if on && moved != 0 {
+                    ui.scroll_to_rect(rect, None);
+                }
+            }
+        });
+    ui.painter().rect_stroke(
+        table,
+        0,
+        egui::Stroke::new(1.0, look.line),
+        egui::StrokeKind::Inside,
+    );
+    ui.add_space(14.0);
+    let bar = Rect::from_min_size(ui.cursor().min, vec2(width, button_height));
+    ui.allocate_rect(bar, Sense::hover());
+    let mut reply = None;
+    let mut right = ui.new_child(
+        UiBuilder::new()
+            .max_rect(bar)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let use_it = Button::new(words::FOUND_USE)
+        .default_button(true)
+        .width(BUTTON.max(110.0))
+        .show(&mut right)
+        .clicked();
+    let mut left_side = ui.new_child(
+        UiBuilder::new()
+            .max_rect(bar)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let skip = Button::new(words::FOUND_SKIP)
+        .width(BUTTON)
+        .show(&mut left_side)
+        .clicked();
+    if use_it || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        reply = Some(Reply::UseFile(choice.selected));
+    } else if skip {
+        reply = Some(Reply::No);
+    }
+    reply
+}
+
+const CHOICE_HEIGHT: f32 = 300.0;
+const CHOICE_ROW: f32 = 22.0;

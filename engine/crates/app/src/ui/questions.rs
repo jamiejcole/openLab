@@ -52,6 +52,8 @@ pub enum Kind {
     },
     /// What becomes of a QLab workspace's parts in the new workspace.
     QlabImport(Box<super::qlab_import::Choices>),
+    /// Which of several files of one name a missing file's cue should use.
+    MissingFile(Box<super::missing_files::Choice>),
     /// What was dropped or changed in the workspace that was just made from a QLab one.
     QlabNotes(Box<super::qlab_import::Notes>),
     /// Which properties of the copied cue go onto the selected cues.
@@ -117,6 +119,8 @@ pub enum Reply {
     DeleteAutosave(usize),
     /// Select Cue's button that takes the playhead's cue.
     Playhead,
+    /// The file at this place of a Find Missing Files choice.
+    UseFile(usize),
     /// The conversion notes' Save Notes button: the sheet stays.
     SaveNotes,
 }
@@ -126,6 +130,7 @@ fn width(kind: &Kind) -> f32 {
     match kind {
         Kind::QlabImport(_) => 720.0,
         Kind::QlabNotes(_) => 620.0,
+        Kind::MissingFile(_) => 520.0,
         Kind::PasteProperties { .. } => 700.0,
         Kind::Recover { .. } => 380.0,
         k if alert(k).is_some() => ALERT_WIDTH,
@@ -150,6 +155,8 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         (20, 16, 16)
     } else if matches!(question.kind, Kind::QlabImport(_) | Kind::QlabNotes(_)) {
         (20, 18, 16)
+    } else if matches!(question.kind, Kind::MissingFile(_)) {
+        (20, 16, 16)
     } else {
         (20, 20, 16)
     };
@@ -348,6 +355,7 @@ fn title(kind: &Kind) -> String {
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
         Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
+        Kind::MissingFile(_) => strings::settings::MISSING_TITLE.to_owned(),
         Kind::PasteProperties { source, count, .. } => {
             strings::paste_title(&source.display_name(), *count)
         }
@@ -372,6 +380,9 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     }
     if let Kind::QlabNotes(notes) = &question.kind {
         return super::qlab_import::notes(ui, notes);
+    }
+    if let Kind::MissingFile(choice) = &mut question.kind {
+        return super::missing_files::choice(ui, choice);
     }
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
@@ -402,7 +413,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::DeleteList { .. }
         | Kind::SelectCue { .. }
         | Kind::MovePlayhead => {}
-        Kind::QlabImport(_) | Kind::QlabNotes(_) => {}
+        Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}
         Kind::PasteProperties { .. } => {}
     }
     reply

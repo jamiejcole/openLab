@@ -912,6 +912,11 @@ impl App {
                 }
                 _ => {}
             },
+            Kind::MissingFile(choice) => {
+                if let (Some(key), Reply::UseFile(at)) = (doc, &reply) {
+                    self.use_found_file(key, choice, *at);
+                }
+            }
             Kind::QlabNotes(notes) if reply == Reply::SaveNotes => {
                 self.save_notes(notes);
                 stay = true;

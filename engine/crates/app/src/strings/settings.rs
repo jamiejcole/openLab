@@ -642,8 +642,20 @@ pub fn missing_title(workspace: &str) -> String {
 }
 pub const NOTHING_MISSING: &str = "No cue is missing its file.";
 pub const SEARCHING: &str = "Searching\u{2026}";
-pub const CHOOSE_ONE: &str = "Found more than once: choose";
-pub const LEAVE_IT: &str = "Leave it";
+pub const FOUND_PICK: &str = "Choose\u{2026}";
+pub const FOUND_CHANGE: &str = "Change\u{2026}";
+pub const FOUND_USE: &str = "Use This File";
+pub const FOUND_SKIP: &str = "Skip";
+
+pub fn found_several(count: usize) -> String {
+    format!("{count} files with this name")
+}
+
+pub fn found_question(cue: &str, count: usize, name: &str) -> String {
+    format!(
+        "{cue}: {count} files named \u{201c}{name}\u{201d} were found. Which one should be used?"
+    )
+}
 pub const RELINK: &str = "Relink";
 pub const SEARCH_CUT_SHORT: &str =
     "The search stopped early: the folder holds too much. Choose a smaller one.";

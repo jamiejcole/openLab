@@ -755,6 +755,72 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
 }
 
 #[test]
+fn a_file_found_twice_asks_which_one_and_relinks_the_one_chosen() {
+    let mut s = Screen::workspace();
+    let found = s.dir.path().join("found");
+    for sub in ["a", "b"] {
+        std::fs::create_dir_all(found.join(sub)).unwrap();
+        wav(&found.join(sub).join("gone.wav"), 2.0);
+    }
+    let missing = s.dir.path().join("elsewhere").join("gone.wav");
+    let here = s.dir.path().join("here.wav");
+    wav(&here, 2.0);
+    s.drop_files(&[here]);
+    s.until("the cue", |s| s.store().durations.len() == 1);
+    let key = s.window().key;
+    let id = s.window().rows.all()[0].cue;
+    let set = Command::SetCueProperty {
+        id,
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(missing.to_str().unwrap())),
+        },
+    };
+    s.h.state_mut().client.edit(key, set, None);
+    s.until("the missing file", |s| {
+        s.store()
+            .problems(id)
+            .iter()
+            .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
+    });
+    s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
+    s.picks.borrow_mut().push_back(found.clone());
+    s.click(strings::MISSING_CHOOSE);
+    // The sheet comes up on its own, listing both from the searched folder down.
+    s.until("the sheet", |s| s.shows(words::FOUND_USE));
+    assert!(s.shows(&format!("a{}gone.wav", std::path::MAIN_SEPARATOR)));
+    assert!(s.shows(&format!("b{}gone.wav", std::path::MAIN_SEPARATOR)));
+    // Skip leaves the cue unticked, with its row saying how many were found.
+    s.click(words::FOUND_SKIP);
+    s.settle();
+    assert!(!s.shows(words::FOUND_USE));
+    assert!(s.shows(&words::found_several(2)));
+    // The cue's own inspector has a Choose button too: this one is the small one in the row.
+    let pick =
+        s.h.query_all_by_label(words::FOUND_PICK)
+            .map(|n| n.rect())
+            .min_by(|a, b| a.width().total_cmp(&b.width()))
+            .unwrap();
+    s.click_at(pick.center(), Modifiers::NONE);
+    s.until("the sheet again", |s| s.shows(words::FOUND_USE));
+    s.click(&format!("b{}gone.wav", std::path::MAIN_SEPARATOR));
+    s.click(words::FOUND_USE);
+    s.settle();
+    assert!(s.shows(words::FOUND_CHANGE));
+    s.click(words::RELINK);
+    s.settle();
+    let media = s
+        .store()
+        .cue(id)
+        .unwrap()
+        .kind
+        .media()
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert!(media.ends_with("found/b/gone.wav"), "{media}");
+}
+
+#[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
     for kind in ["network", "timecode"] {
