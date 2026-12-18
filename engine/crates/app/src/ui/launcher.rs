@@ -361,11 +361,7 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool) -> Response 
     let folder_text = folder;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(egui::Role::ListItem, enabled, name);
-        info.selected = Some(selected);
-        info
-    });
+    response.widget_info(|| WidgetInfo::selected(egui::Role::ListItem, enabled, selected, name));
     let front = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
     let painter = ui.painter();
     if selected {

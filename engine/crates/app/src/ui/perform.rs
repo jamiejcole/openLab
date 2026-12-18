@@ -21,10 +21,7 @@ use crate::{cues, paste, strings, times};
 fn window_command(ctx: &Context, id: ViewportId, action: Action) {
     let (maximized, fullscreen) = ctx.input_for(id, |i| {
         let v = i.viewport();
-        (
-            v.maximized.unwrap_or(false),
-            v.fullscreen.unwrap_or(false),
-        )
+        (v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false))
     });
     let command = match action {
         Action::Minimize => ViewportCommand::Minimized(true),

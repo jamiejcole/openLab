@@ -590,19 +590,35 @@ impl Screen {
 
     pub fn click_at(&mut self, at: Pos2, modifiers: Modifiers) {
         self.h.event(Event::PointerMoved(at));
+        self.frame();
         for pressed in [true, false] {
-            self.h.event_modifiers(
-                Event::PointerButton {
-                    pos: at,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers,
-                },
+            let button = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
                 modifiers,
-            );
+            };
+            self.send(button, modifiers);
         }
         self.frame();
         self.frame();
+    }
+
+    /// An event with the modifiers held for it, one frame for each of the harness's steps (the
+    /// modifiers going down, the event, the modifiers going up), so that what the app asks of
+    /// the system in the frame of the event is taken.
+    fn send(&mut self, event: Event, modifiers: Modifiers) {
+        let held = modifiers != Modifiers::NONE;
+        if held {
+            self.h.event(Event::ModifiersChanged(modifiers));
+            self.frame();
+        }
+        self.h.event(event);
+        self.frame();
+        if held {
+            self.h.event(Event::ModifiersChanged(Modifiers::default()));
+            self.frame();
+        }
     }
 
     /// Opens a recent workspace in the launcher, by its name: a double click.
@@ -640,16 +656,14 @@ impl Screen {
     }
 
     pub fn key_down(&mut self, modifiers: Modifiers, key: Key, repeat: bool) {
-        self.h.event_modifiers(
-            Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat,
-                modifiers,
-            },
+        let event = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
             modifiers,
-        );
+        };
+        self.send(event, modifiers);
         self.frame();
     }
 
@@ -749,7 +763,8 @@ impl Screen {
             let at = {
                 let mut found = self.h.query_all_by_label_contains(item);
                 let node = found.next();
-                node.unwrap_or_else(|| panic!("{menu} has no {item}")).rect()
+                node.unwrap_or_else(|| panic!("{menu} has no {item}"))
+                    .rect()
             };
             self.click_at(at.center(), Modifiers::NONE);
         }

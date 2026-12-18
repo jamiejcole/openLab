@@ -9,8 +9,8 @@ use eframe::egui::{self, Ui};
 use super::actions::{self, Action};
 use super::settings::Category;
 use super::window::View;
-use crate::strings::menu as words;
 use crate::strings;
+use crate::strings::menu as words;
 
 /// What the items need to know: whether the workspace can be edited and whether cues are chosen.
 struct Items<'m, 'v> {
@@ -86,7 +86,12 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
             ui.add_enabled(false, egui::Button::new(words::NO_RECENT));
         }
         ui.separator();
-        items.item(ui, Action::ClearRecent, words::CLEAR_RECENT, !recent.is_empty());
+        items.item(
+            ui,
+            Action::ClearRecent,
+            words::CLEAR_RECENT,
+            !recent.is_empty(),
+        );
     });
     items.item(ui, Action::Recover, words::RECOVER, bound);
     ui.separator();
@@ -185,12 +190,7 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         words::DELETE_NUMBERS,
         edit && chosen,
     );
-    items.item(
-        ui,
-        Action::JumpToTargets,
-        words::JUMP_TO_TARGETS,
-        targeted,
-    );
+    items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
     ui.separator();
     items.item(ui, Action::FindMissing, words::FIND_MISSING, edit);
 }
@@ -235,7 +235,13 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         layout.toolbox,
         edit,
     );
-    items.ticked(ui, Action::ToggleSidebar, words::SIDEBAR, layout.sidebar, true);
+    items.ticked(
+        ui,
+        Action::ToggleSidebar,
+        words::SIDEBAR,
+        layout.sidebar,
+        true,
+    );
     items.item(ui, Action::SwitchSidebar, words::SIDEBAR_TAB, true);
     items.item(ui, Action::Warnings, words::WARNINGS, true);
     ui.separator();
@@ -243,7 +249,12 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::SelectNext, words::SELECT_NEXT, true);
     items.item(ui, Action::SelectPrevious, words::SELECT_PREVIOUS, true);
     items.item(ui, Action::NextTab, words::NEXT_TAB, layout.inspector);
-    items.item(ui, Action::PreviousTab, words::PREVIOUS_TAB, layout.inspector);
+    items.item(
+        ui,
+        Action::PreviousTab,
+        words::PREVIOUS_TAB,
+        layout.inspector,
+    );
     ui.separator();
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, true);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, true);

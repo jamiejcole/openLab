@@ -874,8 +874,7 @@ impl Run<'_> {
     fn status_step(&mut self, step: &str, what: &str) -> bool {
         match (step, what) {
             ("focus", "about") => {
-                self.s
-                    .menu(strings::menu::HELP, strings::menu::ABOUT);
+                self.s.menu(strings::menu::HELP, strings::menu::ABOUT);
                 self.focus = "about".into();
             }
             ("focus", "missing") => {

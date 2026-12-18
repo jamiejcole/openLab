@@ -823,7 +823,11 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
 #[test]
 fn copy_media_says_why_a_never_saved_workspace_cannot() {
     let mut s = Screen::workspace();
-    s.menu_path(&[strings::menu::FILE, strings::menu::SHOW_FILES, strings::menu::COPY_MEDIA]);
+    s.menu_path(&[
+        strings::menu::FILE,
+        strings::menu::SHOW_FILES,
+        strings::menu::COPY_MEDIA,
+    ]);
     s.until("the refusal", |s| s.window().settings.problem.is_some());
 }
 
@@ -849,7 +853,11 @@ fn copy_media_brings_a_file_from_outside_the_show_folder_in_and_points_the_cue_a
     s.key(CTRL | Modifiers::SHIFT, Key::S);
     s.until("the save", |s| s.store().document.path.is_some());
 
-    s.menu_path(&[strings::menu::FILE, strings::menu::SHOW_FILES, strings::menu::COPY_MEDIA]);
+    s.menu_path(&[
+        strings::menu::FILE,
+        strings::menu::SHOW_FILES,
+        strings::menu::COPY_MEDIA,
+    ]);
     s.until("the report", |s| {
         s.store().copied.as_ref().is_some_and(|r| r.copied == 1)
     });

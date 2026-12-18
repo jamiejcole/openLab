@@ -1081,7 +1081,9 @@ fn midi_controller_fade_over_time() {
     take(&mut s, &mut values);
     until_midi(&mut s, WireCueState::Running);
     // Pause holds the sent value; resume carries on.
-    s.click(strings::action(openlab_app::ui::actions::Action::ToggleSidebar));
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
     s.click(strings::action(openlab_app::ui::actions::Action::PauseAll));
     s.advance(0.1);
     take(&mut s, &mut values);

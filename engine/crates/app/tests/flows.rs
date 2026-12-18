@@ -1309,6 +1309,345 @@ fn a_copy_into_the_show_folder_is_reported_in_the_footer() {
     s.picks.borrow_mut().push_back(show.join("show.openlab"));
     s.key(CTRL | SHIFT, Key::S);
     s.until("the save", |s| s.store().document.path.is_some());
-    s.menu_path(&[strings::menu::FILE, strings::menu::SHOW_FILES, strings::menu::COPY_MEDIA]);
+    s.menu_path(&[
+        strings::menu::FILE,
+        strings::menu::SHOW_FILES,
+        strings::menu::COPY_MEDIA,
+    ]);
     s.until("the notice", |s| s.shows(&strings::copy_notice(1, 0, 0)));
+}
+
+/// The top-to-bottom places of a menu's items once it is open, each with whether it is on; the
+/// menu is closed again.
+fn menu_items(s: &mut Screen, menu: &str, items: &[&str]) -> Vec<(f32, bool)> {
+    let bar = s.at(menu);
+    s.click(menu);
+    let found = items
+        .iter()
+        .map(|item| {
+            let node =
+                s.h.query_all_by_label_contains(item)
+                    .find(|n| {
+                        let r = n.rect();
+                        r.top() >= bar.bottom() && r.left() >= bar.left() - 2.0
+                    })
+                    .unwrap_or_else(|| panic!("{menu} has no {item}"));
+            (node.rect().top(), !node.accesskit_node().is_disabled())
+        })
+        .collect();
+    s.click(menu);
+    found
+}
+
+#[test]
+fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let tops = [
+        m::FILE,
+        m::EDIT,
+        m::CUES,
+        m::TOOLS,
+        m::VIEW,
+        m::WINDOW,
+        m::HELP,
+    ];
+    let lefts: Vec<f32> = tops.iter().map(|t| s.at(t).left()).collect();
+    assert!(lefts.windows(2).all(|w| w[0] < w[1]), "{lefts:?}");
+    assert!(!s.shows("Transport"), "the Mac's bar has no Transport menu");
+    let kinds: Vec<String> = openlab_app::ui::actions::toolbox(&[])
+        .into_iter()
+        .map(m::new_cue)
+        .collect();
+    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    let menus: [(&str, Vec<&str>); 7] = [
+        (
+            m::FILE,
+            vec![
+                m::NEW,
+                m::NEW_FROM_QLAB,
+                m::OPEN,
+                m::OPEN_RECENT,
+                m::RECOVER,
+                m::CLOSE,
+                m::CLOSE_ALL,
+                m::SAVE,
+                m::SAVE_AS,
+                m::SHOW_FILES,
+                m::WORKSPACE_SETTINGS,
+                m::PREFERENCES,
+                m::EXIT,
+            ],
+        ),
+        (
+            m::EDIT,
+            vec![
+                "Undo",
+                "Redo",
+                m::CUT,
+                m::COPY,
+                m::PASTE,
+                m::PASTE_PROPERTIES,
+                m::DELETE,
+                m::SELECT_ALL,
+                m::FIND,
+            ],
+        ),
+        (m::CUES, kinds),
+        (
+            m::TOOLS,
+            vec![
+                m::LOAD_TO_TIME,
+                m::RENUMBER,
+                m::DELETE_NUMBERS,
+                m::JUMP_TO_TARGETS,
+                m::FIND_MISSING,
+            ],
+        ),
+        (
+            m::VIEW,
+            vec![
+                m::ENTER_FULL_SCREEN,
+                m::INSPECTOR,
+                m::CUE_TOOLBAR,
+                m::GO_AREA,
+                m::TOOLBOX,
+                m::SIDEBAR,
+                m::SIDEBAR_TAB,
+                m::WARNINGS,
+                m::SELECT_CUE,
+                m::SELECT_NEXT,
+                m::SELECT_PREVIOUS,
+                m::NEXT_TAB,
+                m::PREVIOUS_TAB,
+                m::PLAYHEAD_NEXT,
+                m::PLAYHEAD_PREVIOUS,
+                m::MOVE_DOWN,
+                m::MOVE_UP,
+                m::EDIT_MODE,
+                m::SHOW_MODE,
+            ],
+        ),
+        (
+            m::WINDOW,
+            vec![
+                m::MINIMIZE,
+                m::ZOOM,
+                m::LAUNCHER,
+                m::STATUS,
+                m::OVERRIDES,
+                m::BRING_ALL,
+            ],
+        ),
+        (m::HELP, vec![m::ABOUT]),
+    ];
+    for (menu, items) in &menus {
+        let found = menu_items(&mut s, menu, items);
+        let places: Vec<f32> = found.iter().map(|f| f.0).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{menu}: {places:?}");
+    }
+}
+
+#[test]
+fn menu_items_are_off_where_the_mac_turns_them_off() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let on = |s: &mut Screen, menu: &str, item: &str| menu_items(s, menu, &[item])[0].1;
+    // Nothing chosen: what acts on the chosen cues waits; pasting does not.
+    assert!(!on(&mut s, m::EDIT, m::CUT));
+    assert!(!on(&mut s, m::EDIT, m::DELETE));
+    assert!(!on(&mut s, m::TOOLS, m::RENUMBER));
+    assert!(!on(&mut s, m::VIEW, m::MOVE_UP));
+    assert!(!on(&mut s, m::EDIT, "Undo"));
+    assert!(on(&mut s, m::EDIT, m::PASTE));
+    s.add_waits(&[30.0, 30.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    assert!(on(&mut s, m::EDIT, m::CUT));
+    assert!(on(&mut s, m::TOOLS, m::RENUMBER));
+    assert!(on(&mut s, m::VIEW, m::MOVE_UP));
+    assert!(on(&mut s, m::EDIT, "Undo"));
+    // In Edit Mode: Edit Mode is where it is, Show Mode is offered.
+    assert!(!on(&mut s, m::VIEW, m::EDIT_MODE));
+    assert!(on(&mut s, m::VIEW, m::SHOW_MODE));
+    assert!(on(&mut s, m::CUES, &m::new_cue("audio")));
+    assert!(on(&mut s, m::VIEW, m::INSPECTOR));
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    assert!(s.h.state().client.docs()[0].show_mode());
+    // In Show Mode the editing items, and the toolbar's, the inspector's and the toolbox's, wait.
+    assert!(on(&mut s, m::VIEW, m::EDIT_MODE));
+    assert!(!on(&mut s, m::VIEW, m::SHOW_MODE));
+    assert!(!on(&mut s, m::CUES, &m::new_cue("audio")));
+    assert!(!on(&mut s, m::VIEW, m::INSPECTOR));
+    assert!(!on(&mut s, m::VIEW, m::TOOLBOX));
+    assert!(!on(&mut s, m::TOOLS, m::LOAD_TO_TIME));
+    assert!(!on(&mut s, m::TOOLS, m::FIND_MISSING));
+    assert!(!on(&mut s, m::EDIT, m::PASTE));
+    // The GO area, the sidebar, the status and the settings stay.
+    assert!(on(&mut s, m::VIEW, m::GO_AREA));
+    assert!(on(&mut s, m::WINDOW, m::STATUS));
+    assert!(on(&mut s, m::FILE, m::WORKSPACE_SETTINGS));
+}
+
+#[test]
+fn the_window_and_view_menus_act_on_the_window_and_the_settings_menu_opens_a_page() {
+    use eframe::egui::ViewportCommand;
+    use openlab_app::ui::settings::{Category, Page};
+    use openlab_app::ui::window::SidebarTab;
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let asked = |s: &Screen, wanted: &ViewportCommand| s.commands.iter().any(|c| c == wanted);
+    s.menu(m::WINDOW, m::MINIMIZE);
+    assert!(asked(&s, &ViewportCommand::Minimized(true)));
+    s.menu(m::WINDOW, m::ZOOM);
+    assert!(asked(&s, &ViewportCommand::Maximized(true)));
+    s.menu(m::VIEW, m::ENTER_FULL_SCREEN);
+    assert!(asked(&s, &ViewportCommand::Fullscreen(true)));
+    s.key(CTRL | SHIFT, Key::F);
+    assert_eq!(
+        s.commands
+            .iter()
+            .filter(|c| matches!(c, ViewportCommand::Fullscreen(true)))
+            .count(),
+        2,
+        "the key is the item's"
+    );
+
+    // Workspace Settings lists each category's pages: the page chosen is the window's page.
+    assert!(!s.window().settings_open);
+    s.menu_path(&[
+        m::FILE,
+        m::WORKSPACE_SETTINGS,
+        Category::Controls.name(),
+        Page::Keys.name(),
+    ]);
+    assert!(s.window().settings_open);
+    assert_eq!(s.window().settings_page, Page::Keys);
+
+    // The sidebar's other tab, shown if it was hidden, with the key beside the item.
+    assert!(!s.window().layout.sidebar);
+    s.key(CTRL | SHIFT, Key::L);
+    assert!(s.window().layout.sidebar);
+    assert_eq!(s.window().sidebar_tab, SidebarTab::Active);
+    s.menu(m::VIEW, m::SIDEBAR_TAB);
+    assert_eq!(s.window().sidebar_tab, SidebarTab::Lists);
+}
+
+#[test]
+fn the_launcher_is_a_window_of_its_own_size_that_opens_beside_the_workspaces_and_goes_when_one_opens()
+ {
+    use eframe::egui::ViewportCommand;
+    use openlab_app::ui::window::{DEFAULT_SIZE, LAUNCHER_LEAST, LAUNCHER_SIZE, MIN_SIZE};
+    use strings::menu as m;
+    let mut s = Screen::new();
+    // The window starts as the launcher's, so nothing asks for another size.
+    assert!(
+        s.commands
+            .iter()
+            .all(|c| !matches!(c, ViewportCommand::InnerSize(_)))
+    );
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    // A workspace makes it a workspace's window, at the workspace's size and least.
+    assert!(
+        s.commands
+            .contains(&ViewportCommand::InnerSize(DEFAULT_SIZE))
+    );
+    assert!(
+        s.commands
+            .contains(&ViewportCommand::MinInnerSize(MIN_SIZE))
+    );
+
+    // Closed, it is the launcher's again.
+    let file = s.dir.path().join("beside.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    assert!(
+        s.commands
+            .contains(&ViewportCommand::InnerSize(LAUNCHER_SIZE))
+    );
+    assert!(
+        s.commands
+            .contains(&ViewportCommand::MinInnerSize(LAUNCHER_LEAST))
+    );
+
+    // The launcher asked for beside a workspace comes up without taking it away, and goes when
+    // another workspace opens from it.
+    s.open_recent("beside");
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    assert!(!s.shows(strings::LAUNCHER_RECENT));
+    s.menu(m::WINDOW, m::LAUNCHER);
+    s.until("the launcher", |s| s.shows(strings::LAUNCHER_RECENT));
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.click(strings::LAUNCH_NEW);
+    s.until("a second workspace", |s| s.h.state().windows().len() == 2);
+    assert!(!s.shows(strings::LAUNCHER_RECENT));
+}
+
+/// The recent workspaces: the first is selected, a click selects another, the arrows move the
+/// selection, Return and a double click open it, and the row's menu forgets that one.
+#[test]
+fn the_launchers_recent_selection_opens_with_return_and_a_double_click_and_one_is_forgotten() {
+    let mut s = Screen::new();
+    let mut files = Vec::new();
+    for name in ["alpha", "beta", "gamma"] {
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        let file = s.dir.path().join(format!("{name}.openlab"));
+        s.picks.borrow_mut().push_back(file.clone());
+        s.key(CTRL, Key::S);
+        s.until("it is saved", |s| s.store().document.path.is_some());
+        s.key(CTRL, Key::W);
+        s.until("the launcher", |s| s.h.state().windows().is_empty());
+        files.push(file);
+    }
+    let selected = |s: &Screen| -> Vec<String> {
+        ["alpha", "beta", "gamma"]
+            .into_iter()
+            .filter(|n| {
+                s.h.query_all_by_label(n).any(|node| {
+                    node.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+                })
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    // The newest comes first and is the selected one.
+    assert!(s.at("gamma").top() < s.at("beta").top());
+    assert!(s.at("beta").top() < s.at("alpha").top());
+    assert_eq!(selected(&s), ["gamma"]);
+    // A click selects and opens nothing; the arrows move it.
+    s.click("alpha");
+    assert_eq!(selected(&s), ["alpha"]);
+    assert!(s.h.state().windows().is_empty());
+    s.key(NONE, Key::ArrowUp);
+    assert_eq!(selected(&s), ["beta"]);
+    // The row's menu forgets that recent workspace and no other.
+    let at = s.at("beta").center();
+    s.h.event(Event::PointerMoved(at));
+    s.frame();
+    for pressed in [true, false] {
+        s.h.event(Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Secondary,
+            pressed,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    s.frame();
+    s.click(strings::LAUNCHER_FORGET);
+    s.settle();
+    assert!(!s.shows("beta"));
+    assert!(s.shows("alpha") && s.shows("gamma"));
+    // Return opens the selected one.
+    s.click("alpha");
+    s.key(NONE, Key::Enter);
+    s.until("it opens", |s| !s.h.state().windows().is_empty());
+    assert_eq!(
+        s.store().document.path.as_deref().map(std::path::Path::new),
+        Some(files[0].as_path())
+    );
 }
