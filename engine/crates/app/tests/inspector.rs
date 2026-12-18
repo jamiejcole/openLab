@@ -1081,20 +1081,15 @@ fn midi_controller_fade_over_time() {
     take(&mut s, &mut values);
     until_midi(&mut s, WireCueState::Running);
     // Pause holds the sent value; resume carries on.
-    s.menu(
-        strings::MENU_TRANSPORT,
-        strings::action(openlab_app::ui::actions::Action::PauseAll),
-    );
+    s.click(strings::action(openlab_app::ui::actions::Action::ToggleSidebar));
+    s.click(strings::action(openlab_app::ui::actions::Action::PauseAll));
     s.advance(0.1);
     take(&mut s, &mut values);
     let held = values.len();
     s.advance(1.0);
     take(&mut s, &mut values);
     assert_eq!(values.len(), held);
-    s.menu(
-        strings::MENU_TRANSPORT,
-        strings::action(openlab_app::ui::actions::Action::ResumeAll),
-    );
+    s.click(strings::action(openlab_app::ui::actions::Action::ResumeAll));
     for _ in 0..8 {
         s.advance(0.25);
         take(&mut s, &mut values);
@@ -1804,7 +1799,7 @@ fn the_inspector_pops_out_to_a_window_of_its_own_and_back() {
     fill(&mut s, "Pre-Wait", "3");
     assert_eq!(cue(&s).pre_wait, 3.0);
     // The window is the workspace's own: the workspace's menus still reach the list.
-    s.menu(strings::MENU_EDIT, "Select All");
+    s.menu(strings::menu::EDIT, "Select All");
     assert_eq!(s.selected().len(), 2);
     assert!(s.shows(&strings::inspector_window_count(2)));
 

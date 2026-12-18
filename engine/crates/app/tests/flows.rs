@@ -69,7 +69,11 @@ fn starting_offers_new_open_and_recents_and_new_gives_an_empty_untitled_workspac
     s.key(CTRL, Key::W);
     s.until("the launcher", |s| s.h.state().windows().is_empty());
     assert!(file.exists());
-    s.click("Zauberflöte 魔笛");
+    // A click selects the recent workspace, a double click opens it.
+    let row = s.at("Zauberflöte 魔笛").center();
+    s.click_at(row, NONE);
+    assert!(s.h.state().windows().is_empty());
+    s.double_click_at(row);
     s.until("it is open again", |s| !s.h.state().windows().is_empty());
 }
 
@@ -98,7 +102,7 @@ fn dropped_and_added_audio_is_listed_in_order_with_its_length_and_a_broken_file_
     assert!(s.shows(&reason), "{reason}");
 
     // From the menu: an Audio cue after the selected one, broken until it has a file.
-    s.menu(strings::MENU_CUES, "Audio");
+    s.menu(strings::menu::CUES, "Audio");
     assert_eq!(s.row_names().len(), 5);
     assert_eq!(s.selected(), ["5 \u{b7} Audio"]);
 }
@@ -233,7 +237,7 @@ fn cues_are_selected_moved_deleted_copied_and_undone() {
     assert_eq!(names(&s).len(), 4);
     s.key(CTRL | SHIFT, Key::Z);
     assert_eq!(names(&s).len(), 6);
-    s.menu(strings::MENU_EDIT, "Undo");
+    s.menu(strings::menu::EDIT, "Undo");
     assert_eq!(names(&s).len(), 4);
 
     s.click_at(s.row(&name(2)).center(), NONE);
@@ -241,7 +245,7 @@ fn cues_are_selected_moved_deleted_copied_and_undone() {
     assert_eq!(names(&s), ["cue 1", "cue 3", "cue 4"]);
     s.key(CTRL, Key::Z);
     assert_eq!(names(&s), ["cue 1", "cue 2", "cue 3", "cue 4"]);
-    s.menu(strings::MENU_EDIT, "Delete");
+    s.menu(strings::menu::EDIT, "Delete");
     assert_eq!(names(&s).len(), 3);
     s.key(CTRL, Key::Z);
 
@@ -285,7 +289,7 @@ fn cues_are_dragged_up_and_down_and_into_and_out_of_groups() {
     // A group made of nothing, then a cue dropped on it goes in; dragged out it is the list's.
     s.click_at(s.row(&name(3)).center(), NONE);
     s.settle();
-    s.menu(strings::MENU_CUES, "Group");
+    s.menu(strings::menu::CUES, "Group");
     assert_eq!(order(&s).len(), 4);
     s.key(NONE, Key::Escape);
     let group = s.selected()[0].clone();
@@ -304,7 +308,7 @@ fn every_cell_is_edited_in_the_list() {
     let start = openlab_app::ui::actions::Action::Add("start");
     s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
     s.settle();
-    s.menu(strings::MENU_CUES, strings::action(start));
+    s.menu(strings::menu::CUES, strings::action(start));
     let made = s.window().selection.one().unwrap();
     s.key(CTRL, Key::I);
 
@@ -404,7 +408,7 @@ fn a_category_tick_in_the_paste_sheet_pastes_all_its_properties() {
     s.copy();
     s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
     s.menu(
-        strings::MENU_EDIT,
+        strings::menu::EDIT,
         strings::action(openlab_app::ui::actions::Action::PasteProperties),
     );
     s.paste();
@@ -759,10 +763,7 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
         s.store().workspace().cue_lists.len() == 2
     });
     assert!(s.window().list != s.store().workspace().cue_lists[0].id);
-    s.menu(
-        strings::MENU_VIEW,
-        strings::action(openlab_app::ui::actions::Action::Log),
-    );
+    s.menu(strings::menu::WINDOW, strings::menu::STATUS);
     s.until("the status window", |s| s.window().warnings_open);
     s.click(strings::STATUS_LOGS);
     s.settle();
@@ -974,7 +975,7 @@ fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again(
     s.until("it is saved", |s| s.store().document.path.is_some());
     s.key(CTRL, Key::W);
     s.until("the launcher", |s| s.h.state().windows().is_empty());
-    s.click("rated");
+    s.open_recent("rated");
     s.until("it is open again", |s| !s.h.state().windows().is_empty());
     s.until("the cue", |s| !s.window().rows.all().is_empty());
     let id = s.window().rows.all()[0].cue;
@@ -1101,7 +1102,7 @@ fn the_go_area_and_the_toolbox_hide_and_show_and_are_kept_with_the_show() {
     // Listed by its name, over the folder it is in.
     assert!(s.shows(&folder), "{folder}");
     assert!(!s.shows(strings::LAUNCHER_NO_RECENT));
-    s.click("kept");
+    s.open_recent("kept");
     s.until("it is open again", |s| !s.h.state().windows().is_empty());
     s.settle();
     assert!(!s.shows(strings::NOTHING_STANDING_BY), "still no GO area");
@@ -1296,7 +1297,6 @@ fn a_list_opened_in_a_new_window_keeps_its_own_selection_and_follows_the_playhea
 /// were copied.
 #[test]
 fn a_copy_into_the_show_folder_is_reported_in_the_footer() {
-    use openlab_app::ui::actions::Action;
     let mut s = Screen::workspace();
     let outside = s.dir.path().join("elsewhere");
     std::fs::create_dir(&outside).unwrap();
@@ -1309,6 +1309,6 @@ fn a_copy_into_the_show_folder_is_reported_in_the_footer() {
     s.picks.borrow_mut().push_back(show.join("show.openlab"));
     s.key(CTRL | SHIFT, Key::S);
     s.until("the save", |s| s.store().document.path.is_some());
-    s.menu("Tools", strings::action(Action::CopyMedia));
+    s.menu_path(&[strings::menu::FILE, strings::menu::SHOW_FILES, strings::menu::COPY_MEDIA]);
     s.until("the notice", |s| s.shows(&strings::copy_notice(1, 0, 0)));
 }

@@ -47,8 +47,16 @@ const EMPTY_WRAP: f32 = 240.0;
 /// The most recents listed, as the macOS app lists.
 const MOST: usize = 10;
 
-/// `ready`: an engine answers. `busy`: a workspace is being opened.
-pub fn show(ui: &mut Ui, recent: &[String], ready: bool, busy: bool) -> Option<Action> {
+/// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the recent workspace
+/// that is selected, the first one until another is chosen; a click selects it, a double click or
+/// Return opens it.
+pub fn show(
+    ui: &mut Ui,
+    recent: &[String],
+    ready: bool,
+    busy: bool,
+    row: &mut Option<usize>,
+) -> Option<Action> {
     let look = Look::from(ui);
     let whole = ui.max_rect();
     let left = Rect::from_min_max(whole.min, pos2(whole.left() + LEFT, whole.bottom()));
@@ -137,9 +145,26 @@ pub fn show(ui: &mut Ui, recent: &[String], ready: bool, busy: bool) -> Option<A
     );
     ui.allocate_rect(whole, Sense::hover());
     if recent.is_empty() {
+        *row = None;
         empty(ui, &look, right);
     } else {
         let list = Rect::from_min_max(pos2(right.left(), right.top() + LIST_TOP), right.max);
+        let shown = recent.len().min(MOST);
+        let mut at = row.filter(|at| *at < shown).unwrap_or(0);
+        if enabled && !ui.ctx().text_edit_focused() {
+            let step = ui.input_mut(|i| {
+                let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                (down, up, enter)
+            });
+            match step {
+                (true, _, _) => at = (at + 1).min(shown - 1),
+                (_, true, _) => at = at.saturating_sub(1),
+                (_, _, true) => chosen = Some(Action::OpenRecent(at)),
+                _ => {}
+            }
+        }
         let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
         if !enabled {
             rows.disable();
@@ -148,11 +173,22 @@ pub fn show(ui: &mut Ui, recent: &[String], ready: bool, busy: bool) -> Option<A
             .auto_shrink(false)
             .show(&mut rows, |ui| {
                 for (i, path) in recent.iter().take(MOST).enumerate() {
-                    if recent_row(ui, &look, path).clicked() {
+                    let response = recent_row(ui, &look, path, i == at);
+                    if response.clicked() || response.secondary_clicked() {
+                        at = i;
+                    }
+                    if response.double_clicked() {
                         chosen = Some(Action::OpenRecent(i));
                     }
+                    response.context_menu(|ui| {
+                        if ui.button(strings::LAUNCHER_FORGET).clicked() {
+                            chosen = Some(Action::ForgetRecent(i));
+                            ui.close();
+                        }
+                    });
                 }
             });
+        *row = Some(at);
     }
     chosen
 }
@@ -316,19 +352,24 @@ fn empty(ui: &Ui, look: &Look, right: Rect) {
     );
 }
 
-/// One recent workspace: its name over the folder it is in, a document beside them. A click
-/// opens it.
-fn recent_row(ui: &mut Ui, look: &Look, path: &str) -> Response {
+/// One recent workspace: its name over the folder it is in, a document beside them. The selected
+/// row is filled, in the accent while the window has the keys and grey otherwise, its words in
+/// the selection's own colour.
+fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool) -> Response {
     let (folder, file) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
     let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let folder_text = folder;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, name));
-    let lit = enabled && (response.hovered() || response.has_focus());
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(egui::Role::ListItem, enabled, name);
+        info.selected = Some(selected);
+        info
+    });
+    let front = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
     let painter = ui.painter();
-    if lit {
-        let fill = if response.is_pointer_button_down_on() {
+    if selected {
+        let fill = if front {
             look.selection
         } else {
             look.selection_behind
@@ -336,6 +377,11 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str) -> Response {
         painter.rect_filled(rect, 0.0, fill);
     }
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
+    let (main, sub, glyph) = if selected && front {
+        (look.on_selection, look.on_selection, look.on_selection)
+    } else {
+        (look.label, look.label_dim, look.dim)
+    };
     let icon = Rect::from_center_size(
         pos2(
             rect.left() + CELL_IN + ROW_IN + ROW_ICON / 2.0,
@@ -343,29 +389,23 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str) -> Response {
         ),
         vec2(ROW_ICON, ROW_ICON),
     );
-    draw_picture(painter, icon, Picture::Document, fade(look.dim));
+    draw_picture(painter, icon, Picture::Document, fade(glyph));
     let x = icon.right() + ROW_GAP;
     let width = (rect.right() - ROW_IN - x).max(0.0);
-    let name = clipped(
-        painter,
-        name,
-        FontId::proportional(13.0),
-        fade(look.label),
-        width,
-    );
+    let name = clipped(painter, name, FontId::proportional(13.0), fade(main), width);
     let folder = clipped(
         painter,
         folder,
         FontId::proportional(11.0),
-        fade(look.label_dim),
+        fade(sub),
         width,
     );
     let height = name.size().y + 1.0 + folder.size().y;
     let top = rect.center().y - height / 2.0;
-    painter.galley(pos2(x, top), name.clone(), look.label);
+    painter.galley(pos2(x, top), name.clone(), fade(main));
     let folder_at = pos2(x, top + name.size().y + 1.0);
     let place = Rect::from_min_size(folder_at, folder.size());
-    painter.galley(folder_at, folder, look.label_dim);
+    painter.galley(folder_at, folder, fade(sub));
     // The whole folder for the screen reader, however much of it fits.
     let said = ui.interact(place, response.id.with("folder"), Sense::hover());
     said.widget_info(|| WidgetInfo::labeled(egui::Role::Label, enabled, folder_text));

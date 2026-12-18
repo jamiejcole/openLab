@@ -19,6 +19,7 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod menu;
 pub mod settings;
 
 pub const APP_NAME: &str = "openLab";
@@ -261,19 +262,14 @@ pub fn row_size(size: RowSize) -> &'static str {
 }
 
 // Menus
-pub const MENU_FILE: &str = "File";
-pub const MENU_EDIT: &str = "Edit";
-pub const MENU_CUES: &str = "Cues";
-pub const MENU_TRANSPORT: &str = "Transport";
-pub const MENU_VIEW: &str = "View";
-pub const OPEN_RECENT: &str = "Open Recent";
 
 pub fn action(action: Action) -> &'static str {
     match action {
         Action::New => "New Workspace",
         Action::Open => "Open...",
-        Action::OpenRecent(_) => OPEN_RECENT,
-        Action::ClearRecent => "Clear List",
+        Action::OpenRecent(_) => menu::OPEN_RECENT,
+        Action::ClearRecent => menu::CLEAR_RECENT,
+        Action::ForgetRecent(_) => LAUNCHER_FORGET,
         Action::Recover => "Recover Autosaves...",
         Action::Find => "Find...",
         Action::FindNext => "Find Next",
@@ -289,6 +285,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Save => "Save",
         Action::SaveAs => "Save As...",
         Action::Settings => "Workspace Settings...",
+        Action::SettingsPage(page) => page.name(),
         Action::Quit => "Exit",
         Action::Undo => "Undo",
         Action::Redo => "Redo",
@@ -323,6 +320,7 @@ pub fn action(action: Action) -> &'static str {
         Action::ToggleSidebar => "Lists and Active Cues",
         Action::ShowLists => "Cue Lists",
         Action::ShowActive => "Active Cues",
+        Action::SwitchSidebar => menu::SIDEBAR_TAB,
         Action::Warnings => "Warnings",
         Action::Log => "Workspace Status",
         Action::SelectCue => "Select Cue...",
@@ -338,6 +336,11 @@ pub fn action(action: Action) -> &'static str {
         Action::ShowMode => "Show Mode",
         Action::OpenGroups => "Open All Groups",
         Action::CloseGroups => "Close All Groups",
+        Action::Launcher => menu::LAUNCHER,
+        Action::Minimize => menu::MINIMIZE,
+        Action::Zoom => menu::ZOOM,
+        Action::FullScreen => menu::ENTER_FULL_SCREEN,
+        Action::BringAllToFront => menu::BRING_ALL,
         Action::Edit(field) => self::field(field),
         Action::EditNotes => NOTES,
         Action::CycleContinue => CONTINUE,
@@ -1806,6 +1809,7 @@ pub const LAUNCHER_OPEN: &str = "Open Workspace";
 pub const LAUNCHER_OPEN_DETAIL: &str = "Choose a saved file";
 pub const LAUNCHER_QLAB_DETAIL: &str = "Bring in a QLab 5 workspace";
 pub const LAUNCHER_RECENT: &str = "Recent Workspaces";
+pub const LAUNCHER_FORGET: &str = "Clear Recent Show";
 pub const LAUNCHER_NO_RECENT: &str = "No recent workspaces";
 pub const LAUNCHER_NO_RECENT_DETAIL: &str = "Workspaces you open or save will be listed here.";
 pub const LAUNCHER_STARTING_DETAIL: &str =

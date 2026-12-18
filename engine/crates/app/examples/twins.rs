@@ -425,13 +425,16 @@ impl<'a> Run<'a> {
         match chord {
             Some((m, k)) => self.s.key(m, k),
             None => {
-                let menu = match action {
-                    Action::Preferences => strings::MENU_FILE,
-                    Action::PasteProperties => strings::MENU_EDIT,
-                    Action::FindMissing | Action::Overrides => words::MENU_TOOLS,
-                    _ => strings::MENU_VIEW,
+                let (menu, item) = match action {
+                    Action::Preferences => (strings::menu::FILE, strings::menu::PREFERENCES),
+                    Action::PasteProperties => {
+                        (strings::menu::EDIT, strings::menu::PASTE_PROPERTIES)
+                    }
+                    Action::FindMissing => (strings::menu::TOOLS, strings::menu::FIND_MISSING),
+                    Action::Overrides => (strings::menu::WINDOW, strings::menu::OVERRIDES),
+                    _ => (strings::menu::VIEW, strings::action(action)),
                 };
-                self.menu(menu, strings::action(action));
+                self.menu(menu, item);
             }
         }
         self.note(format!("act {}", strings::action(action)));
@@ -872,7 +875,7 @@ impl Run<'_> {
         match (step, what) {
             ("focus", "about") => {
                 self.s
-                    .menu(words::MENU_TOOLS, strings::action(Action::About));
+                    .menu(strings::menu::HELP, strings::menu::ABOUT);
                 self.focus = "about".into();
             }
             ("focus", "missing") => {
@@ -884,7 +887,7 @@ impl Run<'_> {
                     .join("../../fixtures/qlab/cue-types/cue-types.qlab5");
                 self.s.picks.borrow_mut().push_back(file);
                 self.s
-                    .menu(strings::MENU_FILE, strings::action(Action::NewFromQlab));
+                    .menu(strings::menu::FILE, strings::menu::NEW_FROM_QLAB);
                 self.s.until("the QLab sheet", |s| s.shows(strings::CANCEL));
             }
             ("click", "qlab-primary") => self.s.key(Modifiers::NONE, Key::Enter),

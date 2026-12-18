@@ -4,6 +4,7 @@
 
 use eframe::egui::{Key, Modifiers};
 
+use super::settings::Page;
 use crate::cues::Field;
 use crate::strings;
 
@@ -13,6 +14,8 @@ pub enum Action {
     Open,
     OpenRecent(usize),
     ClearRecent,
+    /// One recent workspace, from the launcher's row menu.
+    ForgetRecent(usize),
     Recover,
     NewFromQlab,
     Find,
@@ -28,6 +31,8 @@ pub enum Action {
     Save,
     SaveAs,
     Settings,
+    /// Workspace Settings, on this page.
+    SettingsPage(Page),
     Quit,
 
     Undo,
@@ -69,6 +74,8 @@ pub enum Action {
     ToggleSidebar,
     ShowLists,
     ShowActive,
+    /// The sidebar's other tab.
+    SwitchSidebar,
     Warnings,
     Log,
     SelectCue,
@@ -84,6 +91,13 @@ pub enum Action {
     ShowMode,
     OpenGroups,
     CloseGroups,
+
+    /// The launcher, beside the workspaces.
+    Launcher,
+    Minimize,
+    Zoom,
+    FullScreen,
+    BringAllToFront,
 
     Edit(Field),
     EditNotes,
@@ -107,6 +121,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::New, CTRL, Key::N),
     (Action::Open, CTRL, Key::O),
     (Action::Close, CTRL, Key::W),
+    (Action::CloseAll, CTRL_ALT, Key::W),
     (Action::Save, CTRL, Key::S),
     (Action::SaveAs, CTRL_SHIFT, Key::S),
     (Action::Settings, CTRL, Key::Comma),
@@ -117,6 +132,11 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::Delete, CTRL, Key::Backspace),
     (Action::SelectAll, CTRL, Key::A),
     (Action::LoadToTime, CTRL, Key::T),
+    (Action::JumpToTargets, CTRL_ALT, Key::J),
+    (Action::Overrides, CTRL_SHIFT, Key::O),
+    (Action::Launcher, CTRL_SHIFT, Key::Num1),
+    (Action::SwitchSidebar, CTRL_SHIFT, Key::L),
+    (Action::FullScreen, CTRL_SHIFT, Key::F),
     (Action::Renumber, CTRL, Key::R),
     (Action::DeleteNumbers, CTRL, Key::D),
     (Action::ToggleInspector, CTRL, Key::I),
@@ -176,6 +196,7 @@ fn plain(key: Key) -> Key {
     match key {
         Key::OpenCurlyBracket => Key::OpenBracket,
         Key::CloseCurlyBracket => Key::CloseBracket,
+        Key::Exclamationmark => Key::Num1,
         key => key,
     }
 }

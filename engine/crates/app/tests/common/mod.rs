@@ -203,6 +203,11 @@ pub struct Screen {
     handed: mpsc::Sender<Vec<PathBuf>>,
     /// The clipboard, as the system keeps it.
     pub clipboard: String,
+    /// The size the screen is kept at: the app asks the system for other sizes as its window
+    /// changes from the launcher to a workspace, which a picture of it must not follow.
+    size: egui::Vec2,
+    /// What the app asked the system's first window to do, in order.
+    pub commands: Vec<egui::ViewportCommand>,
     /// Frames of device time asked for by every advance so far: a stepped engine renders only
     /// those, so its show time must have reached them.
     asked: u64,
@@ -286,6 +291,8 @@ impl Screen {
             woken,
             handed,
             clipboard: String::new(),
+            size: egui::vec2(look.size[0], look.size[1]),
+            commands: Vec::new(),
             asked: 0,
         };
         screen.until("the engine answers", |s| s.h.state().client.is_connected());
@@ -295,6 +302,20 @@ impl Screen {
     /// One frame, with what the system does for the app after it.
     pub fn frame(&mut self) {
         self.h.step();
+        let asked: Vec<egui::ViewportCommand> = self
+            .h
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|out| out.commands.clone())
+            .unwrap_or_default();
+        if asked
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::InnerSize(_)))
+        {
+            self.h.set_size(self.size);
+        }
+        self.commands.extend(asked);
         for command in &self.h.output().platform_output.commands {
             if let OutputCommand::CopyText(text) = command {
                 self.clipboard.clone_from(text);
@@ -584,6 +605,12 @@ impl Screen {
         self.frame();
     }
 
+    /// Opens a recent workspace in the launcher, by its name: a double click.
+    pub fn open_recent(&mut self, name: &str) {
+        let at = self.at(name).center();
+        self.double_click_at(at);
+    }
+
     pub fn double_click_at(&mut self, at: Pos2) {
         self.click_at(at, Modifiers::NONE);
         self.click_at(at, Modifiers::NONE);
@@ -710,14 +737,22 @@ impl Screen {
 
     /// Chooses a menu's command with the pointer.
     pub fn menu(&mut self, menu: &str, item: &str) {
+        self.menu_path(&[menu, item]);
+    }
+
+    /// Chooses a command in a menu's submenus: each name is clicked in turn, the first being the
+    /// menu itself.
+    pub fn menu_path(&mut self, path: &[&str]) {
+        let (menu, items) = path.split_first().expect("a menu");
         self.click(menu);
-        let at = {
-            let mut found = self.h.query_all_by_label_contains(item);
-            let node = found.next();
-            node.unwrap_or_else(|| panic!("{menu} has no {item}"))
-                .rect()
-        };
-        self.click_at(at.center(), Modifiers::NONE);
+        for item in items {
+            let at = {
+                let mut found = self.h.query_all_by_label_contains(item);
+                let node = found.next();
+                node.unwrap_or_else(|| panic!("{menu} has no {item}")).rect()
+            };
+            self.click_at(at.center(), Modifiers::NONE);
+        }
         self.settle();
     }
 

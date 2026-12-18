@@ -84,6 +84,14 @@ impl Prefs {
         self.save();
     }
 
+    /// Forgets one recent file, the rest stay.
+    pub fn forget(&mut self, at: usize) {
+        if at < self.stored.recent.len() {
+            self.stored.recent.remove(at);
+            self.save();
+        }
+    }
+
     pub fn clear_recent(&mut self) {
         self.stored.recent.clear();
         self.save();

@@ -2,7 +2,7 @@
 
 //! Carries out what the operator asked for.
 
-use eframe::egui::{Context, ViewportCommand};
+use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{HotkeyPhase, Request, TransportAction};
 use openlab_core::{Command, ContinueMode, CueId, CueProperty};
 
@@ -16,6 +16,23 @@ use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, sent, transport};
 use crate::client::{DocKey, Failure};
 use crate::{cues, paste, strings, times};
+
+/// What the window commands of the Window and View menus do to the system's window.
+fn window_command(ctx: &Context, id: ViewportId, action: Action) {
+    let (maximized, fullscreen) = ctx.input_for(id, |i| {
+        let v = i.viewport();
+        (
+            v.maximized.unwrap_or(false),
+            v.fullscreen.unwrap_or(false),
+        )
+    });
+    let command = match action {
+        Action::Minimize => ViewportCommand::Minimized(true),
+        Action::Zoom => ViewportCommand::Maximized(!maximized),
+        _ => ViewportCommand::Fullscreen(!fullscreen),
+    };
+    ctx.send_viewport_cmd_to(id, command);
+}
 
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
@@ -510,10 +527,31 @@ impl App {
                 return;
             }
             Action::ClearRecent => return self.prefs.clear_recent(),
+            Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
             Action::NewFromQlab => return self.new_from_qlab(),
             Action::Panic => return self.client.panic(),
             Action::Preferences => return self.preferences.open(ctx, key),
+            Action::Launcher => {
+                self.launcher_open = true;
+                return;
+            }
+            Action::Minimize | Action::Zoom | Action::FullScreen => {
+                let id = key.map_or(ViewportId::ROOT, |k| self.viewport_of(k));
+                return window_command(ctx, id, action);
+            }
+            Action::BringAllToFront => {
+                // The window the command came from last, so it is the front one.
+                for at in (0..self.windows.len()).rev() {
+                    let id = self.viewport(at);
+                    ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+                }
+                if let Some(key) = key {
+                    self.focus(ctx, key);
+                }
+                return;
+            }
             Action::Quit | Action::CloseAll => {
                 let keys: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
                 for key in keys {
@@ -678,13 +716,14 @@ impl App {
             }),
             Action::ToggleToolbox => self.layout(key, |l| l.toolbox = !l.toolbox),
             Action::ToggleSidebar => self.layout(key, |l| l.sidebar = !l.sidebar),
-            Action::ShowLists | Action::ShowActive => {
+            Action::ShowLists | Action::ShowActive | Action::SwitchSidebar => {
                 self.layout(key, |l| l.sidebar = true);
                 if let Some(window) = self.window_mut(key) {
-                    window.sidebar_tab = if action == Action::ShowLists {
-                        SidebarTab::Lists
-                    } else {
-                        SidebarTab::Active
+                    window.sidebar_tab = match (action, window.sidebar_tab) {
+                        (Action::ShowLists, _) | (Action::SwitchSidebar, SidebarTab::Active) => {
+                            SidebarTab::Lists
+                        }
+                        _ => SidebarTab::Active,
                     };
                 }
             }
@@ -725,6 +764,10 @@ impl App {
                 }
                 Action::About => window.about_open = true,
                 Action::Settings => window.settings.open_in_front(&mut window.settings_open),
+                Action::SettingsPage(page) => {
+                    window.settings_page = page;
+                    window.settings.open_in_front(&mut window.settings_open);
+                }
                 Action::Overrides => {
                     window.settings.overrides_open = !window.settings.overrides_open
                 }

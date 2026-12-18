@@ -521,6 +521,9 @@ pub const MIN_SIZE: egui::Vec2 = vec2(800.0, 521.0 + MENU_BAR);
 /// The inner size a workspace window asks for when it has none of its own: the macOS app's
 /// 1200 by 800, and the menu bar.
 pub const DEFAULT_SIZE: egui::Vec2 = vec2(1200.0, 800.0 + MENU_BAR);
+/// The launcher's own window: the macOS app's default size and its least.
+pub const LAUNCHER_SIZE: egui::Vec2 = vec2(640.0, 400.0);
+pub const LAUNCHER_LEAST: egui::Vec2 = vec2(560.0, 380.0);
 /// The sidebar: its width when shown and the least a drag leaves it, the macOS app's.
 pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const SIDEBAR_LEAST: f32 = 250.0;

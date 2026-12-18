@@ -128,7 +128,7 @@ fn ctrl_comma_twice_leaves_settings_open_and_in_front() {
     s.settle();
     assert!(s.window().settings_open);
     // Another window comes over it.
-    s.menu(strings::MENU_VIEW, strings::action(Action::Warnings));
+    s.menu(strings::menu::VIEW, strings::action(Action::Warnings));
     let settings_layer = egui::LayerId::new(
         egui::Order::Middle,
         egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings))),
@@ -496,7 +496,7 @@ fn a_cue_template_gives_new_cues_its_values() {
     // A new Fade cue starts from it.
     s.click(words::DONE);
     s.settle();
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("fade")));
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("fade"));
     s.until("the cue", |s| {
         s.store().workspace().cue_lists[0].cues.len() == 1
     });
@@ -640,7 +640,7 @@ fn settings_go_to_a_file_and_come_back_from_it() {
 #[test]
 fn preferences_show_what_the_engine_keeps_and_change_it() {
     let mut s = Screen::workspace();
-    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
     s.until("the values", |s| {
         s.shows(words::AUTOSAVE_AFTER) && !s.shows(words::ASKING)
     });
@@ -676,21 +676,21 @@ fn preferences_show_what_the_engine_keeps_and_change_it() {
 #[test]
 fn preferences_opened_from_two_workspaces_is_one_window() {
     let mut s = Screen::workspace();
-    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
     s.until("the values", |s| s.shows(words::AUTOSAVE_AFTER));
     s.key(CTRL, Key::N);
     s.until("the second workspace", |s| s.h.state().windows().len() == 2);
     s.settle();
     // The second window's File menu, then its Preferences.
     let file =
-        s.h.query_all_by_label(strings::MENU_FILE)
+        s.h.query_all_by_label(strings::menu::FILE)
             .nth(1)
             .expect("the second window's menu")
             .rect()
             .center();
     s.click_at(file, NONE);
     let item =
-        s.h.query_all_by_label_contains(strings::action(Action::Preferences))
+        s.h.query_all_by_label_contains(strings::menu::PREFERENCES)
             .last()
             .expect("its Preferences item")
             .rect()
@@ -731,7 +731,7 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             .iter()
             .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
     });
-    s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
+    s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
     assert!(s.shows(&words::missing_count(1)));
     s.picks.borrow_mut().push_back(found.clone());
     s.click(strings::MISSING_CHOOSE);
@@ -758,7 +758,7 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
     for kind in ["network", "timecode"] {
-        s.menu(strings::MENU_CUES, strings::action(Action::Add(kind)));
+        s.menu(strings::menu::CUES, &strings::menu::new_cue(kind));
         s.settle();
     }
     let cues = &s.store().workspace().cue_lists[0].cues;
@@ -772,7 +772,7 @@ fn output_overrides_stop_network_cues_sending_until_switched_back() {
     };
     assert_eq!(marked(&s), 0);
     assert!(!s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
-    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     let status = |s: &Screen| {
         s.store()
             .status
@@ -823,7 +823,7 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
 #[test]
 fn copy_media_says_why_a_never_saved_workspace_cannot() {
     let mut s = Screen::workspace();
-    s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
+    s.menu_path(&[strings::menu::FILE, strings::menu::SHOW_FILES, strings::menu::COPY_MEDIA]);
     s.until("the refusal", |s| s.window().settings.problem.is_some());
 }
 
@@ -849,7 +849,7 @@ fn copy_media_brings_a_file_from_outside_the_show_folder_in_and_points_the_cue_a
     s.key(CTRL | Modifiers::SHIFT, Key::S);
     s.until("the save", |s| s.store().document.path.is_some());
 
-    s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
+    s.menu_path(&[strings::menu::FILE, strings::menu::SHOW_FILES, strings::menu::COPY_MEDIA]);
     s.until("the report", |s| {
         s.store().copied.as_ref().is_some_and(|r| r.copied == 1)
     });
@@ -1311,7 +1311,7 @@ fn midi_capture_a_control_row() {
 fn midi_log_rows() {
     let mut s = Screen::workspace();
     s.plug(KEYS, false);
-    s.menu(strings::MENU_VIEW, strings::action(Action::Log));
+    s.menu(strings::menu::WINDOW, strings::menu::STATUS);
     s.click(strings::STATUS_LOGS);
     // Nothing is logged while the box is off.
     s.play(KEYS, &[0x90, 60, 64]);
@@ -1397,7 +1397,7 @@ fn midi_overrides() {
     s.settle();
     let revision = s.store().revision();
 
-    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| {
         m.voice_output_disabled
     });
@@ -1466,8 +1466,8 @@ fn warning_row(s: &Screen, words: &str) -> Option<eframe::egui::Rect> {
 #[test]
 fn workspace_status_lists_a_broken_cue_and_hides_it() {
     let mut s = Screen::workspace();
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("audio")));
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("audio"));
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
     s.until("two cues", |s| {
         s.store().workspace().cue_lists[0].cues.len() == 2
     });
@@ -1502,7 +1502,7 @@ fn workspace_status_lists_a_broken_cue_and_hides_it() {
 #[test]
 fn the_logs_page_searches_and_empties() {
     let mut s = Screen::workspace();
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
     s.key(CTRL_SHIFT, Key::W);
     s.click(strings::STATUS_LOGS);
     s.until("a record", |s| !s.store().log.is_empty());
@@ -1559,7 +1559,7 @@ fn the_info_page_shows_and_copies_the_workspace_id() {
 #[test]
 fn about_opens_from_the_tools_menu_and_esc_closes_it() {
     let mut s = Screen::workspace();
-    s.menu(words::MENU_TOOLS, strings::action(Action::About));
+    s.menu(strings::menu::HELP, strings::menu::ABOUT);
     s.until("the About window", |s| s.window().about_open);
     assert!(s.shows(strings::ABOUT_DESCRIPTION));
     assert!(s.shows(&strings::about_version(env!("CARGO_PKG_VERSION"))));

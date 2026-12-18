@@ -44,7 +44,6 @@ fn main() {
 /// Workspace Settings' pages, the patch and stage editors, Preferences and the Tools windows.
 fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     use openlab_app::strings::{self, settings as words};
-    use openlab_app::ui::actions::Action;
     let look = Look {
         size: [1280.0, 800.0],
         theme,
@@ -121,12 +120,12 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.click(words::EDIT);
     shot(&mut s, "stage-editor");
     s.key(Modifiers::COMMAND, Key::Comma);
-    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
     s.until("the preferences", |s| !s.shows(words::ASKING));
     shot(&mut s, "preferences");
-    s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
+    s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
     shot(&mut s, "missing");
-    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     shot(&mut s, "overrides");
     s.key(Modifiers::COMMAND, Key::F);
     s.type_text("over");
