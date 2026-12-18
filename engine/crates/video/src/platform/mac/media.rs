@@ -12,7 +12,10 @@ use objc2_av_foundation::{
     AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetTrack, AVMediaTypeVideo,
     AVURLAsset,
 };
-use objc2_core_foundation::{CFRetained, CFString, CFURL, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFBoolean, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString, CFType, CFURL, CGPoint,
+    CGRect, CGSize,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapInfo, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
@@ -26,7 +29,10 @@ use objc2_core_video::{
     kCVImageBufferAlphaChannelModeKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
-use objc2_image_io::CGImageSource;
+use objc2_image_io::{
+    CGImageSource, kCGImagePropertyOrientation, kCGImageSourceCreateThumbnailFromImageAlways,
+    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
+};
 
 use crate::hap::{self, Variant};
 use crate::platform::pictures::{Frame, Source, hap_variant, picture_size};
@@ -45,15 +51,71 @@ pub fn premultiply(px: &mut [u8]) {
     }
 }
 
-/// Decodes a still (PNG, JPEG, TIFF) into BGRA pixels.
+/// The still's orientation tag (EXIF, or a TIFF's own), 1 to 8; 1 (as stored) when it has none
+/// or a value outside that range.
+pub fn orientation(source: &CGImageSource) -> u16 {
+    // SAFETY: ImageIO's property key is a constant string for the life of the process; the
+    // dictionary is only read, and its value (a number when present) is read as a 32-bit int.
+    unsafe {
+        let Some(props) = source.properties_at_index(0, None) else {
+            return 1;
+        };
+        let key: *const CFString = kCGImagePropertyOrientation;
+        let value = props.value(key.cast::<c_void>());
+        if value.is_null() {
+            return 1;
+        }
+        let number = &*value.cast::<CFNumber>();
+        let mut tag = 0i32;
+        let read = number.value(CFNumberType::SInt32Type, (&raw mut tag).cast::<c_void>());
+        u16::try_from(tag)
+            .ok()
+            .filter(|t| read && (1..=8).contains(t))
+            .unwrap_or(1)
+    }
+}
+
+/// The first image of `source` turned the way up its orientation tag says (its stored size is
+/// `side` pixels on its longer edge, so nothing is scaled).
+pub fn upright(source: &CGImageSource, side: usize) -> Option<CFRetained<CGImage>> {
+    let side = CFNumber::new_i64(i64::try_from(side).ok()?);
+    let yes = CFBoolean::new(true);
+    // SAFETY: ImageIO's option keys, constant strings for the life of the process.
+    let keys: [&CFString; 3] = unsafe {
+        [
+            kCGImageSourceCreateThumbnailFromImageAlways,
+            kCGImageSourceThumbnailMaxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform,
+        ]
+    };
+    let values: [&CFType; 3] = [yes, &side, yes];
+    let options = CFDictionary::from_slices(&keys, &values);
+    // SAFETY: the options are the keys ImageIO documents with values of their types.
+    unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }
+}
+
+/// Decodes a still (PNG, JPEG, TIFF) into BGRA pixels, turned upright as its tag says.
 fn still_frame(file: &str) -> Result<Frame, String> {
     let url = CFURL::from_file_path(file).ok_or("the path cannot be read")?;
     // SAFETY: ImageIO reads the file; every result is checked before use. The image is
     // decoded lazily: nothing of its size is allocated until it is drawn below.
     let image = unsafe {
-        CGImageSource::with_url(&url, None)
-            .and_then(|s| s.image_at_index(0, None))
-            .ok_or("the image cannot be decoded")?
+        let source = CGImageSource::with_url(&url, None).ok_or("the image cannot be decoded")?;
+        let stored = source
+            .image_at_index(0, None)
+            .ok_or("the image cannot be decoded")?;
+        if orientation(&source) == 1 {
+            stored
+        } else {
+            // Turning decodes the whole picture, so its stored size is checked first.
+            let (w, h) = (
+                CGImage::width(Some(&stored)),
+                CGImage::height(Some(&stored)),
+            );
+            picture_size(w, h)?;
+            let side = w.max(h);
+            upright(&source, side).ok_or("the image cannot be decoded")?
+        }
     };
     let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
     let size = picture_size(w, h)?;
@@ -393,5 +455,67 @@ mod tests {
                 255, 128, 0, 255, 128, 128, 128, 128, 0, 0, 64, 64, 0, 0, 0, 0
             ]
         );
+    }
+
+    /// A still tagged on its side is probed with its sides changed over and drawn upright, a
+    /// mirrored one drawn mirrored, an untagged one as stored; PNG, JPEG and TIFF alike.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_tagged_still_too_large_is_refused_before_it_is_turned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.png");
+        super::super::testmedia::make(&["huge-png-6".into(), path.to_str().unwrap().into()])
+            .unwrap();
+        let Err(refused) = still_frame(path.to_str().unwrap()) else {
+            panic!("a picture over the limit was decoded");
+        };
+        // The stored size, not the turned one: nothing was decoded to turn it.
+        assert!(refused.contains("16384 x 8192"), "{refused}");
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_tagged_still_is_probed_and_drawn_the_way_up_its_tag_says() {
+        use openlab_core::video_probe::ProbeReport;
+        let dir = tempfile::tempdir().unwrap();
+        let make = |kind: &str, name: &str| {
+            let path = dir.path().join(name);
+            super::super::testmedia::make(&[kind.into(), path.to_str().unwrap().into()]).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        // (red, yellow) as the pixel at (x, y) of the drawn frame is seen.
+        let at = |f: &Frame, x: usize, y: usize| {
+            let i = y * f.stride + x * 4;
+            (f.pixels[i + 2], f.pixels[i + 1], f.pixels[i])
+        };
+        let red = |p: (u8, u8, u8)| p.0 > 200 && p.1 < 60 && p.2 < 60;
+        let yellow = |p: (u8, u8, u8)| p.0 > 200 && p.1 > 200 && p.2 < 60;
+        for format in ["jpeg", "tiff", "png"] {
+            let probed = |file: &str| match super::super::probe::probe(std::path::Path::new(file)) {
+                ProbeReport::Still { width, height, .. } => (width, height),
+                other => panic!("{format}: {other:?}"),
+            };
+            let plain = make(&format!("tagged-{format}-1"), &format!("p.{format}"));
+            let side = make(&format!("tagged-{format}-6"), &format!("s.{format}"));
+            let mirror = make(&format!("tagged-{format}-2"), &format!("m.{format}"));
+            assert_eq!(probed(&plain), (400, 100), "{format}");
+            assert_eq!(probed(&side), (100, 400), "{format}");
+            let f = still_frame(&plain).unwrap();
+            assert_eq!(f.size, (400, 100), "{format}");
+            assert!(
+                red(at(&f, 10, 50)) && yellow(at(&f, 390, 50)),
+                "{format}: as stored"
+            );
+            let f = still_frame(&side).unwrap();
+            assert_eq!(f.size, (100, 400), "{format}");
+            assert!(red(at(&f, 50, 10)), "{format}: red at the top");
+            assert!(yellow(at(&f, 50, 390)), "{format}: yellow below");
+            let f = still_frame(&mirror).unwrap();
+            assert_eq!(f.size, (400, 100), "{format}");
+            assert!(
+                yellow(at(&f, 10, 50)) && red(at(&f, 390, 50)),
+                "{format}: mirrored"
+            );
+        }
     }
 }

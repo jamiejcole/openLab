@@ -97,7 +97,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("openlab-mac-mask-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let huge = dir.join("huge.png");
-        super::super::testmedia::huge_png(&huge).unwrap();
+        super::super::testmedia::huge_png(&huge, None).unwrap();
         let why = decode(huge.to_str().unwrap(), (64, 32)).unwrap_err();
         assert!(why.starts_with("the image is 16384 x 8192 pixels"), "{why}");
         // Four colour bands (red, green, blue, yellow), read at a tenth of their size: each
