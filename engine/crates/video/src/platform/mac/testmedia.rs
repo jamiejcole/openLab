@@ -22,7 +22,7 @@ use objc2_av_foundation::{
     AVVideoCodecTypeAppleProRes422Proxy, AVVideoCodecTypeAppleProRes4444, AVVideoCodecTypeH264,
     AVVideoCodecTypeHEVC, AVVideoEncoderSpecificationKey, AVVideoHeightKey, AVVideoWidthKey,
 };
-use objc2_core_foundation::{CFData, CFRetained, CFString, CFURL};
+use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL};
 use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
 };
@@ -33,7 +33,7 @@ use objc2_core_video::{
     kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL};
-use objc2_image_io::CGImageDestination;
+use objc2_image_io::{CGImageDestination, kCGImagePropertyOrientation};
 
 use crate::card;
 use crate::platform::testspec::{
@@ -467,15 +467,28 @@ fn pixel_buffer(bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>, String> {
 
 pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
     if kind == "huge-png" {
-        return huge_png(path);
+        return huge_png(path, None);
     }
-    let uti = match kind {
+    // `huge-png-6`: the same, with orientation tag 6.
+    if kind == "huge-png-6" {
+        return huge_png(path, Some(6));
+    }
+    // `tagged-jpeg-6`: four bands left to right (400 x 100 as stored) with orientation tag 6.
+    let tagged = kind.strip_prefix("tagged-").and_then(|r| {
+        let (format, tag) = r.split_once('-')?;
+        Some((format, tag.parse::<i64>().ok()?))
+    });
+    let uti = match tagged.map_or(kind, |(format, _)| format) {
         "png" | "wide-png" | "tall-png" | "alpha-png" | "tiny-png" => "public.png",
         "jpeg" => "public.jpeg",
         "tiff" => "public.tiff",
         _ => return Err(format!("unknown still format {kind}")),
     };
-    let (width, height, rgba) = still_pixels(kind);
+    let (width, height, rgba) = if tagged.is_some() {
+        super::super::testspec::bands(400, 100, false)
+    } else {
+        still_pixels(kind)
+    };
     let text = path.to_str().ok_or("path is not Unicode")?;
     let url = CFURL::from_file_path(text).ok_or("bad path")?;
     let data = CFData::from_bytes(&rgba);
@@ -499,7 +512,16 @@ pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
         .ok_or("no image")?;
         let destination = CGImageDestination::with_url(&url, &CFString::from_str(uti), 1, None)
             .ok_or("no image destination")?;
-        destination.add_image(&image, None);
+        match tagged {
+            Some((_, tag)) => {
+                let tag = CFNumber::new_i64(tag);
+                let keys: [&CFString; 1] = [kCGImagePropertyOrientation];
+                let values: [&CFType; 1] = [&tag];
+                let properties = CFDictionary::from_slices(&keys, &values);
+                destination.add_image(&image, Some(properties.as_opaque()));
+            }
+            None => destination.add_image(&image, None),
+        }
         if !destination.finalize() {
             return Err("the image was not written".into());
         }
@@ -507,8 +529,8 @@ pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A black one-bit grey PNG of 16384 x 8192 pixels.
-pub(super) fn huge_png(path: &Path) -> Result<(), String> {
+/// A black one-bit grey PNG of 16384 x 8192 pixels, with an orientation tag if one is given.
+pub(super) fn huge_png(path: &Path, tag: Option<i64>) -> Result<(), String> {
     const W: usize = 16384;
     const H: usize = 8192;
     let text = path.to_str().ok_or("path is not Unicode")?;
@@ -536,7 +558,16 @@ pub(super) fn huge_png(path: &Path) -> Result<(), String> {
         let destination =
             CGImageDestination::with_url(&url, &CFString::from_str("public.png"), 1, None)
                 .ok_or("no image destination")?;
-        destination.add_image(&image, None);
+        match tag {
+            Some(tag) => {
+                let tag = CFNumber::new_i64(tag);
+                let keys: [&CFString; 1] = [kCGImagePropertyOrientation];
+                let values: [&CFType; 1] = [&tag];
+                let properties = CFDictionary::from_slices(&keys, &values);
+                destination.add_image(&image, Some(properties.as_opaque()));
+            }
+            None => destination.add_image(&image, None),
+        }
         if !destination.finalize() {
             return Err("the image was not written".into());
         }
