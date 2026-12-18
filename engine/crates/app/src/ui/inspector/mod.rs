@@ -872,7 +872,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let tab = view.win.inspector.tab;
     if tab.fills() {
-        Frame::new().inner_margin(TAB_MARGIN).show(ui, |ui| {
+        // A Geometry tab's columns and preview run to the tab's edges.
+        let edges = matches!(tab, Tab::Geometry | Tab::FadeGeometry);
+        let margin = if edges { Margin::ZERO } else { TAB_MARGIN };
+        Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match tab {
                 Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
