@@ -1168,10 +1168,13 @@ mod tool_shots {
                 "shot" => {
                     let want = SIZES.with(|m| m.borrow().get(&which).copied());
                     // The inspector's window opens at a size made from the workspace window's,
-                    // as the Mac's does.
-                    let own_size = which.tool == Tool::Inspector;
-                    if want.is_none() && !own_size {
-                        let size = which.tool.spec().size;
+                    // as the Mac's does: that size, not the room the workspace window leaves it.
+                    if want.is_none() {
+                        let size = if which.tool == Tool::Inspector {
+                            self.s.window().inspector.popped_size()
+                        } else {
+                            which.tool.spec().size
+                        };
                         SIZES.with(|m| m.borrow_mut().insert(which, size));
                         let got = resize(&mut self.s, which, size);
                         self.note(format!("sized {which:?} to {size:?}: {got:?}"));

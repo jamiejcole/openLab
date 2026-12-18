@@ -364,6 +364,11 @@ impl State {
         self.popped = popped;
     }
 
+    /// The size the popped-out window opens at.
+    pub fn popped_size(&self) -> egui::Vec2 {
+        self.popped_size
+    }
+
     pub fn open(&mut self, tab: Tab) {
         self.tab = tab;
         self.chosen.insert(self.kind, tab);
