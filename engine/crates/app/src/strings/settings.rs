@@ -375,24 +375,129 @@ pub fn template_field(name: &str) -> String {
 }
 
 // Video
-pub const STAGES_NOTE: &str = "The stages cues are drawn on. Edit lays out a stage's regions; Monitor shows it in a window of its own.";
-pub const ROUTES_NOTE: &str =
-    "The outputs a stage's regions are shown through, and the display each is on here.";
+pub const VIDEO_NOTE_OUTPUTS: &str =
+    "A stage is a picture Video cues are drawn on; its regions go to output routes.";
+pub const VIDEO_NOTE_ROUTING: &str = "Output routes take the regions of stages to displays.";
+pub const VIDEO_NOTE_DEVICES: &str = "The displays connected to this computer.";
+pub const NO_STAGES: &str = "No stages.";
+pub const NO_ROUTES: &str = "No output routes.";
+pub const NO_DISPLAYS_ROW: &str = "No displays.";
+pub const COL_RESOLUTION: &str = "Resolution";
+pub const COL_DESTINATIONS: &str = "Destinations";
+pub const COL_LAYOUT: &str = "Layout";
+pub const COL_GUIDES: &str = "Guides";
+pub const COL_RATE: &str = "Refresh rate";
+pub const NOT_ROUTED: &str = "Not routed";
+pub const ADD_EMPTY_STAGE: &str = "Empty Stage";
+pub const ADD_STAGE_ON_ROUTE: &str = "Stage on an output route:";
+pub const ADD_ROUTE_ON: &str = "On a display:";
+pub const ADD_ROUTE_NONE: &str = "With no display";
+pub const DISPLAYS_SETTINGS: &str = "Displays Settings\u{2026}";
+pub const DISPLAYS_SETTINGS_TIP: &str = "Open this computer's display settings";
+pub const MONITOR_TIP: &str =
+    "Open a monitor window: a live copy of this stage's picture, whether or not a display shows it";
+pub const GUIDES_VISIBLE: &str = "Visible";
+pub const GUIDES_TIP: &str =
+    "Draw this route's outline, centre lines and name over its display, to line up a projector";
+pub const GUIDE_COLOUR_TIP: &str = "The colour this route's guides are drawn in";
+pub const LAYOUT_TIP: &str =
+    "The whole display, or the part of it this route is shown on (a display splitter's output)";
+pub const LAYOUT_FULL: &str = "Full";
+pub const LAYOUT_HORIZONTAL: &str = "Horizontal";
+pub const LAYOUT_VERTICAL: &str = "Vertical";
+pub const ROUTE_DISPLAY_MISSING: &str =
+    "Its display is not connected: this output is not shown until it is.";
+
+/// A field of the stage editor's stage settings.
+pub fn stage_field(column: &str) -> String {
+    format!("Stage {column}")
+}
+
+pub fn route_failed(reason: &str) -> String {
+    format!("Cannot be shown: {reason}")
+}
+
+pub fn displays_settings_failed(error: &str) -> String {
+    format!("The display settings did not open: {error}")
+}
+
+/// A pixel size, "1920 × 1080".
+pub fn pixel_size(width: u32, height: u32) -> String {
+    format!("{width} \u{d7} {height}")
+}
+
+pub fn refresh_rate(fps: u32) -> String {
+    format!("{fps} fps")
+}
+
+pub fn device_number(number: usize) -> String {
+    format!("Device {number}:")
+}
+
+pub fn display_absent(name: &str) -> String {
+    format!("{name} (not connected)")
+}
+
+pub fn edit_named(name: &str) -> String {
+    format!("Edit \u{201c}{name}\u{201d}")
+}
+
+pub fn remove_named(name: &str) -> String {
+    format!("Remove {name}")
+}
+
+pub fn monitor_of(name: &str) -> String {
+    format!("{name}, open monitor window")
+}
+
+pub fn drag_to_move(name: &str) -> String {
+    format!("Drag to move \u{201c}{name}\u{201d}")
+}
+
+pub fn guide_colour_of(name: &str) -> String {
+    format!("Guide colour of \u{201c}{name}\u{201d}")
+}
+
+/// A layout's words: "Full", or the layout and the part, "2 wide · 1".
+pub fn layout_title(part: Option<openlab_core::Partial>) -> String {
+    match part {
+        None => LAYOUT_FULL.to_owned(),
+        Some(p) => format!(
+            "{} \u{b7} {}",
+            layout_name(p.columns, p.rows),
+            u16::from(p.index) + 1
+        ),
+    }
+}
+
+/// "2 wide", "3 high" or "2 × 2" (columns by rows).
+pub fn layout_name(columns: u8, rows: u8) -> String {
+    if rows == 1 {
+        format!("{columns} wide")
+    } else if columns == 1 {
+        format!("{rows} high")
+    } else {
+        format!("{columns} \u{d7} {rows}")
+    }
+}
+
+pub fn layout_rows(rows: u8) -> String {
+    format!("{rows} rows")
+}
+
+pub fn layout_part(index: u8) -> String {
+    format!("Part {}", u16::from(index) + 1)
+}
 pub const STAGE_NAME: &str = "Stage";
 pub const ROUTE_NAME: &str = "Output";
 pub const NEW_STAGE: &str = "New Stage";
-pub const NEW_ROUTE: &str = "New Output";
+pub const NEW_ROUTE: &str = "Add Output Route";
 pub const COL_LAYER: &str = "Layer";
 pub const KEEP_BLACK: &str = "Black between cues";
 pub const MONITOR: &str = "Monitor";
-pub const GUIDES: &str = "Guides";
-pub const COL_ROTATION: &str = "Turn";
-pub const COL_SCALING: &str = "Fit";
-pub const COL_WARP: &str = "Warp";
 pub const REAR: &str = "Rear";
 pub const COL_DISPLAY: &str = "Display";
 pub const NO_DISPLAY: &str = "No display";
-pub const NO_DISPLAYS: &str = "No display is listed yet: video output may not be running here.";
 
 pub fn scaling(scaling: RouteScaling) -> &'static str {
     match scaling {

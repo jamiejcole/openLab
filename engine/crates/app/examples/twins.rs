@@ -450,6 +450,12 @@ impl<'a> Run<'a> {
                 self.click_first(&words::patch_edit_for(&first.unwrap_or_default()));
                 self.note("click Edit".into());
             }
+            // A Windows-only step: the first thing drawn with this name.
+            label if label.starts_with("label:") => {
+                let label = &label["label:".len()..];
+                self.click_first(label);
+                self.note(format!("click {label}"));
+            }
             _ => self.skip(step, "no counterpart for this control"),
         }
     }

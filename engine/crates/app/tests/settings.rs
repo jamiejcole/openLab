@@ -482,20 +482,40 @@ fn a_cue_template_gives_new_cues_its_values() {
 fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
     let routes = s.store().workspace().routes.len();
+    // A route on no display, its size set under its row once Edit is on.
     s.click(words::NEW_ROUTE);
     s.settle();
-    assert_eq!(s.store().workspace().routes.len(), routes + 1);
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| {
+        s.store().workspace().routes.len() == routes + 1
+    });
+    let field = words::row_field(words::COL_DISPLAY, routes);
+    let display = s.h.get_by_label(&field);
+    assert_eq!(
+        display.accesskit_node().value().as_deref(),
+        Some(words::NO_DISPLAY)
+    );
+    let route = s.store().workspace().routes[routes].name.clone();
+    s.click(&words::edit_named(&route));
+    s.settle();
     typed(&mut s, &words::row_field(words::COL_WIDTH, routes), "1280");
     assert_eq!(s.store().workspace().routes[routes].width, 1280);
+    assert!(s.shows(&words::pixel_size(1280, 1080)));
 
+    // An empty stage opens in the stage editor, which holds its size and layer.
     go_to(&mut s, words::PAGE_VIDEO);
     s.settle();
     let stages = s.store().workspace().stages.len();
     s.click(words::NEW_STAGE);
     s.settle();
-    assert_eq!(s.store().workspace().stages.len(), stages + 1);
-    click_nth(&mut s, words::EDIT, stages);
+    s.click(words::ADD_EMPTY_STAGE);
+    s.until("the stage", |s| {
+        s.store().workspace().stages.len() == stages + 1
+    });
     let name = s.store().workspace().stages[stages].name.clone();
+    assert!(s.shows(&words::pixel_size(1920, 1080)));
+    typed(&mut s, &words::stage_field(words::COL_LAYER), "3");
+    assert_eq!(s.store().workspace().stages[stages].layer, 3);
     assert!(s.shows(&words::stage_editor_title(&name)));
     let stage = |s: &Screen| s.store().workspace().stages[stages].clone();
     let regions = stage(&s).regions.len();

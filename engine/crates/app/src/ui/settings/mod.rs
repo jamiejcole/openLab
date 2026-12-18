@@ -178,6 +178,10 @@ pub struct State {
     pub osc_state: Option<OscState>,
     pub displays: Option<Vec<Display>>,
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
+    /// The output route whose settings show under its row (its Edit button is on).
+    route_editing: Option<openlab_core::RouteId>,
+    /// A stage just added, whose editor opens once the engine has it.
+    stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
     pub problem: Option<String>,
     pub import: Option<transfer::Import>,
