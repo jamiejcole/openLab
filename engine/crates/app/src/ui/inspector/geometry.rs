@@ -586,8 +586,10 @@ fn draw_text(
     if let Some(back) = style.background.as_deref() {
         painter.rect_filled(rect, 0, super::text::colour(back));
     }
+    // The lines are drawn into the picture, so nothing of them shows past its frame.
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let ink = super::text::colour(&style.text_colour);
-    let font = super::text::face(&style.font, size);
+    let font = super::text::face(painter.ctx(), &style.font, size);
     #[allow(clippy::cast_possible_truncation)]
     let line = (style.font_size * 1.2 * style.line_spacing) as f32 * scale;
     let mut top = rect.top();

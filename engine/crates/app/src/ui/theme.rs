@@ -34,7 +34,7 @@ fn font_files() -> Vec<PathBuf> {
 }
 
 /// Whether the bytes start as a font file does: epaint panics on anything else.
-fn is_font(bytes: &[u8]) -> bool {
+pub(crate) fn is_font(bytes: &[u8]) -> bool {
     matches!(
         bytes.get(..4),
         Some([0, 1, 0, 0] | b"true" | b"OTTO" | b"ttcf")
@@ -163,6 +163,7 @@ pub fn install(ctx: &egui::Context) -> bool {
     fonts
         .families
         .insert(FontFamily::Name(DISPLAY.into()), display);
+    super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {
         ctx.set_visuals_of(theme, visuals(&Look::of(theme == Theme::Dark)));
