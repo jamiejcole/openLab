@@ -51,11 +51,44 @@ pub fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(DISPLAY.into()))
 }
 
+/// The families of the system font's semibold and bold weights, as AppKit's
+/// `.semibold` and `.bold` (titles, headings, a summary). Where the system lacks the weight's
+/// file they are the regular face.
+pub const SEMIBOLD: &str = "semibold";
+pub const BOLD: &str = "bold";
+
+/// Text in the semibold weight.
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Text in the bold weight.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// The files of the heavier weights on Windows: Segoe UI Semibold and Bold. On macOS the
+/// system font is one variable file, whose weight is set instead.
+fn weight_files() -> [(&'static str, PathBuf); 2] {
+    let windows = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
+    [
+        (SEMIBOLD, windows.join("Fonts").join("seguisb.ttf")),
+        (BOLD, windows.join("Fonts").join("segoeuib.ttf")),
+    ]
+}
+
+/// The weight axis's value for each heavier family: AppKit's semibold and bold.
+fn weight_of(family: &str) -> f32 {
+    if family == BOLD { 700.0 } else { 590.0 }
+}
+
 /// Loads the system's fonts. False: none could be read, and egui has nothing to draw with.
 pub fn install(ctx: &egui::Context) -> bool {
     let mut fonts = FontDefinitions::empty();
     let mut names = Vec::new();
     let mut display = Vec::new();
+    // Each heavier family's own faces, first in its list, before the regular ones.
+    let mut heavier: Vec<(&str, Vec<String>)> = vec![(SEMIBOLD, Vec::new()), (BOLD, Vec::new())];
     for file in font_files() {
         if let Ok(bytes) = std::fs::read(&file)
             && is_font(&bytes)
@@ -75,6 +108,20 @@ pub fn install(ctx: &egui::Context) -> bool {
                     .font_data
                     .insert(large.clone(), Arc::new(data.clone().tweak(cut(22.0))));
                 display.push(large);
+                for (family, faces) in &mut heavier {
+                    let weighted = egui::FontTweak {
+                        coords: egui::epaint::text::VariationCoords::new([
+                            (b"opsz", 17.0),
+                            (b"wght", weight_of(family)),
+                        ]),
+                        ..Default::default()
+                    };
+                    let face = format!("{name} {family}");
+                    fonts
+                        .font_data
+                        .insert(face.clone(), Arc::new(data.clone().tweak(weighted)));
+                    faces.push(face);
+                }
                 fonts
                     .font_data
                     .insert(name.clone(), Arc::new(data.tweak(cut(17.0))));
@@ -87,6 +134,28 @@ pub fn install(ctx: &egui::Context) -> bool {
     }
     if names.is_empty() {
         return false;
+    }
+    if cfg!(windows) {
+        for ((family, faces), (_, file)) in heavier.iter_mut().zip(weight_files()) {
+            match std::fs::read(&file) {
+                Ok(bytes) if is_font(&bytes) => {
+                    let face = file.to_string_lossy().into_owned();
+                    fonts
+                        .font_data
+                        .insert(face.clone(), Arc::new(FontData::from_owned(bytes)));
+                    faces.push(face);
+                }
+                _ => crate::applog::log(&format!(
+                    "font: no {family} face at {}; drawn in the regular weight",
+                    file.display()
+                )),
+            }
+        }
+    }
+    for (family, faces) in heavier {
+        let mut list = faces;
+        list.extend(names.iter().cloned());
+        fonts.families.insert(FontFamily::Name(family.into()), list);
     }
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.insert(family, names.clone());
@@ -325,4 +394,38 @@ pub fn cue_colour(colour: CueColor) -> Option<Color32> {
         CueColor::Pink => rgb(246, 148, 186),
         CueColor::Grey => rgb(142, 146, 152),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each heavier weight is a family text can be laid out in, and on a system with the
+    /// weight's face it is drawn wider than the regular one.
+    #[test]
+    fn semibold_and_bold_resolve() {
+        let ctx = egui::Context::default();
+        if !install(&ctx) {
+            // No system font to read here: nothing can be drawn, and that is said, not passed.
+            panic!("no system font could be read");
+        }
+        let mut widths = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for font in [FontId::proportional(13.0), semibold(13.0), bold(13.0)] {
+                let galley = ui.painter().layout_no_wrap(
+                    "Workspace Status".to_owned(),
+                    font,
+                    Color32::WHITE,
+                );
+                widths.push(galley.size().x);
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(widths.len(), 3);
+        assert!(widths.iter().all(|w| *w > 50.0), "{widths:?}");
+        assert!(
+            widths[1] > widths[0] && widths[2] > widths[1],
+            "semibold and bold are drawn heavier: {widths:?}"
+        );
+    }
 }

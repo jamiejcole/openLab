@@ -470,43 +470,12 @@ pub fn not_found(count: usize) -> String {
     format!("Not found: {count}.")
 }
 
-// Pre-Show Check, overrides and copying media
-pub const PRESHOW_TITLE: &str = "Pre-Show Check";
-pub const PRESHOW_OK: &str = "Nothing is wrong.";
-pub const PRESHOW_CUES: &str = "Cues that cannot play";
-pub const PRESHOW_MEDIA: &str = "Files";
-pub const PRESHOW_PATCHES: &str = "Audio patches";
-pub const PRESHOW_NETWORK: &str = "Network destinations";
-pub const PRESHOW_SYSTEM: &str = "This computer";
-pub const CHECK_AGAIN: &str = "Check Again";
+// Overrides and copying media
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
 pub const OVERRIDE_NETWORK: &str = "Network cues send nothing";
 pub const OVERRIDE_TIMECODE: &str = "Timecode cues send nothing";
 pub const OVERRIDES_NOTE: &str =
     "For every open workspace, until switched back or openLab starts again. Cues still run.";
-pub const COPY_TITLE: &str = "Copy Media";
-pub const COPY_STARTING: &str = "Starting\u{2026}";
-
-pub fn preshow_total(total: u64) -> String {
-    if total == 1 {
-        "1 thing needs looking at.".to_owned()
-    } else {
-        format!("{total} things need looking at.")
-    }
-}
-
-pub fn preshow_media(path: &str, cues: usize) -> String {
-    format!("{path} ({cues} cues)")
-}
-
-pub fn preshow_target(name: Option<&str>, host: Option<&str>, port: Option<u16>) -> String {
-    let at = match (host, port) {
-        (Some(host), Some(port)) => format!(" ({host}:{port})"),
-        (Some(host), None) => format!(" ({host})"),
-        _ => String::new(),
-    };
-    format!("{}{at} cannot be reached.", name.unwrap_or("A destination"))
-}
 
 pub fn copying(cues: usize) -> String {
     format!("Copying the files of {cues} cues\u{2026}")

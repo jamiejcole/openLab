@@ -124,15 +124,6 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
     s.until("the preferences", |s| !s.shows(words::ASKING));
     shot(&mut s, "preferences");
-    s.menu(words::MENU_TOOLS, strings::action(Action::PreshowCheck));
-    s.until("the report", |s| {
-        s.window()
-            .settings
-            .preshow
-            .as_ref()
-            .is_some_and(Option::is_some)
-    });
-    shot(&mut s, "preshow");
     s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
     shot(&mut s, "missing");
     s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));

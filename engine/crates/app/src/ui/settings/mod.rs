@@ -132,10 +132,7 @@ pub struct State {
     pub machine: Option<Machine>,
     /// Find Missing Files is open.
     pub missing: Option<crate::ui::missing_files::State>,
-    /// The Pre-Show Check is open: its report, once answered.
-    pub preshow: Option<Option<Box<openlab_core::protocol::PreshowReport>>>,
     pub overrides_open: bool,
-    pub copy_open: bool,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.

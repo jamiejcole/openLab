@@ -105,11 +105,10 @@ pub struct Window {
     pub drag: Option<Vec<CueId>>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
+    /// The workspace status window is open; `status` is what it keeps.
     pub warnings_open: bool,
-    pub log_open: bool,
-    pub log_problems_only: bool,
-    /// The log's newest records are on their way.
-    pub log_asked: bool,
+    pub status: super::status::State,
+    pub about_open: bool,
     pub settings_open: bool,
     pub settings_page: settings::Page,
     /// The settings window's pages and the little windows of its tools.
@@ -164,9 +163,8 @@ impl Window {
             drag: None,
             dropped: Vec::new(),
             warnings_open: false,
-            log_open: false,
-            log_problems_only: false,
-            log_asked: false,
+            status: super::status::State::default(),
+            about_open: false,
             settings_open: false,
             settings_page: settings::Page::default(),
             settings: settings::State::default(),
@@ -447,8 +445,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
         .frame(Frame::new().fill(look.row))
         .show(ui, |ui| cue_list::show(ui, view));
 
-    super::warnings::window(ui.ctx(), view);
-    super::log::window(ui.ctx(), view);
+    super::status::window(ui.ctx(), view);
+    super::about::window(ui.ctx(), view);
     settings::window(ui.ctx(), view);
     super::preferences::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);

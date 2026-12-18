@@ -206,9 +206,7 @@ impl<'a> Run<'a> {
                 let menu = match action {
                     Action::Preferences => strings::MENU_FILE,
                     Action::PasteProperties => strings::MENU_EDIT,
-                    Action::FindMissing | Action::PreshowCheck | Action::Overrides => {
-                        words::MENU_TOOLS
-                    }
+                    Action::FindMissing | Action::Overrides => words::MENU_TOOLS,
                     _ => strings::MENU_VIEW,
                 };
                 self.menu(menu, strings::action(action));

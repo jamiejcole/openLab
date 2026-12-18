@@ -4,6 +4,7 @@
 //! the operator asks for is collected while drawing ([`window::Do`]) and carried out after it.
 //! Nothing is drawn before the engine says it is so.
 
+mod about;
 pub mod actions;
 mod alarm;
 pub mod controls;
@@ -33,6 +34,7 @@ pub mod sent;
 pub mod settings;
 mod show_tools;
 mod sidebar;
+pub mod status;
 pub mod svg;
 pub mod theme;
 pub mod tool_window;

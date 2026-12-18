@@ -503,21 +503,6 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
 }
 
 #[test]
-fn the_pre_show_check_lists_what_is_wrong() {
-    let mut s = Screen::workspace();
-    s.menu(words::MENU_TOOLS, strings::action(Action::PreshowCheck));
-    s.until("the report", |s| {
-        s.window().settings.preshow.clone().flatten().is_some()
-    });
-    let report = s.window().settings.preshow.clone().flatten().unwrap();
-    if report.ok {
-        assert!(s.shows(words::PRESHOW_OK));
-    } else {
-        assert!(s.shows(&words::preshow_total(report.summary.total)));
-    }
-}
-
-#[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
     for kind in ["network", "timecode"] {
@@ -588,7 +573,6 @@ fn copy_media_says_why_a_never_saved_workspace_cannot() {
     let mut s = Screen::workspace();
     s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
     s.until("the refusal", |s| s.window().settings.problem.is_some());
-    assert!(s.shows(words::COPY_TITLE));
 }
 
 #[test]
@@ -617,7 +601,6 @@ fn copy_media_brings_a_file_from_outside_the_show_folder_in_and_points_the_cue_a
     s.until("the report", |s| {
         s.store().copied.as_ref().is_some_and(|r| r.copied == 1)
     });
-    assert!(s.shows(&words::copy_report(1, 0, 0)));
     assert!(s.window().settings.problem.is_none());
     // The cue now names a file inside the folder, whose bytes are the original's.
     let now = media(&s);
@@ -1065,6 +1048,7 @@ fn midi_log_rows() {
     let mut s = Screen::workspace();
     s.plug(KEYS, false);
     s.menu(strings::MENU_VIEW, strings::action(Action::Log));
+    s.click(strings::STATUS_LOGS);
     // Nothing is logged while the box is off.
     s.play(KEYS, &[0x90, 60, 64]);
     quiet(&mut s);

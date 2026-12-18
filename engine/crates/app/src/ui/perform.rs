@@ -583,7 +583,7 @@ impl App {
                 self.finish_typing(ctx, key);
                 self.client.tell(key, Request::SetShowMode { on });
             }
-            Action::CopyMedia | Action::PreshowCheck => {
+            Action::CopyMedia => {
                 let mut out = Vec::new();
                 if let (Some(doc), Some(window)) = (
                     self.client.doc(key),
@@ -598,11 +598,7 @@ impl App {
                         recent: &[],
                         now: 0.0,
                     };
-                    if action == Action::CopyMedia {
-                        super::show_tools::start_copy(&mut view);
-                    } else {
-                        super::show_tools::check(&mut view);
-                    }
+                    super::show_tools::start_copy(&mut view);
                 }
                 self.carry_out(ctx, key, out);
             }
@@ -717,8 +713,10 @@ impl App {
                     let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
                     window.selection.set_all(&all);
                 }
-                Action::Warnings => window.warnings_open = !window.warnings_open,
-                Action::Log => window.log_open = !window.log_open,
+                Action::Warnings | Action::Log => {
+                    super::status::open(window, super::status::Page::Warnings);
+                }
+                Action::About => window.about_open = true,
                 Action::Settings => window.settings_open = !window.settings_open,
                 Action::Preferences => window.settings.preferences_open = true,
                 Action::Overrides => {

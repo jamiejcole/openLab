@@ -693,8 +693,12 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
         s.store().workspace().cue_lists.len() == 2
     });
     assert!(s.window().list != s.store().workspace().cue_lists[0].id);
-    s.menu(strings::MENU_VIEW, "Log");
-    s.until("the log", |s| s.window().log_open);
+    s.menu(
+        strings::MENU_VIEW,
+        strings::action(openlab_app::ui::actions::Action::Log),
+    );
+    s.until("the status window", |s| s.window().warnings_open);
+    s.click(strings::STATUS_LOGS);
     s.settle();
     assert!(!s.shows(strings::LOG_EMPTY));
 }
