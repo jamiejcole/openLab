@@ -521,7 +521,12 @@ impl App {
                 question,
                 recording,
             };
-            keys::take(&ctx, Some(doc), place)
+            // Windows drawn inside this one share its input: a list window clicked last has the keys.
+            if ctx.embed_viewports() && window.keys_in.is_some() {
+                Vec::new()
+            } else {
+                keys::take(&ctx, Some(doc), place)
+            }
         };
         self.carry_out(&ctx, key, out);
         for press in presses {

@@ -36,6 +36,12 @@ impl App {
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
+                Do::ActIn(id, action) => self.in_list_window(ctx, key, id, |app, ctx, key| {
+                    app.act(ctx, Some(key), action);
+                }),
+                Do::PressIn(id, press) => self.in_list_window(ctx, key, id, |app, ctx, key| {
+                    app.press(ctx, key, press);
+                }),
                 Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
                 Do::Settings(command) => {
                     let held = sent::whole(&command).then(|| command.clone());
@@ -93,6 +99,42 @@ impl App {
     fn say(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
+        }
+    }
+
+    /// Carries out something a list window asked for, on its own selection and list: they stand
+    /// in for the workspace window's while it is done, so it is done by the same code.
+    fn in_list_window(
+        &mut self,
+        ctx: &Context,
+        key: DocKey,
+        id: u64,
+        then: impl FnOnce(&mut Self, &Context, DocKey),
+    ) {
+        let waiting = self
+            .window_mut(key)
+            .map(|w| std::mem::take(&mut w.select_when_made))
+            .unwrap_or_default();
+        self.trade_list_window(key, id);
+        then(self, ctx, key);
+        self.trade_list_window(key, id);
+        if let Some(window) = self.window_mut(key) {
+            let made = std::mem::replace(&mut window.select_when_made, waiting);
+            if let Some(lw) = window.list_windows.iter_mut().find(|l| l.id == id)
+                && !made.is_empty()
+            {
+                lw.select_when_made = made;
+            }
+        }
+    }
+
+    fn trade_list_window(&mut self, key: DocKey, id: u64) {
+        if let Some(window) = self.window_mut(key) {
+            let mut all = std::mem::take(&mut window.list_windows);
+            if let Some(lw) = all.iter_mut().find(|l| l.id == id) {
+                lw.trade(window);
+            }
+            window.list_windows = all;
         }
     }
 

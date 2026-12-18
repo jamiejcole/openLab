@@ -11,6 +11,7 @@ use openlab_core::{ContinueMode, CueId, CueListId, CueProperty};
 
 use super::controls::{self, Size};
 use super::cue_list;
+use super::keys::{self, Place};
 use super::tool_window::{self, Tool, Which};
 use super::window::{CellEdit, Do, View, Window};
 use crate::rows::{Rows, Selection};
@@ -38,6 +39,8 @@ pub struct ListWindow {
     /// A playhead move this window asked for, and when: until the engine shows it (or a second
     /// passes) the selection does not follow an earlier move, which would undo the choice.
     asked: Option<(CueId, f64)>,
+    /// Cues a command from this window is making: they are selected here once they exist.
+    pub select_when_made: Vec<CueId>,
 }
 
 /// How long a playhead move asked for holds the following back at most.
@@ -58,12 +61,13 @@ impl ListWindow {
             elapsed: [true; 3],
             seen_head: None,
             asked: None,
+            select_when_made: Vec::new(),
         }
     }
 
     /// Trades what the list keeps with the workspace window's, so the list is drawn by the same
     /// code; done again, it trades them back.
-    fn trade(&mut self, win: &mut Window) {
+    pub(super) fn trade(&mut self, win: &mut Window) {
         std::mem::swap(&mut self.list, &mut win.list);
         std::mem::swap(&mut self.rows, &mut win.rows);
         std::mem::swap(&mut self.selection, &mut win.selection);
@@ -76,6 +80,23 @@ impl ListWindow {
 
     pub fn selection(&self) -> &Selection {
         &self.selection
+    }
+
+    fn select_made(&mut self, store: &crate::store::Store) {
+        if !self.select_when_made.is_empty()
+            && self
+                .select_when_made
+                .iter()
+                .all(|id| store.cue(*id).is_some())
+        {
+            let made = std::mem::take(&mut self.select_when_made);
+            for id in &made {
+                self.rows.reveal(store, *id);
+            }
+            self.rows.update(store, self.list);
+            self.selection.set_all(&made);
+            self.scroll_to = made.last().copied();
+        }
     }
 
     /// With the playhead locked to the selection, the selection goes where the list's playhead
@@ -115,6 +136,7 @@ impl ListWindow {
 /// list is gone.
 pub fn windows(ctx: &Context, view: &mut View<'_>) {
     let mut all = std::mem::take(&mut view.win.list_windows);
+    let mut pressed_in = false;
     all.retain(|w| view.doc.store.list(w.list).is_some());
     for lw in &mut all {
         let mut open = true;
@@ -124,6 +146,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         lw.rows.update(&view.doc.store, lw.list);
         lw.selection.keep_existing(&view.doc.store);
         lw.follow(&view.doc.store, view.now);
+        lw.select_made(&view.doc.store);
         if lw
             .editing
             .as_ref()
@@ -132,20 +155,50 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
             lw.editing = None;
         }
         tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
-            contents(ui, view, lw);
+            pressed_in |= contents(ui, view, lw);
         });
         if !open {
             lw.id = 0;
         }
     }
     all.retain(|w| w.id != 0);
+    // A press anywhere else gives the keys back to the workspace window.
+    let pressed = ctx.input(|i| i.pointer.any_pressed());
+    if pressed && !pressed_in {
+        view.win.keys_in = None;
+    }
+    if view
+        .win
+        .keys_in
+        .is_some_and(|id| !all.iter().any(|w| w.id == id))
+    {
+        view.win.keys_in = None;
+    }
     // Windows opened while these were drawn are kept too.
     all.append(&mut view.win.list_windows);
     view.win.list_windows = all;
 }
 
-fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
+/// Draws one list window. Whether a press went into it.
+fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
     let look = view.look;
+    let pressed = ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
+    // A window of its own has its own input and takes its keys. Windows drawn inside the
+    // workspace window share its input: the one last clicked has the keys.
+    if pressed {
+        view.win.keys_in = Some(lw.id);
+    }
+    if !ui.ctx().embed_viewports() || view.win.keys_in == Some(lw.id) {
+        let place = Place {
+            typing: ui.ctx().text_edit_focused(),
+            list: true,
+            question: false,
+            recording: false,
+        };
+        for press in keys::take(ui.ctx(), Some(view.doc), place) {
+            view.out.push(Do::PressIn(lw.id, press));
+        }
+    }
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     Panel::bottom(("list-window-footer", lw.id))
         .frame(egui::Frame::new().fill(look.window))
@@ -170,6 +223,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             settle(view, lw, before);
         },
     );
+    pressed
 }
 
 /// What the list asked for that is about the workspace window's selection is made about this
@@ -192,8 +246,8 @@ fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
                         }]));
                 }
             }
-            // Acts on the workspace window's selection: none reach here from a list window.
-            Do::Act(_) => {}
+            // A command from the list's menu or keys is about this window's selection.
+            Do::Act(action) => view.out.push(Do::ActIn(lw.id, action)),
             other => view.out.push(other),
         }
     }

@@ -1626,18 +1626,7 @@ fn the_launchers_recent_selection_opens_with_return_and_a_double_click_and_one_i
     assert_eq!(selected(&s), ["beta"]);
     // The row's menu forgets that recent workspace and no other.
     let at = s.at("beta").center();
-    s.h.event(Event::PointerMoved(at));
-    s.frame();
-    for pressed in [true, false] {
-        s.h.event(Event::PointerButton {
-            pos: at,
-            button: eframe::egui::PointerButton::Secondary,
-            pressed,
-            modifiers: NONE,
-        });
-        s.frame();
-    }
-    s.frame();
+    s.right_click_at(at);
     s.click(strings::LAUNCHER_FORGET);
     s.settle();
     assert!(!s.shows("beta"));
@@ -1650,4 +1639,53 @@ fn the_launchers_recent_selection_opens_with_return_and_a_double_click_and_one_i
         s.store().document.path.as_deref().map(std::path::Path::new),
         Some(files[0].as_path())
     );
+}
+
+/// What the list window's row menu and keys do is about its own selection, as the workspace
+/// window's are about its own: here the list window has every cue chosen while the workspace
+/// window follows only the playhead.
+#[test]
+fn a_list_windows_row_menu_and_keys_act_on_its_own_selection() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0, 5.0, 5.0]);
+    let ids: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    let names: Vec<String> = ids
+        .iter()
+        .map(|id| openlab_app::cues::title(s.store(), s.store().cue(*id).unwrap()))
+        .collect();
+    s.click_at(s.row(&names[0]).center(), NONE);
+    s.settle();
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    let in_window = |s: &Screen, i: usize| all_at(s, &names[i])[1].center();
+    s.click_at(in_window(&s, 1), NONE);
+    s.settle();
+    s.click_at(in_window(&s, 2), SHIFT);
+    s.until("the playhead", |s| {
+        s.store().playhead(s.window().list) == Some(ids[2])
+    });
+    s.settle();
+    assert_eq!(s.selected(), [names[2].clone()]);
+
+    // Select All, by its key, in the list window: its cues are all chosen, the workspace's not.
+    s.key(CTRL, Key::A);
+    let theirs = s.window().list_windows[0].selection();
+    assert!(ids.iter().all(|id| theirs.contains(*id)));
+    assert_eq!(s.selected(), [names[2].clone()], "the workspace window's");
+
+    // Delete, from the row's menu there, takes every chosen cue.
+    s.right_click_at(in_window(&s, 3));
+    s.click(strings::action(Action::Delete));
+    s.until("the cues are gone", |s| s.row_names().is_empty());
+
+    // Clicked in the workspace window, the keys are its own again: Select All there.
+    s.add_waits(&[5.0, 5.0]);
+    let first = all_at(&s, &names[0])[0];
+    s.click_at(pos2(first.left() + 100.0, first.center().y), NONE);
+    s.settle();
+    s.key(CTRL, Key::A);
+    assert_eq!(s.selected().len(), 2);
+    assert!(s.window().list_windows[0].selection().len() < 2);
 }

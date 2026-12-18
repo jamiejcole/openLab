@@ -621,6 +621,22 @@ impl Screen {
         }
     }
 
+    /// A press and release of the secondary button: a row's menu comes up.
+    pub fn right_click_at(&mut self, at: Pos2) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        for pressed in [true, false] {
+            self.h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.frame();
+        }
+        self.frame();
+    }
+
     /// Opens a recent workspace in the launcher, by its name: a double click.
     pub fn open_recent(&mut self, name: &str) {
         let at = self.at(name).center();

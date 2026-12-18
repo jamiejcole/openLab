@@ -1393,10 +1393,7 @@ fn press(
             view.act(Action::CycleContinue);
         }
     }
-    // The row's menu acts on the workspace window's selection, so a list window has none.
-    if !view.win.in_list_window {
-        response.context_menu(|ui| row_menu(ui, view, editable));
-    }
+    response.context_menu(|ui| row_menu(ui, view, editable));
 }
 
 use super::window::Window;

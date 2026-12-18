@@ -23,6 +23,10 @@ use openlab_core::protocol::TransportAction;
 /// What a part of the window asks for. Carried out after the frame is drawn, in order.
 pub enum Do {
     Act(Action),
+    /// A command from a list window: it acts on that window's selection and list.
+    ActIn(u64, Action),
+    /// A key pressed in a list window.
+    PressIn(u64, super::keys::Press),
     /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
     /// undo step.
     Edit(Command, Option<String>),
@@ -92,6 +96,9 @@ pub struct Window {
     list_windows_made: u64,
     /// The list being drawn is a list window's: what acts on the selection is left out.
     pub in_list_window: bool,
+    /// The list window that has the keys while windows share one input (the one last clicked),
+    /// none when the workspace window has them.
+    pub keys_in: Option<u64>,
     /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
     pub sidebar_open: std::collections::HashSet<CueListId>,
     pub inspector: inspector::State,
@@ -167,6 +174,7 @@ impl Window {
             list_windows: Vec::new(),
             list_windows_made: 0,
             in_list_window: false,
+            keys_in: None,
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.
