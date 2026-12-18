@@ -798,7 +798,7 @@ fn a_file_found_twice_asks_which_one_and_relinks_the_one_chosen() {
     let pick =
         s.h.query_all_by_label(words::FOUND_PICK)
             .map(|n| n.rect())
-            .min_by(|a, b| a.width().total_cmp(&b.width()))
+            .min_by(|a, b| a.height().total_cmp(&b.height()))
             .unwrap();
     s.click_at(pick.center(), Modifiers::NONE);
     s.until("the sheet again", |s| s.shows(words::FOUND_USE));

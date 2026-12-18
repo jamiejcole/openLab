@@ -129,9 +129,10 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
     let doc = view.doc;
     let store = &doc.store;
     let name = |id: CueId| {
-        store
-            .cue(id)
-            .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
+        store.cue(id).map_or_else(
+            || strings::CUE_GONE.to_owned(),
+            |c| super::warnings::cue_title(store, c),
+        )
     };
     let missing = missing(view);
     let mut closed = false;
@@ -322,6 +323,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
                     cell.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         open = Button::new(button)
                             .size(Size::Small)
+                            .width(Button::new(button).size(Size::Small).fitting(ui).x + 14.0)
                             .bezel(Bezel::Inline)
                             .show(ui)
                             .clicked();
@@ -463,7 +465,7 @@ impl super::App {
             let title = self.client.doc(key).map_or_else(String::new, |doc| {
                 doc.store.cue(cue).map_or_else(
                     || strings::CUE_GONE.to_owned(),
-                    |c| cues::title(&doc.store, c),
+                    |c| super::warnings::cue_title(&doc.store, c),
                 )
             });
             let choice = Choice::new(cue, &title, &files, folder.as_deref(), 0);

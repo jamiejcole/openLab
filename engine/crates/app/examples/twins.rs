@@ -79,6 +79,11 @@ impl<'a> Run<'a> {
             }
             show => {
                 let file = open_copy(&mut s, show, base, plan);
+                // The demo show's media is missing unless the scenario brings it: its warning
+                // comes once the engine has looked.
+                if show == "Demo" && plan["media"].is_null() {
+                    s.until("the missing file", |s| s.store().broken().next().is_some());
+                }
                 writeln!(log, "show {show} from {}", file.display()).unwrap();
             }
         }
@@ -132,6 +137,7 @@ impl<'a> Run<'a> {
                 "double_click",
                 "drag",
                 "engine",
+                "find_missing_files",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -196,6 +202,22 @@ impl<'a> Run<'a> {
                 Some("redo") => self.act(Action::Redo),
                 _ => self.skip(step, "no such command here"),
             },
+            "find_missing_files" => {
+                let folder = step["folder"].as_str().unwrap_or("found");
+                let dir = self.s.dir.path().join(folder);
+                for file in value.as_array().cloned().unwrap_or_default() {
+                    let path = dir.join(file.as_str().unwrap_or("x.wav"));
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    wav(&path, 1.0);
+                }
+                self.act(Action::FindMissing);
+                self.s
+                    .until("a missing file", |s| !s.shows(words::NOTHING_MISSING));
+                self.s.picks.borrow_mut().push_back(dir);
+                self.s.click(strings::MISSING_CHOOSE);
+                self.s.settle();
+                self.focus = "missing".into();
+            }
             "paste_properties" => {
                 let number = value.as_str().unwrap_or("");
                 self.select(&Value::String(number.into()));
@@ -439,6 +461,7 @@ impl<'a> Run<'a> {
             Action::Undo => Some((Modifiers::COMMAND, Key::Z)),
             Action::Redo => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)),
             Action::SelectCue => Some((Modifiers::COMMAND, Key::J)),
+            Action::MovePlayheadToCue => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::J)),
             Action::Find => Some((Modifiers::COMMAND, Key::F)),
             _ => None,
         };
@@ -909,8 +932,46 @@ impl Run<'_> {
                     .menu(strings::menu::FILE, strings::menu::NEW_FROM_QLAB);
                 self.s.until("the QLab sheet", |s| s.shows(strings::CANCEL));
             }
+            ("focus", "sheet" | "qlab-notes") => {}
+            ("click", "qlab-create") => {
+                self.s.click(words::QLAB_CREATE);
+                self.s.settle();
+            }
             ("click", "qlab-primary") => self.s.key(Modifiers::NONE, Key::Enter),
-            ("cue_prompt", "select") => self.act(Action::SelectCue),
+            ("cue_prompt", which) => {
+                // The Mac's runner puts the sheet before away first.
+                if self.s.shows(strings::SELECT_PROMPT) {
+                    self.s.key(Modifiers::NONE, Key::Escape);
+                    self.s.settle();
+                }
+                let action = if which == "move" {
+                    Action::MovePlayheadToCue
+                } else {
+                    Action::SelectCue
+                };
+                self.act(action);
+            }
+            ("click", "missing-file-choice-use") => {
+                self.s.click(words::FOUND_USE);
+                self.s.settle();
+            }
+            ("click", "missing-file-choice-skip") => {
+                self.s.click(words::FOUND_SKIP);
+                self.s.settle();
+            }
+            ("click", "missing-file-choice-list") => {
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label_contains("gone")
+                    .chain(self.s.h.query_all_by_label_contains("o.wav"))
+                    .next()
+                    .map(|n| n.rect().center());
+                if let Some(at) = at {
+                    self.s.click_at(at, Modifiers::NONE);
+                    self.s.settle();
+                }
+            }
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.
             ("delete_list", name) => {

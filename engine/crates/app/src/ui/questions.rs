@@ -357,7 +357,7 @@ fn title(kind: &Kind) -> String {
         Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
         Kind::MissingFile(_) => strings::settings::MISSING_TITLE.to_owned(),
         Kind::PasteProperties { source, count, .. } => {
-            strings::paste_title(&source.display_name(), *count)
+            strings::paste_title(&paste_label(source), *count)
         }
     }
 }
@@ -490,11 +490,13 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         let available = playhead.is_some();
         let take = Button::new(strings::PROMPT_PLAYHEAD).width(PROMPT_FIELD);
         let size = take.fitting(ui);
-        ui.allocate_ui_with_layout(egui::vec2(width, size.y), right, |ui| {
+        // "or" at the leading edge and the button after it, as the Mac's row.
+        let left = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(width, size.y), left, |ui| {
+            ui.label(egui::RichText::new(strings::PROMPT_OR).color(look.label));
             let pressed = ui
                 .add_enabled_ui(available, |ui| take.show(ui).clicked())
                 .inner;
-            ui.label(egui::RichText::new(strings::PROMPT_OR).color(look.label));
             if pressed || (available && ui.input(|i| i.modifiers.command && i.key_pressed(Key::P)))
             {
                 reply = Some(Reply::Playhead);
@@ -619,7 +621,7 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
                 paste_row(
                     ui,
                     backing,
-                    row.response.rect,
+                    egui::Rect::from_min_size(row.response.rect.min, egui::vec2(row_width, 20.0)),
                     here,
                     highlighted,
                     moved,
@@ -654,7 +656,10 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
                     paste_row(
                         ui,
                         backing,
-                        row.response.rect,
+                        egui::Rect::from_min_size(
+                            row.response.rect.min,
+                            egui::vec2(row_width, 20.0),
+                        ),
                         here,
                         highlighted,
                         moved,
@@ -679,13 +684,12 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
         egui::vec2(PASTE_SIDE, list_height),
     );
     quick_sets(ui, side, ticked, &visible, previous, default, &look);
-    let any = !ticked.is_empty();
     ui.add_space(14.0);
     let right = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(egui::vec2(width, button_height), right, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let paste = ui
-            .add_enabled_ui(any, |ui| {
+            .add_enabled_ui(true, |ui| {
                 Button::new(strings::PASTE_APPLY)
                     .default_button(true)
                     .width(PASTE_BUTTON)
@@ -705,7 +709,7 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
             *reply = Some(Reply::No);
         }
     });
-    if enter && any {
+    if enter {
         *reply = Some(Reply::Yes);
     }
 }
@@ -969,4 +973,23 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
+}
+
+/// The copied cue as the paste sheet's title names it: number and name, then cut in the middle to
+/// 60 characters (WorkspaceWindowController.shortened).
+fn paste_label(source: &Cue) -> String {
+    let number = source.number.as_deref().filter(|n| !n.is_empty());
+    let name = source.display_name();
+    let whole = match number {
+        Some(number) => format!("{number} \u{b7} {name}"),
+        None => name.to_string(),
+    };
+    let chars: Vec<char> = whole.chars().collect();
+    if chars.len() <= 60 {
+        return whole;
+    }
+    let mut out: String = chars.iter().take(29).collect();
+    out.push('\u{2026}');
+    out.extend(chars.iter().skip(chars.len() - 30));
+    out
 }

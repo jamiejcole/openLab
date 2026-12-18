@@ -172,6 +172,8 @@ pub fn show(
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(&mut rows, |ui| {
+                // Rows follow one another with no gap, as the table's.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, path) in recent.iter().take(MOST).enumerate() {
                     let response = recent_row(ui, &look, path, i == at);
                     if response.clicked() || response.secondary_clicked() {
