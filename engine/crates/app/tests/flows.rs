@@ -446,12 +446,15 @@ fn a_held_hotkey_plays_its_cue_until_the_key_is_let_go() {
             .rect();
     s.click_at(pick.center(), NONE);
     let stop = strings::second_trigger(openlab_core::SecondTrigger::Stop);
-    // The pop-up's item, not the toolbar's button of the same name: the pop-up is drawn last.
+    // The pop-up's item, not the toolbar's button of the same name: the one by the pop-up.
     let item =
         s.h.get_all_by_role_and_label(Role::Button, stop)
-            .last()
-            .unwrap()
-            .rect();
+            .map(|n| n.rect())
+            .min_by(|a, b| {
+                let d = |r: &eframe::egui::Rect| r.center().distance(pick.center());
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap();
     s.click_at(item.center(), NONE);
     s.click(strings::SECOND_ON_RELEASE);
     s.settle();
@@ -669,6 +672,10 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     s.add_waits(&[30.0]);
     s.key(NONE, Key::Space);
     s.advance(1.0);
+    // The sidebar starts hidden, as on the Mac: the footer's button shows it.
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
     s.click(&strings::active_tab(1));
     assert!(s.shows(strings::PANIC_CUE));
     s.click(&format!("{}: 1 \u{b7} cue 1", strings::PAUSE));
@@ -910,4 +917,64 @@ fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again(
     s.settle();
     s.click("Time & Loops");
     assert_eq!(field_text(&s, "Playback rate"), "1.5");
+}
+
+/// The window's parts share its room as the Mac's do: the sidebar starts hidden; shown, it is
+/// 280 points wide and stops above the inspector, which spans the window and is 320 points high;
+/// as the window grows both keep their size and the list takes the rest.
+#[test]
+fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows() {
+    use openlab_app::ui::window::{DEFAULT_SIZE, INSPECTOR_HEIGHT, SIDEBAR_WIDTH};
+    let look = Look {
+        size: DEFAULT_SIZE.into(),
+        ..Look::default()
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[5.0]);
+    assert!(!s.shows(strings::NEW_LIST), "the sidebar starts hidden");
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let measure = |s: &Screen| {
+        let list = s.at(strings::NEW_LIST);
+        let tab = s.at("Basics");
+        (list, tab)
+    };
+    let (new_list, basics) = measure(&s);
+    let width = s.h.ctx.content_rect().width();
+    let height = s.h.ctx.content_rect().height();
+    // The sidebar's New List button stands in its bottom-left corner, above the inspector.
+    assert!(
+        (width - new_list.left() - SIDEBAR_WIDTH).abs() < 16.0,
+        "{new_list:?}"
+    );
+    assert!(
+        new_list.bottom() < basics.top(),
+        "the sidebar stops above the inspector"
+    );
+    // The inspector's tabs are its top row.
+    let inspector_top = basics.top();
+    let footer = height - s.at(&strings::cue_count(1, 1)).top();
+    let inspector = height - footer - inspector_top;
+    assert!(
+        (inspector - INSPECTOR_HEIGHT).abs() < 12.0,
+        "inspector {inspector}"
+    );
+
+    s.h.set_size(eframe::egui::vec2(1920.0, 1108.0));
+    s.frame();
+    s.frame();
+    let (grown_list, grown_basics) = measure(&s);
+    let grown_width = s.h.ctx.content_rect().width();
+    let grown_height = s.h.ctx.content_rect().height();
+    assert!(
+        ((grown_width - grown_list.left()) - (width - new_list.left())).abs() < 1.0,
+        "the sidebar keeps its width"
+    );
+    assert!(
+        ((grown_height - grown_basics.top()) - (height - basics.top())).abs() < 1.0,
+        "the inspector keeps its height"
+    );
 }

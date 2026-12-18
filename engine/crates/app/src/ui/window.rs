@@ -382,11 +382,31 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
         .frame(bar.inner_margin(Margin::symmetric(8, 4)))
         .show(ui, |ui| footer::show(ui, view));
 
+    // Little windows open over all but the menu bar, footer and GO area, inspector included.
+    let whole = ui.available_rect_before_wrap();
+    // As on the Mac the inspector spans the window under the list and the sidebar, keeps its
+    // height as the window grows and leaves the list its least height.
+    if !show_mode && view.win.layout.inspector {
+        let room = ui.available_height();
+        let most = (room - ABOVE_LIST - LIST_LEAST_HEIGHT).max(INSPECTOR_LEAST);
+        Panel::bottom("inspector")
+            .resizable(true)
+            .default_size(INSPECTOR_HEIGHT.min(most))
+            .size_range(INSPECTOR_LEAST..=most)
+            .frame(plain)
+            .show(ui, |ui| {
+                // A panel is as high as what is in it: kept where it was dragged to.
+                ui.set_min_size(ui.available_size());
+                inspector::show(ui, view);
+            });
+    }
+    // The sidebar keeps its width as the window grows; the list takes the rest.
     if view.win.layout.sidebar {
+        let most = (ui.available_width() - LIST_LEAST_WIDTH).max(SIDEBAR_LEAST);
         Panel::right("sidebar")
             .resizable(true)
-            .default_size(250.0)
-            .size_range(200.0..=420.0)
+            .default_size(SIDEBAR_WIDTH.min(most))
+            .size_range(SIDEBAR_LEAST..=most)
             .frame(plain)
             .show(ui, |ui| sidebar::show(ui, view));
     }
@@ -394,7 +414,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
         .frame(plain.inner_margin(Margin::symmetric(8, 8)))
         .show_separator_line(false)
         .show(ui, |ui| masthead::show(ui, view));
-    view.win.below_go = ui.available_rect_before_wrap();
+    view.win.below_go = egui::Rect::from_min_max(
+        egui::pos2(whole.left(), ui.available_rect_before_wrap().top()),
+        whole.max,
+    );
     if show_mode {
         view.win.find.close();
     }
@@ -416,19 +439,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
                 bottom: 8,
             }))
             .show(ui, |ui| toolbar::show(ui, view));
-    }
-    if !show_mode && view.win.layout.inspector {
-        let room = ui.available_height();
-        Panel::bottom("inspector")
-            .resizable(true)
-            .default_size((room * 0.48).clamp(180.0, 330.0))
-            .size_range(120.0..=(room - 110.0).max(130.0))
-            .frame(plain)
-            .show(ui, |ui| {
-                // A panel is as high as what is in it: kept where it was dragged to.
-                ui.set_min_size(ui.available_size());
-                inspector::show(ui, view);
-            });
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
@@ -470,9 +480,28 @@ pub fn title(doc: &Doc, win: &Window) -> String {
     strings::window_title(doc.name(), list, doc.store.document.dirty, doc.show_mode())
 }
 
-pub const MIN_SIZE: egui::Vec2 = vec2(760.0, 480.0);
-/// The inner size a workspace window asks for when it has none of its own.
-pub const DEFAULT_SIZE: egui::Vec2 = vec2(1180.0, 760.0);
+/// The menu bar's height: on the Mac the menus are on the screen's own bar, here they take a
+/// row of the window, so the window is that much taller for the same room below.
+pub const MENU_BAR: f32 = 28.0;
+/// The least window: the macOS app's (800 by 500, the list's sideways scroll bar and the GO
+/// area's standby box insets), and the menu bar.
+pub const MIN_SIZE: egui::Vec2 = vec2(800.0, 521.0 + MENU_BAR);
+/// The inner size a workspace window asks for when it has none of its own: the macOS app's
+/// 1200 by 800, and the menu bar.
+pub const DEFAULT_SIZE: egui::Vec2 = vec2(1200.0, 800.0 + MENU_BAR);
+/// The sidebar: its width when shown and the least a drag leaves it, the macOS app's.
+pub const SIDEBAR_WIDTH: f32 = 280.0;
+pub const SIDEBAR_LEAST: f32 = 250.0;
+/// The inspector: its height when first shown and the least a drag leaves it.
+pub const INSPECTOR_HEIGHT: f32 = 320.0;
+pub const INSPECTOR_LEAST: f32 = 180.0;
+/// The least the cue list keeps beside the sidebar and above the inspector: one row and the
+/// sideways scroll bar under it, under the header.
+pub const LIST_LEAST_WIDTH: f32 = 200.0;
+pub const LIST_LEAST_HEIGHT: f32 = 71.0;
+/// What stands over the list at the least: the GO area (56 points and its margins), the cue
+/// toolbar (36) and the list's header (28).
+const ABOVE_LIST: f32 = 140.0;
 /// What a monitor keeps around a window's inside: the window's frame and title bar, and the
 /// taskbar. The system does not tell the app its work area, so this is the usual one's.
 const SCREEN_RESERVE: egui::Vec2 = vec2(16.0, 96.0);
@@ -505,8 +534,8 @@ mod fit_tests {
         assert_eq!(corner, egui::Pos2::ZERO);
         // Only the side that does not fit is made smaller, and the window is centred on it.
         let (size, corner) = fit(DEFAULT_SIZE, Some(vec2(1100.0, 1080.0))).unwrap();
-        assert_eq!(size, vec2(1084.0, 760.0));
-        assert_eq!(corner, egui::pos2(0.0, 112.0));
+        assert_eq!(size, vec2(1084.0, 828.0));
+        assert_eq!(corner, egui::pos2(0.0, 78.0));
         assert_eq!(fit(DEFAULT_SIZE, Some(vec2(1920.0, 1080.0))), None);
         assert_eq!(fit(DEFAULT_SIZE, None), None);
         // A monitor smaller than the least window: the least window, from the corner.

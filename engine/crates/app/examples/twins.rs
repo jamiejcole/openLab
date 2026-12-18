@@ -24,6 +24,7 @@ use eframe::egui::{self, Key, Modifiers, Theme, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
+use openlab_app::ui::window::MENU_BAR;
 use serde_json::Value;
 
 fn main() {
@@ -59,7 +60,7 @@ impl<'a> Run<'a> {
         };
         let size = [
             plan["window"]["width"].as_f64().unwrap_or(1200.0) as f32,
-            plan["window"]["height"].as_f64().unwrap_or(800.0) as f32,
+            plan["window"]["height"].as_f64().unwrap_or(800.0) as f32 + MENU_BAR,
         ];
         let look = Look {
             size,
@@ -137,7 +138,8 @@ impl<'a> Run<'a> {
             }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
-                let h = value[1].as_f64().unwrap() as f32;
+                // The Mac's size is its window's inside; here the menu bar is inside too.
+                let h = value[1].as_f64().unwrap() as f32 + MENU_BAR;
                 self.s.h.set_size(vec2(w, h));
                 self.s.frame();
                 self.s.frame();

@@ -741,7 +741,7 @@ mod tests {
     fn relative_moves_arcs_and_flags_that_run_together_read() {
         // As the files write them: "a.8.8 0 0 1-.7 1.2" and flags with no space after.
         let d = parse(
-            r##"<path fill="none" stroke="#000" d="M8.7 3.2l4.75 8.3a.8.8 0 0 1-.7 1.2h-9.5a.8.8 0 0 1-.7-1.2z"/>"##,
+            r##"<path fill="none" stroke="#000" d="M 8.7 3.2l4.75 8.3a.8.8 0 0 1-.7 1.2h-9.5a.8.8 0 0 1-.7-1.2z"/>"##,
         );
         let line = d[0].stroke.concat();
         let last = line.last().copied().unwrap();

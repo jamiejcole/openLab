@@ -10,7 +10,9 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Rust, egui/eframe, one crate: `engine/crates/app` (package `openlab-app`, a library and the program). It ships on Windows only; it builds and runs on macOS so that its tests run there.
 - Drawn with wgpu: DirectX 12 on Windows, which falls back to the software adapter (WARP) on a machine or runner without a usable graphics chip.
 - The wire types are `openlab-core`'s own (`protocol`, the model). The workspace lints apply: no `unwrap`, `expect`, `panic!` or indexing outside tests.
-- Fonts are the system's (`ui/theme.rs`: Segoe UI and Segoe UI Symbol; the system font on macOS). None is shipped, so egui's own are off. Icons are drawn as shapes (`ui/icons.rs`).
+- Fonts are the system's (`ui/theme.rs`: Segoe UI and Segoe UI Symbol; the system font on macOS). None is shipped, so egui's own are off; on macOS the system font is drawn at its text optical size (17), as AppKit draws it.
+- The look follows the macOS app: its palette (AppKit's system colours, `theme::Look`), type scale, controls (`ui/controls.rs`: AppKit's sizes, insets, corners, faces and focus ring for every control and state; egui's own widgets take the same faces until a surface uses these), layout and sizes; the window's frame and fonts stay Windows'.
+- Icons are the Mac's own SVG drawings, read from `mac/openLab/Assets.xcassets/Icons` and rasterised at the size shown (`ui/svg.rs`, `icons::drawing`); a few still drawn as shapes (`ui/icons.rs`).
 - All text is in `strings.rs`, in our own words.
 - Behaviour is the macOS app's; Ctrl stands where Command does.
 
@@ -70,7 +72,8 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 
 ## Alarm, start and end
 - The alarm is a band over every window (`ui/alarm.rs`), not a dialog: it takes no keys. It can be dismissed only once it is over.
-- A window asks for 1180 x 760 (`window::DEFAULT_SIZE`). Where that does not fit its monitor less a frame-and-taskbar reserve (`window::fit`; the system gives the monitor's size, not its work area), the first window is made the largest that fits, never under `MIN_SIZE`, and centred once the monitor is known; a new window without a size of its own is made that size, as the Mac fits a new window to the visible frame.
+- A window asks for the Mac's 1200 x 800 plus the in-window menu bar (`window::DEFAULT_SIZE`, `MENU_BAR`); the least is the Mac's 800 x 521 plus the bar (`MIN_SIZE`). The sidebar starts hidden; shown it is 280 wide (least 250); the inspector is 320 high (least 180) and spans the window under the list and sidebar; both keep their size as the window grows and leave the list its least (`LIST_LEAST_*`).
+- Where the default does not fit its monitor less a frame-and-taskbar reserve (`window::fit`; the system gives the monitor's size, not its work area), the first window is made the largest that fits, never under `MIN_SIZE`, and centred once the monitor is known; a new window without a size of its own is made that size, as the Mac fits a new window to the visible frame.
 - A second instance hands its files to the first through a lock file and a local port with a token (`instance.rs`), then exits.
 - File > Close of the last workspace shows the launcher; closing the last window ends the app. Both ask first while cues play, then about unsaved changes (`ui/leave.rs`).
 - The app ends with a goodbye that stops the engine. Killed, it says none, and the engine plays on for the next start.
@@ -79,6 +82,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 
 ## Looking at it and testing it
 - `make app-shots OUT=<folder>` draws the window in both appearances at two sizes to PNGs, with no screen (`examples/shots.rs`), then each settings page and tool window. Read them after any change to what is drawn. `cargo run -p openlab-app --example shots -- <folder> settings` draws only the settings ones.
+- Beside the Mac: `--example twins -- <scenario.json> <folder> [scale]` runs a Mac scenario (`mac/scenarios`) on this app and names its shots as `make ui-shots` does; `--example controls -- <folder>` draws every control and state as `mac/scripts/appkit-twins.swift` draws AppKit's; `mac/scripts/compare-twins.swift` lays two such folders side by side with a difference score.
 - `make run-app` builds the engine and runs the app on the machine's own devices.
 - `tests/common` has `Rig` (client on the real engine) and `Screen` (the whole app, pressed and typed into, headless). Device time moves only by `advance`; `settle` waits until the engine has answered all.
 - `tests/flows.rs` holds the operator's flows, `tests/settings.rs` those of the settings pages, tool windows and Find, `tests/store.rs` the store and the pure rules, `tests/engine_link.rs` the link and a killed engine.

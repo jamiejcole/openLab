@@ -33,7 +33,8 @@ impl Default for Layout {
         Self {
             inspector: true,
             toolbar: true,
-            sidebar: true,
+            // Hidden until asked for, as on the Mac.
+            sidebar: false,
             size: None,
             used: 0,
         }
@@ -130,15 +131,16 @@ mod tests {
         }
         prefs.opened("C:\\Shows\\5.openlab");
         let layout = Layout {
-            sidebar: false,
+            sidebar: true,
             ..Layout::default()
         };
         prefs.set_layout("C:\\Shows\\5.openlab", layout);
         let again = Prefs::load(dir.path());
         assert_eq!(again.recent().len(), MAX_RECENT);
         assert_eq!(again.recent().first().unwrap(), "C:\\Shows\\5.openlab");
-        assert!(!again.layout(Some("C:\\Shows\\5.openlab")).sidebar);
-        assert!(again.layout(None).sidebar);
+        assert!(again.layout(Some("C:\\Shows\\5.openlab")).sidebar);
+        // A workspace with no layout of its own has the sidebar hidden, as on the Mac.
+        assert!(!again.layout(None).sidebar);
 
         std::fs::write(dir.path().join("openLab/windows-app.json"), b"{\"rec").unwrap();
         assert!(Prefs::load(dir.path()).recent().is_empty());
