@@ -24,7 +24,9 @@ const GROUPS: [&[&str]; 6] = [
 ];
 /// A button's widest and least width; between them the buttons share the row.
 const MOST: f32 = 34.0;
-const LEAST: f32 = 16.0;
+const LEAST: f32 = 20.0;
+/// What the Mac counts for each group's own bezel when it shares out the row.
+const BEZEL: f32 = 8.0;
 /// The room at the row's ends and between groups.
 const END: f32 = 12.0;
 const GAP: f32 = 10.0;
@@ -33,10 +35,9 @@ const GAP: f32 = 10.0;
 /// too narrow for them all, never under the least.
 pub fn button_width(width: f32) -> f32 {
     let buttons: usize = GROUPS.iter().map(|g| g.len()).sum();
-    // The line between two joined buttons, and the gaps between groups.
-    let lines: usize = GROUPS.iter().map(|g| g.len().saturating_sub(1)).sum();
+    // The macOS app's sum: a bezel for each group and the gaps between them.
     #[allow(clippy::cast_precision_loss)]
-    let chrome = lines as f32 + GAP * (GROUPS.len() - 1) as f32;
+    let chrome = BEZEL * GROUPS.len() as f32 + GAP * (GROUPS.len() - 1) as f32;
     #[allow(clippy::cast_precision_loss)]
     let fit = ((width - 2.0 * END - chrome) / buttons as f32).floor();
     fit.clamp(LEAST, MOST)
@@ -109,11 +110,12 @@ mod tests {
     fn the_buttons_shrink_to_fit_the_row_and_no_further() {
         // A wide row: the buttons at their widest.
         assert_eq!(button_width(1200.0), MOST);
-        // The Mac's least window beside the sidebar: 520 points for the list column.
-        let w = button_width(520.0);
-        assert!((LEAST..MOST).contains(&w), "{w}");
-        let total = 20.0 * w + 14.0 + 50.0 + 24.0;
-        assert!(total <= 520.0, "{total}");
+        // The Mac's least window beside the sidebar: its row shares out to the least width.
+        assert_eq!(button_width(530.0), LEAST);
+        // An 800-point window without the sidebar: one point under the widest, as the Mac's.
+        assert_eq!(button_width(800.0), 33.0);
+        let total = 20.0 * LEAST + 14.0 + 50.0 + 24.0;
+        assert!(total <= 530.0, "{total}");
         // Narrower still: the least, and the row overflows rather than lose a button.
         assert_eq!(button_width(200.0), LEAST);
     }
