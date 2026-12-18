@@ -232,6 +232,8 @@ pub struct State {
     shown: u128,
     /// The inspector is in a window of its own.
     pub popped: bool,
+    /// The Text tab's preview zoom in percent (0 is 100): a view only, never sent or saved.
+    text_zoom: u32,
     /// The docked inspector's size when last drawn, and the window's when it is popped out.
     docked: egui::Vec2,
     popped_size: egui::Vec2,
@@ -517,7 +519,11 @@ pub fn entry(
                 .frame(Frame::NONE)
                 .font(ctl::font(entry.size))
                 .text_color(colour)
-                .hint_text(RichText::new(hint).color(look.faint))
+                .hint_text(
+                    RichText::new(hint)
+                        .font(ctl::font(entry.size))
+                        .color(look.faint),
+                )
                 .margin(egui::Vec2::ZERO)
                 .align(if entry.centred {
                     egui::Align2::CENTER_TOP

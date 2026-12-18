@@ -802,20 +802,31 @@ pub const TEXT_TAB: &str = "Text";
 pub const TEXT_FIELD: &str = "Text cue's text";
 pub const FONT: &str = "Font";
 pub const FONT_SIZE: &str = "Font size";
-pub const TEXT_COLOUR: &str = "Colour";
-pub const BACKGROUND: &str = "Background";
-pub const TEXT_WIDTH: &str = "Width";
+/// The button that opens the font chooser, and what it is called.
+pub const FONT_BUTTON: &str = "Aa";
+pub const FONT_CHOOSER: &str = "Font, size and style";
+pub const TEXT_COLOUR: &str = "Text colour";
+pub const BACKGROUND: &str = "Background colour";
+pub const NO_BACKGROUND: &str = "No background colour";
+pub const TEXT_WIDTH: &str = "Width:";
 pub const AUTO_WIDTH: &str = "auto";
-pub const LINE_SPACING: &str = "Line spacing";
+pub const PICTURE_SIZE_INVALID: &str = "invalid size";
+pub const LINE_SPACING: &str = "Line Spacing:";
+pub const TEXT_PREVIEW: &str = "Preview:";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
 pub const RANGE_TEXT_WIDTH: &str = "Type a width in pixels, or auto for as wide as the text.";
 pub const RANGE_LINE_SPACING: &str = "Line spacing is from 0.1 to 10.";
 
+/// A Text cue picture's size, as wide by high.
+pub fn picture_size(width: u32, height: u32) -> String {
+    format!("{width}\u{d7}{height}")
+}
+
 pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
     match align {
-        openlab_core::TextAlign::Left => "Left",
+        openlab_core::TextAlign::Left => "Align left",
         openlab_core::TextAlign::Justified => "Justify",
-        openlab_core::TextAlign::Right => "Right",
+        openlab_core::TextAlign::Right => "Align right",
         openlab_core::TextAlign::Centre | openlab_core::TextAlign::Invalid => "Centre",
     }
 }

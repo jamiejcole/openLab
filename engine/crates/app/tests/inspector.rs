@@ -736,26 +736,79 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     s.click_at(at, PLAIN);
     s.key(CONTROL, Key::A);
     s.type_text("Act One");
-    // Leaving the text sends it.
-    let size = widget(&s, Role::TextInput, "Font size").center();
+    // Leaving the text sends it: the font button opens the font's name and size.
+    press(&mut s, Role::Button, strings::FONT_BUTTON);
+    let size = widget(&s, Role::TextInput, strings::FONT_SIZE).center();
     s.click_at(size, PLAIN);
     let style = |s: &Screen| match &cue(s).kind {
         CueKind::Text { style, .. } => (**style).clone(),
         _ => panic!("a Text cue"),
     };
     s.until("the words are in", |s| style(s).text == "Act One");
-    fill(&mut s, "Font size", "2000");
+    fill(&mut s, strings::FONT_SIZE, "2000");
     assert!(s.shows("A font size is from 1 to 1000 pixels."));
-    fill(&mut s, "Font size", "48");
+    fill(&mut s, strings::FONT_SIZE, "48");
     assert_eq!(style(&s).font_size, 48.0);
-    press(&mut s, Role::Button, "Right");
+    // The four alignments are one segmented control.
+    press(&mut s, Role::Tab, "Align right");
     assert_eq!(style(&s).align, openlab_core::TextAlign::Right);
-    fill(&mut s, "Width", "600");
+    assert!(ticked(&s, Role::Tab, "Align right"));
+    fill(&mut s, strings::TEXT_WIDTH, "600");
     assert_eq!(style(&s).width, Some(600.0));
-    fill(&mut s, "Width", "auto");
-    assert_eq!(field(&s, "Width"), "auto");
+    // The picture's size beside it follows.
+    assert!(s.shows("600\u{d7}"));
+    // An auto width shows the field empty, with auto as its hint.
+    fill(&mut s, strings::TEXT_WIDTH, "auto");
+    assert_eq!(style(&s).width, None);
+    assert_eq!(field(&s, strings::TEXT_WIDTH), "");
     undo(&mut s);
     assert_eq!(style(&s).width, Some(600.0));
+}
+
+/// The Text tab's bar as the Mac's: the stepper moves the line spacing a tenth, the background
+/// well's clear button takes the background away (and is off with none), and the preview zoom
+/// changes only what is drawn.
+#[test]
+fn the_text_bar_steps_the_spacing_clears_the_background_and_zooms_only_the_view() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    let style = |s: &Screen| match &cue(s).kind {
+        CueKind::Text { style, .. } => (**style).clone(),
+        _ => panic!("a Text cue"),
+    };
+    assert_eq!(field(&s, strings::LINE_SPACING), "1");
+    press(
+        &mut s,
+        Role::Button,
+        &format!("{} +", strings::LINE_SPACING),
+    );
+    assert!((style(&s).line_spacing - 1.1).abs() < 1e-9);
+    assert_eq!(field(&s, strings::LINE_SPACING), "1.1");
+
+    assert!(style(&s).background.is_none());
+    let clear =
+        s.h.get_by_role_and_label(Role::Button, strings::NO_BACKGROUND);
+    assert!(clear.accesskit_node().is_disabled(), "nothing to clear");
+    let cue_id = cue(&s).id;
+    let key = s.window().key;
+    let command = openlab_app::cues::change(cue(&s), |kind| {
+        if let CueKind::Text { style, .. } = kind {
+            style.background = Some("#336699".to_owned());
+        }
+    })
+    .unwrap();
+    s.h.state_mut().client.edit(key, command, None);
+    s.settle();
+    assert_eq!(style(&s).background.as_deref(), Some("#336699"));
+    press(&mut s, Role::Button, strings::NO_BACKGROUND);
+    assert!(style(&s).background.is_none());
+    assert_eq!(cue(&s).id, cue_id);
+
+    let before = style(&s);
+    assert_eq!(popup(&s, strings::TEXT_PREVIEW), "100%");
+    choose(&mut s, strings::TEXT_PREVIEW, "200%");
+    assert_eq!(popup(&s, strings::TEXT_PREVIEW), "200%");
+    assert_eq!(style(&s), before, "a zoom sends nothing");
 }
 
 #[test]

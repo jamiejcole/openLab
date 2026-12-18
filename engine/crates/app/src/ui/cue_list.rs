@@ -367,7 +367,7 @@ fn keep_selection_in_view(view: &mut View<'_>, room: f32, height: f32) -> Option
     #[allow(clippy::cast_precision_loss)]
     let top = row as f32 * height;
     let was_in_view = top >= offset - 0.5 && top + height <= offset + was + 0.5;
-    (was_in_view && top + height > offset + room).then(|| top + height - room)
+    (was_in_view && top + height > offset + room).then_some(top + height - room)
 }
 
 /// The rows' alternating bands over `rect`, the first of them the band of row `first`.
