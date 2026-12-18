@@ -98,7 +98,7 @@ fn dropped_and_added_audio_is_listed_in_order_with_its_length_and_a_broken_file_
     let broken = s.window().rows.all()[3].cue;
     assert_eq!(s.store().state(broken).state, WireCueState::Broken);
     s.key(CTRL, Key::B);
-    let reason = strings::problem(&s.store().problems(broken)[0], &|_| String::new());
+    let reason = strings::problem(&s.store().problems(broken)[0], "audio", &|_| String::new());
     assert!(s.shows(&reason), "{reason}");
 
     // From the menu: an Audio cue after the selected one, broken until it has a file.

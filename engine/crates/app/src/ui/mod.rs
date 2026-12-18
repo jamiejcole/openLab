@@ -42,7 +42,7 @@ pub mod tool_window;
 mod toolbar;
 mod toolbox;
 pub mod transport;
-mod warnings;
+pub mod warnings;
 mod waveform;
 pub mod window;
 

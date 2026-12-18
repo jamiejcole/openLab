@@ -549,21 +549,16 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     }
     let problems = store.problems(cue);
     if !problems.is_empty() {
+        let kind = store.cue(cue).map_or("", |c| c.kind.type_name());
         let words: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, &|id| label_of(store, id)))
+            .map(|p| strings::problem(p, kind, &super::warnings::labeler(store)))
             .collect();
         return Some(words.join("\n"));
     }
     store
         .has_broken_child(cue)
         .then(|| strings::BROKEN_INSIDE.to_owned())
-}
-
-fn label_of(store: &Store, id: CueId) -> String {
-    store
-        .cue(id)
-        .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
 }
 
 /// The time a Duration cell shows, and how much of the cue is gone.

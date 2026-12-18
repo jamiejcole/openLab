@@ -7,12 +7,12 @@
 
 use eframe::egui::{self, Rect, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use openlab_core::protocol::{LogEntry, LogKind, LogLevel, Request, ResultData, WireWarning};
-use openlab_core::{Command, CueId, WorkspaceSetting};
+use openlab_core::{Command, WorkspaceSetting};
 
 use super::controls::{self, Button, Size, Tick};
 use super::status::{self, GAP, PAGE_MARGIN};
 use super::window::{Do, View};
-use crate::{cues, strings};
+use crate::strings;
 
 /// How many records the page reads from the engine.
 const TAIL: u32 = 1_000;
@@ -86,12 +86,12 @@ fn is_cue_record(kind: LogKind) -> bool {
 
 /// A record's message. The engine records a warning as `warning` and its wire form: the page
 /// says it in the Warnings page's words, never as the wire's text with ids.
-pub fn message(entry: &LogEntry, name: &dyn Fn(CueId) -> String) -> String {
+pub fn message(entry: &LogEntry, label: strings::Label) -> String {
     entry
         .message
         .strip_prefix("warning ")
         .and_then(|json| serde_json::from_str::<WireWarning>(json).ok())
-        .map_or_else(|| entry.message.clone(), |w| strings::warning(&w, name).0)
+        .map_or_else(|| entry.message.clone(), |w| strings::warning(&w, label))
 }
 
 /// A record as the table shows it.
@@ -236,11 +236,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     status::bezel(&painter, table, &look);
     let inner = table.shrink(1.0);
     let store = &view.doc.store;
-    let name = |id: CueId| {
-        store
-            .cue(id)
-            .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
-    };
+    let name = super::warnings::labeler(store);
     let state = &view.win.status;
     let lines: Vec<Line> = store
         .log

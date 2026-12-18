@@ -193,16 +193,15 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     }
 }
 
-fn problems(problems: &[openlab_core::protocol::WireProblem], store: &Store) -> Vec<String> {
+fn problems(
+    problems: &[openlab_core::protocol::WireProblem],
+    store: &Store,
+    kind: &str,
+) -> Vec<String> {
+    let label = crate::ui::warnings::labeler(store);
     problems
         .iter()
-        .map(|p| {
-            strings::problem(p, &|id| {
-                store
-                    .cue(id)
-                    .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
-            })
-        })
+        .map(|p| strings::problem(p, kind, &label))
         .collect()
 }
 
@@ -334,7 +333,10 @@ fn file_note(store: &Store, cue: &Cue) -> Option<(&'static str, String)> {
             WireProblem::MediaUnsupported { .. } => strings::FILE_UNSUPPORTED,
             _ => return None,
         };
-        Some((words, problems(std::slice::from_ref(p), store).join(" ")))
+        Some((
+            words,
+            problems(std::slice::from_ref(p), store, cue.kind.type_name()).join(" "),
+        ))
     })
 }
 

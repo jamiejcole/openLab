@@ -10,7 +10,8 @@ use eframe::egui::{
     self, Color32, Galley, Rect, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::CueId;
-use openlab_core::protocol::WireProblem;
+use openlab_core::protocol::{WireBrokenReason, WireCueState, WireProblem, WireWarning};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::actions::Action;
@@ -19,11 +20,12 @@ use super::icons::{self, Icon};
 use super::status::{self, GAP, PAGE_MARGIN};
 use super::window::{Do, View};
 use crate::store::Store;
+use crate::strings::Item;
 use crate::{cues, strings};
 
-/// What the footer counts: things that are wrong now.
+/// What the footer counts: the rows of the list.
 pub fn count(store: &Store) -> usize {
-    store.broken().count() + store.warnings.len()
+    rows(store).len()
 }
 
 /// One row of the list.
@@ -47,75 +49,471 @@ impl Row {
     }
 }
 
-/// Every row there is, hidden ones included: the cues with a problem in the order of the lists,
-/// then the workspace's warnings, then those that came while running, newest first, each said
-/// once.
+/// Names an id in problem and warning text (WarningRows.labeler): a cue by number and name, a
+/// patch, destination, list or stage by its name; never the id itself.
+pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
+    move |item| {
+        let ws = store.workspace();
+        let cue = |id: CueId| {
+            store.cue(id).map(|c| {
+                strings::problems::cue_label(
+                    c.number.as_deref(),
+                    Some(cues::label(store, c).as_ref())
+                        .filter(|l| *l != strings::kind(c.kind.type_name())),
+                    strings::kind(c.kind.type_name()),
+                )
+            })
+        };
+        let named = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+        let found = match item {
+            Item::Cue(id) => cue(id),
+            Item::List(id) => ws
+                .cue_lists
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.name.clone()),
+            Item::Patch(id) => ws
+                .patches
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| named(&p.name)),
+            Item::NetworkPatch(id) => ws
+                .network_patches
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| named(&p.name)),
+            Item::MidiPatch(id) => ws
+                .midi_patches
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| named(&p.name)),
+            Item::Any(id) => cue(CueId(id))
+                .or_else(|| {
+                    ws.cue_lists
+                        .iter()
+                        .find(|l| l.id.0 == id)
+                        .map(|l| l.name.clone())
+                })
+                .or_else(|| {
+                    ws.patches
+                        .iter()
+                        .find(|p| p.id.0 == id)
+                        .map(|p| p.name.clone())
+                })
+                .or_else(|| {
+                    ws.network_patches
+                        .iter()
+                        .find(|p| p.id.0 == id)
+                        .map(|p| p.name.clone())
+                })
+                .or_else(|| {
+                    ws.midi_patches
+                        .iter()
+                        .find(|p| p.id.0 == id)
+                        .map(|p| p.name.clone())
+                })
+                .or_else(|| {
+                    ws.stages
+                        .iter()
+                        .find(|s| s.id.0 == id)
+                        .map(|s| s.name.clone())
+                }),
+        };
+        found.unwrap_or_else(|| strings::problems::UNKNOWN_ITEM.to_owned())
+    }
+}
+
+/// A cue as a list row titles it: its number and name two spaces apart (WarningRows.cueTitle).
+pub fn cue_title(store: &Store, cue: &openlab_core::Cue) -> String {
+    let label = cues::label(store, cue);
+    match cue.number.as_deref().filter(|n| !n.is_empty()) {
+        Some(number) => format!("{number}  {label}"),
+        None => label.into_owned(),
+    }
+}
+
+/// Every row there is, hidden ones included (WarningRows.make): the cues with a problem in the
+/// order of the lists, then the workspace's warnings and those that came while running, each
+/// said once. A refusal to start a broken cue is told on that cue's row with how often it
+/// happened; a warning that comes again is one row with its latest words and a count; a device's
+/// notices are one row per device.
 pub fn rows(store: &Store) -> Vec<Row> {
-    let name = |id: CueId| {
-        store
-            .cue(id)
-            .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
-    };
-    // A row's title is the cue's number and name two spaces apart, as the Mac's list of them.
-    let title = |id: CueId| {
-        store.cue(id).map_or_else(
-            || strings::CUE_GONE.to_owned(),
-            |c| {
-                let label = cues::label(store, c);
-                match c.number.as_deref().filter(|n| !n.is_empty()) {
-                    Some(number) => format!("{number}  {label}"),
-                    None => label.into_owned(),
-                }
-            },
-        )
-    };
-    let mut broken: Vec<CueId> = store.broken().map(|(id, _)| id).collect();
-    broken.sort_by_key(|id| store.index().path(*id));
-    let mut rows: Vec<Row> = broken
-        .iter()
-        .map(|id| {
-            let problems = store.problems(*id);
-            Row {
-                key: format!("cue {id:?}"),
-                cue: Some(*id),
-                broken: true,
-                title: title(*id),
-                detail: problems
-                    .iter()
-                    .map(|p| strings::problem(p, &name))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                relink: problems
-                    .iter()
-                    .any(|p| matches!(p, WireProblem::MediaMissing { .. })),
-            }
-        })
-        .collect();
-    let notices = store
+    let label = labeler(store);
+    let notices: Vec<(&str, &WireWarning)> = store
         .warnings
         .iter()
-        .map(|w| ("warning", w))
-        .chain(store.runtime_warnings.iter().rev().map(|w| ("running", w)));
-    for (from, warning) in notices {
-        let (text, cue) = strings::warning(warning, &name);
-        let (title, detail) = match cue {
-            Some(cue) => (title(cue), text),
-            None => (text, String::new()),
-        };
-        let key = format!("{from} {cue:?} {title} {detail}");
-        if rows.iter().any(|r| r.key == key) {
+        .map(|w| ("w", w))
+        .chain(store.runtime_warnings.iter().map(|w| ("r", w)))
+        .collect();
+    let mut refusals: HashMap<CueId, usize> = HashMap::new();
+    let mut repairs: HashMap<CueId, Vec<String>> = HashMap::new();
+    let mut pictures: HashMap<CueId, String> = HashMap::new();
+    for (_, w) in &notices {
+        match w {
+            WireWarning::CueBroken { cue } => *refusals.entry(*cue).or_default() += 1,
+            WireWarning::Notice {
+                code,
+                cue: Some(cue),
+                ..
+            } => match code.as_str() {
+                "load_repair" => repairs
+                    .entry(*cue)
+                    .or_default()
+                    .push(strings::warning(w, &label)),
+                "video_decode_failed" | "video_unplayable" => {
+                    pictures.insert(*cue, strings::warning(w, &label));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let mut folded: HashSet<CueId> = HashSet::new();
+    let mut rows: Vec<Row> = Vec::new();
+    let mut walk = vec![];
+    for list in store.workspace().cue_lists.iter().rev() {
+        walk.extend(list.cues.iter().rev());
+    }
+    while let Some(cue) = walk.pop() {
+        walk.extend(cue.children().iter().rev());
+        let problems = store.problems(cue.id);
+        let run = store.state(cue.id);
+        let reason = run.reason;
+        if problems.is_empty() && reason.is_none() {
             continue;
         }
+        let kind = cue.kind.type_name();
+        let mut reasons: Vec<String> = problems
+            .iter()
+            .map(|p| strings::problem(p, kind, &label))
+            .collect();
+        if reason == Some(WireBrokenReason::DecodeFailed)
+            && let Some(why) = pictures.get(&cue.id)
+        {
+            reasons.push(why.clone());
+        } else if let Some(reason) = reason {
+            reasons.push(strings::reason(reason, run.state).to_owned());
+        }
+        if let Some(told) = repairs.get(&cue.id) {
+            reasons.extend(told.iter().cloned());
+            folded.insert(cue.id);
+        }
+        if let Some(n) = refusals.get(&cue.id) {
+            reasons.push(strings::problems::refused(*n));
+        }
         rows.push(Row {
-            key,
+            key: format!("c:{}", cue.id),
+            cue: Some(cue.id),
+            // A cue paused by a lost device reads paused in the list, so its mark is not the cross.
+            broken: run.state != WireCueState::Paused,
+            title: cue_title(store, cue),
+            detail: reasons.join("\n"),
+            relink: problems
+                .iter()
+                .any(|p| matches!(p, WireProblem::MediaMissing { .. })),
+        });
+    }
+
+    // The other warnings, by key in the order each first came, the latest words and the count.
+    let mut order: Vec<(String, Slot)> = Vec::new();
+    let mut latest: HashMap<String, (&WireWarning, usize)> = HashMap::new();
+    let mut devices: HashMap<String, (Vec<String>, HashMap<String, u64>)> = HashMap::new();
+    let mut beyond: HashMap<String, (String, String)> = HashMap::new();
+    for (prefix, w) in notices {
+        // Told on the broken cue's own row, or past: the cue plays again.
+        if let WireWarning::CueBroken { .. } = w {
+            continue;
+        }
+        let WireWarning::Notice {
+            code,
             cue,
+            device,
+            patch,
+            count,
+            ..
+        } = w
+        else {
+            count_up(&mut order, &mut latest, same_key(prefix, w), w, 1);
+            continue;
+        };
+        if matches!(code.as_str(), "video_decode_failed" | "video_unplayable") && cue.is_some() {
+            continue;
+        }
+        if code == "load_repair"
+            && let Some(cue) = cue
+            && folded.contains(cue)
+        {
+            continue;
+        }
+        if code == "patch_no_system_output" {
+            let key = "s:system-output".to_owned();
+            if !latest.contains_key(&key) {
+                order.push((key.clone(), Slot::SystemOutput));
+                latest.insert(key, (w, 1));
+            }
+            continue;
+        }
+        if let (Some(device), "patch_routing_beyond_device", Some(patch)) =
+            (device, code.as_str(), patch)
+        {
+            let key = format!("b:{device}:{patch}");
+            if !beyond.contains_key(&key) {
+                let name = store
+                    .workspace()
+                    .patches
+                    .iter()
+                    .find(|p| p.id == *patch)
+                    .map(|p| p.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| strings::problems::UNTITLED_PATCH.to_owned());
+                order.push((key.clone(), Slot::Beyond));
+                beyond.insert(key, (device.clone(), name));
+            }
+            continue;
+        }
+        if let Some(device) = device {
+            if prefix == "r" && code == "device_lost" {
+                continue;
+            }
+            let family = if code == "patch_device_missing" {
+                "device_lost"
+            } else {
+                code.as_str()
+            };
+            let key = format!("d:{family}:{device}");
+            if !devices.contains_key(&key) {
+                order.push((key.clone(), Slot::Device(device.clone())));
+            }
+            let entry = devices.entry(key).or_default();
+            entry.0.push(code.clone());
+            entry.1.insert(code.clone(), count.unwrap_or(0));
+            continue;
+        }
+        // A repeat told with how many times it happened since: the same row, counted up.
+        let times = usize::try_from((*count).unwrap_or(1).clamp(1, 1_000_000)).unwrap_or(1);
+        count_up(&mut order, &mut latest, same_key(prefix, w), w, times);
+    }
+    for (key, kind) in order {
+        match kind {
+            Slot::Device(name) => {
+                let (codes, counts) = devices.get(&key).cloned().unwrap_or_default();
+                let code = if codes.iter().any(|c| c == "device_lost") {
+                    "device_lost".to_owned()
+                } else {
+                    codes.first().cloned().unwrap_or_default()
+                };
+                rows.push(Row {
+                    key,
+                    cue: None,
+                    broken: false,
+                    title: strings::problems::device_title(&middle_cut(&name, DEVICE_NAME)),
+                    detail: strings::problems::device_detail(
+                        &code,
+                        counts.get(&code).copied().unwrap_or(0),
+                    ),
+                    relink: false,
+                });
+            }
+            Slot::Beyond => {
+                if let Some((device, patch)) = beyond.get(&key) {
+                    rows.push(Row {
+                        key,
+                        cue: None,
+                        broken: false,
+                        title: strings::problems::device_title(&middle_cut(device, DEVICE_NAME)),
+                        detail: strings::problems::patch_beyond(patch),
+                        relink: false,
+                    });
+                }
+            }
+            Slot::SystemOutput => rows.push(Row {
+                key,
+                cue: None,
+                broken: false,
+                title: strings::problems::SYSTEM_OUTPUT_NONE_TITLE.to_owned(),
+                detail: strings::problems::SYSTEM_OUTPUT_NONE.to_owned(),
+                relink: false,
+            }),
+            Slot::Warning => {
+                if let Some((w, count)) = latest.get(&key) {
+                    rows.push(warning_row(store, &label, key, w, *count));
+                }
+            }
+        }
+    }
+    // An output route that cannot be seen on this computer, and a stage whose mask cannot be read.
+    let ws = store.workspace();
+    for entry in &store.routes {
+        use openlab_core::stage_link::RouteState;
+        let why = match &entry.state {
+            Some(RouteState::NoDisplay) => strings::problems::STAGE_NO_DISPLAY,
+            Some(RouteState::DisplayMissing { .. }) => strings::problems::STAGE_DISPLAY_MISSING,
+            Some(RouteState::Failed { .. }) => strings::problems::STAGE_FAILED,
+            _ => continue,
+        };
+        let Some(route) = ws.routes.iter().find(|r| r.id == entry.route) else {
+            continue;
+        };
+        rows.push(Row {
+            key: format!("v:{}", entry.route),
+            cue: None,
             broken: false,
-            title,
-            detail,
+            title: strings::problems::stage_title(&short_name(&route.name)),
+            detail: why.to_owned(),
             relink: false,
         });
     }
+    for entry in &store.stages {
+        let (Some(why), Some(stage)) = (
+            entry.mask_problem.as_deref(),
+            ws.stages.iter().find(|s| s.id == entry.stage),
+        ) else {
+            continue;
+        };
+        if stage.mask.is_none() {
+            continue;
+        }
+        let mut chars = why.chars();
+        let detail: String = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        rows.push(Row {
+            key: format!("mask:{}", entry.stage),
+            cue: None,
+            broken: false,
+            title: strings::problems::mask_title(&short_name(&stage.name)),
+            detail,
+            relink: entry.mask_missing,
+        });
+    }
     rows
+}
+
+/// The most of a device's name a row's title shows, and of a stage's or route's.
+const DEVICE_NAME: usize = 48;
+const STAGE_NAME: usize = 24;
+
+/// `text` cut in the middle to `limit` characters (WorkspaceSettingsModel.middleCut).
+fn middle_cut(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit || limit <= 2 {
+        return text.to_owned();
+    }
+    let head = (limit - 1) / 2;
+    let tail = limit - 1 - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('\u{2026}');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+/// A stage's or route's name cut at its end to 24 characters.
+fn short_name(name: &str) -> String {
+    if name.chars().count() > STAGE_NAME {
+        let mut out: String = name.chars().take(STAGE_NAME - 1).collect();
+        out.push('\u{2026}');
+        out
+    } else {
+        name.to_owned()
+    }
+}
+
+/// What a warning is kept apart by: its fields less how late it was and how often it came, so a
+/// repeat is the same row.
+fn same_key(prefix: &str, w: &WireWarning) -> String {
+    let mut value = serde_json::to_value(w).unwrap_or_default();
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("late_ms");
+        fields.remove("count");
+    }
+    format!("{prefix}{value}")
+}
+
+/// Which kind of row a key stands for.
+enum Slot {
+    Warning,
+    Device(String),
+    Beyond,
+    SystemOutput,
+}
+
+fn count_up<'w>(
+    order: &mut Vec<(String, Slot)>,
+    latest: &mut HashMap<String, (&'w WireWarning, usize)>,
+    key: String,
+    w: &'w WireWarning,
+    times: usize,
+) {
+    if let Some(seen) = latest.get_mut(&key) {
+        seen.0 = w;
+        seen.1 += times;
+    } else {
+        order.push((key.clone(), Slot::Warning));
+        latest.insert(key, (w, times));
+    }
+}
+
+/// A workspace or runtime warning's row, `count` the times it came (WarningRows.warningRow).
+fn warning_row(
+    store: &Store,
+    label: strings::Label,
+    key: String,
+    w: &WireWarning,
+    count: usize,
+) -> Row {
+    let counted = |text: String| {
+        if count == 1 {
+            text
+        } else {
+            strings::problems::repeated(&text, count)
+        }
+    };
+    let cue = match w {
+        WireWarning::Notice { cue, .. } => *cue,
+        WireWarning::NotInList { cue, .. }
+        | WireWarning::UnknownCue { cue }
+        | WireWarning::CueBroken { cue }
+        | WireWarning::TriggerIgnored { cue, .. }
+        | WireWarning::LoadIgnored { cue }
+        | WireWarning::LateStart { cue, .. }
+        | WireWarning::ChainLimit { cue, .. }
+        | WireWarning::NoTarget { cue }
+        | WireWarning::TargetMissing { cue, .. }
+        | WireWarning::TargetWrongKind { cue, .. }
+        | WireWarning::TargetNotRunning { cue, .. }
+        | WireWarning::DevampIgnored { cue } => Some(*cue),
+        _ => None,
+    };
+    // A warning about a cue reads as a broken cue's row: the cue as the title, what happened
+    // under it. A cue gone from the workspace is never named by its id.
+    if let Some(id) = cue {
+        let found = store.cue(id);
+        let title = found.map_or_else(
+            || strings::problems::CUE_GONE.to_owned(),
+            |c| cue_title(store, c),
+        );
+        let detail = [
+            Some(counted(strings::warning_detail(w, label))),
+            strings::named_detail(w),
+        ];
+        return Row {
+            key,
+            cue: found.map(|_| id),
+            broken: false,
+            title,
+            detail: detail.into_iter().flatten().collect::<Vec<_>>().join("\n"),
+            relink: false,
+        };
+    }
+    Row {
+        key,
+        cue: None,
+        broken: false,
+        title: counted(strings::warning(w, label)),
+        detail: strings::named_detail(w).unwrap_or_default(),
+        relink: false,
+    }
 }
 
 /// The rows listed: all of them less the hidden ones, unless those are shown.

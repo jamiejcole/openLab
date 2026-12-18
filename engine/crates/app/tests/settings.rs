@@ -1505,6 +1505,34 @@ fn workspace_status_lists_a_broken_cue_and_hides_it() {
     assert!(warning_row(&s, no_file).is_some());
 }
 
+/// A GO on a broken cue is refused by the engine: the Warnings page tells it on that cue's own
+/// row, under the words of its problem, not as a row of its own.
+#[test]
+fn the_warnings_page_tells_a_refusal_on_the_broken_cues_row() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("audio"));
+    s.until("a cue", |s| {
+        s.store().workspace().cue_lists[0].cues.len() == 1
+    });
+    s.key(CTRL_SHIFT, Key::W);
+    s.until("the status window", |s| s.window().warnings_open);
+    s.key(NONE, Key::Space);
+    s.until("a refusal", |s| {
+        s.store()
+            .runtime_warnings
+            .iter()
+            .any(|w| matches!(w, openlab_core::protocol::WireWarning::CueBroken { .. }))
+    });
+    s.settle();
+    let rows = openlab_app::ui::warnings::rows(s.store());
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].broken);
+    assert!(rows[0].detail.starts_with("No file is chosen yet."));
+    assert!(rows[0].detail.ends_with(&strings::problems::refused(1)));
+    assert!(s.shows(strings::WARNINGS_ONE));
+    assert!(warning_row(&s, "It was asked to start while it had a problem").is_some());
+}
+
 /// The Logs page lists the engine's records; a search that matches none says so, and Empty
 /// Log empties the page.
 #[test]
