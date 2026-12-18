@@ -163,9 +163,10 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::FindMissing);
     items.item(ui, Action::CopyMedia);
     ui.separator();
-    items.item(ui, Action::PreshowCheck);
     let overrides = items.view.win.settings.overrides_open;
     items.ticked(ui, Action::Overrides, overrides);
+    ui.separator();
+    items.item(ui, Action::About);
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {

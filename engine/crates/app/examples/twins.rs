@@ -121,6 +121,7 @@ impl<'a> Run<'a> {
                 "midi",
                 "device",
                 "cue_prompt",
+                "delete_list",
                 "paste_properties",
                 "open_menu",
                 "choose",
@@ -166,6 +167,7 @@ impl<'a> Run<'a> {
             "select" => self.select(&value),
             "tab" => self.tab(step, value.as_str().unwrap_or("")),
             "key" => self.key(step, value.as_str().unwrap_or("")),
+            "click" if self.status_step("click", value.as_str().unwrap_or("")) => {}
             "click" => self.click(step, value.as_str().unwrap_or("")),
             "focus" => self.focus(step, value.as_str().unwrap_or("")),
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
@@ -198,6 +200,7 @@ impl<'a> Run<'a> {
             {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
+            _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
     }
@@ -425,9 +428,7 @@ impl<'a> Run<'a> {
                 let menu = match action {
                     Action::Preferences => strings::MENU_FILE,
                     Action::PasteProperties => strings::MENU_EDIT,
-                    Action::FindMissing | Action::PreshowCheck | Action::Overrides => {
-                        words::MENU_TOOLS
-                    }
+                    Action::FindMissing | Action::Overrides => words::MENU_TOOLS,
                     _ => strings::MENU_VIEW,
                 };
                 self.menu(menu, strings::action(action));
@@ -583,6 +584,9 @@ impl<'a> Run<'a> {
     }
 
     fn tab(&mut self, step: &Value, id: &str) {
+        if self.status_step("tab", id) {
+            return;
+        }
         if self.tool_tab(id) {
             return;
         }
@@ -855,8 +859,86 @@ impl<'a> Run<'a> {
                 self.note("focus patch-editor (drawn over the settings)".into());
                 self.focus = "patch-editor".into();
             }
+            _ if self.status_step("focus", what) => {}
             _ => self.skip(step, "no such window here"),
         }
+    }
+}
+
+impl Run<'_> {
+    /// The status and About windows' steps: a page of the status window, the About window
+    /// brought up. False when the step is not one of theirs.
+    fn status_step(&mut self, step: &str, what: &str) -> bool {
+        match (step, what) {
+            ("focus", "about") => {
+                self.s
+                    .menu(words::MENU_TOOLS, strings::action(Action::About));
+                self.focus = "about".into();
+            }
+            ("focus", "missing") => {
+                self.act(Action::FindMissing);
+                self.focus = "missing".into();
+            }
+            ("focus", "qlab-import") => {
+                let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/qlab/cue-types/cue-types.qlab5");
+                self.s.picks.borrow_mut().push_back(file);
+                self.s
+                    .menu(strings::MENU_FILE, strings::action(Action::NewFromQlab));
+                self.s.until("the QLab sheet", |s| s.shows(strings::CANCEL));
+            }
+            ("click", "qlab-primary") => self.s.key(Modifiers::NONE, Key::Enter),
+            ("cue_prompt", "select") => self.act(Action::SelectCue),
+            // The list's Delete from its menu in the sidebar; a second list first, as the last
+            // one cannot be deleted here.
+            ("delete_list", name) => {
+                if !self.s.shows(strings::NEW_LIST) {
+                    self.act(Action::ToggleSidebar);
+                }
+                self.s.click(strings::NEW_LIST);
+                self.s.settle();
+                let row = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListItem)
+                    .map(|n| n.rect().center());
+                let Some(at) = row else { return false };
+                self.s.h.event(egui::Event::PointerMoved(at));
+                for pressed in [true, false] {
+                    self.s.h.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                self.s.frame();
+                self.s.frame();
+                self.s.click(strings::DELETE_LIST);
+                self.s.settle();
+            }
+            ("tab", page) if self.focus == "status" => {
+                let name = match page {
+                    "warnings" => strings::STATUS_WARNINGS,
+                    "logs" => strings::STATUS_LOGS,
+                    "info" => strings::STATUS_INFO,
+                    _ => return false,
+                };
+                let tab = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Tab)
+                    .map(|n| n.rect().center());
+                let Some(at) = tab else { return false };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+            }
+            _ => return false,
+        }
+        self.note(format!("{step} {what}"));
+        true
     }
 }
 

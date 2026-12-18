@@ -281,9 +281,9 @@ pub fn action(action: Action) -> &'static str {
         Action::NewFromQlab => "New from QLab Workspace...",
         Action::CopyMedia => "Copy Media into Show Folder",
         Action::FindMissing => "Find Missing Files...",
-        Action::PreshowCheck => "Pre-Show Check...",
         Action::Preferences => "Preferences...",
         Action::Overrides => "Output Overrides",
+        Action::About => "About openLab",
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",
         Action::Save => "Save",
@@ -324,7 +324,7 @@ pub fn action(action: Action) -> &'static str {
         Action::ShowLists => "Cue Lists",
         Action::ShowActive => "Active Cues",
         Action::Warnings => "Warnings",
-        Action::Log => "Log",
+        Action::Log => "Workspace Status",
         Action::SelectCue => "Select Cue...",
         Action::SelectNext => "Select Next",
         Action::SelectPrevious => "Select Previous",
@@ -1253,16 +1253,7 @@ pub fn reattached(found: &Reattached) -> String {
     out
 }
 
-// Warnings
-pub const WARNINGS_NONE: &str = "Nothing is wrong.";
-pub const WARNINGS_CUES: &str = "Cues with a problem";
-pub const WARNINGS_WORKSPACE: &str = "Workspace and computer";
-pub const WARNINGS_RUNNING: &str = "While running";
 pub const CLEAR: &str = "Clear";
-pub const LOG_EMPTY: &str = "Nothing has been logged yet.";
-pub const LOG_ERRORS: &str = "Only problems";
-pub const LOG_MIDI_IN: &str = "MIDI received";
-pub const LOG_MIDI_OUT: &str = "MIDI sent";
 
 /// Why a cue broke while it played, or was made silent while paused.
 pub fn reason(reason: WireBrokenReason, state: WireCueState) -> &'static str {
@@ -1822,4 +1813,91 @@ pub const LAUNCHER_STARTING_DETAIL: &str =
 
 pub fn launcher_version(version: &str) -> String {
     format!("Version {version}")
+}
+
+// The status window (Warnings, Logs, Info) and the About window
+pub const STATUS_WARNINGS: &str = "Warnings";
+pub const STATUS_LOGS: &str = "Logs";
+pub const STATUS_INFO: &str = "Info";
+pub const STATUS_NAME: &str = "Workspace:";
+pub const STATUS_ID: &str = "Workspace ID:";
+pub const STATUS_FILE: &str = "File:";
+pub const STATUS_COPY: &str = "Copy";
+pub const STATUS_NOT_SAVED: &str = "Not saved yet";
+pub const STATUS_ID_NOTE: &str =
+    "The workspace ID can be used in OSC addresses that act on this workspace.";
+
+pub fn status_title(workspace: &str) -> String {
+    format!("Workspace Status: {workspace}")
+}
+
+pub const WARNINGS_NONE: &str =
+    "No warnings. Problems with cues, devices and files are listed here.";
+pub const WARNINGS_ONE: &str = "1 warning";
+pub const WARNINGS_INSPECT: &str = "Inspect Cue";
+pub const WARNINGS_HIDE: &str = "Hide";
+pub const WARNINGS_UNHIDE: &str = "Unhide";
+pub const WARNINGS_SHOW_HIDDEN: &str = "Show hidden";
+pub const WARNINGS_RELINK: &str = "Find Missing Files\u{2026}";
+
+pub const LOG_CUE_STARTS: &str = "Cue starts";
+pub const LOG_OSC_IN: &str = "OSC received";
+pub const LOG_OSC_OUT: &str = "OSC sent";
+pub const LOG_MIDI_IN: &str = "MIDI received";
+pub const LOG_MIDI_OUT: &str = "MIDI sent";
+pub const LOG_CUE_STARTS_TIP: &str = "List the records of cues being started, stopped or triggered";
+pub const LOG_OSC_IN_TIP: &str = "List the records of OSC messages received";
+pub const LOG_OSC_OUT_TIP: &str = "List the records of OSC messages sent by Network cues";
+pub const LOG_MIDI_IN_TIP: &str = "List the records of MIDI messages received";
+pub const LOG_MIDI_OUT_TIP: &str = "List the records of MIDI messages sent by MIDI cues";
+pub const LOG_SEARCH: &str = "Search";
+pub const LOG_CLEAR: &str = "Empty Log";
+pub const LOG_SHOW: &str = "Show";
+pub const LOG_REFRESH: &str = "Refresh";
+pub const LOG_LEVELS: [&str; 4] = [
+    "All records",
+    "Info and above",
+    "Warnings and errors",
+    "Errors only",
+];
+pub const LOG_COLUMNS: [&str; 4] = ["Time", "Level", "Kind", "Message"];
+pub const LOG_EMPTY: &str = "No log records yet.";
+pub const LOG_EMPTY_FILTERED: &str =
+    "No records match. Change the ticks, the search or Show to see more.";
+pub const LOG_TAIL_FAILED: &str = "The engine's log history could not be loaded.";
+
+pub fn log_level(level: openlab_core::protocol::LogLevel) -> &'static str {
+    use openlab_core::protocol::LogLevel as L;
+    match level {
+        L::Error => "ERROR",
+        L::Warn => "WARN",
+        L::Info => "INFO",
+        L::Debug => "DEBUG",
+    }
+}
+
+pub const ABOUT_NAME: &str = "openLab";
+pub const ABOUT_DESCRIPTION: &str = "Show playback for live theatre";
+pub const ABOUT_LICENCE: &str = "Licensed under the GNU General Public License (GPLv3).";
+
+pub fn about_version(version: &str) -> String {
+    format!("Version {version}")
+}
+
+// The cue number sheet
+pub const PROMPT_SELECT: &str = "Select It";
+pub const PROMPT_CLOSE: &str = "Close";
+
+// The Find Missing Files window
+pub const MISSING_INTRO: &str = "Choose a folder to search, sub-folders included, for the files your cues cannot find. Tick the files to use, then Relink.";
+pub const MISSING_CHOOSE: &str = "Choose Folder\u{2026}";
+pub const MISSING_CLOSE: &str = "Close";
+pub const MISSING_COLUMNS: [&str; 3] = ["Use", "Used by", "File found"];
+
+pub fn missing_found(found: usize, missing: usize) -> String {
+    if missing == 1 {
+        format!("Found {found} of 1 missing file.")
+    } else {
+        format!("Found {found} of {missing} missing files.")
+    }
 }

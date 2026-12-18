@@ -376,6 +376,48 @@ fn two_thousand_cues_are_listed_and_only_those_in_view_are_drawn() {
     assert!((5..60).contains(&drawn(&s)), "{}", drawn(&s));
 }
 
+/// The cue sheet as the macOS app's: its one button selects the cue typed, the corner button
+/// puts it away with nothing chosen.
+#[test]
+fn the_cue_sheet_selects_with_its_button_and_closes_from_its_corner() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    s.key(CTRL, Key::J);
+    s.type_text("2");
+    s.click(strings::PROMPT_SELECT);
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    s.key(CTRL, Key::J);
+    s.type_text("3");
+    s.click(strings::PROMPT_CLOSE);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+}
+
+/// The paste sheet as the macOS app's: a category's own tick ticks all its properties, and Paste
+/// puts them on the selected cue.
+#[test]
+fn a_category_tick_in_the_paste_sheet_pastes_all_its_properties() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.copy();
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.menu(
+        strings::MENU_EDIT,
+        strings::action(openlab_app::ui::actions::Action::PasteProperties),
+    );
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY));
+    let basics = s.h.get_by_role_and_label(Role::CheckBox, "Basics").rect();
+    s.click_at(basics.center(), NONE);
+    s.click(strings::PASTE_APPLY);
+    s.until("the name is pasted", |s| {
+        s.row_names().iter().any(|r| r == "2 \u{b7} cue 1")
+    });
+    assert!(!s.shows(strings::PASTE_APPLY));
+}
+
 #[test]
 fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     let mut s = Screen::workspace();
@@ -671,6 +713,25 @@ fn closing_the_app_asks_while_cues_play_and_about_unsaved_changes() {
     s.until("the app has ended", |s| s.h.state().has_ended());
 }
 
+/// The quit question's default is Cancel, as on the macOS app, so a stray Return during a show
+/// leaves the cues playing; Esc puts the question away without quitting.
+#[test]
+fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.key(CTRL, Key::Q);
+    assert!(s.shows(strings::QUIT_PLAYING));
+    s.key(NONE, Key::Enter);
+    assert!(!s.shows(strings::QUIT_PLAYING));
+    assert!(s.store().is_playing());
+    assert!(!s.h.state().has_ended());
+    s.key(CTRL, Key::Q);
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(strings::QUIT_PLAYING));
+    assert!(!s.h.state().has_ended());
+}
+
 #[test]
 fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     let mut s = Screen::workspace();
@@ -698,8 +759,12 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
         s.store().workspace().cue_lists.len() == 2
     });
     assert!(s.window().list != s.store().workspace().cue_lists[0].id);
-    s.menu(strings::MENU_VIEW, "Log");
-    s.until("the log", |s| s.window().log_open);
+    s.menu(
+        strings::MENU_VIEW,
+        strings::action(openlab_app::ui::actions::Action::Log),
+    );
+    s.until("the status window", |s| s.window().warnings_open);
+    s.click(strings::STATUS_LOGS);
     s.settle();
     assert!(!s.shows(strings::LOG_EMPTY));
 }
