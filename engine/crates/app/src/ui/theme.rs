@@ -172,6 +172,9 @@ pub fn install(ctx: &egui::Context) -> bool {
             style.spacing.interact_size.y = 24.0;
             style.interaction.selectable_labels = false;
             style.interaction.tooltip_delay = 0.6;
+            // AppKit's scroll views draw no fade over their edges: a row half out of view is
+            // drawn as it is.
+            style.spacing.scroll.fade.strength = 0.0;
             for font in style.text_styles.values_mut() {
                 font.size = 13.0;
             }
@@ -427,5 +430,17 @@ mod tests {
             widths[1] > widths[0] && widths[2] > widths[1],
             "semibold and bold are drawn heavier: {widths:?}"
         );
+    }
+
+    /// No scroll area in either appearance lays a fade over a row at its edge (the list's first
+    /// row under the header, a settings list's last row).
+    #[test]
+    fn scroll_areas_draw_no_edge_fade() {
+        let ctx = egui::Context::default();
+        assert!(install(&ctx), "no system font could be read");
+        for theme in [Theme::Dark, Theme::Light] {
+            let fade = ctx.style_of(theme).spacing.scroll.fade;
+            assert!(fade.strength <= 0.0, "{theme:?}: {fade:?}");
+        }
     }
 }
