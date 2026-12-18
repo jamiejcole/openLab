@@ -63,6 +63,39 @@ fn press(s: &mut Screen, role: Role, name: &str) {
     s.settle();
 }
 
+/// Ticks a property in the paste sheet, its list scrolled first until the tick is in view.
+fn tick_to_paste(s: &mut Screen, name: &str) {
+    for _ in 0..60 {
+        let foot = widget(s, Role::Button, "Paste").top() - 14.0;
+        let tick = widget(s, Role::CheckBox, name);
+        if tick.bottom() < foot {
+            break;
+        }
+        s.h.event(egui::Event::PointerMoved(egui::pos2(
+            tick.left(),
+            foot - 20.0,
+        )));
+        s.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: PLAIN,
+        });
+        s.frame();
+    }
+    // The wheel lifted, as a trackpad's: the list takes clicks again once it is still.
+    s.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 0.0),
+        phase: egui::TouchPhase::End,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: PLAIN,
+    });
+    s.settle();
+    press(s, Role::CheckBox, name);
+}
+
 fn undo(s: &mut Screen) {
     s.key(CONTROL, Key::Z);
 }
@@ -738,12 +771,8 @@ fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_st
     assert!(s.shows("Paste properties of"));
     // Only what both can take is offered: no Audio levels for a Text cue.
     assert!(!s.shows("Main, output and routing levels"));
-    press(&mut s, Role::CheckBox, "Pre-wait");
-    press(
-        &mut s,
-        Role::CheckBox,
-        "Placement, size, turn, crop and opacity",
-    );
+    tick_to_paste(&mut s, "Pre-wait");
+    tick_to_paste(&mut s, "Placement, size, turn, crop and opacity");
     press(&mut s, Role::Button, "Paste");
     let pasted = |s: &Screen| {
         let c = s.store().cue(second).unwrap();
@@ -1628,8 +1657,8 @@ fn a_rate_and_keep_pitch_are_copied_with_the_time_properties_between_audio_and_v
     let video = cue(&s).id;
     s.menu("Edit", "Paste Properties\u{2026}");
     s.paste();
-    press(&mut s, Role::CheckBox, "Playback rate");
-    press(&mut s, Role::CheckBox, "Keep pitch");
+    tick_to_paste(&mut s, "Playback rate");
+    tick_to_paste(&mut s, "Keep pitch");
     press(&mut s, Role::Button, "Paste");
     let rated = |s: &Screen| match &s.store().cue(video).unwrap().kind {
         CueKind::Video { timing, .. } => (timing.rate, timing.preserve_pitch),

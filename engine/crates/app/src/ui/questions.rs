@@ -456,13 +456,18 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
     let width = ui.available_width();
     let top = ui.max_rect().top();
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-    let heading = egui::Label::new(
-        RichText::new(title)
-            .font(super::theme::semibold(13.0))
-            .color(look.label),
-    )
-    .truncate();
-    ui.add(heading);
+    // One line, cut at its end as AppKit's title when the cue's name is long.
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        title.clone(),
+        super::theme::semibold(13.0),
+        look.label,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let galley = ui.painter().layout_job(job);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &title));
+    ui.painter().galley(rect.min, galley, look.label);
     ui.add_space(10.0);
     let button = Button::new(strings::PASTE_APPLY).width(PASTE_BUTTON);
     let button_height = button.fitting(ui).y;
