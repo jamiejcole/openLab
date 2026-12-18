@@ -643,22 +643,25 @@ pub fn meter_name(output: u32) -> String {
 }
 pub const LEVEL_MAIN_NAME: &str = "Main level";
 pub const LEVEL_INPUTS: &str = "inputs";
-pub const LEVEL_ROUTES: &str = "routing";
+pub const LEVEL_ROUTES: &str = "crosspoints";
 pub const MUTE: &str = "Mute";
 pub const LEVEL_DEFAULTS: &str = "Set Default Levels";
 pub const LEVEL_SILENT: &str = "Set All Silent";
 pub const LEVEL_GANGS: &str = "Gangs";
 pub const LEVEL_FADE_GANGS: &str = "Set Gangs";
 pub const LEVEL_CLEAR_MUTES: &str = "Clear Mutes";
-pub const LEVEL_FROM_TARGET: &str = "Take Levels from Target";
+pub const LEVEL_FROM_TARGET: &str = "Set Levels from Target";
+pub const LEVEL_EDIT_PATCH: &str = "Edit Patch";
+/// A level that differs between the cues shown.
+pub const MIXED_LEVEL: &str = "\u{2013}";
 pub const LEVEL_ACTIVE: &str = "Fade this level";
-pub const TRIM_ABOUT: &str = "A trim raises or lowers the whole cue after its levels, to suit the room. No Fade cue moves it.";
+pub const TRIM_ABOUT: &str = "The trim turns the whole cue up or down after its levels, to suit the room. No Fade cue changes it.";
 pub const LEVELS_NO_SOUND: &str = "This cue's file has no sound.";
 
 pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
-pub const STOP_TARGET: &str = "Stop the target when done";
+pub const STOP_TARGET: &str = "Stop target when done";
 pub const PREVIEW: &str = "Preview";
-pub const FADE_MODE: &str = "Levels are";
+pub const FADE_MODE: &str = "Fade mode";
 
 pub fn fade_mode(mode: FadeMode) -> &'static str {
     match mode {
@@ -1003,10 +1006,6 @@ pub fn level_route(input: u32, output: u32) -> String {
 
 pub fn fader(level: &str) -> String {
     format!("{level} fader")
-}
-
-pub fn trim_range(max: f64) -> String {
-    format!("A trim goes from -inf to {max:+.0} dB.")
 }
 
 // Network cues

@@ -438,7 +438,7 @@ fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
         _ => panic!("not a fade"),
     };
     assert_eq!(level_box(&s, "Main level"), "");
-    press(&mut s, Role::Button, "Take Levels from Target");
+    press(&mut s, Role::Button, strings::LEVEL_FROM_TARGET);
     assert_eq!(fade(&s).master_db, Some(-10.0));
     assert_eq!(level_box(&s, "Channel 1 to output 1"), "0.0");
     // One click, and no second: the Fade leaves that level alone.
