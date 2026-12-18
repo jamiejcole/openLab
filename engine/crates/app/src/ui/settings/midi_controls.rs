@@ -5,6 +5,7 @@
 //! actions, then a grid of the voice message that runs each workspace action, typed or taken from
 //! the next message an input device sends (Capture), with a note beside each group of actions.
 
+use crate::ui::theme::semibold;
 use eframe::egui::{Align, FontId, Ui, WidgetInfo};
 use openlab_core::{ByteMatch, MidiCommand, MidiControl, MidiControls, OscControlAction};
 
@@ -37,11 +38,6 @@ const NOTE_WIDTH: f32 = 96.0;
 const NOTE_FONT: f32 = 10.0;
 /// A row of the grid: the small field a point taller, as AppKit's sits on the row's baseline.
 const ROW_HEIGHT: f32 = 22.0;
-
-/// The Mac's semibold face, for the grid's headers.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let controls = view.doc.store.workspace().settings.midi_controls.clone();

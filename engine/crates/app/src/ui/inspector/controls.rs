@@ -3,7 +3,8 @@
 //! The small tabs: a Group's mode, a Load cue's time, a Target cue's new target and a Devamp
 //! cue's settings.
 
-use eframe::egui::{self, FontId, RichText, Ui};
+use crate::ui::theme::bold;
+use eframe::egui::{self, RichText, Ui};
 use openlab_core::{Command, Cue, CueKind, CueProperty, DevampMode, GroupMode};
 
 use super::{Chosen, change, pick_sized, popup_width, set, short, tick_sized, typed};
@@ -12,11 +13,6 @@ use crate::ui::controls::{self as ctl, Size};
 use crate::ui::theme::Look;
 use crate::ui::window::View;
 use crate::{cues, strings, times};
-
-/// The weight the macOS app gives a mode's name; the regular face until the theme has a bold one.
-fn bold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let mode = |cue: &Cue| match cue.kind {

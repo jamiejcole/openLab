@@ -7,7 +7,8 @@
 //! device's buffer size). The engine keeps them in its machine settings; what is shown is what it
 //! answered.
 
-use eframe::egui::{self, Align, Context, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::ui::theme::semibold;
+use eframe::egui::{self, Align, Context, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use openlab_core::protocol::{Request, ResultData};
 
 use super::controls::{self, Segment, Size};
@@ -45,11 +46,6 @@ const LIST_ROW_GAP: f32 = 8.0;
 const LIST_HELP: f32 = 440.0;
 /// A buffer size's pop-up: as wide as the macOS one, which fits its longest size.
 const BUFFER_POPUP: f32 = 78.0;
-
-/// The Mac's semibold face, for the list's headers.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 /// The tabs, in the order shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

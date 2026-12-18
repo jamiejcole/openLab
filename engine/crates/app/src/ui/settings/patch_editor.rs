@@ -5,6 +5,7 @@
 //! under them. Every value is the engine's; an edit goes to it, which puts a level within the
 //! workspace's limits.
 
+use crate::ui::theme::bold;
 use eframe::egui::{self, Align, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
 use openlab_core::{
     Command, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS, OutputPatch, PatchCrosspoint, PatchId,
@@ -47,11 +48,6 @@ const NAME_LEAST: f32 = 180.0;
 const FOOT_GAP: f32 = 8.0;
 /// A regular pop-up's room beside its words, for one as wide as its longest choice.
 const POPUP_ROOM: f32 = 48.0;
-
-/// The Mac's bold face, for row titles.
-fn bold(size: f32) -> egui::FontId {
-    egui::FontId::proportional(size)
-}
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let Some(id) = view.win.settings.patch else {

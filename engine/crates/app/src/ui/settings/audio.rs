@@ -3,7 +3,8 @@
 //! Audio Outputs: the workspace's volume limits and the output patches, each with the device it plays on on this computer and an editor of its
 //! routing.
 
-use eframe::egui::{Align, FontId, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use crate::ui::theme::semibold;
+use eframe::egui::{Align, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 use openlab_core::protocol::{DeviceEntry, Request, WireResolution};
 use openlab_core::{
     Command, OutputPatch, PatchId, PatchMapping, PatchOutput, PatchProperty, WorkspaceSetting,
@@ -41,11 +42,6 @@ const LIMIT_FIELD: f32 = 48.0;
 const LIMIT_GAP: f32 = 6.0;
 const HEADER_FONT: f32 = 12.0;
 const LIST_LEAST: f32 = 120.0;
-
-/// The Mac's semibold face, for headers.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let look = view.look;

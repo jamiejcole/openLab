@@ -5,6 +5,7 @@
 //! and the newest notice in the middle; the warnings mark, the inspector and sidebar toggles and
 //! the settings button on the right.
 
+use crate::ui::theme::semibold;
 use std::time::Duration;
 
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Ui, UiBuilder, pos2, vec2};
@@ -431,11 +432,6 @@ fn overrides(store: &crate::store::Store) -> Option<String> {
     ];
     let words: Vec<&str> = words.into_iter().flatten().collect();
     (!words.is_empty()).then(|| words.join(" \u{b7} "))
-}
-
-/// The system font's semibold face at `size`; the regular face until the theme has one.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
 }
 
 fn text_width_of(ui: &Ui, text: &str, font: &FontId) -> f32 {

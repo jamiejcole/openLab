@@ -7,6 +7,7 @@
 //! size, layer, regions, warps, blends and mask are edited in the stage editor; its monitor window
 //! is drawn by the stage host.
 
+use crate::ui::theme::semibold;
 use eframe::egui::{
     self, Align, Color32, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -57,11 +58,6 @@ const ICON: f32 = 16.0;
 const SWATCH: f32 = 14.0;
 /// The column titles and the cells' words.
 const TITLE_FONT: f32 = 11.0;
-
-/// The Mac's semibold face, for the column titles.
-fn semibold(size: f32) -> egui::FontId {
-    egui::FontId::proportional(size)
-}
 
 /// A column of a page's table.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -4,6 +4,7 @@
 //! name and its actions in a column at the left, the recent workspaces at the right, and what the
 //! engine is doing under the actions.
 
+use crate::ui::theme::semibold;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Galley, Painter, Pos2, Rect, Response, Sense,
     Stroke, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
@@ -391,11 +392,6 @@ fn first_baseline(galley: &Galley) -> f32 {
         .first()
         .and_then(|row| row.glyphs.first())
         .map_or(galley.size().y * 0.8, |glyph| glyph.pos.y)
-}
-
-/// A semibold face; the regular one stands in until the theme has one.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
 }
 
 /// The pictures, drawn as lines in a box: a page with a turned corner, a folder, a page with a

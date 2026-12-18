@@ -6,6 +6,7 @@
 //! with its input box and its crosspoints. It draws the levels of one or several cues and says
 //! what the operator did to them.
 
+use crate::ui::theme::semibold;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Role, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
@@ -109,12 +110,6 @@ fn quaternary(look: &Look) -> Color32 {
     } else {
         Color32::from_black_alpha(26)
     }
-}
-
-/// The weight the macOS app gives a gang's letter; the regular face until the theme has a
-/// semibold one.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
 }
 
 impl Board<'_> {

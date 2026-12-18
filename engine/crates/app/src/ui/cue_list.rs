@@ -3,6 +3,7 @@
 //! The cue list, drawn as the macOS app's outline: one row per cue, only those in view, so its
 //! cost does not grow with the show.
 
+use crate::ui::theme::semibold;
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, Role,
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
@@ -509,11 +510,6 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect, columns: &Columns) 
 const HEADER_IN: f32 = 4.0;
 /// The room a time column's title keeps for its mark.
 const CHEVRON: f32 = 14.0;
-
-/// The system font's semibold face at `size`; the regular face until the theme has one.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 /// Whether an output override holds back what the cue sends.
 pub fn held_back(store: &Store, cue: &Cue) -> bool {

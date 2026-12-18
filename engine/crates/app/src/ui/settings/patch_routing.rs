@@ -6,6 +6,7 @@
 //! A crosspoint's box is lit with its level where the cue output reaches the device output and
 //! empty where it does not; a double-click on it types a level.
 
+use crate::ui::theme::semibold;
 use std::collections::BTreeMap;
 
 use eframe::egui::{
@@ -644,11 +645,6 @@ fn toggle(
         semibold(9.0),
         colour,
     );
-}
-
-/// The Mac's semibold face, for the toggles' letters.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
 }
 
 fn centred(painter: &egui::Painter, rect: Rect, text: &str, font: FontId, colour: Color32) {

@@ -3,6 +3,7 @@
 //! OSC Access: whether OSC reaches the workspace, its ports, what a peer may do with and without
 //! a passcode, and what the log records of it.
 
+use crate::ui::theme::semibold;
 use eframe::egui::{Color32, FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{
     Command, MAX_OSC_PASSCODES, OscAccess, OscRights, OscRightsTarget, WorkspaceSetting,
@@ -35,11 +36,6 @@ const CHECK_ROW: f32 = 17.0;
 const HEADER_FONT: f32 = 12.0;
 const TABLE_LEAST: f32 = 200.0;
 const DELETE: f32 = 20.0;
-
-/// The Mac's semibold face, for headers.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 /// The left of table column `at`, from the table's left.
 fn column(at: usize) -> f32 {

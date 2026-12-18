@@ -3,7 +3,8 @@
 //! Network Outputs: the destinations Network cues send to. A destination a cue uses is not
 //! removed; the engine says so.
 
-use eframe::egui::{FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use crate::ui::theme::semibold;
+use eframe::egui::{Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, NetworkPatch, NetworkPatchId, NetworkPatchProperty, NetworkProtocol};
 
 use super::{Form, set};
@@ -30,11 +31,6 @@ const INTERFACE_MOST: f32 = 164.0;
 const NOTE_WIDTH: f32 = 300.0;
 const HEADER_FONT: f32 = 12.0;
 const LIST_LEAST: f32 = 200.0;
-
-/// The Mac's semibold face, for headers.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 /// The widths of the name, interface and address columns in a list `inner` wide, beside a
 /// network column `protocol` wide.

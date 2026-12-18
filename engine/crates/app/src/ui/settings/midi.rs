@@ -4,7 +4,8 @@
 //! computer. A patch whose device is not connected keeps its saved device name and says so; a
 //! patch a MIDI cue sends through is not removed.
 
-use eframe::egui::{FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use crate::ui::theme::semibold;
+use eframe::egui::{Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, CueKind, MidiPatch, MidiPatchId, MidiPatchProperty};
 
 use super::{Form, set};
@@ -30,11 +31,6 @@ const NOTE_WIDTH: f32 = 320.0;
 const HEADER_FONT: f32 = 12.0;
 /// The list is never shorter than this.
 const LIST_LEAST: f32 = 200.0;
-
-/// The Mac's semibold face, for the list's headers.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
-}
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     midi::ask_devices(view);

@@ -6,7 +6,8 @@
 //! Capture. Esc is panic and cannot be taken. The engine refuses a key another action or a cue
 //! already has; the refusal is said and the old key stays.
 
-use eframe::egui::{Align2, FontId, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use crate::ui::theme::semibold;
+use eframe::egui::{Align2, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, Hotkey, TransportKey, WorkspaceSetting};
 
 use super::Form;
@@ -23,11 +24,6 @@ const COLUMN_GAP: f32 = 16.0;
 /// The slots of the key map, as the show file names them, with what each does.
 pub fn key_of(name: &str) -> Option<TransportKey> {
     serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
-}
-
-/// A heading's face: the Mac's semibold.
-fn semibold(size: f32) -> FontId {
-    FontId::proportional(size)
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
