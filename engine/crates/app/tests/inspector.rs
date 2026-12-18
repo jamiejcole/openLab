@@ -734,6 +734,50 @@ fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     assert_eq!(field(&s, "Angle about Z"), "0");
 }
 
+/// The words drawn in the last frame, each with where it was drawn and its height.
+fn drawn_words(s: &Screen) -> Vec<(String, egui::Pos2, f32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2, f32)>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                let rect = t.visual_bounding_rect();
+                out.push((t.galley.text().to_owned(), rect.center(), rect.height()));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &s.h.output().shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn the_geometry_preview_draws_a_text_cues_words_and_names_a_picture_not_read() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let words = match &cue(&s).kind {
+        CueKind::Text { style, .. } => style.text.clone(),
+        _ => panic!("a Text cue"),
+    };
+    // The words themselves fill the stage, not a label naming the cue.
+    let big = drawn_words(&s)
+        .into_iter()
+        .find(|(t, at, h)| *t == words && stage.contains(*at) && *h > stage.height() / 4.0);
+    assert!(big.is_some(), "{:?}", drawn_words(&s));
+
+    // A Video cue with no file yet: the stage's own shape, named, as the Mac draws it.
+    with_cue(&mut s, "Video", "Geometry");
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let name = openlab_app::cues::label(s.store(), cue(&s)).into_owned();
+    let named = drawn_words(&s)
+        .into_iter()
+        .any(|(t, at, _)| t == name && stage.contains(at));
+    assert!(named, "{name:?} {:?}", drawn_words(&s));
+}
+
 #[test]
 fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     let mut s = Screen::workspace();

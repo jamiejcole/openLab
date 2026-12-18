@@ -10,7 +10,8 @@ use eframe::egui::{
 };
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
-    Axis, Cue, CueKind, FillStyle, MAX_SCALE, MAX_TRANSLATION, VideoGeometry, quad,
+    Axis, Cue, CueKind, FillStyle, MAX_SCALE, MAX_TRANSLATION, TextAlign, TextStyle, VideoGeometry,
+    quad,
 };
 
 use super::{Chosen, change, pick, short, typed};
@@ -535,9 +536,75 @@ fn preview(
             });
         }
     }
-    let picture = picture_size(&view.doc.store, cue);
+    let picture = shown_picture(&painter, store, cue, stage);
     let name = crate::cues::label(store, cue);
-    draw(&painter, area, fit, stage, picture, &shown, &name);
+    let text = super::text::style(cue);
+    draw(&painter, area, fit, stage, picture, &shown, &name, text);
+}
+
+/// The picture the preview places: a Text cue's as its lines measure in its font, a file's as
+/// its probe read it, and the stage's own shape when neither is known (no file, missing, not
+/// read yet), as the macOS app draws it.
+pub fn shown_picture(
+    painter: &egui::Painter,
+    store: &Store,
+    cue: &Cue,
+    stage: (u32, u32),
+) -> Option<(u32, u32)> {
+    match cue.kind {
+        CueKind::Text { .. } => super::text::picture_size(painter, store, cue),
+        _ => picture_size(store, cue),
+    }
+    .or(Some(stage))
+}
+
+/// The largest text the preview draws, in points; past it the picture is drawn as its outline.
+const MOST_TEXT: f32 = 400.0;
+
+/// A Text cue's lines drawn in the picture's place, in its font, colours and alignment, as the
+/// stage host draws them. False when they are not drawn: the picture is turned (the preview
+/// does not draw turned text) or would be drawn too small or too large to read.
+fn draw_text(
+    painter: &egui::Painter,
+    style: &TextStyle,
+    picture: (u32, u32),
+    [tl, tr, bl, br]: [egui::Pos2; 4],
+) -> bool {
+    let level = (tl.y - tr.y).abs() < 0.5 && (bl.y - br.y).abs() < 0.5;
+    let upright = (tl.x - bl.x).abs() < 0.5 && (tr.x - br.x).abs() < 0.5;
+    if !level || !upright {
+        return false;
+    }
+    let rect = Rect::from_two_pos(tl, br);
+    #[allow(clippy::cast_precision_loss)]
+    let scale = rect.height() / picture.1.max(1) as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let size = style.font_size as f32 * scale;
+    if !(1.0..=MOST_TEXT).contains(&size) {
+        return false;
+    }
+    if let Some(back) = style.background.as_deref() {
+        painter.rect_filled(rect, 0, super::text::colour(back));
+    }
+    let ink = super::text::colour(&style.text_colour);
+    let font = super::text::face(&style.font, size);
+    #[allow(clippy::cast_possible_truncation)]
+    let line = (style.font_size * 1.2 * style.line_spacing) as f32 * scale;
+    let mut top = rect.top();
+    for words in style.text.lines() {
+        if top > rect.bottom() {
+            break;
+        }
+        let galley = painter.layout_no_wrap(words.to_owned(), font.clone(), ink);
+        let left = match style.align {
+            TextAlign::Centre => rect.center().x - galley.size().x / 2.0,
+            TextAlign::Right => rect.right() - galley.size().x,
+            _ => rect.left(),
+        };
+        painter.galley(pos2(left, top), galley, ink);
+        top += line;
+    }
+    true
 }
 
 /// Where the stage sits in the preview: as large as fits in four fifths of it, centred, with
@@ -551,9 +618,10 @@ pub fn stage_area(rect: Rect, stage: (u32, u32)) -> (Rect, f32) {
     )
 }
 
-/// Where a stage would show the picture: the stage fitted in `area` at `fit` points a pixel, the
-/// picture's outline named `name` (no frame of it is drawn here), and in custom placement its
-/// anchor.
+/// Where a stage would show the picture: the stage fitted in `area` at `fit` points a pixel, a
+/// Text cue's `text` drawn in the picture's place, any other picture's outline named `name` (no
+/// frame of a file is drawn here), and in custom placement its anchor.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     painter: &egui::Painter,
     area: Rect,
@@ -562,6 +630,7 @@ pub fn draw(
     picture: Option<(u32, u32)>,
     shown: &VideoGeometry,
     name: &str,
+    text: Option<&TextStyle>,
 ) {
     painter.rect_filled(area, 0, STAGE_FILL);
     let at = |p: [f64; 2]| {
@@ -570,23 +639,29 @@ pub fn draw(
             area.top() + p[1] as f32 * fit,
         )
     };
-    if let Some(q) = picture.and_then(|p| quad(shown, p, stage)) {
+    if let Some((p, q)) = picture.and_then(|p| Some((p, quad(shown, p, stage)?))) {
         let [tl, tr, bl, br] = q.corners.map(at);
-        let mid = pos2(
-            (tl.x + tr.x + bl.x + br.x) / 4.0,
-            (tl.y + tr.y + bl.y + br.y) / 4.0,
-        );
-        painter.text(
-            mid,
-            Align2::CENTER_CENTER,
-            name,
-            ctl::font(Size::Small),
-            PICTURE_EDGE,
-        );
-        painter.add(Shape::closed_line(
-            vec![tl, tr, br, bl],
-            Stroke::new(1.0, PICTURE_EDGE),
-        ));
+        let drawn = text.is_some_and(|style| draw_text(painter, style, p, [tl, tr, bl, br]));
+        if !drawn {
+            let mid = pos2(
+                (tl.x + tr.x + bl.x + br.x) / 4.0,
+                (tl.y + tr.y + bl.y + br.y) / 4.0,
+            );
+            painter.text(
+                mid,
+                Align2::CENTER_CENTER,
+                name,
+                ctl::font(Size::Small),
+                PICTURE_EDGE,
+            );
+        }
+        // A drawn picture filling the stage needs no outline; an outline alone always has one.
+        if !shown.fill_stage || !drawn {
+            painter.add(Shape::closed_line(
+                vec![tl, tr, br, bl],
+                Stroke::new(1.0, PICTURE_EDGE),
+            ));
+        }
         if !shown.fill_stage {
             let (sw, sh) = (stage.0 as f32, stage.1 as f32);
             let anchor = pos2(

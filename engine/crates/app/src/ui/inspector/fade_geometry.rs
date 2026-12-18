@@ -258,9 +258,10 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
         }
     );
     let shown = geometry::applied(&values(fade), &from, relative);
-    let size = picture::picture_size(store, target).or(Some(stage));
+    let size = picture::shown_picture(&painter, store, target, stage);
     let name = crate::cues::label(store, target);
-    picture::draw(&painter, area, fit, stage, size, &shown, &name);
+    let text = super::text::style(target);
+    picture::draw(&painter, area, fit, stage, size, &shown, &name, text);
 }
 
 /// Whether a Fade shows this tab: aimed at a cue with a picture, or at nothing yet.

@@ -40,7 +40,7 @@ const ALIGNS: [TextAlign; 4] = [
     TextAlign::Right,
 ];
 
-fn style(cue: &Cue) -> Option<&TextStyle> {
+pub(super) fn style(cue: &Cue) -> Option<&TextStyle> {
     match &cue.kind {
         CueKind::Text { style, .. } => Some(style),
         _ => None,
@@ -55,7 +55,7 @@ fn restyle(cue: &Cue, edit: impl Fn(&mut TextStyle)) -> Option<Command> {
     })
 }
 
-fn colour(text: &str) -> Color32 {
+pub(super) fn colour(text: &str) -> Color32 {
     parse_text_colour(text).map_or(Color32::WHITE, |[r, g, b]| Color32::from_rgb(r, g, b))
 }
 
@@ -76,7 +76,7 @@ fn number_in(text: &str, low: f64, high: f64, why: &'static str) -> Result<f64, 
 }
 
 /// The face the editing area draws the cue's font in: a bold font's name says so.
-fn face(font: &str, size: f32) -> FontId {
+pub(super) fn face(font: &str, size: f32) -> FontId {
     if font.to_ascii_lowercase().contains("bold") {
         theme::bold(size)
     } else {
@@ -245,7 +245,7 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle, fr
                 },
                 Entry::new(76.0).small().centred().hint(strings::AUTO_WIDTH),
             );
-            let size = picture_size(ui, &view.doc.store, chosen.first()).map_or_else(
+            let size = picture_size(ui.painter(), &view.doc.store, chosen.first()).map_or_else(
                 || strings::PICTURE_SIZE_INVALID.to_owned(),
                 |(w, h)| strings::picture_size(w, h),
             );
@@ -313,7 +313,11 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle, fr
 /// The picture's size: as wide as the width, or as its longest line drawn in the cue's font, as
 /// the stage host lays it out; as tall as its lines. Measured at a middling size and scaled, so a
 /// huge font is never drawn here to be measured.
-fn picture_size(ui: &Ui, store: &Store, cue: &Cue) -> Option<(u32, u32)> {
+pub(super) fn picture_size(
+    painter: &egui::Painter,
+    store: &Store,
+    cue: &Cue,
+) -> Option<(u32, u32)> {
     let (w, h) = super::geometry::picture_size(store, cue)?;
     let Some(style) = style(cue) else {
         return Some((w, h));
@@ -327,7 +331,7 @@ fn picture_size(ui: &Ui, store: &Store, cue: &Cue) -> Option<(u32, u32)> {
         .text
         .lines()
         .map(|line| {
-            ui.painter()
+            painter
                 .layout_no_wrap(line.to_owned(), font.clone(), Color32::WHITE)
                 .size()
                 .x
