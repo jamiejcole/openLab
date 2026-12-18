@@ -133,7 +133,8 @@ pub struct App {
     not_restored: Vec<String>,
     /// Workspaces just opened whose open cue waits for their show to arrive.
     open_cues: Vec<open::OpenCueWait>,
-    /// The keys held as this frame began: Ctrl and Alt held while opening skip an open cue.
+    /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
+    /// opening skip an open cue.
     modifiers: egui::Modifiers,
 }
 
@@ -396,6 +397,7 @@ impl App {
     /// The launcher: the first window with no workspace open, or a window of its own beside the
     /// workspaces (`beside`).
     fn launcher(&mut self, ui: &mut egui::Ui, beside: bool) {
+        self.note_modifiers(ui.ctx());
         let presses = keys::take(
             ui.ctx(),
             None,
@@ -519,6 +521,7 @@ impl App {
             .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0));
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
+        self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
         let presses = {
@@ -618,6 +621,16 @@ impl App {
         }
     }
 
+    /// Keeps the keys held in the window being drawn, when it is in front: each window has its own
+    /// input, and an open asked for from any of them reads the keys held there.
+    fn note_modifiers(&mut self, ctx: &Context) {
+        let (focused, modifiers) =
+            ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.modifiers));
+        if focused {
+            self.modifiers = modifiers;
+        }
+    }
+
     /// Lets go of every held key once no workspace window has the keys, so none hears its key-up.
     fn let_go(&mut self) {
         if let Some(up) = self.held.end_frame() {
@@ -662,7 +675,7 @@ fn take_dropped(ctx: &Context, view: &mut View<'_>) {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.modifiers = ctx.input(|i| i.modifiers);
+        self.note_modifiers(ctx);
         self.fit_first_window(ctx);
         self.take_in(ctx);
         if self.ended {
