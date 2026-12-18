@@ -282,13 +282,18 @@ fn help(
     colour: Option<egui::Color32>,
 ) -> f32 {
     let colour = colour.unwrap_or(look.label_dim);
-    let font = controls::font(Size::Small);
-    let galley = ui.painter().layout(
+    // AppKit sets a wrapping small label's lines 14 points apart, a point more than the font's
+    // own line (measured on the Mac's Preferences window).
+    let mut job = egui::text::LayoutJob::simple(
         text.to_owned(),
-        font,
+        controls::font(Size::Small),
         colour,
         width - 2.0 * controls::LABEL_INSET,
     );
+    if let Some(section) = job.sections.first_mut() {
+        section.format.line_height = Some(Size::Small.line() + 1.0);
+    }
+    let galley = ui.painter().layout_job(job);
     let rect = Rect::from_min_size(pos2(left, top), vec2(width, galley.size().y));
     let response = ui.interact(
         rect,
