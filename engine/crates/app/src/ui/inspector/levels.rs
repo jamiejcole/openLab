@@ -10,15 +10,20 @@ use openlab_core::{
     SILENCE_DB, TargetType,
 };
 
-use super::{Chosen, change, pick, tick, typed};
+use super::{Chosen, change, pick, tick_sized, typed};
 use crate::cues;
 use crate::levels::{self, Levels, Side, Slot};
 use crate::store::Store;
 use crate::strings;
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::matrix::{self, Board, Event};
 use crate::ui::window::{Do, View};
 
-const SIDE: f32 = 170.0;
+pub const SIDE: f32 = 170.0;
+/// Room beside a scrolling column for its scroll bar, and under the board for its own.
+const SCROLLER: f32 = 16.0;
+/// Between the column and the board.
+const SPACING: f32 = 12.0;
 
 /// What the board remembers between frames.
 #[derive(Clone, Copy, Debug, Default)]
@@ -218,9 +223,16 @@ fn start_level(store: &Store, cue: &Cue, slot: Slot) -> f64 {
     })
 }
 
-fn side_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
-    let button = egui::Button::new(RichText::new(text).size(11.5)).min_size(vec2(SIDE, 20.0));
-    ui.add_enabled(enabled, button).clicked()
+/// A small push button as wide as the column; `on` for one that stays in while it is on.
+fn side_button(ui: &mut Ui, enabled: bool, text: &str, on: Option<bool>) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let mut button = ctl::Button::new(text).size(Size::Small).width(SIDE);
+        if let Some(on) = on {
+            button = button.on(on);
+        }
+        button.show(ui).clicked()
+    })
+    .inner
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
@@ -244,20 +256,30 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let mut events = Vec::new();
     let meters = matches!(side, Side::Cue | Side::Trim)
         .then(|| held_meters(ui, store, chosen, shape.outputs));
+    let fade = matches!(side, Side::Fade | Side::Patch);
     ui.horizontal_top(|ui| {
-        // Too short for all its controls, the column scrolls.
+        ui.spacing_mut().item_spacing.x = SPACING;
         let column = egui::Layout::top_down(egui::Align::Min);
-        ui.allocate_ui_with_layout(vec2(SIDE, height), column, |ui| {
-            ScrollArea::vertical()
-                .id_salt(("levels side", side as u8))
-                .max_width(SIDE)
-                .max_height(height)
-                .show(ui, |ui| {
-                    ui.set_width(SIDE);
-                    left(ui, view, chosen, side, &shown, selected, limits, height);
-                });
-        });
-        ui.separator();
+        if fade {
+            ui.allocate_ui_with_layout(vec2(SIDE, height), column, |ui| {
+                ui.set_width(SIDE);
+                left(ui, view, chosen, side, &shown, selected, height);
+            });
+        } else {
+            // A cue's column scrolls when the tab is shorter than its controls, with room beside
+            // it for the scroll bar.
+            ui.allocate_ui_with_layout(vec2(SIDE + SCROLLER, height), column, |ui| {
+                ui.set_min_width(SIDE + SCROLLER);
+                ScrollArea::vertical()
+                    .id_salt(("levels side", side as u8))
+                    .max_width(SIDE + SCROLLER)
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.set_width(SIDE);
+                        left(ui, view, chosen, side, &shown, selected, height);
+                    });
+            });
+        }
         let board = Board {
             id: egui::Id::unique(("levels", side as u8)),
             shown: &shown,
@@ -277,8 +299,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
             .id_salt(("levels board", side as u8))
             .auto_shrink(false)
             .show(ui, |ui| {
-                let fader = (height - board.size(0.0).y - 12.0).max(matrix::LEAST_FADER);
-                events = board.show(ui, fader, |ui, at| {
+                // The board takes the height its scroll bar leaves, the boxes at its foot.
+                events = board.show(ui, (height - SCROLLER).floor(), |ui, at| {
                     if let Some(slot) = picked.typing {
                         matrix::over(ui, at, |ui| field(ui, view, chosen, side, slot, limits));
                     }
@@ -394,7 +416,7 @@ fn field(
     let response = typed(ui, view, chosen, &name, shown, commit, |text| {
         TextEdit::singleline(text)
             .align(Align2::CENTER_CENTER)
-            .font(egui::FontId::proportional(11.5))
+            .font(ctl::font(Size::Small))
             .margin(vec2(2.0, 1.0))
             .desired_width(f32::INFINITY)
     });
@@ -463,8 +485,9 @@ fn set_active(
     }
 }
 
-// The side column reads most of the tab's state; a struct for it would only rename them.
-#[allow(clippy::too_many_arguments)]
+/// The column left of the board: an Audio cue's buttons; the Trim tab's note with its buttons at
+/// the foot; a Fade's buttons, the chosen level and whether it fades, and the Fade's own
+/// settings at the foot.
 fn left(
     ui: &mut Ui,
     view: &mut View<'_>,
@@ -472,7 +495,6 @@ fn left(
     side: Side,
     shown: &[Levels],
     selected: Slot,
-    limits: LevelLimits,
     height: f32,
 ) {
     let store = &view.doc.store;
@@ -488,79 +510,95 @@ fn left(
     let gang_button = |ui: &mut Ui, view: &mut View<'_>, text: &str| {
         let state = &mut view.win.inspector.levels;
         let on = state.gangs;
-        let button =
-            egui::Button::selectable(on, RichText::new(text).size(11.5)).min_size(vec2(SIDE, 20.0));
-        if ui.add_enabled(free && !gangs_differ, button).clicked() {
+        if side_button(ui, free && !gangs_differ, text, Some(on)) {
             state.gangs = !on;
             state.typing = None;
         }
     };
+    let muted = shown.iter().any(Levels::any_mute);
+    let patch = patch_of(store, chosen.first()).map(|p| p.id);
+    let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
+        if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None) {
+            view.win.settings.patch = patch;
+        }
+    };
     match side {
         Side::Cue => {
-            if side_button(ui, free, strings::LEVEL_DEFAULTS) {
+            if side_button(ui, free, strings::LEVEL_DEFAULTS, None) {
                 let template = levels::template(store.workspace());
                 let audio = matches!(chosen.first().kind, CueKind::Audio { .. });
                 let template = template.filter(|_| audio);
                 all(view, &|l| l.reset(template.as_ref()));
             }
-            if side_button(ui, free, strings::LEVEL_SILENT) {
+            if side_button(ui, free, strings::LEVEL_SILENT, None) {
                 all(view, &Levels::silence);
             }
             gang_button(ui, view, strings::LEVEL_GANGS);
+            if side_button(ui, free && muted, strings::LEVEL_CLEAR_MUTES, None) {
+                all(view, &Levels::clear_mutes);
+            }
+            edit_patch(ui, view);
         }
         Side::Trim => {
+            let look = view.look;
             ui.label(
                 RichText::new(strings::TRIM_ABOUT)
-                    .size(11.5)
-                    .color(view.look.dim),
+                    .font(ctl::font(Size::Small))
+                    .color(look.label_dim),
             );
-            ui.label(
-                RichText::new(strings::trim_range(limits.max_db))
-                    .size(11.5)
-                    .color(view.look.dim),
-            );
-            gang_button(ui, view, strings::LEVEL_GANGS);
+            // Its buttons at the foot of the column.
+            let foot = 2.0 * Size::Small.height() + 8.0;
+            let used = ui.min_rect().bottom() - top;
+            ui.add_space((height - used - foot - 8.0).max(0.0));
+            if side_button(ui, free && muted, strings::LEVEL_CLEAR_MUTES, None) {
+                all(view, &Levels::clear_mutes);
+            }
+            edit_patch(ui, view);
         }
         Side::Fade | Side::Patch => {
             let from = side == Side::Fade
                 && chosen
                     .iter()
                     .all(|c| target(store, c).is_some_and(|t| sounds(store, t)));
-            if side_button(ui, free && from, strings::LEVEL_FROM_TARGET) {
-                take_from_target(view, chosen, limits);
+            if side_button(ui, free && from, strings::LEVEL_FROM_TARGET, None) {
+                take_from_target(view, chosen, limits(store, chosen.first(), side));
             }
-            if side_button(ui, free, strings::LEVEL_SILENT) {
+            if side_button(ui, free, strings::LEVEL_SILENT, None) {
                 all(view, &Levels::silence);
             }
             if side == Side::Fade {
                 gang_button(ui, view, strings::LEVEL_FADE_GANGS);
             }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(matrix::box_name(selected))
-                    .size(11.5)
-                    .strong(),
+            ui.add_space(8.0);
+            let look = view.look;
+            let name = ctl::truncated(
+                ui,
+                &matrix::box_name(selected),
+                Size::Small,
+                SIDE,
+                look.label_dim,
             );
+            let (rect, _) = ui.allocate_exact_size(vec2(SIDE, name.size().y), egui::Sense::hover());
+            ui.painter().galley(rect.min, name, look.label_dim);
             let active = |c: &Cue| read(&c.kind, side).is_some_and(|l| l.db(selected).is_some());
             let on = ui.add_enabled_ui(free && !view.win.inspector.levels.gangs, |ui| {
-                tick(ui, chosen, strings::LEVEL_ACTIVE, active)
+                tick_sized(ui, chosen, strings::LEVEL_ACTIVE, Size::Regular, active)
             });
             if let Some(on) = on.inner {
-                set_active(view, chosen, side, selected, on, limits);
+                set_active(
+                    view,
+                    chosen,
+                    side,
+                    selected,
+                    on,
+                    limits(store, chosen.first(), side),
+                );
             }
-        }
-    }
-    let fade = matches!(side, Side::Fade | Side::Patch);
-    // The foot sits at the bottom of the tab.
-    let foot_height = if fade { 58.0 } else { 24.0 };
-    let used = ui.min_rect().bottom() - top;
-    ui.add_space((height - used - foot_height - 8.0).max(0.0));
-    if fade {
-        foot(ui, view, chosen);
-    } else {
-        let muted = shown.iter().any(Levels::any_mute);
-        if side_button(ui, free && muted, strings::LEVEL_CLEAR_MUTES) {
-            all(view, &Levels::clear_mutes);
+            // The Fade's own settings at the foot of the column.
+            let below = Size::Small.line() + Size::Small.height() + 8.0;
+            let used = ui.min_rect().bottom() - top;
+            ui.add_space((height - used - below - 8.0).max(0.0));
+            foot(ui, view, chosen);
         }
     }
 }
@@ -584,9 +622,36 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
     }
 }
 
-/// A Fade's own settings at the foot of its tabs: whether its target stops when it is done, how
-/// its levels are read, and Preview.
+/// A Fade's own settings at the foot of its tabs: whether its target stops when it is done, then
+/// how its levels are read beside Preview.
 pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let free = !view.doc.show_mode();
+    stop_tick(ui, view, chosen);
+    let half = (SIDE - 6.0) / 2.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let modes =
+            [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
+        let mode = |c: &Cue| match c.kind {
+            CueKind::Fade { mode, .. } => mode,
+            _ => FadeMode::Absolute,
+        };
+        let now = chosen.same(mode);
+        ui.add_enabled_ui(free, |ui| {
+            if let Some(to) = pick(ui, strings::FADE_MODE, half, now.as_ref(), &modes) {
+                change(view, chosen, None, |kind| {
+                    if let CueKind::Fade { mode, .. } = kind {
+                        *mode = to;
+                    }
+                });
+            }
+        });
+        preview(ui, view, chosen, half);
+    });
+}
+
+/// Whether a Fade stops its target when it is done.
+pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
     let stops = |c: &Cue| {
         matches!(
@@ -597,7 +662,9 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             }
         )
     };
-    let ticked = ui.add_enabled_ui(free, |ui| tick(ui, chosen, strings::STOP_TARGET, stops));
+    let ticked = ui.add_enabled_ui(free, |ui| {
+        tick_sized(ui, chosen, strings::STOP_TARGET, Size::Small, stops)
+    });
     if let Some(on) = ticked.inner {
         change(view, chosen, None, |kind| {
             if let CueKind::Fade {
@@ -609,33 +676,20 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             }
         });
     }
-    ui.horizontal(|ui| {
-        let modes =
-            [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
-        let mode = |c: &Cue| match c.kind {
-            CueKind::Fade { mode, .. } => mode,
-            _ => FadeMode::Absolute,
-        };
-        let now = chosen.same(mode);
-        ui.add_enabled_ui(free, |ui| {
-            if let Some(to) = pick(ui, strings::FADE_MODE, 76.0, now.as_ref(), &modes) {
-                change(view, chosen, None, |kind| {
-                    if let CueKind::Fade { mode, .. } = kind {
-                        *mode = to;
-                    }
-                });
-            }
-        });
-        if ui
-            .button(RichText::new(strings::PREVIEW).size(11.5))
-            .clicked()
-        {
-            let previews = chosen
-                .iter()
-                .map(|c| TransportAction::Preview { cue: c.id });
-            view.out.push(Do::Transport(previews.collect()));
-        }
-    });
+}
+
+/// A Fade's Preview button, `width` wide.
+pub fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, width: f32) {
+    let preview = ctl::Button::new(strings::PREVIEW)
+        .size(Size::Small)
+        .width(width)
+        .show(ui);
+    if preview.clicked() {
+        let previews = chosen
+            .iter()
+            .map(|c| TransportAction::Preview { cue: c.id });
+        view.out.push(Do::Transport(previews.collect()));
+    }
 }
 
 #[cfg(test)]

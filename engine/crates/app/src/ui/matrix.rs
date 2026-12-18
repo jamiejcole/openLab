@@ -1,28 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A board of levels: a fader for the main level and one for each output over its box, then a
-//! row for each file channel (or a patch's cue output) with its input box and the boxes of its
-//! routes. It draws the levels of one or several cues and says what the operator did to them.
+//! A board of levels, as the macOS app lays its Levels tab out: a fader for the main level and
+//! one for each output, each over its value box at the foot of the board; the outputs' names
+//! under the boxes; then the captions and a row for each file channel (or a patch's cue output)
+//! with its input box and its crosspoints. It draws the levels of one or several cues and says
+//! what the operator did to them.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Role, Sense, Stroke,
+    self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Role, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::{LevelLimits, SILENCE_DB};
 
+use super::controls as ctl;
 use super::theme::Look;
 use crate::levels::{self, Levels, Slot};
 use crate::strings;
 
-/// The main column, with the number of a row before it.
-const HEAD: f32 = 56.0;
-const NUMBER: f32 = 14.0;
-const CELL: f32 = 44.0;
-const BOX: egui::Vec2 = vec2(38.0, 18.0);
-const ROW: f32 = 24.0;
-const NAME: f32 = 16.0;
-const CAPTION: f32 = 20.0;
-pub const LEAST_FADER: f32 = 110.0;
+/// A value box's cell; the main column's is wider, with a row's number before its input box.
+const CELL_W: f32 = 46.0;
+const CELL_H: f32 = 20.0;
+const HEAD_W: f32 = 56.0;
+const NUMBER_W: f32 = 14.0;
+/// The names under the top row's boxes.
+const HEADER_H: f32 = 18.0;
+/// The clear space between the names and the captions, and the captions' band.
+const CAPTION_GAP: f32 = 8.0;
+const CAPTION_H: f32 = 20.0;
+const CAPTION_TOP: f32 = CELL_H + HEADER_H + CAPTION_GAP;
+const CROSS_TOP: f32 = CAPTION_TOP + CAPTION_H;
+/// Above the faders, and between them and their boxes.
+const TOP: f32 = 4.0;
+const GAP: f32 = 6.0;
+/// The least height a fader has; a shorter tab scrolls.
+pub const LEAST_FADER: f32 = 70.0;
+const FADER_W: f32 = 22.0;
+const GROOVE_W: f32 = 4.0;
+/// The fader's knob, as AppKit's small vertical slider draws it.
+const KNOB: egui::Vec2 = vec2(14.0, 18.0);
+/// A cue output's meter bar beside its fader, and how far its ends sit inside the fader's.
+const METER_W: f32 = 4.0;
+const METER_INSET: f32 = 4.0;
 /// How far a box moves a level for each point the pointer moves.
 const DB_PER_POINT: f64 = 0.25;
 /// The time a click waits to see whether it is the first of two.
@@ -30,7 +48,7 @@ const CLICK_WAIT: f64 = 0.3;
 
 pub struct Board<'a> {
     pub id: Id,
-    /// The levels of each cue shown: a box where they differ shows nothing.
+    /// The levels of each cue shown: a box where they differ shows a dash.
     pub shown: &'a [Levels],
     pub rows: u32,
     pub outputs: u32,
@@ -84,6 +102,21 @@ pub enum Event {
     Mute(Slot, bool),
 }
 
+/// AppKit's quaternary label colour: an off level's box, a meter's empty track.
+fn quaternary(look: &Look) -> Color32 {
+    if look.dark {
+        Color32::from_white_alpha(26)
+    } else {
+        Color32::from_black_alpha(26)
+    }
+}
+
+/// The weight the macOS app gives a gang's letter; the regular face until the theme has a
+/// semibold one.
+fn semibold(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
 impl Board<'_> {
     fn value(&self, slot: Slot) -> Option<Option<f64>> {
         let first = self.shown.first()?.db(slot);
@@ -97,6 +130,10 @@ impl Board<'_> {
         self.shown.first().is_some_and(|l| l.muted(slot))
     }
 
+    fn fade(&self) -> bool {
+        self.shown.iter().any(Levels::is_fade)
+    }
+
     /// The gang an output is drawn in, when the cues shown agree on their gangs.
     fn gang(&self, output: u32) -> Option<usize> {
         let first = self.shown.first()?;
@@ -104,113 +141,94 @@ impl Board<'_> {
         same.then(|| first.gang(output)).flatten()
     }
 
-    /// The size it takes with faders `fader` high.
-    pub fn size(&self, fader: f32) -> egui::Vec2 {
-        let rows = if self.routes { self.rows } else { 0 };
-        let below = BOX.y + NAME + if rows > 0 { CAPTION } else { 0.0 } + rows as f32 * ROW;
-        vec2(
-            HEAD + NUMBER + self.outputs as f32 * CELL + 8.0,
-            fader + 8.0 + below,
-        )
+    fn crosspoints(&self) -> u32 {
+        if self.routes { self.rows } else { 0 }
     }
 
-    pub fn show(&self, ui: &mut Ui, fader: f32, field: impl FnOnce(&mut Ui, Rect)) -> Vec<Event> {
+    /// The boxes, names, captions and rows under the faders.
+    fn matrix_height(&self) -> f32 {
+        match self.crosspoints() {
+            0 => CELL_H + HEADER_H,
+            rows => CROSS_TOP + rows as f32 * CELL_H,
+        }
+    }
+
+    /// The size it takes in a tab `height` high: the faders take the height the boxes leave.
+    pub fn size(&self, height: f32) -> egui::Vec2 {
+        let least = TOP + LEAST_FADER + GAP + self.matrix_height();
+        vec2(HEAD_W + self.outputs as f32 * CELL_W, height.max(least))
+    }
+
+    /// The cell of `slot`, from the matrix's top left.
+    fn cell(&self, origin: egui::Pos2, slot: Slot) -> Rect {
+        let at = |x: f32, y: f32, w: f32| Rect::from_min_size(origin + vec2(x, y), vec2(w, CELL_H));
+        let column = |o: u32| HEAD_W + o as f32 * CELL_W;
+        let row = |i: u32| CROSS_TOP + i as f32 * CELL_H;
+        match slot {
+            Slot::Main => at(0.0, 0.0, HEAD_W),
+            Slot::Output(o) => at(column(o), 0.0, CELL_W),
+            Slot::Cross(i, o) => at(column(o), row(i), CELL_W),
+            Slot::Input(i) => at(NUMBER_W, row(i), HEAD_W - NUMBER_W),
+        }
+    }
+
+    pub fn show(&self, ui: &mut Ui, height: f32, field: impl FnOnce(&mut Ui, Rect)) -> Vec<Event> {
         let mut events = Vec::new();
-        let (rect, _) = ui.allocate_exact_size(self.size(fader), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(self.size(height), Sense::hover());
         let look = Look::from(ui);
-        let main_x = rect.left() + NUMBER + HEAD / 2.0 - 6.0;
-        let column = |o: u32| rect.left() + HEAD + NUMBER + o as f32 * CELL + CELL / 2.0;
-        let faders = Rect::from_min_size(rect.min, vec2(rect.width(), fader));
-        let mut columns = vec![(Slot::Main, main_x)];
-        columns.extend((0..self.outputs).map(|o| (Slot::Output(o), column(o))));
+        let origin = pos2(rect.left(), rect.bottom() - self.matrix_height());
+        let mut columns = vec![Slot::Main];
+        columns.extend((0..self.outputs).map(Slot::Output));
+        let fader_bottom = origin.y - GAP;
         if !self.gangs {
-            for (slot, x) in &columns {
-                let track = Rect::from_center_size(
-                    pos2(*x, faders.center().y),
-                    vec2(22.0, faders.height() - 8.0),
+            for slot in &columns {
+                let x = self.cell(origin, *slot).center().x;
+                let frame = Rect::from_x_y_ranges(
+                    x - FADER_W / 2.0..=x + FADER_W / 2.0,
+                    rect.top() + TOP..=fader_bottom,
                 );
-                self.fader(ui, &look, *slot, track, &mut events);
-                if let (Slot::Output(o), Some(meters)) = (*slot, self.meters) {
-                    self.meter(ui, &look, o, track, meters.get(o as usize).copied());
+                self.fader(ui, &look, *slot, frame, &mut events);
+            }
+            if let Some(meters) = self.meters {
+                for o in 0..self.outputs {
+                    let x = self.cell(origin, Slot::Output(o)).center().x + FADER_W / 2.0;
+                    let bar = Rect::from_x_y_ranges(
+                        x..=x + METER_W,
+                        rect.top() + TOP + METER_INSET..=fader_bottom - METER_INSET,
+                    );
+                    self.meter(ui, &look, o, bar, meters.get(o as usize).copied());
                 }
             }
         }
-        let mut y = faders.bottom() + 8.0;
-        let mut boxes = Vec::new();
-        for (slot, x) in &columns {
-            boxes.push((
-                *slot,
-                Rect::from_center_size(pos2(*x, y + BOX.y / 2.0), BOX),
-            ));
-        }
-        y += BOX.y;
-        let font = FontId::proportional(10.5);
-        let painter = ui.painter();
-        painter.text(
-            pos2(main_x, y + 2.0),
-            Align2::CENTER_TOP,
-            strings::LEVEL_MAIN,
-            font.clone(),
-            look.dim,
-        );
-        for o in 0..self.outputs {
-            let mut name = self.names.get(o as usize).cloned().unwrap_or_default();
-            if name.trim().is_empty() {
-                name = (o + 1).to_string();
-            }
-            if let Some(gang) = self.gang(o) {
-                name = format!("{name} {}", levels::gang_letter(gang));
-            }
-            let text = egui::text::LayoutJob::simple_singleline(name, font.clone(), look.dim);
-            let mut text = text;
-            text.wrap = egui::text::TextWrapping::truncate_at_width(CELL - 2.0);
-            let galley = ui.fonts_mut(|f| f.layout_job(text));
-            let at = pos2(column(o) - galley.size().x / 2.0, y + 2.0);
-            ui.painter().galley(at, galley, look.dim);
-        }
-        y += NAME;
-        if self.routes && self.rows > 0 {
-            if self.inputs {
+        self.names(ui, &look, origin);
+        let mut boxes: Vec<Slot> = columns;
+        let rows = self.crosspoints();
+        if rows > 0 {
+            self.captions(ui, &look, origin);
+            let font = FontId::proportional(10.0);
+            for row in 0..rows {
+                let y = origin.y + CROSS_TOP + row as f32 * CELL_H + CELL_H / 2.0;
+                let number_w = if self.inputs { NUMBER_W } else { HEAD_W };
                 ui.painter().text(
-                    pos2(main_x, y + 4.0),
-                    Align2::CENTER_TOP,
-                    strings::LEVEL_INPUTS,
+                    pos2(origin.x + number_w / 2.0, y),
+                    Align2::CENTER_CENTER,
+                    (row + 1).to_string(),
                     font.clone(),
                     look.dim,
                 );
-            }
-            ui.painter().text(
-                pos2(column(0) - CELL / 2.0, y + 4.0),
-                Align2::LEFT_TOP,
-                strings::LEVEL_ROUTES,
-                font.clone(),
-                look.dim,
-            );
-            y += CAPTION;
-            for row in 0..self.rows {
-                let mid = y + row as f32 * ROW + ROW / 2.0;
-                let number = (row + 1).to_string();
-                let painter = ui.painter();
                 if self.inputs {
-                    let at = pos2(rect.left() + NUMBER - 4.0, mid);
-                    painter.text(at, Align2::RIGHT_CENTER, &number, font.clone(), look.dim);
-                    let input = Rect::from_center_size(pos2(main_x, mid), BOX);
-                    boxes.push((Slot::Input(row), input));
+                    boxes.push(Slot::Input(row));
                 }
-                let at = pos2(column(0) - CELL / 2.0 - 2.0, mid);
-                painter.text(at, Align2::RIGHT_CENTER, number, font.clone(), look.dim);
-                for o in 0..self.outputs {
-                    let cross = Rect::from_center_size(pos2(column(o), mid), BOX);
-                    boxes.push((Slot::Cross(row, o), cross));
-                }
+                boxes.extend((0..self.outputs).map(|o| Slot::Cross(row, o)));
             }
         }
         let mut field = Some(field);
-        for (slot, at) in boxes {
+        for slot in boxes {
+            let at = self.cell(origin, slot).shrink(1.0);
             if self.typing == Some(slot)
                 && let Some(field) = field.take()
             {
-                field(ui, at.expand(1.0));
+                field(ui, at);
                 continue;
             }
             self.level_box(ui, &look, slot, at, &mut events);
@@ -218,17 +236,89 @@ impl Board<'_> {
         events
     }
 
-    /// A bar just right of an output's fader, from the floor to full scale.
+    /// The names under the top row's boxes, each output's on its gang's colour.
+    fn names(&self, ui: &Ui, look: &Look, origin: egui::Pos2) {
+        let font = FontId::proportional(10.0);
+        let band =
+            |x: f32, w: f32| Rect::from_min_size(origin + vec2(x, CELL_H), vec2(w, HEADER_H));
+        let painter = ui.painter();
+        painter.text(
+            band(0.0, HEAD_W).center(),
+            Align2::CENTER_CENTER,
+            strings::LEVEL_MAIN,
+            font.clone(),
+            look.dim,
+        );
+        for o in 0..self.outputs {
+            let at = band(HEAD_W + o as f32 * CELL_W, CELL_W);
+            let gang = self.gang(o);
+            if let Some(g) = gang {
+                painter.rect_filled(at.shrink(1.0), 0, gang_colour(look, g));
+            }
+            let name = self.names.get(o as usize).map_or("", String::as_str);
+            let mut text = if name.trim().is_empty() {
+                (o + 1).to_string()
+            } else {
+                name.replace('\n', " ")
+            };
+            if let Some(g) = gang {
+                text = format!("{text} {}", levels::gang_letter(g));
+            }
+            let text = middle_cut(ui, &text, CELL_W - 4.0, &font);
+            painter.text(
+                at.center(),
+                Align2::CENTER_CENTER,
+                text,
+                font.clone(),
+                look.dim,
+            );
+        }
+    }
+
+    /// "inputs" over the row heads, "crosspoints" over the outputs' columns, kept inside them and
+    /// clear of "inputs"; with no column to name only "inputs".
+    fn captions(&self, ui: &Ui, look: &Look, origin: egui::Pos2) {
+        let font = FontId::proportional(10.0);
+        let y = origin.y + CAPTION_TOP + CAPTION_H / 2.0;
+        let width = |text: &str| {
+            ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), look.dim))
+                .size()
+                .x
+        };
+        let inputs_w = width(strings::LEVEL_INPUTS);
+        let inputs_x = origin.x + (HEAD_W - inputs_w) / 2.0;
+        let painter = ui.painter();
+        painter.text(
+            pos2(inputs_x, y),
+            Align2::LEFT_CENTER,
+            strings::LEVEL_INPUTS,
+            font.clone(),
+            look.dim,
+        );
+        if self.outputs == 0 {
+            return;
+        }
+        let cross_w = width(strings::LEVEL_ROUTES);
+        let columns = self.outputs as f32 * CELL_W;
+        let centred = (origin.x + HEAD_W + columns / 2.0 - cross_w / 2.0)
+            .min(origin.x + HEAD_W + columns - cross_w);
+        let x = centred.max(inputs_x + inputs_w + 3.0);
+        painter.text(
+            pos2(x, y),
+            Align2::LEFT_CENTER,
+            strings::LEVEL_ROUTES,
+            font,
+            look.dim,
+        );
+    }
+
+    /// A bar just right of an output's fader, from the floor to full scale, drawn while the cue
+    /// sends sound (and while that falls away).
     fn meter(&self, ui: &mut Ui, look: &Look, output: u32, track: Rect, db: Option<f32>) {
         let db = db.filter(|d| d.is_finite()).unwrap_or(METER_FLOOR_DB);
         let part = meter_fill(db);
-        let inner = track.shrink2(vec2(0.0, 6.0));
-        let groove = Rect::from_min_size(
-            pos2(track.right() + 2.0, inner.top()),
-            vec2(4.0, inner.height()),
-        );
         let response = ui.interact(
-            groove,
+            track,
             self.id.with(("meter", output)),
             Sense::focusable_noninteractive(),
         );
@@ -241,24 +331,24 @@ impl Board<'_> {
             info.value = Some(f64::from(part));
             info
         });
-        let painter = ui.painter_at(groove);
-        painter.rect_filled(groove, CornerRadius::same(2), look.well);
-        if part > 0.0 {
-            let colour = meter_colour(look, db);
-            let mut bar = groove;
-            bar.set_top(groove.bottom() - groove.height() * part);
-            painter.rect_filled(bar, CornerRadius::same(2), colour);
+        if part <= 0.0 {
+            return;
         }
+        let painter = ui.painter_at(track);
+        painter.rect_filled(track, 0, quaternary(look));
+        let mut bar = track;
+        bar.set_top(track.bottom() - track.height() * part);
+        painter.rect_filled(bar, 0, meter_colour(look, db));
     }
 
-    fn fader(&self, ui: &mut Ui, look: &Look, slot: Slot, track: Rect, events: &mut Vec<Event>) {
+    fn fader(&self, ui: &mut Ui, look: &Look, slot: Slot, frame: Rect, events: &mut Vec<Event>) {
         let id = self.id.with(("fader", slot));
         let sense = if self.enabled {
             Sense::click_and_drag()
         } else {
             Sense::hover()
         };
-        let response = ui.interact(track, id, sense);
+        let response = ui.interact(frame, id, sense);
         let value = self.value(slot);
         response.widget_info(|| {
             let mut info = WidgetInfo::labeled(Role::Slider, self.enabled, fader_name(slot));
@@ -267,8 +357,14 @@ impl Board<'_> {
         });
         let (low, high) = (self.limits.min_db, self.limits.max_db);
         let span = (high - low).max(1.0);
-        let inner = track.shrink2(vec2(0.0, 6.0));
-        let per_point = span / f64::from(inner.height().max(1.0));
+        let groove = Rect::from_x_y_ranges(
+            frame.center().x - GROOVE_W / 2.0..=frame.center().x + GROOVE_W / 2.0,
+            frame.top() + 1.5..=frame.bottom() + 0.5,
+        );
+        // The knob's centre runs from half a knob inside one end of the groove to the other.
+        let travel = (groove.height() - KNOB.y).max(1.0);
+        let bottom = groove.bottom() - KNOB.y / 2.0;
+        let per_point = span / f64::from(travel);
         let start = id.with("start");
         let round = |db: f64| {
             if db <= low {
@@ -280,7 +376,7 @@ impl Board<'_> {
         if let Some(pointer) = response.interact_pointer_pos() {
             if response.clicked() {
                 // A click puts the level where it was clicked.
-                let up = f64::from(inner.bottom() - pointer.y) * per_point;
+                let up = f64::from(bottom - pointer.y) * per_point;
                 let db = round(low + up);
                 events.push(Event::Set {
                     slot,
@@ -311,14 +407,37 @@ impl Board<'_> {
             });
         }
         let painter = ui.painter();
-        let groove = Rect::from_center_size(track.center(), vec2(4.0, inner.height()));
-        painter.rect_filled(groove, CornerRadius::same(2), look.well);
-        if let Some(db) = value {
-            let at = db.map_or(0.0, |db| ((db.max(low) - low) / span).clamp(0.0, 1.0)) as f32;
-            let y = inner.bottom() - at * inner.height();
-            let knob = Rect::from_center_size(pos2(track.center().x, y), vec2(20.0, 7.0));
-            let fill = if db.is_some() { look.text } else { look.dim };
-            painter.rect_filled(knob, CornerRadius::same(2), fill.gamma_multiply(0.8));
+        // Lighter below the knob, where the level fills the groove.
+        let (empty, full) = if look.dark {
+            (Color32::from_gray(52), Color32::from_gray(81))
+        } else {
+            (Color32::from_gray(230), Color32::from_gray(197))
+        };
+        let groove_radius = CornerRadius::same(2);
+        // Several cues at different levels: no knob, as no place is theirs.
+        let Some(db) = value else {
+            painter.rect_filled(groove, groove_radius, empty);
+            return;
+        };
+        let part = db.map_or(0.0, |db| ((db.max(low) - low) / span).clamp(0.0, 1.0)) as f32;
+        let y = bottom - part * travel;
+        painter.rect_filled(groove, groove_radius, empty);
+        let mut filled = groove;
+        filled.set_top(y);
+        painter.rect_filled(filled, groove_radius, full);
+        let knob = Rect::from_center_size(pos2(groove.center().x, y), KNOB);
+        if look.dark {
+            painter.rect_filled(knob, CornerRadius::same(6), Color32::from_gray(228));
+        } else {
+            // A near-white knob needs an outline and a darker body to read on a light window.
+            let knob = knob.shrink(1.0);
+            painter.rect_filled(knob, CornerRadius::same(4), Color32::from_gray(158));
+            painter.rect_stroke(
+                knob,
+                CornerRadius::same(4),
+                Stroke::new(1.0, Color32::from_gray(64)),
+                StrokeKind::Middle,
+            );
         }
     }
 
@@ -331,19 +450,25 @@ impl Board<'_> {
         };
         let response = ui.interact(at, id, sense);
         let value = self.value(slot);
+        let muted = self.muted(slot);
+        let mixed = value.is_none();
         let text = match (self.gangs, slot) {
             (true, Slot::Output(o)) => self
                 .gang(o)
                 .map(|g| levels::gang_letter(g).to_string())
                 .unwrap_or_default(),
             (true, _) => String::new(),
-            // A route that is not there is left empty.
-            (false, Slot::Cross(..)) if !self.shown.iter().any(Levels::is_fade) => value
+            (false, _) if mixed => strings::MIXED_LEVEL.to_owned(),
+            // A crosspoint that is off is an empty box; a muted one still shows its level.
+            (false, Slot::Cross(..)) => value
                 .flatten()
-                .filter(|db| *db > SILENCE_DB)
-                .map(levels::text)
+                .filter(|db| *db > SILENCE_DB || muted)
+                .map(|db| level_text(db, muted))
                 .unwrap_or_default(),
-            (false, _) => value.flatten().map(levels::text).unwrap_or_default(),
+            (false, _) => value
+                .flatten()
+                .map(|db| level_text(db, muted))
+                .unwrap_or_default(),
         };
         response.widget_info(|| {
             let mut info = WidgetInfo::labeled(Role::SpinButton, self.enabled, box_name(slot));
@@ -353,36 +478,33 @@ impl Board<'_> {
         });
         self.box_input(ui, &response, slot, value, events);
         let painter = ui.painter();
-        let fill = match (slot, self.gangs) {
-            (Slot::Output(o), _) => self.gang(o).map(gang_colour),
-            _ => None,
-        };
-        painter.rect_filled(at, CornerRadius::same(2), fill.unwrap_or(look.well));
-        if self.selected == slot {
-            painter.rect_stroke(at, 2, Stroke::new(1.5, look.blue), StrokeKind::Inside);
-        } else if response.hovered() && self.enabled {
-            painter.rect_stroke(at, 2, Stroke::new(1.0, look.line), StrokeKind::Inside);
-        }
-        let colour = if self.muted(slot) {
-            look.red
+        // A Fade's level it leaves alone is an off box.
+        let active = value != Some(None);
+        let fill = if !active {
+            quaternary(look)
+        } else if self.fade() {
+            look.yellow.gamma_multiply(0.55)
+        } else if look.dark {
+            Color32::from_black_alpha(115)
         } else {
-            look.text
+            Color32::from_white_alpha(230)
         };
-        painter.text(
-            at.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(11.5),
-            colour,
-        );
-        if self.muted(slot) {
-            let y = at.center().y;
-            let line = [
-                Pos2::new(at.left() + 4.0, y),
-                Pos2::new(at.right() - 4.0, y),
-            ];
-            painter.line_segment(line, Stroke::new(1.0, look.red));
+        let radius = CornerRadius::same(3);
+        painter.rect_filled(at, radius, fill);
+        painter.rect_stroke(at, radius, Stroke::new(0.5, look.line), StrokeKind::Middle);
+        if self.selected == slot {
+            painter.rect_stroke(at, radius, Stroke::new(2.0, look.focus), StrokeKind::Middle);
         }
+        let (font, colour) = if self.gangs {
+            (semibold(11.0), look.text)
+        } else if mixed {
+            (ctl::font(ctl::Size::Small), look.dim)
+        } else if muted {
+            (ctl::font(ctl::Size::Small), look.faint)
+        } else {
+            (ctl::font(ctl::Size::Small), look.text)
+        };
+        painter.text(at.center(), Align2::CENTER_CENTER, text, font, colour);
     }
 
     fn box_input(
@@ -495,19 +617,70 @@ pub fn over(ui: &mut Ui, at: Rect, add: impl FnOnce(&mut Ui)) {
     ui.scope_builder(UiBuilder::new().max_rect(at), add);
 }
 
-fn gang_colour(gang: usize) -> Color32 {
-    const COLOURS: [Color32; 6] = [
-        Color32::from_rgb(70, 105, 160),
-        Color32::from_rgb(140, 90, 150),
-        Color32::from_rgb(70, 135, 100),
-        Color32::from_rgb(160, 110, 60),
-        Color32::from_rgb(150, 70, 80),
-        Color32::from_rgb(90, 130, 140),
-    ];
-    COLOURS
-        .get(gang % COLOURS.len())
+/// A gang's colour under its outputs' names: the system's teal, pink, indigo, orange, green and
+/// purple in turn, faint.
+fn gang_colour(look: &Look, gang: usize) -> Color32 {
+    let rgb = Color32::from_rgb;
+    let colours = if look.dark {
+        [
+            rgb(64, 200, 224),
+            rgb(255, 55, 95),
+            rgb(94, 92, 230),
+            rgb(255, 159, 10),
+            rgb(48, 209, 88),
+            rgb(191, 90, 242),
+        ]
+    } else {
+        [
+            rgb(48, 176, 199),
+            rgb(255, 45, 85),
+            rgb(88, 86, 214),
+            rgb(255, 149, 0),
+            rgb(52, 199, 89),
+            rgb(175, 82, 222),
+        ]
+    };
+    colours
+        .get(gang % colours.len())
         .copied()
         .unwrap_or_default()
+        .gamma_multiply(0.35)
+}
+
+/// A level as its box shows it: a muted one marked.
+fn level_text(db: f64, muted: bool) -> String {
+    let text = levels::text(db);
+    if muted { format!("M {text}") } else { text }
+}
+
+/// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
+/// that differ only at the end still read apart.
+fn middle_cut(ui: &Ui, text: &str, width: f32, font: &FontId) -> String {
+    let w = |s: &str| {
+        ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE))
+            .size()
+            .x
+    };
+    if w(text) <= width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len().saturating_sub(1);
+    while keep > 0 {
+        let head = keep - keep / 2;
+        let tail = keep - head;
+        let candidate: String = chars
+            .iter()
+            .take(head)
+            .chain(std::iter::once(&'\u{2026}'))
+            .chain(chars.iter().skip(chars.len() - tail))
+            .collect();
+        if w(&candidate) <= width {
+            return candidate;
+        }
+        keep -= 1;
+    }
+    "\u{2026}".to_owned()
 }
 
 pub fn box_name(slot: Slot) -> String {

@@ -3,54 +3,289 @@
 //! Triggers: what else starts the cue, what starting it does to others, and what a second trigger
 //! does.
 
-use eframe::egui::{self, Align2, Key, Modifiers, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, UiBuilder, vec2};
 use openlab_core::{
     ByteMatch, Command, Cue, CueId, CueKind, CueProperty, DuckOthers, FadeAndStopOthers, GroupMode,
     Hotkey, MidiCommand, MidiTrigger, OthersScope, SecondTrigger, TriggerChannel, Triggers,
     VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
-use super::{Chosen, label, pick, set, short, tick, typed};
+use super::{
+    Chosen, Entry, entry, label_at, label_sized, pick_sized, popup_width, set, tick_sized,
+};
 use crate::store::Store;
 use crate::ui::actions;
-use crate::ui::icons::{self, Icon};
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi::{self, Wait};
+use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
 
-const LABELS: f32 = 84.0;
+/// The height of a row's line: a regular control's.
+const LINE: f32 = 24.0;
+/// Between the controls of a row.
+const GAP: f32 = 6.0;
+/// Between the columns and the rule.
+const COLUMN_GAP: f32 = 12.0;
+/// The time and level fields of the right column.
+const TIME_FIELD: f32 = 80.0;
+const DB_FIELD: f32 = 52.0;
+/// The tail of a wrapped row on the right starts this far in.
+const RIGHT_INDENT: f32 = 20.0;
+
+/// What the tab measures before it draws: the left labels' width, and whether its rows wrap.
+struct Plan {
+    labels: f32,
+    wrapped: bool,
+}
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let left = |ui: &mut Ui, view: &mut View<'_>| {
-        ui.vertical(|ui| {
-            // Two cues cannot have one hotkey.
-            if !chosen.many() {
-                hotkey(ui, view, chosen.first());
-            }
-            midi_row(ui, view, chosen);
-            clock(ui, view, chosen);
-        });
+    let labels = [
+        strings::TRIGGERS_HOTKEY,
+        strings::TRIGGERS_MIDI,
+        strings::TRIGGERS_CLOCK,
+    ]
+    .iter()
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .fold(0.0, f32::max);
+    let mut plan = Plan {
+        labels,
+        wrapped: false,
     };
-    let right = |ui: &mut Ui, view: &mut View<'_>| {
+    // One line a row where the tab is wide enough; else each row's tail goes under it.
+    let wide = left_width(ui, view, chosen, &plan)
+        + 2.0 * COLUMN_GAP
+        + 1.0
+        + right_width(ui, chosen, &plan);
+    plan.wrapped = ui.available_width() < wide;
+    let top = ui.cursor().top();
+    let row = ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(COLUMN_GAP, 10.0);
+        let left = ui
+            .vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(GAP, 10.0);
+                // Two cues cannot have one hotkey.
+                hotkey(ui, view, chosen, &plan);
+                midi_row(ui, view, chosen, &plan);
+                clock(ui, view, chosen, &plan);
+            })
+            .response
+            .rect;
+        let (rule, _) = ui.allocate_exact_size(vec2(1.0, 1.0), Sense::hover());
+        let right = ui
+            .vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                right_column(ui, view, chosen, &plan);
+            })
+            .response
+            .rect;
+        (rule.left(), left.bottom().max(right.bottom()))
+    });
+    let (x, bottom) = row.inner;
+    let look = Look::from(ui);
+    ui.painter().rect_filled(
+        Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + 1.0, bottom)),
+        0.0,
+        look.line,
+    );
+}
+
+/// A cell of a row: `width` wide and the row's line high, its control `height` high in its middle.
+fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, LINE), Sense::hover());
+    let inner = Rect::from_center_size(rect.center(), vec2(width, height));
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+        add,
+    )
+    .inner
+}
+
+/// A small secondary word of a row.
+fn word(ui: &mut Ui, text: &str) {
+    let width = ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET;
+    label_sized(ui, width, text, LINE);
+}
+
+fn word_width(ui: &Ui, text: &str) -> f32 {
+    ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET
+}
+
+/// A box with no title; `name` is for screen readers.
+fn bare_check(ui: &mut Ui, tick: ctl::Tick, name: &str) -> egui::Response {
+    let response = cell(ui, 16.0, 16.0, |ui| ctl::check(ui, tick, "", Size::Regular));
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, tick != ctl::Tick::Off, name)
+    });
+    response.on_hover_text(name)
+}
+
+fn tick_of(now: Option<bool>) -> ctl::Tick {
+    match now {
+        None => ctl::Tick::Mixed,
+        Some(true) => ctl::Tick::On,
+        Some(false) => ctl::Tick::Off,
+    }
+}
+
+/// A row: its head, then its tail on the same line, or on a line of its own `indent` in.
+fn wrapping(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    wrapped: bool,
+    indent: f32,
+    head: impl FnOnce(&mut Ui, &mut View<'_>),
+    tail: impl FnOnce(&mut Ui, &mut View<'_>),
+) {
+    if wrapped {
         ui.vertical(|ui| {
-            ui.label(RichText::new(strings::WHEN_STARTS).color(view.look.dim));
-            others(ui, view, chosen);
-            duck(ui, view, chosen);
-            ui.add_space(6.0);
-            second(ui, view, chosen);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal_top(|ui| head(ui, view));
+            ui.horizontal_top(|ui| {
+                ui.add_space((indent - ui.spacing().item_spacing.x).max(0.0));
+                tail(ui, view);
+            });
         });
-    };
-    if ui.available_width() < 780.0 {
-        left(ui, view);
-        ui.add_space(8.0);
-        right(ui, view);
     } else {
         ui.horizontal_top(|ui| {
-            left(ui, view);
-            ui.separator();
-            right(ui, view);
+            head(ui, view);
+            tail(ui, view);
         });
     }
+}
+
+fn hotkey_text(view: &View<'_>, cue: Option<&Cue>) -> (String, bool) {
+    let Some(cue) = cue else {
+        return (String::new(), false);
+    };
+    if view.win.inspector.recording == Some(cue.id) {
+        return (strings::HOTKEY_PRESS.to_owned(), true);
+    }
+    match &cue.triggers.hotkey {
+        Some(key) => (strings::hotkey(key), true),
+        None => (String::new(), false),
+    }
+}
+
+fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    let one = (!chosen.many()).then(|| chosen.first());
+    ui.horizontal_top(|ui| {
+        label_at(ui, plan.labels, strings::TRIGGERS_HOTKEY, LINE, false);
+        let now = chosen.same(|c| c.triggers.hotkey_enabled);
+        if bare_check(ui, tick_of(now), strings::HOTKEY_ON).clicked() {
+            let on = now != Some(true);
+            set(view, chosen, |cue| triggers(cue, |t| t.hotkey_enabled = on));
+        }
+        let (text, shown) = hotkey_text(view, one);
+        let look = view.look;
+        let recording = one.is_some_and(|c| view.win.inspector.recording == Some(c.id));
+        let response = ui
+            .add_enabled_ui(one.is_some(), |ui| {
+                let (rect, response) = ui.allocate_exact_size(vec2(100.0, LINE), Sense::click());
+                ctl::field_bezel(ui.painter(), rect, Size::Regular, recording, &look);
+                let (words, colour) = if shown {
+                    let on = one.is_some_and(|c| c.triggers.hotkey_enabled) || recording;
+                    (text.as_str(), ctl::ink(&look, on && ui.is_enabled()))
+                } else {
+                    (strings::HOTKEY_NONE, look.faint)
+                };
+                let galley = ctl::truncated(ui, words, Size::Regular, rect.width() - 12.0, colour);
+                ui.painter().galley(
+                    egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0).round(),
+                    galley,
+                    colour,
+                );
+                response
+            })
+            .inner;
+        response.widget_info(|| {
+            let said = if recording {
+                strings::HOTKEY_PRESS
+            } else {
+                strings::HOTKEY_SET
+            };
+            egui::WidgetInfo::labeled(egui::Role::Button, true, said)
+        });
+        if let Some(cue) = one {
+            if response.clicked() {
+                // No widget keeps the caret, or the key would be typed there too.
+                response.surrender_focus();
+                view.win.inspector.recording = (!recording).then_some(cue.id);
+            } else if recording && response.clicked_elsewhere() {
+                view.win.inspector.recording = None;
+            }
+        }
+        let has = one.is_some_and(|c| c.triggers.hotkey.is_some());
+        let clear = ui
+            .add_enabled_ui(has, |ui| {
+                ctl::Button::new(strings::HOTKEY_CLEAR_BUTTON).show(ui)
+            })
+            .inner;
+        clear.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, has, strings::HOTKEY_CLEAR)
+        });
+        if clear.clicked()
+            && let Some(cue) = one
+        {
+            let command = set_triggers(&view.win.sent.cue(view.out, cue), |t| {
+                t.hotkey = None;
+                t.hotkey_enabled = false;
+            });
+            view.edit(command);
+        }
+    });
+}
+
+fn left_width(ui: &Ui, view: &View<'_>, chosen: Chosen<'_>, plan: &Plan) -> f32 {
+    let lead = plan.labels + GAP + 16.0 + GAP;
+    let hotkey = 100.0 + GAP + ctl::Button::new(strings::HOTKEY_CLEAR_BUTTON).fitting(ui).x;
+    let (head, tail) = midi_widths(ui, view, chosen);
+    let (clock_head, clock_tail) = clock_widths(ui, chosen);
+    lead + hotkey
+        .max(head + GAP + tail)
+        .max(clock_head + GAP + clock_tail)
+}
+
+fn right_width(ui: &Ui, chosen: Chosen<'_>, _plan: &Plan) -> f32 {
+    let check = |t: &str| 16.0 + 6.0 + ctl::text_width(ui, t, Size::Regular).ceil();
+    let scopes = popup_width(ui, SCOPES.map(strings::others), Size::Small);
+    let fade = check(strings::FADE_OTHERS)
+        + GAP
+        + scopes
+        + GAP
+        + word_width(ui, strings::OVER)
+        + GAP
+        + TIME_FIELD;
+    let duck = check(strings::DUCK_OTHERS);
+    let by = RIGHT_INDENT
+        + word_width(ui, strings::DUCK_BY)
+        + GAP
+        + DB_FIELD
+        + GAP
+        + word_width(ui, strings::DUCK_DB_OVER)
+        + GAP
+        + TIME_FIELD;
+    let second = word_width(ui, strings::SECOND) + GAP + second_width(ui, chosen);
+    fade.max(duck).max(by).max(second)
+}
+
+const SCOPES: [OthersScope; 3] = [OthersScope::Peers, OthersScope::List, OthersScope::All];
+
+fn right_column(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    caption_line(ui, strings::WHEN_STARTS);
+    others(ui, view, chosen, plan);
+    duck(ui, view, chosen);
+    ui.add_space(12.0 - GAP);
+    second(ui, view, chosen, plan);
+}
+
+/// A secondary line of words in the small font.
+fn caption_line(ui: &mut Ui, text: &str) {
+    let look = Look::from(ui);
+    ctl::label(ui, text, ctl::font(Size::Small), look.label_dim, None);
 }
 
 fn triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> CueProperty {
@@ -61,61 +296,6 @@ fn triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> CueProperty {
 
 fn set_triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> Command {
     cues::set(cue.id, triggers(cue, change))
-}
-
-fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::HOTKEY);
-        let mut on = cue.triggers.hotkey_enabled;
-        if named_check(ui, &mut on, strings::HOTKEY_ON) {
-            let command =
-                set_triggers(&view.win.sent.cue(view.out, cue), |t| t.hotkey_enabled = on);
-            view.edit(command);
-        }
-        let recording = view.win.inspector.recording == Some(cue.id);
-        let text = if recording {
-            RichText::new(strings::HOTKEY_PRESS).color(view.look.blue)
-        } else {
-            match &cue.triggers.hotkey {
-                Some(key) if cue.triggers.hotkey_enabled => RichText::new(strings::hotkey(key)),
-                Some(key) => RichText::new(strings::hotkey(key)).color(view.look.dim),
-                None => RichText::new(strings::HOTKEY_NONE).color(view.look.dim),
-            }
-        };
-        let button = egui::Button::new(text).min_size(vec2(116.0, 22.0));
-        let response = ui.add(button);
-        response.widget_info(|| {
-            let said = if recording {
-                strings::HOTKEY_PRESS
-            } else {
-                strings::HOTKEY_SET
-            };
-            egui::WidgetInfo::labeled(egui::Role::Button, true, said)
-        });
-        if response.clicked() {
-            // No widget keeps the caret, or the key would be typed there too.
-            response.surrender_focus();
-            view.win.inspector.recording = (!recording).then_some(cue.id);
-        } else if recording && response.clicked_elsewhere() {
-            view.win.inspector.recording = None;
-        }
-        if cue.triggers.hotkey.is_some()
-            && icons::button(
-                ui,
-                Icon::Close,
-                vec2(22.0, 22.0),
-                strings::HOTKEY_CLEAR,
-                false,
-            )
-            .clicked()
-        {
-            let command = set_triggers(&view.win.sent.cue(view.out, cue), |t| {
-                t.hotkey = None;
-                t.hotkey_enabled = false;
-            });
-            view.edit(command);
-        }
-    });
 }
 
 /// The edit that makes a pressed key the cue's hotkey, or why it cannot be.
@@ -158,83 +338,9 @@ fn is_menu_key(key: &Hotkey) -> bool {
         || found.is_some_and(|k| actions::of_key(modifiers, *k, None, &toolbox).is_some())
 }
 
-/// A tick box with no words beside it; `name` is for screen readers.
-fn named_check(ui: &mut Ui, on: &mut bool, name: &str) -> bool {
-    let response = ui.add(egui::Checkbox::without_text(on));
-    let now = *on;
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, name));
-    response.changed()
-}
-
 /// Which face a time of day is shown on: 24 hours, or 12 with am or pm.
 fn face(clock: &WallClockTrigger) -> Option<bool> {
     clock.twelve_hour.then_some(clock.hours >= 12)
-}
-
-fn clock(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let change = |view: &mut View<'_>, change: &dyn Fn(&mut WallClockTrigger)| {
-        set(view, chosen, |cue| {
-            triggers(cue, |t| change(&mut t.wall_clock))
-        });
-    };
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::CLOCK);
-        let now = chosen.same(|c| c.triggers.wall_clock.enabled);
-        let mut on = now.unwrap_or(false);
-        if named_check(ui, &mut on, strings::CLOCK_ON) {
-            change(view, &|c| c.enabled = on);
-        }
-        typed(
-            ui,
-            view,
-            chosen,
-            strings::CLOCK,
-            |cue| clock_text(&cue.triggers.wall_clock),
-            clock_command,
-            |text| {
-                TextEdit::singleline(text)
-                    .desired_width(84.0)
-                    .align(Align2::CENTER_CENTER)
-                    .margin(vec2(4.0, 3.0))
-            },
-        );
-        // The same time on a 12-hour clock, am or pm, or on 24 hours.
-        let faces = [
-            (None, strings::CLOCK_24.to_owned()),
-            (Some(false), strings::CLOCK_AM.to_owned()),
-            (Some(true), strings::CLOCK_PM.to_owned()),
-        ];
-        let now = chosen.same(|c| face(&c.triggers.wall_clock));
-        if let Some(to) = pick(ui, strings::CLOCK_FACE, 72.0, now.as_ref(), &faces) {
-            change(view, &|c| {
-                c.twelve_hour = to.is_some();
-                c.hours = match to {
-                    Some(true) if c.hours < 12 => c.hours + 12,
-                    Some(false) if c.hours >= 12 => c.hours - 12,
-                    _ => c.hours,
-                };
-            });
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(LABELS + 8.0);
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for day in Weekday::ALL {
-            let on = chosen
-                .iter()
-                .all(|c| c.triggers.wall_clock.days.contains(day));
-            let text = RichText::new(strings::weekday(day)).size(11.5);
-            if ui.selectable_label(on, text).clicked() {
-                change(view, &|c| {
-                    let days = c.days.with(day, !on);
-                    // With no day it could never start: the last one stays.
-                    if days != Weekdays::NONE {
-                        c.days = days;
-                    }
-                });
-            }
-        }
-    });
 }
 
 fn clock_text(clock: &WallClockTrigger) -> String {
@@ -285,148 +391,6 @@ fn seconds(text: &str) -> Result<f64, &'static str> {
     times::parse(text).ok_or(strings::BAD_TIME)
 }
 
-fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let change = |view: &mut View<'_>, change: &dyn Fn(&mut FadeAndStopOthers)| {
-        set(view, chosen, |cue| {
-            let mut value = cue.fade_and_stop_others;
-            change(&mut value);
-            CueProperty::FadeAndStopOthers { value }
-        });
-    };
-    ui.horizontal(|ui| {
-        let on = tick(ui, chosen, strings::FADE_OTHERS, |c| {
-            c.fade_and_stop_others.enabled
-        });
-        if let Some(on) = on {
-            change(view, &|f| f.enabled = on);
-        }
-        let enabled = chosen.iter().any(|c| c.fade_and_stop_others.enabled);
-        ui.add_enabled_ui(enabled, |ui| {
-            let scopes = [OthersScope::Peers, OthersScope::List, OthersScope::All]
-                .map(|s| (s, strings::others(s).to_owned()));
-            let now = chosen.same(|c| c.fade_and_stop_others.scope);
-            if let Some(to) = pick(ui, strings::FADE_OTHERS_SCOPE, 84.0, now.as_ref(), &scopes) {
-                change(view, &|f| f.scope = to);
-            }
-        });
-        ui.label(strings::OVER);
-        typed(
-            ui,
-            view,
-            chosen,
-            strings::FADE_OTHERS_TIME,
-            |cue| times::precise(cue.fade_and_stop_others.duration),
-            |_, cue, text| {
-                let value = FadeAndStopOthers {
-                    duration: seconds(text)?,
-                    ..cue.fade_and_stop_others
-                };
-                let property = CueProperty::FadeAndStopOthers { value };
-                Ok(Some(cues::set(cue.id, property)))
-            },
-            short,
-        );
-    });
-}
-
-fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let on = tick(ui, chosen, strings::DUCK_OTHERS, |c| c.duck_others.enabled);
-    if let Some(enabled) = on {
-        set(view, chosen, |cue| CueProperty::DuckOthers {
-            value: DuckOthers {
-                enabled,
-                ..cue.duck_others
-            },
-        });
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(22.0);
-        ui.label(strings::DUCK_BY);
-        typed(
-            ui,
-            view,
-            chosen,
-            strings::DUCK_LEVEL,
-            |cue| format!("{} dB", cue.duck_others.db),
-            |_, cue, text| {
-                let number = text
-                    .trim()
-                    .to_ascii_lowercase()
-                    .trim_end_matches("db")
-                    .trim()
-                    .replace('\u{2212}', "-")
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|db| db.is_finite())
-                    .ok_or(strings::BAD_LEVEL)?;
-                let value = DuckOthers {
-                    db: number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB),
-                    ..cue.duck_others
-                };
-                Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
-            },
-            |text| short(text).desired_width(64.0),
-        );
-        ui.label(strings::OVER);
-        typed(
-            ui,
-            view,
-            chosen,
-            strings::DUCK_TIME,
-            |cue| times::precise(cue.duck_others.duration),
-            |_, cue, text| {
-                let value = DuckOthers {
-                    duration: seconds(text)?,
-                    ..cue.duck_others
-                };
-                Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
-            },
-            short,
-        );
-    });
-}
-
-fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let playlist = chosen.iter().all(|cue| {
-        matches!(
-            &cue.kind,
-            CueKind::Group {
-                mode: GroupMode::Playlist { .. },
-                ..
-            }
-        )
-    });
-    ui.horizontal(|ui| {
-        ui.label(strings::SECOND);
-        let now = chosen.same(|c| c.second_trigger);
-        let items: Vec<_> = [
-            SecondTrigger::Nothing,
-            SecondTrigger::Panic,
-            SecondTrigger::Stop,
-            SecondTrigger::HardStop,
-            SecondTrigger::HardStopAndRestart,
-            SecondTrigger::Devamp,
-            SecondTrigger::PlayNext,
-            SecondTrigger::PlayPrevious,
-        ]
-        .into_iter()
-        .filter(|s| !s.playlist_only() || playlist || Some(*s) == now)
-        .map(|s| (s, strings::second_trigger(s).to_owned()))
-        .collect();
-        if let Some(value) = pick(ui, strings::SECOND, 180.0, now.as_ref(), &items) {
-            set(view, chosen, |_| CueProperty::SecondTrigger { value });
-        }
-    });
-    let on = tick(ui, chosen, strings::SECOND_ON_RELEASE, |c| {
-        c.second_trigger_on_release
-    });
-    if let Some(value) = on {
-        set(view, chosen, |_| CueProperty::SecondTriggerOnRelease {
-            value,
-        });
-    }
-}
-
 /// The commands a cue's trigger can be (pitch bend cannot).
 const TRIGGER_COMMANDS: [MidiCommand; 6] = [
     MidiCommand::NoteOn,
@@ -436,117 +400,6 @@ const TRIGGER_COMMANDS: [MidiCommand; 6] = [
     MidiCommand::KeyPressure,
     MidiCommand::ChannelPressure,
 ];
-
-fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let change = |view: &mut View<'_>, change: &dyn Fn(&mut MidiTrigger)| {
-        set(view, chosen, |cue| triggers(cue, |t| change(&mut t.midi)));
-    };
-    let command = chosen.same(|c| c.triggers.midi.command);
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::MIDI_TRIGGER);
-        let now = chosen.same(|c| c.triggers.midi.enabled);
-        let mut on = now.unwrap_or(false);
-        if named_check(ui, &mut on, strings::MIDI_TRIGGER_ON) {
-            change(view, &|m| m.enabled = on);
-        }
-        let items = TRIGGER_COMMANDS.map(|c| (c, strings::midi_command(c).to_owned()));
-        if let Some(to) = pick(
-            ui,
-            strings::MIDI_TRIGGER_MESSAGE,
-            140.0,
-            command.as_ref(),
-            &items,
-        ) {
-            change(view, &|m| m.command = to);
-        }
-        for (which, name) in [
-            (1, strings::MIDI_TRIGGER_BYTE_1),
-            (2, strings::MIDI_TRIGGER_BYTE_2),
-        ] {
-            // A command with one data byte has no second.
-            if which == 2 && command.is_some_and(|c| c.data_len() == 1) {
-                continue;
-            }
-            let waiting = midi::waiting_for(view, &Wait::Trigger(ids(chosen)));
-            if waiting {
-                ui.label(strings::MIDI_WAITING);
-                continue;
-            }
-            typed(
-                ui,
-                view,
-                chosen,
-                name,
-                move |cue| {
-                    let m = &cue.triggers.midi;
-                    (if which == 1 { m.byte1 } else { m.byte2 }).to_string()
-                },
-                move |_, cue, text| {
-                    let found = midi::byte_match(text).ok_or(strings::MIDI_BYTE_REFUSED)?;
-                    Ok(Some(set_triggers(cue, |t| {
-                        if which == 1 {
-                            t.midi.byte1 = found;
-                        } else {
-                            t.midi.byte2 = found;
-                        }
-                    })))
-                },
-                |text| short(text).desired_width(56.0),
-            );
-        }
-        let waiting = midi::waiting_for(view, &Wait::Trigger(ids(chosen)));
-        let text = if waiting {
-            strings::MIDI_WAITING
-        } else {
-            strings::MIDI_CAPTURE
-        };
-        let button = egui::Button::selectable(waiting, text).min_size(vec2(86.0, 22.0));
-        let response = ui.add(button);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MIDI_CAPTURE)
-        });
-        if response.clicked() {
-            response.surrender_focus();
-            if waiting {
-                midi::end(view);
-            } else {
-                midi::begin(view, Wait::Trigger(ids(chosen)));
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(LABELS + 8.0);
-        let workspace = view.doc.store.workspace().settings.midi_controls.channel;
-        let mut items = vec![
-            (
-                TriggerChannel::Workspace,
-                strings::midi_workspace_channel(workspace),
-            ),
-            (TriggerChannel::Any, strings::MIDI_ANY_CHANNEL.to_owned()),
-        ];
-        items.extend((1..=16u8).map(|n| (TriggerChannel::Channel(n), format!("{n}"))));
-        let now = chosen.same(|c| c.triggers.midi.channel);
-        if let Some(to) = pick(
-            ui,
-            strings::MIDI_TRIGGER_CHANNEL,
-            170.0,
-            now.as_ref(),
-            &items,
-        ) {
-            change(view, &|m| m.channel = to);
-        }
-        if let Some(command) = command {
-            ui.label(
-                RichText::new(strings::midi_byte_1(command))
-                    .size(12.0)
-                    .color(view.look.dim),
-            );
-            if let Some(second) = strings::midi_byte_2(command) {
-                ui.label(RichText::new(second).size(12.0).color(view.look.dim));
-            }
-        }
-    });
-}
 
 fn ids(chosen: Chosen<'_>) -> Vec<CueId> {
     chosen.iter().map(|c| c.id).collect()
@@ -577,5 +430,661 @@ pub fn captured(view: &mut View<'_>, cues_for: &[CueId], message: VoiceMessage) 
         .collect();
     if let Some(command) = cues::all(commands) {
         view.edit(command);
+    }
+}
+
+fn channel_items(view: &View<'_>) -> Vec<(TriggerChannel, String)> {
+    let workspace = view.doc.store.workspace().settings.midi_controls.channel;
+    let mut items = vec![
+        (
+            TriggerChannel::Workspace,
+            strings::midi_workspace_channel(workspace),
+        ),
+        (TriggerChannel::Any, strings::MIDI_ANY_CHANNEL.to_owned()),
+    ];
+    items.extend((1..=16u8).map(|n| (TriggerChannel::Channel(n), strings::midi_channel(n))));
+    items
+}
+
+fn capture_button<'a>(waiting: bool) -> ctl::Button<'a> {
+    let text = if waiting {
+        strings::MIDI_WAITING
+    } else {
+        strings::MIDI_CAPTURE
+    };
+    ctl::Button::new(text)
+        .size(Size::Small)
+        .bezel(ctl::Bezel::RoundRect)
+        .on(waiting)
+}
+
+/// The MIDI row's head (box to the second byte) and tail (Capture and the channel), wide.
+fn midi_widths(ui: &Ui, view: &View<'_>, _chosen: Chosen<'_>) -> (f32, f32) {
+    let commands = popup_width(ui, TRIGGER_COMMANDS.map(strings::midi_command), Size::Small);
+    let head = commands + GAP + 44.0 + GAP + 44.0;
+    let capture = capture_button(false)
+        .fitting(ui)
+        .x
+        .max(capture_button(true).fitting(ui).x);
+    let channels = channel_items(view);
+    let channel = popup_width(ui, channels.iter().map(|(_, t)| t.as_str()), Size::Small);
+    (head, capture + GAP + channel)
+}
+
+fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    let change = |view: &mut View<'_>, change: &dyn Fn(&mut MidiTrigger)| {
+        set(view, chosen, |cue| triggers(cue, |t| change(&mut t.midi)));
+    };
+    let command = chosen.same(|c| c.triggers.midi.command);
+    let enabled = chosen.same(|c| c.triggers.midi.enabled);
+    let waiting = midi::waiting_for(view, &Wait::Trigger(ids(chosen)));
+    let indent = plan.labels + GAP + 16.0 + COLUMN_GAP;
+    wrapping(
+        ui,
+        view,
+        plan.wrapped,
+        indent,
+        |ui, view| {
+            label_at(ui, plan.labels, strings::TRIGGERS_MIDI, LINE, false);
+            if bare_check(ui, tick_of(enabled), strings::MIDI_TRIGGER_ON).clicked() {
+                let on = enabled != Some(true);
+                change(view, &|m| m.enabled = on);
+            }
+            let items = TRIGGER_COMMANDS.map(|c| (c, strings::midi_command(c).to_owned()));
+            let width = popup_width(ui, items.iter().map(|(_, t)| t.as_str()), Size::Small);
+            let picked = cell(ui, width, Size::Small.height(), |ui| {
+                pick_sized(
+                    ui,
+                    strings::MIDI_TRIGGER_MESSAGE,
+                    width,
+                    Size::Small,
+                    command.as_ref(),
+                    &items,
+                )
+            });
+            if let Some(to) = picked {
+                change(view, &|m| m.command = to);
+            }
+            for which in [1, 2] {
+                byte(
+                    ui,
+                    view,
+                    chosen,
+                    which,
+                    command,
+                    enabled != Some(false),
+                    waiting,
+                );
+            }
+        },
+        |ui, view| {
+            let response = cell(ui, capture_width(ui), Size::Small.height(), |ui| {
+                capture_button(waiting).show(ui)
+            });
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MIDI_CAPTURE)
+            });
+            if response.clicked() {
+                response.surrender_focus();
+                if waiting {
+                    midi::end(view);
+                } else {
+                    midi::begin(view, Wait::Trigger(ids(chosen)));
+                }
+            }
+            let items = channel_items(view);
+            let width = popup_width(ui, items.iter().map(|(_, t)| t.as_str()), Size::Small);
+            let now = chosen.same(|c| c.triggers.midi.channel);
+            let picked = cell(ui, width, Size::Small.height(), |ui| {
+                pick_sized(
+                    ui,
+                    strings::MIDI_TRIGGER_CHANNEL,
+                    width,
+                    Size::Small,
+                    now.as_ref(),
+                    &items,
+                )
+            });
+            if let Some(to) = picked {
+                change(view, &|m| m.channel = to);
+            }
+        },
+    );
+}
+
+fn capture_width(ui: &Ui) -> f32 {
+    capture_button(false)
+        .fitting(ui)
+        .x
+        .max(capture_button(true).fitting(ui).x)
+}
+
+/// A data byte's small field, its name in tiny words under it. A command with one data byte has
+/// an empty second box.
+#[allow(clippy::too_many_arguments)]
+fn byte(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    which: u8,
+    command: Option<MidiCommand>,
+    on: bool,
+    waiting: bool,
+) {
+    let name = if which == 1 {
+        strings::MIDI_TRIGGER_BYTE_1
+    } else {
+        strings::MIDI_TRIGGER_BYTE_2
+    };
+    let used = which == 1 || command.is_none_or(|c| c.data_len() == 2);
+    let caption = command.and_then(|c| {
+        if which == 1 {
+            Some(strings::midi_byte_1(c))
+        } else {
+            strings::midi_byte_2(c)
+        }
+    });
+    let look = view.look;
+    let tiny = egui::FontId::proportional(9.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(44.0, LINE + 1.0 + 11.0), Sense::hover());
+    let field = Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + LINE / 2.0),
+        vec2(44.0, Size::Small.field_height()),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
+        if waiting {
+            ctl::field_bezel(ui.painter(), field, Size::Small, false, &look);
+            ui.painter().text(
+                field.center(),
+                egui::Align2::CENTER_CENTER,
+                strings::MIDI_WAITING_MARK,
+                ctl::font(Size::Small),
+                look.text,
+            );
+            return;
+        }
+        ui.add_enabled_ui(used, |ui| {
+            entry(
+                ui,
+                view,
+                chosen,
+                name,
+                move |cue| {
+                    let m = &cue.triggers.midi;
+                    if which == 2 && m.command.data_len() == 1 {
+                        return String::new();
+                    }
+                    (if which == 1 { m.byte1 } else { m.byte2 }).to_string()
+                },
+                move |_, cue, text| {
+                    let found = midi::byte_match(text).ok_or(strings::MIDI_BYTE_REFUSED)?;
+                    Ok(Some(set_triggers(cue, |t| {
+                        if which == 1 {
+                            t.midi.byte1 = found;
+                        } else {
+                            t.midi.byte2 = found;
+                        }
+                    })))
+                },
+                Entry::new(44.0).small().centred().faint(!on),
+            );
+        });
+    });
+    if let Some(caption) = caption {
+        ui.painter().text(
+            egui::pos2(rect.center().x, rect.top() + LINE + 1.0),
+            egui::Align2::CENTER_TOP,
+            caption,
+            tiny,
+            look.label_dim,
+        );
+    }
+}
+
+/// The days' words as the button shows them.
+fn days_title(days: Weekdays) -> String {
+    let weekdays = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+    ];
+    let only = |set: &[Weekday]| {
+        Weekday::ALL
+            .iter()
+            .all(|d| days.contains(*d) == set.contains(d))
+    };
+    if days == Weekdays::EVERY_DAY {
+        return strings::CLOCK_EVERY_DAY.to_owned();
+    }
+    if only(&weekdays) {
+        return strings::CLOCK_WEEKDAYS.to_owned();
+    }
+    if only(&[Weekday::Saturday, Weekday::Sunday]) {
+        return strings::CLOCK_WEEKENDS.to_owned();
+    }
+    // Monday first, Sunday last, as a week is read in a show's schedule.
+    MONDAY_FIRST
+        .iter()
+        .filter(|d| days.contains(**d))
+        .map(|d| strings::weekday(*d))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const MONDAY_FIRST: [Weekday; 7] = [
+    Weekday::Monday,
+    Weekday::Tuesday,
+    Weekday::Wednesday,
+    Weekday::Thursday,
+    Weekday::Friday,
+    Weekday::Saturday,
+    Weekday::Sunday,
+];
+
+fn faces() -> [(Option<bool>, String); 3] {
+    [
+        (None, strings::CLOCK_24.to_owned()),
+        (Some(false), strings::CLOCK_AM.to_owned()),
+        (Some(true), strings::CLOCK_PM.to_owned()),
+    ]
+}
+
+fn days_shown(chosen: Chosen<'_>) -> String {
+    chosen
+        .same(|c| c.triggers.wall_clock.days)
+        .map_or_else(|| strings::MIXED.to_owned(), days_title)
+}
+
+fn clock_widths(ui: &Ui, chosen: Chosen<'_>) -> (f32, f32) {
+    let faces = faces();
+    let face = popup_width(ui, faces.iter().map(|(_, t)| t.as_str()), Size::Small);
+    let days = popup_width(ui, [days_shown(chosen).as_str()], Size::Small);
+    (72.0 + GAP + face, days)
+}
+
+fn clock(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    let change = |view: &mut View<'_>, change: &dyn Fn(&mut WallClockTrigger)| {
+        set(view, chosen, |cue| {
+            triggers(cue, |t| change(&mut t.wall_clock))
+        });
+    };
+    let indent = plan.labels + GAP + 16.0 + COLUMN_GAP;
+    let enabled = chosen.same(|c| c.triggers.wall_clock.enabled);
+    wrapping(
+        ui,
+        view,
+        plan.wrapped,
+        indent,
+        |ui, view| {
+            label_at(ui, plan.labels, strings::TRIGGERS_CLOCK, LINE, false);
+            if bare_check(ui, tick_of(enabled), strings::CLOCK_ON).clicked() {
+                let on = enabled != Some(true);
+                change(view, &|c| c.enabled = on);
+            }
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::CLOCK,
+                |cue| clock_text(&cue.triggers.wall_clock),
+                clock_command,
+                Entry::new(72.0)
+                    .hint("00:00:00")
+                    .faint(enabled != Some(true)),
+            );
+            // The same time on a 12-hour clock, AM or PM, or on 24 hours.
+            let faces = faces();
+            let width = popup_width(ui, faces.iter().map(|(_, t)| t.as_str()), Size::Small);
+            let now = chosen.same(|c| face(&c.triggers.wall_clock));
+            let picked = cell(ui, width, Size::Small.height(), |ui| {
+                pick_sized(
+                    ui,
+                    strings::CLOCK_FACE,
+                    width,
+                    Size::Small,
+                    now.as_ref(),
+                    &faces,
+                )
+            });
+            if let Some(to) = picked {
+                change(view, &|c| {
+                    c.twelve_hour = to.is_some();
+                    c.hours = match to {
+                        Some(true) if c.hours < 12 => c.hours + 12,
+                        Some(false) if c.hours >= 12 => c.hours - 12,
+                        _ => c.hours,
+                    };
+                });
+            }
+        },
+        |ui, view| days(ui, view, chosen),
+    );
+}
+
+/// The days pull-down: every day, then each day ticked where every chosen cue has it.
+fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let title = days_shown(chosen);
+    let room = ui.available_width().max(60.0);
+    let width = popup_width(ui, [title.as_str()], Size::Small).min(room);
+    let look = view.look;
+    let picked = cell(ui, width, Size::Small.height(), |ui| {
+        let (response, picked) = ctl::popup(ui, &title, Some(width), Size::Small, true, |ui| {
+            let mut picked = None;
+            let every = chosen
+                .iter()
+                .all(|c| c.triggers.wall_clock.days == Weekdays::EVERY_DAY);
+            if menu_item(ui, every, strings::CLOCK_EVERY_DAY, &look) {
+                picked = Some(None);
+            }
+            ui.separator();
+            for day in MONDAY_FIRST {
+                let on = chosen
+                    .iter()
+                    .all(|c| c.triggers.wall_clock.days.contains(day));
+                if menu_item(ui, on, strings::weekday_name(day), &look) {
+                    picked = Some(Some(day));
+                }
+            }
+            picked
+        });
+        let enabled = ui.is_enabled();
+        response.widget_info(|| {
+            let mut info =
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::CLOCK_DAYS);
+            info.current_text_value = Some(title.clone());
+            info
+        });
+        picked.flatten()
+    });
+    let Some(picked) = picked else {
+        return;
+    };
+    match picked {
+        None => set(view, chosen, |cue| {
+            triggers(cue, |t| t.wall_clock.days = Weekdays::EVERY_DAY)
+        }),
+        Some(day) => {
+            let on = !chosen
+                .iter()
+                .all(|c| c.triggers.wall_clock.days.contains(day));
+            // With no day it could never start.
+            let last = chosen
+                .iter()
+                .any(|c| c.triggers.wall_clock.days.with(day, false).is_empty());
+            if !on && last {
+                view.out.push(Do::Say(strings::CLOCK_LAST_DAY.to_owned()));
+                return;
+            }
+            set(view, chosen, |cue| {
+                triggers(cue, |t| t.wall_clock.days = t.wall_clock.days.with(day, on))
+            });
+        }
+    }
+}
+
+/// A menu item with a tick before it when `on`: whether it was clicked.
+fn menu_item(ui: &mut Ui, on: bool, text: &str, look: &Look) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, look.accent);
+    }
+    if on {
+        ui.painter().text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            "\u{2713}",
+            ctl::font(Size::Regular),
+            look.text,
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        ctl::font(Size::Regular),
+        look.text,
+    );
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, on, text));
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
+}
+
+fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    let change = |view: &mut View<'_>, change: &dyn Fn(&mut FadeAndStopOthers)| {
+        set(view, chosen, |cue| {
+            let mut value = cue.fade_and_stop_others;
+            change(&mut value);
+            CueProperty::FadeAndStopOthers { value }
+        });
+    };
+    let enabled = chosen.iter().any(|c| c.fade_and_stop_others.enabled);
+    wrapping(
+        ui,
+        view,
+        plan.wrapped,
+        RIGHT_INDENT,
+        |ui, view| {
+            let on = cell(ui, check_width(ui, strings::FADE_OTHERS), LINE, |ui| {
+                tick_sized(ui, chosen, strings::FADE_OTHERS, Size::Regular, |c| {
+                    c.fade_and_stop_others.enabled
+                })
+            });
+            if let Some(on) = on {
+                change(view, &|f| f.enabled = on);
+            }
+            ui.add_enabled_ui(enabled, |ui| {
+                let scopes = SCOPES.map(|s| (s, strings::others(s).to_owned()));
+                let width = popup_width(ui, scopes.iter().map(|(_, t)| t.as_str()), Size::Small);
+                let now = chosen.same(|c| c.fade_and_stop_others.scope);
+                let picked = cell(ui, width, Size::Small.height(), |ui| {
+                    pick_sized(
+                        ui,
+                        strings::FADE_OTHERS_SCOPE,
+                        width,
+                        Size::Small,
+                        now.as_ref(),
+                        &scopes,
+                    )
+                });
+                if let Some(to) = picked {
+                    change(view, &|f| f.scope = to);
+                }
+            });
+        },
+        |ui, view| {
+            word(ui, strings::OVER);
+            ui.add_enabled_ui(enabled, |ui| {
+                entry(
+                    ui,
+                    view,
+                    chosen,
+                    strings::FADE_OTHERS_TIME,
+                    |cue| times::precise(cue.fade_and_stop_others.duration),
+                    |_, cue, text| {
+                        let value = FadeAndStopOthers {
+                            duration: seconds(text)?,
+                            ..cue.fade_and_stop_others
+                        };
+                        let property = CueProperty::FadeAndStopOthers { value };
+                        Ok(Some(cues::set(cue.id, property)))
+                    },
+                    Entry::new(TIME_FIELD),
+                );
+            });
+        },
+    );
+}
+
+/// A regular box with its title: its width.
+fn check_width(ui: &Ui, text: &str) -> f32 {
+    16.0 + 6.0 + ctl::text_width(ui, text, Size::Regular).ceil()
+}
+
+/// A level as the duck field shows it: a whole number, or one decimal.
+fn duck_level(db: f64) -> String {
+    if db <= openlab_core::SILENCE_DB {
+        "-inf".to_owned()
+    } else if db == db.round() {
+        format!("{db:.0}")
+    } else {
+        format!("{db:.1}")
+    }
+}
+
+fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    // The words follow the sign: a level above 0 dB boosts.
+    let boost = chosen.iter().all(|c| c.duck_others.db > 0.0);
+    let words = if boost {
+        strings::BOOST_OTHERS
+    } else {
+        strings::DUCK_OTHERS
+    };
+    let room = ui.available_width();
+    let on = ui
+        .horizontal_top(|ui| {
+            cell(ui, check_width(ui, words).min(room), LINE, |ui| {
+                tick_sized(ui, chosen, strings::DUCK_OTHERS, Size::Regular, |c| {
+                    c.duck_others.enabled
+                })
+            })
+        })
+        .inner;
+    if let Some(enabled) = on {
+        set(view, chosen, |cue| CueProperty::DuckOthers {
+            value: DuckOthers {
+                enabled,
+                ..cue.duck_others
+            },
+        });
+    }
+    let enabled = chosen.iter().any(|c| c.duck_others.enabled);
+    ui.horizontal_top(|ui| {
+        ui.add_space(RIGHT_INDENT - GAP);
+        word(ui, strings::DUCK_BY);
+        ui.add_enabled_ui(enabled, |ui| {
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::DUCK_LEVEL,
+                |cue| duck_level(cue.duck_others.db),
+                |_, cue, text| {
+                    let number = text
+                        .trim()
+                        .to_ascii_lowercase()
+                        .trim_end_matches("db")
+                        .trim()
+                        .replace('\u{2212}', "-")
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|db| db.is_finite())
+                        .ok_or(strings::BAD_LEVEL)?;
+                    let value = DuckOthers {
+                        db: number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB),
+                        ..cue.duck_others
+                    };
+                    Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
+                },
+                Entry::new(DB_FIELD),
+            );
+        });
+        word(ui, strings::DUCK_DB_OVER);
+        ui.add_enabled_ui(enabled, |ui| {
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::DUCK_TIME,
+                |cue| times::precise(cue.duck_others.duration),
+                |_, cue, text| {
+                    let value = DuckOthers {
+                        duration: seconds(text)?,
+                        ..cue.duck_others
+                    };
+                    Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
+                },
+                Entry::new(TIME_FIELD),
+            );
+        });
+    });
+}
+
+fn second_items(chosen: Chosen<'_>) -> Vec<(SecondTrigger, String)> {
+    let playlist = chosen.iter().all(|cue| {
+        matches!(
+            &cue.kind,
+            CueKind::Group {
+                mode: GroupMode::Playlist { .. },
+                ..
+            }
+        )
+    });
+    let now = chosen.same(|c| c.second_trigger);
+    [
+        SecondTrigger::Nothing,
+        SecondTrigger::Panic,
+        SecondTrigger::Stop,
+        SecondTrigger::HardStop,
+        SecondTrigger::HardStopAndRestart,
+        SecondTrigger::Devamp,
+        SecondTrigger::PlayNext,
+        SecondTrigger::PlayPrevious,
+    ]
+    .into_iter()
+    .filter(|s| !s.playlist_only() || playlist || Some(*s) == now)
+    .map(|s| (s, strings::second_trigger(s).to_owned()))
+    .collect()
+}
+
+fn second_width(ui: &Ui, chosen: Chosen<'_>) -> f32 {
+    let items = second_items(chosen);
+    popup_width(ui, items.iter().map(|(_, t)| t.as_str()), Size::Regular)
+}
+
+fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    let items = second_items(chosen);
+    let width = second_width(ui, chosen);
+    let now = chosen.same(|c| c.second_trigger);
+    wrapping(
+        ui,
+        view,
+        plan.wrapped,
+        0.0,
+        |ui, _| word(ui, strings::SECOND),
+        |ui, view| {
+            if let Some(value) = pick_sized(
+                ui,
+                strings::SECOND,
+                width,
+                Size::Regular,
+                now.as_ref(),
+                &items,
+            ) {
+                set(view, chosen, |_| CueProperty::SecondTrigger { value });
+            }
+        },
+    );
+    let on = ui
+        .horizontal_top(|ui| {
+            cell(
+                ui,
+                check_width(ui, strings::SECOND_ON_RELEASE),
+                LINE,
+                |ui| {
+                    tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
+                        c.second_trigger_on_release
+                    })
+                },
+            )
+        })
+        .inner;
+    if let Some(value) = on {
+        set(view, chosen, |_| CueProperty::SecondTriggerOnRelease {
+            value,
+        });
     }
 }

@@ -6,25 +6,49 @@
 //! picture on its stage, which a drag moves and a scroll scales.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Rect, Response, RichText, Role, Sense, Shape, Stroke, Ui,
-    WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Axis, Cue, CueKind, FillStyle, MAX_SCALE, MAX_TRANSLATION, VideoGeometry, quad,
 };
 
-use super::{Chosen, change, label, pick, short, typed};
+use super::{Chosen, change, pick, short, typed};
 use crate::geometry::{self, Field, Reset};
 use crate::store::Store;
 use crate::strings;
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::icons::{self, Icon};
+use crate::ui::theme::Look;
 use crate::ui::window::View;
 
-const LEFT: f32 = 170.0;
-const MIDDLE: f32 = 290.0;
-const LABELS: f32 = 70.0;
-const BOX: f32 = 56.0;
+/// The columns' widths, as the macOS app's: fixed, only the preview changes.
+pub const LEFT_W: f32 = 185.0;
+pub const MIDDLE_W: f32 = 300.0;
+/// The room round the columns' controls.
+const INSET: f32 = 12.0;
+/// A value's box, and a turn's; a Video cue's boxes are taller than a Fade's.
+pub const BOX: f32 = 56.0;
+const BOX_H: f32 = 23.0;
+pub const FADE_BOX_H: f32 = 14.0;
+pub const TURN_BOX: f32 = 50.0;
+/// The words before the left column's rows and the middle's.
+const LEFT_LABELS: f32 = 58.0;
+const LABELS: f32 = 78.0;
+/// Between rows (a pitch of 34 points, as the macOS app's grid sets its rows on their
+/// baselines), between a row's words and its controls, and between the controls.
+pub const ROW_GAP: f32 = 10.0;
+const LABEL_GAP: f32 = 8.0;
+pub const LINE_GAP: f32 = 4.0;
+/// The preview's colours: round the stage, the stage, its edge, the picture's edge and its
+/// anchor.
+pub const SURROUND: Color32 = Color32::from_rgb(0, 0, 14);
+const STAGE_FILL: Color32 = Color32::from_rgb(16, 28, 50);
+const STAGE_EDGE: Color32 = Color32::from_rgb(89, 125, 158);
+const PICTURE_EDGE: Color32 = Color32::from_rgb(217, 204, 38);
+const ANCHOR_MARK: Color32 = Color32::from_rgb(191, 252, 255);
+/// A Fade with no target to show: a plain grey area.
+pub const PLAIN: Color32 = Color32::from_rgb(92, 92, 92);
 
 fn shape(cue: &Cue) -> VideoGeometry {
     geometry::geometry(&cue.kind).cloned().unwrap_or_default()
@@ -87,200 +111,356 @@ fn edit(
 
 fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: f32) -> Response {
     let name = strings::geometry_field(f);
-    typed(
-        ui,
-        view,
-        chosen,
-        &name,
-        move |c| f.text(&shape(c)),
-        move |_, cue, text| {
-            let g = shape(cue);
-            match f.typed(&g, text)? {
-                None => Ok(None),
-                Some(new) => Ok(crate::cues::change(cue, |kind| {
-                    if let Some(g) = geometry::geometry_mut(kind) {
-                        *g = new;
-                    }
-                })),
-            }
-        },
-        |text| {
-            short(text)
-                .desired_width(width)
-                .align(Align2::CENTER_CENTER)
-        },
+    flat(ui, None, BOX_H, true, |ui| {
+        typed(
+            ui,
+            view,
+            chosen,
+            &name,
+            move |c| f.text(&shape(c)),
+            move |_, cue, text| {
+                let g = shape(cue);
+                match f.typed(&g, text)? {
+                    None => Ok(None),
+                    Some(new) => Ok(crate::cues::change(cue, |kind| {
+                        if let Some(g) = geometry::geometry_mut(kind) {
+                            *g = new;
+                        }
+                    })),
+                }
+            },
+            |text| value_box(text, width, BOX_H),
+        )
+    })
+}
+
+/// A value's text box `height` high: flat, its number at the right in the small font.
+pub fn value_box(text: &mut String, width: f32, height: f32) -> egui::TextEdit<'_> {
+    let line = Size::Small.line();
+    short(text)
+        .desired_width(width)
+        .margin(vec2(4.0, ((height - line) / 2.0).max(0.0)))
+        .frame(egui::Frame::NONE)
+        .font(ctl::font(Size::Small))
+        .align(Align2::RIGHT_CENTER)
+}
+
+/// A flat value box `height` high drawn by `add`, on `fill` (the window's own colour when none)
+/// and with an edge (`faint` for a Video cue's) so it still reads as a box.
+pub fn flat(
+    ui: &mut Ui,
+    fill: Option<Color32>,
+    height: f32,
+    faint: bool,
+    add: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    let under = ui.painter().add(Shape::Noop);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = height;
+            add(ui)
+        })
+        .inner;
+    let look = Look::from(ui);
+    let rect = response.rect;
+    if let Some(fill) = fill {
+        ui.painter().set(under, Shape::rect_filled(rect, 2, fill));
+    }
+    let edge = if faint {
+        look.line.gamma_multiply(0.4)
+    } else {
+        look.line
+    };
+    ui.painter()
+        .rect_stroke(rect, 2, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    response
+}
+
+/// A row's words, small and in the secondary colour, at the right of `width` (or as wide as
+/// they are, if more).
+pub fn row_label(ui: &mut Ui, width: f32, text: &str) {
+    let look = Look::from(ui);
+    let natural = ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET;
+    let height = Size::Small.field_height();
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(natural), height), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let galley = ctl::truncated(ui, text, Size::Small, rect.width(), look.label_dim);
+    let at = pos2(
+        rect.right() - galley.size().x - ctl::LABEL_INSET,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(at.round(), galley, look.label_dim);
+}
+
+/// The two columns of a Geometry tab at their widths and, beyond them, the preview: `add` lays
+/// out the columns in a board `LEFT_W + 1 + middle` wide and at least the tab's height (it
+/// scrolls when the columns need more). Returns where the preview goes.
+pub fn columns(ui: &mut Ui, middle: f32, add: impl FnOnce(&mut Ui, Rect)) -> Rect {
+    let whole = ui.available_rect_before_wrap();
+    let look = Look::from(ui);
+    let width = (LEFT_W + 1.0 + middle).min(whole.width());
+    let fields = Rect::from_min_size(whole.min, vec2(width, whole.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(fields), |ui| {
+        egui::ScrollArea::both()
+            .id_salt("geometry-fields")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let (board, _) = ui.allocate_exact_size(
+                    vec2(LEFT_W + 1.0 + middle, whole.height()),
+                    Sense::hover(),
+                );
+                let rule = Rect::from_x_y_ranges(
+                    board.left() + LEFT_W..=board.left() + LEFT_W + 1.0,
+                    board.y_range(),
+                );
+                ui.painter().rect_filled(rule, 0, look.line);
+                add(ui, board);
+            });
+    });
+    let edge = Rect::from_x_y_ranges(fields.right()..=fields.right() + 1.0, whole.y_range());
+    ui.painter().rect_filled(edge, 0, look.line);
+    ui.advance_cursor_after_rect(whole);
+    Rect::from_x_y_ranges(edge.right()..=whole.right(), whole.y_range())
+}
+
+/// The left column's room in a board, inside its insets.
+pub fn left_room(board: Rect) -> Rect {
+    Rect::from_min_max(
+        board.min + vec2(INSET, INSET),
+        pos2(board.left() + LEFT_W - 8.0, board.bottom() - 10.0),
     )
+}
+
+/// The middle column's room in a board.
+pub fn middle_room(board: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(board.left() + LEFT_W + 1.0 + INSET, board.top() + INSET),
+        pos2(board.right() - 6.0, board.bottom() - 10.0),
+    )
+}
+
+/// Lays out `add` top-down in `room`.
+pub fn within<R>(ui: &mut Ui, room: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(room)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        add,
+    )
+    .inner
 }
 
 fn reset_button(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, what: Reset) {
     let name = strings::reset_what(what);
-    if icons::button(ui, Icon::Reset, vec2(18.0, 18.0), &name, false).clicked() {
+    if reset_glyph(ui, &name).clicked() {
         edit(view, chosen, None, |g| geometry::reset(g, what));
     }
+}
+
+/// A reset: its arrow alone, with no bezel.
+pub fn reset_glyph(ui: &mut Ui, name: &str) -> Response {
+    glyph(ui, Icon::Reset, name, false)
+}
+
+/// A borderless glyph button in the secondary colour, as AppKit's inline image buttons.
+pub fn glyph(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
+    let look = Look::from(ui);
+    let colour = if !enabled {
+        look.faint
+    } else if response.is_pointer_button_down_on() {
+        look.text
+    } else {
+        look.label_dim
+    };
+    icons::draw(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), vec2(12.0, 12.0)),
+        icon,
+        colour,
+    );
+    response.on_hover_text(name)
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
     let g = shape(chosen.first());
     let custom = chosen.same(|c| shape(c).fill_stage) == Some(false);
-    let height = ui.available_height();
-    ui.horizontal_top(|ui| {
-        // The columns keep their width; too short for them, they scroll.
-        let columns = vec2(LEFT + MIDDLE + 24.0, height);
-        ui.allocate_ui_with_layout(columns, egui::Layout::top_down(egui::Align::Min), |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("geometry-fields")
-                .max_height(height)
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(LEFT);
-                            ui.add_enabled_ui(free, |ui| left(ui, view, chosen, custom));
-                        });
-                        ui.separator();
-                        ui.vertical(|ui| {
-                            ui.set_width(MIDDLE);
-                            ui.add_enabled_ui(free, |ui| middle(ui, view, chosen, custom));
-                        });
-                    });
-                });
+    let preview_rect = columns(ui, MIDDLE_W, |ui, board| {
+        ui.add_enabled_ui(free, |ui| {
+            within(ui, left_room(board), |ui| left(ui, view, chosen, custom));
+            within(ui, middle_room(board), |ui| {
+                middle(ui, view, chosen, custom)
+            });
         });
-        ui.separator();
-        let size = vec2(ui.available_width(), height);
-        if size.x > 60.0 {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            preview(ui, view, chosen, &g, rect, free && custom);
-        }
     });
+    if preview_rect.width() > 1.0 {
+        preview(ui, view, chosen, &g, preview_rect, free && custom);
+    }
 }
 
 fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.add_space(4.0);
+    ui.spacing_mut().item_spacing.y = ROW_GAP;
     ui.horizontal(|ui| {
-        label(ui, 50.0, strings::PLACEMENT);
+        ui.spacing_mut().item_spacing.x = LABEL_GAP;
+        row_label(ui, LEFT_LABELS, strings::PLACEMENT);
         let items = [
             (true, strings::FULL_STAGE.to_owned()),
             (false, strings::CUSTOM_PLACE.to_owned()),
         ];
         let now = chosen.same(|c| shape(c).fill_stage);
-        if let Some(fill) = pick(ui, strings::PLACEMENT, 100.0, now.as_ref(), &items) {
+        if let Some(fill) = pick(ui, strings::PLACEMENT, 94.0, now.as_ref(), &items) {
             edit(view, chosen, None, |g| g.fill_stage = fill);
         }
     });
     ui.horizontal(|ui| {
-        label(ui, 50.0, strings::LAYER);
+        ui.spacing_mut().item_spacing.x = LABEL_GAP;
+        row_label(ui, LEFT_LABELS, strings::LAYER);
         field(ui, view, chosen, Field::Layer, 70.0);
     });
     if !custom {
         return;
     }
-    ui.separator();
-    ui.label(RichText::new(strings::CROP).size(11.5));
-    // The four edges as a cross, the reset at the foot.
+    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rule, 0, Look::from(ui).line);
+    // The crop's four edges as a cross: top and bottom over and under the gap between left and
+    // right, the reset beside the bottom box; its words at its left, half way down.
     ui.horizontal(|ui| {
-        ui.add_space(BOX / 2.0 + 8.0);
-        field(ui, view, chosen, Field::Crop(0), BOX);
-    });
-    ui.horizontal(|ui| {
-        field(ui, view, chosen, Field::Crop(2), BOX);
-        field(ui, view, chosen, Field::Crop(3), BOX);
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(BOX / 2.0 + 8.0);
-        field(ui, view, chosen, Field::Crop(1), BOX);
-        reset_button(ui, view, chosen, Reset::Crop);
+        ui.spacing_mut().item_spacing.x = LABEL_GAP;
+        let line = Size::Small.field_height();
+        let tall = 3.0 * line + 2.0 * 3.0;
+        let (words, _) = ui.allocate_exact_size(
+            vec2(
+                ctl::text_width(ui, strings::CROP, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET,
+                tall,
+            ),
+            Sense::hover(),
+        );
+        within(
+            ui,
+            Rect::from_center_size(words.center(), vec2(words.width(), line)),
+            |ui| row_label(ui, 0.0, strings::CROP),
+        );
+        let (cross, _) = ui.allocate_exact_size(vec2(2.0 * BOX + 6.0 + 20.0, tall), Sense::hover());
+        let at = |x: f32, row: f32, w: f32| {
+            Rect::from_min_size(cross.min + vec2(x, row * (line + 3.0)), vec2(w, line))
+        };
+        let mid = BOX + 3.0 - BOX / 2.0;
+        for (f, rect) in [
+            (Field::Crop(0), at(mid, 0.0, BOX)),
+            (Field::Crop(2), at(0.0, 1.0, BOX)),
+            (Field::Crop(3), at(BOX + 6.0, 1.0, BOX)),
+            (Field::Crop(1), at(mid, 2.0, BOX)),
+        ] {
+            within(ui, rect, |ui| field(ui, view, chosen, f, BOX));
+        }
+        let reset = at(mid + BOX + 4.0, 2.0, 16.0);
+        within(
+            ui,
+            Rect::from_center_size(reset.center(), vec2(16.0, 16.0)),
+            |ui| {
+                reset_button(ui, view, chosen, Reset::Crop);
+            },
+        );
     });
 }
 
 fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::OPACITY);
+    ui.spacing_mut().item_spacing.y = ROW_GAP;
+    let row = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = LABEL_GAP;
+            row_label(ui, LABELS, name);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = LINE_GAP;
+                add(ui);
+            });
+        });
+    };
+    row(ui, strings::OPACITY, &mut |ui| {
         field(ui, view, chosen, Field::Opacity, BOX);
-        ui.label("%");
+        let look = Look::from(ui);
+        ctl::label(ui, "%", ctl::font(Size::Small), look.label_dim, None);
         reset_button(ui, view, chosen, Reset::Opacity);
         let smooth = chosen.same(|c| shape(c).smooth);
-        let mut on = smooth == Some(true);
-        if ui
-            .checkbox(&mut on, RichText::new(strings::SMOOTH).size(11.5))
-            .changed()
-        {
+        let mark = match smooth {
+            None => ctl::Tick::Mixed,
+            Some(true) => ctl::Tick::On,
+            Some(false) => ctl::Tick::Off,
+        };
+        if ctl::check(ui, mark, strings::SMOOTH, Size::Small).clicked() {
+            let on = smooth != Some(true);
             edit(view, chosen, None, |g| g.smooth = on);
         }
     });
     if !custom {
         if chosen.same(|c| shape(c).fill_stage) == Some(true) {
-            ui.horizontal(|ui| {
-                label(ui, LABELS, strings::FILL_STYLE);
+            row(ui, strings::FILL_STYLE, &mut |ui| {
                 let items: Vec<_> = [FillStyle::Fit, FillStyle::Fill, FillStyle::Stretch]
                     .into_iter()
                     .map(|s| (s, strings::fill_style(s).to_owned()))
                     .collect();
                 let now = chosen.same(|c| shape(c).fill_style);
-                if let Some(style) = pick(ui, strings::FILL_STYLE, 100.0, now.as_ref(), &items) {
+                if let Some(style) = pick(ui, strings::FILL_STYLE, 88.0, now.as_ref(), &items) {
                     edit(view, chosen, None, |g| g.fill_style = style);
                 }
             });
         }
         return;
     }
-    let pair = |ui: &mut Ui, view: &mut View<'_>, name: &str, a: Field, b: Field, reset: Reset| {
-        ui.horizontal(|ui| {
-            label(ui, LABELS, name);
-            field(ui, view, chosen, a, BOX + 10.0);
-            if a == Field::ScaleX {
-                let locked = chosen.same(|c| shape(c).scale_locked);
-                let on = locked == Some(true);
-                let icon = if on { Icon::Locked } else { Icon::Unlocked };
-                let response = icons::button(ui, icon, vec2(18.0, 18.0), strings::SCALE_LOCK, on);
-                if response.clicked() {
-                    // Locking makes the height the width, as typing in either would.
-                    edit(view, chosen, None, |g| {
-                        g.scale_locked = !on;
-                        if !on {
-                            g.scale.y = g.scale.x;
-                        }
-                    });
+    row(ui, strings::POSITION, &mut |ui| {
+        field(ui, view, chosen, Field::X, BOX);
+        field(ui, view, chosen, Field::Y, BOX);
+        reset_button(ui, view, chosen, Reset::Position);
+    });
+    row(ui, strings::SCALE, &mut |ui| {
+        field(ui, view, chosen, Field::ScaleX, BOX);
+        let locked = chosen.same(|c| shape(c).scale_locked);
+        let on = locked == Some(true);
+        let icon = if on { Icon::Locked } else { Icon::Unlocked };
+        if glyph(ui, icon, strings::SCALE_LOCK, on).clicked() {
+            // Locking makes the height the width, as typing in either would.
+            edit(view, chosen, None, |g| {
+                g.scale_locked = !on;
+                if !on {
+                    g.scale.y = g.scale.x;
                 }
-            }
-            field(ui, view, chosen, b, BOX + 10.0);
-            reset_button(ui, view, chosen, reset);
-        });
-    };
-    pair(
-        ui,
-        view,
-        strings::POSITION,
-        Field::X,
-        Field::Y,
-        Reset::Position,
-    );
-    pair(
-        ui,
-        view,
-        strings::SCALE,
-        Field::ScaleX,
-        Field::ScaleY,
-        Reset::Scale,
-    );
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::ROTATION);
-        for axis in [Axis::X, Axis::Y, Axis::Z] {
-            ui.label(RichText::new(strings::axis(axis)).size(10.5));
-            field(ui, view, chosen, Field::Turn(axis), 40.0);
+            });
         }
+        field(ui, view, chosen, Field::ScaleY, BOX);
+        reset_button(ui, view, chosen, Reset::Scale);
+    });
+    row(ui, strings::ROTATION, &mut |ui| {
+        for axis in [Axis::X, Axis::Y, Axis::Z] {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            axis_label(ui, axis);
+            field(ui, view, chosen, Field::Turn(axis), TURN_BOX);
+            ui.add_space(2.0);
+        }
+        ui.spacing_mut().item_spacing.x = LINE_GAP;
         reset_button(ui, view, chosen, Reset::Rotation);
     });
-    pair(
-        ui,
-        view,
-        strings::ANCHOR,
-        Field::AnchorX,
-        Field::AnchorY,
-        Reset::Anchor,
+    row(ui, strings::ANCHOR, &mut |ui| {
+        field(ui, view, chosen, Field::AnchorX, BOX);
+        field(ui, view, chosen, Field::AnchorY, BOX);
+        reset_button(ui, view, chosen, Reset::Anchor);
+    });
+}
+
+/// An axis's letter right before its turn's box, as wide as it is.
+pub fn axis_label(ui: &mut Ui, axis: Axis) {
+    let look = Look::from(ui);
+    let text = strings::axis(axis);
+    let galley = ctl::truncated(ui, text, Size::Small, f32::INFINITY, look.label_dim);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(galley.size().x.ceil(), Size::Small.line()),
+        Sense::hover(),
     );
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at.round(), galley, look.label_dim);
 }
 
 /// The stage with the picture on it, as the stage host draws it. In custom placement a drag
@@ -296,22 +476,18 @@ fn preview(
     let store = &view.doc.store;
     let cue = chosen.first();
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0, Color32::from_rgb(4, 4, 16));
+    painter.rect_filled(rect, 0, SURROUND);
     let Some(stage) = stage_size(store, cue) else {
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
             strings::NO_STAGE,
-            FontId::proportional(13.0),
-            Color32::from_gray(150),
+            ctl::font(Size::Small),
+            Color32::LIGHT_GRAY,
         );
         return;
     };
-    let (sw, sh) = (stage.0 as f32, stage.1 as f32);
-    let fit = ((rect.width() - 40.0) / sw)
-        .min((rect.height() - 40.0) / sh)
-        .max(0.001);
-    let area = Rect::from_center_size(rect.center(), vec2(sw * fit, sh * fit));
+    let (area, fit) = stage_area(rect, stage);
     let response = ui.interact(
         area,
         egui::Id::unique(("geometry-preview", cue.id.0)),
@@ -360,11 +536,24 @@ fn preview(
         }
     }
     let picture = picture_size(&view.doc.store, cue);
-    draw(&painter, area, fit, stage, picture, &shown);
+    let name = crate::cues::label(store, cue);
+    draw(&painter, area, fit, stage, picture, &shown, &name);
 }
 
-/// Where a stage would show the picture: the stage's outline fitted in `area` at `fit` points a
-/// pixel, the picture's outline at its opacity, and in custom placement its anchor.
+/// Where the stage sits in the preview: as large as fits in four fifths of it, centred, with
+/// its points a pixel.
+pub fn stage_area(rect: Rect, stage: (u32, u32)) -> (Rect, f32) {
+    let (sw, sh) = (stage.0.max(1) as f32, stage.1.max(1) as f32);
+    let fit = ((rect.width() / sw).min(rect.height() / sh) * 0.8).max(0.0001);
+    (
+        Rect::from_center_size(rect.center(), vec2(sw * fit, sh * fit)),
+        fit,
+    )
+}
+
+/// Where a stage would show the picture: the stage fitted in `area` at `fit` points a pixel, the
+/// picture's outline named `name` (no frame of it is drawn here), and in custom placement its
+/// anchor.
 pub fn draw(
     painter: &egui::Painter,
     area: Rect,
@@ -372,58 +561,47 @@ pub fn draw(
     stage: (u32, u32),
     picture: Option<(u32, u32)>,
     shown: &VideoGeometry,
+    name: &str,
 ) {
-    painter.rect_filled(area, 0, Color32::BLACK);
-    painter.rect_stroke(
-        area,
-        0,
-        Stroke::new(1.5, Color32::from_gray(220)),
-        egui::StrokeKind::Outside,
-    );
+    painter.rect_filled(area, 0, STAGE_FILL);
     let at = |p: [f64; 2]| {
         pos2(
             area.left() + p[0] as f32 * fit,
             area.top() + p[1] as f32 * fit,
         )
     };
-    match picture.and_then(|p| quad(shown, p, stage)) {
-        Some(q) => {
-            let [tl, tr, bl, br] = q.corners.map(at);
-            let fill = Color32::from_rgba_unmultiplied(
-                70,
-                112,
-                150,
-                (shown.opacity * 255.0).round() as u8,
+    if let Some(q) = picture.and_then(|p| quad(shown, p, stage)) {
+        let [tl, tr, bl, br] = q.corners.map(at);
+        let mid = pos2(
+            (tl.x + tr.x + bl.x + br.x) / 4.0,
+            (tl.y + tr.y + bl.y + br.y) / 4.0,
+        );
+        painter.text(
+            mid,
+            Align2::CENTER_CENTER,
+            name,
+            ctl::font(Size::Small),
+            PICTURE_EDGE,
+        );
+        painter.add(Shape::closed_line(
+            vec![tl, tr, br, bl],
+            Stroke::new(1.0, PICTURE_EDGE),
+        ));
+        if !shown.fill_stage {
+            let (sw, sh) = (stage.0 as f32, stage.1 as f32);
+            let anchor = pos2(
+                area.left() + (sw / 2.0 + (shown.anchor.x + shown.translation.x) as f32) * fit,
+                area.top() + (sh / 2.0 - (shown.anchor.y + shown.translation.y) as f32) * fit,
             );
-            painter.add(Shape::convex_polygon(
-                vec![tl, tr, br, bl],
-                fill,
-                Stroke::new(1.0, Color32::from_gray(230)),
-            ));
-            if !shown.fill_stage {
-                let centre = area.center()
-                    + vec2(
-                        shown.translation.x as f32 * fit,
-                        -shown.translation.y as f32 * fit,
-                    );
-                painter.line_segment(
-                    [centre - vec2(5.0, 0.0), centre + vec2(5.0, 0.0)],
-                    Stroke::new(1.0, Color32::WHITE),
-                );
-                painter.line_segment(
-                    [centre - vec2(0.0, 5.0), centre + vec2(0.0, 5.0)],
-                    Stroke::new(1.0, Color32::WHITE),
-                );
-            }
-        }
-        None => {
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                strings::NO_PICTURE,
-                FontId::proportional(12.0),
-                Color32::from_gray(150),
-            );
+            let mark = Stroke::new(1.0, ANCHOR_MARK);
+            painter.line_segment([anchor - vec2(5.0, 0.0), anchor + vec2(5.0, 0.0)], mark);
+            painter.line_segment([anchor - vec2(0.0, 5.0), anchor + vec2(0.0, 5.0)], mark);
         }
     }
+    painter.rect_stroke(
+        area.shrink(0.75),
+        0,
+        Stroke::new(1.5, STAGE_EDGE),
+        egui::StrokeKind::Middle,
+    );
 }

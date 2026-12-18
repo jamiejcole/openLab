@@ -5,20 +5,24 @@
 //! in the middle a tick and fields per value, each with a reset, and how the rotation turns; on
 //! the right the target's picture on its stage as the Fade leaves it.
 
-use eframe::egui::{self, Rect, RichText, Role, Sense, Ui, WidgetInfo, vec2};
+use eframe::egui::{self, Rect, Role, Sense, Ui, WidgetInfo, vec2};
 use openlab_core::{Axis, Cue, CueKind, FadeGeometry, FadeMode};
 
-use super::{Chosen, change, geometry as picture, label, levels, pick, short, typed};
+use super::{Chosen, change, geometry as picture, levels, pick, typed};
 use crate::geometry::{self, Fade, Field};
 use crate::store::Store;
 use crate::strings;
-use crate::ui::icons::{self, Icon};
+use crate::ui::controls::{self as ctl, Size};
+use crate::ui::icons::Icon;
+use crate::ui::theme::Look;
 use crate::ui::window::View;
 
-const LEFT: f32 = 170.0;
-const MIDDLE: f32 = 300.0;
-const TICKS: f32 = 82.0;
-const BOX: f32 = 62.0;
+/// The middle column is a little wider than a Video cue's, for its ticks.
+const MIDDLE: f32 = picture::MIDDLE_W + 14.0;
+const TICKS: f32 = 78.0;
+const BOX: f32 = picture::BOX;
+/// A ticked value's boxes stand out on this.
+const TICKED: egui::Color32 = egui::Color32::from_rgb(133, 130, 33);
 
 fn values(cue: &Cue) -> FadeGeometry {
     match &cue.kind {
@@ -53,50 +57,56 @@ fn edit(
     });
 }
 
-fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: f32) {
+fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: f32, on: bool) {
     let name = match f {
         Field::Turn(_) if values(chosen.first()).rotation_type.axis().is_some() => {
             strings::TURN_DEGREES.to_owned()
         }
         _ => strings::geometry_field(f),
     };
-    typed(
-        ui,
-        view,
-        chosen,
-        &name,
-        move |c| geometry::fade_text(f, &values(c)),
-        move |_, cue, text| {
-            let Some(new) = geometry::fade_typed(f, &values(cue), text)? else {
-                return Ok(None);
-            };
-            Ok(crate::cues::change(cue, |kind| {
-                if let CueKind::Fade { geometry, .. } = kind {
-                    **geometry = new;
+    let fill = on.then_some(TICKED);
+    picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
+        typed(
+            ui,
+            view,
+            chosen,
+            &name,
+            move |c| geometry::fade_text(f, &values(c)),
+            move |_, cue, text| {
+                let Some(new) = geometry::fade_typed(f, &values(cue), text)? else {
+                    return Ok(None);
+                };
+                Ok(crate::cues::change(cue, |kind| {
+                    if let CueKind::Fade { geometry, .. } = kind {
+                        **geometry = new;
+                    }
+                }))
+            },
+            |text| {
+                let edit = picture::value_box(text, width, picture::FADE_BOX_H);
+                if on {
+                    edit.text_color(egui::Color32::WHITE)
+                } else {
+                    edit
                 }
-            }))
-        },
-        |text| {
-            short(text)
-                .desired_width(width)
-                .align(egui::Align2::CENTER_CENTER)
-        },
-    );
+            },
+        )
+    });
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
-    let height = ui.available_height();
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(LEFT);
-            ui.set_min_height(height);
-            ui.add_space(4.0);
+    let preview_rect = picture::columns(ui, MIDDLE, |ui, board| {
+        let room = picture::left_room(board);
+        let top = picture::within(ui, room, |ui| {
             let has = !chosen.many() && target(&view.doc.store, chosen.first()).is_some();
-            let take = ui.add_enabled(
-                free && has,
-                egui::Button::new(RichText::new(strings::TAKE_GEOMETRY).size(11.5)),
-            );
+            let take = ui
+                .add_enabled_ui(free && has, |ui| {
+                    ctl::Button::new(strings::TAKE_GEOMETRY)
+                        .size(Size::Small)
+                        .show(ui)
+                })
+                .inner;
             if take.clicked()
                 && let Some(from) = target(&view.doc.store, chosen.first())
                     .and_then(|t| geometry::geometry(&t.kind))
@@ -104,93 +114,122 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             {
                 edit(view, chosen, None, |f| geometry::take(f, &from));
             }
-            ui.add_space((ui.available_height() - 70.0).max(8.0));
+            ui.min_rect().bottom()
+        });
+        // The Fade's own settings pinned to the column's foot, clear of what is above them.
+        let below = Size::Small.line() + Size::Small.height() + 10.0;
+        let foot = egui::Rect::from_min_max(
+            egui::pos2(room.left(), (room.bottom() - below).max(top + 16.0)),
+            egui::pos2(room.right(), room.bottom().max(top + 16.0 + below)),
+        );
+        picture::within(ui, foot, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
             levels::foot(ui, view, chosen);
         });
-        ui.separator();
-        ui.vertical(|ui| {
-            ui.set_width(MIDDLE);
+        picture::within(ui, picture::middle_room(board), |ui| {
             ui.add_enabled_ui(free, |ui| middle(ui, view, chosen));
         });
-        ui.separator();
-        let size = vec2(ui.available_width(), height);
-        if size.x > 60.0 {
-            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            response.widget_info(|| WidgetInfo::labeled(Role::Image, true, strings::FADE_PREVIEW));
-            preview(ui, view, chosen, rect);
-        }
     });
+    if preview_rect.width() > 1.0 {
+        let response = ui.interact(
+            preview_rect,
+            egui::Id::unique("fade geometry preview"),
+            Sense::hover(),
+        );
+        response.widget_info(|| WidgetInfo::labeled(Role::Image, true, strings::FADE_PREVIEW));
+        preview(ui, view, chosen, preview_rect);
+    }
 }
 
 fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    // Rows 26 points apart, as the macOS app's grid sets them on their baselines.
     ui.spacing_mut().item_spacing.y = 10.0;
-    ui.add_space(4.0);
+    ui.spacing_mut().interact_size.y = 16.0;
     let now = values(chosen.first());
     for which in Fade::ALL {
         ui.horizontal(|ui| {
-            let mut on = chosen.same(|c| which.on(&values(c))) == Some(true);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let on = chosen.same(|c| which.on(&values(c)));
             let name = strings::fade_value(which);
+            let mark = match on {
+                None => ctl::Tick::Mixed,
+                Some(true) => ctl::Tick::On,
+                Some(false) => ctl::Tick::Off,
+            };
             let left = egui::Layout::left_to_right(egui::Align::Center);
             let tick = ui
-                .allocate_ui_with_layout(vec2(TICKS, 18.0), left, |ui| {
+                .allocate_ui_with_layout(vec2(TICKS, 16.0), left, |ui| {
                     ui.set_min_width(TICKS);
-                    let text = RichText::new(strings::fade_value_short(which)).size(11.5);
-                    ui.checkbox(&mut on, text)
+                    ctl::check(ui, mark, strings::fade_value_short(which), Size::Small)
                 })
                 .inner;
-            tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
-            if tick.changed() {
-                edit(view, chosen, None, move |f| which.set_on(f, on));
+            let ticked = on == Some(true);
+            tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, ticked, &name));
+            if tick.clicked() {
+                edit(view, chosen, None, move |f| which.set_on(f, !ticked));
             }
-            match which {
-                Fade::Opacity => {
-                    field(ui, view, chosen, Field::Opacity, BOX);
-                    ui.label("%");
-                }
-                Fade::Position => {
-                    field(ui, view, chosen, Field::X, BOX);
-                    field(ui, view, chosen, Field::Y, BOX);
-                }
-                Fade::Scale => {
-                    field(ui, view, chosen, Field::ScaleX, BOX - 8.0);
-                    let locked = now.scale_locked;
-                    let icon = if locked { Icon::Locked } else { Icon::Unlocked };
-                    if icons::button(ui, icon, vec2(18.0, 18.0), strings::SCALE_LOCK, locked)
-                        .clicked()
-                    {
-                        edit(view, chosen, None, move |f| {
-                            f.scale_locked = !locked;
-                            if !locked {
-                                f.scale.y = f.scale.x;
-                            }
-                        });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = picture::LINE_GAP;
+                match which {
+                    Fade::Opacity => {
+                        field(ui, view, chosen, Field::Opacity, BOX, ticked);
+                        let look = Look::from(ui);
+                        ctl::label(ui, "%", ctl::font(Size::Small), look.label_dim, None);
                     }
-                    field(ui, view, chosen, Field::ScaleY, BOX - 8.0);
-                }
-                Fade::Rotation => match now.rotation_type.axis() {
-                    Some(axis) => field(ui, view, chosen, Field::Turn(axis), BOX * 2.0),
-                    None => {
-                        for axis in [Axis::X, Axis::Y, Axis::Z] {
-                            ui.label(RichText::new(strings::axis(axis)).size(10.5));
-                            field(ui, view, chosen, Field::Turn(axis), 36.0);
+                    Fade::Position => {
+                        field(ui, view, chosen, Field::X, BOX, ticked);
+                        field(ui, view, chosen, Field::Y, BOX, ticked);
+                    }
+                    Fade::Scale => {
+                        field(ui, view, chosen, Field::ScaleX, BOX, ticked);
+                        let locked = now.scale_locked;
+                        let icon = if locked { Icon::Locked } else { Icon::Unlocked };
+                        if picture::glyph(ui, icon, strings::SCALE_LOCK, locked).clicked() {
+                            edit(view, chosen, None, move |f| {
+                                f.scale_locked = !locked;
+                                if !locked {
+                                    f.scale.y = f.scale.x;
+                                }
+                            });
                         }
+                        field(ui, view, chosen, Field::ScaleY, BOX, ticked);
                     }
-                },
-            }
-            let reset = strings::fade_reset(which);
-            if icons::button(ui, Icon::Reset, vec2(18.0, 18.0), &reset, false).clicked() {
-                edit(view, chosen, None, move |f| which.reset(f));
-            }
+                    Fade::Rotation => match now.rotation_type.axis() {
+                        Some(axis) => field(ui, view, chosen, Field::Turn(axis), BOX, ticked),
+                        None => {
+                            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                picture::axis_label(ui, axis);
+                                field(
+                                    ui,
+                                    view,
+                                    chosen,
+                                    Field::Turn(axis),
+                                    picture::TURN_BOX,
+                                    ticked,
+                                );
+                                ui.add_space(6.0);
+                            }
+                            ui.spacing_mut().item_spacing.x = picture::LINE_GAP;
+                        }
+                    },
+                }
+                let reset = strings::fade_reset(which);
+                if picture::reset_glyph(ui, &reset).clicked() {
+                    edit(view, chosen, None, move |f| which.reset(f));
+                }
+            });
         });
     }
     ui.horizontal(|ui| {
-        label(ui, TICKS, "");
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_space(TICKS);
         let items: Vec<_> = geometry::ROTATION_TYPES
             .iter()
             .map(|t| (*t, strings::rotation_type(*t).to_owned()))
             .collect();
         let kind = chosen.same(|c| values(c).rotation_type);
-        if let Some(to) = pick(ui, strings::ROTATION_TYPE, 130.0, kind.as_ref(), &items) {
+        if let Some(to) = pick(ui, strings::ROTATION_TYPE, 120.0, kind.as_ref(), &items) {
             edit(view, chosen, None, move |f| f.rotation_type = to);
         }
     });
@@ -199,19 +238,15 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
     let store = &view.doc.store;
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0, egui::Color32::from_rgb(4, 4, 16));
     let fade = chosen.first();
+    // No picture to aim at: a plain area, no stage.
     let Some(target) = target(store, fade) else {
+        painter.rect_filled(rect, 0, picture::PLAIN);
         return;
     };
-    let Some(stage) = picture::stage_size(store, target) else {
-        return;
-    };
-    let (sw, sh) = (stage.0 as f32, stage.1 as f32);
-    let fit = ((rect.width() - 40.0) / sw)
-        .min((rect.height() - 40.0) / sh)
-        .max(0.001);
-    let area = Rect::from_center_size(rect.center(), vec2(sw * fit, sh * fit));
+    painter.rect_filled(rect, 0, picture::SURROUND);
+    let stage = picture::stage_size(store, target).unwrap_or((1920, 1080));
+    let (area, fit) = picture::stage_area(rect, stage);
     let from = geometry::geometry(&target.kind)
         .cloned()
         .unwrap_or_default();
@@ -223,14 +258,9 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
         }
     );
     let shown = geometry::applied(&values(fade), &from, relative);
-    picture::draw(
-        &painter,
-        area,
-        fit,
-        stage,
-        picture::picture_size(store, target),
-        &shown,
-    );
+    let size = picture::picture_size(store, target).or(Some(stage));
+    let name = crate::cues::label(store, target);
+    picture::draw(&painter, area, fit, stage, size, &shown, &name);
 }
 
 /// Whether a Fade shows this tab: aimed at a cue with a picture, or at nothing yet.

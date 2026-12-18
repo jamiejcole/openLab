@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
-use eframe::egui::{self, Key, Modifiers, Theme, vec2};
+use eframe::egui::{self, Key, Modifiers, Role, Theme, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
@@ -127,6 +127,9 @@ impl<'a> Run<'a> {
                 "hover",
                 "menu_command",
                 "scroll",
+                "magnify",
+                "double_click",
+                "drag",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -141,6 +144,12 @@ impl<'a> Run<'a> {
             }
             "resize" if self.focus == "list-window" => {
                 self.skip(step, "a list window here keeps the size it opened at");
+            }
+            "resize" if self.focus == "inspector-window" => {
+                self.skip(
+                    step,
+                    "the inspector's window is drawn inside the workspace window here",
+                );
             }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
@@ -178,6 +187,207 @@ impl<'a> Run<'a> {
                 }
                 self.s.advance(0.1);
                 self.note(format!("midi {value} {name}"));
+            }
+            "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
+                if value.as_str().is_some_and(|v| {
+                    v.starts_with("time-loops-") || v == "inspector-midi-patch"
+                }) =>
+            {
+                self.time_loops(step, &action, value.as_str().unwrap_or(""));
+            }
+            _ => self.skip(step, "no counterpart in this app's runner"),
+        }
+    }
+
+    // The inspector's Timing & Loops tab.
+
+    /// The waveform's rect: the picture named for screen readers.
+    fn waveform(&self) -> Option<egui::Rect> {
+        self.s
+            .h
+            .query_all_by_label_contains(strings::WAVEFORM)
+            .find(|n| n.accesskit_node().role() == egui::Role::Image)
+            .map(|n| n.rect())
+    }
+
+    /// A point in the waveform at fractions of its width and height, as the Mac's steps give.
+    fn in_waveform(&self, at: &Value) -> Option<egui::Pos2> {
+        let rect = self.waveform()?;
+        let x = at[0].as_f64().unwrap_or(0.5) as f32;
+        let y = at[1].as_f64().unwrap_or(0.5) as f32;
+        Some(rect.min + vec2(rect.width() * x, rect.height() * y))
+    }
+
+    fn time_loops(&mut self, step: &Value, action: &str, id: &str) {
+        match (action, id) {
+            ("click", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    self.s.click_at(at, Modifiers::NONE);
+                    self.note(format!("click waveform {}", step["at"]));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            ("double_click", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    self.s.double_click_at(at);
+                    self.s.settle();
+                    self.note(format!("double-click waveform {}", step["at"]));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            // A pinch: the Mac's magnification m zooms by 1 + m about the pointer.
+            ("magnify", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    let by = step["by"].as_f64().unwrap_or(0.0) as f32;
+                    self.s.h.hover_at(at);
+                    self.s.h.event(egui::Event::Zoom(1.0 + by));
+                    self.s.settle();
+                    self.note(format!("magnify waveform by {by}"));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            // A trackpad's sideways scroll, in points.
+            ("scroll", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    let dx = step["dx"].as_f64().unwrap_or(0.0) as f32;
+                    let dy = step["dy"].as_f64().unwrap_or(0.0) as f32;
+                    self.s.h.hover_at(at);
+                    self.s.h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(dx, dy),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    });
+                    self.s.settle();
+                    self.note(format!("scroll waveform {dx} {dy}"));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            ("drag", "time-loops-waveform") => {
+                match (
+                    self.in_waveform(&step["from"]),
+                    self.in_waveform(&step["to"]),
+                ) {
+                    (Some(from), Some(to)) => {
+                        self.s.drag(from, to);
+                        self.note(format!("drag waveform {} {}", step["from"], step["to"]));
+                    }
+                    _ => self.skip(step, "the waveform is not drawn"),
+                }
+            }
+            ("type", _) => {
+                let name = match id {
+                    "time-loops-start" => strings::START_TIME,
+                    "time-loops-end" => strings::END_TIME,
+                    "time-loops-count" => strings::PLAY_TIMES,
+                    "time-loops-rate" => strings::PLAYBACK_RATE,
+                    "time-loops-slice-count" => strings::SLICE_COUNT,
+                    _ => return self.skip(step, "no counterpart for this field"),
+                };
+                let field = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::Role::TextInput)
+                    .map(|n| n.rect().center());
+                let Some(at) = field else {
+                    return self.skip(step, "the field is not drawn");
+                };
+                // The slice count's field already has the focus; a click would not change that.
+                if id != "time-loops-slice-count" {
+                    self.s.click_at(at, Modifiers::NONE);
+                }
+                self.s.key(Modifiers::COMMAND, Key::A);
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.s.settle();
+                self.note(format!("type {name} {}", step["text"]));
+            }
+            ("open_menu", "inspector-midi-patch") => {
+                let combo = self
+                    .s
+                    .h
+                    .query_by_role_and_label(egui::Role::ComboBox, strings::MIDI_PATCH)
+                    .map(|n| n.rect().center());
+                let Some(at) = combo else {
+                    return self.skip(step, "the patch pop-up is not drawn");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+                self.note("open the MIDI patch pop-up".into());
+            }
+            ("open_menu", "time-loops-fade-curve") => {
+                self.click_first(strings::FADE_SHAPE);
+                self.note("open the fade shape".into());
+            }
+            ("choose", "time-loops-fade-curve") => {
+                let item = step["item"].as_str().unwrap_or("");
+                // The Mac's lock item is worded our own way here.
+                let item = if item.starts_with("Keep Fades") {
+                    strings::FADES_TO_TRIMS
+                } else {
+                    item
+                };
+                if self.s.h.query_all_by_label(item).next().is_none() {
+                    self.click_first(strings::FADE_SHAPE);
+                }
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label(item)
+                    .find(|n| n.accesskit_node().role() == egui::Role::MenuItem)
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("choose {item}"));
+                    }
+                    None => self.skip(step, "no such item"),
+                }
+            }
+            ("click", _) => {
+                let name = match id {
+                    "time-loops-add-slice" => {
+                        if self.s.shows(strings::NEW_SLICES) {
+                            strings::NEW_SLICES
+                        } else {
+                            strings::NEW_SLICE
+                        }
+                    }
+                    "time-loops-delete-slices" => strings::DELETE_SLICES,
+                    "time-loops-fades" => strings::BUILT_IN_FADES,
+                    "time-loops-hold-at-end" => strings::HOLD_AT_END,
+                    "time-loops-loop" => strings::PLAY_ENDLESS,
+                    "time-loops-play" => strings::PLAY_TIMES,
+                    "time-loops-preserve-pitch" => strings::KEEP_PITCH,
+                    "time-loops-preview" => {
+                        if self.s.shows(strings::STOP_PREVIEW) {
+                            strings::STOP_PREVIEW
+                        } else {
+                            strings::PREVIEW
+                        }
+                    }
+                    "time-loops-reset" => strings::RESET_PREVIEW,
+                    "time-loops-zoom-in" => strings::ZOOM_IN_ABOUT,
+                    "time-loops-zoom-out" => strings::ZOOM_OUT_ABOUT,
+                    _ => return self.skip(step, "no counterpart for this control"),
+                };
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() != egui::Role::TextInput)
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click {name}"));
+                    }
+                    None => self.skip(step, "the control is not drawn"),
+                }
             }
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
@@ -268,6 +478,42 @@ impl<'a> Run<'a> {
             .map(|n| n.rect())
     }
 
+    /// Whether `title`'s row is drawn above the inspector's tabs, where a click reaches it.
+    fn row_in_view(&self, title: &str) -> bool {
+        let Some(row) = self.row_drawn(title) else {
+            return false;
+        };
+        let tabs = self
+            .s
+            .h
+            .query_all_by_role(egui::Role::Tab)
+            .map(|n| n.rect().top())
+            .fold(f32::INFINITY, f32::min);
+        row.bottom() <= tabs - 4.0
+    }
+
+    /// Scrolls the cue list down a row's height at a time, over the list, until `title` is drawn.
+    fn scroll_list_to(&mut self, title: &str) {
+        let Some(over) = self.s.h.query_all_by_role(egui::Role::ListItem).next() else {
+            return;
+        };
+        let over = over.rect().center();
+        for _ in 0..40 {
+            if self.row_in_view(title) {
+                return;
+            }
+            self.s.h.hover_at(over);
+            self.s.h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            });
+            self.s.settle();
+        }
+    }
+
     fn select(&mut self, value: &Value) {
         let wanted: Vec<String> = match value {
             Value::Array(items) => items
@@ -296,6 +542,10 @@ impl<'a> Run<'a> {
                 self.note(format!("select {want}: no such row among {titles:?}"));
                 return;
             };
+            // A further row out of view is scrolled to, so the rows before it stay chosen.
+            if i > 0 && !self.row_in_view(&title) {
+                self.scroll_list_to(&title);
+            }
             let Some(at) = self.row_drawn(&title) else {
                 // Out of view: chosen by its number, as View > Select Cue does.
                 self.act(Action::SelectCue);
@@ -313,7 +563,19 @@ impl<'a> Run<'a> {
             };
             self.s.click_at(point, modifiers);
             self.s.settle();
+            // A row the list holds below its visible part takes no click: chosen by number.
+            if i == 0 && !self.s.selected().contains(&title) {
+                self.act(Action::SelectCue);
+                self.s.type_text(want);
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("select {title} by number"));
+                continue;
+            }
             self.note(format!("select {title}"));
+        }
+        let chosen = self.s.selected();
+        if chosen.len() != wanted.len() {
+            self.note(format!("selected {chosen:?}"));
         }
     }
 
@@ -341,7 +603,7 @@ impl<'a> Run<'a> {
                 "basics" => "Basics",
                 "triggers" => "Triggers",
                 "io" => "I/O",
-                "timeLoops" => "Time & Loops",
+                "timeLoops" => "Timing & Loops",
                 "levels" | "fadeLevels" => "Levels",
                 "trim" => "Trim",
                 "curve" => "Curve",
@@ -351,19 +613,29 @@ impl<'a> Run<'a> {
                 "newTarget" => "New Target",
                 "geometry" | "fadeGeometry" => strings::GEOMETRY,
                 "text" => strings::TEXT_TAB,
-                "devamp" | "network" | "timecode" | "midi" => "Settings",
+                "devamp" => "Devamp",
+                "videoFx" => "Video FX",
+                "network" | "timecode" | "midi" => "Settings",
                 _ => return self.skip(step, "no such inspector tab here"),
             }
         };
         if !self.s.shows(name) {
             return self.skip(step, "the tab is not drawn");
         }
-        let node = self
+        // An inspector tab before any other control of its name: a Devamp cue's tab shares its
+        // name with the toolbar's button that adds one.
+        let tab = self
             .s
             .h
-            .query_all_by_label(name)
-            .last()
+            .query_by_role_and_label(Role::Tab, name)
             .map(|n| n.rect().center());
+        let node = tab.or_else(|| {
+            self.s
+                .h
+                .query_all_by_label(name)
+                .last()
+                .map(|n| n.rect().center())
+        });
         if let Some(at) = node {
             self.s.click_at(at, Modifiers::NONE);
             self.s.settle();
@@ -462,10 +734,23 @@ impl<'a> Run<'a> {
                 self.click_first(strings::NEW_LIST);
                 self.note("click New List".into());
             }
+            "inspector-pop-in" | "inspector-pop-out" => {
+                let name = if id == "inspector-pop-in" {
+                    strings::POP_IN
+                } else {
+                    strings::POP_OUT
+                };
+                if self.click_first(name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the button is not drawn");
+                }
+            }
             "settings-patch-edit-1" => {
                 self.click_first(words::EDIT);
                 self.note("click Edit".into());
             }
+            _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
             _ => self.skip(step, "no counterpart for this control"),
         }
     }
@@ -539,6 +824,14 @@ impl<'a> Run<'a> {
                 }
                 self.focus = "list-window".into();
                 self.note("focus list-window (drawn over the workspace window)".into());
+            }
+            // The inspector's window (drawn inside the workspace window by this runner).
+            "inspector-window" => {
+                if self.focus != "inspector-window" && self.s.shows(strings::POP_OUT) {
+                    self.click_first(strings::POP_OUT);
+                }
+                self.focus = "inspector-window".into();
+                self.note("focus inspector-window".into());
             }
             _ => self.skip(step, "no such window here"),
         }

@@ -7,9 +7,9 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeMode, GroupMode,
-    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem, TimecodeRate,
-    Weekday,
+    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeCurve, FadeMode,
+    GroupMode, NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem,
+    TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -461,14 +461,14 @@ pub const INSPECT_NONE: &str = "Select a cue to see its settings.";
 pub const MIXED: &str = "Mixed";
 pub const NOTES: &str = "Notes";
 pub const COLOUR: &str = "Colour";
-pub const SECOND_COLOUR: &str = "Colour once played";
+pub const SECOND_COLOUR: &str = "Second color once started";
 pub const FLAGGED: &str = "Flagged";
-pub const AUTO_LOAD: &str = "Load with the cue before";
+pub const AUTO_LOAD: &str = "Load ahead";
 pub const ARMED: &str = "Armed";
-pub const SKIP_DISARMED: &str = "Pass over when disarmed";
+pub const SKIP_DISARMED: &str = "Skip disarmed";
 pub const FILE: &str = "File";
 pub const NO_FILE: &str = "No file";
-pub const CHOOSE: &str = "Choose...";
+pub const CHOOSE: &str = "Choose\u{2026}";
 pub const CLEAR_FILE: &str = "Remove the file";
 pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
@@ -477,7 +477,7 @@ pub const PATCH_GONE: &str = "(deleted)";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
-pub const PLAY_ENDLESS: &str = "Loop until stopped";
+pub const PLAY_ENDLESS: &str = "Infinite loop";
 pub const SLICES: &str = "Slices";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
@@ -486,7 +486,7 @@ pub const HOTKEY: &str = "Hotkey";
 pub const HOTKEY_ON: &str = "Hotkey on";
 pub const HOTKEY_SET: &str = "Set hotkey";
 pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
-pub const HOTKEY_PRESS: &str = "Press a key";
+pub const HOTKEY_PRESS: &str = "Press a key\u{2026}";
 pub const HOTKEY_NONE: &str = "Click to set";
 pub const HOTKEY_RESERVED: &str = "Esc and the arrow keys cannot be hotkeys.";
 pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace.";
@@ -497,19 +497,85 @@ pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
 pub const CLOCK_FACE: &str = "Clock face";
 pub const CLOCK_24: &str = "24-hour";
-pub const CLOCK_AM: &str = "am";
-pub const CLOCK_PM: &str = "pm";
-pub const WHEN_STARTS: &str = "When this cue starts:";
+pub const CLOCK_AM: &str = "AM";
+pub const CLOCK_PM: &str = "PM";
+pub const WHEN_STARTS: &str = "As this cue's action starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
 pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
-pub const DUCK_OTHERS: &str = "Change the level of the list's other audio cues while it runs";
+pub const DUCK_OTHERS: &str = "Duck the list's other audio cues while it runs";
+pub const BOOST_OTHERS: &str = "Boost the list's other audio cues while it runs";
 pub const DUCK_BY: &str = "by";
 pub const DUCK_LEVEL: &str = "Change in dB";
 pub const DUCK_TIME: &str = "Time to change it";
-pub const SECOND: &str = "Triggered again while playing:";
-pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
+pub const SECOND: &str = "When triggered a second time while playing";
+pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
+
+// The inspector's frame and its window (the macOS app's words)
+pub const POP_OUT: &str = "Pop Out Inspector Window";
+pub const POP_IN: &str = "Pop In Inspector Window";
+pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
+
+pub const INSPECTOR_COLOUR: &str = "Color";
+pub const TAKES_NO_TARGET: &str = "(takes no target)";
+pub const TARGET_NONE: &str = "(no target)";
+pub const TARGET_GONE: &str = "Its target no longer exists. Choose a new target.";
+pub const NO_FILE_YET: &str = "No file yet: double-click here or use the folder button";
+pub const FILE_MISSING: &str = "The file cannot be found. Choose it again.";
+pub const FILE_UNSUPPORTED: &str = "This file cannot be played. Choose another.";
+pub const CLEAR_TARGET: &str = "Clear target";
+pub const PATCH_MISSING: &str = "Its patch no longer exists. Choose another.";
+
+pub const VIDEO_FORMAT: &str = "Video format";
+pub const OUTPUT_FORMAT: &str = "Output format";
+pub const NOT_READ: &str = "Not read";
+pub const EDIT_PATCH: &str = "Edit\u{2026}";
+
+// The Triggers tab's words (the macOS app's)
+pub const TRIGGERS_HOTKEY: &str = "Hotkey:";
+pub const TRIGGERS_MIDI: &str = "MIDI:";
+pub const TRIGGERS_CLOCK: &str = "Time of day:";
+pub const HOTKEY_CLEAR_BUTTON: &str = "Clear";
+pub const DUCK_DB_OVER: &str = "dB over";
+pub const CLOCK_DAYS: &str = "Days";
+pub const CLOCK_EVERY_DAY: &str = "Every day";
+pub const CLOCK_WEEKDAYS: &str = "Weekdays";
+pub const CLOCK_WEEKENDS: &str = "Weekends";
+pub const CLOCK_LAST_DAY: &str = "A time-of-day trigger needs at least one day.";
+pub const MIDI_WAITING_MARK: &str = "\u{2026}";
+
+pub fn weekday_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Sunday => "Sunday",
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+    }
+}
+
+pub fn midi_channel(n: u8) -> String {
+    format!("Channel {n}")
+}
+
+pub fn inspector_window_title(workspace: &str, cue: &str) -> String {
+    format!("{workspace} \u{2014} {cue}")
+}
+
+pub fn inspector_window_cues(workspace: &str, count: usize) -> String {
+    format!("{workspace} \u{2014} {count} cues")
+}
+
+pub fn inspector_window_count(count: usize) -> String {
+    match count {
+        0 => "No selected cues".to_owned(),
+        1 => "1 selected cue".to_owned(),
+        n => format!("{n} selected cues"),
+    }
+}
 
 pub fn cues_selected(count: usize) -> String {
     format!("{count} cues selected")
@@ -523,50 +589,49 @@ pub const TARGET_PATCH: &str = "Target patch";
 pub const PATCH_NONE: &str = "(no patch)";
 
 // A Group's mode
-pub const MODE_ABOUT: &str = "What the group does when it is started:";
-pub const PLAYLIST_LOOP: &str = "Start again after the last cue";
-pub const PLAYLIST_SHUFFLE: &str = "Play in a random order";
+pub const MODE_ABOUT: &str = "How starting this group starts the cues inside it.";
+pub const PLAYLIST_LOOP: &str = "Loop playlist";
+pub const PLAYLIST_SHUFFLE: &str = "Shuffle playlist";
 
 pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
     match mode {
         GroupMode::Timeline => (
             "Timeline",
-            "Starts every cue in it at once, each after its own pre-wait.",
+            "Every child cue starts together, each after its own pre-wait, so the group plays as a timeline.",
         ),
         GroupMode::Playlist { .. } => (
             "Playlist",
-            "Plays the cues in it one after another, and the playhead goes past the group.",
+            "One child cue plays at a time, in order. Loop and shuffle decide what happens after the last one.",
         ),
         GroupMode::StartFirstAndEnter => (
             "Start first and enter",
-            "Starts the first cue in it, and the playhead goes to the second.",
+            "Starts the first child cue and moves the playhead inside the group, so the next GO runs the second child.",
         ),
         GroupMode::StartFirstAndGoToNext => (
             "Start first",
-            "Starts the first cue in it, and the playhead goes past the group.",
+            "Starts the first child cue and puts the playhead on the cue after the group.",
         ),
         GroupMode::StartRandom => (
             "Start random",
-            "Starts one of the cues in it, chosen by chance.",
+            "Starts one child cue picked at random, then puts the playhead on the cue after the group.",
         ),
     }
 }
 
 // Load, Target and Devamp cues
-pub const LOAD_TO: &str = "Load the target to";
-pub const LOAD_TO_ABOUT: &str = "With a minus in front, that long before the target's end.";
-pub const NEW_TARGET: &str = "New target";
+pub const LOAD_TO: &str = "Load target to time";
+pub const NEW_TARGET: &str = "New target cue number";
 pub const NEW_TARGET_ABOUT: &str =
     "When this cue runs, its target acts on that cue instead, until it is reset.";
 pub const NEW_TARGET_IS_TARGET: &str =
     "The new target cannot be the cue whose target this cue changes.";
 pub const DEVAMP_LEAVES: &str = "Leaves";
-pub const DEVAMP_START_NEXT: &str = "Start the next cue when the target reaches the slice's end";
-pub const DEVAMP_STOP: &str = "Stop the target when it reaches the slice's end";
+pub const DEVAMP_START_NEXT: &str = "Start next cue";
+pub const DEVAMP_STOP: &str = "Stop target when its slice ends";
 
 pub fn devamp_mode(mode: DevampMode) -> &'static str {
     match mode {
-        DevampMode::CurrentSlice => "The slice now looping",
+        DevampMode::CurrentSlice => "The loop now playing",
         DevampMode::LoopingCue => "The cue's own loop",
     }
 }
@@ -579,22 +644,25 @@ pub fn meter_name(output: u32) -> String {
 }
 pub const LEVEL_MAIN_NAME: &str = "Main level";
 pub const LEVEL_INPUTS: &str = "inputs";
-pub const LEVEL_ROUTES: &str = "routing";
+pub const LEVEL_ROUTES: &str = "crosspoints";
 pub const MUTE: &str = "Mute";
 pub const LEVEL_DEFAULTS: &str = "Set Default Levels";
 pub const LEVEL_SILENT: &str = "Set All Silent";
 pub const LEVEL_GANGS: &str = "Gangs";
 pub const LEVEL_FADE_GANGS: &str = "Set Gangs";
 pub const LEVEL_CLEAR_MUTES: &str = "Clear Mutes";
-pub const LEVEL_FROM_TARGET: &str = "Take Levels from Target";
+pub const LEVEL_FROM_TARGET: &str = "Set Levels from Target";
+pub const LEVEL_EDIT_PATCH: &str = "Edit Patch";
+/// A level that differs between the cues shown.
+pub const MIXED_LEVEL: &str = "\u{2013}";
 pub const LEVEL_ACTIVE: &str = "Fade this level";
-pub const TRIM_ABOUT: &str = "A trim raises or lowers the whole cue after its levels, to suit the room. No Fade cue moves it.";
+pub const TRIM_ABOUT: &str = "The trim turns the whole cue up or down after its levels, to suit the room. No Fade cue changes it.";
 pub const LEVELS_NO_SOUND: &str = "This cue's file has no sound.";
 
 pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
-pub const STOP_TARGET: &str = "Stop the target when done";
+pub const STOP_TARGET: &str = "Stop target when done";
 pub const PREVIEW: &str = "Preview";
-pub const FADE_MODE: &str = "Levels are";
+pub const FADE_MODE: &str = "Fade mode";
 
 pub fn fade_mode(mode: FadeMode) -> &'static str {
     match mode {
@@ -608,7 +676,6 @@ pub const CURVE_STRENGTH: &str = "Strength";
 pub const CURVE_DOMAIN: &str = "Level scale";
 pub const CURVE_RESET: &str = "Reset Curve";
 pub const CURVE_LOCK: &str = "Mirror the two curves";
-pub const LOCK_GLYPH: &str = "\u{21c4}";
 pub const CURVE_RISING: &str = "Curve of a level going up";
 pub const CURVE_FALLING: &str = "Curve of a level going down";
 pub const BAD_STRENGTH: &str = "Type a strength from 0.01 to 100.";
@@ -641,26 +708,33 @@ pub const SLICE_PLACE: &str = "A slice needs at least 0.05 s on each side, insid
 pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
 
 pub const WAVEFORM: &str = "Waveform";
-pub const WAVEFORM_WAITING: &str = "Reading the file\u{2026}";
-pub const HOLD_AT_END: &str = "Hold the last frame";
-pub const RATE: &str = "Rate";
+pub const WAVEFORM_MISSING: &str = "The file cannot be found or cannot be read";
+pub const WAVEFORM_FAILED: &str = "The waveform could not be read";
+pub const WAVEFORM_STILL: &str = "A still picture has no timeline";
+pub const HOLD_AT_END: &str = "Keep last frame";
+pub const RATE: &str = "Rate:";
 pub const PLAYBACK_RATE: &str = "Playback rate";
 pub const KEEP_PITCH: &str = "Keep pitch";
 pub const BAD_RATE: &str =
     "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
-pub const FADE_RATE: &str = "Change rate to";
+pub const FADE_RATE: &str = "Change rate to:";
 pub const FADE_RATE_TO: &str = "Rate to fade to";
 pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
-pub const BUILT_IN_FADES: &str = "Fade in and out";
+pub const BUILT_IN_FADES: &str = "Built-in fades";
 pub const FADE_SHAPE: &str = "Fade shape";
 pub const STORED_CURVE: &str = "As stored";
-pub const FADES_TO_TRIMS: &str = "Fades keep to the trims";
-pub const STOP_PREVIEW: &str = "Stop";
-pub const ZOOM_IN: &str = "+";
-pub const ZOOM_OUT: &str = "\u{2212}";
+pub const FADES_TO_TRIMS: &str = "Keep Fades at Start and End";
+pub const STOP_PREVIEW: &str = "Stop preview";
+pub const RESET_PREVIEW: &str = "Stop the preview and go back to the start";
+pub const NEW_SLICES: &str = "New Slices";
+pub const TRIM_START: &str = "Start";
+pub const TRIM_END: &str = "End";
+pub const ENDLESS_MARK: &str = "\u{221e}";
+pub const STILL_FADE_IN: &str = "Fade in";
+pub const STILL_FADE_OUT: &str = "Fade out";
 pub const ZOOM_IN_ABOUT: &str = "Zoom in";
 pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
 
@@ -738,7 +812,7 @@ pub fn reset_what(what: crate::geometry::Reset) -> String {
 }
 
 // Text
-pub const TEXT_TAB: &str = "Text Style";
+pub const TEXT_TAB: &str = "Text";
 pub const TEXT_FIELD: &str = "Text cue's text";
 pub const FONT: &str = "Font";
 pub const FONT_SIZE: &str = "Font size";
@@ -918,10 +992,6 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
     }
 }
 
-pub fn slice_plays(slice: usize) -> String {
-    format!("Slice {slice} plays")
-}
-
 pub fn level_output(output: u32) -> String {
     format!("Output {output} level")
 }
@@ -936,10 +1006,6 @@ pub fn level_route(input: u32, output: u32) -> String {
 
 pub fn fader(level: &str) -> String {
     format!("{level} fader")
-}
-
-pub fn trim_range(max: f64) -> String {
-    format!("A trim goes from -inf to {max:+.0} dB.")
 }
 
 // Network cues
@@ -970,14 +1036,18 @@ pub fn per_second(rate: u32) -> String {
 }
 
 // Timecode cues
-pub const TIMECODE_TYPE: &str = "Type";
+pub const TIMECODE_TYPE: &str = "Type:";
 pub const TIMECODE_LTC: &str = "Linear timecode (LTC)";
-pub const CHANNEL: &str = "Channel";
-pub const FRAME_RATE: &str = "Frame rate";
+pub const TIMECODE_MTC: &str = "MIDI timecode (MTC)";
+pub const TIMECODE_NO_MTC: &str = "openLab sends linear timecode only.";
+pub const TIMECODE_PATCH: &str = "Audio patch:";
+pub const CHANNEL: &str = "Channel:";
+pub const FRAME_RATE: &str = "Frame rate:";
+pub const TIMECODE_START: &str = "Start time:";
+pub const TIMECODE_END: &str = "End time:";
 pub const BAD_CHANNEL: &str = "Type a whole number; 0 is no channel.";
 pub const BAD_TIMECODE: &str = "Type hours, minutes, seconds and frames, as 1:00:00:00.";
 pub const TIMECODE_ORDER: &str = "The end cannot come before the start.";
-pub const TIMECODE_ENDLESS: &str = "It runs until it is stopped.";
 
 pub fn frame_rate(rate: TimecodeRate) -> &'static str {
     match rate {
@@ -997,7 +1067,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Basics => "Basics",
         Tab::Triggers => "Triggers",
         Tab::Io => "I/O",
-        Tab::TimeLoops => "Time & Loops",
+        Tab::TimeLoops => "Timing & Loops",
         Tab::Mode => "Mode",
         Tab::LoadTime => "Load Time",
         Tab::NewTarget => "New Target",
@@ -1008,7 +1078,9 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Geometry => GEOMETRY,
         Tab::Text => TEXT_TAB,
         Tab::FadeGeometry => GEOMETRY,
-        Tab::Devamp | Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
+        Tab::Devamp => "Devamp",
+        Tab::VideoFx => "Video FX",
+        Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
     }
 }
 
@@ -1023,13 +1095,13 @@ pub fn others(scope: OthersScope) -> &'static str {
 pub fn second_trigger(second: SecondTrigger) -> &'static str {
     match second {
         SecondTrigger::Nothing => "Do nothing",
-        SecondTrigger::Panic => "Fade out and stop",
+        SecondTrigger::Panic => "Panic (fade out)",
         SecondTrigger::Stop => "Stop",
-        SecondTrigger::HardStop => "Stop at once",
-        SecondTrigger::HardStopAndRestart => "Start again from the top",
-        SecondTrigger::Devamp => "Leave the loop (devamp)",
-        SecondTrigger::PlayNext => "Play the next in the playlist",
-        SecondTrigger::PlayPrevious => "Play the previous in the playlist",
+        SecondTrigger::HardStop => "Hard stop",
+        SecondTrigger::HardStopAndRestart => "Hard stop and restart",
+        SecondTrigger::Devamp => "Devamp",
+        SecondTrigger::PlayNext => "Play next (playlist)",
+        SecondTrigger::PlayPrevious => "Play previous (playlist)",
     }
 }
 
@@ -1047,9 +1119,17 @@ pub fn weekday(day: Weekday) -> &'static str {
 
 pub fn sound_format(codec: &str, channels: u16, sample_rate: u32) -> String {
     let codec = match codec {
-        "mp4a" => "AAC",
+        "mp4a" | "aac" => "AAC",
         "alac" => "Apple Lossless",
-        "lpcm" | "sowt" | "twos" => "PCM",
+        "lpcm" | "sowt" | "twos" | "in24" | "in32" | "fl32" | "fl64" | "pcm" => "PCM",
+        "pcm_float" => "PCM (float)",
+        "flac" => "FLAC",
+        "mp1" => "MP1",
+        "mp2" => "MP2",
+        "mp3" => "MP3",
+        "vorbis" => "Vorbis",
+        "opus" => "Opus",
+        "other" => "Other codec",
         other => other,
     };
     let channel = if channels == 1 { "channel" } else { "channels" };
@@ -1065,11 +1145,18 @@ pub fn patch_outputs(count: usize) -> String {
     }
 }
 
-pub fn slices(count: usize) -> String {
-    let n = count + 1;
-    format!(
-        "{n} slices. Each one's play count is over it in the picture: double-click it to change it."
-    )
+pub const SLICES_NOTE: &str = "This media is sliced. Each slice has its own play count: type it \
+     below the slice (a number, a letter for endless, 0 to skip).";
+
+/// A built-in fade's stored curve, by the macOS app's names.
+pub fn fade_curve(curve: FadeCurve) -> &'static str {
+    match curve {
+        FadeCurve::Linear => "Linear",
+        FadeCurve::EqualPower => "Equal power",
+        FadeCurve::SCurve => "S-curve",
+        FadeCurve::Logarithmic => "Logarithmic",
+        FadeCurve::Exponential => "Exponential",
+    }
 }
 
 // The launcher

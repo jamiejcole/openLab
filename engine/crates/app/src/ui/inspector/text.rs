@@ -61,10 +61,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let height = (ui.available_height() - BAR).max(60.0);
     let width = ui.available_width();
     ui.add_enabled_ui(free, |ui| {
-        let ground = now
-            .background
-            .as_deref()
-            .map_or(Color32::from_gray(18), colour);
+        let ground = now.background.as_deref().map_or(Color32::BLACK, colour);
         egui::Frame::new()
             .fill(ground)
             .inner_margin(6.0)
