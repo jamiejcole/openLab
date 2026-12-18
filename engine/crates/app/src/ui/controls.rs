@@ -253,6 +253,7 @@ pub struct Button<'a> {
     on: bool,
     width: Option<f32>,
     height: Option<f32>,
+    tint: Option<Color32>,
 }
 
 impl<'a> Button<'a> {
@@ -265,6 +266,7 @@ impl<'a> Button<'a> {
             on: false,
             width: None,
             height: None,
+            tint: None,
         }
     }
     pub fn icon(drawing: &'static str, name: &'a str) -> Self {
@@ -298,6 +300,12 @@ impl<'a> Button<'a> {
     }
     pub fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
+        self
+    }
+    /// The colour an icon is drawn in, as a button's `contentTintColor` gives it; a disabled
+    /// button draws it faded.
+    pub fn tint(mut self, tint: Color32) -> Self {
+        self.tint = Some(tint);
         self
     }
 
@@ -355,7 +363,7 @@ impl<'a> Button<'a> {
         let radius = match self.bezel {
             Bezel::SmallSquare => 0.0,
             Bezel::Inline => rect.height() / 2.0,
-            Bezel::Textured => self.size.radius(),
+            Bezel::Textured => TEXTURED_RADIUS,
             _ => self.size.radius().min(rect.height() / 2.0),
         };
         let accent = self.default && state != State::Disabled;
@@ -382,6 +390,16 @@ impl<'a> Button<'a> {
         if self.bezel == Bezel::SmallSquare {
             let edge = tone(&look, if look.dark { 0.24 } else { 0.28 });
             painter.rect_stroke(rect, 0, Stroke::new(1.0, edge), StrokeKind::Inside);
+        }
+        if self.bezel == Bezel::Textured && state != State::Pressed {
+            // Measured: no face, a one-point edge a step off the window, enabled or not.
+            let edge = tone(&look, TEXTURED_EDGE);
+            painter.rect_stroke(
+                rect,
+                rounded(radius),
+                Stroke::new(1.0, edge),
+                StrokeKind::Inside,
+            );
         }
         if ringed(ui, response) {
             focus_ring(painter, rect, radius, &look);
@@ -412,6 +430,13 @@ impl<'a> Button<'a> {
             }
             Content::Icon(drawing, _) => {
                 let side = self.size.line().min(rect.height());
+                // A textured button draws its picture in the accent colour unless told another.
+                let tint = self.tint.or((self.bezel == Bezel::Textured).then_some(look.accent));
+                let colour = match tint {
+                    Some(tint) if state == State::Disabled => tint.gamma_multiply(TEXTURED_DIM),
+                    Some(tint) => tint,
+                    None => colour,
+                };
                 super::svg::paint(
                     painter,
                     Rect::from_center_size(rect.center(), vec2(side, side)),
@@ -422,6 +447,12 @@ impl<'a> Button<'a> {
         }
     }
 }
+
+/// A textured button's corners, its edge's strength and how far a disabled one's tinted
+/// picture fades, measured from AppKit's.
+const TEXTURED_RADIUS: f32 = 5.0;
+const TEXTURED_EDGE: f32 = 0.047;
+const TEXTURED_DIM: f32 = 0.4;
 
 /// A help button's side: AppKit's round bezel.
 const HELP_SIDE: f32 = 24.0;
