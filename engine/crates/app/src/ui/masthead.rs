@@ -54,8 +54,11 @@ impl Metrics {
         } else {
             (STANDBY_FONT, NOTES_FONT, NOTES_HEIGHT)
         };
-        let standby_box = (standby_font * 1.25).ceil() + 2.0 * INSET.y;
-        let column = standby_box + BOX_GAP + notes_height.round();
+        // The Mac sizes the area for a line 1.25 times the font, but the box itself is as tall as
+        // the system font's line (1.2 times its size) and its insets; the notes take the rest.
+        let standby_line = (standby_font * 1.25).ceil() + 2.0 * INSET.y;
+        let standby_box = (standby_font * 1.2).round() + 2.0 * INSET.y;
+        let column = standby_line + BOX_GAP + notes_height.round();
         let tall = go.y.max(column);
         Self {
             go: vec2(go.x, tall),
@@ -268,7 +271,7 @@ mod tests {
         // own share of the window.
         let m = Metrics::of(false, vec2(1200.0, 800.0));
         assert_eq!(m.go, vec2(84.0, 84.0));
-        assert_eq!(m.standby_box, 34.0);
+        assert_eq!(m.standby_box, 32.0);
         assert_eq!(m.height, 104.0);
         assert!((m.go_font - 33.6).abs() < 1e-3);
         // Show Mode: a larger button, the line twice as large, the notes 1.7 times.

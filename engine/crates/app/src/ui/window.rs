@@ -390,8 +390,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if let Some(alarm) = alarm {
         alarm::banner(ui, view, alarm);
     }
+    // Exactly its height, its line included, so the window's areas sit where the Mac's do under
+    // its title bar.
     Panel::top("menu")
         .frame(bar)
+        .exact_size(MENU_BAR)
         .show(ui, |ui| menus::bar(ui, view));
     // The footer is the window's own colour, 36 points high, as on the Mac.
     Panel::bottom("footer")
