@@ -5,7 +5,7 @@
 //! says so while the workspace is in Show Mode). GO, edits and Show Mode are the workspace's; it
 //! closes with its workspace window.
 
-use eframe::egui::{self, Context, FontId, Panel, Rect, Stroke, Ui, UiBuilder, vec2};
+use eframe::egui::{self, Context, FontId, Panel, Rect, Ui, UiBuilder, vec2};
 use openlab_core::protocol::TransportAction;
 use openlab_core::{ContinueMode, CueId, CueListId, CueProperty};
 
@@ -158,11 +158,6 @@ fn settle(view: &mut View<'_>, lw: &ListWindow, before: usize) {
 fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
     let look = view.look;
     let rect = ui.max_rect();
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top() + 0.5,
-        Stroke::new(1.0, look.line),
-    );
     let lists: Vec<(CueListId, String)> = view
         .doc
         .store

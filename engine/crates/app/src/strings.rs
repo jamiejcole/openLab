@@ -1746,3 +1746,18 @@ pub const LIST_WINDOW_EMPTY: &str =
 pub fn list_window_title(workspace: &str, list: &str) -> String {
     format!("{workspace} \u{2014} {list}")
 }
+
+// The launcher, as the macOS app's: its two actions with a line each, the recent workspaces.
+pub const LAUNCHER_NEW_DETAIL: &str = "Start with an empty cue list";
+pub const LAUNCHER_OPEN: &str = "Open Workspace";
+pub const LAUNCHER_OPEN_DETAIL: &str = "Choose a saved file";
+pub const LAUNCHER_QLAB_DETAIL: &str = "Bring in a QLab 5 workspace";
+pub const LAUNCHER_RECENT: &str = "Recent Workspaces";
+pub const LAUNCHER_NO_RECENT: &str = "No recent workspaces";
+pub const LAUNCHER_NO_RECENT_DETAIL: &str = "Workspaces you open or save will be listed here.";
+pub const LAUNCHER_STARTING_DETAIL: &str =
+    "New, Open and the recent workspaces are ready in a moment.";
+
+pub fn launcher_version(version: &str) -> String {
+    format!("Version {version}")
+}

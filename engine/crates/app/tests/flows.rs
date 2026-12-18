@@ -46,9 +46,14 @@ fn sounds(s: &Screen, names: &[&str], seconds: f64) -> Vec<PathBuf> {
 #[test]
 fn starting_offers_new_open_and_recents_and_new_gives_an_empty_untitled_workspace() {
     let mut s = Screen::new();
-    for offered in [strings::LAUNCH_NEW, strings::LAUNCH_OPEN, strings::RECENT] {
+    for offered in [
+        strings::LAUNCH_NEW,
+        strings::LAUNCHER_OPEN,
+        strings::LAUNCHER_RECENT,
+    ] {
         assert!(s.shows(offered), "{offered}");
     }
+    assert!(s.shows(strings::LAUNCHER_NO_RECENT));
     s.click(strings::LAUNCH_NEW);
     s.until("the window", |s| !s.h.state().windows().is_empty());
     assert!(s.shows(strings::LIST_EMPTY));
@@ -64,7 +69,7 @@ fn starting_offers_new_open_and_recents_and_new_gives_an_empty_untitled_workspac
     s.key(CTRL, Key::W);
     s.until("the launcher", |s| s.h.state().windows().is_empty());
     assert!(file.exists());
-    s.click("Zauberflöte 魔笛.openlab");
+    s.click("Zauberflöte 魔笛");
     s.until("it is open again", |s| !s.h.state().windows().is_empty());
 }
 
@@ -901,7 +906,7 @@ fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again(
     s.until("it is saved", |s| s.store().document.path.is_some());
     s.key(CTRL, Key::W);
     s.until("the launcher", |s| s.h.state().windows().is_empty());
-    s.click("rated.openlab");
+    s.click("rated");
     s.until("it is open again", |s| !s.h.state().windows().is_empty());
     s.until("the cue", |s| !s.window().rows.all().is_empty());
     let id = s.window().rows.all()[0].cue;
@@ -1005,6 +1010,8 @@ fn the_go_area_and_the_toolbox_hide_and_show_and_are_kept_with_the_show() {
     s.picks.borrow_mut().push_back(file.clone());
     s.key(CTRL, Key::S);
     s.until("it is saved", |s| s.store().document.path.is_some());
+    let saved = s.store().document.path.clone().unwrap();
+    let folder = saved.rsplit_once(['/', '\\']).unwrap().0.to_owned();
     s.click(strings::action(Action::ToggleMasthead));
     assert!(
         !s.shows(strings::NOTHING_STANDING_BY),
@@ -1023,7 +1030,10 @@ fn the_go_area_and_the_toolbox_hide_and_show_and_are_kept_with_the_show() {
 
     s.key(CTRL, Key::W);
     s.until("the launcher", |s| s.h.state().windows().is_empty());
-    s.click("kept.openlab");
+    // Listed by its name, over the folder it is in.
+    assert!(s.shows(&folder), "{folder}");
+    assert!(!s.shows(strings::LAUNCHER_NO_RECENT));
+    s.click("kept");
     s.until("it is open again", |s| !s.h.state().windows().is_empty());
     s.settle();
     assert!(!s.shows(strings::NOTHING_STANDING_BY), "still no GO area");

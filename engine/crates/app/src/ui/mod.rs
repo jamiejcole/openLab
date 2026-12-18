@@ -373,7 +373,7 @@ impl App {
         let busy = self.opening > 0;
         let recent = self.prefs.recent();
         let chosen = CentralPanel::default()
-            .frame(Frame::new().fill(look.window).inner_margin(16.0))
+            .frame(Frame::new().fill(look.window))
             .show(ui, |ui| launcher::show(ui, recent, ready, busy))
             .inner;
         self.ask(ui.ctx(), None);

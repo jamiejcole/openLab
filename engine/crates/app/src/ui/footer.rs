@@ -299,9 +299,8 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             opens_warnings: true,
         });
     }
-    if view.bound
-        && let Some(words) = overrides(store)
-    {
+    // Overrides are the workspace's, kept while the engine is away.
+    if let Some(words) = overrides(store) {
         parts.push(Part {
             text: words,
             colour: look.red,

@@ -50,6 +50,8 @@ struct Run<'a> {
     log: String,
     /// What the steps act on: the workspace window, or the settings window over it.
     focus: String,
+    /// The window's size, appearance and scale, for an app started again.
+    look: ([f32; 2], Theme, f32),
 }
 
 impl<'a> Run<'a> {
@@ -87,6 +89,7 @@ impl<'a> Run<'a> {
             shots: 0,
             log,
             focus: "workspace".into(),
+            look: (size, theme, scale),
         }
     }
 
@@ -489,6 +492,51 @@ impl<'a> Run<'a> {
                 self.focus = "preferences".into();
             }
             "patch-editor" => self.note("focus patch-editor (drawn over the settings)".into()),
+            "launcher" => {
+                // The app starts again with the recents the scenario names ("Name" or
+                // "Name@/folder"), as the launcher is what it shows with nothing open.
+                let named = step.get("recents").and_then(Value::as_array);
+                let recent: Vec<String> = named
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|name| {
+                        let (name, folder) =
+                            name.split_once('@').unwrap_or((name, "/Shows/Season"));
+                        format!("{folder}/{name}.openlab")
+                    })
+                    .collect();
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+                let stored = serde_json::json!({ "recent": recent });
+                std::fs::write(
+                    dir.path().join("openLab/windows-app.json"),
+                    stored.to_string(),
+                )
+                .unwrap();
+                // At the Mac launcher's own size, to set beside its pictures.
+                let (_, theme, scale) = self.look;
+                let look = Look {
+                    size: [640.0, 400.0],
+                    theme,
+                    pictures: true,
+                    scale,
+                };
+                self.s = Screen::with(look, dir);
+                self.s.settle();
+                self.focus = "launcher".into();
+                self.note("focus launcher (the app started again)".into());
+            }
+            "list-window" => {
+                if self.s.window().list_windows.is_empty() {
+                    if !self.s.window().layout.sidebar {
+                        self.act(Action::ShowLists);
+                    }
+                    self.click_first(strings::OPEN_IN_WINDOW);
+                }
+                self.focus = "list-window".into();
+                self.note("focus list-window (drawn over the workspace window)".into());
+            }
             _ => self.skip(step, "no such window here"),
         }
     }
