@@ -55,16 +55,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         strings::lists_tab(lists),
         strings::active_count_tab(active.len()),
     ];
-    let each = ((tabs.width() - 1.0) / 2.0).floor();
     let picked = ui
         .scope_builder(UiBuilder::new().max_rect(tabs), |ui| {
-            controls::segments(
+            controls::segments_filling(
                 ui,
                 "sidebar-tabs",
                 &[Segment::text(&names[0]), Segment::text(&names[1])],
                 Some(chosen),
                 Size::Regular,
-                Some(each),
+                tabs.width(),
             )
         })
         .inner;
