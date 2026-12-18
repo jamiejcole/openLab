@@ -42,11 +42,8 @@ pub const COL_NAME: &str = "Name";
 pub const COL_WIDTH: &str = "Width";
 pub const COL_HEIGHT: &str = "Height";
 pub const COL_DEVICE: &str = "Device";
-pub const COL_OUTPUTS: &str = "Outputs";
-pub const COL_LEVEL: &str = "Level (dB)";
 pub const MUTE: &str = "Mute";
 pub const SOLO: &str = "Solo";
-pub const INVERT: &str = "Invert";
 
 pub fn out_of_range(low: f64, high: f64) -> String {
     format!("Type a number from {low} to {high}.")
@@ -66,21 +63,9 @@ pub fn free_name(base: &str, taken: &[&str]) -> String {
 }
 
 // General
-pub const ACTIVE_TOP: &str = "Active Cues lists the newest cue at the top";
-pub const NEW_CUES: &str = "New cues";
-pub const AUTO_NUMBER: &str = "Number new cues, counting up by";
 pub const AUTO_LOAD: &str = "New cues load when the cue before them starts";
-pub const COPY_MEDIA: &str = "Copy files into the show folder when they are added";
-pub const OPEN_CLOSE: &str = "Cues run when the workspace opens and closes";
-pub const OPEN_CUE: &str = "On open, start cue";
-pub const CLOSE_CUE: &str = "On close, start cue";
 pub const OPEN_CLOSE_NOTE: &str =
     "Type a cue's number or name. Empty: none. Not run while the workspace opens in Show Mode.";
-pub const SAVING: &str = "Saving";
-pub const AUTOSAVE: &str = "Autosave this workspace";
-pub const BACKUP_AUTO: &str = "Keep a backup with each autosave";
-pub const BACKUP_BEFORE: &str = "Back up the file before each save";
-pub const ROTATE: &str = "Thin out old backups";
 
 // Keyboard
 pub const KEYS_WORKSPACE: &str = "Workspace";
@@ -171,7 +156,6 @@ pub const PASSCODES_FULL: &str = "The table is full: it holds at most 16 passcod
 pub const PASSCODE_INVALID: &str = "A passcode is four digits.";
 pub const PASSCODE_TAKEN: &str = "That passcode is already in the table.";
 pub const OSC_NOT_RUNNING: &str = "OSC is not running in this engine.";
-pub const OSC_LOG: &str = "Show log";
 pub const LOG_OSC_IN: &str = "Record OSC messages received";
 pub const LOG_OSC_OUT: &str = "Record OSC messages Network cues send";
 
@@ -245,7 +229,6 @@ pub const PATCH_EDIT: &str = "Edit";
 pub fn patch_edit_for(patch: &str) -> String {
     format!("{PATCH_EDIT} {patch}")
 }
-pub const PATCHES: &str = "Output patches";
 pub const PATCHES_NOTE: &str = "Each patch sends cues to an audio device on this computer.";
 pub const PATCH_NAME: &str = "Patch";
 pub const NEW_PATCH: &str = "New Patch";
@@ -336,10 +319,6 @@ pub fn output_level(output: usize) -> String {
 
 pub fn output_name(output: usize) -> String {
     format!("Name of cue output {}", output + 1)
-}
-
-pub fn cue_output(output: usize) -> String {
-    format!("Cue output {}", output + 1)
 }
 
 pub fn device_output(output: u32) -> String {
@@ -691,12 +670,6 @@ pub const OVERRIDES_NOTE: &str =
 
 pub fn copying(cues: usize) -> String {
     format!("Copying the files of {cues} cues\u{2026}")
-}
-
-pub fn copy_report(copied: u64, reused: u64, in_folder: u64) -> String {
-    format!(
-        "Copied {copied}; {reused} were there already; {in_folder} were already in the show folder."
-    )
 }
 
 // A QLab workspace
