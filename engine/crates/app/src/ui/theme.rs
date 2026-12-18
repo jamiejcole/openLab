@@ -41,25 +41,47 @@ fn is_font(bytes: &[u8]) -> bool {
     )
 }
 
+/// The family of large text (the GO area's names, big headings): the system font drawn as
+/// AppKit draws it from 20 points up. The Mac's variable system font has a display cut there,
+/// set tighter than its text cut; elsewhere it is the text family's fonts.
+pub const DISPLAY: &str = "display";
+
+/// Large text in [`DISPLAY`].
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(DISPLAY.into()))
+}
+
 /// Loads the system's fonts. False: none could be read, and egui has nothing to draw with.
 pub fn install(ctx: &egui::Context) -> bool {
     let mut fonts = FontDefinitions::empty();
     let mut names = Vec::new();
+    let mut display = Vec::new();
     for file in font_files() {
         if let Ok(bytes) = std::fs::read(&file)
             && is_font(&bytes)
         {
             let name = file.to_string_lossy().into_owned();
-            let mut data = FontData::from_owned(bytes);
-            // The Mac's system font is one variable file; AppKit draws text up to 17 points
-            // with its text cut (optical size 17), wider than the file's default display cut.
+            let data = FontData::from_owned(bytes);
+            // The Mac's system font is one variable file. AppKit draws text up to 17 points with
+            // its text cut (optical size 17), wider than the file's default display cut, and
+            // large text with the cut of its size (22 for the GO area's 22-point names).
             if file.ends_with("SFNS.ttf") {
-                data = data.tweak(egui::FontTweak {
-                    coords: egui::epaint::text::VariationCoords::new([(b"opsz", 17.0)]),
+                let cut = |size: f32| egui::FontTweak {
+                    coords: egui::epaint::text::VariationCoords::new([(b"opsz", size)]),
                     ..Default::default()
-                });
+                };
+                let large = format!("{name} {DISPLAY}");
+                fonts
+                    .font_data
+                    .insert(large.clone(), Arc::new(data.clone().tweak(cut(22.0))));
+                display.push(large);
+                fonts
+                    .font_data
+                    .insert(name.clone(), Arc::new(data.tweak(cut(17.0))));
+            } else {
+                fonts.font_data.insert(name.clone(), Arc::new(data));
+                display.push(name.clone());
             }
-            fonts.font_data.insert(name.clone(), Arc::new(data));
             names.push(name);
         }
     }
@@ -69,6 +91,9 @@ pub fn install(ctx: &egui::Context) -> bool {
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.insert(family, names.clone());
     }
+    fonts
+        .families
+        .insert(FontFamily::Name(DISPLAY.into()), display);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {
         ctx.set_visuals_of(theme, visuals(&Look::of(theme == Theme::Dark)));
@@ -114,6 +139,12 @@ pub struct Look {
     pub dim: Color32,
     /// Still quieter: placeholders and disabled text (`tertiaryLabelColor`).
     pub faint: Color32,
+    /// A text label's words and a secondary label's. AppKit draws a label's text nearer opaque
+    /// than its colour (measured from `NSTextField` labels: `labelColor` peaks at 98% where a
+    /// fill of it is 85%, `secondaryLabelColor` at 80% dark and 75% light), while a control's
+    /// title and every fill keep the colour.
+    pub label: Color32,
+    pub label_dim: Color32,
     /// A selection in the front window (`selectedContentBackgroundColor`), and in a window
     /// behind (`unemphasizedSelectedContentBackgroundColor`).
     pub selection: Color32,
@@ -163,6 +194,8 @@ impl Look {
                 text: ink(true, 0.847),
                 dim: ink(true, 0.549),
                 faint: ink(true, 0.247),
+                label: ink(true, 0.978),
+                label_dim: ink(true, 0.796),
                 selection: rgb(0, 89, 209),
                 selection_behind: rgb(70, 70, 70),
                 on_selection: Color32::WHITE,
@@ -189,6 +222,8 @@ impl Look {
                 text: ink(false, 0.847),
                 dim: ink(false, 0.498),
                 faint: ink(false, 0.259),
+                label: ink(false, 0.976),
+                label_dim: ink(false, 0.749),
                 selection: rgb(0, 100, 225),
                 selection_behind: rgb(220, 220, 220),
                 on_selection: Color32::WHITE,
@@ -247,6 +282,7 @@ fn visuals(look: &Look) -> Visuals {
         widget.fg_stroke = Stroke::new(1.0, look.text);
         widget.expansion = 0.0;
     }
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, look.label);
     v.widgets.noninteractive.bg_fill = look.window;
     v.widgets.noninteractive.weak_bg_fill = look.window;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, look.line);
