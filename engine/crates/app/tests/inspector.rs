@@ -254,6 +254,42 @@ fn an_edit_with_several_cues_selected_is_made_to_each_and_undone_at_once() {
     );
 }
 
+/// Two Audio cues of different files, both selected: their numbers and files are not one cue's,
+/// so the number is empty and the file box says they differ, with no button to clear or choose.
+#[test]
+fn several_audio_cues_selected_show_no_number_and_mixed_files() {
+    let mut s = Screen::workspace();
+    let files = ["one.wav", "two.wav"].map(|name| s.dir.path().join(name));
+    for file in &files {
+        common::wav(file, 2.0);
+    }
+    s.drop_files(&files);
+    s.until("their lengths", |s| s.store().durations.len() == 2);
+    select(&mut s, &[0, 1]);
+    assert_eq!(s.selected().len(), 2);
+    assert_eq!(
+        field(&s, strings::field(openlab_app::cues::Field::Number)),
+        ""
+    );
+    assert_eq!(field(&s, strings::TARGET), strings::MIXED);
+    for name in [strings::CLEAR_TARGET, strings::CHOOSE] {
+        assert!(
+            s.h.query_by_role_and_label(Role::Button, name).is_none(),
+            "{name}"
+        );
+    }
+    // One cue again has its number and its buttons.
+    select(&mut s, &[0]);
+    assert_ne!(
+        field(&s, strings::field(openlab_app::cues::Field::Number)),
+        ""
+    );
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, strings::CHOOSE)
+            .is_some()
+    );
+}
+
 /// An Audio cue of a 2-second stereo file, selected.
 fn audio_cue(s: &mut Screen) {
     let file = s.dir.path().join("tone.wav");

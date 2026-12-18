@@ -53,6 +53,8 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
     // Two cues cannot have one number.
     let on = chosen.iter().all(|c| field.is_typed(store, c))
         && !(field == Field::Number && chosen.many());
+    // Off for several cues, the field is empty rather than mixed, as the macOS app's.
+    let blank = !on && chosen.many();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label(ui, LEFT_LABEL, strings::field(field));
@@ -62,7 +64,13 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
                 view,
                 chosen,
                 strings::field(field),
-                |cue| shown(store, field, cue),
+                |cue| {
+                    if blank {
+                        String::new()
+                    } else {
+                        shown(store, field, cue)
+                    }
+                },
                 move |store, cue, text| field.command(store, cue, text),
                 Entry::short(),
             );
@@ -363,8 +371,14 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     } else {
         file_note(store, chosen.first())
     };
-    // The buttons keep their room; the path takes the rest.
-    let buttons = 16.0 + if choose_button { 4.0 + 60.0 } else { 0.0 };
+    // The buttons keep their room; the path takes the rest. Several cues' files show in one plain
+    // box, without the buttons, as the macOS app's.
+    let several = chosen.many();
+    let buttons = if several {
+        0.0
+    } else {
+        16.0 + if choose_button { 4.0 + 60.0 } else { 0.0 }
+    };
     let note_width = note.as_ref().map_or(0.0, |(words, _)| {
         ctl::text_width(ui, words, Size::Regular).ceil() + 4.0 + 6.0
     });
@@ -375,7 +389,13 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         } else {
             strings::NO_FILE_YET
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+        let height = Size::Regular.field_height();
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, false, strings::TARGET);
+            info.current_text_value = Some(words.to_owned());
+            info
+        });
         ctl::field_bezel(ui.painter(), rect, Size::Regular, false, &look);
         let galley = ctl::truncated(ui, words, Size::Regular, rect.width() - 12.0, look.faint);
         ui.painter().galley(
@@ -406,6 +426,9 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
             look.orange,
         );
         response.on_hover_text(tip);
+    }
+    if several {
+        return;
     }
     ui.spacing_mut().item_spacing.x = 4.0;
     let clear = ui

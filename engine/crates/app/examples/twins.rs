@@ -472,6 +472,42 @@ impl<'a> Run<'a> {
             .map(|n| n.rect())
     }
 
+    /// Whether `title`'s row is drawn above the inspector's tabs, where a click reaches it.
+    fn row_in_view(&self, title: &str) -> bool {
+        let Some(row) = self.row_drawn(title) else {
+            return false;
+        };
+        let tabs = self
+            .s
+            .h
+            .query_all_by_role(egui::Role::Tab)
+            .map(|n| n.rect().top())
+            .fold(f32::INFINITY, f32::min);
+        row.bottom() <= tabs - 4.0
+    }
+
+    /// Scrolls the cue list down a row's height at a time, over the list, until `title` is drawn.
+    fn scroll_list_to(&mut self, title: &str) {
+        let Some(over) = self.s.h.query_all_by_role(egui::Role::ListItem).next() else {
+            return;
+        };
+        let over = over.rect().center();
+        for _ in 0..40 {
+            if self.row_in_view(title) {
+                return;
+            }
+            self.s.h.hover_at(over);
+            self.s.h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            });
+            self.s.settle();
+        }
+    }
+
     fn select(&mut self, value: &Value) {
         let wanted: Vec<String> = match value {
             Value::Array(items) => items
@@ -500,6 +536,10 @@ impl<'a> Run<'a> {
                 self.note(format!("select {want}: no such row among {titles:?}"));
                 return;
             };
+            // A further row out of view is scrolled to, so the rows before it stay chosen.
+            if i > 0 && !self.row_in_view(&title) {
+                self.scroll_list_to(&title);
+            }
             let Some(at) = self.row_drawn(&title) else {
                 // Out of view: chosen by its number, as View > Select Cue does.
                 self.act(Action::SelectCue);
@@ -526,6 +566,10 @@ impl<'a> Run<'a> {
                 continue;
             }
             self.note(format!("select {title}"));
+        }
+        let chosen = self.s.selected();
+        if chosen.len() != wanted.len() {
+            self.note(format!("selected {chosen:?}"));
         }
     }
 
