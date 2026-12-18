@@ -264,6 +264,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             scroll = scroll.vertical_scroll_offset(top + 2.0 * height - room);
         }
     }
+    if let Some(offset) = keep_selection_in_view(view, area.height(), height) {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     let mut drop_at: Option<Drop> = None;
     // The keys are the list's unless a field has them or another window is in front: only then
     // is the selection the accent.
@@ -343,6 +346,28 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     view.win.scrolled = shown.state.unclamped_offset().y;
     drag(ui, view, area, drop_at);
     view.win.rows.update(&view.doc.store, view.win.list);
+}
+
+/// A list made shorter (the window or the inspector resized, a divider moved) keeps its selected
+/// row in view, as a selection change does: the scroll place stays, so the row would slide out
+/// below. Only a shrink that cut off a selected row that was in view moves the list: a list
+/// scrolled away from the selection, or one that grows, is left where it is.
+fn keep_selection_in_view(view: &mut View<'_>, room: f32, height: f32) -> Option<f32> {
+    let was = view.win.list_room.replace(room)?;
+    if room >= was || view.win.scroll_to.is_some() {
+        return None;
+    }
+    let cue = view
+        .win
+        .selection
+        .lead()
+        .or_else(|| view.win.selection.one())?;
+    let row = view.win.rows.index(cue)?;
+    let offset = view.win.scrolled;
+    #[allow(clippy::cast_precision_loss)]
+    let top = row as f32 * height;
+    let was_in_view = top >= offset - 0.5 && top + height <= offset + was + 0.5;
+    (was_in_view && top + height > offset + room).then(|| top + height - room)
 }
 
 /// The rows' alternating bands over `rect`, the first of them the band of row `first`.

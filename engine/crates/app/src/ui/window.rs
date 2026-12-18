@@ -111,6 +111,11 @@ pub struct Window {
     pub scroll_to: Option<CueId>,
     /// How far down the list is scrolled.
     pub scrolled: f32,
+    /// The height the list's rows had when last drawn.
+    pub list_room: Option<f32>,
+    /// The inspector's height as last dragged: a window too short for it squeezes it, and it
+    /// takes this back when the window grows again.
+    pub inspector_height: f32,
     /// The window under its top: where its own little windows stay, so none hides GO or the cue
     /// standing by.
     pub below_go: egui::Rect,
@@ -181,6 +186,8 @@ impl Window {
             elapsed: [true; 3],
             scroll_to: None,
             scrolled: 0.0,
+            list_room: None,
+            inspector_height: INSPECTOR_HEIGHT,
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),
             drag: None,
@@ -439,9 +446,20 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if !show_mode && view.win.layout.inspector && !view.win.inspector.popped {
         let room = ui.available_height();
         let most = (room - ABOVE_LIST - LIST_LEAST_HEIGHT).max(INSPECTOR_LEAST);
-        Panel::bottom("inspector")
+        // As the Mac's soft height: what was dragged is what the inspector asks for, a short
+        // window squeezes it, and it is that again once there is room. The panel keeps the size
+        // it was last drawn at, so a squeezed size is let go of to be asked for again.
+        let wanted = view.win.inspector_height.min(most).max(INSPECTOR_LEAST);
+        let id = ui.scope_id().with("inspector");
+        let drawn =
+            egui::containers::panel::PanelState::load(ui.ctx(), id).map(|state| state.size().y);
+        if drawn.is_some_and(|h| (h - wanted).abs() > 0.5) {
+            ui.ctx()
+                .data_mut(|d| d.remove::<egui::containers::panel::PanelState>(id));
+        }
+        let shown = Panel::bottom("inspector")
             .resizable(true)
-            .default_size(INSPECTOR_HEIGHT.min(most))
+            .default_size(wanted)
             .size_range(INSPECTOR_LEAST..=most)
             .frame(plain)
             .show(ui, |ui| {
@@ -449,6 +467,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
                 ui.set_min_size(ui.available_size());
                 inspector::show(ui, view);
             });
+        // Only a drag of its divider (the panel's own resize handle) sets the height asked for.
+        let dragged = ui
+            .ctx()
+            .read_response(id.with("__resize"))
+            .is_some_and(|r| r.dragged() || r.drag_stopped());
+        if dragged {
+            view.win.inspector_height = shown.response.rect.height();
+        }
     }
     // The sidebar keeps its width as the window grows; the list takes the rest.
     if view.win.layout.sidebar {

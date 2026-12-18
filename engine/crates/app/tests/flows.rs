@@ -1151,6 +1151,111 @@ fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows()
     );
 }
 
+/// The inspector's height: from its tab row, which is its top row, to the footer.
+fn inspector_height(s: &Screen) -> f32 {
+    let footer_top = s.at(&strings::cue_count(1, 1)).top();
+    footer_top - s.at("Basics").top()
+}
+
+fn workspace_at(size: eframe::egui::Vec2) -> Screen {
+    let look = Look {
+        size: size.into(),
+        ..Look::default()
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    s
+}
+
+fn resize(s: &mut Screen, size: eframe::egui::Vec2) {
+    s.h.set_size(size);
+    s.frame();
+    s.frame();
+}
+
+/// As the Mac's soft height: a window made too short for the inspector squeezes it, and grown
+/// again it is 320 points high once more, not the squeezed height.
+#[test]
+fn a_squeezed_inspector_takes_its_height_back_when_the_window_grows() {
+    use openlab_app::ui::window::{DEFAULT_SIZE, INSPECTOR_HEIGHT, MIN_SIZE};
+    let mut s = workspace_at(DEFAULT_SIZE);
+    s.add_waits(&[5.0]);
+    let first = inspector_height(&s);
+    assert!((first - INSPECTOR_HEIGHT).abs() < 12.0, "inspector {first}");
+
+    resize(&mut s, MIN_SIZE);
+    let squeezed = inspector_height(&s);
+    assert!(
+        squeezed < first - 20.0,
+        "the least window squeezes it: {squeezed}"
+    );
+
+    resize(&mut s, DEFAULT_SIZE);
+    let grown = inspector_height(&s);
+    assert!((grown - first).abs() < 1.0, "back to {first}, is {grown}");
+}
+
+/// A dragged divider sets the height the inspector asks for: squeezed and grown again, the window
+/// gives it that height back.
+#[test]
+fn a_dragged_inspector_height_is_kept_through_a_squeeze() {
+    use openlab_app::ui::window::{DEFAULT_SIZE, MIN_SIZE};
+    let mut s = workspace_at(DEFAULT_SIZE);
+    s.add_waits(&[5.0]);
+    let first = inspector_height(&s);
+    // The divider is the panel's top edge, its height over the 36-point footer.
+    let edge = s.h.ctx.content_rect().height() - 36.0 - openlab_app::ui::window::INSPECTOR_HEIGHT;
+    let x = s.h.ctx.content_rect().center().x;
+    s.drag(
+        eframe::egui::pos2(x, edge),
+        eframe::egui::pos2(x, edge - 60.0),
+    );
+    s.frame();
+    let dragged = inspector_height(&s);
+    assert!(
+        (dragged - first - 60.0).abs() < 6.0,
+        "dragged to {dragged} from {first}"
+    );
+
+    resize(&mut s, MIN_SIZE);
+    resize(&mut s, DEFAULT_SIZE);
+    let grown = inspector_height(&s);
+    assert!((grown - dragged).abs() < 1.0, "kept {dragged}, is {grown}");
+}
+
+/// A list made shorter keeps its selected row in view, as the Mac's does: the window shrunk to
+/// its least, the row chosen low in the list is still drawn whole above the inspector.
+#[test]
+fn a_window_made_shorter_keeps_the_selected_row_in_view() {
+    use openlab_app::ui::window::{DEFAULT_SIZE, MIN_SIZE};
+    let mut s = workspace_at(DEFAULT_SIZE);
+    s.add_waits(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+    let names = s.row_names();
+    let chosen = names[5].clone();
+    let at = s.row(&chosen).center();
+    s.click_at(at, eframe::egui::Modifiers::NONE);
+    assert_eq!(s.selected(), vec![chosen.clone()]);
+    let first_row = s.row(&names[0]);
+
+    resize(&mut s, MIN_SIZE);
+    let row = s.row(&chosen);
+    let inspector_top = s.at("Basics").top();
+    assert!(
+        row.top() >= first_row.top() - 0.5,
+        "under the header: {row:?}"
+    );
+    assert!(
+        row.bottom() <= inspector_top,
+        "above the inspector: {row:?} {inspector_top}"
+    );
+
+    // Made taller again the list stays where it is: only a shrink moves it.
+    let before = s.window().scrolled;
+    resize(&mut s, DEFAULT_SIZE);
+    assert!((s.window().scrolled - before).abs() < 0.5 || s.window().scrolled < before);
+}
+
 fn key_of(s: &Screen) -> openlab_app::client::DocKey {
     s.window().key
 }
