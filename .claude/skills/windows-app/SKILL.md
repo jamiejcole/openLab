@@ -71,7 +71,8 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Playback rate (AUD-13): Time & Loops of an Audio or Video cue has a Rate field and a Keep pitch box (`slices.rs` `Change::Rate`, `KeepPitch`; `parse_rate` holds 0.03 to 33 and refuses 0, negatives and non-numbers). A Video cue on a still has them disabled.
 - A Fade aimed at an Audio or Video cue, or at none, has an Audio FX tab (`inspector/fade_rate.rs`) with the rate fade box and its target rate.
 - The list's duration is the engine's rate-scaled length; a looping cue's pass time divides by the rate its progress shows (`Store::play_rate`). Rate and Keep pitch are Paste Properties items. The Mac's drag up and down on the Rate field is not built here.
-- Paste Properties (Ctrl-Shift-V) asks which of the copied cue's properties go onto the selected cues (`paste.rs`: what each kind takes, as the Mac's sheet), then sends one transaction. Levels go across as they are, not fitted to the other cue's outputs.
+- Paste Properties (Ctrl-Shift-V) asks which of the copied cue's properties go onto the selected cues (`paste.rs`: what each kind takes, as the Mac's sheet), then sends one transaction.
+  The sheet is the Mac's, 700 by 440: the title, one bordered list in which each category is a tick of its own (on, off or mixed; a click ticks or clears all its properties) over its properties, Tick All and Untick All beside it, Cancel at the left and Paste (the default) at the right. Levels go across as they are, not fitted to the other cue's outputs.
 
 ## Keys
 - `ui/keys.rs` takes key events before any widget sees them: Esc (panic) always; then, unless it types in a field, the workspace's key map, the list's keys, menu commands, and cue hotkeys.

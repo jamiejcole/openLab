@@ -7,7 +7,7 @@ use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit, Ui};
 use openlab_core::protocol::RecoveryEntryInfo;
 use openlab_core::{Cue, CueListId};
 
-use super::controls::{Button, Size};
+use super::controls::{Button, Size, Tick};
 use super::theme::Look;
 use crate::{paste, strings};
 
@@ -102,7 +102,7 @@ pub enum Reply {
 fn width(kind: &Kind) -> f32 {
     match kind {
         Kind::QlabImport(_) => 560.0,
-        Kind::PasteProperties { .. } => 620.0,
+        Kind::PasteProperties { .. } => 700.0,
         Kind::Recover { .. } => 380.0,
         k if alert(k).is_some() => ALERT_WIDTH,
         _ => PROMPT_WIDTH,
@@ -122,6 +122,8 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         (15, 20, 16)
     } else if question.kind == Kind::SelectCue {
         (20, 30, 16)
+    } else if matches!(question.kind, Kind::PasteProperties { .. }) {
+        (20, 16, 16)
     } else {
         (20, 20, 16)
     };
@@ -331,6 +333,12 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if question.kind == Kind::SelectCue {
         return cue_prompt(ui, question);
     }
+    if let Kind::PasteProperties { .. } = question.kind {
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let mut reply = None;
+        paste_properties(ui, question, &mut reply, enter);
+        return reply;
+    }
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
     ui.add(heading);
@@ -363,7 +371,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::DeleteList { .. }
         | Kind::SelectCue => {}
         Kind::QlabImport(_) => {}
-        Kind::PasteProperties { .. } => paste_properties(ui, question, &mut reply, enter),
+        Kind::PasteProperties { .. } => {}
     }
     reply
 }
@@ -433,69 +441,141 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
 
 const PROMPT_FIELD: f32 = 170.0;
 
-/// A tick per property, under its category, with ticks for all and none.
+/// The paste sheet as the macOS app's: its title, the ticks in one bordered list, each category
+/// a tick of its own over its properties, a column beside it, Cancel at the left and Paste at
+/// the right.
 fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Reply>, enter: bool) {
+    let title = title(&question.kind);
     let Kind::PasteProperties {
         offered, ticked, ..
     } = &mut question.kind
     else {
         return;
     };
-    ui.horizontal(|ui| {
-        if ui.button(strings::TICK_ALL).clicked() {
-            *ticked = offered
-                .iter()
-                .flat_map(|(_, props)| props.iter().copied())
-                .collect();
-        }
-        if ui.button(strings::TICK_NONE).clicked() {
-            ticked.clear();
-        }
-    });
-    // Two columns, as tall as the window lets them be, so most lists need no scrolling.
-    let tall = (ui.ctx().content_rect().height() * 0.6).max(160.0);
-    let rows: usize = offered.iter().map(|(_, props)| props.len() + 1).sum();
-    let mut left = 0;
-    let split = offered
-        .iter()
-        .position(|(_, props)| {
-            left += props.len() + 1;
-            left * 2 >= rows
-        })
-        .map_or(offered.len(), |i| i + 1);
-    ScrollArea::vertical().max_height(tall).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let (first, second) = offered.split_at(split);
-        ui.columns(2, |columns| {
-            for (column, part) in columns.iter_mut().zip([first, second]) {
-                for (category, props) in part {
-                    column.add_space(4.0);
-                    column.label(RichText::new(strings::paste_category(*category)).strong());
-                    for prop in props {
-                        let mut on = ticked.contains(prop);
-                        if column
-                            .checkbox(&mut on, strings::paste_property(*prop))
-                            .changed()
-                        {
-                            ticked.retain(|p| p != prop);
-                            if on {
-                                ticked.push(*prop);
-                            }
+    let look = Look::from(ui);
+    let width = ui.available_width();
+    let top = ui.max_rect().top();
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    let heading = egui::Label::new(
+        RichText::new(title)
+            .font(super::theme::semibold(13.0))
+            .color(look.label),
+    )
+    .truncate();
+    ui.add(heading);
+    ui.add_space(10.0);
+    let button = Button::new(strings::PASTE_APPLY).width(PASTE_BUTTON);
+    let button_height = button.fitting(ui).y;
+    // The sheet is 440 points tall: what its title, buttons and margins leave is the list's.
+    let list_height =
+        (PASTE_HEIGHT - PASTE_MARGIN * 2.0 - (ui.cursor().top() - top) - 14.0 - button_height)
+            .max(80.0);
+    let list_width = width - PASTE_SIDE - 10.0;
+    let (area, _) = ui.allocate_exact_size(egui::vec2(width, list_height), egui::Sense::hover());
+    let list = egui::Rect::from_min_size(area.min, egui::vec2(list_width, list_height));
+    ui.painter().rect_stroke(
+        list,
+        0.0,
+        egui::Stroke::new(1.0, look.line),
+        egui::StrokeKind::Inside,
+    );
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(&mut inside, |ui| {
+            // AppKit's rows are 22 points apart: a 20-point row (the box with two points above
+            // and below) and two between.
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let row_width = ui.available_width();
+            let line = egui::Layout::left_to_right(egui::Align::Center);
+            ui.add_space(6.0);
+            for (n, (category, props)) in offered.iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(10.0 - ui.spacing().item_spacing.y);
+                }
+                let count = props.iter().filter(|p| ticked.contains(p)).count();
+                let tick = match count {
+                    0 => Tick::Off,
+                    c if c == props.len() => Tick::On,
+                    _ => Tick::Mixed,
+                };
+                let name = strings::paste_category(*category);
+                let flip = ui
+                    .allocate_ui_with_layout(egui::vec2(row_width, 20.0), line, |ui| {
+                        ui.add_space(8.0 + 4.0);
+                        category_tick(ui, tick, name, &look)
+                    })
+                    .inner;
+                if flip {
+                    ticked.retain(|p| !props.contains(p));
+                    if tick != Tick::On {
+                        ticked.extend(props.iter().copied());
+                    }
+                }
+                for prop in props {
+                    let on = ticked.contains(prop);
+                    let clicked = ui
+                        .allocate_ui_with_layout(egui::vec2(row_width, 20.0), line, |ui| {
+                            ui.add_space(8.0 + 20.0 + 4.0);
+                            let tick = if on { Tick::On } else { Tick::Off };
+                            super::controls::check(
+                                ui,
+                                tick,
+                                strings::paste_property(*prop),
+                                Size::Regular,
+                            )
+                            .clicked()
+                        })
+                        .inner;
+                    if clicked {
+                        ticked.retain(|p| p != prop);
+                        if !on {
+                            ticked.push(*prop);
                         }
                     }
                 }
             }
+            ui.add_space(6.0);
         });
-    });
+    let side = egui::Rect::from_min_size(
+        egui::pos2(list.right() + 10.0, list.top()),
+        egui::vec2(PASTE_SIDE, list_height),
+    );
+    let mut column = ui.new_child(egui::UiBuilder::new().max_rect(side));
+    column.spacing_mut().item_spacing.y = 6.0;
+    let small = |name| Button::new(name).size(Size::Small);
+    if small(strings::TICK_ALL).show(&mut column).clicked() {
+        *ticked = offered
+            .iter()
+            .flat_map(|(_, props)| props.iter().copied())
+            .collect();
+    }
+    if small(strings::TICK_NONE).show(&mut column).clicked() {
+        ticked.clear();
+    }
     let any = !ticked.is_empty();
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let paste = egui::Button::new(strings::PASTE_APPLY).min_size(egui::vec2(76.0, 26.0));
-        if ui.add_enabled(any, paste).clicked() {
+    ui.add_space(14.0);
+    let right = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, button_height), right, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let paste = ui
+            .add_enabled_ui(any, |ui| {
+                Button::new(strings::PASTE_APPLY)
+                    .default_button(true)
+                    .width(PASTE_BUTTON)
+                    .show(ui)
+                    .clicked()
+            })
+            .inner;
+        if paste {
             *reply = Some(Reply::Yes);
         }
-        let cancel = egui::Button::new(strings::CANCEL).min_size(egui::vec2(76.0, 26.0));
-        if ui.add(cancel).clicked() {
+        ui.add_space(width - 2.0 * PASTE_BUTTON);
+        if Button::new(strings::CANCEL)
+            .width(PASTE_BUTTON)
+            .show(ui)
+            .clicked()
+        {
             *reply = Some(Reply::No);
         }
     });
@@ -503,6 +583,34 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
         *reply = Some(Reply::Yes);
     }
 }
+
+/// A category's tick: its box, and its name in bold; a click on either flips it.
+fn category_tick(ui: &mut Ui, tick: Tick, name: &str, look: &Look) -> bool {
+    let font = super::theme::bold(13.0);
+    let words = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, look.label);
+    let mark = super::controls::check(ui, tick, "", Size::Regular);
+    mark.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, true, tick != Tick::Off, name)
+    });
+    ui.add_space(6.0);
+    let (rect, text) = ui.allocate_exact_size(
+        egui::vec2(words.size().x, mark.rect.height()),
+        egui::Sense::click(),
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.center().y - words.size().y / 2.0),
+        words,
+        look.label,
+    );
+    mark.clicked() || text.clicked()
+}
+
+const PASTE_HEIGHT: f32 = 440.0;
+const PASTE_MARGIN: f32 = 16.0;
+const PASTE_SIDE: f32 = 220.0;
+const PASTE_BUTTON: f32 = 90.0;
 
 fn buttons(ui: &mut Ui, reply: &mut Option<Reply>, all: &[(&str, Reply)]) {
     ui.add_space(4.0);

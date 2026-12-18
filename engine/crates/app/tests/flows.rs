@@ -389,6 +389,30 @@ fn the_cue_sheet_selects_with_its_button_and_closes_from_its_corner() {
     assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
 }
 
+/// The paste sheet as the macOS app's: a category's own tick ticks all its properties, and Paste
+/// puts them on the selected cue.
+#[test]
+fn a_category_tick_in_the_paste_sheet_pastes_all_its_properties() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.copy();
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.menu(
+        strings::MENU_EDIT,
+        strings::action(openlab_app::ui::actions::Action::PasteProperties),
+    );
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY));
+    let basics = s.h.get_by_role_and_label(Role::CheckBox, "Basics").rect();
+    s.click_at(basics.center(), NONE);
+    s.click(strings::PASTE_APPLY);
+    s.until("the name is pasted", |s| {
+        s.row_names().iter().any(|r| r == "2 \u{b7} cue 1")
+    });
+    assert!(!s.shows(strings::PASTE_APPLY));
+}
+
 #[test]
 fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     let mut s = Screen::workspace();
