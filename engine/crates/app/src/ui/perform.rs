@@ -617,8 +617,8 @@ impl App {
                 if self.locked(key) {
                     return;
                 }
-                let typing_here = ctx.memory(|m| m.has_focus(super::find::field_id()));
                 let open = self.with(key, |_, window| {
+                    let typing_here = window.find.typing;
                     let open = window.find.open;
                     if action == Action::Find || !open {
                         window.find.toggle(typing_here);

@@ -65,6 +65,7 @@ final class ScenarioRunner {
         /// the app's menu actions. A command the menu would grey out stops the run.
         case menuCommand(String)
         /// `{"tool": "load_to_time"}`: Tools > Load to Time, which cycles the bar open, to its field, closed.
+        /// `{"tool": "find"}`: Edit > Find, the find bar open and its field focused.
         case tool(String)
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
@@ -412,7 +413,9 @@ final class ScenarioRunner {
             return .menuCommand(name)
         case "tool":
             let name = try string("tool")
-            guard name == "load_to_time" else { throw Failure("unknown tool \"\(name)\"; known: load_to_time") }
+            guard ["load_to_time", "find"].contains(name) else {
+                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find")
+            }
             return .tool(name)
         case "list": return .list(try string("list"))
         case "list_menu", "row_menu":
@@ -994,10 +997,15 @@ final class ScenarioRunner {
             let handler: NSObject = chain.first { $0.responds(to: edit.selector) } ?? bar
             _ = handler.perform(edit.selector, with: item)
             note("menu_command \(name): \(Swift.type(of: handler))")
-        case .tool:
+        case .tool(let name):
             await catchUp()
-            wc.toggleLoadToTime()
-            note("tool load_to_time")
+            if name == "find" {
+                wc.openFind()
+                note("tool find")
+            } else {
+                wc.toggleLoadToTime()
+                note("tool load_to_time")
+            }
         case .contextMenu(let onRow, let name, let path):
             await catchUp()
             let menu = NSMenu()

@@ -131,6 +131,7 @@ impl<'a> Run<'a> {
                 "magnify",
                 "double_click",
                 "drag",
+                "engine",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -171,6 +172,25 @@ impl<'a> Run<'a> {
             "click" => self.click(step, value.as_str().unwrap_or("")),
             "focus" => self.focus(step, value.as_str().unwrap_or("")),
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
+            "tool" if value == "find" => self.act(Action::Find),
+            "type" if value == "find-field" => {
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.settle();
+                self.note(format!("type find {}", step["text"]));
+            }
+            "engine" if value == "stop" => {
+                let launch = common::launch(self.s.dir.path());
+                if let Ok(info) = openlab_app::processes::read_info(&launch.info_path()) {
+                    use openlab_app::processes::{Processes as _, SystemProcesses};
+                    SystemProcesses::new(launch).end(info.pid);
+                }
+                let (headline, _) =
+                    strings::alarm(&openlab_app::supervisor::Alarm::EngineStopped {
+                        crashed: true,
+                    });
+                self.s.until("the alarm", |s| s.shows(headline));
+                self.note("engine stop".into());
+            }
             "menu_command" => match value.as_str() {
                 Some("undo") => self.act(Action::Undo),
                 Some("redo") => self.act(Action::Redo),

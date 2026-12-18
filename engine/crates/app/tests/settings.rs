@@ -917,7 +917,7 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
 
     // Esc panics and closes the bar; Show Mode keeps it shut.
     let at =
-        s.h.get_by_role_and_label(Role::TextInput, strings::FIND_LABEL)
+        s.h.get_by_role_and_label(Role::SearchInput, strings::FIND_LABEL)
             .rect();
     s.click_at(at.center(), NONE);
     s.key(NONE, Key::Escape);

@@ -316,7 +316,6 @@ impl App {
                 self.alarm = Some(alarm::Shown {
                     headline: headline.to_owned(),
                     text,
-                    lasting: true,
                 });
                 // Cue hotkeys held for the engine that is gone mean nothing to the next.
                 self.held.clear();
@@ -326,7 +325,6 @@ impl App {
                 self.alarm = Some(alarm::Shown {
                     headline: strings::RESTARTED.to_owned(),
                     text: strings::reattached(&found),
-                    lasting: false,
                 });
                 self.call_attention(ctx);
             }

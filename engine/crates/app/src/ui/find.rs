@@ -5,7 +5,10 @@
 //! Next and Previous select a found cue as a click would, wrapping round; Select Found selects
 //! them all. There is no replace, and it is closed in Show Mode.
 
-use eframe::egui::{self, Button, Key, Role, TextEdit, Ui, WidgetInfo};
+use eframe::egui::{self, Key, Role, Ui, Vec2, WidgetInfo};
+
+use super::controls::{self, Bezel, Button, Size};
+use super::theme::Look;
 use openlab_core::{Cue, CueId, CueKind, OscArg};
 
 use super::window::{Do, View};
@@ -19,6 +22,8 @@ pub struct State {
     pub open: bool,
     /// The cursor is to go to the field on the next frame.
     focus: bool,
+    /// The cursor is in the field.
+    pub typing: bool,
     pub query: String,
     /// The found cues of the shown list, in list order: worked out again each frame they are
     /// drawn, so they follow every edit.
@@ -48,11 +53,6 @@ impl State {
     pub fn close(&mut self) {
         *self = Self::default();
     }
-}
-
-/// The field's id, so Ctrl+F can tell whether the cursor is in it.
-pub fn field_id() -> egui::Id {
-    egui::Id::unique("find field")
 }
 
 /// The cues of the list (depth first, collapsed groups included) that hold `text`.
@@ -161,14 +161,49 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     if find.current.is_some_and(|c| !find.matches.contains(&c)) {
         find.current = None;
     }
-    ui.horizontal(|ui| {
-        ui.label(strings::FIND_LABEL);
-        let field = TextEdit::singleline(&mut view.win.find.query)
-            .id(field_id())
-            .hint_text(strings::FIND_HINT)
-            .desired_width(320.0);
-        let response = ui.add(field);
-        response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, strings::FIND_LABEL));
+    let look = view.look;
+    ui.add_space(0.0);
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(10.0);
+        controls::label(
+            ui,
+            strings::FIND_LABEL,
+            controls::font(Size::Regular),
+            look.label,
+            None,
+        );
+        let find = &view.win.find;
+        let searching = !find.query.trim().is_empty();
+        let count = match (searching, find.current) {
+            (false, _) => String::new(),
+            (true, Some(c)) => {
+                let at = find.matches.iter().position(|m| *m == c).unwrap_or(0);
+                strings::find_of(at + 1, find.matches.len())
+            }
+            (true, None) => strings::find_found(find.matches.len()),
+        };
+        let any = !find.matches.is_empty();
+        // A textured button's title has the push button's room each side.
+        let titled = |ui: &Ui, title| {
+            let width = controls::text_width(ui, title, Size::Regular).ceil() + 24.0;
+            Button::new(title).bezel(Bezel::Textured).width(width)
+        };
+        let select = titled(ui, strings::FIND_SELECT_FOUND);
+        let done = titled(ui, strings::FIND_DONE);
+        let arrow = Vec2::new(28.0, Size::Regular.height() - 1.0);
+        // The field takes what the rest leaves, never under 120; the count has 70 at least.
+        let rest = 70.0 + 2.0 * arrow.x + select.fitting(ui).x + done.fitting(ui).x + 6.0 * 8.0;
+        let width = (ui.available_width() - rest + 9.0).max(120.0);
+        let response = controls::search(
+            ui,
+            &mut view.win.find.query,
+            width,
+            Size::Regular,
+            strings::FIND_LABEL,
+            strings::FIND_HINT,
+        );
+        view.win.find.typing = response.has_focus();
         let find = &mut view.win.find;
         if find.focus {
             find.focus = false;
@@ -183,45 +218,55 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
             find.close();
             return;
         }
-        let any = !find.matches.is_empty();
-        let searching = !find.query.trim().is_empty();
-        let count = match (searching, find.current) {
-            (false, _) => String::new(),
-            (true, Some(c)) => {
-                let at = find.matches.iter().position(|m| *m == c).unwrap_or(0);
-                strings::find_of(at + 1, find.matches.len())
+        ui.allocate_ui_with_layout(
+            Vec2::new(70.0, 16.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                controls::label(ui, &count, controls::font(Size::Regular), look.dim, None);
+            },
+        );
+        for (forward, tip) in [(false, strings::FIND_PREVIOUS), (true, strings::FIND_NEXT)] {
+            let clicked = ui
+                .add_enabled_ui(any, |ui| {
+                    let r = Button::new("")
+                        .bezel(Bezel::Textured)
+                        .width(arrow.x)
+                        .show(ui);
+                    chevron(ui, r.rect, forward, any, &look);
+                    r.widget_info(|| WidgetInfo::labeled(Role::Button, any, tip));
+                    r
+                })
+                .inner
+                .on_hover_text(tip)
+                .clicked();
+            if clicked || (forward && entered) {
+                view.out.push(Do::Find(Some(forward)));
+                if entered {
+                    view.win.find.focus = true;
+                }
             }
-            (true, None) => strings::find_found(find.matches.len()),
-        };
-        ui.label(egui::RichText::new(count).color(view.look.dim));
-        if ui
-            .add_enabled(any, Button::new("\u{2039}"))
-            .on_hover_text(strings::FIND_PREVIOUS)
-            .clicked()
-        {
-            view.out.push(Do::Find(Some(false)));
         }
-        if ui
-            .add_enabled(any, Button::new("\u{203a}"))
-            .on_hover_text(strings::FIND_NEXT)
-            .clicked()
-            || entered
-        {
-            view.out.push(Do::Find(Some(true)));
-            if entered {
-                view.win.find.focus = true;
-            }
-        }
-        if ui
-            .add_enabled(any, Button::new(strings::FIND_SELECT_FOUND))
-            .clicked()
-        {
+        if ui.add_enabled_ui(any, |ui| select.show(ui)).inner.clicked() {
             view.out.push(Do::Find(None));
         }
-        if ui.button(strings::FIND_DONE).clicked() {
+        if done.show(ui).clicked() {
             view.win.find.close();
         }
     });
+}
+
+/// The arrow of a Previous or Next button: a chevron, as the system's symbol draws it.
+fn chevron(ui: &Ui, rect: egui::Rect, forward: bool, on: bool, look: &Look) {
+    let c = rect.center();
+    let (dx, h) = (if forward { -2.5 } else { 2.5 }, 4.5);
+    let tip = c + egui::vec2(-dx, 0.0);
+    let colour = if on { look.accent } else { look.dim };
+    let stroke = egui::Stroke::new(1.6, colour);
+    ui.painter()
+        .line_segment([c + egui::vec2(dx, -h), tip], stroke);
+    ui.painter()
+        .line_segment([tip, c + egui::vec2(dx, h)], stroke);
 }
 
 #[cfg(test)]

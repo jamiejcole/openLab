@@ -1538,10 +1538,10 @@ pub fn cannot_run(error: &dyn std::fmt::Display) -> String {
 
 // Find
 pub const FIND_LABEL: &str = "Find:";
-pub const FIND_HINT: &str = "Number, name, notes, file or message";
+pub const FIND_HINT: &str = "Name, number, notes, file or message";
 pub const FIND_PREVIOUS: &str = "Go to the found cue before";
 pub const FIND_NEXT: &str = "Go to the next found cue";
-pub const FIND_SELECT_FOUND: &str = "Select All Found";
+pub const FIND_SELECT_FOUND: &str = "Select Found";
 pub const FIND_DONE: &str = "Done";
 
 pub fn find_of(at: usize, of: usize) -> String {
