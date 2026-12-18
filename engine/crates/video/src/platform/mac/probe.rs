@@ -64,7 +64,11 @@ fn still(path: &str) -> Option<ProbeReport> {
             "the image is damaged or cannot be decoded".into(),
         ));
     };
-    let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    let (mut w, mut h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    // Reported as it is drawn: a tag of 5 to 8 turns the picture a quarter.
+    if media::orientation(&source) >= 5 {
+        (w, h) = (h, w);
+    }
     let (Ok(width), Ok(height)) = (u32::try_from(w), u32::try_from(h)) else {
         return Some(too_big(w, h));
     };
