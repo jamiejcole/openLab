@@ -315,7 +315,11 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     if let Some(notice) = notice(view) {
         parts.push(Part {
             text: notice.text,
-            colour: if notice.error { look.red } else { look.label_dim },
+            colour: if notice.error {
+                look.red
+            } else {
+                look.label_dim
+            },
             icon: None,
             font: FontId::proportional(NOTICE_SIZE),
             tip: notice.detail,
