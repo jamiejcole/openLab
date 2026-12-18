@@ -563,8 +563,8 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
         .join("../../fixtures/qlab-synthetic/outputs-and-notes.qlab5");
     s.picks.borrow_mut().push_back(file);
     s.click(words::LAUNCH_QLAB);
-    s.until("the choices", |s| s.shows(words::QLAB_TITLE));
-    s.click(words::QLAB_OPEN);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    s.click(words::QLAB_CREATE);
     s.until("the workspace", |s| !s.h.state().windows().is_empty());
     assert!(s.store().document.path.is_none());
 }

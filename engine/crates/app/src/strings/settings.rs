@@ -485,21 +485,61 @@ pub fn copy_report(copied: u64, reused: u64, in_folder: u64) -> String {
 // A QLab workspace
 pub const QLAB_TITLE: &str = "New from a QLab Workspace";
 pub const QLAB_NOT_READ: &str = "The QLab workspace was not opened";
-pub const QLAB_UNSUPPORTED: &str = "Cues openLab cannot make";
-pub const QLAB_PATCHES: &str = "Where each audio patch plays";
-pub const QLAB_OUTPUTS: &str = "Where each video output is shown";
-pub const QLAB_NOTES: &str = "What changes";
-pub const QLAB_OPEN: &str = "Open";
-pub const AS_NEW: &str = "As a new workspace's";
+pub const QLAB_UNSUPPORTED_TEXT: &str = "openLab has no equivalent for these cues. Delete removes a cue. Placeholder keeps its number, name, notes and waits as a red Memo cue, so the cue list keeps its shape.";
+pub const QLAB_OUTPUTS_HEADING: &str = "Where should the outputs play?";
+pub const QLAB_OUTPUTS_TEXT: &str = "Each audio patch and video output of the QLab workspace gets a device or display here. Change a choice or leave an output as it is; you can set it later in Workspace Settings.";
+pub const QLAB_CUE_COLUMNS: [&str; 5] = ["Number", "Name", "QLab cue type", "Reason", "Action"];
+pub const QLAB_OUTPUT_COLUMNS: [&str; 5] =
+    ["QLab output", "Type", "Size", "openLab Output", "Match"];
+pub const QLAB_AUDIO: &str = "Audio";
+pub const QLAB_VIDEO: &str = "Video";
+pub const QLAB_MATCHED: &str = "Matched";
+pub const QLAB_NOT_FOUND: &str = "Device not found";
+pub const QLAB_BACK: &str = "Back";
+pub const QLAB_CREATE: &str = "Create Workspace";
 
-pub fn qlab_summary(name: &str, cues: u32) -> String {
-    format!("{name}: {cues} cues.")
+pub fn qlab_unsupported_heading(count: usize) -> String {
+    if count == 1 {
+        "1 cue can\u{2019}t be converted".to_owned()
+    } else {
+        format!("{count} cues can\u{2019}t be converted")
+    }
 }
+
+pub fn qlab_outputs(count: u32) -> String {
+    if count == 1 {
+        "1 output".to_owned()
+    } else {
+        format!("{count} outputs")
+    }
+}
+
+pub fn qlab_reason(reason: openlab_core::QlabUnsupportedReason) -> &'static str {
+    use openlab_core::QlabUnsupportedReason as R;
+    match reason {
+        R::CueType => "No matching cue type",
+        R::Cart => "Carts are not supported",
+        R::NetworkMessage => "Message can\u{2019}t be converted",
+        R::PatchTarget => "Patch can\u{2019}t be converted",
+        R::Damaged => "Data is damaged",
+    }
+}
+
+/// The first page's bulk button: all one way, or Continue when the rows differ.
+pub fn qlab_all(action: Option<QlabCueAction>) -> &'static str {
+    match action {
+        Some(QlabCueAction::Delete) => "Delete All",
+        Some(QlabCueAction::Placeholder) => "Leave All as Placeholders",
+        None => "Continue",
+    }
+}
+
+pub const AS_NEW: &str = "As a new workspace's";
 
 pub fn qlab_action(action: QlabCueAction) -> &'static str {
     match action {
-        QlabCueAction::Placeholder => "Keep as a Memo cue",
-        QlabCueAction::Delete => "Leave out",
+        QlabCueAction::Placeholder => "Placeholder",
+        QlabCueAction::Delete => "Delete",
     }
 }
 

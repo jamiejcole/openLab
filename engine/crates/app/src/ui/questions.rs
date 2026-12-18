@@ -101,7 +101,7 @@ pub enum Reply {
 /// How wide a sheet is: an alert, a prompt, and the two that list choices.
 fn width(kind: &Kind) -> f32 {
     match kind {
-        Kind::QlabImport(_) => 560.0,
+        Kind::QlabImport(_) => 720.0,
         Kind::PasteProperties { .. } => 700.0,
         Kind::Recover { .. } => 380.0,
         k if alert(k).is_some() => ALERT_WIDTH,
@@ -124,6 +124,8 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         (20, 30, 16)
     } else if matches!(question.kind, Kind::PasteProperties { .. }) {
         (20, 16, 16)
+    } else if matches!(question.kind, Kind::QlabImport(_)) {
+        (20, 18, 16)
     } else {
         (20, 20, 16)
     };
@@ -339,12 +341,12 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         paste_properties(ui, question, &mut reply, enter);
         return reply;
     }
-    let heading =
-        egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
-    ui.add(heading);
     if let Kind::QlabImport(choices) = &mut question.kind {
         return super::qlab_import::contents(ui, choices);
     }
+    let heading =
+        egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
+    ui.add(heading);
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let mut reply = None;
     let kind = question.kind.clone();

@@ -149,6 +149,7 @@ impl<'a> Run<'a> {
             "select" => self.select(&value),
             "tab" => self.tab(step, value.as_str().unwrap_or("")),
             "key" => self.key(step, value.as_str().unwrap_or("")),
+            "click" if self.status_step("click", value.as_str().unwrap_or("")) => {}
             "click" => self.click(step, value.as_str().unwrap_or("")),
             "focus" => self.focus(step, value.as_str().unwrap_or("")),
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
@@ -489,6 +490,15 @@ impl Run<'_> {
                 self.act(Action::FindMissing);
                 self.focus = "missing".into();
             }
+            ("focus", "qlab-import") => {
+                let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/qlab/cue-types/cue-types.qlab5");
+                self.s.picks.borrow_mut().push_back(file);
+                self.s
+                    .menu(strings::MENU_FILE, strings::action(Action::NewFromQlab));
+                self.s.until("the QLab sheet", |s| s.shows(strings::CANCEL));
+            }
+            ("click", "qlab-primary") => self.s.key(Modifiers::NONE, Key::Enter),
             ("cue_prompt", "select") => self.act(Action::SelectCue),
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.
