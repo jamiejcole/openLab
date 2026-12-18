@@ -253,6 +253,7 @@ pub struct Button<'a> {
     on: bool,
     width: Option<f32>,
     height: Option<f32>,
+    tint: Option<Color32>,
 }
 
 impl<'a> Button<'a> {
@@ -265,6 +266,7 @@ impl<'a> Button<'a> {
             on: false,
             width: None,
             height: None,
+            tint: None,
         }
     }
     pub fn icon(drawing: &'static str, name: &'a str) -> Self {
@@ -298,6 +300,12 @@ impl<'a> Button<'a> {
     }
     pub fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
+        self
+    }
+    /// The colour an icon is drawn in, as a button's `contentTintColor` gives it; a disabled
+    /// button draws it faded.
+    pub fn tint(mut self, tint: Color32) -> Self {
+        self.tint = Some(tint);
         self
     }
 
@@ -346,7 +354,9 @@ impl<'a> Button<'a> {
         let look = Look::from(ui);
         let painter = &crisp(ui);
         let mut state = State::of(ui, response);
-        if self.on && state != State::Disabled {
+        // A textured toggle that is on keeps its own look; others are drawn pressed in.
+        let textured_on = self.bezel == Bezel::Textured && self.on && state != State::Pressed;
+        if self.on && state != State::Disabled && self.bezel != Bezel::Textured {
             state = State::Pressed;
         }
         if self.bezel == Bezel::Help {
@@ -355,12 +365,13 @@ impl<'a> Button<'a> {
         let radius = match self.bezel {
             Bezel::SmallSquare => 0.0,
             Bezel::Inline => rect.height() / 2.0,
-            Bezel::Textured => self.size.radius(),
+            Bezel::Textured => TEXTURED_RADIUS,
             _ => self.size.radius().min(rect.height() / 2.0),
         };
         let accent = self.default && state != State::Disabled;
         let fill = match self.bezel {
             Bezel::Borderless => None,
+            Bezel::Textured if textured_on => Some(tone(&look, TEXTURED_EDGE)),
             Bezel::Textured => (state == State::Pressed).then(|| tone(&look, 0.1)),
             _ if accent => Some(if state == State::Pressed {
                 look.accent.gamma_multiply(0.8)
@@ -382,6 +393,16 @@ impl<'a> Button<'a> {
         if self.bezel == Bezel::SmallSquare {
             let edge = tone(&look, if look.dark { 0.24 } else { 0.28 });
             painter.rect_stroke(rect, 0, Stroke::new(1.0, edge), StrokeKind::Inside);
+        }
+        if self.bezel == Bezel::Textured && state != State::Pressed {
+            // Measured: no face, a one-point edge a step off the window, enabled or not.
+            let edge = tone(&look, TEXTURED_EDGE);
+            painter.rect_stroke(
+                rect,
+                rounded(radius),
+                Stroke::new(1.0, edge),
+                StrokeKind::Inside,
+            );
         }
         if ringed(ui, response) {
             focus_ring(painter, rect, radius, &look);
@@ -412,6 +433,15 @@ impl<'a> Button<'a> {
             }
             Content::Icon(drawing, _) => {
                 let side = self.size.line().min(rect.height());
+                // A textured button draws its picture in the accent colour unless told another.
+                let tint = self
+                    .tint
+                    .or((self.bezel == Bezel::Textured).then_some(look.accent));
+                let colour = match tint {
+                    Some(tint) if state == State::Disabled => tint.gamma_multiply(TEXTURED_DIM),
+                    Some(tint) => tint,
+                    None => colour,
+                };
                 super::svg::paint(
                     painter,
                     Rect::from_center_size(rect.center(), vec2(side, side)),
@@ -422,6 +452,12 @@ impl<'a> Button<'a> {
         }
     }
 }
+
+/// A textured button's corners, its edge's strength and how far a disabled one's tinted
+/// picture fades, measured from AppKit's.
+const TEXTURED_RADIUS: f32 = 5.0;
+const TEXTURED_EDGE: f32 = 0.047;
+const TEXTURED_DIM: f32 = 0.4;
 
 /// A help button's side: AppKit's round bezel.
 const HELP_SIDE: f32 = 24.0;
@@ -730,6 +766,8 @@ fn chevrons(painter: &egui::Painter, rect: Rect, size: Size, pulls_down: bool, c
 pub struct Segment<'a> {
     pub content: Content<'a>,
     pub enabled: bool,
+    /// What a screen reader calls it, when not its words.
+    pub name: Option<&'a str>,
 }
 
 impl<'a> Segment<'a> {
@@ -737,12 +775,22 @@ impl<'a> Segment<'a> {
         Self {
             content: Content::Text(text),
             enabled: true,
+            name: None,
+        }
+    }
+    /// Words shown, and a fuller name a screen reader says, as a segment the control's own label
+    /// explains.
+    pub fn named(text: &'a str, name: &'a str) -> Self {
+        Self {
+            name: Some(name),
+            ..Self::text(text)
         }
     }
     pub fn icon(drawing: &'static str, name: &'a str) -> Self {
         Self {
             content: Content::Icon(drawing, name),
             enabled: true,
+            name: None,
         }
     }
 }
@@ -785,9 +833,9 @@ pub fn segments(
             id.with(i),
             if live { Sense::click() } else { Sense::hover() },
         );
-        let name = match part.content {
+        let name = part.name.unwrap_or(match part.content {
             Content::Text(text) | Content::Icon(_, text) => text,
-        };
+        });
         let is_chosen = chosen == Some(i);
         response.widget_info(|| {
             if chosen.is_some() {

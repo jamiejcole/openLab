@@ -17,6 +17,7 @@ pub mod inspector;
 pub mod keys;
 mod launcher;
 mod leave;
+pub mod list_window;
 mod log;
 mod masthead;
 mod matrix;
@@ -37,6 +38,7 @@ pub mod svg;
 pub mod theme;
 pub mod tool_window;
 mod toolbar;
+mod toolbox;
 pub mod transport;
 mod warnings;
 mod waveform;
@@ -371,7 +373,7 @@ impl App {
         let busy = self.opening > 0;
         let recent = self.prefs.recent();
         let chosen = CentralPanel::default()
-            .frame(Frame::new().fill(look.window).inner_margin(16.0))
+            .frame(Frame::new().fill(look.window))
             .show(ui, |ui| launcher::show(ui, recent, ready, busy))
             .inner;
         self.ask(ui.ctx(), None);

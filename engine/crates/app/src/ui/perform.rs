@@ -674,6 +674,12 @@ impl App {
             Action::SelectPrevious => self.arrow(key, false, false),
             Action::ToggleInspector => self.layout(key, |l| l.inspector = !l.inspector),
             Action::ToggleToolbar => self.layout(key, |l| l.toolbar = !l.toolbar),
+            // The GO area takes the cue toolbar with it; the toolbar keeps its own toggle.
+            Action::ToggleMasthead => self.layout(key, |l| {
+                l.masthead = !l.masthead;
+                l.toolbar = l.masthead;
+            }),
+            Action::ToggleToolbox => self.layout(key, |l| l.toolbox = !l.toolbox),
             Action::ToggleSidebar => self.layout(key, |l| l.sidebar = !l.sidebar),
             Action::ShowLists | Action::ShowActive => {
                 self.layout(key, |l| l.sidebar = true);

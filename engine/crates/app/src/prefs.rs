@@ -21,7 +21,11 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 pub struct Layout {
     pub inspector: bool,
     pub toolbar: bool,
+    /// The GO area: the GO button, the cue standing by and its notes.
+    pub masthead: bool,
     pub sidebar: bool,
+    /// The Toolbox: every cue type in a column beside the list.
+    pub toolbox: bool,
     /// The window's inner size in points.
     pub size: Option<[f32; 2]>,
     /// When it was last used, in the order of use.
@@ -33,8 +37,10 @@ impl Default for Layout {
         Self {
             inspector: true,
             toolbar: true,
+            masthead: true,
             // Hidden until asked for, as on the Mac.
             sidebar: false,
+            toolbox: false,
             size: None,
             used: 0,
         }

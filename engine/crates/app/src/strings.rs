@@ -318,6 +318,8 @@ pub fn action(action: Action) -> &'static str {
         Action::JumpToTargets => "Go to Target",
         Action::ToggleInspector => "Inspector",
         Action::ToggleToolbar => "Cue Types",
+        Action::ToggleMasthead => "GO Area",
+        Action::ToggleToolbox => "Toolbox",
         Action::ToggleSidebar => "Lists and Active Cues",
         Action::ShowLists => "Cue Lists",
         Action::ShowActive => "Active Cues",
@@ -1632,4 +1634,131 @@ pub fn midi_cue_name(message: &openlab_core::MidiCue) -> String {
         T::Msc => format!("MSC {}", midi_msc_command(message.msc_command)),
         T::Sysex => "MIDI SysEx".to_owned(),
     }
+}
+
+// The main window: footer, toolbox, sidebar, cue list, list window and launcher
+pub const FOOTER_SETTINGS_TIP: &str = "Workspace Settings";
+pub const FOOTER_WARNINGS_TIP: &str = "Show the Warnings list";
+pub const FOOTER_ALARM: &str = "ALARM:";
+pub const FOOTER_DEVICE_LOST: &str = "Audio device lost";
+pub const FOOTER_DEVICE_FAILED: &str = "Audio device failed";
+pub const COPY_NOTICE_STOPPED: &str =
+    "Copying media into the show folder was stopped; no cue was changed.";
+pub const COPY_NOTICE_CUE_GONE: &str = "(deleted cue)";
+
+pub fn footer_output_lost(device: &str) -> String {
+    format!("Audio device lost: {device}")
+}
+
+pub fn footer_output_failed(device: &str) -> String {
+    format!("Audio device failed: {device}")
+}
+
+/// What a footer toggle's tooltip says.
+pub fn footer_toggle_tip(action: Action) -> &'static str {
+    match action {
+        Action::ToggleToolbox => "Show or hide the toolbox",
+        Action::ToggleMasthead => "Show or hide the GO button, standby line and cue toolbar",
+        Action::ToggleInspector => "Show or hide the inspector",
+        Action::ToggleSidebar => "Show or hide the sidebar",
+        other => self::action(other),
+    }
+}
+
+pub fn warnings_count(count: usize) -> String {
+    if count == 1 {
+        "1 warning".to_owned()
+    } else {
+        format!("{count} warnings")
+    }
+}
+
+pub fn copy_notice(copied: u64, already: u64, failed: u64) -> String {
+    let mut text =
+        format!("Media copied into the show folder: {copied} new, {already} already there.");
+    if failed > 0 {
+        text.push_str(&format!(" {failed} could not be copied."));
+    }
+    text
+}
+
+pub fn copy_failure(
+    cue: &str,
+    file: &str,
+    reason: openlab_core::protocol::MediaCopyReason,
+) -> String {
+    use openlab_core::protocol::MediaCopyReason as R;
+    let why = match reason {
+        R::Missing => "the file is missing",
+        R::Unreadable => "the file cannot be read",
+        R::DiskFull => "the disk is full",
+        R::ReadOnly => "the show folder cannot be written",
+        R::NotResponding => "a disk stopped responding",
+        R::BadName => "the file's name cannot be used",
+        R::Other => "it could not be copied",
+    };
+    format!("Cue {cue}, {file}: {why}")
+}
+
+pub fn copy_more(count: u64) -> String {
+    format!("and {count} more (see the log)")
+}
+
+pub fn active_count_tab(count: usize) -> String {
+    if count == 1 {
+        "1 Active Cue".to_owned()
+    } else {
+        format!("{count} Active Cues")
+    }
+}
+
+/// An active cue's times: gone, and left where the end is known.
+pub fn active_times(gone: &str, left: Option<&str>) -> String {
+    match left {
+        Some(left) => format!("{gone}  -{left}"),
+        None => gone.to_owned(),
+    }
+}
+
+pub const NO_ACTIVE_CUES: &str = "No cues are running. Press GO to start one.";
+
+pub fn lists_tab(count: usize) -> String {
+    if count == 1 {
+        "1 Cue List".to_owned()
+    } else {
+        format!("{count} Cue Lists")
+    }
+}
+
+pub const PANIC_ALL: &str = "Panic All";
+pub const OPEN_IN_WINDOW: &str = "Open in New Window";
+
+pub fn sidebar_open_list(list: &str) -> String {
+    format!("Show the cues of {list}")
+}
+
+/// The words a list window's footer shows while the workspace is in Show Mode.
+pub const LIST_WINDOW_SHOW_MODE: &str = "SHOW MODE";
+pub const LIST_WINDOW_PICKER: &str = "Cue list shown in this window";
+pub const LIST_WINDOW_EMPTY: &str =
+    "This cue list is empty. Add cues in the workspace window, or drop audio or video files here.";
+
+pub fn list_window_title(workspace: &str, list: &str, show_mode: bool) -> String {
+    let mode = if show_mode { " (Show Mode)" } else { "" };
+    format!("{workspace} \u{2014} {list}{mode}")
+}
+
+// The launcher, as the macOS app's: its two actions with a line each, the recent workspaces.
+pub const LAUNCHER_NEW_DETAIL: &str = "Start with an empty cue list";
+pub const LAUNCHER_OPEN: &str = "Open Workspace";
+pub const LAUNCHER_OPEN_DETAIL: &str = "Choose a saved file";
+pub const LAUNCHER_QLAB_DETAIL: &str = "Bring in a QLab 5 workspace";
+pub const LAUNCHER_RECENT: &str = "Recent Workspaces";
+pub const LAUNCHER_NO_RECENT: &str = "No recent workspaces";
+pub const LAUNCHER_NO_RECENT_DETAIL: &str = "Workspaces you open or save will be listed here.";
+pub const LAUNCHER_STARTING_DETAIL: &str =
+    "New, Open and the recent workspaces are ready in a moment.";
+
+pub fn launcher_version(version: &str) -> String {
+    format!("Version {version}")
 }

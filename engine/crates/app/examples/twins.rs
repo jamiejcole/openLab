@@ -50,6 +50,8 @@ struct Run<'a> {
     log: String,
     /// What the steps act on: the workspace window, or the settings window over it.
     focus: String,
+    /// The window's size, appearance and scale, for an app started again.
+    look: ([f32; 2], Theme, f32),
 }
 
 impl<'a> Run<'a> {
@@ -87,6 +89,7 @@ impl<'a> Run<'a> {
             shots: 0,
             log,
             focus: "workspace".into(),
+            look: (size, theme, scale),
         }
     }
 
@@ -135,6 +138,9 @@ impl<'a> Run<'a> {
             "advance" => {
                 self.s.advance(value.as_f64().unwrap_or(0.1));
                 self.note(format!("advance {value}"));
+            }
+            "resize" if self.focus == "list-window" => {
+                self.skip(step, "a list window here keeps the size it opened at");
             }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
@@ -190,7 +196,7 @@ impl<'a> Run<'a> {
         let chord = match action {
             Action::LoadToTime => Some((Modifiers::COMMAND, Key::T)),
             Action::ToggleInspector => Some((Modifiers::COMMAND, Key::I)),
-            Action::ToggleToolbar => Some((Modifiers::COMMAND, Key::K)),
+            Action::ToggleToolbox => Some((Modifiers::COMMAND, Key::K)),
             Action::ToggleSidebar => Some((Modifiers::COMMAND, Key::L)),
             Action::Warnings => Some((Modifiers::COMMAND, Key::B)),
             Action::Settings => Some((Modifiers::COMMAND, Key::Comma)),
@@ -400,7 +406,23 @@ impl<'a> Run<'a> {
         match id {
             "toggle-sidebar" => self.act(Action::ToggleSidebar),
             "toggle-inspector" => self.act(Action::ToggleInspector),
-            "toggle-masthead" => self.act(Action::ToggleToolbar),
+            "toggle-masthead" => self.act(Action::ToggleMasthead),
+            "toggle-toolbox" => self.act(Action::ToggleToolbox),
+            "cue-list-disclosure" => {
+                let list = self
+                    .s
+                    .store()
+                    .workspace()
+                    .cue_lists
+                    .first()
+                    .map(|l| l.name.clone());
+                let name = strings::sidebar_open_list(&list.unwrap_or_default());
+                if self.click_first(&name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the sidebar's lists are not drawn");
+                }
+            }
             "mode-switch" => {
                 let name = if x < 0.5 {
                     strings::action(Action::EditMode)
@@ -411,16 +433,23 @@ impl<'a> Run<'a> {
                 self.note(format!("click {name}"));
             }
             "sidebar-tabs" => {
-                let name = if x < 0.5 {
-                    strings::action(Action::ShowLists)
-                } else {
-                    strings::action(Action::ShowActive)
-                };
-                let at = self.s.h.query_all_by_label_contains(name).next();
-                match at.map(|n| n.rect().center()) {
+                // The tabs are named by their counts: "1 Cue List", "3 Active Cues".
+                let part = if x < 0.5 { "Cue List" } else { "Active Cue" };
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label_contains(part)
+                    .find(|n| {
+                        n.accesskit_node()
+                            .label()
+                            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+                    })
+                    .map(|n| n.rect().center());
+                match at {
                     Some(at) => {
                         self.s.click_at(at, Modifiers::NONE);
-                        self.note(format!("click {name}"));
+                        self.s.settle();
+                        self.note(format!("click the {part} tab"));
                     }
                     None => self.skip(step, "the sidebar is not drawn"),
                 }
@@ -466,6 +495,51 @@ impl<'a> Run<'a> {
                 self.focus = "preferences".into();
             }
             "patch-editor" => self.note("focus patch-editor (drawn over the settings)".into()),
+            "launcher" => {
+                // The app starts again with the recents the scenario names ("Name" or
+                // "Name@/folder"), as the launcher is what it shows with nothing open.
+                let named = step.get("recents").and_then(Value::as_array);
+                let recent: Vec<String> = named
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|name| {
+                        let (name, folder) =
+                            name.split_once('@').unwrap_or((name, "/Shows/Season"));
+                        format!("{folder}/{name}.openlab")
+                    })
+                    .collect();
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+                let stored = serde_json::json!({ "recent": recent });
+                std::fs::write(
+                    dir.path().join("openLab/windows-app.json"),
+                    stored.to_string(),
+                )
+                .unwrap();
+                // At the Mac launcher's own size, to set beside its pictures.
+                let (_, theme, scale) = self.look;
+                let look = Look {
+                    size: [640.0, 400.0],
+                    theme,
+                    pictures: true,
+                    scale,
+                };
+                self.s = Screen::with(look, dir);
+                self.s.settle();
+                self.focus = "launcher".into();
+                self.note("focus launcher (the app started again)".into());
+            }
+            "list-window" => {
+                if self.s.window().list_windows.is_empty() {
+                    if !self.s.window().layout.sidebar {
+                        self.act(Action::ShowLists);
+                    }
+                    self.click_first(strings::OPEN_IN_WINDOW);
+                }
+                self.focus = "list-window".into();
+                self.note("focus list-window (drawn over the workspace window)".into());
+            }
             _ => self.skip(step, "no such window here"),
         }
     }

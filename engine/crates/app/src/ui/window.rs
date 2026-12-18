@@ -87,6 +87,13 @@ pub struct Window {
     pub editing: Option<CellEdit>,
     pub layout: Layout,
     pub sidebar_tab: SidebarTab,
+    /// The lists open in windows of their own, and the number the next takes.
+    pub list_windows: Vec<super::list_window::ListWindow>,
+    list_windows_made: u64,
+    /// The list being drawn is a list window's: what acts on the selection is left out.
+    pub in_list_window: bool,
+    /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
+    pub sidebar_open: std::collections::HashSet<CueListId>,
     pub inspector: inspector::State,
     /// Whole-value edits sent and not answered yet: later edits build on them.
     pub sent: super::sent::Sent,
@@ -139,6 +146,9 @@ pub struct Window {
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
+    /// The footer's line of the newest copy into the show folder, and the copies seen.
+    pub notice: Option<super::footer::Notice>,
+    copies_seen: u64,
 }
 
 impl Window {
@@ -154,9 +164,14 @@ impl Window {
             editing: None,
             layout,
             sidebar_tab: SidebarTab::default(),
+            sidebar_open: std::collections::HashSet::new(),
+            list_windows: Vec::new(),
+            list_windows_made: 0,
+            in_list_window: false,
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
-            elapsed: [false; 3],
+            // The Mac's time columns start counting up.
+            elapsed: [true; 3],
             scroll_to: None,
             scrolled: 0.0,
             below_go: egui::Rect::NOTHING,
@@ -184,6 +199,8 @@ impl Window {
             placed: false,
             notices_seen: 0,
             notice_at: 0.0,
+            notice: None,
+            copies_seen: doc.store.copies_ended,
         }
     }
 
@@ -266,6 +283,12 @@ impl Window {
             self.notices_seen = doc.notice_count;
             self.notice_at = now;
         }
+        if store.copies_ended != self.copies_seen {
+            self.copies_seen = store.copies_ended;
+            if let Some(report) = &store.copied {
+                self.notice = super::footer::copy_notice(store, report, now);
+            }
+        }
         chose
     }
 
@@ -282,6 +305,15 @@ impl Window {
             }
             None => self.selection.clear(),
         }
+    }
+
+    /// Opens `list` in a window of its own, beside any already open.
+    pub fn open_list_window(&mut self, list: CueListId) {
+        self.list_windows_made += 1;
+        self.list_windows.push(super::list_window::ListWindow::new(
+            self.list_windows_made,
+            list,
+        ));
     }
 
     pub fn show_list(&mut self, list: CueListId) {
@@ -378,12 +410,21 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if let Some(alarm) = alarm {
         alarm::banner(ui, view, alarm);
     }
+    // Exactly its height, its line included, so the window's areas sit where the Mac's do under
+    // its title bar.
     Panel::top("menu")
         .frame(bar)
+        .exact_size(MENU_BAR)
         .show(ui, |ui| menus::bar(ui, view));
+    // The footer is the window's own colour, 36 points high, as on the Mac.
     Panel::bottom("footer")
-        .frame(bar.inner_margin(Margin::symmetric(8, 4)))
-        .show(ui, |ui| footer::show(ui, view));
+        .frame(plain)
+        .exact_size(footer::HEIGHT)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            footer::show(ui, view);
+            footer::wake(ui, view);
+        });
 
     // Little windows open over all but the menu bar, footer and GO area, inspector included.
     let whole = ui.available_rect_before_wrap();
@@ -411,12 +452,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .default_size(SIDEBAR_WIDTH.min(most))
             .size_range(SIDEBAR_LEAST..=most)
             .frame(plain)
+            .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
-    Panel::top("masthead")
-        .frame(plain.inner_margin(Margin::symmetric(8, 8)))
-        .show_separator_line(false)
-        .show(ui, |ui| masthead::show(ui, view));
+    if view.win.layout.masthead {
+        Panel::top("masthead")
+            .frame(plain)
+            .show_separator_line(false)
+            .show(ui, |ui| masthead::show(ui, view));
+    }
     view.win.below_go = egui::Rect::from_min_max(
         egui::pos2(whole.left(), ui.available_rect_before_wrap().top()),
         whole.max,
@@ -424,24 +468,27 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if show_mode {
         view.win.find.close();
     }
+    // Find takes the cue toolbar's row while it is open.
     if view.win.find.open {
         Panel::top("find")
-            .frame(plain.inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
             .show(ui, |ui| super::find::bar(ui, view));
     } else if !show_mode && view.win.layout.toolbar {
         Panel::top("toolbar")
-            .frame(plain.inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
             .show(ui, |ui| toolbar::show(ui, view));
+    }
+    if !show_mode && view.win.layout.toolbox {
+        Panel::left("toolbox")
+            .frame(plain)
+            .exact_size(super::toolbox::WIDTH)
+            .show_separator_line(false)
+            .resizable(false)
+            .show(ui, |ui| super::toolbox::show(ui, view));
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
@@ -453,6 +500,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::preferences::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
+    super::list_window::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {
@@ -485,6 +533,8 @@ pub const INSPECTOR_LEAST: f32 = 180.0;
 /// sideways scroll bar under it, under the header.
 pub const LIST_LEAST_WIDTH: f32 = 200.0;
 pub const LIST_LEAST_HEIGHT: f32 = 71.0;
+/// The cue toolbar's and the find bar's height.
+pub const BAR_HEIGHT: f32 = 36.0;
 /// What stands over the list at the least: the GO area (56 points and its margins), the cue
 /// toolbar (36) and the list's header (28).
 const ABOVE_LIST: f32 = 140.0;
