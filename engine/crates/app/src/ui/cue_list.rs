@@ -928,8 +928,10 @@ fn draw_row(
             ink.mark(colour),
         );
     }
+    // The Duration is never dimmed, zero too, as the Mac's (CueListViewController.swift:2468);
+    // only the waits' zeros are.
     if let Some(seconds) = shown {
-        time(columns.duration, seconds, seconds > 0.0);
+        time(columns.duration, seconds, true);
     }
     let mode = match cue.continue_mode {
         ContinueMode::DoNotContinue => None,

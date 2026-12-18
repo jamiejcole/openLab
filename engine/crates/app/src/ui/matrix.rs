@@ -33,6 +33,25 @@ const CROSS_TOP: f32 = CAPTION_TOP + CAPTION_H;
 /// Above the faders, and between them and their boxes.
 const TOP: f32 = 4.0;
 const GAP: f32 = 6.0;
+/// A vertical fader's knob centred on `at`, as AppKit's small vertical slider draws it (the
+/// Levels tab's faders and the patch editor's, PatchRoutingView.swift's sliders alike).
+pub fn knob(painter: &egui::Painter, look: &Look, at: egui::Pos2) {
+    let knob = Rect::from_center_size(at, KNOB);
+    if look.dark {
+        painter.rect_filled(knob, CornerRadius::same(6), Color32::from_gray(228));
+    } else {
+        // A near-white knob needs an outline and a darker body to read on a light window.
+        let knob = knob.shrink(1.0);
+        painter.rect_filled(knob, CornerRadius::same(4), Color32::from_gray(158));
+        painter.rect_stroke(
+            knob,
+            CornerRadius::same(4),
+            Stroke::new(1.0, Color32::from_gray(64)),
+            StrokeKind::Middle,
+        );
+    }
+}
+
 /// The least height a fader has; a shorter tab scrolls.
 pub const LEAST_FADER: f32 = 70.0;
 const FADER_W: f32 = 22.0;
@@ -420,20 +439,7 @@ impl Board<'_> {
         let mut filled = groove;
         filled.set_top(y);
         painter.rect_filled(filled, groove_radius, full);
-        let knob = Rect::from_center_size(pos2(groove.center().x, y), KNOB);
-        if look.dark {
-            painter.rect_filled(knob, CornerRadius::same(6), Color32::from_gray(228));
-        } else {
-            // A near-white knob needs an outline and a darker body to read on a light window.
-            let knob = knob.shrink(1.0);
-            painter.rect_filled(knob, CornerRadius::same(4), Color32::from_gray(158));
-            painter.rect_stroke(
-                knob,
-                CornerRadius::same(4),
-                Stroke::new(1.0, Color32::from_gray(64)),
-                StrokeKind::Middle,
-            );
-        }
+        knob(painter, look, pos2(groove.center().x, y));
     }
 
     fn level_box(&self, ui: &mut Ui, look: &Look, slot: Slot, at: Rect, events: &mut Vec<Event>) {
