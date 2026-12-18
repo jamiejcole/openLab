@@ -6,7 +6,8 @@
 
 use eframe::egui::{self, Rect, RichText, Ui, vec2};
 use openlab_core::protocol::{
-    MAX_WAVEFORM_BUCKETS, Request, ResultData, TransportAction, WaveformData, WireProblem,
+    MAX_WAVEFORM_BUCKETS, ProgressItem, Request, ResultData, TransportAction, WaveformData,
+    WireProblem,
 };
 use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, PlayCount};
 
@@ -49,6 +50,45 @@ pub struct WaveState {
     failed: bool,
     /// The slice whose count is being typed: the time of its marker, `None` for the last.
     count: Option<Option<f64>>,
+    /// The points clicked and sent to the engine that it has not yet reported, oldest first.
+    seeks: Vec<f64>,
+    /// The engine's last report of the cue's progress, and the position line it leaves drawn.
+    heard: Option<ProgressItem>,
+    shown: Option<f64>,
+}
+
+/// How near a reported position must be to a clicked one to be that click's.
+const SAME_POINT: f64 = 0.05;
+/// The most clicks remembered while the engine catches up.
+const MOST_SEEKS: usize = 16;
+
+/// The click's line is kept while the cue stands at it and goes once the engine reports the cue
+/// anywhere else (playing on, loaded elsewhere, a click it ignored); a report of an earlier
+/// click is late, not the cue moved on. Returns the position line to draw: none while a late
+/// report would draw it away from the click.
+fn follow_reports(
+    insertion: &mut Option<f64>,
+    seeks: &mut Vec<f64>,
+    at: Option<f64>,
+) -> Option<f64> {
+    let (Some(at), Some(clicked)) = (at, *insertion) else {
+        return at;
+    };
+    let reported = seeks.iter().rposition(|t| (t - at).abs() < SAME_POINT);
+    match reported {
+        Some(i) => {
+            seeks.drain(..=i);
+        }
+        None => seeks.clear(),
+    }
+    if (clicked - at).abs() < SAME_POINT {
+        return Some(at);
+    }
+    if reported.is_some() && !seeks.is_empty() {
+        return None;
+    }
+    *insertion = None;
+    Some(at)
 }
 
 fn seen(cue: &Cue) -> Option<Seen> {
@@ -118,9 +158,10 @@ fn count(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'stat
     commit(store, cue, Ok(Change::PlayCount(n)))
 }
 
+/// While it loops the count stands at one, greyed, ready for when it plays a set number again.
 fn count_field_text(count: PlayCount) -> String {
     match count {
-        PlayCount::Endless => String::new(),
+        PlayCount::Endless => "1".to_owned(),
         n => waveform::count_text(n),
     }
 }
@@ -236,7 +277,7 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
         ui.scope(|ui| {
             ui.set_max_width(NOTE_WIDTH);
             ui.label(
-                RichText::new(strings::slices(now.slices.len()))
+                RichText::new(strings::SLICES_NOTE)
                     .font(ctl::font(Size::Small))
                     .color(look.label_dim),
             );
@@ -478,7 +519,16 @@ fn picture(
     let store = &view.doc.store;
     let file = file_length(store, cue);
     let audio = matches!(cue.kind, CueKind::Audio { .. });
-    let position = store.progress.get(&cue.id).and_then(|p| p.position);
+    // Each report is taken once, as it comes: the last one is still in the store while a click
+    // is on its way to the engine.
+    let report = store.progress.get(&cue.id).copied();
+    let state = &mut view.win.inspector.wave;
+    if report != state.heard {
+        state.heard = report;
+        let at = report.and_then(|p| p.position);
+        state.shown = follow_reports(&mut state.marks.insertion, &mut state.seeks, at);
+    }
+    let position = state.shown;
     let id = egui::Id::unique(("waveform", cue.id.0));
     view.win.inspector.take_keys(id);
     let peaks = view.win.inspector.wave.peaks.take();
@@ -532,6 +582,11 @@ fn picture(
         if let Event::Seek(t) = event
             && !broken
         {
+            let seeks = &mut view.win.inspector.wave.seeks;
+            seeks.push(t.max(0.0));
+            if seeks.len() > MOST_SEEKS {
+                seeks.remove(0);
+            }
             let seek = TransportAction::Seek {
                 cue: cue.id,
                 position: *t,
@@ -886,5 +941,40 @@ fn apply(view: &mut View<'_>, chosen: Chosen<'_>, events: Vec<Event>) {
             Event::Count(which) => view.win.inspector.wave.count = Some(which),
             Event::Seek(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clicks_line_stays_until_the_cue_is_reported_somewhere_else() {
+        let mut line = Some(9.0);
+        let mut seeks = vec![9.0];
+        // Idle: nothing reported, the line stays.
+        assert_eq!(follow_reports(&mut line, &mut seeks, None), None);
+        assert_eq!(line, Some(9.0));
+        // Reported at the click: kept, and the click is heard.
+        assert_eq!(
+            follow_reports(&mut line, &mut seeks, Some(9.01)),
+            Some(9.01)
+        );
+        assert_eq!((line, seeks.len()), (Some(9.0), 0));
+        // Played on past it: the line goes.
+        assert_eq!(
+            follow_reports(&mut line, &mut seeks, Some(10.5)),
+            Some(10.5)
+        );
+        assert_eq!(line, None);
+    }
+
+    #[test]
+    fn a_late_report_of_an_earlier_click_keeps_the_newer_line() {
+        let mut line = Some(20.0);
+        let mut seeks = vec![5.0, 20.0];
+        // The engine reports the first click while the second is on its way: no line drawn.
+        assert_eq!(follow_reports(&mut line, &mut seeks, Some(5.0)), None);
+        assert_eq!((line, seeks.clone()), (Some(20.0), vec![20.0]));
     }
 }

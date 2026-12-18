@@ -1142,13 +1142,8 @@ pub fn patch_outputs(count: usize) -> String {
     }
 }
 
-pub fn slices(count: usize) -> String {
-    let n = count + 1;
-    format!(
-        "The media is cut into {n} slices, each with its own play count: double-click a count in \
-         the picture to change it."
-    )
-}
+pub const SLICES_NOTE: &str = "This media is sliced. Each slice has its own play count: type it \
+     below the slice (a number, a letter for endless, 0 to skip).";
 
 /// A built-in fade's stored curve, by the macOS app's names.
 pub fn fade_curve(curve: FadeCurve) -> &'static str {

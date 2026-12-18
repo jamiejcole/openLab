@@ -124,6 +124,7 @@ impl<'a> Run<'a> {
                 "hover",
                 "menu_command",
                 "scroll",
+                "magnify",
                 "double_click",
                 "drag",
             ];
@@ -181,7 +182,7 @@ impl<'a> Run<'a> {
                 self.s.advance(0.1);
                 self.note(format!("midi {value} {name}"));
             }
-            "type" | "double_click" | "drag" | "open_menu" | "choose"
+            "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
                 if value.as_str().is_some_and(|v| v.starts_with("time-loops-")) =>
             {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
@@ -223,6 +224,35 @@ impl<'a> Run<'a> {
                     self.s.double_click_at(at);
                     self.s.settle();
                     self.note(format!("double-click waveform {}", step["at"]));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            // A pinch: the Mac's magnification m zooms by 1 + m about the pointer.
+            ("magnify", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    let by = step["by"].as_f64().unwrap_or(0.0) as f32;
+                    self.s.h.hover_at(at);
+                    self.s.h.event(egui::Event::Zoom(1.0 + by));
+                    self.s.settle();
+                    self.note(format!("magnify waveform by {by}"));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            // A trackpad's sideways scroll, in points.
+            ("scroll", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    let dx = step["dx"].as_f64().unwrap_or(0.0) as f32;
+                    let dy = step["dy"].as_f64().unwrap_or(0.0) as f32;
+                    self.s.h.hover_at(at);
+                    self.s.h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(dx, dy),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    });
+                    self.s.settle();
+                    self.note(format!("scroll waveform {dx} {dy}"));
                 }
                 None => self.skip(step, "the waveform is not drawn"),
             },

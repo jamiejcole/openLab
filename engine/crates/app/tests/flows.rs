@@ -866,7 +866,7 @@ fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
     s.click_at(pos2(x(1.0), wave.center().y + 20.0), NONE);
     s.click("New Slice");
     // The mark is drawn once the engine has taken the edit.
-    s.until("the slice", |s| s.shows(&strings::slices(1)));
+    s.until("the slice", |s| s.shows(strings::SLICES_NOTE));
     // The first slice's count, along the foot of the picture under the slice.
     s.double_click_at(pos2(x(0.5), wave.bottom() - 8.0));
     type_in(&mut s, "Slice count", "inf");

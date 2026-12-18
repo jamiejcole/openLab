@@ -35,6 +35,9 @@ pub struct Marks {
     pub insertion: Option<f64>,
     pub section: Option<(f64, f64)>,
     pub view: Option<(f64, f64)>,
+    /// The fade point last pressed, which Delete removes: its side (rising) and its time, so it
+    /// stays the same point when the points are replaced by an undo or another client.
+    pub point: Option<(bool, f64)>,
 }
 
 /// A handle being dragged, and where it is now.
@@ -208,6 +211,17 @@ impl Wave<'_> {
             {
                 Some(Drag::FadeOut(fade_out))
             } else if let Some(point) = self.point_at(origin, waves, x) {
+                if let Drag::Point {
+                    rising,
+                    points,
+                    index,
+                } = &point
+                {
+                    events.push(Event::Marks(Marks {
+                        point: points.get(*index).map(|p| (*rising, p.t)),
+                        ..self.marks
+                    }));
+                }
                 Some(point)
             } else if near(origin.x, seen.start) {
                 Some(Drag::Start(seen.start))
@@ -320,7 +334,53 @@ impl Wave<'_> {
             if pressed(Key::M, Modifiers::NONE) {
                 events.extend(self.new_slice());
             }
+            if (pressed(Key::Delete, Modifiers::NONE) || pressed(Key::Backspace, Modifiers::NONE))
+                && drag.is_none()
+            {
+                events.extend(self.remove_point());
+            }
         }
+    }
+
+    /// The chosen fade point's side and place among its side's points, while it is drawn.
+    fn chosen_point(&self) -> Option<(bool, usize)> {
+        let (rising, t) = self.marks.point?;
+        let (from, fade_in, fade_out, to) = self.fade_ends()?;
+        let length = if rising {
+            fade_in - from
+        } else {
+            to - fade_out
+        };
+        if length <= 0.0 {
+            return None;
+        }
+        let shape = self.shape()?;
+        let side = if rising {
+            &shape.rising
+        } else {
+            &shape.falling
+        };
+        let index = side.points.iter().position(|p| (p.t - t).abs() < 1e-9)?;
+        Some((rising, index))
+    }
+
+    /// Delete with a fade point chosen: the point goes.
+    fn remove_point(&self) -> Vec<Event> {
+        let Some((rising, index)) = self.chosen_point() else {
+            return Vec::new();
+        };
+        let Some(shape) = self.shape() else {
+            return Vec::new();
+        };
+        let mut points = if rising { shape.rising } else { shape.falling }.points;
+        points.remove(index);
+        vec![
+            Event::Marks(Marks {
+                point: None,
+                ..self.marks
+            }),
+            Event::Change(Change::FadePoints { rising, points }),
+        ]
     }
 
     /// The marker of the slice at `t`, `None` for the last slice.
@@ -483,7 +543,18 @@ impl Wave<'_> {
                     curve: None,
                 }
             }
-            Drag::Point { rising, points, .. } => Change::FadePoints { rising, points },
+            Drag::Point {
+                rising,
+                points,
+                index,
+            } => {
+                // The point keeps being chosen where it was let go.
+                events.push(Event::Marks(Marks {
+                    point: points.get(index).map(|p| (rising, p.t)),
+                    ..self.marks
+                }));
+                Change::FadePoints { rising, points }
+            }
             Drag::Section(a, b) => {
                 let marks = if (a - b).abs() < MIN_LENGTH / 2.0 {
                     Marks {
@@ -530,7 +601,9 @@ impl Wave<'_> {
             }
         } else if scroll.x != 0.0 {
             let whole = self.file.unwrap_or(b);
-            let shift = -f64::from(scroll.x) / f64::from(400.0_f32) * (b - a);
+            // The stretch follows the fingers: a sweep the picture's width moves it its length.
+            let width = f64::from(response.rect.width().max(1.0));
+            let shift = -f64::from(scroll.x) / width * (b - a);
             let start = (a + shift).clamp(0.0, (whole - (b - a)).max(0.0));
             events.push(Event::Marks(Marks {
                 view: Some((start, start + (b - a))),
@@ -616,8 +689,12 @@ impl Wave<'_> {
         }
         for (t, left) in [(Some(start), true), (end, false)] {
             let Some(t) = t else { continue };
-            // A handle at the very edge is drawn whole.
-            let px = x(t).clamp(rect.left() + 0.5, rect.right() - 0.5);
+            // One scrolled out of view is not drawn; one at the very edge is drawn whole.
+            let px = x(t);
+            if px < rect.left() - 1.0 || px > rect.right() + 1.0 {
+                continue;
+            }
+            let px = px.clamp(rect.left() + 0.5, rect.right() - 0.5);
             painter.vline(px, waves.y_range(), Stroke::new(1.0, colours.trim));
             let tip = if left { px + HANDLE } else { px - HANDLE };
             painter.add(Shape::convex_polygon(
@@ -763,10 +840,18 @@ impl Wave<'_> {
             },
             |s| (s.rising, s.falling),
         );
-        if let Some(Drag::Point { rising, points, .. }) = drag {
-            let side = if *rising { &mut shape.0 } else { &mut shape.1 };
-            side.points.clone_from(points);
-        }
+        let chosen = match drag {
+            Some(Drag::Point {
+                rising,
+                points,
+                index,
+            }) => {
+                let side = if *rising { &mut shape.0 } else { &mut shape.1 };
+                side.points.clone_from(points);
+                Some((*rising, *index))
+            }
+            _ => self.chosen_point(),
+        };
         let yellow = YELLOW;
         let area = waves.shrink2(vec2(0.0, FADE_INSET));
         let at = |t: f64, v: f64| pos2(x(t), area.bottom() - v as f32 * area.height());
@@ -818,8 +903,15 @@ impl Wave<'_> {
             }
             painter.add(Shape::line(line, Stroke::new(1.5, yellow)));
             if curve::has_points(side.kind) {
-                for p in &side.points {
-                    painter.circle_filled(at(left + p.t * (right - left), p.v), 3.5, yellow);
+                for (i, p) in side.points.iter().enumerate() {
+                    let centre = at(left + p.t * (right - left), p.v);
+                    // The chosen one larger and ringed, as on the Fade cue's curve.
+                    if chosen == Some((rising, i)) {
+                        painter.circle_filled(centre, 4.5, yellow);
+                        painter.circle_stroke(centre, 4.5, Stroke::new(1.0, Color32::WHITE));
+                    } else {
+                        painter.circle_filled(centre, 3.5, yellow);
+                    }
                 }
             }
         }

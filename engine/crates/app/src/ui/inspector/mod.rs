@@ -499,12 +499,15 @@ pub fn entry(
                     egui::Sense::hover(),
                 )
                 .0;
+            // Off, it keeps its bezel and shows its value in the faint ink, not faded twice.
+            let colour = ctl::ink(&look, ui.is_enabled() && !entry.faint);
             let focused = ui.memory(|m| m.has_focus(id));
             if ui.is_rect_visible(rect) {
-                ctl::field_bezel(ui.painter(), rect, entry.size, focused, &look);
+                let mut painter = ui.painter().clone();
+                painter.set_opacity(1.0);
+                ctl::field_bezel(&painter, rect, entry.size, focused, &look);
             }
             let hint = if mixed { strings::MIXED } else { entry.hint };
-            let colour = ctl::ink(&look, ui.is_enabled() && !entry.faint);
             let edit = match entry.tall {
                 Some(_) => TextEdit::multiline(typing).desired_rows(1),
                 None => TextEdit::singleline(typing),
@@ -528,6 +531,7 @@ pub fn entry(
                     let inner = rect.shrink2(egui::vec2(4.0, 4.0));
                     // A child of its own: the bezel already took the room in the row.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                    child.set_opacity(1.0);
                     ScrollArea::vertical()
                         .id_salt(("entry", id))
                         .auto_shrink(false)
@@ -549,6 +553,7 @@ pub fn entry(
                     // A text edit is at least the theme's control height; the bezel is the field.
                     // A child of its own: the bezel already took the room in the row.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                    child.set_opacity(1.0);
                     child.spacing_mut().interact_size.y = row;
                     child.add_sized(inner.size(), edit.desired_width(inner.width()))
                 }

@@ -523,7 +523,7 @@ fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() 
     let marks = timing(&s).slices;
     assert_eq!(marks.len(), 1);
     assert!((marks[0].time - 1.0).abs() < 0.01, "{marks:?}");
-    assert!(s.shows(&strings::slices(1)));
+    assert!(s.shows(strings::SLICES_NOTE));
     // A double-click on a slice's count, under it along the foot of the picture, opens its
     // count to type there.
     s.double_click_at(egui::pos2(x(0.75), wave.bottom() - 8.0));
@@ -581,6 +581,37 @@ fn a_fade_handle_dragged_when_the_fades_outrun_the_end_trim_is_kept_inside_what_
     // There is no room left beside the fade-out, so the fade-in goes to nothing.
     let seen = timing(&s);
     assert_eq!((seen.fade_in.duration, seen.fade_out.duration), (0.0, 0.5));
+}
+
+#[test]
+fn a_point_put_on_a_built_in_fade_is_chosen_and_delete_removes_it() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    press(&mut s, Role::CheckBox, strings::BUILT_IN_FADES);
+    assert_eq!(timing(&s).fade_in.duration, 0.5);
+    let wave = widget(&s, Role::Image, "Waveform");
+    let x = |t: f32| wave.left() + t / 2.0 * wave.width();
+    // Under the ruler, inset from the picture's top and foot: the straight fade-in is halfway
+    // up a quarter of a second in.
+    let (top, bottom) = (wave.top() + 18.0 + 3.0, wave.bottom() - 3.0);
+    let on_line = egui::pos2(x(0.25), (top + bottom) / 2.0);
+    s.drag(on_line, on_line + egui::vec2(0.0, -10.0));
+    let points = |s: &Screen| {
+        timing(s)
+            .shape
+            .flatten()
+            .map_or(0, |shape| shape.rising.points.len())
+    };
+    assert_eq!(points(&s), 1);
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert_eq!(points(&s), 0);
+    // Nothing is chosen now: Delete again changes nothing.
+    let before = timing(&s);
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert_eq!(timing(&s), before);
 }
 
 fn picture(s: &Screen) -> openlab_core::VideoGeometry {
