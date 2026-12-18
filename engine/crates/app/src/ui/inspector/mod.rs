@@ -561,7 +561,28 @@ pub fn entry(
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                     child.set_opacity(1.0);
                     child.spacing_mut().interact_size.y = row;
-                    child.add_sized(inner.size(), edit.desired_width(inner.width()))
+                    // Not being typed in, a value wider than the field ends in an ellipsis, as
+                    // AppKit's text field truncates its tail.
+                    let font = ctl::font(entry.size);
+                    let room = inner.width();
+                    let mut layouter = move |ui: &Ui,
+                                             text: &dyn egui::TextBuffer,
+                                             _: f32|
+                          -> std::sync::Arc<egui::Galley> {
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            text.as_str().to_owned(),
+                            font.clone(),
+                            colour,
+                        );
+                        if !focused {
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                        }
+                        ui.painter().layout_job(job)
+                    };
+                    child.add_sized(
+                        inner.size(),
+                        edit.desired_width(inner.width()).layouter(&mut layouter),
+                    )
                 }
             }
         },
