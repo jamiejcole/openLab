@@ -20,8 +20,8 @@ use eframe::egui::{
 };
 use egui_kittest::Harness;
 use openlab_app::ui::controls::{
-    self, Bezel, Button, Segment, Size, Tick, colour_well, disclosure, popup, radio, segments,
-    separator, slider, stepper,
+    self, Bezel, Button, Segment, Size, Tick, colour_well, disclosure, popup, radio, radio_sized,
+    segments, separator, slider, stepper,
 };
 use openlab_app::ui::theme::{self, Look};
 
@@ -258,6 +258,12 @@ fn radio_off(ui: &mut Ui, _: Rect) -> Response {
 }
 fn radio_on(ui: &mut Ui, _: Rect) -> Response {
     radio(ui, true, "Playlist")
+}
+fn radio_small(ui: &mut Ui, _: Rect) -> Response {
+    radio_sized(ui, true, "Playlist", Size::Small, Size::Small)
+}
+fn radio_small_title(ui: &mut Ui, _: Rect) -> Response {
+    radio_sized(ui, true, "Playlist", Size::Regular, Size::Small)
 }
 fn the_stepper(ui: &mut Ui, _: Rect) -> Response {
     stepper(ui, "stepper", "Layer");
@@ -511,6 +517,13 @@ fn samples() -> Vec<Sample> {
         sample("radio-on", [160.0, 38.0], tick, radio_on),
         sample("radio-disabled-on", [160.0, 38.0], tick, radio_on).disabled(),
         sample(
+            "radio-small",
+            [160.0, 38.0],
+            at(10.0, 11.0, 140.0, 16.0),
+            radio_small,
+        ),
+        sample("radio-small-title", [160.0, 38.0], tick, radio_small_title),
+        sample(
             "stepper",
             [40.0, 40.0],
             at(9.5, 7.0, 20.0, 26.0),
@@ -529,7 +542,7 @@ fn samples() -> Vec<Sample> {
             the_slider,
         )
         .disabled(),
-        sample("colourwell", [80.0, 40.0], at(10.0, 8.0, 44.0, 24.0), well),
+        sample("colourwell", [80.0, 40.0], at(10.0, 9.0, 34.0, 22.0), well),
         sample("separator", [180.0, 20.0], at(10.0, 10.0, 160.0, 1.0), line),
         sample(
             "label-13",

@@ -286,6 +286,15 @@ func samples() -> [Sample] {
     add("radio-off", 160, 38, box) { check("Playlist", state: .off, radio: true) }
     add("radio-on", 160, 38, box) { check("Playlist", state: .on, radio: true) }
     add("radio-disabled-on", 160, 38, box) { check("Playlist", state: .on, enabled: false, radio: true) }
+    add("radio-small", 160, 38, NSRect(x: 10, y: 11, width: 140, height: 16)) {
+        check("Playlist", state: .on, size: .small, radio: true)
+    }
+    // The Timecode tab's: a regular radio button with the small font.
+    add("radio-small-title", 160, 38, box) {
+        let b = check("Playlist", state: .on, radio: true)
+        b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        return b
+    }
     // Stepper, slider, progress, colour well, path control, separator.
     add("stepper", 40, 40, NSRect(x: 10, y: 6, width: 19, height: 28)) { NSStepper() }
     add("slider", 180, 40, NSRect(x: 10, y: 10, width: 160, height: 21)) {
@@ -299,7 +308,8 @@ func samples() -> [Sample] {
         let p = NSProgressIndicator(); p.style = .spinning; p.controlSize = .small; p.isIndeterminate = true
         return p
     }
-    add("colourwell", 80, 40, NSRect(x: 10, y: 8, width: 44, height: 24)) {
+    // The Text tab's wells, at the size the macOS app gives them.
+    add("colourwell", 80, 40, NSRect(x: 10, y: 9, width: 34, height: 22)) {
         let w = NSColorWell(); w.color = .systemRed; return w
     }
     // The inspector's Target path, as the macOS app sets it up: small, in a bordered box 20 high,

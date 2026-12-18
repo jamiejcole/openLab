@@ -148,10 +148,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         ui.spacing_mut().item_spacing.x = 14.0;
         // Only linear timecode is sent: the other kind is drawn and cannot be taken.
         ui.add_enabled_ui(false, |ui| {
-            ctl::radio(ui, false, strings::TIMECODE_MTC)
+            ctl::radio_sized(ui, false, strings::TIMECODE_MTC, Size::Regular, Size::Small)
                 .on_disabled_hover_text(strings::TIMECODE_NO_MTC);
         });
-        ctl::radio(ui, true, strings::TIMECODE_LTC);
+        ctl::radio_sized(ui, true, strings::TIMECODE_LTC, Size::Regular, Size::Small);
     });
     row(ui, labels, strings::TIMECODE_PATCH, |ui| {
         let patches = view.doc.store.workspace().patches.iter();

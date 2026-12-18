@@ -630,11 +630,17 @@ pub fn check(ui: &mut Ui, tick: Tick, text: &str, size: Size) -> Response {
 
 /// A radio button with its title; the caller acts on a click.
 pub fn radio(ui: &mut Ui, on: bool, text: &str) -> Response {
-    let response = mark_and_title(ui, text, Size::Regular, Role::RadioButton, on);
+    radio_sized(ui, on, text, Size::Regular, Size::Regular)
+}
+
+/// A radio button of control size `size` with its title in `title`'s font: AppKit lets a
+/// regular button take the small font, as the macOS app's Timecode tab does.
+pub fn radio_sized(ui: &mut Ui, on: bool, text: &str, size: Size, title: Size) -> Response {
+    let response = mark_and_title_in(ui, text, size, title, Role::RadioButton, on);
     if ui.is_rect_visible(response.rect) {
         let look = Look::from(ui);
         let state = State::of(ui, &response);
-        let side = Size::Regular.mark();
+        let side = size.mark();
         let centre = pos2(response.rect.left() + side / 2.0, response.rect.center().y);
         let painter = &crisp(ui);
         let lit = on && state != State::Disabled;
@@ -665,12 +671,25 @@ pub fn radio(ui: &mut Ui, on: bool, text: &str) -> Response {
 
 /// Lays out a check box's or radio button's mark and title and says what it is.
 fn mark_and_title(ui: &mut Ui, text: &str, size: Size, role: Role, on: bool) -> Response {
+    mark_and_title_in(ui, text, size, size, role, on)
+}
+
+/// As [`mark_and_title`], the title in `title`'s font. AppKit keeps a regular mark's gap
+/// for a smaller title.
+fn mark_and_title_in(
+    ui: &mut Ui,
+    text: &str,
+    size: Size,
+    title_size: Size,
+    role: Role,
+    on: bool,
+) -> Response {
     let title = if text.is_empty() {
         0.0
     } else {
-        size.mark_gap() + text_width(ui, text, size).ceil()
+        size.mark_gap() + text_width(ui, text, title_size).ceil()
     };
-    let height = size.mark().max(size.line());
+    let height = size.mark().max(title_size.line());
     let (rect, response) =
         ui.allocate_exact_size(vec2(size.mark() + title, height), Sense::click());
     let enabled = ui.is_enabled();
@@ -681,7 +700,7 @@ fn mark_and_title(ui: &mut Ui, text: &str, size: Size, role: Role, on: bool) -> 
             pos2(rect.left() + size.mark() + size.mark_gap(), rect.center().y),
             Align2::LEFT_CENTER,
             text,
-            font(size),
+            font(title_size),
             ink(&look, enabled),
         );
     }
@@ -1518,19 +1537,23 @@ pub fn disclosure(ui: &mut Ui, open: bool, name: &str) -> Response {
     response
 }
 
-/// A colour well: a capsule face holding a capsule of the colour.
+/// A colour well: a capsule face holding a capsule of the colour, at the size the macOS app
+/// gives its wells (34 by 22).
 pub fn colour_well(ui: &mut Ui, colour: Color32, name: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(COLOUR_WELL, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::ColorWell, enabled, name));
     let look = Look::from(ui);
     let state = State::of(ui, &response);
     let painter = &crisp(ui);
-    painter.rect_filled(rect, rounded(12.0), face(&look, state));
+    painter.rect_filled(rect, rounded(rect.height() / 2.0), face(&look, state));
     let swatch = rect.shrink(3.0);
     painter.rect_filled(swatch, rounded(swatch.height() / 2.0), colour);
     response
 }
+
+/// A colour well's size.
+pub const COLOUR_WELL: Vec2 = vec2(34.0, 22.0);
 
 /// A thin line across `width`, AppKit's separator.
 pub fn separator(ui: &mut Ui, width: f32) -> Response {
