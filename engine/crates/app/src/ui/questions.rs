@@ -52,6 +52,8 @@ pub enum Kind {
     },
     /// What becomes of a QLab workspace's parts in the new workspace.
     QlabImport(Box<super::qlab_import::Choices>),
+    /// What was dropped or changed in the workspace that was just made from a QLab one.
+    QlabNotes(Box<super::qlab_import::Notes>),
     /// Which properties of the copied cue go onto the selected cues.
     PasteProperties {
         source: Box<Cue>,
@@ -115,12 +117,15 @@ pub enum Reply {
     DeleteAutosave(usize),
     /// Select Cue's button that takes the playhead's cue.
     Playhead,
+    /// The conversion notes' Save Notes button: the sheet stays.
+    SaveNotes,
 }
 
 /// How wide a sheet is: an alert, a prompt, and the two that list choices.
 fn width(kind: &Kind) -> f32 {
     match kind {
         Kind::QlabImport(_) => 720.0,
+        Kind::QlabNotes(_) => 620.0,
         Kind::PasteProperties { .. } => 700.0,
         Kind::Recover { .. } => 380.0,
         k if alert(k).is_some() => ALERT_WIDTH,
@@ -143,7 +148,7 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         (20, 30, 16)
     } else if matches!(question.kind, Kind::PasteProperties { .. }) {
         (20, 16, 16)
-    } else if matches!(question.kind, Kind::QlabImport(_)) {
+    } else if matches!(question.kind, Kind::QlabImport(_) | Kind::QlabNotes(_)) {
         (20, 18, 16)
     } else {
         (20, 20, 16)
@@ -342,6 +347,7 @@ fn title(kind: &Kind) -> String {
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
+        Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
         Kind::PasteProperties { source, count, .. } => {
             strings::paste_title(&source.display_name(), *count)
         }
@@ -363,6 +369,9 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     }
     if let Kind::QlabImport(choices) = &mut question.kind {
         return super::qlab_import::contents(ui, choices);
+    }
+    if let Kind::QlabNotes(notes) = &question.kind {
+        return super::qlab_import::notes(ui, notes);
     }
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
@@ -393,7 +402,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::DeleteList { .. }
         | Kind::SelectCue { .. }
         | Kind::MovePlayhead => {}
-        Kind::QlabImport(_) => {}
+        Kind::QlabImport(_) | Kind::QlabNotes(_) => {}
         Kind::PasteProperties { .. } => {}
     }
     reply

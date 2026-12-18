@@ -875,6 +875,8 @@ impl App {
         let yes = reply == Reply::Yes;
         // Asks again with why it cannot be.
         let mut again = None;
+        // The sheet stays up after what it was asked for (Save Notes).
+        let mut stay = false;
         match &question.kind {
             Kind::Problem { .. } => {}
             Kind::QuitPlaying | Kind::ClosePlaying => self.leave_answer(doc, yes, None),
@@ -910,6 +912,10 @@ impl App {
                 }
                 _ => {}
             },
+            Kind::QlabNotes(notes) if reply == Reply::SaveNotes => {
+                self.save_notes(notes);
+                stay = true;
+            }
             Kind::SelectCue { playhead } if reply == Reply::Playhead => {
                 if let (Some(key), Some(cue)) = (doc, *playhead) {
                     self.reveal(key, cue);
@@ -977,6 +983,7 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
+            Kind::QlabNotes(_) => {}
             Kind::PasteProperties {
                 source,
                 ticked,
@@ -1003,8 +1010,8 @@ impl App {
                 }
             }
         }
-        if let Some(problem) = again {
-            question.problem = Some(problem);
+        if again.is_some() || stay {
+            question.problem = again;
             self.questions.push_front((doc, question));
             ctx.request_repaint();
         }

@@ -818,6 +818,22 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
     s.click(words::QLAB_CREATE);
     s.until("the workspace", |s| !s.h.state().windows().is_empty());
     assert!(s.store().document.path.is_none());
+    // The notes come with it: the counts and a row a note; Save Notes writes them as text and
+    // leaves the sheet up, Done puts it away.
+    s.until("the notes", |s| {
+        s.shows(&words::qlab_notes_title("outputs-and-notes.qlab5"))
+    });
+    assert!(s.shows(&words::qlab_notes_deleted(0)));
+    let saved = s.dir.path().join("notes.txt");
+    s.picks.borrow_mut().push_back(saved.clone());
+    s.click(words::QLAB_NOTES_SAVE);
+    s.until("the notes are written", |_| saved.exists());
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.starts_with("Converted from outputs-and-notes.qlab5\n\nConverted: "));
+    assert!(s.shows(words::QLAB_NOTES_DONE));
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+    assert!(!s.shows(words::QLAB_NOTES_DONE));
 }
 
 #[test]

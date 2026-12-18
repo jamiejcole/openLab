@@ -733,7 +733,36 @@ pub fn qlab_action(action: QlabCueAction) -> &'static str {
 }
 
 pub fn notes_omitted(count: u32) -> String {
-    format!("And {count} more.")
+    format!("\u{2026}and {count} more.")
+}
+
+// The notes a converted workspace comes with
+pub const QLAB_NOTES_TITLE: &str = "Conversion Notes";
+pub const QLAB_NOTES_NONE: &str = "Nothing was dropped or changed.";
+pub const QLAB_NOTES_SAVE: &str = "Save Notes\u{2026}";
+pub const QLAB_NOTES_DONE: &str = "Done";
+pub const QLAB_NOTES_ERROR: &str = "Error";
+pub const QLAB_NOTES_WARNING: &str = "Warning";
+pub const QLAB_NOTES_NOT_SAVED: &str = "The notes could not be saved.";
+
+pub fn qlab_notes_title(file: &str) -> String {
+    format!("Converted from {file}")
+}
+
+pub fn qlab_notes_converted(count: u32) -> String {
+    format!("Converted: {count}")
+}
+
+pub fn qlab_notes_placeholders(count: usize) -> String {
+    format!("Kept as placeholders: {count}")
+}
+
+pub fn qlab_notes_deleted(count: usize) -> String {
+    format!("Deleted: {count}")
+}
+
+pub fn qlab_notes_file_name(file: &str) -> String {
+    format!("{file} notes.txt")
 }
 
 // MIDI Outputs and the MIDI controls

@@ -14,7 +14,8 @@ use openlab_core::PatchMapping;
 use openlab_core::protocol::{DeviceEntry, Request, ResultData};
 use openlab_core::stage_link::Display;
 use openlab_core::{
-    QlabCueAction, QlabCueChoice, QlabNoteSeverity, QlabOutputChoice, QlabPatchChoice, QlabReport,
+    QlabCueAction, QlabCueChoice, QlabNote, QlabNoteSeverity, QlabOutputChoice, QlabPatchChoice,
+    QlabReport, QlabUnsupportedReason,
 };
 
 use super::controls::{self, Button, Size};
@@ -40,7 +41,151 @@ pub struct Choices {
     pub outputs_page: bool,
 }
 
+impl Choices {
+    /// Each audio patch whose device this computer lists by that name (exactly, then ignoring
+    /// case) plays on it, as the Mac's list opens (QlabOutputChoices.match). The choice is
+    /// the operator's once it is made: only a patch still left as it was is matched.
+    fn match_patches(&mut self) {
+        for (patch, chosen) in self.report.audio_patches.iter().zip(&mut self.patches) {
+            if patch.system || chosen.is_some() || patch.device_name.is_empty() {
+                continue;
+            }
+            let wanted = patch.device_name.as_str();
+            let found = self.devices.iter().find(|d| d.name == wanted).or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(wanted))
+            });
+            if let Some(device) = found {
+                *chosen = Some(device.name.clone());
+            }
+        }
+    }
+
+    /// The same for each video output and the display of its name.
+    fn match_outputs(&mut self) {
+        for (output, chosen) in self.report.video_outputs.iter().zip(&mut self.outputs) {
+            if chosen.is_some() || output.screen.is_empty() {
+                continue;
+            }
+            let wanted = output.screen.as_str();
+            let found = self.displays.iter().find(|d| d.name == wanted).or_else(|| {
+                self.displays
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(wanted))
+            });
+            if let Some(display) = found {
+                *chosen = Some(display.id.clone());
+            }
+        }
+    }
+}
+
+/// What the new workspace comes with, for the notes shown once it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notes {
+    pub file: String,
+    pub converted: u32,
+    pub placeholders: usize,
+    pub deleted: usize,
+    notes: Vec<QlabNote>,
+    omitted: u32,
+}
+
+impl Notes {
+    fn of(choices: &Choices) -> Self {
+        let report = &choices.report;
+        // A cart is a cue list, so it is in none of the counts.
+        let cues: Vec<QlabCueAction> = report
+            .unsupported
+            .iter()
+            .zip(&choices.cues)
+            .filter(|(u, _)| u.reason != QlabUnsupportedReason::Cart)
+            .map(|(_, action)| *action)
+            .collect();
+        let deleted = cues.iter().filter(|a| **a == QlabCueAction::Delete).count();
+        let converted = report
+            .cue_count
+            .saturating_sub(u32::try_from(cues.len()).unwrap_or(u32::MAX));
+        Self {
+            file: std::path::Path::new(&choices.path).file_name().map_or_else(
+                || choices.path.clone(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            converted,
+            placeholders: cues.len() - deleted,
+            deleted,
+            notes: report.notes.clone(),
+            omitted: report.notes_omitted,
+        }
+    }
+
+    /// A note's line: its cue's number and name, then the engine's sentence.
+    fn line(note: &QlabNote) -> String {
+        let head = [note.number.as_str(), note.name.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if head.is_empty() {
+            note.detail.clone()
+        } else {
+            format!("{head}: {}", note.detail)
+        }
+    }
+
+    /// One row of the table per note; the lines that are no note have no severity.
+    fn rows(&self) -> Vec<(Option<QlabNoteSeverity>, String)> {
+        let mut rows: Vec<_> = self
+            .notes
+            .iter()
+            .map(|n| (Some(n.severity), Self::line(n)))
+            .collect();
+        if rows.is_empty() {
+            rows.push((None, words::QLAB_NOTES_NONE.to_owned()));
+        }
+        if self.omitted > 0 {
+            rows.push((None, words::notes_omitted(self.omitted)));
+        }
+        rows
+    }
+
+    /// What Save Notes writes.
+    pub fn text(&self) -> String {
+        let mut lines = vec![
+            words::qlab_notes_title(&self.file),
+            String::new(),
+            words::qlab_notes_converted(self.converted),
+            words::qlab_notes_placeholders(self.placeholders),
+            words::qlab_notes_deleted(self.deleted),
+            String::new(),
+        ];
+        if self.notes.is_empty() {
+            lines.push(words::QLAB_NOTES_NONE.to_owned());
+        } else {
+            lines.extend(self.notes.iter().map(|n| format!("- {}", Self::line(n))));
+            if self.omitted > 0 {
+                lines.push(words::notes_omitted(self.omitted));
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
 impl App {
+    /// Save Notes: asks where, and writes the notes as plain text; the sheet stays.
+    pub(super) fn save_notes(&mut self, notes: &Notes) {
+        let name = words::qlab_notes_file_name(&notes.file);
+        let text = notes.text();
+        let then = Box::new(move |app: &mut App, path: PathBuf| {
+            if let Err(error) = std::fs::write(&path, text) {
+                app.problem(None, words::QLAB_NOTES_NOT_SAVED, error.to_string());
+            }
+        });
+        self.pick(Wanted::Text { name }, Purpose::Then(then));
+    }
+
     /// File > New from QLab Workspace: asks for the file.
     pub(super) fn new_from_qlab(&mut self) {
         let then = Box::new(|app: &mut App, path: PathBuf| app.inspect_qlab(path));
@@ -88,6 +233,7 @@ impl App {
                 && let Some(choices) = app.qlab_choices()
             {
                 choices.devices = devices;
+                choices.match_patches();
             }
         });
         let call = self.client.app_request(Request::ListDisplays);
@@ -97,6 +243,7 @@ impl App {
                 && let Some(choices) = app.qlab_choices()
             {
                 choices.displays = displays;
+                choices.match_outputs();
             }
         });
     }
@@ -153,6 +300,7 @@ impl App {
                 display: display.clone(),
             })
             .collect();
+        let notes = Notes::of(choices);
         let request = Request::ImportQlab {
             path: choices.path.clone(),
             cues,
@@ -162,10 +310,15 @@ impl App {
         };
         self.opening += 1;
         let call = self.client.document_request(request);
-        self.then(call, |app, answer| {
+        self.then(call, move |app, answer| {
             app.opening = app.opening.saturating_sub(1);
-            if let Err(failure) = answer {
-                app.problem(None, words::QLAB_NOT_READ, strings::failure(&failure));
+            match answer {
+                // The notes come once the workspace is open.
+                Ok(_) => {
+                    let question = Question::new(Kind::QlabNotes(Box::new(notes)));
+                    app.questions.push_back((None, question));
+                }
+                Err(failure) => app.problem(None, words::QLAB_NOT_READ, strings::failure(&failure)),
             }
         });
     }
@@ -230,6 +383,116 @@ pub fn contents(ui: &mut Ui, choices: &mut Choices) -> Option<Reply> {
     ui.add_space(14.0);
     buttons(ui, choices, width, button_height)
 }
+
+/// The notes the new workspace comes with, as the Mac's window: the file's name, the counts, one
+/// row a note with its severity mark, and Save Notes and Done at the right.
+pub fn notes(ui: &mut Ui, notes: &Notes) -> Option<Reply> {
+    use super::icons::{self, Icon};
+    let look = Look::from(ui);
+    let width = ui.available_width();
+    let top = ui.max_rect().top();
+    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+    text(
+        ui,
+        &words::qlab_notes_title(&notes.file),
+        super::theme::semibold(15.0),
+        look.label,
+        width,
+    );
+    ui.add_space(8.0);
+    let counts = [
+        words::qlab_notes_converted(notes.converted),
+        words::qlab_notes_placeholders(notes.placeholders),
+        words::qlab_notes_deleted(notes.deleted),
+    ]
+    .join("\n");
+    text(
+        ui,
+        &counts,
+        controls::font(Size::Regular),
+        look.label,
+        width,
+    );
+    ui.add_space(12.0);
+    let button_height = Button::new(strings::CANCEL).fitting(ui).y;
+    let bottom = top + NOTES_HEIGHT - 18.0 - 16.0 - button_height - 14.0;
+    let table = Rect::from_min_max(
+        pos2(ui.cursor().left(), ui.cursor().top()),
+        pos2(
+            ui.cursor().left() + width,
+            bottom.max(ui.cursor().top() + 80.0),
+        ),
+    );
+    ui.allocate_rect(table, Sense::hover());
+    ui.painter().rect_filled(table, 0, look.row);
+    let inner = table.shrink(1.0);
+    let icon_column = 28.0;
+    let wrap = inner.width() - icon_column - 8.0;
+    let small = egui::FontId::proportional(11.0);
+    rows(ui, inner, "qlab notes", |ui| {
+        for (i, (severity, said)) in notes.rows().iter().enumerate() {
+            let galley = ui
+                .painter()
+                .layout(said.clone(), small.clone(), look.label, wrap);
+            let height = (galley.size().y.ceil() + 10.0).max(24.0);
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height + 1.0), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Row, true, said));
+            let row = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+            ui.painter()
+                .rect_filled(row, 0, controls::row_fill(&look, i, false, true));
+            if let Some(severity) = severity {
+                let (icon, colour, name) = match severity {
+                    QlabNoteSeverity::Error => (Icon::Broken, look.red, words::QLAB_NOTES_ERROR),
+                    QlabNoteSeverity::Warning => {
+                        (Icon::Warning, look.orange, words::QLAB_NOTES_WARNING)
+                    }
+                };
+                let mark = Rect::from_min_size(
+                    pos2(row.left() + (icon_column - 16.0) / 2.0, row.top() + 5.0),
+                    vec2(16.0, 16.0),
+                );
+                icons::draw(ui.painter(), mark, icon, colour);
+                ui.interact(mark, ui.scope_id().with(("note mark", i)), Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+            }
+            ui.painter().galley(
+                pos2(row.left() + icon_column + 4.0, row.top() + 5.0),
+                galley,
+                look.label,
+            );
+        }
+    });
+    ui.painter()
+        .rect_stroke(table, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    ui.add_space(14.0);
+    let mut reply = None;
+    let bar = Rect::from_min_size(ui.cursor().min, vec2(width, button_height));
+    ui.allocate_rect(bar, Sense::hover());
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(bar)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 10.0;
+    let button = |ui: &mut Ui, name: &str, default: bool| {
+        let fitting = Button::new(name).fitting(ui).x.max(BUTTON);
+        Button::new(name)
+            .default_button(default)
+            .width(fitting)
+            .show(ui)
+            .clicked()
+    };
+    if button(&mut row, words::QLAB_NOTES_DONE, true) || ui.input(|i| i.key_pressed(Key::Enter)) {
+        reply = Some(Reply::No);
+    }
+    if button(&mut row, words::QLAB_NOTES_SAVE, false) {
+        reply = Some(Reply::SaveNotes);
+    }
+    reply
+}
+
+const NOTES_HEIGHT: f32 = 420.0;
 
 /// A table's frame, header and banded rows; gives each column's left and right and the rect the
 /// rows are drawn in.
@@ -385,12 +648,11 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
             if let Some(value) = picked {
                 *chosen = value;
             }
-            let found = devices.iter().any(|d| d.name == patch.device_name);
-            // A patch on the system output is matched by a new workspace's, which plays there.
-            let system = patch.system && chosen.is_none();
-            if system || chosen.as_deref() == Some(patch.device_name.as_str()) {
+            // Matched whenever it has a device (found by name or chosen) or is on the system
+            // output, which a new workspace's patch plays on; else not found.
+            if chosen.is_some() || patch.system {
                 cell(ui, row, tag, words::QLAB_MATCHED, look.green);
-            } else if !found && !patch.device_name.is_empty() {
+            } else {
                 cell(ui, row, tag, words::QLAB_NOT_FOUND, look.orange);
             }
         }
@@ -433,26 +695,9 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
             }
             if chosen.is_some() {
                 cell(ui, row, tag, words::QLAB_MATCHED, look.green);
+            } else {
+                cell(ui, row, tag, words::QLAB_NOT_FOUND, look.orange);
             }
-        }
-        // What changes in the conversion, a row each, under the outputs.
-        for note in &report.notes {
-            let colour = match note.severity {
-                QlabNoteSeverity::Error => look.orange,
-                QlabNoteSeverity::Warning => look.label_dim,
-            };
-            let who = format!("{} {}", note.number, note.name);
-            let said = match who.trim() {
-                "" => note.detail.clone(),
-                who => format!("{who}: {}", note.detail),
-            };
-            let row = row(ui, &said);
-            cell(ui, row, (output.0, tag.1), &said, colour);
-        }
-        if report.notes_omitted > 0 {
-            let said = words::notes_omitted(report.notes_omitted);
-            let row = row(ui, &said);
-            cell(ui, row, (output.0, tag.1), &said, look.label_dim);
         }
     });
 }
@@ -603,6 +848,64 @@ mod tests {
             displays: Vec::new(),
             outputs_page: false,
         }
+    }
+
+    /// A patch whose device this computer lists by that name (exactly, then ignoring case) is
+    /// matched when the devices arrive, a video output the same by its display; an operator's own
+    /// choice is kept, and a patch that finds nothing stays as a new workspace's.
+    #[test]
+    fn outputs_are_matched_by_name_and_a_choice_made_is_kept() {
+        use openlab_core::{QlabAudioPatch, QlabVideoOutput};
+        let patch = |id: &str, device: &str| QlabAudioPatch {
+            qlab_id: id.to_owned(),
+            name: id.to_owned(),
+            outputs: 2,
+            system: false,
+            device_uid: String::new(),
+            device_name: device.to_owned(),
+            device_outputs: 2,
+        };
+        let device = |name: &str| -> DeviceEntry {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "output_channels": 2, "buffer_frames": 512
+            }))
+            .unwrap()
+        };
+        let mut c = choices();
+        c.report.audio_patches = vec![
+            patch("a", "Desk"),
+            patch("b", "desk two"),
+            patch("c", "Gone"),
+            patch("d", "Desk"),
+        ];
+        c.report.video_outputs = vec![QlabVideoOutput {
+            qlab_id: "v".to_owned(),
+            name: "v".to_owned(),
+            screen: "projector".to_owned(),
+            width: 1920,
+            height: 1080,
+        }];
+        c.patches = vec![None, None, None, Some("Other".to_owned())];
+        c.outputs = vec![None];
+        c.devices = vec![device("Desk"), device("Desk Two")];
+        c.displays = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "id-1", "name": "Projector", "width": 1920, "height": 1080
+            }))
+            .unwrap(),
+        ];
+        c.match_patches();
+        c.match_outputs();
+        assert_eq!(
+            c.patches,
+            [
+                Some("Desk".to_owned()),
+                Some("Desk Two".to_owned()),
+                None,
+                Some("Other".to_owned())
+            ]
+        );
+        assert_eq!(c.outputs, [Some("id-1".to_owned())]);
     }
 
     /// The first page as the Mac's: every row Delete, the default is Delete All and the other

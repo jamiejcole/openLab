@@ -1189,6 +1189,7 @@ pub const NOT_A_PATH: &str = "That file's name cannot be used.";
 
 // Questions
 pub const OK: &str = "OK";
+pub const FILES_TEXT: &str = "Text";
 pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don't Save";
