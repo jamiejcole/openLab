@@ -23,7 +23,8 @@ use crate::ui::window::View;
 /// gap, and the editor under them: its label column, fields and row step, its middle and right
 /// columns, and the room under the notes.
 const GAP: f32 = 8.0;
-const LIST_HEIGHT: f32 = 132.0;
+/// Six rows inside the list's one-point border, so the toolbox's six types show whole.
+const LIST_HEIGHT: f32 = 6.0 * ROW + 2.0;
 const ROW: f32 = 22.0;
 const ROW_INSET: f32 = 10.0;
 const TABS_X: f32 = 4.0;
@@ -332,7 +333,13 @@ fn editor(
     // Colour and Flagged at the top right; the ticks at the foot of the notes.
     form.y = top;
     let mut cell = form.cell(ui, right_x, RIGHT_WIDTH, line);
-    controls::label(&mut cell, strings::COLOUR, small.clone(), look.label, None);
+    controls::label(
+        &mut cell,
+        strings::INSPECTOR_COLOUR,
+        small.clone(),
+        look.label,
+        None,
+    );
     form.y = top + 16.0;
     let mut cell = form.cell(ui, right_x, SWATCH_WIDTH, popup_h);
     if let Some(value) = colour(&mut cell, template.color) {

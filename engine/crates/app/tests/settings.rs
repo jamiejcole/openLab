@@ -471,6 +471,21 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
 #[test]
 fn a_cue_template_gives_new_cues_its_values() {
     let mut s = settings(words::PAGE_TEMPLATES);
+    // Every type of the toolbox shows whole inside the list's border, which ends 8 points above
+    // Reset Template.
+    let reset = s.at(words::TEMPLATE_RESET);
+    for kind in ["group", "audio", "video", "text", "fade", "network"] {
+        // The list's row, right of the sidebar's categories of the same names.
+        let row =
+            s.h.query_all_by_role_and_label(Role::ListItem, strings::kind(kind))
+                .map(|n| n.rect())
+                .max_by(|a, b| a.left().total_cmp(&b.left()))
+                .unwrap();
+        assert!(
+            row.bottom() <= reset.top() - 8.0 - 1.0 + 0.01,
+            "{kind} {row:?} {reset:?}"
+        );
+    }
     choose(&mut s, strings::kind("fade"));
     // The type starts as openLab makes it; the first edit gives it a template of its own.
     assert!(
