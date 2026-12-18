@@ -338,7 +338,6 @@ pub fn crosspoint(output: u32, device_output: u32) -> String {
 pub const TEMPLATES_NOTE: &str = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
 pub const TEMPLATE_RESET: &str = "Reset Template";
 pub const TEMPLATE_RESET_TIP: &str = "Give this type its built-in settings again.";
-pub const TEMPLATE_BASICS: &str = "Basics";
 pub const TEMPLATE_NO_NUMBER: &str = "n/a";
 pub const TEMPLATE_NO_TARGET: &str = "(takes no target)";
 pub const TEMPLATE_LOAD_AHEAD: &str = "Load ahead";

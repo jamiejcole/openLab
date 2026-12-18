@@ -385,8 +385,6 @@ pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
 pub const NOTHING_STANDING_BY: &str = "No cue standing by";
 pub const MODE_EDIT: &str = "Edit";
 pub const MODE_SHOW: &str = "Show";
-pub const OUTPUT_LEVEL: &str = "Output level";
-pub const SKIPPED_GO: &str = "Too soon after the last GO";
 
 pub fn window_title(name: &str, list: &str, dirty: bool, show: bool) -> String {
     let mark = if dirty { "*" } else { "" };
@@ -472,7 +470,6 @@ pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
 pub const PLAY_ENDLESS: &str = "Infinite loop";
-pub const SLICES: &str = "Slices";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
 pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
@@ -647,7 +644,6 @@ pub const LEVEL_EDIT_PATCH: &str = "Edit Patch";
 pub const MIXED_LEVEL: &str = "\u{2013}";
 pub const LEVEL_ACTIVE: &str = "Fade this level";
 pub const TRIM_ABOUT: &str = "The trim turns the whole cue up or down after its levels, to suit the room. No Fade cue changes it.";
-pub const LEVELS_NO_SOUND: &str = "This cue's file has no sound.";
 
 pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
 pub const STOP_TARGET: &str = "Stop target when done";
@@ -839,7 +835,6 @@ pub const VIDEO_CLOCK: &str = "Clock";
 pub const CLOCK_VIDEO: &str = "Video clock";
 pub const CLOCK_AUDIO: &str = "Audio clock";
 pub const STAGE_MONITOR: &str = "Monitor";
-pub const STAGE_MONITOR_NAME: &str = "Open the stage's monitor window";
 pub const STAGE_MONITOR_TIP: &str = "Open a monitor window: a live copy of this cue's stage picture, whether or not a display shows it";
 pub const EDIT_STAGE: &str = "Edit\u{2026}";
 pub const EDIT_STAGE_NAME: &str = "Open the stage's editor";
@@ -1286,7 +1281,6 @@ pub fn no_cue_numbered(number: &str) -> String {
 }
 pub const RENAME_TITLE: &str = "Rename the cue list";
 pub const LIST_NAME: &str = "List name";
-pub const LAST_LIST: &str = "A workspace keeps at least one cue list.";
 
 pub fn unsaved_title(name: &str) -> String {
     format!("Save the changes to \u{201c}{name}\u{201d}?")
@@ -1404,7 +1398,6 @@ pub const MIDI_SYSEX_HINT: &str = "For example: 43 10 3E 0D";
 pub const MIDI_SYSEX_NOTE: &str =
     "Hex bytes, spaces between them optional. Leave out F0 and F7: they are added.";
 pub const MIDI_SEND: &str = "Send Now";
-pub const MIDI_REFUSED: &str = "The MIDI cue was not changed";
 pub const MIDI_TRIGGER_ON: &str = "Start this cue by a MIDI message";
 pub const MIDI_TRIGGER_MESSAGE: &str = "MIDI trigger message";
 pub const MIDI_TRIGGER_BYTE_1: &str = "MIDI trigger first byte";
@@ -1412,7 +1405,6 @@ pub const MIDI_TRIGGER_BYTE_2: &str = "MIDI trigger second byte";
 pub const MIDI_TRIGGER_CHANNEL: &str = "MIDI trigger channel";
 pub const MIDI_CAPTURE: &str = "Capture";
 pub const MIDI_WAITING: &str = "Waiting\u{2026}";
-pub const MIDI_ANY: &str = "any";
 pub const MIDI_ANY_CHANNEL: &str = "Any channel";
 pub const MIDI_BYTE_REFUSED: &str =
     "Type a number from 0 to 127, the same after > or <, or leave it empty for any.";
@@ -1691,7 +1683,6 @@ pub const LOG_COLUMNS: [&str; 4] = ["Time", "Level", "Kind", "Message"];
 pub const LOG_EMPTY: &str = "No log records yet.";
 pub const LOG_EMPTY_FILTERED: &str =
     "No records match. Change the ticks, the search or Show to see more.";
-pub const LOG_TAIL_FAILED: &str = "The engine's log history could not be loaded.";
 
 pub fn log_level(level: openlab_core::protocol::LogLevel) -> &'static str {
     use openlab_core::protocol::LogLevel as L;
