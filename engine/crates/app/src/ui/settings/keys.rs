@@ -127,6 +127,10 @@ fn row(
         info.current_text_value = Some(shown.clone());
         info
     });
+    // What the box says is read out as its own label, as the macOS field's text is.
+    let words_id = response.id.with("shown");
+    let said = cell.interact(rect, words_id, Sense::hover());
+    said.widget_info(|| WidgetInfo::labeled(Role::Label, true, &shown));
     controls::field_bezel(cell.painter(), rect, Size::Regular, waiting, &look);
     let galley = controls::truncated(&cell, &shown, Size::Regular, KEY_BOX - 12.0, colour);
     cell.painter().galley(

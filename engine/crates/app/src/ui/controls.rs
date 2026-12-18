@@ -765,7 +765,7 @@ pub fn segments(
 }
 
 /// A segment's fitting width: its title or icon and the room each side.
-fn segment_fit(ui: &Ui, part: &Segment<'_>, size: Size) -> f32 {
+pub fn segment_fit(ui: &Ui, part: &Segment<'_>, size: Size) -> f32 {
     let pad = size.segment_pad();
     match part.content {
         Content::Text(text) => text_width(ui, text, size).ceil() + 2.0 * pad,

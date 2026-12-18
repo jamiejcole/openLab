@@ -450,7 +450,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::warnings::window(ui.ctx(), view);
     super::log::window(ui.ctx(), view);
     settings::window(ui.ctx(), view);
-    super::preferences::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);

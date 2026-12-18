@@ -513,6 +513,7 @@ impl App {
             Action::Recover => return self.recover(false),
             Action::NewFromQlab => return self.new_from_qlab(),
             Action::Panic => return self.client.panic(),
+            Action::Preferences => return self.preferences.open(ctx, key),
             Action::Quit | Action::CloseAll => {
                 let keys: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
                 for key in keys {
@@ -719,8 +720,7 @@ impl App {
                 }
                 Action::Warnings => window.warnings_open = !window.warnings_open,
                 Action::Log => window.log_open = !window.log_open,
-                Action::Settings => window.settings_open = !window.settings_open,
-                Action::Preferences => window.settings.preferences_open = true,
+                Action::Settings => window.settings.open_in_front(&mut window.settings_open),
                 Action::Overrides => {
                     window.settings.overrides_open = !window.settings.overrides_open
                 }

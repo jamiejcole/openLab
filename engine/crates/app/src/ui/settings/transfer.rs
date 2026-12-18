@@ -741,6 +741,13 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     poll(ctx, &mut view.win.settings);
 }
 
+/// Words drawn on the sheet, read out as a label.
+fn said(ui: &Ui, rect: Rect, text: &str) {
+    let id = ui.make_persistent_id(("import sheet words", text));
+    let response = ui.interact(rect, id, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+}
+
 /// The Import sheet over the settings window, as the macOS app's: what the file holds, a box
 /// each with what it includes, what was left out of the file, Cancel and Import. Nothing is
 /// ticked at first. While it is up the window behind it takes no clicks.
@@ -826,8 +833,19 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     );
     let mut y = rect.top() + SHEET_INSET;
     let left = rect.left() + SHEET_INSET;
+    let prompt_text = words::import_prompt(&import.source);
+    said(
+        ui,
+        Rect::from_min_size(pos2(left, y), prompt.size()),
+        &prompt_text,
+    );
     painter.galley(pos2(left, y), prompt.clone(), look.label);
     y += prompt.size().y + SHEET_GAP;
+    said(
+        ui,
+        Rect::from_min_size(pos2(left, y), hint.size()),
+        words::IMPORT_KEYS,
+    );
     painter.galley(pos2(left, y), hint.clone(), look.label_dim);
     y += hint.size().y + SHEET_GAP;
     let table = Rect::from_min_size(pos2(left, y), vec2(inner, table_h));

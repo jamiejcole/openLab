@@ -25,7 +25,7 @@ mod midi;
 mod missing_files;
 mod open;
 mod perform;
-mod preferences;
+pub mod preferences;
 mod qlab_import;
 pub mod questions;
 pub mod self_check;
@@ -114,6 +114,8 @@ pub struct App {
     /// The GO key is down.
     go_down: bool,
     started: Instant,
+    /// The Preferences window, one for the app.
+    pub preferences: preferences::Shared,
 }
 
 /// What [`App::new`] is given.
@@ -149,6 +151,7 @@ impl App {
             held: keys::Held::default(),
             go_down: false,
             started: Instant::now(),
+            preferences: preferences::Shared::default(),
         }
     }
 
@@ -457,6 +460,10 @@ impl App {
         }
 
         let mut out = Vec::new();
+        let first = self.windows.first().map(|w| w.key);
+        let hosts_preferences = (self.preferences)
+            .host(|k| self.windows.iter().any(|w| w.key == k), first)
+            == Some(key);
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
             let mut view = View {
                 doc,
@@ -468,6 +475,9 @@ impl App {
                 now,
             };
             window::show(ui, &mut view, self.alarm.as_ref());
+            if hosts_preferences {
+                preferences::window(&ctx, &mut view, &mut self.preferences);
+            }
             take_dropped(&ctx, &mut view);
             let title = window::title(doc, view.win);
             if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {

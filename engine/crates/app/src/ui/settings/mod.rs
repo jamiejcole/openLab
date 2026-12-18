@@ -177,7 +177,10 @@ pub struct State {
     pub import: Option<transfer::Import>,
     /// A settings file being read or written.
     pub job: Option<transfer::Job>,
-    pub preferences_open: bool,
+    /// The window is to be brought to the front when next drawn.
+    front: bool,
+    /// Another clock device was chosen: it is used once openLab starts again.
+    pub clock_restart: bool,
     /// This computer's preferences, as the engine answered.
     pub machine: Option<Machine>,
     /// Find Missing Files is open.
@@ -223,6 +226,23 @@ impl State {
     pub fn refresh(&mut self) {
         self.asked = None;
     }
+
+    /// Workspace Settings is asked for: it opens, or comes to the front if it is open. It is
+    /// never closed this way, as the macOS app's command only shows its window.
+    pub fn open_in_front(&mut self, open: &mut bool) {
+        *open = true;
+        self.front = true;
+    }
+}
+
+/// Brings a tool window of `owner` to the front, whether it is a window of its own or drawn in
+/// its workspace window.
+pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
+    tool_window::front(ctx, owner, which);
+    if ctx.embed_viewports() {
+        let id = Id::unique(("tool window", owner, which));
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+    }
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
@@ -256,6 +276,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         },
     );
     view.win.settings_open &= open;
+    if std::mem::take(&mut view.win.settings.front) {
+        to_front(ctx, view.win.key.0, Which::of(Tool::Settings));
+    }
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);
     transfer::window(ctx, view);
@@ -300,6 +323,9 @@ pub(crate) const PAGE_INSET: f32 = 16.0;
 /// The category list, the page bar and the page, and Import, Export, the message and Done
 /// under them. True when Done was pressed.
 fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
+    // Taken before the page draws: the Return that ends typing in a field takes the keys from it
+    // in this frame, and must not press Done as well.
+    let typing = ui.ctx().memory(|m| m.focused().is_some()) || view.win.settings.typing();
     let bottom = Rect::from_min_max(
         pos2(whole.left() + EDGE, whole.bottom() - EDGE - BOTTOM_ROW),
         pos2(whole.right() - EDGE, whole.bottom() - EDGE),
@@ -350,7 +376,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
         .id_salt(("settings page", view.win.settings_page))
         .auto_shrink(false)
         .show(&mut page_ui, |ui| show(ui, view));
-    let done = bottom_row(ui, view, bottom, whole);
+    let done = bottom_row(ui, view, bottom, whole, typing);
     if view.win.settings.import.is_some() {
         transfer::sheet(ui, view, whole);
     }
@@ -385,10 +411,11 @@ fn categories(ui: &mut Ui, view: &mut View<'_>, list: Rect) {
         );
         painter.galley(at, galley, colour);
         // The category on show keeps its page.
-        if response.clicked() && !on {
-            if let Some(first) = category.pages().first() {
-                view.win.settings_page = *first;
-            }
+        if response.clicked()
+            && !on
+            && let Some(first) = category.pages().first()
+        {
+            view.win.settings_page = *first;
         }
     }
 }
@@ -398,7 +425,7 @@ const CATEGORY_TEXT: f32 = 12.0;
 
 /// Import and Export at the left, what the page last said, Done at the right. True when Done
 /// was pressed (or Return, with no text being typed).
-fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect) -> bool {
+fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typing: bool) -> bool {
     let mut row = part(ui, bottom, whole);
     let mut done = false;
     row.horizontal_centered(|ui| {
@@ -414,7 +441,6 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect) -> bo
         done = done_button.show(ui).clicked();
     });
     // Return presses Done while nothing is typed in a field.
-    let typing = ui.ctx().memory(|m| m.focused().is_some()) || view.win.settings.typing();
     if !typing
         && view.win.settings.import.is_none()
         && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -750,19 +776,34 @@ impl Form {
     pub fn note(&mut self, ui: &mut Ui, text: &str, width: f32, pull: f32) {
         self.y -= pull;
         let look = super::theme::Look::from(ui);
+        let font = controls::font(controls::Size::Small);
+        let h = self.words(ui, 0.0, width, text, font, look.label_dim);
+        self.next(h, 0.0);
+    }
+
+    /// Words wrapped at `width`, `x` in on this row, as an AppKit wrapping label: its height.
+    pub fn words(
+        &mut self,
+        ui: &mut Ui,
+        x: f32,
+        width: f32,
+        text: &str,
+        font: egui::FontId,
+        colour: egui::Color32,
+    ) -> f32 {
         let galley = ui.painter().layout(
             text.to_owned(),
-            controls::font(controls::Size::Small),
-            look.label_dim,
+            font,
+            colour,
             width - 2.0 * controls::LABEL_INSET,
         );
-        let h = galley.size().y;
-        let at = self.origin + vec2(controls::LABEL_INSET, self.y);
-        ui.painter()
-            .with_clip_rect(self.clip)
-            .galley(at, galley, look.label_dim);
-        self.right = self.right.max(width);
-        self.next(h, 0.0);
+        let size = vec2(width, galley.size().y);
+        let mut cell = self.cell(ui, x, size.x, size.y);
+        let (rect, response) = cell.allocate_exact_size(size, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+        cell.painter()
+            .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+        size.y
     }
 
     /// Takes the room the rows used, so the page scrolls when it is taller than its part.

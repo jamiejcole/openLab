@@ -85,12 +85,9 @@ pub const ROTATE: &str = "Thin out old backups";
 // Keyboard
 pub const KEYS_WORKSPACE: &str = "Workspace";
 pub const KEYS_EDITING: &str = "Cue editing";
-pub const KEYS_FIXED: &str = "Keys that cannot change";
 pub const PANIC_ALL: &str = "Panic all (fixed)";
 pub const STOP_ALL: &str = "Hard stop all (fixed)";
 pub const ESC_TWICE: &str = "Esc twice";
-pub const KEYS_NOTE: &str =
-    "Press Capture, then the key. A key another action or a cue already has is refused.";
 pub const PRESS_A_KEY: &str = "Press a key";
 pub const NO_KEY: &str = "none";
 pub const KEY_UNUSABLE: &str = "openLab has no name for that key, so it cannot be used.";
@@ -129,9 +126,24 @@ pub fn clear_for(name: &str) -> String {
 }
 
 // OSC addresses of actions
-pub const OSC_CONTROLS_INTRO: &str = "An address of your own for each action, beside the built-in ones. Capture takes the address of the next OSC message that arrives.";
-pub const WAITING_OSC: &str = "Waiting for a message\u{2026}";
-pub const OSC_OFF: &str = "OSC is switched off for this workspace (OSC Access).";
+pub const OSC_CONTROLS_INTRO: &str = "openLab answers the addresses of its OSC dictionary, and also any address of your own set below.";
+pub const OSC_CONTROLS_OPTIONAL: &str = "These addresses are optional: they are for a device that cannot send the addresses of the OSC dictionary.";
+pub const TO_OSC_ACCESS: &str = "Go to OSC Access \u{2192}";
+pub const OSC_CONTROLS_SELECTED: &str =
+    "Act on the cue selected in the workspace's main window, or on its playhead.";
+pub const OSC_CONTROLS_ALL: &str = "Act on every cue and cue list of the workspace.";
+
+/// The line that says the page's addresses need OSC allowed.
+pub fn osc_access_line() -> String {
+    format!(
+        "Your addresses are answered only while \u{201c}{OSC_ENABLED}\u{201d} is ticked on the OSC Access page."
+    )
+}
+
+/// What a row's Capture does, for a screen reader.
+pub fn osc_capture_for(action: &str) -> String {
+    format!("Take the address of the next OSC message for {action}")
+}
 
 pub fn osc_address(problem: OscAddressProblem) -> String {
     let text = problem.to_string();
@@ -143,7 +155,7 @@ pub fn osc_address(problem: OscAddressProblem) -> String {
 }
 
 // OSC Access
-pub const OSC_ENABLED: &str = "Take OSC messages for this workspace";
+pub const OSC_ENABLED: &str = "Allow OSC control of this workspace";
 pub const OSC_PORT: &str = "OSC port";
 pub const OSC_TEXT_PORT: &str = "Plain-text port";
 pub const OSC_ACCESS: &str = "Who may do what";
@@ -197,7 +209,6 @@ pub const PATCH_NAME: &str = "Patch";
 pub const NEW_PATCH: &str = "New Patch";
 pub const NO_DEVICE: &str = "No device";
 pub const SYSTEM_OUTPUT: &str = "The system's output";
-pub const SYSTEM_DEFAULT: &str = "The system's default";
 
 pub fn resolution(resolution: &WireResolution) -> String {
     match resolution {
@@ -376,9 +387,6 @@ pub fn node_axis(x: usize, y: usize, axis: usize) -> String {
 pub const EXPORT: &str = "Export\u{2026}";
 pub const IMPORT: &str = "Import\u{2026}";
 pub const EXPORTED: &str = "The settings were written to the file.";
-pub const IMPORT_TITLE: &str = "Import Settings";
-pub const IMPORT_NOTE: &str =
-    "The ticked parts replace this workspace's. One Undo takes them back.";
 pub const IMPORT_GO: &str = "Import";
 pub const LEFT_OUT: &str = "Left out of the file:";
 pub const FILE_UNREADABLE: &str = "The file could not be read.";
@@ -410,33 +418,51 @@ pub fn group(group: Group) -> &'static str {
 
 // Preferences
 pub const PREFERENCES: &str = "Preferences";
-pub const PREFS_GENERAL: &str = "This computer";
-pub const PREFS_AUDIO: &str = "Audio devices";
-pub const AUTOSAVE_AFTER: &str = "Autosave after (s)";
-pub const AUTOSAVE_NOTE: &str =
-    "A workspace with autosave on is saved aside once it has been left alone this long.";
-pub const LOG_LEVEL: &str = "Show log records";
-pub const DUPLICATE_OSC: &str = "Drop a repeated OSC message within (ms)";
-pub const CLOCK_DEVICE: &str = "Clock device";
+pub const PREFS_GENERAL: &str = "General";
+pub const PREFS_AUDIO: &str = "Audio";
+pub const AUTOSAVE_AFTER: &str = "Autosave after:";
+pub const AUTOSAVE_NOTE: &str = "A workspace is autosaved once it has been left alone for this long, and at least every ten minutes while it is being edited. Autosave is switched on or off for each workspace.";
+pub const LOG_LEVEL: &str = "Log level:";
+pub const LOG_LEVEL_NOTE: &str =
+    "How much the show log records. Each step above 0 adds a line for each such event of a cue.";
+pub const DUPLICATE_OSC: &str = "Ignore repeated OSC messages within:";
+pub const DUPLICATE_NOTE: &str =
+    "An identical message from the same sender inside this time is dropped. 0 drops none.";
+pub const MILLISECONDS: &str = "ms";
+pub const CLOCK_DEVICE: &str = "Clock device:";
 pub const CLOCK_NOTE: &str =
-    "The show runs on this device's clock. A change applies when openLab next starts.";
+    "The device whose clock the show runs on. A change takes effect the next time openLab starts.";
 pub const RESTART_FOR_CLOCK: &str = "The clock device changes when openLab next starts.";
-pub const BUFFER: &str = "Buffer (frames)";
-pub const BUFFER_NOTE: &str =
-    "Smaller answers sooner; larger is safer on a slow computer. A change applies at once.";
-pub const NO_OUTPUT_DEVICES: &str = "No output device was found on this computer.";
+pub const OUTPUT_DEVICE: &str = "Output device";
+pub const BUFFER_SIZE: &str = "Buffer size";
+pub const BUFFER_NOTE: &str = "Frames per callback: a smaller size answers sooner, a larger one is safer on a slow computer. A change applies at once; cues playing on that device carry on after a short gap.";
+pub const NO_OUTPUT_DEVICES: &str = "No output devices were found on this computer. Connect an audio interface, or check the system's sound settings.";
+pub const SYSTEM_DEFAULT: &str = "System Default";
+pub const CLOCK_NOW: &str = "clock device";
+/// The buffer sizes offered, in frames.
+pub const BUFFER_SIZES: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
 
 pub fn log_level(level: u8) -> &'static str {
     match level {
-        0 => "The usual",
-        1 => "Also each cue's start and stop",
-        2 => "Also pauses, resumes and jumps",
-        _ => "Also loading",
+        0 => "0 - Normal",
+        1 => "1 - Cue start and stop",
+        2 => "2 - Plus pause, resume and seek",
+        _ => "3 - Plus loading",
     }
 }
 
 pub fn buffer_of(device: &str) -> String {
-    format!("Buffer of {device}")
+    format!("Buffer size of {device}")
+}
+
+/// What a device row says under its name: its outputs, and whether the show runs on its clock.
+pub fn device_detail(outputs: u32, clock: bool) -> String {
+    let mut text = format!("{outputs} outputs");
+    if clock {
+        text.push_str(" \u{b7} ");
+        text.push_str(CLOCK_NOW);
+    }
+    text
 }
 
 // Find Missing Files
