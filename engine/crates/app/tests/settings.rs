@@ -241,6 +241,16 @@ fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
+    // As the Mac's, the page's only ticks are OSC control and the passcodes' rights: what the
+    // log records is chosen on the Logs page.
+    let rights = [words::RIGHT_VIEW, words::RIGHT_EDIT, words::RIGHT_CONTROL];
+    for tick in s.h.query_all_by_role(Role::CheckBox) {
+        let label = tick.accesskit_node().label().unwrap_or_default();
+        assert!(
+            label == words::OSC_ENABLED || rights.iter().any(|r| label.starts_with(r)),
+            "{label}"
+        );
+    }
     // New Passcode adds four digits no row has, with every right.
     s.click(words::NEW_PASSCODE);
     s.settle();

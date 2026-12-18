@@ -165,35 +165,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     form.y += header + STACK_GAP;
 
-    // The table, down to the log's ticks at the bottom of the page.
-    let ticks = 2.0 * Size::Regular.line() + STACK_GAP;
+    // The table, down to the bottom of the page.
     let top = page.top() + form.y;
-    let bottom = (ui.clip_rect().bottom() - AFTER_ADD - ticks).max(top + TABLE_LEAST);
+    let bottom = (ui.clip_rect().bottom() - AFTER_ADD).max(top + TABLE_LEAST);
     let table = Rect::from_min_max(
         pos2(page.left(), top),
         pos2(page.left() + TABLE_WIDTH.min(width), bottom),
     );
     super::list_border(ui, table);
     passcodes(ui, view, table, &access);
-
-    // What the log records of OSC.
-    form.y = bottom - page.top() + AFTER_ADD;
-    for (text, now, which) in [
-        (words::LOG_OSC_IN, settings.log_osc_in, true),
-        (words::LOG_OSC_OUT, settings.log_osc_out, false),
-    ] {
-        let mut value = now;
-        let mut cell = form.cell(ui, 0.0, super::check_width(ui, text), Size::Regular.line());
-        if controls::checkbox(&mut cell, &mut value, text).changed() {
-            let changed = if which {
-                WorkspaceSetting::LogOscIn { value }
-            } else {
-                WorkspaceSetting::LogOscOut { value }
-            };
-            setting(view, changed);
-        }
-        form.y += Size::Regular.line() + STACK_GAP;
-    }
+    form.y = bottom - page.top();
     form.right = width;
     form.end(ui);
 }

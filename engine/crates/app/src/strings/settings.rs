@@ -155,8 +155,6 @@ pub const PASSCODES_FULL: &str = "The table is full: it holds at most 16 passcod
 pub const PASSCODE_INVALID: &str = "A passcode is four digits.";
 pub const PASSCODE_TAKEN: &str = "That passcode is already in the table.";
 pub const OSC_NOT_RUNNING: &str = "OSC is not running in this engine.";
-pub const LOG_OSC_IN: &str = "Record OSC messages received";
-pub const LOG_OSC_OUT: &str = "Record OSC messages Network cues send";
 
 /// A passcode row's Delete button.
 pub fn delete_passcode(passcode: &str) -> String {
