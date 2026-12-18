@@ -3,18 +3,31 @@
 //! The cues that are playing, with a pause and a panic button for each.
 
 use eframe::egui::{
-    FontId, Rect, RichText, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, FontId, Label, Rect, RichText, Role, ScrollArea, Sense, Ui, UiBuilder, Vec2, WidgetInfo,
+    pos2, vec2,
 };
 use openlab_core::protocol::{TransportAction, WireCueState};
-use openlab_core::{Cue, CueId, CueKind};
+use openlab_core::{Cue, CueColor, CueId};
 
 use crate::store::{Store, is_active};
-use crate::ui::cue_list::{clipped, state_mark};
-use crate::ui::icons::{self, Icon};
+use crate::ui::controls::{self, Bezel};
+use crate::ui::cue_list::clipped;
+use crate::ui::theme;
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
 
-const ROW: f32 = 52.0;
+/// A row's height; the cue's colour down its left edge; its buttons, their inset and the room
+/// beside them.
+const ROW: f32 = 64.0;
+const STRIPE: f32 = 4.0;
+const BUTTON: Vec2 = vec2(22.0, 21.0);
+const INSET: f32 = 14.0;
+const SPACING: f32 = 6.0;
+/// The name, times and bar, stacked one point apart and centred in the row.
+const TITLE: f32 = 16.0;
+const TIMES: f32 = 14.0;
+const BAR: f32 = 4.0;
+const STACK: f32 = TITLE + 1.0 + TIMES + 1.0 + BAR;
 
 /// Every active or loaded cue but the groups that only hold others, oldest first, or newest first
 /// where the workspace says so.
@@ -43,52 +56,104 @@ pub fn cues(store: &Store) -> Vec<CueId> {
     found.into_iter().map(|(_, id)| id).collect()
 }
 
-pub fn show(ui: &mut Ui, view: &mut View<'_>, active: &[CueId]) {
-    if active.is_empty() {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(strings::NO_ACTIVE).color(view.look.dim));
-        });
-        return;
-    }
+pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, active: &[CueId]) {
+    let look = view.look;
     ScrollArea::vertical()
+        .id_salt("sidebar-active")
         .auto_shrink(false)
-        .show_rows(ui, ROW, active.len(), |ui, range| {
+        .show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for id in active.get(range).unwrap_or_default() {
-                if let Some(cue) = view.doc.store.cue(*id) {
-                    row(ui, view, cue);
+            #[allow(clippy::cast_precision_loss)]
+            let content = (active.len() as f32 * ROW).max(viewport.height());
+            let (whole, _) = ui.allocate_exact_size(vec2(area.width(), content), Sense::hover());
+            // The rows' bands run on to the foot of the tab, as a table's do.
+            let mut y = whole.top();
+            let mut at = 0usize;
+            while y < whole.bottom() {
+                if !at.is_multiple_of(2) {
+                    let band = Rect::from_min_size(pos2(whole.left(), y), vec2(whole.width(), ROW));
+                    ui.painter().rect_filled(band, 0.0, look.row_alt);
+                }
+                y += ROW;
+                at += 1;
+            }
+            for (i, id) in active.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let rect = Rect::from_min_size(
+                    pos2(whole.left(), whole.top() + i as f32 * ROW),
+                    vec2(whole.width(), ROW),
+                );
+                if ui.is_rect_visible(rect)
+                    && let Some(cue) = view.doc.store.cue(*id)
+                {
+                    row(ui, view, cue, rect);
                 }
             }
         });
+    if active.is_empty() {
+        let note = Rect::from_center_size(area.center(), vec2(area.width() - 24.0, 60.0));
+        ui.put(
+            note,
+            Label::new(
+                RichText::new(strings::NO_ACTIVE_CUES)
+                    .size(13.0)
+                    .color(look.dim),
+            )
+            .wrap()
+            .halign(egui::Align::Center),
+        );
+    }
 }
 
-fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+/// A row: the cue's colour at its left edge, Pause or Resume, the cue's number and name over its
+/// times and a bar of how far it is, and Panic at the right.
+fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     let look = view.look;
     let store = &view.doc.store;
     let run = store.state(cue.id);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("active", cue.id.0)),
+        Sense::click(),
+    );
     let title = cues::title(store, cue);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &title));
     let painter = ui.painter().clone();
-    let mark = Rect::from_center_size(
-        pos2(rect.left() + 18.0, rect.top() + 16.0),
-        vec2(14.0, 14.0),
-    );
-    if let Some((icon, colour)) = state_mark(run.state, &look) {
-        icons::draw(&painter, mark, icon, colour);
+    let colour = if store.played.contains(&cue.id) && cue.second_color != CueColor::None {
+        cue.second_color
+    } else {
+        cue.color
+    };
+    if let Some(tint) = theme::cue_colour(colour) {
+        painter.rect_filled(
+            Rect::from_min_size(rect.min, vec2(STRIPE, rect.height())),
+            0.0,
+            tint,
+        );
     }
-    let buttons = 64.0;
-    let words = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.top() + 4.0),
-        pos2(rect.right() - buttons, rect.top() + 26.0),
+    let pause = Rect::from_center_size(
+        pos2(rect.left() + INSET + BUTTON.x / 2.0, rect.center().y),
+        BUTTON,
     );
+    let panic = Rect::from_center_size(
+        pos2(rect.right() - INSET - BUTTON.x / 2.0, rect.center().y),
+        BUTTON,
+    );
+    let text = Rect::from_x_y_ranges(
+        (pause.right() + SPACING)..=(panic.left() - SPACING),
+        rect.y_range(),
+    );
+    let top = rect.center().y - STACK / 2.0;
+    let name = match cue.number.as_deref().filter(|n| !n.is_empty()) {
+        Some(number) => format!("{number}  {}", cues::name(store, cue)),
+        None => cues::name(store, cue).into_owned(),
+    };
     clipped(
         &painter,
-        words,
+        Rect::from_x_y_ranges(text.x_range(), top..=(top + TITLE)),
         0.0,
-        &title,
-        &FontId::proportional(13.5),
+        &name,
+        &FontId::proportional(13.0),
         look.text,
     );
 
@@ -98,65 +163,82 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         (None, Some(p), _) => (p.elapsed, p.remaining),
         _ => (0.0, None),
     };
-    let times = strings::elapsed(
+    let held = matches!(run.state, WireCueState::Paused | WireCueState::Stopping);
+    let times = strings::active_times(
         &times::running(elapsed),
         remaining.map(times::running).as_deref(),
     );
-    let under = words.translate(vec2(0.0, 20.0));
+    let times = if held {
+        format!("{}  {times}", strings::state(run.state))
+    } else {
+        times
+    };
+    let under = top + TITLE + 1.0;
     clipped(
         &painter,
-        under,
+        Rect::from_x_y_ranges(text.x_range(), under..=(under + TIMES)),
         0.0,
         &times,
-        &FontId::proportional(12.0),
+        &FontId::monospace(11.0),
         look.dim,
     );
+    let bar = Rect::from_x_y_ranges(
+        text.x_range(),
+        (under + TIMES + 1.0)..=(under + TIMES + 1.0 + BAR),
+    );
+    painter.rect_filled(bar, BAR / 2.0, controls::tone(&look, 0.1));
     if let Some(left) = remaining
         && elapsed + left > 0.0
     {
         #[allow(clippy::cast_possible_truncation)]
         let part = (elapsed / (elapsed + left)).clamp(0.0, 1.0) as f32;
-        let bar = Rect::from_min_size(
-            pos2(rect.left(), rect.bottom() - 3.0),
-            vec2(rect.width() * part, 2.0),
-        );
-        painter.rect_filled(bar, 0.0, look.green);
+        let done = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
+        if done.width() >= 1.0 {
+            let fill = if run.state == WireCueState::Paused {
+                look.caution
+            } else {
+                look.green
+            };
+            painter.rect_filled(done, 0.0, fill);
+        }
     }
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0, look.line),
-    );
 
     let paused = run.state == WireCueState::Paused;
-    let button =
-        |x: f32| Rect::from_center_size(pos2(rect.right() - x, rect.center().y), vec2(26.0, 26.0));
-    let (icon, name, action) = if paused {
+    let (drawing, name, action) = if paused {
         (
-            Icon::Running,
+            "state-running",
             strings::RESUME,
             TransportAction::Resume { cue: cue.id },
         )
     } else {
         (
-            Icon::Paused,
+            "state-paused",
             strings::PAUSE,
             TransportAction::Pause { cue: cue.id },
         )
     };
-    let press = |ui: &mut Ui, at: Rect, icon: Icon, name: &str| {
+    let press = |ui: &mut Ui, at: Rect, drawing: &'static str, name: &str, enabled: bool| {
         let said = format!("{name}: {title}");
-        let mut over = ui.new_child(UiBuilder::new().max_rect(at));
-        icons::button(&mut over, icon, at.size(), &said, false).clicked()
+        ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                controls::Button::icon(drawing, &said)
+                    .bezel(Bezel::Textured)
+                    .width(at.width())
+                    .height(at.height())
+                    .show(ui)
+                    .on_hover_text(name)
+                    .clicked()
+            })
+            .inner
+        })
+        .inner
     };
-    // A group's own children are paused through it; a cue with nothing to pause has no button.
-    let pausable = run.state != WireCueState::Stopping
-        && run.state != WireCueState::Loaded
-        && !matches!(cue.kind, CueKind::Memo);
-    if pausable && press(ui, button(48.0), icon, name) {
+    // A cue on its way out has nothing to pause.
+    let pausable = run.state != WireCueState::Stopping;
+    if press(ui, pause, drawing, name, pausable) {
         view.out.push(Do::Transport(vec![action]));
     }
-    if press(ui, button(18.0), Icon::Stop, strings::PANIC_CUE) {
+    if press(ui, panic, "active-cue-panic", strings::PANIC_CUE, true) {
         view.out.push(Do::Transport(vec![TransportAction::PanicCue {
             cue: cue.id,
         }]));

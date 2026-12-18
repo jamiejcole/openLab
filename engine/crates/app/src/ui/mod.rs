@@ -17,6 +17,7 @@ pub mod inspector;
 pub mod keys;
 mod launcher;
 mod leave;
+pub mod list_window;
 mod log;
 mod masthead;
 mod matrix;

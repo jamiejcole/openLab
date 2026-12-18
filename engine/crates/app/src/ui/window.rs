@@ -87,6 +87,13 @@ pub struct Window {
     pub editing: Option<CellEdit>,
     pub layout: Layout,
     pub sidebar_tab: SidebarTab,
+    /// The lists open in windows of their own, and the number the next takes.
+    pub list_windows: Vec<super::list_window::ListWindow>,
+    list_windows_made: u64,
+    /// The list being drawn is a list window's: what acts on the selection is left out.
+    pub in_list_window: bool,
+    /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
+    pub sidebar_open: std::collections::HashSet<CueListId>,
     pub inspector: inspector::State,
     /// Whole-value edits sent and not answered yet: later edits build on them.
     pub sent: super::sent::Sent,
@@ -157,6 +164,10 @@ impl Window {
             editing: None,
             layout,
             sidebar_tab: SidebarTab::default(),
+            sidebar_open: std::collections::HashSet::new(),
+            list_windows: Vec::new(),
+            list_windows_made: 0,
+            in_list_window: false,
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.
@@ -296,6 +307,15 @@ impl Window {
         }
     }
 
+    /// Opens `list` in a window of its own, beside any already open.
+    pub fn open_list_window(&mut self, list: CueListId) {
+        self.list_windows_made += 1;
+        self.list_windows.push(super::list_window::ListWindow::new(
+            self.list_windows_made,
+            list,
+        ));
+    }
+
     pub fn show_list(&mut self, list: CueListId) {
         if list != self.list {
             self.list = list;
@@ -432,6 +452,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .default_size(SIDEBAR_WIDTH.min(most))
             .size_range(SIDEBAR_LEAST..=most)
             .frame(plain)
+            .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
     if view.win.layout.masthead {
@@ -479,6 +500,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::preferences::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
+    super::list_window::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {

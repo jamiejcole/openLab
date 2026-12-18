@@ -314,6 +314,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             }
         }
         if count == 0 {
+            // A list window has no toolbar to add from, so it says where to add instead.
+            let empty = if view.win.in_list_window {
+                strings::LIST_WINDOW_EMPTY
+            } else {
+                strings::LIST_EMPTY
+            };
             // The Mac's message sits in the second band, across the list.
             let band = Rect::from_x_y_ranges(
                 view_rect.x_range(),
@@ -322,7 +328,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             ui.put(
                 band,
                 egui::Label::new(
-                    egui::RichText::new(strings::LIST_EMPTY)
+                    egui::RichText::new(empty)
                         .size(font_size(size))
                         .color(look.text),
                 )
@@ -1383,9 +1389,16 @@ fn press(
         && response.clicked()
         && !modifiers.any()
     {
-        view.act(Action::CycleContinue);
+        if view.win.in_list_window {
+            super::list_window::cycle_continue(view, cue.id);
+        } else {
+            view.act(Action::CycleContinue);
+        }
     }
-    response.context_menu(|ui| row_menu(ui, view, editable));
+    // The row's menu acts on the workspace window's selection, so a list window has none.
+    if !view.win.in_list_window {
+        response.context_menu(|ui| row_menu(ui, view, editable));
+    }
 }
 
 use super::window::Window;

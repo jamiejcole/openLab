@@ -1703,3 +1703,46 @@ pub fn copy_failure(
 pub fn copy_more(count: u64) -> String {
     format!("and {count} more (see the log)")
 }
+
+pub fn active_count_tab(count: usize) -> String {
+    if count == 1 {
+        "1 Active Cue".to_owned()
+    } else {
+        format!("{count} Active Cues")
+    }
+}
+
+/// An active cue's times: gone, and left where the end is known.
+pub fn active_times(gone: &str, left: Option<&str>) -> String {
+    match left {
+        Some(left) => format!("{gone}  -{left}"),
+        None => gone.to_owned(),
+    }
+}
+
+pub const NO_ACTIVE_CUES: &str = "No cues are running. Press GO to start one.";
+
+pub fn lists_tab(count: usize) -> String {
+    if count == 1 {
+        "1 Cue List".to_owned()
+    } else {
+        format!("{count} Cue Lists")
+    }
+}
+
+pub const PANIC_ALL: &str = "Panic All";
+pub const OPEN_IN_WINDOW: &str = "Open in New Window";
+
+pub fn sidebar_open_list(list: &str) -> String {
+    format!("Show the cues of {list}")
+}
+
+/// The words a list window's footer shows while the workspace is in Show Mode.
+pub const LIST_WINDOW_SHOW_MODE: &str = "SHOW MODE";
+pub const LIST_WINDOW_PICKER: &str = "Cue list shown in this window";
+pub const LIST_WINDOW_EMPTY: &str =
+    "This cue list is empty. Add cues in the workspace window, or drop audio or video files here.";
+
+pub fn list_window_title(workspace: &str, list: &str) -> String {
+    format!("{workspace} \u{2014} {list}")
+}

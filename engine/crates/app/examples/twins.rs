@@ -190,7 +190,7 @@ impl<'a> Run<'a> {
         let chord = match action {
             Action::LoadToTime => Some((Modifiers::COMMAND, Key::T)),
             Action::ToggleInspector => Some((Modifiers::COMMAND, Key::I)),
-            Action::ToggleToolbar => Some((Modifiers::COMMAND, Key::K)),
+            Action::ToggleToolbox => Some((Modifiers::COMMAND, Key::K)),
             Action::ToggleSidebar => Some((Modifiers::COMMAND, Key::L)),
             Action::Warnings => Some((Modifiers::COMMAND, Key::B)),
             Action::Settings => Some((Modifiers::COMMAND, Key::Comma)),
@@ -400,7 +400,23 @@ impl<'a> Run<'a> {
         match id {
             "toggle-sidebar" => self.act(Action::ToggleSidebar),
             "toggle-inspector" => self.act(Action::ToggleInspector),
-            "toggle-masthead" => self.act(Action::ToggleToolbar),
+            "toggle-masthead" => self.act(Action::ToggleMasthead),
+            "toggle-toolbox" => self.act(Action::ToggleToolbox),
+            "cue-list-disclosure" => {
+                let list = self
+                    .s
+                    .store()
+                    .workspace()
+                    .cue_lists
+                    .first()
+                    .map(|l| l.name.clone());
+                let name = strings::sidebar_open_list(&list.unwrap_or_default());
+                if self.click_first(&name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the sidebar's lists are not drawn");
+                }
+            }
             "mode-switch" => {
                 let name = if x < 0.5 {
                     strings::action(Action::EditMode)
@@ -411,16 +427,23 @@ impl<'a> Run<'a> {
                 self.note(format!("click {name}"));
             }
             "sidebar-tabs" => {
-                let name = if x < 0.5 {
-                    strings::action(Action::ShowLists)
-                } else {
-                    strings::action(Action::ShowActive)
-                };
-                let at = self.s.h.query_all_by_label_contains(name).next();
-                match at.map(|n| n.rect().center()) {
+                // The tabs are named by their counts: "1 Cue List", "3 Active Cues".
+                let part = if x < 0.5 { "Cue List" } else { "Active Cue" };
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label_contains(part)
+                    .find(|n| {
+                        n.accesskit_node()
+                            .label()
+                            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+                    })
+                    .map(|n| n.rect().center());
+                match at {
                     Some(at) => {
                         self.s.click_at(at, Modifiers::NONE);
-                        self.note(format!("click {name}"));
+                        self.s.settle();
+                        self.note(format!("click the {part} tab"));
                     }
                     None => self.skip(step, "the sidebar is not drawn"),
                 }

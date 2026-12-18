@@ -676,7 +676,7 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     s.click(strings::action(
         openlab_app::ui::actions::Action::ToggleSidebar,
     ));
-    s.click(&strings::active_tab(1));
+    s.click(&strings::active_count_tab(1));
     assert!(s.shows(strings::PANIC_CUE));
     s.click(&format!("{}: 1 \u{b7} cue 1", strings::PAUSE));
     s.settle();
@@ -684,9 +684,9 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     s.click(&format!("{}: 1 \u{b7} cue 1", strings::PANIC_CUE));
     s.advance(10.0);
     assert!(!s.store().is_playing());
-    s.until("none is left", |s| s.shows(strings::NO_ACTIVE));
+    s.until("none is left", |s| s.shows(strings::NO_ACTIVE_CUES));
 
-    s.click(&strings::active_tab(0).replace("Active Cues", "Cue Lists"));
+    s.click(&strings::lists_tab(1));
     s.click(strings::NEW_LIST);
     s.settle();
     s.until("a second list", |s| {
@@ -977,4 +977,227 @@ fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows()
         ((grown_height - grown_basics.top()) - (height - basics.top())).abs() < 1.0,
         "the inspector keeps its height"
     );
+}
+
+fn key_of(s: &Screen) -> openlab_app::client::DocKey {
+    s.window().key
+}
+
+/// Every place a name is drawn, top to bottom.
+fn all_at(s: &Screen, name: &str) -> Vec<eframe::egui::Rect> {
+    let mut found: Vec<_> = s.h.query_all_by_label(name).map(|n| n.rect()).collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    found
+}
+
+/// The footer's GO-area button hides the GO area and the cue toolbar with it, Ctrl+K shows the
+/// toolbox at the list's left, and both are kept with the show: opened again, it looks as left.
+#[test]
+fn the_go_area_and_the_toolbox_hide_and_show_and_are_kept_with_the_show() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    let audio = strings::kind("audio");
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+    assert_eq!(all_at(&s, audio).len(), 1, "the cue toolbar, no toolbox");
+
+    // Kept with a saved show: what is shown is remembered for its file.
+    let file = s.dir.path().join("kept.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.click(strings::action(Action::ToggleMasthead));
+    assert!(
+        !s.shows(strings::NOTHING_STANDING_BY),
+        "the GO area is hidden"
+    );
+    assert!(all_at(&s, audio).is_empty(), "the cue toolbar goes with it");
+
+    s.key(CTRL, Key::K);
+    let toolbox = all_at(&s, audio);
+    assert_eq!(toolbox.len(), 1, "the toolbox");
+    assert!(
+        toolbox[0].left() < 20.0,
+        "at the window's left: {:?}",
+        toolbox[0]
+    );
+
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.click("kept.openlab");
+    s.until("it is open again", |s| !s.h.state().windows().is_empty());
+    s.settle();
+    assert!(!s.shows(strings::NOTHING_STANDING_BY), "still no GO area");
+    assert_eq!(all_at(&s, audio).len(), 1, "still the toolbox");
+
+    // Shown again, the GO area brings the cue toolbar back.
+    s.click(strings::action(Action::ToggleMasthead));
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+    assert_eq!(
+        all_at(&s, audio).len(),
+        2,
+        "the cue toolbar and the toolbox"
+    );
+    s.key(CTRL, Key::K);
+    assert_eq!(all_at(&s, audio).len(), 1, "Ctrl+K hides the toolbox");
+}
+
+/// A double click on one of the toolbox's types adds a cue of it after the selection.
+#[test]
+fn a_double_click_in_the_toolbox_adds_that_cue() {
+    let mut s = Screen::workspace();
+    s.key(CTRL, Key::K);
+    let audio = strings::kind("audio");
+    let at = *all_at(&s, audio).last().unwrap();
+    s.double_click_at(at.center());
+    s.until("an audio cue", |s| s.row_names().len() == 1);
+    assert_eq!(s.selected().len(), 1);
+    // Show Mode adds nothing.
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.double_click_at(at.center());
+    s.settle();
+    assert_eq!(s.row_names().len(), 1);
+}
+
+/// The sidebar's transport buttons pause, resume and panic every cue; its Cue Lists tab opens a
+/// list to show its cues, and a click on one selects it in the list.
+#[test]
+fn the_sidebars_transport_buttons_and_its_list_of_cues_act_on_the_workspace() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let resume = strings::action(Action::ResumeAll);
+    let pause = strings::action(Action::PauseAll);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    s.click(pause);
+    s.until("paused", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Paused
+    });
+    s.click(resume);
+    s.until("running", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+    // With nothing held, Resume All does nothing.
+    s.click(resume);
+    s.settle();
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.click(strings::PANIC_ALL);
+    s.advance(10.0);
+    assert!(!s.store().is_playing());
+
+    let list = s.store().workspace().cue_lists[0].name.clone();
+    // The first cue: the second stands by, so the GO area shows its name too.
+    let first = s.window().rows.all()[0].cue;
+    let title = openlab_app::cues::title(s.store(), s.store().cue(first).unwrap());
+    assert_eq!(
+        all_at(&s, &title).len(),
+        1,
+        "the list is closed in the sidebar"
+    );
+    let before = all_at(&s, &title).len();
+    s.click(&strings::sidebar_open_list(&list));
+    let rows = all_at(&s, &title);
+    assert_eq!(rows.len(), before + 1, "its cues are shown under it");
+    // The sidebar is the window's right part.
+    let in_sidebar = rows
+        .into_iter()
+        .find(|r| r.left() > 900.0 && r.height() > 15.0)
+        .unwrap();
+    s.click_at(in_sidebar.center(), NONE);
+    s.settle();
+    assert_eq!(s.selected(), std::slice::from_ref(&title));
+    let before = all_at(&s, &title).len();
+    s.click(&strings::sidebar_open_list(&list));
+    assert_eq!(all_at(&s, &title).len(), before - 1, "closed again");
+}
+
+/// Open in New Window shows the list in a window of its own, with its own selection: a click
+/// there leaves the workspace window's alone. Closing the list closes it.
+#[test]
+fn a_list_opened_in_a_new_window_keeps_its_own_selection() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0]);
+    let first = s.window().rows.all()[0].cue;
+    let second = s.window().rows.all()[1].cue;
+    let title = |s: &Screen, id| openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    let (one, two) = (title(&s, first), title(&s, second));
+    s.click_at(s.row(&one).center(), NONE);
+    s.settle();
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+    let list = s.store().workspace().cue_lists[0].name.clone();
+    let name =
+        s.h.state()
+            .client
+            .doc(key_of(&s))
+            .unwrap()
+            .name()
+            .to_owned();
+    assert!(s.shows(&strings::list_window_title(&name, &list)));
+    let rows = all_at(&s, &two);
+    assert_eq!(rows.len(), 2, "the list is in both windows");
+    let in_window = rows[1];
+    s.click_at(in_window.center(), NONE);
+    s.settle();
+    assert!(s.window().list_windows[0].selection().contains(second));
+    // The list's playhead is the workspace's: the workspace window's selection follows it there.
+    s.until("the playhead", |s| {
+        s.store().playhead(s.window().list) == Some(second)
+    });
+    // A choice in the workspace window leaves the list window's alone.
+    // At the row's left, which the list window, open over the list, does not cover.
+    let main_one = all_at(&s, &one)[0];
+    s.click_at(pos2(main_one.left() + 100.0, main_one.center().y), NONE);
+    s.settle();
+    assert_eq!(s.selected(), [one]);
+    let kept = s.window().list_windows[0].selection();
+    assert!(kept.contains(second) && !kept.contains(first));
+
+    // Deleting the list it shows closes it.
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    let key = s.window().key;
+    let id = s.store().workspace().cue_lists[0].id;
+    let client = &mut s.h.state_mut().client;
+    client.edit(
+        key,
+        Command::AddCueList {
+            index: 1,
+            id: other,
+            name: "Other".into(),
+        },
+        None,
+    );
+    s.settle();
+    let client = &mut s.h.state_mut().client;
+    client.edit(key, Command::RemoveCueList { id }, None);
+    s.until("the list is gone", |s| {
+        s.store().workspace().cue_lists.len() == 1
+    });
+    s.settle();
+    assert!(s.window().list_windows.is_empty());
+}
+
+/// Copying media into the show folder on demand ends with a line in the footer saying how many
+/// were copied.
+#[test]
+fn a_copy_into_the_show_folder_is_reported_in_the_footer() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    let outside = s.dir.path().join("elsewhere");
+    std::fs::create_dir(&outside).unwrap();
+    let file = outside.join("storm.wav");
+    wav(&file, 1.0);
+    s.drop_files(std::slice::from_ref(&file));
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let show = s.dir.path().join("show");
+    std::fs::create_dir(&show).unwrap();
+    s.picks.borrow_mut().push_back(show.join("show.openlab"));
+    s.key(CTRL | SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+    s.menu("Tools", strings::action(Action::CopyMedia));
+    s.until("the notice", |s| s.shows(&strings::copy_notice(1, 0, 0)));
 }
