@@ -267,7 +267,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         &id,
         id_width.min(column),
         look.label,
-        "status-info-id",
+        titles[1],
     );
     let copy_rect = Rect::from_min_size(pos2(value_x + id_width + GAP, y), copy_size);
     if ui
@@ -281,7 +281,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     // The file, cut in its middle to the values' width.
     title(y, titles[2]);
     let shown = middle_cut(ui, &file, column - 2.0 * controls::LABEL_INSET);
-    put_label(ui, pos2(value_x, y), &shown, column, look.label, &file);
+    put_label(ui, pos2(value_x, y), &shown, column, look.label, titles[2]);
     y += line + 12.0;
     let note = painter.layout(
         strings::STATUS_ID_NOTE.to_owned(),
@@ -296,14 +296,14 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     );
 }
 
-/// A one-line label at `at`, `width` wide, cut at its tail, named `name` for screen readers.
+/// A one-line value at `at`, `width` wide, cut at its tail, read out after its row's title.
 fn put_label(ui: &mut Ui, at: Pos2, text: &str, width: f32, colour: Color32, name: &str) {
     let rect = Rect::from_min_size(at, vec2(width, Size::Regular.line()));
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
         let response =
             controls::label(ui, text, controls::font(Size::Regular), colour, Some(width));
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {text}"))
+            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name} {text}"))
         });
     });
 }

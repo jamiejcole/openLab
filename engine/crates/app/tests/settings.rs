@@ -1183,3 +1183,123 @@ fn midi_overrides() {
 fn common_set(n: u128, property: CueProperty) -> Command {
     openlab_app::cues::set(cue_id(n), property)
 }
+
+const CTRL_SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..CTRL
+};
+
+/// The Warnings page's row whose words hold `words`, by its place.
+fn warning_row(s: &Screen, words: &str) -> Option<eframe::egui::Rect> {
+    s.h.query_all_by_label_contains(words)
+        .find(|n| n.accesskit_node().role() == Role::Row)
+        .map(|n| n.rect())
+}
+
+/// A cue with no file is listed on the status window's Warnings page, which Workspace Status
+/// opens; choosing the row selects the cue; Hide takes it off the list until Show hidden.
+#[test]
+fn workspace_status_lists_a_broken_cue_and_hides_it() {
+    let mut s = Screen::workspace();
+    s.menu(strings::MENU_CUES, strings::action(Action::Add("audio")));
+    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    s.until("two cues", |s| {
+        s.store().workspace().cue_lists[0].cues.len() == 2
+    });
+    let audio = s.store().workspace().cue_lists[0].cues[0].clone();
+    let audio_title = openlab_app::cues::title(s.store(), &audio);
+    s.key(CTRL_SHIFT, Key::W);
+    s.until("the status window", |s| s.window().warnings_open);
+    assert!(s.shows("Workspace Status: "));
+    assert!(s.shows(strings::WARNINGS_ONE));
+    let no_file = "No file is chosen";
+    let row = warning_row(&s, no_file).expect("the broken cue's row");
+    assert_ne!(s.selected(), [audio_title.clone()]);
+    s.click_at(row.center(), NONE);
+    s.settle();
+    assert_eq!(s.selected(), [audio_title]);
+    // View > Warnings with the window open keeps it open, on its Warnings page.
+    s.key(CTRL, Key::B);
+    s.settle();
+    assert!(s.window().warnings_open);
+
+    s.click(strings::WARNINGS_HIDE);
+    s.settle();
+    assert!(s.shows("1 warning (1 hidden)"));
+    assert!(warning_row(&s, no_file).is_none());
+    s.click(strings::WARNINGS_SHOW_HIDDEN);
+    s.settle();
+    assert!(warning_row(&s, no_file).is_some());
+}
+
+/// The Logs page lists the engine's records; a search that matches none says so, and Empty
+/// Log empties the page.
+#[test]
+fn the_logs_page_searches_and_empties() {
+    let mut s = Screen::workspace();
+    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    s.key(CTRL_SHIFT, Key::W);
+    s.click(strings::STATUS_LOGS);
+    s.until("a record", |s| !s.store().log.is_empty());
+    s.settle();
+    assert!(!s.shows(strings::LOG_EMPTY));
+    assert!(!s.shows(strings::LOG_EMPTY_FILTERED));
+    s.click(strings::LOG_SEARCH);
+    s.type_text("no record says this");
+    s.settle();
+    assert!(s.shows(strings::LOG_EMPTY_FILTERED));
+    for _ in 0.."no record says this".len() {
+        s.key(NONE, Key::Backspace);
+    }
+    s.settle();
+    assert!(!s.shows(strings::LOG_EMPTY_FILTERED));
+    s.click(strings::LOG_CLEAR);
+    s.settle();
+    assert!(s.shows(strings::LOG_EMPTY));
+    // The engine's records are kept: only the page was emptied.
+    assert!(!s.store().log.is_empty());
+}
+
+/// The Info page names the workspace, its id with Copy, and says it has no file yet.
+#[test]
+fn the_info_page_shows_and_copies_the_workspace_id() {
+    let mut s = Screen::workspace();
+    s.key(CTRL_SHIFT, Key::W);
+    s.click(strings::STATUS_INFO);
+    s.settle();
+    let id = s.store().workspace().id.to_string().to_uppercase();
+    assert!(s.shows(&format!("{} {id}", strings::STATUS_ID)));
+    assert!(s.shows(&format!(
+        "{} {}",
+        strings::STATUS_FILE,
+        strings::STATUS_NOT_SAVED
+    )));
+    // One event a frame: the harness keeps only the last event's output, where the copy is.
+    let at = s.at(strings::STATUS_COPY).center();
+    s.h.event(eframe::egui::Event::PointerMoved(at));
+    s.frame();
+    for pressed in [true, false] {
+        s.h.event(eframe::egui::Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    assert_eq!(s.clipboard, id);
+}
+
+/// About openLab opens a window with the app's name, version and licence; Esc closes it.
+#[test]
+fn about_opens_from_the_tools_menu_and_esc_closes_it() {
+    let mut s = Screen::workspace();
+    s.menu(words::MENU_TOOLS, strings::action(Action::About));
+    s.until("the About window", |s| s.window().about_open);
+    assert!(s.shows(strings::ABOUT_DESCRIPTION));
+    assert!(s.shows(&strings::about_version(env!("CARGO_PKG_VERSION"))));
+    assert!(s.shows(strings::ABOUT_LICENCE));
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert!(!s.window().about_open);
+}
