@@ -187,23 +187,41 @@ fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
-    let at =
-        s.h.get_by_role_and_label(Role::TextInput, words::NEW_PASSCODE)
-            .rect();
-    s.click_at(at.center(), NONE);
-    s.type_text("24680");
-    s.click(words::ADD_PASSCODE);
+    // New Passcode adds four digits no row has, with every right.
+    s.click(words::NEW_PASSCODE);
     s.settle();
     assert_eq!(access(&s).passcodes.len(), before + 1);
-    assert!(s.shows("24680"));
-    assert_eq!(access(&s).entry("24680").unwrap().rights, OscRights::ALL);
+    let added = access(&s).passcodes[before].clone();
+    assert!(added.passcode.len() == 4 && added.passcode.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(added.rights, OscRights::ALL);
+
+    // Its code typed over keeps its place and rights; anything but four digits is said and
+    // changes nothing.
+    let field = words::row_field(words::PASSCODE, before);
+    typed(&mut s, &field, "24680");
+    assert!(s.shows(words::PASSCODE_INVALID));
+    assert_eq!(access(&s).passcodes[before].passcode, added.passcode);
+    typed(&mut s, &field, "2468");
+    assert_eq!(access(&s).passcodes[before].passcode, "2468");
+    assert_eq!(access(&s).entry("2468").unwrap().rights, OscRights::ALL);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(access(&s).passcodes[before].passcode, added.passcode);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(access(&s).passcodes[before].passcode, "2468");
 
     // Without View there is neither Edit nor Control.
-    let view = format!("{} 24680", words::RIGHT_VIEW);
+    let view = format!("{} 2468", words::RIGHT_VIEW);
     let at = s.h.get_by_role_and_label(Role::CheckBox, &view).rect();
     s.click_at(at.center(), NONE);
     s.settle();
-    assert_eq!(access(&s).entry("24680").unwrap().rights, OscRights::NONE);
+    assert_eq!(access(&s).entry("2468").unwrap().rights, OscRights::NONE);
+
+    // Delete takes the row out.
+    s.click(&words::delete_passcode("2468"));
+    s.settle();
+    assert!(access(&s).entry("2468").is_none());
 
     // A port outside 1 to 65535 is said, and the old one stays.
     let port = s.store().workspace().settings.osc_port;

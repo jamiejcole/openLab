@@ -166,7 +166,6 @@ pub struct State {
     pub stage: Option<StageId>,
     region: Option<RegionId>,
     template: Option<&'static str>,
-    new_passcode: String,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
     pub osc_state: Option<OscState>,
@@ -200,9 +199,13 @@ pub struct Machine {
 /// The OSC port as the engine has it open, or why not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OscState {
+    /// False when the engine runs no OSC: every field below is then unknown.
+    pub running: bool,
     pub port: u16,
     pub open: bool,
     pub error: Option<String>,
+    /// The plain-text port beside it, when the engine has one for the workspace.
+    pub text: Option<openlab_core::protocol::OscTextState>,
 }
 
 impl State {
@@ -504,14 +507,25 @@ fn ask_for(view: &mut View<'_>, page: Page) {
                     window.settings.osc_state = Some(match answer {
                         Ok(body) => match body.data {
                             Some(ResultData::Osc {
-                                port, open, error, ..
-                            }) => OscState { port, open, error },
+                                port,
+                                open,
+                                error,
+                                text,
+                            }) => OscState {
+                                running: true,
+                                port,
+                                open,
+                                error,
+                                text,
+                            },
                             _ => return,
                         },
                         Err(_) => OscState {
+                            running: false,
                             port,
                             open: false,
-                            error: Some(words::OSC_NOT_RUNNING.to_owned()),
+                            error: None,
+                            text: None,
                         },
                     });
                 }),

@@ -156,28 +156,56 @@ pub fn osc_address(problem: OscAddressProblem) -> String {
 
 // OSC Access
 pub const OSC_ENABLED: &str = "Allow OSC control of this workspace";
-pub const OSC_PORT: &str = "OSC port";
+pub const OSC_PORT: &str = "Listening port";
 pub const OSC_TEXT_PORT: &str = "Plain-text port";
-pub const OSC_ACCESS: &str = "Who may do what";
 pub const PASSCODE: &str = "Passcode";
-pub const NO_PASSCODE: &str = "Without a passcode";
+pub const NO_PASSCODE: &str = "No passcode";
 pub const RIGHT_VIEW: &str = "View";
 pub const RIGHT_EDIT: &str = "Edit";
 pub const RIGHT_CONTROL: &str = "Control";
-pub const NEW_PASSCODE: &str = "New passcode";
-pub const ADD_PASSCODE: &str = "Add";
+pub const COL_DELETE: &str = "Delete";
+pub const NEW_PASSCODE: &str = "New Passcode";
 pub const PASSCODE_NOTE: &str =
-    "A passcode is 1 to 32 digits. Edit and Control include View; at most 16 passcodes.";
-pub const OSC_NOT_RUNNING: &str = "OSC is not running in the engine";
+    "What an OSC client may do depends on the passcode it connects with.";
+pub const PASSCODES_FULL: &str = "The table is full: it holds at most 16 passcodes.";
+pub const PASSCODE_INVALID: &str = "A passcode is four digits.";
+pub const PASSCODE_TAKEN: &str = "That passcode is already in the table.";
+pub const OSC_NOT_RUNNING: &str = "OSC is not running in this engine.";
 pub const OSC_LOG: &str = "Show log";
 pub const LOG_OSC_IN: &str = "Record OSC messages received";
 pub const LOG_OSC_OUT: &str = "Record OSC messages Network cues send";
 
-pub fn osc_state(port: u16, open: bool, error: Option<&str>) -> String {
+/// A passcode row's Delete button.
+pub fn delete_passcode(passcode: &str) -> String {
+    format!("Delete passcode {passcode}")
+}
+
+/// How the workspace's OSC port is, as one line.
+pub fn osc_state(port: u16, open: bool, error: Option<&str>, allowed: bool) -> String {
     match (open, error) {
-        (true, _) => format!("Listening on port {port}."),
-        (false, Some(why)) => format!("Port {port} could not be opened: {why}"),
-        (false, None) => format!("Not listening on port {port}."),
+        (true, None) if !allowed => format!(
+            "OSC control is off: every message to this workspace is refused. Port {port} is still bound."
+        ),
+        (true, None) => format!("Open: listening on port {port} (UDP and TCP)."),
+        (true, Some(why)) => format!("Port {port} is open, but: {why}"),
+        (false, why) => format!(
+            "Not listening: port {port} could not be opened ({}). The app-wide port 53000 still works.",
+            why.unwrap_or_default()
+        ),
+    }
+}
+
+/// How the workspace's plain-text port is, as one line.
+pub fn osc_text_state(port: u16, open: bool, error: Option<&str>) -> String {
+    if open {
+        format!(
+            "Open: a line of text such as /go sent to UDP port {port} is read as that OSC message."
+        )
+    } else {
+        format!(
+            "Not listening: plain-text port {port} could not be opened ({}). The app-wide port 53535 still works.",
+            error.unwrap_or_default()
+        )
     }
 }
 
@@ -190,6 +218,8 @@ pub const COL_HOST: &str = "Address";
 pub const COL_PORT: &str = "Port";
 pub const COL_PROTOCOL: &str = "Network";
 pub const COL_INTERFACE: &str = "Interface";
+/// An empty interface: the system chooses the connection.
+pub const INTERFACE_AUTOMATIC: &str = "Automatic";
 
 pub fn protocol(protocol: NetworkProtocol) -> &'static str {
     match protocol {

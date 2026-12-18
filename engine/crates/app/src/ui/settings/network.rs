@@ -36,9 +36,10 @@ fn semibold(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
-/// The widths of the name, interface and address columns in a list `inner` wide.
-fn columns(inner: f32) -> (f32, f32, f32) {
-    let room = inner - 2.0 * LIST_INSET - (GRIP + PORT + PROTOCOL + DELETE) - 6.0 * COLUMN_GAP;
+/// The widths of the name, interface and address columns in a list `inner` wide, beside a
+/// network column `protocol` wide.
+fn columns(inner: f32, protocol: f32) -> (f32, f32, f32) {
+    let room = inner - 2.0 * LIST_INSET - (GRIP + PORT + protocol + DELETE) - 6.0 * COLUMN_GAP;
     let interface = (room - NAME_LEAST - HOST_LEAST)
         .floor()
         .clamp(INTERFACE_LEAST, INTERFACE_MOST);
@@ -93,8 +94,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let list = Rect::from_min_max(pos2(page.left(), top), pos2(page.left() + width, bottom));
     super::list_border(ui, list);
     let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
-    let (name_w, interface_w, host_w) = columns(list.width() - 2.0);
-    let widths = [GRIP, name_w, PROTOCOL, interface_w, host_w, PORT, DELETE];
+    // The pop-up keeps a regular one's insets, which AppKit narrows in a narrow pop-up, so the
+    // column widens to fit the longest network rather than cut it short.
+    let longest = [NetworkProtocol::Udp, NetworkProtocol::Tcp]
+        .map(|p| controls::text_width(ui, words::protocol(p), Size::Regular).ceil())
+        .into_iter()
+        .fold(0.0, f32::max);
+    let (left, right) = (12.0, 36.0 - 8.0);
+    let protocol_w = PROTOCOL.max(longest + left + right);
+    let (name_w, interface_w, host_w) = columns(list.width() - 2.0, protocol_w);
+    let widths = [GRIP, name_w, protocol_w, interface_w, host_w, PORT, DELETE];
     let mut remove = None;
     let mut moved = None;
     ScrollArea::both()
@@ -239,10 +248,27 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     let mut cell = super::part(ui, *interface_at, clip);
     let shown = patch.interface.clone().unwrap_or_default();
     let name = words::row_field(words::COL_INTERFACE, at);
+    let id = cell.make_persistent_id(&name);
     let state = &mut view.win.settings;
     if let Some(value) = super::text(&mut cell, state, &name, &shown, interface_at.width()) {
         let value = Some(value.trim().to_owned()).filter(|v| !v.is_empty());
         put(view, NetworkPatchProperty::Interface { value });
+    }
+    // Empty is the system's choice, said in the field until typing starts.
+    let typing = matches!(&view.win.settings.draft, Some((d, _)) if *d == id);
+    if shown.is_empty() && !typing {
+        let line = Size::Regular.line();
+        let words_at = Rect::from_min_size(
+            pos2(
+                interface_at.left() + 6.0 - controls::LABEL_INSET,
+                interface_at.center().y - line / 2.0,
+            ),
+            vec2(interface_at.width() - 12.0, line),
+        );
+        let mut cell = super::part(ui, words_at, clip);
+        let font = controls::font(Size::Regular);
+        let colour = view.look.label_dim;
+        controls::label(&mut cell, words::INTERFACE_AUTOMATIC, font, colour, None);
     }
 
     let mut cell = super::part(ui, *host_at, clip);
@@ -278,9 +304,12 @@ mod tests {
     #[test]
     fn the_columns_share_the_room_as_the_macs() {
         // At the least width every shared column keeps its least.
-        assert_eq!(columns(300.0), (NAME_LEAST, INTERFACE_LEAST, HOST_LEAST));
+        assert_eq!(
+            columns(300.0, PROTOCOL),
+            (NAME_LEAST, INTERFACE_LEAST, HOST_LEAST)
+        );
         // With room, the interface stops at its most; the name takes two fifths of the rest.
-        let (name, interface, host) = columns(800.0);
+        let (name, interface, host) = columns(800.0, PROTOCOL);
         assert_eq!(interface, INTERFACE_MOST);
         let room = 800.0 - 16.0 - (GRIP + PORT + PROTOCOL + DELETE) - 36.0 - INTERFACE_MOST;
         assert_eq!(name, (room * 0.4).floor());
