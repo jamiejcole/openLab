@@ -13,7 +13,8 @@ use openlab_core::{
 use super::{note, set};
 use crate::strings::settings as words;
 use crate::ui::theme::Look;
-use crate::ui::window::{View, little};
+use crate::ui::tool_window::{self, Tool, Which};
+use crate::ui::window::View;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -33,7 +34,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     };
     let mut open = true;
-    little(view, words::PATCH_EDITOR, [720.0, 460.0], &mut open).show(ctx, |ui| {
+    let title = words::patch_editor_title(&patch.name);
+    let which = Which::part(Tool::PatchEditor, id.0.as_u128());
+    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
         ui.label(RichText::new(&patch.name).strong());
         ui.horizontal(|ui| {
             for (tab, name) in [

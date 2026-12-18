@@ -31,7 +31,8 @@ use openlab_core::{Command, OscControlAction, PatchId, RegionId, StageId, Transp
 pub(crate) use keys::record as record_key;
 
 use super::actions::Action;
-use super::window::{Do, View, little};
+use super::tool_window::{self, Tool, Which};
+use super::window::{Do, View};
 use crate::client::Answer;
 use crate::strings::{self, settings as words};
 
@@ -190,42 +191,44 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let mut open = true;
-    little(
+    let title = strings::action(Action::Settings).trim_end_matches('.');
+    tool_window::show(
+        ctx,
         view,
-        strings::action(Action::Settings).trim_end_matches('.'),
-        [780.0, 540.0],
+        Which::of(Tool::Settings),
+        title,
         &mut open,
-    )
-    .show(ctx, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(140.0);
-                for page in Page::ALL {
-                    if let Some(heading) = page.heading() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(heading).small().color(view.look.dim));
+        |ui, view| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(140.0);
+                    for page in Page::ALL {
+                        if let Some(heading) = page.heading() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(heading).small().color(view.look.dim));
+                        }
+                        let on = view.win.settings_page == page;
+                        if ui.selectable_label(on, page.name()).clicked() {
+                            view.win.settings_page = page;
+                        }
                     }
-                    let on = view.win.settings_page == page;
-                    if ui.selectable_label(on, page.name()).clicked() {
-                        view.win.settings_page = page;
+                    ui.add_space(12.0);
+                    transfer::buttons(ui, view);
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    if view.win.settings.asked != Some(view.win.settings_page) {
+                        view.win.settings.asked = Some(view.win.settings_page);
+                        view.win.settings.problem = None;
+                        ask_for(view, view.win.settings_page);
                     }
-                }
-                ui.add_space(12.0);
-                transfer::buttons(ui, view);
+                    ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| show(ui, view));
+                });
             });
-            ui.separator();
-            ui.vertical(|ui| {
-                if view.win.settings.asked != Some(view.win.settings_page) {
-                    view.win.settings.asked = Some(view.win.settings_page);
-                    view.win.settings.problem = None;
-                    ask_for(view, view.win.settings_page);
-                }
-                ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| show(ui, view));
-            });
-        });
-    });
+        },
+    );
     view.win.settings_open = open;
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);

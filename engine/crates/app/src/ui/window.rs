@@ -100,6 +100,8 @@ pub struct Window {
     /// The window under its top: where its own little windows stay, so none hides GO or the cue
     /// standing by.
     pub below_go: egui::Rect,
+    /// Where this window's tool windows are, so each opens again where it was left.
+    pub tools: super::tool_window::Frames,
     pub drag: Option<Vec<CueId>>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
@@ -158,6 +160,7 @@ impl Window {
             scroll_to: None,
             scrolled: 0.0,
             below_go: egui::Rect::NOTHING,
+            tools: super::tool_window::Frames::default(),
             drag: None,
             dropped: Vec::new(),
             warnings_open: false,
@@ -457,23 +460,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     }
 }
 
-/// A little window over the list, as the warnings are. `open`: false once it is closed.
-pub fn little<'o>(
-    view: &View<'_>,
-    name: &'static str,
-    size: [f32; 2],
-    open: &'o mut bool,
-) -> egui::Window<'o> {
-    let room = view.win.below_go;
-    egui::Window::new(name)
-        .id(egui::Id::unique((name, view.win.key.0)))
-        .open(open)
-        .collapsible(false)
-        .default_size(size)
-        .default_pos(room.min + (room.size() - size.into()).max(egui::Vec2::ZERO) / 2.0)
-        .constrain_to(room)
-}
-
 /// The window's title.
 pub fn title(doc: &Doc, win: &Window) -> String {
     let list = doc.store.list(win.list).map_or("", |l| l.name.as_str());
@@ -504,7 +490,7 @@ pub const LIST_LEAST_HEIGHT: f32 = 71.0;
 const ABOVE_LIST: f32 = 140.0;
 /// What a monitor keeps around a window's inside: the window's frame and title bar, and the
 /// taskbar. The system does not tell the app its work area, so this is the usual one's.
-const SCREEN_RESERVE: egui::Vec2 = vec2(16.0, 96.0);
+pub(crate) const SCREEN_RESERVE: egui::Vec2 = vec2(16.0, 96.0);
 
 /// Where a new window of inner size `wanted` goes on a monitor of `monitor` points, when it
 /// does not fit there: the largest inner size that does, never under [`MIN_SIZE`], and the

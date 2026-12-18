@@ -36,7 +36,9 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Export and Import write and read the settings file of `docs/file-format.md`; an import is one undoable transaction of what was ticked.
 - Tool windows (Tools menu): Find Missing Files (search a folder, choose among several, relink as one edit), Copy Media, Pre-Show Check, Output Overrides; File: Preferences (this computer's), New from QLab Workspace (inspect, a question of choices, import).
 - Find (Edit menu, Ctrl+F): a bar in the place of the cue-type row over the shown list (`ui/find.rs`); Ctrl+F opens it, then goes to its field, then closes it; Return and Ctrl+G step on, wrapping; found rows are tinted; Show Mode closes it.
-- A little window over the list (warnings, log, settings): `window::little`, which keeps it off GO.
+- A tool window (settings, status, the editors, preferences, Find Missing Files, the overrides): `ui/tool_window.rs`, a window of its own (an egui viewport drawn in the same pass as its workspace window), at the macOS app's size and least (`Tool::spec`), centred over its workspace window a quarter of the spare height down the first time (as AppKit's `center`) and where it was left after that (`Frames`, per workspace window).
+  - It has the keys while in front: GO and the hotkeys do nothing there, Esc panics, Ctrl+W closes it. Its state (page, drafts) lives on the workspace window, so a window closed and opened again shows what it showed.
+- Where the system gives no windows of their own (the test harness) the same window is drawn inside the workspace window, kept off the GO area.
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
 - New cue keys: Ctrl+0, 1, 3, 5, 7, 8 and 9 add the first seven types in the toolbox's order, by place, as Cmd and that digit do on the Mac (`actions::DIGITS`); 2, 4 and 6 add nothing, and the types after the seventh have no key.

@@ -23,7 +23,8 @@ use super::{State, heading};
 use crate::client::Doc;
 use crate::strings::settings as words;
 use crate::ui::files::Wanted;
-use crate::ui::window::{Do, View, little};
+use crate::ui::tool_window::{self, Tool, Which};
+use crate::ui::window::{Do, View};
 
 pub const VERSION: u64 = 1;
 pub const TAG: &str = "openlab_settings";
@@ -734,44 +735,52 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let mut go = false;
     let mut cancel = false;
     let warnings = import.file.warnings.clone();
-    little(view, words::IMPORT_TITLE, [420.0, 360.0], &mut open).show(ctx, |ui| {
-        let Some(import) = view.win.settings.import.as_mut() else {
-            return;
-        };
-        note_plain(ui, words::IMPORT_NOTE);
-        for group in Group::ALL {
-            if !import.file.has(group) {
-                continue;
-            }
-            let mut on = import.ticked.contains(&group);
-            if ui.checkbox(&mut on, words::group(group)).changed() {
-                if on {
-                    import.ticked.insert(group);
-                } else {
-                    import.ticked.remove(&group);
+    let which = Which::of(Tool::SettingsImport);
+    tool_window::show(
+        ctx,
+        view,
+        which,
+        words::IMPORT_TITLE,
+        &mut open,
+        |ui, view| {
+            let Some(import) = view.win.settings.import.as_mut() else {
+                return;
+            };
+            note_plain(ui, words::IMPORT_NOTE);
+            for group in Group::ALL {
+                if !import.file.has(group) {
+                    continue;
+                }
+                let mut on = import.ticked.contains(&group);
+                if ui.checkbox(&mut on, words::group(group)).changed() {
+                    if on {
+                        import.ticked.insert(group);
+                    } else {
+                        import.ticked.remove(&group);
+                    }
                 }
             }
-        }
-        if !warnings.is_empty() {
-            heading(ui, words::LEFT_OUT);
-            for warning in &warnings {
-                ui.label(warning);
+            if !warnings.is_empty() {
+                heading(ui, words::LEFT_OUT);
+                for warning in &warnings {
+                    ui.label(warning);
+                }
             }
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let any = view
-                .win
-                .settings
-                .import
-                .as_ref()
-                .is_some_and(|i| !i.ticked.is_empty());
-            go = ui
-                .add_enabled(any, egui::Button::new(words::IMPORT_GO))
-                .clicked();
-            cancel = ui.button(words::CANCEL).clicked();
-        });
-    });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let any = view
+                    .win
+                    .settings
+                    .import
+                    .as_ref()
+                    .is_some_and(|i| !i.ticked.is_empty());
+                go = ui
+                    .add_enabled(any, egui::Button::new(words::IMPORT_GO))
+                    .clicked();
+                cancel = ui.button(words::CANCEL).clicked();
+            });
+        },
+    );
     if go && let Some(import) = view.win.settings.import.take() {
         let workspace = view.doc.store.workspace();
         let (commands, after) = commands(workspace, &import.file, &import.ticked);

@@ -219,7 +219,10 @@ pub fn resolution(resolution: &WireResolution) -> String {
 }
 
 // The patch editor
-pub const PATCH_EDITOR: &str = "Patch Editor";
+/// The patch editor's window, as the macOS app titles it.
+pub fn patch_editor_title(patch: &str) -> String {
+    format!("Editing {patch}")
+}
 pub const TAB_ROUTING: &str = "Routing";
 pub const TAB_CUE_OUTPUTS: &str = "Cue Outputs";
 pub const TAB_DEVICE_OUTPUTS: &str = "Device Outputs";
@@ -317,7 +320,10 @@ pub fn display(name: &str, width: u32, height: u32) -> String {
 }
 
 // The stage editor
-pub const STAGE_EDITOR: &str = "Stage Editor";
+/// The stage editor's window, as the macOS app titles it.
+pub fn stage_editor_title(stage: &str) -> String {
+    format!("Stage: {stage}")
+}
 pub const REGIONS: &str = "Regions";
 pub const NEW_REGION: &str = "New Region";
 pub const REMOVE_REGION: &str = "Remove Region";
@@ -435,6 +441,10 @@ pub fn buffer_of(device: &str) -> String {
 
 // Find Missing Files
 pub const MISSING_TITLE: &str = "Find Missing Files";
+/// The Find Missing Files window of a workspace, as the macOS app titles it.
+pub fn missing_title(workspace: &str) -> String {
+    format!("{MISSING_TITLE} \u{2014} {workspace}")
+}
 pub const NOTHING_MISSING: &str = "No cue is missing its file.";
 pub const SEARCH_FOLDER: &str = "Search a Folder\u{2026}";
 pub const SEARCHING: &str = "Searching\u{2026}";

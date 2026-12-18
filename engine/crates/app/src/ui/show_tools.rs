@@ -9,7 +9,8 @@ use openlab_core::CueId;
 use openlab_core::protocol::{PreshowReport, Request, ResultData};
 
 use super::settings;
-use super::window::{View, little};
+use super::tool_window::{self, Tool, Which};
+use super::window::View;
 use crate::cues;
 use crate::strings::{self, settings as words};
 
@@ -35,15 +36,23 @@ fn preshow(ctx: &egui::Context, view: &mut View<'_>) {
     };
     let mut open = true;
     let mut again = false;
-    little(view, words::PRESHOW_TITLE, [520.0, 400.0], &mut open).show(ctx, |ui| {
-        match &report {
-            None => {
-                ui.label(words::ASKING);
+    let which = Which::of(Tool::PreshowCheck);
+    tool_window::show(
+        ctx,
+        view,
+        which,
+        words::PRESHOW_TITLE,
+        &mut open,
+        |ui, view| {
+            match &report {
+                None => {
+                    ui.label(words::ASKING);
+                }
+                Some(report) => preshow_report(ui, view, report),
             }
-            Some(report) => preshow_report(ui, view, report),
-        }
-        again = ui.button(words::CHECK_AGAIN).clicked();
-    });
+            again = ui.button(words::CHECK_AGAIN).clicked();
+        },
+    );
     if again {
         check(view);
     }
@@ -131,31 +140,39 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     let midi = status.map(|s| s.midi_overrides).unwrap_or_default();
     let mut open = true;
     let mut change = None;
-    little(view, words::OVERRIDES_TITLE, [380.0, 340.0], &mut open).show(ctx, |ui| {
-        let (mut n, mut t, mut m) = (network, timecode, midi);
-        let mut changed = ui.checkbox(&mut n, words::OVERRIDE_NETWORK).changed();
-        changed |= ui.checkbox(&mut t, words::OVERRIDE_TIMECODE).changed();
-        ui.add_space(4.0);
-        ui.label(RichText::new(words::OVERRIDE_MIDI).strong());
-        for (value, name) in [
-            (&mut m.voice_input_disabled, words::OVERRIDE_VOICE_IN),
-            (&mut m.voice_output_disabled, words::OVERRIDE_VOICE_OUT),
-            (&mut m.msc_input_disabled, words::OVERRIDE_MSC_IN),
-            (&mut m.msc_output_disabled, words::OVERRIDE_MSC_OUT),
-            (&mut m.sysex_input_disabled, words::OVERRIDE_SYSEX_IN),
-            (&mut m.sysex_output_disabled, words::OVERRIDE_SYSEX_OUT),
-        ] {
-            changed |= ui.checkbox(value, name).changed();
-        }
-        if changed {
-            change = Some((n, t, m));
-        }
-        ui.label(
-            RichText::new(words::OVERRIDES_NOTE)
-                .small()
-                .color(view.look.dim),
-        );
-    });
+    let which = Which::of(Tool::Overrides);
+    tool_window::show(
+        ctx,
+        view,
+        which,
+        words::OVERRIDES_TITLE,
+        &mut open,
+        |ui, view| {
+            let (mut n, mut t, mut m) = (network, timecode, midi);
+            let mut changed = ui.checkbox(&mut n, words::OVERRIDE_NETWORK).changed();
+            changed |= ui.checkbox(&mut t, words::OVERRIDE_TIMECODE).changed();
+            ui.add_space(4.0);
+            ui.label(RichText::new(words::OVERRIDE_MIDI).strong());
+            for (value, name) in [
+                (&mut m.voice_input_disabled, words::OVERRIDE_VOICE_IN),
+                (&mut m.voice_output_disabled, words::OVERRIDE_VOICE_OUT),
+                (&mut m.msc_input_disabled, words::OVERRIDE_MSC_IN),
+                (&mut m.msc_output_disabled, words::OVERRIDE_MSC_OUT),
+                (&mut m.sysex_input_disabled, words::OVERRIDE_SYSEX_IN),
+                (&mut m.sysex_output_disabled, words::OVERRIDE_SYSEX_OUT),
+            ] {
+                changed |= ui.checkbox(value, name).changed();
+            }
+            if changed {
+                change = Some((n, t, m));
+            }
+            ui.label(
+                RichText::new(words::OVERRIDES_NOTE)
+                    .small()
+                    .color(view.look.dim),
+            );
+        },
+    );
     // The engine sets every switch with each request, so what is sent is all that the window
     // shows.
     if let Some((network_disabled, timecode_disabled, midi)) = change {
@@ -179,31 +196,39 @@ fn copy_media(ctx: &egui::Context, view: &mut View<'_>) {
     let mut open = true;
     let copying = store.copying.cues.len();
     let report = store.copied.clone();
-    little(view, words::COPY_TITLE, [420.0, 200.0], &mut open).show(ctx, |ui| {
-        if copying > 0 {
-            ui.label(words::copying(copying));
-        } else if let Some(report) = &report {
-            ui.label(words::copy_report(
-                report.copied,
-                report.reused,
-                report.in_folder,
-            ));
-            if report.failed_count > 0 {
-                ui.colored_label(
-                    view.look.orange,
-                    strings::copied(report.copied, report.failed_count),
-                );
-                for failure in &report.failed {
-                    ui.label(RichText::new(&failure.file).small());
+    let which = Which::of(Tool::CopyMedia);
+    tool_window::show(
+        ctx,
+        view,
+        which,
+        words::COPY_TITLE,
+        &mut open,
+        |ui, view| {
+            if copying > 0 {
+                ui.label(words::copying(copying));
+            } else if let Some(report) = &report {
+                ui.label(words::copy_report(
+                    report.copied,
+                    report.reused,
+                    report.in_folder,
+                ));
+                if report.failed_count > 0 {
+                    ui.colored_label(
+                        view.look.orange,
+                        strings::copied(report.copied, report.failed_count),
+                    );
+                    for failure in &report.failed {
+                        ui.label(RichText::new(&failure.file).small());
+                    }
                 }
+            } else {
+                ui.label(words::COPY_STARTING);
             }
-        } else {
-            ui.label(words::COPY_STARTING);
-        }
-        if let Some(problem) = &view.win.settings.problem {
-            ui.colored_label(view.look.red, problem);
-        }
-    });
+            if let Some(problem) = &view.win.settings.problem {
+                ui.colored_label(view.look.red, problem);
+            }
+        },
+    );
     view.win.settings.copy_open = open;
 }
 

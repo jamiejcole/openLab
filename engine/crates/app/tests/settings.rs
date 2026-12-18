@@ -41,6 +41,21 @@ fn settings(page: &str) -> Screen {
     s
 }
 
+/// The settings window closed and opened again comes back on the page it was left on, as the
+/// macOS app's, which is hidden and shown again rather than made anew.
+#[test]
+fn the_settings_window_closed_and_opened_again_is_on_the_page_it_was_left_on() {
+    let mut s = settings(words::PAGE_AUDIO);
+    assert!(s.shows(words::NEW_PATCH));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(!s.window().settings_open);
+    assert!(!s.shows(words::NEW_PATCH));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.shows(words::NEW_PATCH), "back on the Audio Outputs page");
+}
+
 /// Types into a field, replacing what it holds, and ends typing with Enter.
 fn typed(s: &mut Screen, field: &str, text: &str) {
     let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
@@ -211,7 +226,8 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     // Editing opens the patch editor on it: a level typed into the matrix routes cue output 1 to
     // device output 2.
     click_nth(&mut s, words::EDIT, 1);
-    assert!(s.shows(words::PATCH_EDITOR));
+    let name = patches(&s)[1].name.clone();
+    assert!(s.shows(&words::patch_editor_title(&name)));
     let cell = words::crosspoint(0, 1);
     typed(&mut s, &cell, "-6");
     let patch = patches(&s)[1].clone();
@@ -262,7 +278,8 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
     s.until("a meter", |s| {
         peak(s).is_some_and(|p| p.iter().any(|v| *v > 0.0))
     });
-    assert!(s.shows(words::PATCH_EDITOR));
+    let name = s.store().workspace().patches[0].name.clone();
+    assert!(s.shows(&words::patch_editor_title(&name)));
 }
 
 #[test]
@@ -324,7 +341,8 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     s.settle();
     assert_eq!(s.store().workspace().stages.len(), stages + 1);
     click_nth(&mut s, words::EDIT, stages);
-    assert!(s.shows(words::STAGE_EDITOR));
+    let name = s.store().workspace().stages[stages].name.clone();
+    assert!(s.shows(&words::stage_editor_title(&name)));
     let stage = |s: &Screen| s.store().workspace().stages[stages].clone();
     let regions = stage(&s).regions.len();
     s.click(words::NEW_REGION);

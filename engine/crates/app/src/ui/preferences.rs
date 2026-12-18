@@ -9,7 +9,8 @@ use eframe::egui::{self, ComboBox, Grid, Ui};
 use openlab_core::protocol::{Request, ResultData};
 
 use super::settings::{self, Machine};
-use super::window::{View, little};
+use super::tool_window::{self, Tool, Which};
+use super::window::View;
 use crate::strings::settings as words;
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
@@ -22,11 +23,19 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         ask(view);
     }
     let mut open = true;
-    little(view, words::PREFERENCES, [520.0, 420.0], &mut open).show(ctx, |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| contents(ui, view));
-    });
+    let which = Which::of(Tool::Preferences);
+    tool_window::show(
+        ctx,
+        view,
+        which,
+        words::PREFERENCES,
+        &mut open,
+        |ui, view| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| contents(ui, view));
+        },
+    );
     view.win.settings.preferences_open = open;
 }
 

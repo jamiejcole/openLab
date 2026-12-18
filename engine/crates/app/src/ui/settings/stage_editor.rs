@@ -14,7 +14,8 @@ use openlab_core::{
 
 use super::{heading, note, set, tell};
 use crate::strings::settings as words;
-use crate::ui::window::{View, little};
+use crate::ui::tool_window::{self, Tool, Which};
+use crate::ui::window::View;
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let Some(id) = view.win.settings.stage else {
@@ -31,7 +32,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.settings.region = stage.regions.first().map(|r| r.id);
     }
     let mut open = true;
-    little(view, words::STAGE_EDITOR, [820.0, 560.0], &mut open).show(ctx, |ui| {
+    let title = words::stage_editor_title(&stage.name);
+    let which = Which::part(Tool::StageEditor, id.0.as_u128());
+    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
         // The stage and its regions on the left, the chosen region's values beside them.
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {

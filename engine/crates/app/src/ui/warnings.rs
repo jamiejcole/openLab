@@ -7,7 +7,8 @@ use eframe::egui::{self, RichText, ScrollArea, Ui};
 use openlab_core::CueId;
 
 use super::actions::Action;
-use super::window::{Do, View, little};
+use super::tool_window::{self, Tool, Which};
+use super::window::{Do, View};
 use crate::store::Store;
 use crate::{cues, strings};
 
@@ -21,13 +22,17 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let mut open = true;
-    little(
+    // Until Warnings and the log are the pages of one status window, each is a window of the
+    // status window's size.
+    let title = strings::action(Action::Warnings);
+    tool_window::show(
+        ctx,
         view,
-        strings::action(Action::Warnings),
-        [520.0, 360.0],
+        Which::of(Tool::Status),
+        title,
         &mut open,
-    )
-    .show(ctx, |ui| contents(ui, view));
+        contents,
+    );
     view.win.warnings_open = open;
 }
 

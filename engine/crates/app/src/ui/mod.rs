@@ -35,6 +35,7 @@ mod show_tools;
 mod sidebar;
 pub mod svg;
 pub mod theme;
+pub mod tool_window;
 mod toolbar;
 pub mod transport;
 mod warnings;

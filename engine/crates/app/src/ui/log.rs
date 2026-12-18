@@ -7,7 +7,8 @@ use openlab_core::protocol::{LogEntry, LogLevel, Request, ResultData};
 use openlab_core::{Command, WorkspaceSetting};
 
 use super::actions::Action;
-use super::window::{Do, View, little};
+use super::tool_window::{self, Tool, Which};
+use super::window::{Do, View};
 use crate::strings;
 
 /// How many records a window starts with.
@@ -35,13 +36,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         ));
     }
     let mut open = true;
-    little(
-        view,
-        strings::action(Action::Log),
-        [640.0, 320.0],
-        &mut open,
-    )
-    .show(ctx, |ui| contents(ui, view));
+    let which = Which::part(Tool::Status, 1);
+    let title = strings::action(Action::Log);
+    tool_window::show(ctx, view, which, title, &mut open, contents);
     view.win.log_open = open;
 }
 

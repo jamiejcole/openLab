@@ -12,7 +12,8 @@ use openlab_core::protocol::{RelinkReport, Request, ResultData, WireProblem};
 use openlab_core::{Command, CueId, CueProperty, MediaRef};
 
 use super::files::Wanted;
-use super::window::{Do, View, little};
+use super::tool_window::{self, Tool, Which};
+use super::window::{Do, View};
 use crate::strings::settings as words;
 use crate::{cues, strings};
 
@@ -47,7 +48,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let mut open = true;
-    little(view, words::MISSING_TITLE, [560.0, 420.0], &mut open).show(ctx, |ui| {
+    let title = words::missing_title(view.doc.name());
+    let which = Which::of(Tool::MissingFiles);
+    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
         let doc = view.doc;
         let store = &doc.store;
         let name = |id: CueId| {
