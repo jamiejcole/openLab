@@ -106,6 +106,9 @@ pub fn face_and_lines(ctx: &egui::Context, font: &str, size: f32) -> (FontId, Op
     });
     let faces = shared(ctx);
     let mut faces = faces.lock().unwrap_or_else(PoisonError::into_inner);
+    // Every finished lookup is taken in, not only this font's: one whose cue is no longer
+    // drawn would otherwise hold a lookup place for good.
+    faces.collect(ctx);
     if let Some(at) = faces.kept.iter().position(|(n, ..)| *n == name) {
         // Drawn now: the last to be let go.
         let entry = faces.kept.remove(at);
@@ -119,30 +122,40 @@ pub fn face_and_lines(ctx: &egui::Context, font: &str, size: f32) -> (FontId, Op
     if faces.missing.contains(&name) {
         return (fallback(size), None);
     }
-    let arrived = faces.asked.get(&name).map(mpsc::Receiver::try_recv);
-    match arrived {
-        Some(Ok(found)) => {
-            faces.asked.remove(&name);
-            match found {
-                Some(data) => {
-                    faces.keep(name, family, data);
-                    faces.install(ctx);
-                }
-                None => faces.miss(name),
-            }
-        }
-        Some(Err(mpsc::TryRecvError::Empty)) => {}
-        Some(Err(mpsc::TryRecvError::Disconnected)) => {
-            faces.asked.remove(&name);
-            faces.miss(name);
-        }
-        None if faces.asked.len() < MOST_LOOKUPS => faces.ask(ctx, name),
-        None => {}
+    if !faces.asked.contains_key(&name) && faces.asked.len() < MOST_LOOKUPS {
+        faces.ask(ctx, name);
     }
     (fallback(size), None)
 }
 
 impl Faces {
+    /// Takes in the answer of every lookup that has finished.
+    fn collect(&mut self, ctx: &egui::Context) {
+        let mut done = Vec::new();
+        for (name, rx) in &self.asked {
+            match rx.try_recv() {
+                Ok(found) => done.push((name.clone(), found)),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => done.push((name.clone(), None)),
+            }
+        }
+        let mut arrived = false;
+        for (name, found) in done {
+            self.asked.remove(&name);
+            match found {
+                Some(data) => {
+                    let family = family_of(&name);
+                    self.keep(name, family, data);
+                    arrived = true;
+                }
+                None => self.miss(name),
+            }
+        }
+        if arrived {
+            self.install(ctx);
+        }
+    }
+
     fn keep(&mut self, name: String, family: String, data: Loaded) {
         self.kept.push((name, family, data));
         while self.kept.len() > MOST_FACES {
@@ -613,6 +626,31 @@ mod tests {
         let faces = faces.lock().unwrap();
         assert!(faces.missing.contains(name));
         assert!(faces.asked.is_empty() && faces.kept.is_empty());
+    }
+
+    /// Two lookups whose cues are no longer drawn do not keep a third font from being looked
+    /// for: every finished lookup is taken in, whichever font is drawn.
+    #[test]
+    fn finished_lookups_of_fonts_no_longer_drawn_free_their_places() {
+        let ctx = egui::Context::default();
+        app(&ctx);
+        let (x, y, z) = (
+            "openLab-No-Such-X",
+            "openLab-No-Such-Y",
+            "openLab-No-Such-Z",
+        );
+        frame(&ctx, x);
+        frame(&ctx, y);
+        assert!(answer(&ctx, x).is_none());
+        assert!(answer(&ctx, y).is_none());
+        frame(&ctx, z);
+        let faces = shared(&ctx);
+        let faces = faces.lock().unwrap();
+        assert!(faces.missing.contains(x) && faces.missing.contains(y));
+        assert!(
+            faces.asked.contains_key(z),
+            "the third font was never looked for"
+        );
     }
 
     /// A new Text cue's font is found on this system as the stage finds it, and once loaded is
