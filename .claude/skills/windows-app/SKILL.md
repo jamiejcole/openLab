@@ -88,6 +88,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Under the Text tab's bar the text is in a black area, wrapped at the cue's width. No note says a font is missing: this computer's fonts are not listed.
 - The I/O tab's stage row (Video and Text) names each stage by where it goes (`strings::stage_title`, the Mac's display, absent or no-display wording), then Monitor (the stage's monitor; off with no stage or no stage host), the stage's size and Edit… (the settings' Video page with that stage chosen: the stage editor lives there).
 - The I/O rows are 20 high as the Mac's grid; the file row is the small path control with clear and reveal (the file in Explorer, its folder when it is gone, looked for on a thread of its own).
+- The Triggers tab's second-trigger-on-release box is off for one cue without a hotkey (several cues: always on), as the Mac's.
 - A one-line inspector field not being typed in ends a value too wide for it in an ellipsis, as AppKit's.
 - A Fade aimed at an Audio or Video cue, or at none, has an Audio FX tab (`inspector/fade_rate.rs`) with the rate fade box and its target rate.
 - The list's duration is the engine's rate-scaled length; a looping cue's pass time divides by the rate its progress shows (`Store::play_rate`). Rate and Keep pitch are Paste Properties items. The Mac's drag up and down on the Rate field is not built here.

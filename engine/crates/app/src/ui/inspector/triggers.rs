@@ -1068,6 +1068,9 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             }
         },
     );
+    // A release is a hotkey's: one cue's box is on only while it has a key; several cues' always.
+    let keyed =
+        chosen.iter().nth(1).is_some() || chosen.iter().any(|c| c.triggers.hotkey.is_some());
     let on = ui
         .horizontal_top(|ui| {
             cell(
@@ -1075,9 +1078,12 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 check_width(ui, strings::SECOND_ON_RELEASE),
                 LINE,
                 |ui| {
-                    tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
-                        c.second_trigger_on_release
+                    ui.add_enabled_ui(keyed, |ui| {
+                        tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
+                            c.second_trigger_on_release
+                        })
                     })
+                    .inner
                 },
             )
         })

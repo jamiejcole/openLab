@@ -588,8 +588,17 @@ fn a_held_hotkey_plays_its_cue_until_the_key_is_let_go() {
     s.click_at(s.row(&first).center(), NONE);
     s.settle();
     s.click("Triggers");
+    // A release is a hotkey's: with no key yet, the box is off, as the Mac's.
+    let release = |s: &Screen| {
+        let tick =
+            s.h.get_by_role_and_label(Role::CheckBox, strings::SECOND_ON_RELEASE);
+        !tick.accesskit_node().is_disabled()
+    };
+    assert!(!release(&s));
     s.click(strings::HOTKEY_SET);
     s.key(NONE, Key::F5);
+    s.settle();
+    assert!(release(&s));
     let pick =
         s.h.get_by_role_and_label(Role::ComboBox, strings::SECOND)
             .rect();
