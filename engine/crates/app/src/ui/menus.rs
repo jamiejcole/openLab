@@ -256,6 +256,12 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         layout.inspector,
     );
     ui.separator();
+    items.item(
+        ui,
+        Action::MovePlayheadToCue,
+        words::MOVE_PLAYHEAD_TO_CUE,
+        true,
+    );
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, true);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, true);
     ui.separator();

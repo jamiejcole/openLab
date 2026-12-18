@@ -697,9 +697,12 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Action::LoadToTime | Action::SelectCue => {
+            Action::LoadToTime | Action::SelectCue | Action::MovePlayheadToCue => {
                 let kind = if action == Action::SelectCue {
-                    Kind::SelectCue
+                    let playhead = self.with(key, |doc, window| doc.store.playhead(window.list));
+                    Kind::SelectCue { playhead }
+                } else if action == Action::MovePlayheadToCue {
+                    Kind::MovePlayhead
                 } else if self.selected(key).is_empty() {
                     return;
                 } else {
@@ -930,14 +933,25 @@ impl App {
                 }
                 _ => again = Some(strings::BAD_TIME),
             },
-            Kind::SelectCue => {
-                let found = doc.and_then(|key| {
-                    let store = &self.doc(key)?.store;
-                    Some((key, cues::find(store, question.text.trim())?))
-                });
-                match found {
-                    Some((key, cue)) => self.reveal(key, cue),
-                    None => again = Some(strings::NO_SUCH_CUE),
+            Kind::SelectCue { .. } | Kind::MovePlayhead if reply == Reply::No => {}
+            // The sheet closes and a notice says why nothing was chosen, as the Mac's does.
+            Kind::SelectCue { playhead } if reply == Reply::Playhead => {
+                if let (Some(key), Some(cue)) = (doc, *playhead) {
+                    self.reveal(key, cue);
+                }
+            }
+            Kind::SelectCue { .. } | Kind::MovePlayhead => {
+                let text = question.text.trim();
+                if let Some(key) = doc {
+                    let found = self.doc(key).and_then(|d| cues::find(&d.store, text));
+                    match found {
+                        _ if text.is_empty() => self.say(key, strings::PROMPT_EMPTY),
+                        None => self.say(key, strings::no_cue_numbered(text)),
+                        Some(cue) if question.kind == Kind::MovePlayhead => {
+                            self.playhead(key, Some(cue));
+                        }
+                        Some(cue) => self.reveal(key, cue),
+                    }
                 }
             }
             Kind::RenameList { list } => {

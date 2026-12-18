@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit, Ui};
 use openlab_core::protocol::RecoveryEntryInfo;
-use openlab_core::{Cue, CueListId};
+use openlab_core::{Cue, CueId, CueListId};
 
 use super::controls::{Button, Size, Tick};
 use super::theme::Look;
@@ -35,7 +35,13 @@ pub enum Kind {
     },
     Renumber,
     LoadToTime,
-    SelectCue,
+    /// The cue to choose by its number; `playhead`: the cue standing by, for the button that
+    /// takes it.
+    SelectCue {
+        playhead: Option<CueId>,
+    },
+    /// The cue to put the playhead on by its number.
+    MovePlayhead,
     RenameList {
         list: CueListId,
     },
@@ -96,6 +102,8 @@ pub enum Reply {
     /// The autosave at this place of the list.
     OpenAutosave(usize),
     DeleteAutosave(usize),
+    /// Select Cue's button that takes the playhead's cue.
+    Playhead,
 }
 
 /// How wide a sheet is: an alert, a prompt, and the two that list choices.
@@ -120,7 +128,7 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     let wide = width(&question.kind);
     let (side, top, bottom) = if alert(&question.kind).is_some() {
         (15, 20, 16)
-    } else if question.kind == Kind::SelectCue {
+    } else if matches!(question.kind, Kind::SelectCue { .. } | Kind::MovePlayhead) {
         (20, 30, 16)
     } else if matches!(question.kind, Kind::PasteProperties { .. }) {
         (20, 16, 16)
@@ -318,7 +326,8 @@ fn title(kind: &Kind) -> String {
         Kind::Recover { .. } => strings::RECOVER_TITLE.to_owned(),
         Kind::Renumber => strings::RENUMBER_TITLE.to_owned(),
         Kind::LoadToTime => strings::LOAD_TITLE.to_owned(),
-        Kind::SelectCue => strings::SELECT_TITLE.to_owned(),
+        Kind::SelectCue { .. } => strings::SELECT_TITLE.to_owned(),
+        Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
@@ -332,7 +341,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if let Some(spec) = alert(&question.kind) {
         return show_alert(ui, &title(&question.kind), &spec);
     }
-    if question.kind == Kind::SelectCue {
+    if matches!(question.kind, Kind::SelectCue { .. } | Kind::MovePlayhead) {
         return cue_prompt(ui, question);
     }
     if let Kind::PasteProperties { .. } = question.kind {
@@ -371,7 +380,8 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
-        | Kind::SelectCue => {}
+        | Kind::SelectCue { .. }
+        | Kind::MovePlayhead => {}
         Kind::QlabImport(_) => {}
         Kind::PasteProperties { .. } => {}
     }
@@ -424,9 +434,14 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if let Some(problem) = question.problem {
         ui.label(RichText::new(problem).color(look.red));
     }
-    let button = Button::new(strings::PROMPT_SELECT)
-        .default_button(true)
-        .width(PROMPT_FIELD);
+    let moving = question.kind == Kind::MovePlayhead;
+    let button = Button::new(if moving {
+        strings::PROMPT_MOVE
+    } else {
+        strings::PROMPT_SELECT
+    })
+    .default_button(true)
+    .width(PROMPT_FIELD);
     let size = button.fitting(ui);
     // AppKit's ten points run between the bezels' edges, not the rows'.
     ui.add_space(-5.0);
@@ -435,6 +450,26 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             reply = Some(Reply::Yes);
         }
     });
+    if let Kind::SelectCue { playhead } = &question.kind {
+        // A rule under the button, then "or" and the button that takes the playhead's cue.
+        ui.add_space(5.0);
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rule, 0.0, look.line);
+        ui.add_space(5.0);
+        let available = playhead.is_some();
+        let take = Button::new(strings::PROMPT_PLAYHEAD).width(PROMPT_FIELD);
+        let size = take.fitting(ui);
+        ui.allocate_ui_with_layout(egui::vec2(width, size.y), right, |ui| {
+            let pressed = ui
+                .add_enabled_ui(available, |ui| take.show(ui).clicked())
+                .inner;
+            ui.label(egui::RichText::new(strings::PROMPT_OR).color(look.label));
+            if pressed || (available && ui.input(|i| i.modifiers.command && i.key_pressed(Key::P)))
+            {
+                reply = Some(Reply::Playhead);
+            }
+        });
+    }
     if ui.input(|i| i.key_pressed(Key::Enter)) {
         reply = Some(Reply::Yes);
     }

@@ -398,6 +398,49 @@ fn the_cue_sheet_selects_with_its_button_and_closes_from_its_corner() {
     assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
 }
 
+/// Move Playhead to Cue is the same sheet with one button: it puts the standby on the cue typed;
+/// Select Cue's second button takes the cue standing by; a number no cue has
+/// closes the sheet and says so.
+#[test]
+fn the_cue_sheet_moves_the_playhead_and_takes_the_one_standing_by() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    let both = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    s.key(both, Key::J);
+    assert!(s.shows(strings::PROMPT_MOVE));
+    assert!(!s.shows(strings::PROMPT_PLAYHEAD));
+    s.type_text("3");
+    s.click(strings::PROMPT_MOVE);
+    s.until("the playhead moved", |s| {
+        s.standby().as_deref() == Some("3 \u{b7} cue 3")
+    });
+    // The selection follows the playhead, as a click moves it.
+    s.until("the selection follows", |s| s.selected() == ["3 \u{b7} cue 3"]);
+
+    s.key(CTRL, Key::J);
+    assert!(s.shows(strings::PROMPT_PLAYHEAD));
+    s.click(strings::PROMPT_PLAYHEAD);
+    s.settle();
+    assert_eq!(s.selected(), ["3 \u{b7} cue 3"]);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+
+    s.key(CTRL, Key::J);
+    s.type_text("99");
+    s.click(strings::PROMPT_SELECT);
+    s.settle();
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    assert!(s.shows(&strings::no_cue_numbered("99")));
+    s.key(CTRL, Key::J);
+    s.click(strings::PROMPT_SELECT);
+    s.settle();
+    assert!(s.shows(strings::PROMPT_EMPTY));
+}
+
 /// The paste sheet as the macOS app's: a category's own tick ticks all its properties, and Paste
 /// puts them on the selected cue.
 #[test]

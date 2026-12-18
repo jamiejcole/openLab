@@ -394,7 +394,10 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
         .collect();
     assert_eq!(device.len(), 2, "{titles:?}");
     assert_eq!(device[0].title, "Audio device \u{201c}Desk\u{201d}");
-    assert!(device[0].detail.starts_with("Has stopped responding."), "{device:?}");
+    assert!(
+        device[0].detail.starts_with("Has stopped responding."),
+        "{device:?}"
+    );
     assert!(
         device[1].detail.contains("7 short gaps so far"),
         "{device:?}"

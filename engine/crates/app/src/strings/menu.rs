@@ -60,6 +60,7 @@ pub const SELECT_NEXT: &str = "Select Next";
 pub const SELECT_PREVIOUS: &str = "Select Previous";
 pub const NEXT_TAB: &str = "Select Next Inspector Tab";
 pub const PREVIOUS_TAB: &str = "Select Previous Inspector Tab";
+pub const MOVE_PLAYHEAD_TO_CUE: &str = "Move Playhead to Cue\u{2026}";
 pub const PLAYHEAD_NEXT: &str = "Move Playhead to Next Cue";
 pub const PLAYHEAD_PREVIOUS: &str = "Move Playhead to Previous Cue";
 pub const MOVE_DOWN: &str = "Move Selected Cues Down";

@@ -323,6 +323,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Warnings => "Warnings",
         Action::Log => "Workspace Status",
         Action::SelectCue => "Select Cue...",
+        Action::MovePlayheadToCue => "Move Playhead to Cue...",
         Action::SelectNext => "Select Next",
         Action::SelectPrevious => "Select Previous",
         Action::PlayheadNext => "Playhead Down",
@@ -1190,8 +1191,16 @@ pub const RENUMBER_STEP: &str = "Step";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
 pub const LOAD_TITLE: &str = "Load the selected cue to a time";
 pub const LOAD_TIME: &str = "Time from its start";
-pub const SELECT_TITLE: &str = "Select a cue";
-pub const SELECT_PROMPT: &str = "Number or name";
+pub const SELECT_TITLE: &str = "Choose a Cue";
+pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";
+pub const SELECT_PROMPT: &str = "Number of the cue:";
+pub const PROMPT_PLAYHEAD: &str = "Use the Playhead's Cue";
+pub const PROMPT_OR: &str = "or";
+pub const PROMPT_EMPTY: &str = "Type a cue number first.";
+
+pub fn no_cue_numbered(number: &str) -> String {
+    format!("No cue is numbered {number}.")
+}
 pub const RENAME_TITLE: &str = "Rename the cue list";
 pub const LIST_NAME: &str = "List name";
 pub const LAST_LIST: &str = "A workspace keeps at least one cue list.";
@@ -1621,6 +1630,7 @@ pub fn about_version(version: &str) -> String {
 
 // The cue number sheet
 pub const PROMPT_SELECT: &str = "Select It";
+pub const PROMPT_MOVE: &str = "Move It Here";
 pub const PROMPT_CLOSE: &str = "Close";
 
 // The Find Missing Files window
