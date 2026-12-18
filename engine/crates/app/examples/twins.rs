@@ -139,6 +139,9 @@ impl<'a> Run<'a> {
                 self.s.advance(value.as_f64().unwrap_or(0.1));
                 self.note(format!("advance {value}"));
             }
+            "resize" if self.focus == "list-window" => {
+                self.skip(step, "a list window here keeps the size it opened at");
+            }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
                 // The Mac's size is its window's inside; here the menu bar is inside too.

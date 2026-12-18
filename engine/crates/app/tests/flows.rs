@@ -1123,17 +1123,18 @@ fn the_sidebars_transport_buttons_and_its_list_of_cues_act_on_the_workspace() {
 }
 
 /// Open in New Window shows the list in a window of its own, with its own selection: a click
-/// there leaves the workspace window's alone. Closing the list closes it.
+/// there moves the list's playhead, a shift-click widens only that window's selection, and with
+/// the playhead locked to the selection each window's selection follows the playhead as it moves
+/// (a choice in the other window, a GO). Closing the list closes it.
 #[test]
-fn a_list_opened_in_a_new_window_keeps_its_own_selection() {
+fn a_list_opened_in_a_new_window_keeps_its_own_selection_and_follows_the_playhead() {
     use openlab_app::ui::actions::Action;
     let mut s = Screen::workspace();
-    s.add_waits(&[5.0, 5.0]);
-    let first = s.window().rows.all()[0].cue;
-    let second = s.window().rows.all()[1].cue;
+    s.add_waits(&[5.0, 5.0, 5.0]);
+    let ids: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
     let title = |s: &Screen, id| openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
-    let (one, two) = (title(&s, first), title(&s, second));
-    s.click_at(s.row(&one).center(), NONE);
+    let names: Vec<String> = ids.iter().map(|id| title(&s, *id)).collect();
+    s.click_at(s.row(&names[0]).center(), NONE);
     s.settle();
     s.click(strings::action(Action::ToggleSidebar));
     s.click(strings::OPEN_IN_WINDOW);
@@ -1147,25 +1148,58 @@ fn a_list_opened_in_a_new_window_keeps_its_own_selection() {
             .unwrap()
             .name()
             .to_owned();
-    assert!(s.shows(&strings::list_window_title(&name, &list)));
-    let rows = all_at(&s, &two);
-    assert_eq!(rows.len(), 2, "the list is in both windows");
-    let in_window = rows[1];
-    s.click_at(in_window.center(), NONE);
+    assert!(s.shows(&strings::list_window_title(&name, &list, false)));
+    assert!(
+        s.window().list_windows[0].selection().is_empty(),
+        "it opens with nothing chosen"
+    );
+    let in_window = |s: &Screen, i: usize| {
+        let rows = all_at(s, &names[i]);
+        assert_eq!(rows.len(), 2, "the list is in both windows");
+        rows[1].center()
+    };
+    s.click_at(in_window(&s, 1), NONE);
     s.settle();
-    assert!(s.window().list_windows[0].selection().contains(second));
-    // The list's playhead is the workspace's: the workspace window's selection follows it there.
+    s.click_at(in_window(&s, 2), SHIFT);
     s.until("the playhead", |s| {
-        s.store().playhead(s.window().list) == Some(second)
+        s.store().playhead(s.window().list) == Some(ids[2])
     });
-    // A choice in the workspace window leaves the list window's alone.
-    // At the row's left, which the list window, open over the list, does not cover.
-    let main_one = all_at(&s, &one)[0];
-    s.click_at(pos2(main_one.left() + 100.0, main_one.center().y), NONE);
     s.settle();
-    assert_eq!(s.selected(), [one]);
-    let kept = s.window().list_windows[0].selection();
-    assert!(kept.contains(second) && !kept.contains(first));
+    let theirs = s.window().list_windows[0].selection();
+    assert!(theirs.contains(ids[1]) && theirs.contains(ids[2]));
+    assert_eq!(
+        s.selected(),
+        [names[2].clone()],
+        "the workspace window follows"
+    );
+
+    // A choice in the workspace window, at the row's left, which the list window does not cover.
+    let main_one = all_at(&s, &names[0])[0];
+    s.click_at(pos2(main_one.left() + 100.0, main_one.center().y), NONE);
+    s.until("the playhead", |s| {
+        s.store().playhead(s.window().list) == Some(ids[0])
+    });
+    s.settle();
+    let theirs = s.window().list_windows[0].selection();
+    assert!(
+        theirs.contains(ids[0]) && !theirs.contains(ids[1]),
+        "the list window follows"
+    );
+    // A GO moves the playhead on, and both windows' selections with it.
+    s.key(NONE, Key::Space);
+    s.until("the playhead", |s| {
+        s.store().playhead(s.window().list) == Some(ids[1])
+    });
+    s.settle();
+    assert!(s.window().list_windows[0].selection().contains(ids[1]));
+    assert_eq!(s.selected(), [names[1].clone()]);
+    // In Show Mode its title says so.
+    s.click(strings::action(Action::ShowMode));
+    let shown = strings::list_window_title(&name, &list, true);
+    s.until("the title says Show Mode", |s| s.shows(&shown));
+    assert!(s.shows(strings::LIST_WINDOW_SHOW_MODE));
+    s.click(strings::action(Action::EditMode));
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
 
     // Deleting the list it shows closes it.
     let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
@@ -1187,8 +1221,7 @@ fn a_list_opened_in_a_new_window_keeps_its_own_selection() {
     s.until("the list is gone", |s| {
         s.store().workspace().cue_lists.len() == 1
     });
-    s.settle();
-    assert!(s.window().list_windows.is_empty());
+    s.until("its window closes", |s| s.window().list_windows.is_empty());
 }
 
 /// Copying media into the show folder on demand ends with a line in the footer saying how many

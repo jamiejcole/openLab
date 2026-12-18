@@ -1743,8 +1743,9 @@ pub const LIST_WINDOW_PICKER: &str = "Cue list shown in this window";
 pub const LIST_WINDOW_EMPTY: &str =
     "This cue list is empty. Add cues in the workspace window, or drop audio or video files here.";
 
-pub fn list_window_title(workspace: &str, list: &str) -> String {
-    format!("{workspace} \u{2014} {list}")
+pub fn list_window_title(workspace: &str, list: &str, show_mode: bool) -> String {
+    let mode = if show_mode { " (Show Mode)" } else { "" };
+    format!("{workspace} \u{2014} {list}{mode}")
 }
 
 // The launcher, as the macOS app's: its two actions with a line each, the recent workspaces.

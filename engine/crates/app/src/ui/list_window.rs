@@ -32,7 +32,16 @@ pub struct ListWindow {
     scroll_to: Option<CueId>,
     scrolled: f32,
     elapsed: [bool; 3],
+    /// The list's playhead as last seen here: the selection follows only a change of it, so the
+    /// window opens on the selection it starts with.
+    seen_head: Option<Option<CueId>>,
+    /// A playhead move this window asked for, and when: until the engine shows it (or a second
+    /// passes) the selection does not follow an earlier move, which would undo the choice.
+    asked: Option<(CueId, f64)>,
 }
+
+/// How long a playhead move asked for holds the following back at most.
+const ASKED_FOR: f64 = 1.0;
 
 impl ListWindow {
     pub fn new(id: u64, list: CueListId) -> Self {
@@ -47,6 +56,8 @@ impl ListWindow {
             scrolled: 0.0,
             // As the workspace window's, the time columns start counting up.
             elapsed: [true; 3],
+            seen_head: None,
+            asked: None,
         }
     }
 
@@ -66,6 +77,38 @@ impl ListWindow {
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
+
+    /// With the playhead locked to the selection, the selection goes where the list's playhead
+    /// moves (a GO, another window's choice), as the workspace window's does; not while a cell is
+    /// edited or this window's own move is on its way.
+    fn follow(&mut self, store: &crate::store::Store, now: f64) {
+        let head = store.playhead(self.list);
+        if self
+            .asked
+            .is_some_and(|(cue, at)| head == Some(cue) || now - at > ASKED_FOR)
+        {
+            self.asked = None;
+        }
+        let Some(seen) = self.seen_head else {
+            self.seen_head = Some(head);
+            return;
+        };
+        if head == seen || self.asked.is_some() || self.editing.is_some() {
+            return;
+        }
+        self.seen_head = Some(head);
+        if !store.workspace().settings.lock_playhead {
+            return;
+        }
+        if let Some(cue) = head {
+            if !self.selection.contains(cue) {
+                self.selection.set(cue);
+            }
+            self.rows.reveal(store, cue);
+            self.rows.update(store, self.list);
+            self.scroll_to = Some(cue);
+        }
+    }
 }
 
 /// Draws every list window of the workspace window, and forgets those closed and those whose
@@ -76,10 +119,11 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
     for lw in &mut all {
         let mut open = true;
         let list = view.doc.store.list(lw.list).map_or("", |l| l.name.as_str());
-        let title = strings::list_window_title(view.doc.name(), list);
+        let title = strings::list_window_title(view.doc.name(), list, view.doc.show_mode());
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
         lw.selection.keep_existing(&view.doc.store);
+        lw.follow(&view.doc.store, view.now);
         if lw
             .editing
             .as_ref()
@@ -130,7 +174,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
 
 /// What the list asked for that is about the workspace window's selection is made about this
 /// window's: a choice moves this list's playhead where it follows the selection.
-fn settle(view: &mut View<'_>, lw: &ListWindow, before: usize) {
+fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
     let asked: Vec<Do> = view.out.drain(before..).collect();
     for done in asked {
         match done {
@@ -140,6 +184,7 @@ fn settle(view: &mut View<'_>, lw: &ListWindow, before: usize) {
                     && locked
                     && view.doc.store.playhead(lw.list) != Some(lead)
                 {
+                    lw.asked = Some((lead, view.now));
                     view.out
                         .push(Do::Transport(vec![TransportAction::SetPlayhead {
                             list: lw.list,
@@ -192,25 +237,19 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
         });
     });
     if view.doc.show_mode() {
-        let font = FontId::proportional(11.0);
-        let width = ui
-            .painter()
-            .layout_no_wrap(
-                strings::LIST_WINDOW_SHOW_MODE.to_owned(),
-                font.clone(),
-                look.text,
-            )
-            .size()
-            .x;
-        let cell = Rect::from_x_y_ranges((inner.right() - width)..=inner.right(), rect.y_range());
-        cue_list::clipped(
-            ui.painter(),
-            cell,
-            0.0,
-            strings::LIST_WINDOW_SHOW_MODE,
-            &font,
-            look.text,
+        let words = egui::RichText::new(strings::LIST_WINDOW_SHOW_MODE)
+            .font(FontId::proportional(11.0))
+            .color(look.label);
+        let galley = ui.painter().layout_no_wrap(
+            strings::LIST_WINDOW_SHOW_MODE.to_owned(),
+            FontId::proportional(11.0),
+            look.label,
         );
+        let cell = Rect::from_x_y_ranges(
+            (inner.right() - galley.size().x)..=inner.right(),
+            rect.y_range(),
+        );
+        ui.put(cell, egui::Label::new(words).selectable(false));
     }
 }
 

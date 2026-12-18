@@ -264,8 +264,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         }
     }
     let mut drop_at: Option<Drop> = None;
-    // The keys are the list's unless a field has them: only then is the selection the accent.
-    let emphasised = !ui.ctx().text_edit_focused();
+    // The keys are the list's unless a field has them or another window is in front: only then
+    // is the selection the accent.
+    let front = ui.input(|i| i.viewport().focused).unwrap_or(true);
+    let emphasised = front && !ui.ctx().text_edit_focused();
     let rows_shown = if count == 0 { 0 } else { count + SPARE_ROWS };
     let shown = scroll.show_rows(ui, height, rows_shown, |ui, range| {
         // The bands run on to the bottom of the view, under the spare rows and any room left.
