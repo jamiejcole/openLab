@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, RichText, ScrollArea, Ui};
 use openlab_core::protocol::{LogEntry, LogLevel, Request, ResultData};
+use openlab_core::{Command, WorkspaceSetting};
 
 use super::actions::Action;
 use super::window::{Do, View, little};
@@ -45,7 +46,22 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
 }
 
 fn contents(ui: &mut Ui, view: &mut View<'_>) {
-    ui.checkbox(&mut view.win.log_problems_only, strings::LOG_ERRORS);
+    let settings = &view.doc.store.workspace().settings;
+    let (mut midi_in, mut midi_out) = (settings.log_midi_in, settings.log_midi_out);
+    let mut set = None;
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut view.win.log_problems_only, strings::LOG_ERRORS);
+        if ui.checkbox(&mut midi_in, strings::LOG_MIDI_IN).changed() {
+            set = Some(WorkspaceSetting::LogMidiIn { value: midi_in });
+        }
+        if ui.checkbox(&mut midi_out, strings::LOG_MIDI_OUT).changed() {
+            set = Some(WorkspaceSetting::LogMidiOut { value: midi_out });
+        }
+    });
+    if let Some(setting) = set {
+        view.out
+            .push(Do::Settings(Command::SetWorkspaceSetting { setting }));
+    }
     let only = view.win.log_problems_only;
     let lines: Vec<&LogEntry> = view
         .doc

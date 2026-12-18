@@ -13,7 +13,8 @@ use openlab_core::protocol::{
     WireWait, WireWarning,
 };
 use openlab_core::{
-    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, Workspace,
+    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, VoiceMessage,
+    Workspace,
 };
 
 /// Warnings kept for the window; older ones are in the show log.
@@ -78,6 +79,8 @@ pub struct Store {
     pub played: HashSet<CueId>,
     pub playlist_next: HashMap<CueId, CueId>,
     pub progress: HashMap<CueId, ProgressItem>,
+    /// The rate each reporting cue plays its file at, read from its progress.
+    gauges: HashMap<CueId, RateGauge>,
     pub waits: HashMap<CueId, Waits>,
     pub patch_levels: HashMap<PatchId, Vec<PatchLiveLevel>>,
     pub durations: HashMap<CueId, CueMediaDuration>,
@@ -100,8 +103,19 @@ pub struct Store {
     pub copied: Option<MediaCopyReport>,
     /// The address a `set_osc_capture` wait took, for the settings page to take.
     pub osc_captured: Option<String>,
+    /// The MIDI devices this machine lists, as the engine last said (`None` until it has).
+    pub midi_devices: Option<MidiDevices>,
+    /// The voice message a `set_midi_capture` wait took, for the window to take.
+    pub midi_captured: Option<VoiceMessage>,
     pub routes: Vec<RouteEntry>,
     pub stages: Vec<StageEntry>,
+}
+
+/// The MIDI input and output devices by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MidiDevices {
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
 }
 
 /// Whether the cue has a run the engine reports progress for.
@@ -139,6 +153,7 @@ impl Store {
             played: HashSet::new(),
             playlist_next: HashMap::new(),
             progress: HashMap::new(),
+            gauges: HashMap::new(),
             waits: HashMap::new(),
             patch_levels: HashMap::new(),
             durations: HashMap::new(),
@@ -154,6 +169,8 @@ impl Store {
             copying: Copying::default(),
             copied: None,
             osc_captured: None,
+            midi_devices: None,
+            midi_captured: None,
             routes: Vec::new(),
             stages: Vec::new(),
         };
@@ -205,6 +222,8 @@ impl Store {
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
         new.osc_captured = self.osc_captured.take();
+        new.midi_devices = self.midi_devices.take();
+        new.midi_captured = self.midi_captured.take();
         new.routes = std::mem::take(&mut self.routes);
         new.stages = std::mem::take(&mut self.stages);
         *self = new;
@@ -356,10 +375,9 @@ impl Store {
                 self.copied = Some(*report);
             }
             ServerMessage::OscCaptured { address } => self.osc_captured = Some(address),
-            // The window has no MIDI screens yet, so a captured message and the device list have
-            // nothing to show.
-            ServerMessage::MidiCaptured { .. } | ServerMessage::MidiDevices { .. } => {
-                return Applied::Ignored;
+            ServerMessage::MidiCaptured { message } => self.midi_captured = Some(message),
+            ServerMessage::MidiDevices { inputs, outputs } => {
+                self.midi_devices = Some(MidiDevices { inputs, outputs });
             }
             // The client's own.
             ServerMessage::Log { .. }
@@ -391,6 +409,7 @@ impl Store {
         self.states.retain(|_, run| !is_active(run.state));
         self.previewing.clear();
         self.progress.clear();
+        self.gauges.clear();
         self.waits.clear();
         self.patch_levels.clear();
         self.go_protected = false;
@@ -582,6 +601,21 @@ impl Store {
         waits: Vec<WaitProgress>,
         patches: Vec<openlab_core::protocol::PatchLiveLevels>,
     ) {
+        let mut gauges = HashMap::new();
+        for item in items.iter().filter(|i| i.position.is_some()) {
+            // A time gone back is a new run: the gauge of the one before is dropped.
+            let kept = self
+                .gauges
+                .remove(&item.cue)
+                .filter(|g| g.elapsed().is_none_or(|e| item.elapsed >= e));
+            let mut gauge = kept.unwrap_or_else(|| {
+                let seed = self.cue(item.cue).and_then(|c| c.kind.playback_rate());
+                RateGauge::new(seed.unwrap_or(1.0))
+            });
+            gauge.take(item.elapsed, item.position);
+            gauges.insert(item.cue, gauge);
+        }
+        self.gauges = gauges;
         self.progress = items.into_iter().map(|item| (item.cue, item)).collect();
         self.waits.clear();
         for wait in waits {
@@ -592,6 +626,68 @@ impl Store {
             }
         }
         self.patch_levels = patches.into_iter().map(|p| (p.patch, p.levels)).collect();
+    }
+}
+
+impl Store {
+    /// The rate the cue plays its file at now: what its progress shows, until that is read the
+    /// rate it started at; 1 for a cue not reporting.
+    pub fn play_rate(&self, id: CueId) -> f64 {
+        self.gauges.get(&id).map_or(1.0, |g| g.rate)
+    }
+}
+
+/// The rate a playing cue's file goes at, read from its progress: the file seconds its position
+/// moved over the seconds its elapsed time moved between two reports. A reading counts once the
+/// one before agrees (a seek, a skipped slice or a loop's seam moves the position by itself).
+#[derive(Clone, Debug)]
+struct RateGauge {
+    rate: f64,
+    last: Option<(f64, f64)>,
+    reading: Option<f64>,
+}
+
+impl RateGauge {
+    /// Two readings this near, as a share, agree.
+    const AGREEMENT: f64 = 0.05;
+
+    fn new(seed: f64) -> Self {
+        Self {
+            rate: seed,
+            last: None,
+            reading: None,
+        }
+    }
+
+    fn elapsed(&self) -> Option<f64> {
+        self.last.map(|(elapsed, _)| elapsed)
+    }
+
+    fn take(&mut self, elapsed: f64, position: Option<f64>) {
+        let Some(position) = position.filter(|p| p.is_finite() && elapsed.is_finite()) else {
+            return;
+        };
+        let before = self.last.replace((elapsed, position));
+        let Some((last_elapsed, last_position)) = before else {
+            return;
+        };
+        let (gone, moved) = (elapsed - last_elapsed, position - last_position);
+        if gone <= 0.001 || moved <= 0.0 {
+            self.reading = None;
+            return;
+        }
+        let rate = moved / gone;
+        if !openlab_core::rate_ok(rate) {
+            self.reading = None;
+            return;
+        }
+        if self
+            .reading
+            .is_some_and(|r| (rate / r - 1.0).abs() < Self::AGREEMENT)
+        {
+            self.rate = rate;
+        }
+        self.reading = Some(rate);
     }
 }
 

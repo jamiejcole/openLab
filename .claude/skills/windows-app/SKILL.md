@@ -19,7 +19,9 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - `client.rs`: one app connection and one per workspace; requests give a `Call` to poll. `reattach.rs` takes workspaces up again after a new engine or a new app.
 - `store.rs`: a workspace as the snapshot and changes build it. Pure; a change costs what it touches. `cues.rs`, `rows.rs`, `times.rs` and `ui/transport.rs` are pure rules over it.
 - `ui/`: reads the store and pushes `Do`s (`ui/window.rs`); `ui/perform.rs` carries them out after the frame. A view never touches the client.
-- The engine does not refuse edits in Show Mode: `Client::edit`, `edit_call`, `undo` and `redo` do (`Failure::ShowMode`). Workspace settings are not locked, as on the Mac.
+- Whole values: an edit that sends a whole value (a cue's triggers, duck or fade-and-stop others, the MIDI controls, a region's blend) is held in the window's `ui/sent.rs` `Sent` from when `perform.rs` sends it until the engine answers it in any way (done, refused, timed out, connection lost); the window's held edits go with it.
+  Every later edit of that value (a tick, a typed field, a MIDI capture, a recorded hotkey, a paste) starts from the held ones and those in `out`, never from the store alone, or it would undo one the engine has not answered yet: a click that ends typing makes two in one frame, and a slow engine leaves one unanswered across frames.
+- The engine does not refuse edits in Show Mode: `Client::edit`, `edit_call`, `undo` and `redo` do (`Failure::ShowMode`). Workspace settings are not locked, as on the Mac, except the two MIDI pages, which Show Mode greys (`ui/settings/mod.rs`).
 - The app sleeps until a message, a key or the pointer wakes it, and draws about 30 times a second only while something plays.
 
 ## Where things go
@@ -28,12 +30,20 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Everything the settings window and the tool windows hold (drafts, a key or OSC address being captured, the open patch or stage editor, the engine's answers) is in `settings::State` on the window.
 - `settings::text` and `number` keep a draft and give the value when typing ends; a number out of range is said at the top and not sent. `ask` puts an answer in the state, `tell` asks again after a change, `set` is a settings edit. Closing the window closes its patch and stage editors.
 - Pages, as the Mac's: General, Keyboard, OSC (an address per action), Cue Templates, Audio Outputs (patches, a device each, the patch editor with its matrix and its cue outputs' meters), Video Outputs (stages and the stage editor: regions, blend, mask, a warp mesh whose corners are typed), Output Routing (routes and the display each is on), Network Outputs, OSC Access.
+- MIDI pages: MIDI Controls (channel, MSC and its device ID, the musical-keys box, a message per action) and MIDI Outputs (patches: add, rename, device, reorder, remove refused while a MIDI cue uses it).
 - Export and Import write and read the settings file of `docs/file-format.md`; an import is one undoable transaction of what was ticked.
 - Tool windows (Tools menu): Find Missing Files (search a folder, choose among several, relink as one edit), Copy Media, Pre-Show Check, Output Overrides; File: Preferences (this computer's), New from QLab Workspace (inspect, a question of choices, import).
 - Find (Edit menu, Ctrl+F): a bar in the place of the cue-type row over the shown list (`ui/find.rs`); Ctrl+F opens it, then goes to its field, then closes it; Return and Ctrl+G step on, wrapping; found rows are tinted; Show Mode closes it.
 - A little window over the list (warnings, log, settings): `window::little`, which keeps it off GO.
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
+- New cue keys: Ctrl+0, 1, 3, 5, 7, 8 and 9 add the first seven types in the toolbox's order, by place, as Cmd and that digit do on the Mac (`actions::DIGITS`); 2, 4 and 6 add nothing, and the types after the seventh have no key.
+
+## MIDI
+- The store keeps the engine's device list (`midi_devices`, asked once per window by `ui/midi.rs`; the engine also pushes changes) and the last captured message. A Capture (a trigger's, or a controls row's) is one `Window.midi_wait`; `ui/midi.rs` arms it, takes the message, and ends it when its place leaves the screen (another cue selected, the page closed, the Triggers tab left), on Esc and in Show Mode.
+- The MIDI cue's tab is Settings (`inspector/midi.rs`): patch, message type, then voice, MSC or SysEx fields. Numbers out of range and MSC text are refused in words and the old value kept; SysEx text is accepted as typed and the engine's problem is shown under it. Send Now previews the cue. A MIDI trigger is one row on the Triggers tab; a captured message sets command, channel and both bytes as one edit.
+- Output Overrides has six MIDI switches; a held-back cue (network, timecode or MIDI) has a red dot and ", output switched off" in its row label, and the footer says an override is on.
+- The Log window carries the two MIDI log ticks.
 
 ## Inspector
 - `tabs()` in `ui/inspector/mod.rs` lists each kind's tabs in the Mac's order; a tab whose cue makes no sound (a Text cue, a Video cue with a silent movie or no file, a Fade aimed at either) has no Levels or Trim. Tabs that fill the pane (`Tab::fills`: Levels, Trim, Curve, Time & Loops, Geometry, Text Style) lay out their own columns, which keep their width and scroll when the pane is short; the rest scroll as one form.
@@ -42,6 +52,9 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - The Levels and Trim tabs of an Audio cue meter each output: a bar just right of its fader (`matrix::Board::meters`), hidden in gang mode and absent from a Fade's tab. The bar holds the engine's peak for the cue and falls 20 dB a second (red from -3 dB, yellow from -12, as the Mac) on the app's own clock (`levels::held_meters`), so a cue the engine has stopped reporting runs down; each bar is a `ProgressIndicator` named `Meter, output N` whose value is its fill.
 - Shared drawing is a widget under `ui/`: `matrix.rs` (levels), `curve.rs` (a fade's shape), `waveform.rs` (trims, slices with their play counts, built-in fades; it asks the engine for peaks at its own width).
 - The Geometry preview draws the picture's corners from `openlab_core::video_geometry::quad`, so it matches what the stage host shows; a drag moves the picture and is one edit on release.
+- Playback rate (AUD-13): Time & Loops of an Audio or Video cue has a Rate field and a Keep pitch box (`slices.rs` `Change::Rate`, `KeepPitch`; `parse_rate` holds 0.03 to 33 and refuses 0, negatives and non-numbers). A Video cue on a still has them disabled.
+- A Fade aimed at an Audio or Video cue, or at none, has an Audio FX tab (`inspector/fade_rate.rs`) with the rate fade box and its target rate.
+- The list's duration is the engine's rate-scaled length; a looping cue's pass time divides by the rate its progress shows (`Store::play_rate`). Rate and Keep pitch are Paste Properties items. The Mac's drag up and down on the Rate field is not built here.
 - Paste Properties (Ctrl-Shift-V) asks which of the copied cue's properties go onto the selected cues (`paste.rs`: what each kind takes, as the Mac's sheet), then sends one transaction. Levels go across as they are, not fitted to the other cue's outputs.
 
 ## Keys

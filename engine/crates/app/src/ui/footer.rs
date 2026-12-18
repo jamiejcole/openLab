@@ -92,13 +92,34 @@ fn middle(ui: &mut Ui, view: &View<'_>) {
                 .request_repaint_after(Duration::from_secs_f64(left.clamp(0.0, NOTICE_FOR)));
             (notice.clone(), look.text)
         }
-        None => {
-            let workspace = store.workspace();
-            let count = strings::cue_count(store.index().len(), workspace.cue_lists.len());
-            (count, look.dim)
-        }
+        None => match overrides(store) {
+            Some(words) => (words, look.red),
+            None => {
+                let workspace = store.workspace();
+                let count = strings::cue_count(store.index().len(), workspace.cue_lists.len());
+                (count, look.dim)
+            }
+        },
     };
     ui.centered_and_justified(|ui| {
         ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).truncate());
     });
+}
+
+/// What the footer says while an override is on, as the cue count's place is used for it.
+fn overrides(store: &crate::store::Store) -> Option<String> {
+    let status = store.status.as_ref()?;
+    let midi = &status.midi_overrides;
+    let output = status.network_output_disabled
+        || status.timecode_output_disabled
+        || midi.voice_output_disabled
+        || midi.msc_output_disabled
+        || midi.sysex_output_disabled;
+    let words = [
+        output.then_some(strings::FOOTER_OUTPUT_OVERRIDE),
+        midi.any_input_disabled()
+            .then_some(strings::FOOTER_INPUT_OVERRIDE),
+    ];
+    let words: Vec<&str> = words.into_iter().flatten().collect();
+    (!words.is_empty()).then(|| words.join(" \u{b7} "))
 }

@@ -9,9 +9,11 @@ pub mod basics;
 mod controls;
 mod fade;
 mod fade_geometry;
+mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
+mod midi;
 mod network;
 mod text;
 mod time_loops;
@@ -47,11 +49,13 @@ pub enum Tab {
     NewTarget,
     Devamp,
     Network,
+    Midi,
     Timecode,
     Levels,
     Trim,
     Curve,
     FadeLevels,
+    AudioFx,
 }
 
 impl Tab {
@@ -155,6 +159,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             if chosen.iter().all(|c| fade_geometry::shown(store, c)) {
                 tabs.push(Tab::FadeGeometry);
             }
+            if chosen.iter().all(|c| fade_rate::shown(store, c)) {
+                tabs.push(Tab::AudioFx);
+            }
         }
         CueKind::Video { .. } => {
             tabs.extend([Tab::Io, Tab::Geometry, Tab::TimeLoops]);
@@ -172,6 +179,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
         CueKind::Devamp { .. } => tabs.push(Tab::Devamp),
         CueKind::Network { .. } => tabs.push(Tab::Network),
+        CueKind::Midi { .. } => tabs.push(Tab::Midi),
         // Several keep their own times and channels.
         CueKind::Timecode { .. } if !chosen.many() => tabs.push(Tab::Timecode),
         _ => {}
@@ -216,6 +224,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the Triggers tab is the one shown.
+    pub fn on_triggers(&self) -> bool {
+        self.tab == Tab::Triggers
+    }
+
     /// Esc: what was typed is thrown away.
     pub fn cancel_typing(&mut self) {
         self.draft = None;
@@ -316,7 +329,7 @@ fn send(view: &mut View<'_>, draft: Draft) {
         .cues
         .iter()
         .filter_map(|id| store.cue(*id))
-        .map(|cue| (draft.commit)(store, cue, &draft.text))
+        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, cue), &draft.text))
         .collect();
     match commands {
         Ok(commands) => {
@@ -405,7 +418,9 @@ pub fn set(
     chosen: Chosen<'_>,
     property: impl Fn(&Cue) -> openlab_core::CueProperty,
 ) {
-    let commands = chosen.iter().map(|cue| cues::set(cue.id, property(cue)));
+    let commands = chosen
+        .iter()
+        .map(|cue| cues::set(cue.id, property(&view.win.sent.cue(view.out, cue))));
     if let Some(command) = cues::all(commands.collect()) {
         view.edit(command);
     }
@@ -557,7 +572,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Network => network::show(ui, view, chosen),
+            Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
+            Tab::AudioFx => fade_rate::show(ui, view, chosen),
             Tab::Levels
             | Tab::Trim
             | Tab::FadeLevels

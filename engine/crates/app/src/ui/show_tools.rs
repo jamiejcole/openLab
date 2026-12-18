@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Little windows for getting a show ready: the Pre-Show Check (everything the engine knows is
-//! wrong, in one list), Output Overrides (Network and Timecode cues send nothing, for the whole
-//! engine, until switched back or the engine restarts) and Copy Media into the show folder.
+//! wrong, in one list), Output Overrides (Network, Timecode and MIDI cues send nothing, and MIDI input is
+//! ignored, for the whole engine, until switched back or the engine restarts) and Copy Media into the show folder.
 
 use eframe::egui::{self, RichText, ScrollArea, Ui};
 use openlab_core::CueId;
@@ -128,16 +128,27 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     let status = view.doc.store.status.as_ref();
     let network = status.is_some_and(|s| s.network_output_disabled);
     let timecode = status.is_some_and(|s| s.timecode_output_disabled);
-    // This window has no MIDI switches yet; send the engine's own so a change here keeps them.
     let midi = status.map(|s| s.midi_overrides).unwrap_or_default();
     let mut open = true;
     let mut change = None;
-    little(view, words::OVERRIDES_TITLE, [360.0, 160.0], &mut open).show(ctx, |ui| {
-        let (mut n, mut t) = (network, timecode);
-        let a = ui.checkbox(&mut n, words::OVERRIDE_NETWORK).changed();
-        let b = ui.checkbox(&mut t, words::OVERRIDE_TIMECODE).changed();
-        if a || b {
-            change = Some((n, t));
+    little(view, words::OVERRIDES_TITLE, [380.0, 340.0], &mut open).show(ctx, |ui| {
+        let (mut n, mut t, mut m) = (network, timecode, midi);
+        let mut changed = ui.checkbox(&mut n, words::OVERRIDE_NETWORK).changed();
+        changed |= ui.checkbox(&mut t, words::OVERRIDE_TIMECODE).changed();
+        ui.add_space(4.0);
+        ui.label(RichText::new(words::OVERRIDE_MIDI).strong());
+        for (value, name) in [
+            (&mut m.voice_input_disabled, words::OVERRIDE_VOICE_IN),
+            (&mut m.voice_output_disabled, words::OVERRIDE_VOICE_OUT),
+            (&mut m.msc_input_disabled, words::OVERRIDE_MSC_IN),
+            (&mut m.msc_output_disabled, words::OVERRIDE_MSC_OUT),
+            (&mut m.sysex_input_disabled, words::OVERRIDE_SYSEX_IN),
+            (&mut m.sysex_output_disabled, words::OVERRIDE_SYSEX_OUT),
+        ] {
+            changed |= ui.checkbox(value, name).changed();
+        }
+        if changed {
+            change = Some((n, t, m));
         }
         ui.label(
             RichText::new(words::OVERRIDES_NOTE)
@@ -145,7 +156,9 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
                 .color(view.look.dim),
         );
     });
-    if let Some((network_disabled, timecode_disabled)) = change {
+    // The engine sets every switch with each request, so what is sent is all that the window
+    // shows.
+    if let Some((network_disabled, timecode_disabled, midi)) = change {
         settings::tell(
             view,
             Request::SetOutputOverrides {

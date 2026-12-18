@@ -241,12 +241,11 @@ fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region)
     let blend = region.blend;
     let mut auto = blend.auto;
     if ui.checkbox(&mut auto, words::BLEND_AUTO).changed() {
-        put(
-            view,
-            RegionProperty::Blend {
-                value: EdgeBlend { auto, ..blend },
-            },
-        );
+        let value = EdgeBlend {
+            auto,
+            ..view.win.sent.blend(view.out, stage_id, id).unwrap_or(blend)
+        };
+        put(view, RegionProperty::Blend { value });
     }
     if !blend.auto {
         Grid::new("blend").num_columns(8).show(ui, |ui| {
@@ -263,7 +262,7 @@ fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region)
                 if let Some(value) =
                     super::number(ui, view, &field, f64::from(now), 0.0..=max, 50.0)
                 {
-                    let mut new = blend;
+                    let mut new = view.win.sent.blend(view.out, stage_id, id).unwrap_or(blend);
                     let value = value as u32;
                     match which {
                         0 => new.left = value,

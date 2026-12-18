@@ -5,15 +5,17 @@
 
 use eframe::egui::{self, Align2, Key, Modifiers, RichText, TextEdit, Ui, vec2};
 use openlab_core::{
-    Command, Cue, CueKind, CueProperty, DuckOthers, FadeAndStopOthers, GroupMode, Hotkey,
-    OthersScope, SecondTrigger, Triggers, WallClockTrigger, Weekday, Weekdays,
+    ByteMatch, Command, Cue, CueId, CueKind, CueProperty, DuckOthers, FadeAndStopOthers, GroupMode,
+    Hotkey, MidiCommand, MidiTrigger, OthersScope, SecondTrigger, TriggerChannel, Triggers,
+    VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
 use super::{Chosen, label, pick, set, short, tick, typed};
 use crate::store::Store;
 use crate::ui::actions;
 use crate::ui::icons::{self, Icon};
-use crate::ui::window::View;
+use crate::ui::midi::{self, Wait};
+use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
 
 const LABELS: f32 = 84.0;
@@ -25,6 +27,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             if !chosen.many() {
                 hotkey(ui, view, chosen.first());
             }
+            midi_row(ui, view, chosen);
             clock(ui, view, chosen);
         });
     };
@@ -65,7 +68,9 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         label(ui, LABELS, strings::HOTKEY);
         let mut on = cue.triggers.hotkey_enabled;
         if named_check(ui, &mut on, strings::HOTKEY_ON) {
-            view.edit(set_triggers(cue, |t| t.hotkey_enabled = on));
+            let command =
+                set_triggers(&view.win.sent.cue(view.out, cue), |t| t.hotkey_enabled = on);
+            view.edit(command);
         }
         let recording = view.win.inspector.recording == Some(cue.id);
         let text = if recording {
@@ -104,10 +109,11 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
             )
             .clicked()
         {
-            view.edit(set_triggers(cue, |t| {
+            let command = set_triggers(&view.win.sent.cue(view.out, cue), |t| {
                 t.hotkey = None;
                 t.hotkey_enabled = false;
-            }));
+            });
+            view.edit(command);
         }
     });
 }
@@ -418,5 +424,158 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         set(view, chosen, |_| CueProperty::SecondTriggerOnRelease {
             value,
         });
+    }
+}
+
+/// The commands a cue's trigger can be (pitch bend cannot).
+const TRIGGER_COMMANDS: [MidiCommand; 6] = [
+    MidiCommand::NoteOn,
+    MidiCommand::NoteOff,
+    MidiCommand::ProgramChange,
+    MidiCommand::ControlChange,
+    MidiCommand::KeyPressure,
+    MidiCommand::ChannelPressure,
+];
+
+fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let change = |view: &mut View<'_>, change: &dyn Fn(&mut MidiTrigger)| {
+        set(view, chosen, |cue| triggers(cue, |t| change(&mut t.midi)));
+    };
+    let command = chosen.same(|c| c.triggers.midi.command);
+    ui.horizontal(|ui| {
+        label(ui, LABELS, strings::MIDI_TRIGGER);
+        let now = chosen.same(|c| c.triggers.midi.enabled);
+        let mut on = now.unwrap_or(false);
+        if named_check(ui, &mut on, strings::MIDI_TRIGGER_ON) {
+            change(view, &|m| m.enabled = on);
+        }
+        let items = TRIGGER_COMMANDS.map(|c| (c, strings::midi_command(c).to_owned()));
+        if let Some(to) = pick(
+            ui,
+            strings::MIDI_TRIGGER_MESSAGE,
+            140.0,
+            command.as_ref(),
+            &items,
+        ) {
+            change(view, &|m| m.command = to);
+        }
+        for (which, name) in [
+            (1, strings::MIDI_TRIGGER_BYTE_1),
+            (2, strings::MIDI_TRIGGER_BYTE_2),
+        ] {
+            // A command with one data byte has no second.
+            if which == 2 && command.is_some_and(|c| c.data_len() == 1) {
+                continue;
+            }
+            let waiting = midi::waiting_for(view, &Wait::Trigger(ids(chosen)));
+            if waiting {
+                ui.label(strings::MIDI_WAITING);
+                continue;
+            }
+            typed(
+                ui,
+                view,
+                chosen,
+                name,
+                move |cue| {
+                    let m = &cue.triggers.midi;
+                    (if which == 1 { m.byte1 } else { m.byte2 }).to_string()
+                },
+                move |_, cue, text| {
+                    let found = midi::byte_match(text).ok_or(strings::MIDI_BYTE_REFUSED)?;
+                    Ok(Some(set_triggers(cue, |t| {
+                        if which == 1 {
+                            t.midi.byte1 = found;
+                        } else {
+                            t.midi.byte2 = found;
+                        }
+                    })))
+                },
+                |text| short(text).desired_width(56.0),
+            );
+        }
+        let waiting = midi::waiting_for(view, &Wait::Trigger(ids(chosen)));
+        let text = if waiting {
+            strings::MIDI_WAITING
+        } else {
+            strings::MIDI_CAPTURE
+        };
+        let button = egui::Button::selectable(waiting, text).min_size(vec2(86.0, 22.0));
+        let response = ui.add(button);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MIDI_CAPTURE)
+        });
+        if response.clicked() {
+            response.surrender_focus();
+            if waiting {
+                midi::end(view);
+            } else {
+                midi::begin(view, Wait::Trigger(ids(chosen)));
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(LABELS + 8.0);
+        let workspace = view.doc.store.workspace().settings.midi_controls.channel;
+        let mut items = vec![
+            (
+                TriggerChannel::Workspace,
+                strings::midi_workspace_channel(workspace),
+            ),
+            (TriggerChannel::Any, strings::MIDI_ANY_CHANNEL.to_owned()),
+        ];
+        items.extend((1..=16u8).map(|n| (TriggerChannel::Channel(n), format!("{n}"))));
+        let now = chosen.same(|c| c.triggers.midi.channel);
+        if let Some(to) = pick(
+            ui,
+            strings::MIDI_TRIGGER_CHANNEL,
+            170.0,
+            now.as_ref(),
+            &items,
+        ) {
+            change(view, &|m| m.channel = to);
+        }
+        if let Some(command) = command {
+            ui.label(
+                RichText::new(strings::midi_byte_1(command))
+                    .size(12.0)
+                    .color(view.look.dim),
+            );
+            if let Some(second) = strings::midi_byte_2(command) {
+                ui.label(RichText::new(second).size(12.0).color(view.look.dim));
+            }
+        }
+    });
+}
+
+fn ids(chosen: Chosen<'_>) -> Vec<CueId> {
+    chosen.iter().map(|c| c.id).collect()
+}
+
+/// A message a capture took becomes the trigger of the cues it was for: its command, channel and
+/// data, switched on.
+pub fn captured(view: &mut View<'_>, cues_for: &[CueId], message: VoiceMessage) {
+    if !message.command.triggers() {
+        view.out
+            .push(Do::Say(strings::MIDI_TRIGGER_UNUSABLE.to_owned()));
+        return;
+    }
+    let commands = cues_for
+        .iter()
+        .filter_map(|id| view.doc.store.cue(*id))
+        .map(|cue| {
+            set_triggers(&view.win.sent.cue(view.out, cue), |t| {
+                t.midi.command = message.command;
+                t.midi.channel = TriggerChannel::Channel(message.channel);
+                t.midi.byte1 = ByteMatch::Is(message.data1);
+                if message.command.data_len() == 2 {
+                    t.midi.byte2 = ByteMatch::Is(message.data2);
+                }
+                t.midi.enabled = true;
+            })
+        })
+        .collect();
+    if let Some(command) = cues::all(commands) {
+        view.edit(command);
     }
 }

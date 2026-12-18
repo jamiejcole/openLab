@@ -20,6 +20,8 @@ use crate::{cues, strings, times};
 const SIDE: f32 = 180.0;
 const LABELS: f32 = 70.0;
 const BAR: f32 = 30.0;
+/// The width the bar under the picture needs with the rate in it.
+const BAR_WITH_RATE: f32 = 780.0;
 
 /// The picture's peaks and marks, for the cue shown.
 #[derive(Default)]
@@ -122,10 +124,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             ..WaveState::default()
         };
     }
+    // The rate sits in the bar under the picture when that has the room, else under the fields.
+    let in_bar = !chosen.many() && ui.available_width() - SIDE >= BAR_WITH_RATE;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(SIDE);
-            ui.add_enabled_ui(free, |ui| left(ui, view, chosen, &now));
+            ui.add_enabled_ui(free, |ui| left(ui, view, chosen, &now, in_bar));
         });
         if chosen.many() {
             return;
@@ -134,12 +138,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             let size = vec2(ui.available_width(), (height - BAR - 6.0).max(80.0));
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let events = picture(ui, view, cue, &now, rect, free);
-            ui.add_enabled_ui(free, |ui| bar(ui, view, chosen, &now, events));
+            ui.add_enabled_ui(free, |ui| bar(ui, view, chosen, &now, events, in_bar));
         });
     });
 }
 
-fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
+fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, in_bar: bool) {
     let store = &view.doc.store;
     ui.spacing_mut().item_spacing.y = 8.0;
     if !chosen.many() {
@@ -229,12 +233,72 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
             edit(view, chosen, Change::FadeLock(on));
         }
     }
+    if !in_bar {
+        rate(ui, view, chosen, false);
+    }
     if now.hold.is_some() {
         let holds = |c: &Cue| seen(c).and_then(|s| s.hold) == Some(true);
         if let Some(on) = tick(ui, chosen, strings::HOLD_AT_END, holds) {
             edit(view, chosen, Change::Hold(on));
         }
     }
+}
+
+/// A Video cue whose file is a still picture: it has no timeline to play at a rate.
+fn still(store: &Store, cue: &Cue) -> bool {
+    matches!(cue.kind, CueKind::Video { .. })
+        && store.durations.get(&cue.id).is_some_and(|d| {
+            matches!(
+                d.picture,
+                Some(openlab_core::video_probe::ProbeReport::Still { .. })
+            )
+        })
+}
+
+fn set_rate(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
+    if still(store, cue) {
+        return Ok(None);
+    }
+    let rate = slices::parse_rate(text)?;
+    commit(store, cue, Ok(Change::Rate(rate)))
+}
+
+/// The rate the file plays at, and whether it keeps its pitch there: in the bar under the
+/// picture, or in the left column when several cues are chosen and there is no picture.
+fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, in_bar: bool) {
+    let store = &view.doc.store;
+    let stills = chosen.iter().any(|c| still(store, c));
+    ui.add_enabled_ui(!stills, |ui| {
+        let row = |ui: &mut Ui, view: &mut View<'_>| {
+            if in_bar {
+                ui.label(RichText::new(strings::RATE).size(11.5));
+            } else {
+                label(ui, LABELS, strings::RATE);
+            }
+            typed(
+                ui,
+                view,
+                chosen,
+                strings::PLAYBACK_RATE,
+                |c| {
+                    seen(c)
+                        .map(|s| slices::rate_text(s.rate))
+                        .unwrap_or_default()
+                },
+                set_rate,
+                |text| short(text).desired_width(if in_bar { 48.0 } else { 64.0 }),
+            );
+        };
+        if in_bar {
+            row(ui, view);
+        } else {
+            ui.horizontal(|ui| row(ui, view));
+        }
+        let keeps = |c: &Cue| seen(c).is_some_and(|s| s.keep_pitch);
+        if let Some(on) = tick(ui, chosen, strings::KEEP_PITCH, keeps) {
+            edit(view, chosen, Change::KeepPitch(on));
+        }
+    });
 }
 
 /// The field a slice's count is typed in.
@@ -383,7 +447,14 @@ fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) 
     ));
 }
 
-fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, mut events: Vec<Event>) {
+fn bar(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    now: &Seen,
+    mut events: Vec<Event>,
+    in_bar: bool,
+) {
     let cue = chosen.first();
     let file = file_length(&view.doc.store, cue);
     // The marks as the picture left them, its last word.
@@ -428,6 +499,10 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, mut eve
             events.push(event);
         }
         ui.separator();
+        if in_bar {
+            rate(ui, view, chosen, true);
+            ui.separator();
+        }
         let has = now.has_fades();
         let mut on = has;
         if ui

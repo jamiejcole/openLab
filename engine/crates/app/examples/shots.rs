@@ -56,6 +56,8 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
         let path = folder.join(format!("{name}-settings-{scene}.png"));
         s.h.render().unwrap().save(&path).unwrap();
     };
+    s.plug("Stage Rack", true);
+    s.plug("Band Keys", false);
     s.click("New Workspace");
     s.until("the workspace", |s| !s.h.state().windows().is_empty());
     let file = s.dir.path().join("Overture.wav");
@@ -64,9 +66,30 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.until("the length", |s| s.store().durations.len() == 1);
     s.key(Modifiers::COMMAND, Key::Comma);
     shot(&mut s, "general");
+    s.key(Modifiers::COMMAND, Key::Comma);
+    // A MIDI cue in each of its three message types, and a MIDI trigger.
+    s.click("MIDI");
+    s.click("Settings");
+    shot(&mut s, "midi-cue-voice");
+    pick_message(&mut s);
+    s.click(strings::midi_message_type(
+        openlab_core::MidiMessageType::Msc,
+    ));
+    s.settle();
+    shot(&mut s, "midi-cue-msc");
+    pick_message(&mut s);
+    s.click(strings::midi_message_type(
+        openlab_core::MidiMessageType::Sysex,
+    ));
+    shot(&mut s, "midi-cue-sysex");
+    s.click("Triggers");
+    shot(&mut s, "midi-cue-triggers");
+    s.key(Modifiers::COMMAND, Key::Comma);
     for (page, scene) in [
         (words::PAGE_KEYS, "keys"),
         (words::PAGE_OSC_CONTROLS, "osc-controls"),
+        (words::PAGE_MIDI_CONTROLS, "midi-controls"),
+        (words::PAGE_MIDI_OUTPUTS, "midi-outputs"),
         (words::PAGE_TEMPLATES, "templates"),
         (words::PAGE_VIDEO, "video"),
         (words::PAGE_VIDEO_OUTPUTS, "routing"),
@@ -215,7 +238,11 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         ),
         (
             "Fade",
-            &[("Curve", "fade-curve"), ("Levels", "fade-levels")],
+            &[
+                ("Curve", "fade-curve"),
+                ("Levels", "fade-levels"),
+                ("Audio FX", "fade-audio-fx"),
+            ],
         ),
         ("Group", &[("Mode", "group-mode")]),
         ("Load", &[("Load Time", "load")]),
@@ -266,6 +293,16 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     s.menu("Edit", "Paste Properties\u{2026}");
     s.paste();
     shot(&mut s, "paste-properties");
+}
+
+/// Opens the MIDI cue's message-type pop-up.
+fn pick_message(s: &mut Screen) {
+    use egui_kittest::kittest::Queryable as _;
+    let at =
+        s.h.get_by_role_and_label(eframe::egui::Role::ComboBox, "Message")
+            .rect()
+            .center();
+    s.click_at(at, Modifiers::NONE);
 }
 
 /// The Levels tab of a cue while it sounds, and again once it has stopped and the bars fall.

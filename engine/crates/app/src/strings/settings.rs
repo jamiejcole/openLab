@@ -27,6 +27,9 @@ pub const PAGE_VIDEO: &str = "Video Outputs";
 pub const PAGE_VIDEO_OUTPUTS: &str = "Output Routing";
 pub const PAGE_NETWORK: &str = "Network Outputs";
 pub const PAGE_OSC: &str = "OSC Access";
+pub const GROUP_MIDI: &str = "MIDI";
+pub const PAGE_MIDI_CONTROLS: &str = "MIDI Controls";
+pub const PAGE_MIDI_OUTPUTS: &str = "MIDI Outputs";
 
 // Shared
 pub const ASKING: &str = "Asking the engine\u{2026}";
@@ -529,3 +532,79 @@ pub fn qlab_action(action: QlabCueAction) -> &'static str {
 pub fn notes_omitted(count: u32) -> String {
     format!("And {count} more.")
 }
+
+// MIDI Outputs and the MIDI controls
+pub const MIDI_NOTE: &str =
+    "Each patch is a name MIDI cues send to, and the output device it reaches on this computer.";
+pub const MOVE_UP: &str = "Up";
+pub const MOVE_DOWN: &str = "Down";
+pub const MIDI_PATCH_NAME: &str = "MIDI Patch";
+pub const MIDI_UNTITLED: &str = "Untitled patch";
+pub const NEW_MIDI_PATCH: &str = "Add Patch";
+pub const COL_OUTPUT_DEVICE: &str = "Output device";
+pub const MIDI_NO_DEVICE: &str = "No device";
+pub const MIDI_NO_OUTPUTS: &str = "No MIDI output devices are connected.";
+pub const MIDI_BROKEN: &str = "Device not connected";
+pub const MIDI_CHANNEL: &str = "Listen on";
+pub const MIDI_ANY_CHANNEL: &str = "Any channel";
+pub const MIDI_CHANNEL_NOTE: &str =
+    "Also the channel of cue triggers set to the workspace's channel.";
+pub const MIDI_CONTROLS_INTRO: &str = "MIDI from any input device can run the workspace: GO and the other actions by a note, controller or program change, and cues by MIDI Show Control.";
+pub const MIDI_MSC: &str = "Answer MIDI Show Control (MSC)";
+pub const MIDI_MSC_DEVICE: &str = "as device";
+pub const MIDI_MSC_NOTE: &str = "0 to 126; messages to 127 (every device) are answered too.";
+pub const MIDI_MUSICAL: &str =
+    "Answer voice messages (notes, controllers, programs) with the actions below";
+pub const COL_MESSAGE: &str = "Message";
+pub const COL_BYTE_1: &str = "Byte 1";
+pub const COL_BYTE_2: &str = "Byte 2";
+pub const MIDI_NONE: &str = "None";
+pub const MIDI_BAD_DEVICE: &str = "Type a device number from 0 to 126.";
+pub const MIDI_CAPTURE_UNUSABLE: &str =
+    "That message cannot run an action: send a note, controller or program change.";
+pub const MIDI_BYTE_REFUSED: &str =
+    "Type a number from 0 to 127, the same after > or <, or leave it empty for any.";
+pub const MIDI_WAITING: &str = "\u{2026}";
+
+pub fn midi_not_connected(device: &str) -> String {
+    format!("{device} (not connected)")
+}
+
+pub fn midi_device_missing(device: &str) -> String {
+    format!("Its device {device} is not connected: its cues send nothing until it is back.")
+}
+
+pub fn midi_channel(n: u8) -> String {
+    format!("Channel {n}")
+}
+
+pub fn midi_patch_in_use(patch: &str, cue: &str) -> String {
+    format!(
+        "{patch} cannot be removed: MIDI cue {cue} sends through it. Put that cue on another patch first."
+    )
+}
+
+pub fn midi_other_channel(got: u8, wanted: u8) -> String {
+    format!(
+        "That message came on channel {got}; the workspace listens on channel {wanted}. Still waiting for one on its channel."
+    )
+}
+
+/// A MIDI patch's name made distinct from the others by a number after it.
+pub fn distinct(name: &str, taken: &[&str]) -> String {
+    if !taken.contains(&name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{name} {n}"))
+        .find(|c| !taken.contains(&c.as_str()))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+pub const OVERRIDE_MIDI: &str = "MIDI";
+pub const OVERRIDE_VOICE_IN: &str = "Voice messages in";
+pub const OVERRIDE_VOICE_OUT: &str = "Voice messages out";
+pub const OVERRIDE_MSC_IN: &str = "Show Control (MSC) in";
+pub const OVERRIDE_MSC_OUT: &str = "Show Control (MSC) out";
+pub const OVERRIDE_SYSEX_IN: &str = "SysEx in";
+pub const OVERRIDE_SYSEX_OUT: &str = "SysEx out";
