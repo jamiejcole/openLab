@@ -410,6 +410,8 @@ pub struct Entry<'h> {
     pub size: Size,
     /// The text is centred, as in a level's box; else it starts at the left as AppKit's.
     pub centred: bool,
+    /// The text ends at the right, as a time or a count.
+    pub right: bool,
     /// What an empty field shows.
     pub hint: &'h str,
     /// Several lines, this high.
@@ -424,6 +426,7 @@ impl<'h> Entry<'h> {
             width,
             size: Size::Regular,
             centred: false,
+            right: false,
             hint: "",
             tall: None,
             faint: false,
@@ -439,6 +442,10 @@ impl<'h> Entry<'h> {
     }
     pub const fn centred(mut self) -> Self {
         self.centred = true;
+        self
+    }
+    pub const fn right(mut self) -> Self {
+        self.right = true;
         self
     }
     pub const fn hint(mut self, hint: &'h str) -> Self {
@@ -493,6 +500,8 @@ pub fn entry(
             .margin(egui::Vec2::ZERO)
             .align(if entry.centred {
                 egui::Align2::CENTER_TOP
+            } else if entry.right {
+                egui::Align2::RIGHT_TOP
             } else {
                 egui::Align2::LEFT_TOP
             });

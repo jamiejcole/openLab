@@ -17,7 +17,13 @@ use openlab_core::{
 use super::curve;
 use crate::slices::{Change, MIN_LENGTH, Seen, round_ms};
 
-const RULER: f32 = 16.0;
+const RULER: f32 = 18.0;
+/// The trim handles' flags: this wide in the ruler.
+const HANDLE: f32 = 8.0;
+/// The band along the bottom where each slice's count is drawn.
+const COUNT_BAND: f32 = 16.0;
+/// Where the fades' envelope runs: inside the waves by this much at the top and bottom.
+const FADE_INSET: f32 = 3.0;
 const GRAB: f32 = 5.0;
 /// How far up or down a marker is dragged to take it away.
 const TEAR: f32 = 40.0;
@@ -106,19 +112,22 @@ impl Wave<'_> {
         // While there is nothing to draw, a screen reader is told why.
         let name = match self.view() {
             Some(_) => crate::strings::WAVEFORM.to_owned(),
+            None if self.empty.is_empty() => crate::strings::WAVEFORM.to_owned(),
             None => format!("{}: {}", crate::strings::WAVEFORM, self.empty),
         };
         response.widget_info(|| WidgetInfo::labeled(Role::Image, self.editable, &name));
         let Some((a, b)) = self.view() else {
-            ui.painter().rect_filled(rect, 0, ground(self.dark));
-            let text = self.empty;
-            let colour = Color32::from_gray(160);
+            // No length to show: the ruler empty, the waves' ground with why in its middle.
+            let waves = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), rect.max);
+            let ruler = Rect::from_min_max(rect.min, pos2(rect.right(), waves.top()));
+            ui.painter().rect_filled(ruler, 0, Colours::of(self.dark).ruler);
+            ui.painter().rect_filled(waves, 0, WAVE_GROUND);
             ui.painter().text(
-                rect.center(),
+                waves.center(),
                 Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(12.0),
-                colour,
+                self.empty,
+                FontId::proportional(11.0),
+                Color32::from_gray(209),
             );
             return events;
         };
@@ -141,7 +150,12 @@ impl Wave<'_> {
         events
     }
 
+    /// Where the fade-in starts and ends and the fade-out starts and ends: only while the
+    /// built-in fades are on, as only then are they drawn and dragged.
     fn fade_ends(&self) -> Option<(f64, f64, f64, f64)> {
+        if !self.seen.has_fades() {
+            return None;
+        }
         let (from, to) = self.seen.fade_span(self.file)?;
         Some((
             from,
@@ -174,9 +188,9 @@ impl Wave<'_> {
         {
             response.request_focus();
             let fades = self.fade_ends();
-            let top = waves.top() + 8.0;
+            let top = waves.top() + FADE_INSET;
             let handle = |t: f64| Pos2::new(x(t), top).distance(origin) <= GRAB + 2.0;
-            let top_band = origin.y < waves.top() + 20.0;
+            let top_band = origin.y < waves.top() + 12.0;
             *drag = if let Some((_, fade_in, _, _)) = fades
                 && top_band
                 && handle(fade_in)
@@ -255,7 +269,7 @@ impl Wave<'_> {
             response.request_focus();
             let t = round_ms(t_at(pointer.x).max(0.0));
             if (response.double_clicked() || response.triple_clicked())
-                && pointer.y < waves.top() + 22.0
+                && pointer.y > waves.bottom() - COUNT_BAND
             {
                 events.push(Event::Count(self.slice_at(t)));
             } else {
@@ -464,39 +478,12 @@ impl Wave<'_> {
     fn paint(&self, ui: &Ui, rect: Rect, waves: Rect, (a, b): (f64, f64), drag: Option<&Drag>) {
         let painter = ui.painter_at(rect);
         let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
-        painter.rect_filled(waves, 0, ground(self.dark));
+        let colours = Colours::of(self.dark);
+        painter.rect_filled(waves, 0, WAVE_GROUND);
         let ruler = Rect::from_min_max(rect.min, pos2(rect.right(), waves.top()));
-        painter.rect_filled(
-            ruler,
-            0,
-            if self.dark {
-                Color32::from_gray(38)
-            } else {
-                Color32::from_gray(225)
-            },
-        );
-        let ink = if self.dark {
-            Color32::from_gray(200)
-        } else {
-            Color32::from_gray(40)
-        };
-        // Ruler: a mark about every 80 points, at a round step.
-        let step = nice_step((b - a) * 80.0 / f64::from(rect.width().max(1.0)));
-        let mut t = (a / step).ceil() * step;
-        while t <= b {
-            let px = x(t);
-            painter.vline(px, ruler.y_range(), Stroke::new(1.0, ink));
-            painter.text(
-                pos2(px + 2.0, ruler.top() + 1.0),
-                Align2::LEFT_TOP,
-                format!("{t:.2}"),
-                FontId::monospace(9.0),
-                ink,
-            );
-            t += step;
-        }
+        painter.rect_filled(ruler, 0, colours.ruler);
         if let Some(peaks) = self.peaks {
-            self.paint_peaks(&painter, waves, peaks, &x);
+            paint_peaks(&painter, waves, peaks, &x, colours.wave);
         }
         let seen = self.seen;
         let start = match drag {
@@ -507,7 +494,8 @@ impl Wave<'_> {
             Some(Drag::End(t)) => Some(*t),
             _ => seen.end_or(self.file),
         };
-        // What does not play is dimmed.
+        self.paint_ruler(ui, &painter, rect, ruler, (a, b), (start, end));
+        // What the trims leave out is dimmed.
         let dim = Color32::from_black_alpha(140);
         painter.rect_filled(
             Rect::from_x_y_ranges(waves.left()..=x(start), waves.y_range()),
@@ -521,122 +509,146 @@ impl Wave<'_> {
                 dim,
             );
         }
+        // A skipped slice is darker than the slices that play, less so than what is trimmed off.
+        if !seen.slices.is_empty() {
+            let mut from = start;
+            let counts = seen
+                .slices
+                .iter()
+                .map(|m| (m.time, m.play_count))
+                .chain(end.map(|e| (e, seen.last)));
+            for (to, count) in counts {
+                if count == PlayCount::Skip && to > from {
+                    painter.rect_filled(
+                        Rect::from_x_y_ranges(x(from)..=x(to), waves.y_range()),
+                        0,
+                        Color32::from_black_alpha(102),
+                    );
+                }
+                from = to;
+            }
+        }
         if let Some((s, e)) = self.marks.section.or(match drag {
             Some(Drag::Section(s, e)) => Some((s.min(*e), s.max(*e))),
             _ => None,
         }) {
-            let blue = Color32::from_rgba_unmultiplied(80, 130, 230, 60);
-            painter.rect_filled(Rect::from_x_y_ranges(x(s)..=x(e), waves.y_range()), 0, blue);
+            // A light wash across the waves with faint edges, under the brighter position line.
+            let (l, r) = (x(s), x(e));
+            painter.rect_filled(
+                Rect::from_x_y_ranges(l..=r.max(l + 1.0), waves.y_range()),
+                0,
+                YELLOW.gamma_multiply(0.22),
+            );
+            for edge in [l, r] {
+                painter.vline(edge, waves.y_range(), Stroke::new(1.0, YELLOW.gamma_multiply(0.35)));
+            }
         }
-        self.paint_fades(&painter, waves, &x, drag);
-        let trim = Stroke::new(1.5, Color32::from_rgb(250, 210, 60));
+        if let Some(t) = self.marks.insertion {
+            painter.vline(x(t), waves.y_range(), Stroke::new(1.0, YELLOW));
+        }
         for (t, left) in [(Some(start), true), (end, false)] {
             let Some(t) = t else { continue };
-            let px = x(t);
-            painter.vline(px, waves.y_range(), trim);
-            let tip = if left { px + 7.0 } else { px - 7.0 };
-            let corner = [
-                pos2(px, ruler.top()),
-                pos2(px, ruler.bottom()),
-                pos2(tip, ruler.top()),
-            ];
+            // A handle at the very edge is drawn whole.
+            let px = x(t).clamp(rect.left() + 0.5, rect.right() - 0.5);
+            painter.vline(px, waves.y_range(), Stroke::new(1.0, colours.trim));
+            let tip = if left { px + HANDLE } else { px - HANDLE };
             painter.add(Shape::convex_polygon(
-                corner.to_vec(),
-                trim.color,
+                vec![
+                    pos2(px, waves.top()),
+                    pos2(px, ruler.top() + 2.0),
+                    pos2(tip, ruler.top() + 2.0),
+                ],
+                colours.trim,
                 Stroke::NONE,
             ));
         }
-        // Each slice's count over it; the marker that ends it.
-        let mut left = start;
-        let marker = Stroke::new(1.0, Color32::from_gray(235));
-        for (i, m) in seen.slices.iter().enumerate() {
-            let (time, gone) = match drag {
-                Some(Drag::Slice { from, to, out }) if (from - m.time).abs() < 1e-9 => (*to, *out),
-                _ => (m.time, false),
-            };
-            if !gone {
-                painter.vline(x(time), waves.y_range(), marker);
-            }
-            self.count_label(&painter, waves, x(left), x(time), m.play_count, i);
-            left = time;
-        }
-        if !seen.slices.is_empty()
-            && let Some(end) = end
-        {
-            self.count_label(
-                &painter,
-                waves,
-                x(left),
-                x(end),
-                seen.last,
-                seen.slices.len(),
-            );
-        }
-        if let Some(t) = self.marks.insertion {
-            painter.vline(
-                x(t),
-                waves.y_range(),
-                Stroke::new(1.0, Color32::from_rgb(90, 150, 255)),
-            );
-        }
-        if let Some(t) = self.position {
-            painter.vline(
-                x(t),
-                waves.y_range(),
-                Stroke::new(1.5, Color32::from_rgb(80, 220, 110)),
-            );
-        }
-    }
-
-    fn count_label(
-        &self,
-        painter: &egui::Painter,
-        waves: Rect,
-        left: f32,
-        right: f32,
-        count: PlayCount,
-        _i: usize,
-    ) {
-        let at = pos2((left + right) / 2.0, waves.top() + 3.0);
-        let text = format!("\u{d7}{}", count_text(count));
-        painter.text(
-            at,
-            Align2::CENTER_TOP,
-            text,
-            FontId::proportional(11.0),
-            Color32::from_gray(235),
-        );
-    }
-
-    fn paint_peaks(
-        &self,
-        painter: &egui::Painter,
-        waves: Rect,
-        peaks: &WaveformData,
-        x: &dyn Fn(f64) -> f32,
-    ) {
-        let lanes = peaks.channels.len().max(1);
-        let lane = waves.height() / lanes as f32;
-        let colour = Color32::from_rgb(110, 150, 230);
-        for (c, channel) in peaks.channels.iter().enumerate() {
-            let mid = waves.top() + lane * (c as f32 + 0.5);
-            painter.hline(
-                waves.x_range(),
-                mid,
-                Stroke::new(1.0, Color32::from_gray(70)),
-            );
-            let n = channel.min.len().min(channel.max.len()).max(1);
-            let width = (peaks.end - peaks.start) / n as f64;
-            for (i, (low, high)) in channel.min.iter().zip(&channel.max).enumerate() {
-                let px = x(peaks.start + width * (i as f64 + 0.5));
-                if px < waves.left() || px > waves.right() {
-                    continue;
+        // Each marker as a green line with a handle in the ruler, each slice's count along the
+        // bottom.
+        if !seen.slices.is_empty() {
+            let mut left = start;
+            for m in &seen.slices {
+                let (time, gone) = match drag {
+                    Some(Drag::Slice { from, to, out }) if (from - m.time).abs() < 1e-9 => {
+                        (*to, *out)
+                    }
+                    _ => (m.time, false),
+                };
+                if !gone {
+                    let px = x(time);
+                    painter.vline(px, waves.y_range(), Stroke::new(1.0, colours.marker));
+                    painter.rect_filled(
+                        Rect::from_min_size(pos2(px - 3.0, waves.top() - 8.0), vec2(6.0, 8.0)),
+                        0,
+                        colours.marker,
+                    );
                 }
-                let scale = lane / 2.0 / f32::from(WAVEFORM_PEAK_SCALE);
-                let top = mid - f32::from(*high) * scale;
-                let bottom = mid - f32::from(*low) * scale;
-                painter.vline(px, top.min(bottom - 0.5)..=bottom, Stroke::new(1.0, colour));
+                count_label(&painter, rect, waves, x(left), x(time), m.play_count, colours.marker);
+                left = time;
             }
+            if let Some(end) = end {
+                count_label(&painter, rect, waves, x(left), x(end), seen.last, colours.marker);
+            }
+        }
+        self.paint_fades(&painter, waves, &x, drag);
+        if let Some(t) = self.position {
+            painter.vline(x(t), waves.y_range(), Stroke::new(1.0, YELLOW));
+        }
+    }
+
+    /// The ruler's ticks at a step that leaves room for a label, the labels beside them: one
+    /// under the start handle's flag starts after it, one under the end handle's is left out, as
+    /// is one that would run past the edge.
+    fn paint_ruler(
+        &self,
+        ui: &Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        ruler: Rect,
+        (a, b): (f64, f64),
+        (start, end): (f64, Option<f64>),
+    ) {
+        if self.file.is_none() || b <= a || rect.width() <= 0.0 {
+            return;
+        }
+        let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
+        let colours = Colours::of(self.dark);
+        let font = FontId::monospace(9.0);
+        let min_step = (b - a) * 70.0 / f64::from(rect.width());
+        let step = STEPS.into_iter().find(|s| *s >= min_step).unwrap_or(3600.0);
+        let start_edge = x(start).clamp(rect.left() + 0.5, rect.right() - 0.5);
+        let end_edge = end.map(|e| x(e).clamp(rect.left() + 0.5, rect.right() - 0.5));
+        let mut t = (a / step).ceil() * step;
+        while t <= b {
+            let px = x(t);
+            painter.rect_filled(
+                Rect::from_min_size(pos2(px, ruler.bottom() - 6.0), vec2(1.0, 6.0)),
+                0,
+                colours.tick,
+            );
+            let text = crate::times::running(t);
+            let galley = ui.fonts_mut(|f| f.layout_no_wrap(text, font.clone(), colours.label));
+            let width = galley.size().x;
+            let mut at = Some(px + 2.0);
+            let clear = start_edge + HANDLE + 2.0;
+            if let Some(l) = at
+                && l < clear
+                && l + width > start_edge
+            {
+                at = Some(clear);
+            }
+            if let (Some(l), Some(edge)) = (at, end_edge)
+                && l + width > edge - HANDLE
+                && l < edge
+            {
+                at = None;
+            }
+            if at.is_some_and(|l| l + width > rect.right()) {
+                at = None;
+            }
+            if let Some(l) = at {
+                painter.galley(pos2(l, ruler.top() + 2.0), galley, colours.label);
+            }
+            t += step;
         }
     }
 
@@ -671,16 +683,17 @@ impl Wave<'_> {
             let side = if *rising { &mut shape.0 } else { &mut shape.1 };
             side.points.clone_from(points);
         }
-        let yellow = curve::YELLOW;
-        let at = |t: f64, v: f64| pos2(x(t), waves.bottom() - v as f32 * waves.height());
+        let yellow = YELLOW;
+        let area = waves.shrink2(vec2(0.0, FADE_INSET));
+        let at = |t: f64, v: f64| pos2(x(t), area.bottom() - v as f32 * area.height());
         for (rising, side, left, right) in [
             (true, &shape.0, from, fade_in),
             (false, &shape.1, fade_out, to),
         ] {
             let handle = if rising { right } else { left };
             painter.rect_filled(
-                Rect::from_center_size(pos2(x(handle), waves.top() + 8.0), vec2(7.0, 7.0)),
-                1,
+                Rect::from_center_size(pos2(x(handle), waves.top() + FADE_INSET), vec2(6.0, 6.0)),
+                0,
                 yellow,
             );
             if right - left <= 0.0 {
@@ -694,7 +707,7 @@ impl Wave<'_> {
                     at(left + u * (right - left), eval.drawn(rising, u))
                 })
                 .collect();
-            painter.add(Shape::line(line, Stroke::new(1.2, yellow)));
+            painter.add(Shape::line(line, Stroke::new(1.5, yellow)));
             if curve::has_points(side.kind) {
                 for p in &side.points {
                     painter.circle_filled(at(left + p.t * (right - left), p.v), 3.5, yellow);
@@ -704,21 +717,123 @@ impl Wave<'_> {
     }
 }
 
-fn ground(dark: bool) -> Color32 {
-    if dark {
-        Color32::from_rgb(6, 8, 34)
-    } else {
-        Color32::from_rgb(16, 20, 52)
+/// The waves' ground, the same in either appearance.
+const WAVE_GROUND: Color32 = Color32::from_rgb(4, 6, 34);
+/// The position line, the section and the fades.
+const YELLOW: Color32 = Color32::from_rgb(255, 214, 10);
+/// The ruler's steps, the least of them that leaves a label room.
+const STEPS: [f64; 17] = [
+    0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0,
+    3600.0,
+];
+
+/// The picture's colours in an appearance, as the macOS app's system colours draw.
+struct Colours {
+    ruler: Color32,
+    tick: Color32,
+    label: Color32,
+    wave: Color32,
+    trim: Color32,
+    marker: Color32,
+}
+
+impl Colours {
+    fn of(dark: bool) -> Self {
+        if dark {
+            Self {
+                ruler: Color32::from_gray(30),
+                tick: Color32::from_gray(154),
+                label: Color32::from_gray(152),
+                wave: Color32::from_rgb(0, 210, 224),
+                trim: Color32::from_rgb(255, 146, 48),
+                marker: Color32::from_rgb(48, 209, 88),
+            }
+        } else {
+            Self {
+                ruler: Color32::WHITE,
+                tick: Color32::from_gray(128),
+                label: Color32::from_gray(128),
+                wave: Color32::from_rgb(0, 195, 208),
+                trim: Color32::from_rgb(255, 141, 40),
+                marker: Color32::from_rgb(40, 199, 80),
+            }
+        }
     }
 }
 
-/// A round step of the ruler near `rough` seconds.
-fn nice_step(rough: f64) -> f64 {
-    let steps = [
-        0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
-        600.0, 1800.0, 3600.0,
-    ];
-    steps.into_iter().find(|s| *s >= rough).unwrap_or(3600.0)
+/// A slice's count, centred over the slice along the bottom of the waves.
+fn count_label(
+    painter: &egui::Painter,
+    rect: Rect,
+    waves: Rect,
+    left: f32,
+    right: f32,
+    count: PlayCount,
+    colour: Color32,
+) {
+    let mid = (left.max(rect.left()) + right.min(rect.right())) / 2.0;
+    painter.text(
+        pos2(mid, waves.bottom() - COUNT_BAND / 2.0),
+        Align2::CENTER_CENTER,
+        count_text(count),
+        FontId::monospace(10.0),
+        colour,
+    );
+}
+
+/// The file's channels as one waveform: each column's lowest and highest peak over every channel.
+fn paint_peaks(
+    painter: &egui::Painter,
+    waves: Rect,
+    peaks: &WaveformData,
+    x: &dyn Fn(f64) -> f32,
+    colour: Color32,
+) {
+    let n = peaks
+        .channels
+        .iter()
+        .map(|c| c.min.len().min(c.max.len()))
+        .min()
+        .unwrap_or(0);
+    if n == 0 || peaks.end <= peaks.start {
+        return;
+    }
+    let mid = waves.center().y;
+    let half = waves.height() / 2.0 * 0.95;
+    let width = (peaks.end - peaks.start) / n as f64;
+    let full = f32::from(WAVEFORM_PEAK_SCALE);
+    let draw = |(px, lo, hi): (i32, i16, i16)| {
+        let top = mid - f32::from(hi) / full * half;
+        let bottom = (mid - f32::from(lo) / full * half).max(top + 1.0);
+        painter.vline(px as f32 + 0.5, top..=bottom, Stroke::new(1.0, colour));
+    };
+    let mut column: Option<(i32, i16, i16)> = None;
+    for i in 0..n {
+        let px = x(peaks.start + width * (i as f64 + 0.5)).floor();
+        if px < waves.left() - 1.0 || px > waves.right() + 1.0 {
+            continue;
+        }
+        let mut lo = i16::MAX;
+        let mut hi = i16::MIN;
+        for c in &peaks.channels {
+            if let (Some(l), Some(h)) = (c.min.get(i), c.max.get(i)) {
+                lo = lo.min(*l);
+                hi = hi.max(*h);
+            }
+        }
+        let px = px as i32;
+        column = match column {
+            Some((at, l, h)) if at == px => Some((at, l.min(lo), h.max(hi))),
+            Some(done) => {
+                draw(done);
+                Some((px, lo, hi))
+            }
+            None => Some((px, lo, hi)),
+        };
+    }
+    if let Some(done) = column {
+        draw(done);
+    }
 }
 
 /// A shape whose points are drawn near, not through.

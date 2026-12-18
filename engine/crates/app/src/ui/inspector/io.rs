@@ -31,6 +31,7 @@ fn labels_width(ui: &Ui) -> f32 {
 fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().interact_size.y = height;
         label_sized(ui, labels, title, height);
         add(ui);
     });
@@ -93,8 +94,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         {
             return;
         }
-        // The rule runs edge to edge of the tab.
-        ui.add_space(4.0);
+        // The rule runs edge to edge of the tab, 12 points from the rows each side.
+        ui.add_space(12.0 - 8.0);
         let y = ui.cursor().top().round() + 0.5;
         ui.painter().line_segment(
             [egui::pos2(whole.left() - 12.0, y), egui::pos2(whole.right() + 12.0, y)],
@@ -146,7 +147,7 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
             None if chosen.many() => strings::MIXED.to_owned(),
             None => strings::NOT_READ.to_owned(),
         };
-        row(ui, labels, strings::FORMAT, line, |ui| value(ui, &format, line));
+        row(ui, labels, strings::FORMAT, 16.0, |ui| value(ui, &format, 16.0));
     }
     let (Some(cue), Some(media)) = (one, media) else {
         return;
@@ -276,8 +277,8 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
         }
     });
     if let Some(patch) = shared.and_then(|id| patches.iter().find(|p| p.id == id)) {
-        row(ui, labels, strings::OUTPUT_FORMAT, line, |ui| {
-            value(ui, &strings::patch_outputs(patch.outputs.len()), line);
+        row(ui, labels, strings::OUTPUT_FORMAT, 16.0, |ui| {
+            value(ui, &strings::patch_outputs(patch.outputs.len()), 16.0);
         });
     }
 }

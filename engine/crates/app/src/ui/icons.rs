@@ -43,6 +43,11 @@ pub enum Icon {
     /// Two values kept equal: a padlock, shut or open.
     Locked,
     Unlocked,
+    /// A view drawn smaller or larger: a magnifier with a minus or a plus.
+    ZoomOut,
+    ZoomIn,
+    /// Back to the beginning: a bar with a triangle pointing at it.
+    ToStart,
 }
 
 struct Pen<'a> {
@@ -158,7 +163,14 @@ pub fn drawing(icon: Icon) -> Option<&'static str> {
         Icon::Close => "field-clear",
         Icon::Locked => "colour-locked",
         Icon::Unlocked => "colour-unlocked",
-        Icon::FileMissing | Icon::Open | Icon::Closed | Icon::Stop | Icon::Reset => return None,
+        Icon::FileMissing
+        | Icon::Open
+        | Icon::Closed
+        | Icon::Stop
+        | Icon::Reset
+        | Icon::ZoomOut
+        | Icon::ZoomIn
+        | Icon::ToStart => return None,
     })
 }
 
@@ -279,6 +291,18 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
         Icon::Open => pen.fill(&[(0.15, 0.3), (0.85, 0.3), (0.5, 0.78)]),
         Icon::Closed => pen.fill(&[(0.3, 0.15), (0.78, 0.5), (0.3, 0.85)]),
         Icon::Stop => pen.solid(0.2, 0.2, 0.8, 0.8),
+        Icon::ZoomOut | Icon::ZoomIn => {
+            pen.circle(0.42, 0.42, 0.3);
+            pen.line(&[(0.64, 0.64), (0.9, 0.9)]);
+            pen.line(&[(0.28, 0.42), (0.56, 0.42)]);
+            if icon == Icon::ZoomIn {
+                pen.line(&[(0.42, 0.28), (0.42, 0.56)]);
+            }
+        }
+        Icon::ToStart => {
+            pen.solid(0.14, 0.18, 0.28, 0.82);
+            pen.fill(&[(0.86, 0.18), (0.86, 0.82), (0.3, 0.5)]);
+        }
     }
 }
 

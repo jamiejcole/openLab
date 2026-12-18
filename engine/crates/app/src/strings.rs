@@ -7,7 +7,7 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeMode, GroupMode,
+    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeCurve, FadeMode, GroupMode,
     NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem, TimecodeRate,
     Weekday,
 };
@@ -475,7 +475,7 @@ pub const PATCH_GONE: &str = "(deleted)";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
-pub const PLAY_ENDLESS: &str = "Loop until stopped";
+pub const PLAY_ENDLESS: &str = "Infinite loop";
 pub const SLICES: &str = "Slices";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
@@ -705,9 +705,11 @@ pub const SLICE_PLACE: &str = "A slice needs at least 0.05 s on each side, insid
 pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
 
 pub const WAVEFORM: &str = "Waveform";
-pub const WAVEFORM_WAITING: &str = "Reading the file\u{2026}";
-pub const HOLD_AT_END: &str = "Hold the last frame";
-pub const RATE: &str = "Rate";
+pub const WAVEFORM_MISSING: &str = "The file cannot be found or cannot be read";
+pub const WAVEFORM_FAILED: &str = "The waveform could not be read";
+pub const WAVEFORM_STILL: &str = "A still picture has no timeline";
+pub const HOLD_AT_END: &str = "Keep last frame";
+pub const RATE: &str = "Rate:";
 pub const PLAYBACK_RATE: &str = "Playback rate";
 pub const KEEP_PITCH: &str = "Keep pitch";
 pub const BAD_RATE: &str =
@@ -718,13 +720,16 @@ pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
-pub const BUILT_IN_FADES: &str = "Fade in and out";
+pub const BUILT_IN_FADES: &str = "Built-in fades";
 pub const FADE_SHAPE: &str = "Fade shape";
 pub const STORED_CURVE: &str = "As stored";
-pub const FADES_TO_TRIMS: &str = "Fades keep to the trims";
-pub const STOP_PREVIEW: &str = "Stop";
-pub const ZOOM_IN: &str = "+";
-pub const ZOOM_OUT: &str = "\u{2212}";
+pub const FADES_TO_TRIMS: &str = "Keep Fades at Start and End";
+pub const STOP_PREVIEW: &str = "Stop preview";
+pub const RESET_PREVIEW: &str = "Stop the preview and go back to the start";
+pub const NEW_SLICES: &str = "New Slices";
+pub const TRIM_START: &str = "Start";
+pub const TRIM_END: &str = "End";
+pub const ENDLESS_MARK: &str = "\u{221e}";
 pub const ZOOM_IN_ABOUT: &str = "Zoom in";
 pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
 
@@ -983,7 +988,7 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
 }
 
 pub fn slice_plays(slice: usize) -> String {
-    format!("Slice {slice} plays")
+    format!("Slice {slice}")
 }
 
 pub fn level_output(output: u32) -> String {
@@ -1113,9 +1118,17 @@ pub fn weekday(day: Weekday) -> &'static str {
 
 pub fn sound_format(codec: &str, channels: u16, sample_rate: u32) -> String {
     let codec = match codec {
-        "mp4a" => "AAC",
+        "mp4a" | "aac" => "AAC",
         "alac" => "Apple Lossless",
-        "lpcm" | "sowt" | "twos" => "PCM",
+        "lpcm" | "sowt" | "twos" | "in24" | "in32" | "fl32" | "fl64" | "pcm" => "PCM",
+        "pcm_float" => "PCM (float)",
+        "flac" => "FLAC",
+        "mp1" => "MP1",
+        "mp2" => "MP2",
+        "mp3" => "MP3",
+        "vorbis" => "Vorbis",
+        "opus" => "Opus",
+        "other" => "Other codec",
         other => other,
     };
     let channel = if channels == 1 { "channel" } else { "channels" };
@@ -1134,8 +1147,20 @@ pub fn patch_outputs(count: usize) -> String {
 pub fn slices(count: usize) -> String {
     let n = count + 1;
     format!(
-        "{n} slices. Each one's play count is over it in the picture: double-click it to change it."
+        "The media is cut into {n} slices, each with its own play count: double-click a count in \
+         the picture to change it."
     )
+}
+
+/// A built-in fade's stored curve, by the macOS app's names.
+pub fn fade_curve(curve: FadeCurve) -> &'static str {
+    match curve {
+        FadeCurve::Linear => "Linear",
+        FadeCurve::EqualPower => "Equal power",
+        FadeCurve::SCurve => "S-curve",
+        FadeCurve::Logarithmic => "Logarithmic",
+        FadeCurve::Exponential => "Exponential",
+    }
 }
 
 // The launcher
