@@ -432,21 +432,12 @@ pub fn copied(copied: u64, failed: u64) -> String {
 pub const NEW_LIST: &str = "New List";
 pub const RENAME: &str = "Rename...";
 pub const DELETE_LIST: &str = "Delete List...";
-pub const NO_ACTIVE: &str = "No cue is playing.";
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const PANIC_CUE: &str = "Fade out and stop";
 
 pub fn list_name(number: usize) -> String {
     format!("Cue List {number}")
-}
-
-pub fn active_tab(count: usize) -> String {
-    if count == 0 {
-        "Active Cues".to_owned()
-    } else {
-        format!("Active Cues ({count})")
-    }
 }
 
 pub fn elapsed(elapsed: &str, remaining: Option<&str>) -> String {
@@ -469,7 +460,6 @@ pub const SKIP_DISARMED: &str = "Skip disarmed";
 pub const FILE: &str = "File";
 pub const NO_FILE: &str = "No file";
 pub const CHOOSE: &str = "Choose\u{2026}";
-pub const CLEAR_FILE: &str = "Remove the file";
 pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
 pub const OUTPUT_PATCH: &str = "Output patch";
@@ -482,7 +472,6 @@ pub const SLICES: &str = "Slices";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
 pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
-pub const HOTKEY: &str = "Hotkey";
 pub const HOTKEY_ON: &str = "Hotkey on";
 pub const HOTKEY_SET: &str = "Set hotkey";
 pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
@@ -575,10 +564,6 @@ pub fn inspector_window_count(count: usize) -> String {
         1 => "1 selected cue".to_owned(),
         n => format!("{n} selected cues"),
     }
-}
-
-pub fn cues_selected(count: usize) -> String {
-    format!("{count} cues selected")
 }
 
 // Targets
@@ -725,7 +710,6 @@ pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
 pub const BUILT_IN_FADES: &str = "Built-in fades";
 pub const FADE_SHAPE: &str = "Fade shape";
-pub const STORED_CURVE: &str = "As stored";
 pub const FADES_TO_TRIMS: &str = "Keep Fades at Start and End";
 pub const STOP_PREVIEW: &str = "Stop preview";
 pub const RESET_PREVIEW: &str = "Stop the preview and go back to the start";
@@ -765,7 +749,6 @@ pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
 pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
 pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
 pub const NO_STAGE: &str = "No stage";
-pub const NO_PICTURE: &str = "No picture to show";
 pub const RESET: &str = "Reset";
 
 pub fn fill_style(style: openlab_core::FillStyle) -> &'static str {
@@ -1161,9 +1144,6 @@ pub fn fade_curve(curve: FadeCurve) -> &'static str {
 
 // The launcher
 pub const LAUNCH_NEW: &str = "New Workspace";
-pub const LAUNCH_OPEN: &str = "Open Workspace...";
-pub const RECENT: &str = "Recent";
-pub const NO_RECENT: &str = "Workspaces you open or save are listed here.";
 pub const STARTING: &str = "Starting the engine...";
 pub const OPENING: &str = "Opening...";
 
@@ -1554,11 +1534,6 @@ fn notice(code: &str, message: &str) -> String {
 
 // Workspace Settings
 pub const PAGE_GENERAL: &str = "General";
-pub const SET_MIN_GO: &str = "Shortest time between two GOs";
-pub const SET_PANIC: &str = "Panic fade";
-pub const SET_ROWS: &str = "Cue list rows";
-pub const SET_LOCK: &str = "The playhead follows the selected cue";
-pub const SET_KEY_UP: &str = "The GO key must be let go before the next GO";
 
 // Starting
 pub const NO_HOME: &str = "openLab cannot find the folder for its own files on this computer.";
@@ -1613,7 +1588,6 @@ pub const MIDI_SYSEX_NOTE: &str =
     "Hex bytes, spaces between them optional. Leave out F0 and F7: they are added.";
 pub const MIDI_SEND: &str = "Send Now";
 pub const MIDI_REFUSED: &str = "The MIDI cue was not changed";
-pub const MIDI_TRIGGER: &str = "MIDI";
 pub const MIDI_TRIGGER_ON: &str = "Start this cue by a MIDI message";
 pub const MIDI_TRIGGER_MESSAGE: &str = "MIDI trigger message";
 pub const MIDI_TRIGGER_BYTE_1: &str = "MIDI trigger first byte";
