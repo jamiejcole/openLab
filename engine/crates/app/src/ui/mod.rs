@@ -126,6 +126,15 @@ pub struct App {
     root_launcher: bool,
     /// The Preferences window, one for the app.
     pub preferences: preferences::Shared,
+    /// The launch choice has been carried out, once an engine answered.
+    launched: bool,
+    /// Saved workspaces the launch is reopening, and why those that could not be were not.
+    restoring: Vec<String>,
+    not_restored: Vec<String>,
+    /// Workspaces just opened whose open cue waits for their show to arrive.
+    open_cues: Vec<open::OpenCueWait>,
+    /// The keys held as this frame began: Ctrl and Alt held while opening skip an open cue.
+    modifiers: egui::Modifiers,
 }
 
 /// What [`App::new`] is given.
@@ -166,6 +175,11 @@ impl App {
             launcher_row: None,
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
+            launched: false,
+            restoring: Vec::new(),
+            not_restored: Vec::new(),
+            open_cues: Vec::new(),
+            modifiers: egui::Modifiers::default(),
         }
     }
 
@@ -274,6 +288,9 @@ impl App {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
         }
         if self.client.is_connected() && !self.client.is_reattaching() {
+            if !self.launched {
+                self.launch();
+            }
             for path in std::mem::take(&mut self.to_open) {
                 self.open(path, None);
             }
@@ -294,7 +311,10 @@ impl App {
         if let Some(key) = self.bring_forward.take() {
             self.focus(ctx, key);
         }
+        self.open_cues_next();
+        self.restored();
         self.leave_next(ctx);
+        self.note_open_files();
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -553,6 +573,10 @@ impl App {
             };
             window::show(ui, &mut view, self.alarm.as_ref());
             if hosts_preferences {
+                self.preferences.own = preferences::Own {
+                    launch: self.prefs.launch(),
+                    ask_open_cue: self.prefs.ask_open_cue(),
+                };
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
             take_dropped(&ctx, &mut view);
@@ -560,6 +584,11 @@ impl App {
             if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
             }
+        }
+        if hosts_preferences {
+            let own = self.preferences.own;
+            self.prefs.set_launch(own.launch);
+            self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
         self.ask(&ctx, Some(key));
@@ -619,6 +648,7 @@ fn take_dropped(ctx: &Context, view: &mut View<'_>) {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.modifiers = ctx.input(|i| i.modifiers);
         self.fit_first_window(ctx);
         self.take_in(ctx);
         if self.ended {

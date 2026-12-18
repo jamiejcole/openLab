@@ -929,6 +929,11 @@ impl App {
             // What the pop-up chose stays for the next sheets, whether this one pastes or not.
             Kind::PasteProperties { default, .. } if !yes => self.prefs.set_paste_default(*default),
             _ if !yes => {}
+            Kind::OpenCue { cue, number, .. } => {
+                if let Some(key) = doc {
+                    self.start_open_cue(key, *cue, number.clone());
+                }
+            }
             Kind::Renumber => {
                 let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
                 let (start, step) = (number(&question.text), number(&question.second));

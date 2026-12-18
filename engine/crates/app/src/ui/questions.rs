@@ -50,6 +50,12 @@ pub enum Kind {
         name: String,
         cues: usize,
     },
+    /// Whether to run the open cue of the workspace that just opened.
+    OpenCue {
+        cue: CueId,
+        number: String,
+        workspace: String,
+    },
     /// What becomes of a QLab workspace's parts in the new workspace.
     QlabImport(Box<super::qlab_import::Choices>),
     /// Which of several files of one name a missing file's cue should use.
@@ -258,6 +264,15 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: Some(Reply::No),
         },
+        // Don't Run is the default: a stray Return starts nothing.
+        Kind::OpenCue { .. } => AlertSpec {
+            message: strings::OPEN_CUE_TEXT.to_owned(),
+            buttons: vec![
+                (strings::OPEN_CUE_SKIP, Reply::No),
+                (strings::OPEN_CUE_RUN, Reply::Yes),
+            ],
+            escape: Some(Reply::No),
+        },
         _ => return None,
     })
 }
@@ -353,6 +368,9 @@ fn title(kind: &Kind) -> String {
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::OpenCue {
+            number, workspace, ..
+        } => strings::open_cue_title(number, workspace),
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
         Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
         Kind::MissingFile(_) => strings::settings::MISSING_TITLE.to_owned(),
@@ -411,6 +429,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
+        | Kind::OpenCue { .. }
         | Kind::SelectCue { .. }
         | Kind::MovePlayhead => {}
         Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}

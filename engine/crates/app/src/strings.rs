@@ -1230,6 +1230,31 @@ pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
 pub const STOP_AND_CLOSE: &str = "Stop and Close";
 pub const UNSAVED_TEXT: &str = "Your changes are lost if you don't save them.";
 pub const RECOVERY_TITLE: &str = "Open the autosave?";
+
+// A workspace's open cue.
+pub fn open_cue_title(cue: &str, workspace: &str) -> String {
+    format!("Do you want to run cue {cue}, the open cue of \u{201c}{workspace}\u{201d}?")
+}
+pub const OPEN_CUE_TEXT: &str = "The workspace is set to start this cue when it opens.";
+pub const OPEN_CUE_RUN: &str = "Run Cue";
+pub const OPEN_CUE_SKIP: &str = "Don\u{2019}t Run";
+pub fn open_cue_skipped(cue: &str) -> String {
+    format!("Open cue {cue} was not started because Ctrl and Alt were held.")
+}
+pub const OPEN_CUE_NO_MODEL: &str = "The workspace\u{2019}s settings did not arrive from the engine in time, so no open cue was started.";
+pub const OPEN_CUE_GONE: &str = "The open cue is no longer in the workspace, so nothing was started. Choose another in the settings.";
+pub fn open_cue_disarmed(cue: &str) -> String {
+    format!("Open cue {cue} is disarmed, so it was not started.")
+}
+pub fn open_cue_broken(cue: &str) -> String {
+    format!("Open cue {cue} is broken, so it was not started.")
+}
+pub fn open_cue_failed(cue: &str, why: &str) -> String {
+    format!("Open cue {cue} could not be started: {why}")
+}
+pub fn not_reopened(name: &str, why: &str) -> String {
+    format!("{name} was not reopened: {why}")
+}
 pub const RECOVERY_RESTORE: &str = "Open the Autosave";
 pub const RECOVERY_IGNORE: &str = "Open as Last Saved";
 pub const RECOVER_TITLE: &str = "Autosaved workspaces";

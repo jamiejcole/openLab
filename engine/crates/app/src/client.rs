@@ -415,6 +415,14 @@ impl Client {
         })
     }
 
+    /// As [`Client::transport`], with the refusal left to the caller.
+    pub fn transport_quiet(&mut self, doc: DocKey, action: TransportAction) -> Call {
+        self.ask_doc(doc, Report::No, |id| ClientMessage::Transport {
+            id,
+            action,
+        })
+    }
+
     /// Per-cue actions carried out at one moment, so cues started together start on one sample.
     pub fn transport_all(&mut self, doc: DocKey, mut actions: Vec<TransportAction>) {
         let mut seen = HashSet::new();

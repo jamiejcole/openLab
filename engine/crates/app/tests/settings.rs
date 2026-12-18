@@ -696,6 +696,177 @@ fn preferences_show_what_the_engine_keeps_and_change_it() {
     assert!(s.shows(words::CLOCK_DEVICE));
 }
 
+/// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.
+fn saved_with_open_cue(s: &mut Screen, file: &std::path::Path) {
+    s.add_waits(&[30.0]);
+    let key = s.window().key;
+    let setting = openlab_core::WorkspaceSetting::OpenCue {
+        on: true,
+        cue: Some(cue_id(1)),
+    };
+    let set = Command::SetWorkspaceSetting { setting };
+    s.h.state_mut().client.edit(key, set, None);
+    s.settle();
+    s.picks.borrow_mut().push_back(file.to_owned());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+}
+
+fn open_cue_state(s: &Screen) -> WireCueState {
+    s.store().state(cue_id(1)).state
+}
+
+/// Closes the workspace, stopping its cues if asked.
+fn close_playing(s: &mut Screen) {
+    s.key(CTRL, Key::W);
+    if s.shows(strings::STOP_AND_CLOSE) {
+        s.click(strings::STOP_AND_CLOSE);
+    }
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+}
+
+#[test]
+fn a_workspaces_open_cue_starts_as_it_opens_unless_ctrl_and_alt_are_held() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("open cue.openlab");
+    saved_with_open_cue(&mut s, &file);
+
+    s.open_recent("open cue");
+    s.until("the open cue plays", |s| {
+        !s.h.state().windows().is_empty() && open_cue_state(s) == WireCueState::Running
+    });
+    close_playing(&mut s);
+
+    // Ctrl and Alt held as it is opened: the cue stays, and the footer says why.
+    let held = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Modifiers::NONE
+    };
+    s.h.event(egui::Event::ModifiersChanged(held));
+    s.frame();
+    s.hand_over(vec![file]);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    s.h.event(egui::Event::ModifiersChanged(NONE));
+    s.until("the notice", |s| {
+        notices(s).contains(&strings::open_cue_skipped("1"))
+    });
+    s.settle();
+    assert_eq!(open_cue_state(&s), WireCueState::Idle);
+}
+
+#[test]
+fn asked_first_the_open_cue_runs_only_when_run_is_chosen() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(words::ASK_OPEN_CUE));
+    s.click(words::ASK_OPEN_CUE);
+    assert!(openlab_app::prefs::Prefs::load(s.dir.path()).ask_open_cue());
+    s.h.state_mut().preferences.open = false;
+    s.frame();
+    let file = s.dir.path().join("asked.openlab");
+    saved_with_open_cue(&mut s, &file);
+
+    s.open_recent("asked");
+    let title = strings::open_cue_title("1", "asked");
+    s.until("the question", |s| s.shows(&title));
+    // Don't Run is the default: Return starts nothing.
+    s.key(NONE, Key::Enter);
+    assert!(!s.shows(&title));
+    assert_eq!(open_cue_state(&s), WireCueState::Idle);
+    close_playing(&mut s);
+
+    s.open_recent("asked");
+    s.until("the question", |s| s.shows(&title));
+    s.click(strings::OPEN_CUE_RUN);
+    s.until("the open cue plays", |s| {
+        open_cue_state(s) == WireCueState::Running
+    });
+}
+
+#[test]
+fn a_disarmed_open_cue_is_not_started_and_the_footer_says_so() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("disarmed.openlab");
+    s.add_waits(&[30.0]);
+    let key = s.window().key;
+    let disarm = CueProperty::Armed { value: false };
+    let disarm = Command::SetCueProperty {
+        id: cue_id(1),
+        property: disarm,
+    };
+    s.h.state_mut().client.edit(key, disarm, None);
+    s.settle();
+    // Cue 1 now is the disarmed one; the second wait made by the helper is cue 2.
+    saved_with_open_cue(&mut s, &file);
+    s.open_recent("disarmed");
+    s.until("the notice", |s| {
+        !s.h.state().windows().is_empty() && notices(s).contains(&strings::open_cue_disarmed("1"))
+    });
+    assert_eq!(open_cue_state(&s), WireCueState::Idle);
+}
+
+#[test]
+fn at_launch_the_last_workspaces_reopen_or_a_new_blank_one_opens() {
+    let shows = tempfile::tempdir().unwrap();
+    let file = shows.path().join("last.openlab");
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    // Chosen in Preferences, kept on this computer with the workspaces open.
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(words::AT_LAUNCH));
+    let popup = s.h.get_by_role_and_label(Role::ComboBox, words::AT_LAUNCH);
+    let popup = popup.rect().center();
+    s.click_at(popup, NONE);
+    s.click(words::launch(openlab_app::prefs::Launch::Restore));
+    s.settle();
+    let shown = s.h.get_by_role_and_label(Role::ComboBox, words::AT_LAUNCH);
+    let shown = shown.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(
+        shown.as_deref(),
+        Some(words::launch(openlab_app::prefs::Launch::Restore))
+    );
+    let kept = openlab_app::prefs::Prefs::load(s.dir.path());
+    assert_eq!(kept.launch(), openlab_app::prefs::Launch::Restore);
+    assert_eq!(kept.open_files(), [file.to_str().unwrap()]);
+    s.menu(strings::menu::FILE, strings::menu::EXIT);
+    s.until("the app has ended", |s| s.h.state().has_ended());
+    drop(s);
+
+    // The next start reopens them; one that is gone is said in the footer, never a dialog.
+    let dir = tempfile::tempdir().unwrap();
+    let gone = shows.path().join("gone.openlab");
+    let mut prefs = openlab_app::prefs::Prefs::load(dir.path());
+    prefs.set_launch(openlab_app::prefs::Launch::Restore);
+    let files = [&gone, &file].map(|f| f.to_str().unwrap().to_owned());
+    prefs.set_open_files(files.to_vec());
+    let mut s = Screen::with(common::Look::default(), dir);
+    s.until("it is open again", |s| !s.h.state().windows().is_empty());
+    assert_eq!(s.store().document.path.as_deref(), file.to_str());
+    assert_eq!(s.row_names(), ["1 \u{b7} cue 1"]);
+    s.until("the footer says what was not", |s| {
+        notices(s)
+            .iter()
+            .any(|n| n.starts_with("gone was not reopened"))
+    });
+    assert!(s.h.state().question().is_none());
+    drop(s);
+
+    // A new blank workspace instead.
+    let dir = tempfile::tempdir().unwrap();
+    let mut prefs = openlab_app::prefs::Prefs::load(dir.path());
+    prefs.set_launch(openlab_app::prefs::Launch::NewBlank);
+    let mut s = Screen::with(common::Look::default(), dir);
+    s.until("a new workspace", |s| s.h.state().windows().len() == 1);
+    assert_eq!(s.store().document.path, None);
+    assert!(s.row_names().is_empty());
+}
+
 /// Preferences are the computer's, not a workspace's: asked for from a second workspace window,
 /// the one Preferences window comes to the front and no second one opens.
 #[test]

@@ -64,7 +64,7 @@ pub fn free_name(base: &str, taken: &[&str]) -> String {
 // General
 pub const AUTO_LOAD: &str = "New cues load when the cue before them starts";
 pub const OPEN_CLOSE_NOTE: &str =
-    "Type a cue's number or name. Empty: none. Not run while the workspace opens in Show Mode.";
+    "To skip the cue this time, hold down Ctrl and Alt while opening the workspace.";
 
 // Keyboard
 pub const KEYS_WORKSPACE: &str = "Workspace";
@@ -587,6 +587,20 @@ pub fn group(group: Group) -> &'static str {
 pub const PREFERENCES: &str = "Preferences";
 pub const PREFS_GENERAL: &str = "General";
 pub const PREFS_AUDIO: &str = "Audio";
+pub const AT_LAUNCH: &str = "At launch:";
+pub const AT_LAUNCH_NOTE: &str = "What openLab does each time it starts on this computer.";
+/// The launch choices' names.
+pub fn launch(choice: crate::prefs::Launch) -> &'static str {
+    use crate::prefs::Launch;
+    match choice {
+        Launch::Launcher => "Show the launcher",
+        Launch::Restore => "Reopen the last workspaces",
+        Launch::NewBlank => "Open a new blank workspace",
+        Launch::Nothing => "Do nothing",
+    }
+}
+pub const ASK_OPEN_CUE: &str = "Ask before running a workspace\u{2019}s open cue";
+pub const ASK_OPEN_CUE_NOTE: &str = "A workspace can start a cue when it opens. With this ticked, a question comes first. Holding Ctrl and Alt while opening skips the cue.";
 pub const AUTOSAVE_AFTER: &str = "Autosave after:";
 pub const AUTOSAVE_NOTE: &str = "A workspace is autosaved once it has been left alone for this long, and at least every ten minutes while it is being edited. Autosave is switched on or off for each workspace.";
 pub const LOG_LEVEL: &str = "Log level:";

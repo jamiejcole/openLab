@@ -47,10 +47,34 @@ impl Default for Layout {
     }
 }
 
+/// What the app does each time it starts, once its engine is up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Launch {
+    /// The launcher.
+    #[default]
+    Launcher,
+    /// The workspaces open at the last quit.
+    Restore,
+    /// A new workspace.
+    NewBlank,
+    /// Nothing: Windows has no app without a window, so the launcher shows.
+    Nothing,
+}
+
+impl Launch {
+    pub const ALL: [Self; 4] = [Self::Launcher, Self::Restore, Self::NewBlank, Self::Nothing];
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
     recent: Vec<String>,
+    launch: Launch,
+    /// Ask before a workspace's open cue runs.
+    ask_open_cue: bool,
+    /// The saved workspaces open, in open order, for the next launch.
+    open_files: Vec<String>,
     layouts: BTreeMap<String, Layout>,
     /// The paste sheet's quick set it opens with, and the properties last pasted.
     paste_default: Option<String>,
@@ -98,6 +122,40 @@ impl Prefs {
     pub fn clear_recent(&mut self) {
         self.stored.recent.clear();
         self.save();
+    }
+
+    pub fn launch(&self) -> Launch {
+        self.stored.launch
+    }
+
+    pub fn set_launch(&mut self, launch: Launch) {
+        if self.stored.launch != launch {
+            self.stored.launch = launch;
+            self.save();
+        }
+    }
+
+    pub fn ask_open_cue(&self) -> bool {
+        self.stored.ask_open_cue
+    }
+
+    pub fn set_ask_open_cue(&mut self, ask: bool) {
+        if self.stored.ask_open_cue != ask {
+            self.stored.ask_open_cue = ask;
+            self.save();
+        }
+    }
+
+    /// The saved workspaces that were open when the app last knew, in open order.
+    pub fn open_files(&self) -> &[String] {
+        &self.stored.open_files
+    }
+
+    pub fn set_open_files(&mut self, files: Vec<String>) {
+        if self.stored.open_files != files {
+            self.stored.open_files = files;
+            self.save();
+        }
     }
 
     /// The quick set the paste sheet opens with: untick all until another is chosen.
@@ -191,6 +249,14 @@ mod tests {
         assert!(again.layout(Some("C:\\Shows\\5.openlab")).sidebar);
         // A workspace with no layout of its own has the sidebar hidden, as on the Mac.
         assert!(!again.layout(None).sidebar);
+
+        prefs.set_launch(Launch::Restore);
+        prefs.set_ask_open_cue(true);
+        prefs.set_open_files(vec!["C:\\Shows\\5.openlab".to_owned()]);
+        let again = Prefs::load(dir.path());
+        assert_eq!(again.launch(), Launch::Restore);
+        assert!(again.ask_open_cue());
+        assert_eq!(again.open_files(), ["C:\\Shows\\5.openlab"]);
 
         std::fs::write(dir.path().join("openLab/windows-app.json"), b"{\"rec").unwrap();
         assert!(Prefs::load(dir.path()).recent().is_empty());

@@ -17,6 +17,7 @@ use super::theme::Look;
 use super::tool_window::{self, Frames, Tool, Which};
 use super::window::{Do, View};
 use crate::client::DocKey;
+use crate::prefs::Launch;
 use crate::strings::{self, settings as words};
 
 /// The owner the window is drawn for: the app, not one of its workspaces.
@@ -65,8 +66,18 @@ pub struct Shared {
     /// What it shows and what is being typed in it.
     pub state: State,
     pub tab: Tab,
+    /// This computer's launch choice and open-cue question, kept by the app: copied in before
+    /// the window is drawn and taken back after it.
+    pub own: Own,
     frames: Frames,
     front: bool,
+}
+
+/// The preferences the app keeps itself rather than the engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Own {
+    pub launch: Launch,
+    pub ask_open_cue: bool,
 }
 
 impl Shared {
@@ -114,7 +125,8 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
         &mut open,
         |ui| {
             let whole = settings::inside(ui);
-            contents(ui, view, &mut shared.state, &mut shared.tab, whole);
+            let own = &mut shared.own;
+            contents(ui, view, &mut shared.state, &mut shared.tab, own, whole);
         },
     );
     if shown.escape {
@@ -170,7 +182,14 @@ fn store(state: &mut State, data: ResultData) {
     }
 }
 
-fn contents(ui: &mut Ui, view: &mut View<'_>, state: &mut State, tab: &mut Tab, whole: Rect) {
+fn contents(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    state: &mut State,
+    tab: &mut Tab,
+    own: &mut Own,
+    whole: Rect,
+) {
     let look = view.look;
     // The tab view's box, and its tabs over the middle of its top edge.
     let tabs = [
@@ -227,7 +246,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, state: &mut State, tab: &mut Tab, 
             egui::ScrollArea::vertical()
                 .id_salt("preferences general")
                 .auto_shrink(false)
-                .show(&mut page_ui, |ui| general(ui, view, state));
+                .show(&mut page_ui, |ui| general(ui, view, state, own));
         }
         Tab::Audio => audio(&mut page_ui, view, state, page.shrink(INSET)),
     }
@@ -336,12 +355,74 @@ fn number(
     }
 }
 
-fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State) {
+fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
     let look = view.look;
     let left = ui.max_rect().left();
     let control = left + LABEL_COLUMN + LABEL_GAP;
     let mut y = ui.max_rect().top();
     let field_h = Size::Regular.field_height();
+
+    // What happens at launch, and whether an open cue is asked about: this computer's, kept by
+    // the app, so shown before the engine answers.
+    let popup_h = Size::Regular.height();
+    form_label(ui, &look, left, y, words::AT_LAUNCH, popup_h);
+    let mut cell = settings::part(
+        ui,
+        Rect::from_min_size(pos2(control, y), vec2(HELP_WIDTH, popup_h)),
+        ui.clip_rect(),
+    );
+    let (response, _) = controls::popup(
+        &mut cell,
+        words::launch(own.launch),
+        Some(HELP_WIDTH),
+        Size::Regular,
+        false,
+        |ui| {
+            for choice in Launch::ALL {
+                if ui.button(words::launch(choice)).clicked() {
+                    own.launch = choice;
+                }
+            }
+        },
+    );
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, words::AT_LAUNCH);
+        info.current_text_value = Some(words::launch(own.launch).to_owned());
+        info
+    });
+    y += popup_h + HELP_GAP;
+    y += help(
+        ui,
+        &look,
+        control,
+        y,
+        words::AT_LAUNCH_NOTE,
+        HELP_WIDTH,
+        None,
+    );
+    y += ROW_GAP;
+    let line = Size::Regular.line();
+    let tick = settings::tick_of(own.ask_open_cue);
+    let mut cell = settings::part(
+        ui,
+        Rect::from_min_size(pos2(control, y), vec2(HELP_WIDTH, line)),
+        ui.clip_rect(),
+    );
+    if controls::check(&mut cell, tick, words::ASK_OPEN_CUE, Size::Regular).clicked() {
+        own.ask_open_cue = !own.ask_open_cue;
+    }
+    y += line + HELP_GAP;
+    y += help(
+        ui,
+        &look,
+        control,
+        y,
+        words::ASK_OPEN_CUE_NOTE,
+        HELP_WIDTH,
+        None,
+    );
+    y += ROW_GAP;
+
     let values = state.machine.as_ref().and_then(|m| m.values);
     let Some((autosave, log_level, duplicate)) = values else {
         help(ui, &look, control, y, words::ASKING, HELP_WIDTH, None);

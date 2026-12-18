@@ -73,7 +73,8 @@ impl Tool {
             Self::StageEditor => Spec::sized(900.0, 700.0, 700.0, 480.0),
             Self::SettingsImport => Spec::fixed(420.0, 360.0),
             Self::Status => Spec::sized(820.0, 480.0, 520.0, 300.0),
-            Self::Preferences => Spec::sized(500.0, 330.0, 500.0, 330.0),
+            // The macOS window grows from 500 by 330 until its General form fits.
+            Self::Preferences => Spec::sized(509.0, 446.0, 509.0, 446.0),
             Self::MissingFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
             Self::Overrides => Spec::fixed(320.0, 220.0),
             Self::About => Spec::fixed(320.0, 240.0),
