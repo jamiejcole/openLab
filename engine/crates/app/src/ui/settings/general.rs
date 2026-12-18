@@ -442,7 +442,7 @@ fn start_cues(
         // As the Mac's: the box is always there to tick. Ticked with a cue kept from before,
         // that cue runs again; with none, the field takes the keys and waits for a number. The
         // field is open only while the box is ticked; unticking keeps the cue.
-        let waiting = view.win.settings.start_waiting[row];
+        let waiting = view.win.settings.start_waiting == Some(row);
         let ticked = on || waiting;
         let mut cell = form.cell(ui, 0.0, check_width(ui, name), line);
         let clicked =
@@ -450,20 +450,20 @@ fn start_cues(
         if clicked {
             let state = &mut view.win.settings;
             if ticked {
-                state.start_waiting[row] = false;
+                state.start_waiting = None;
                 if on {
                     out.push(make(false, cue));
                 }
             } else if cue.is_some() {
                 out.push(make(true, cue));
             } else {
-                state.start_waiting[row] = true;
+                state.start_waiting = Some(row);
                 state.start_focus = Some(row);
             }
         }
         let shown = title(cue);
         // A tick just given opens the field in this same drawing, so it can take the keys.
-        let open = on || view.win.settings.start_waiting[row];
+        let open = on || view.win.settings.start_waiting == Some(row);
         let mut cell = form.cell(ui, box_x, BOX, field_h);
         // The click that ticked the box would take the keys back from the field: they are
         // given on the next drawing.
@@ -482,7 +482,7 @@ fn start_cues(
             })
             .inner;
         if let Some(typed) = typed {
-            view.win.settings.start_waiting[row] = false;
+            view.win.settings.start_waiting = None;
             match typed.trim() {
                 "" if on => out.push(make(false, None)),
                 "" => problem = Some(words::START_CUE_EMPTY),
@@ -493,7 +493,7 @@ fn start_cues(
             }
         } else if waiting && !clicked && !focusing && !held {
             // The keys left the field with nothing given: the tick is not kept.
-            view.win.settings.start_waiting[row] = false;
+            view.win.settings.start_waiting = None;
             problem = Some(words::START_CUE_EMPTY);
         }
         form.next(field_h, 0.0);
