@@ -810,7 +810,7 @@ pub fn reset_what(what: crate::geometry::Reset) -> String {
 }
 
 // Text
-pub const TEXT_TAB: &str = "Text Style";
+pub const TEXT_TAB: &str = "Text";
 pub const TEXT_FIELD: &str = "Text cue's text";
 pub const FONT: &str = "Font";
 pub const FONT_SIZE: &str = "Font size";
@@ -1034,14 +1034,18 @@ pub fn per_second(rate: u32) -> String {
 }
 
 // Timecode cues
-pub const TIMECODE_TYPE: &str = "Type";
+pub const TIMECODE_TYPE: &str = "Type:";
 pub const TIMECODE_LTC: &str = "Linear timecode (LTC)";
-pub const CHANNEL: &str = "Channel";
-pub const FRAME_RATE: &str = "Frame rate";
+pub const TIMECODE_MTC: &str = "MIDI timecode (MTC)";
+pub const TIMECODE_NO_MTC: &str = "openLab sends linear timecode only.";
+pub const TIMECODE_PATCH: &str = "Audio patch:";
+pub const CHANNEL: &str = "Channel:";
+pub const FRAME_RATE: &str = "Frame rate:";
+pub const TIMECODE_START: &str = "Start time:";
+pub const TIMECODE_END: &str = "End time:";
 pub const BAD_CHANNEL: &str = "Type a whole number; 0 is no channel.";
 pub const BAD_TIMECODE: &str = "Type hours, minutes, seconds and frames, as 1:00:00:00.";
 pub const TIMECODE_ORDER: &str = "The end cannot come before the start.";
-pub const TIMECODE_ENDLESS: &str = "It runs until it is stopped.";
 
 pub fn frame_rate(rate: TimecodeRate) -> &'static str {
     match rate {

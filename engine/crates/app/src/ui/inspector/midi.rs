@@ -5,17 +5,19 @@
 //! Now. A number out of range is said and the field keeps the cue's value; SysEx text is taken as
 //! typed, and the engine says in the cue's problem why it cannot be sent.
 
-use eframe::egui::{self, RichText, TextEdit, Ui};
+use eframe::egui::{self, RichText, Role, Sense, TextEdit, Ui, WidgetInfo};
 use openlab_core::protocol::TransportAction;
 use openlab_core::{
     Command, Cue, CueKind, MAX_MSC_FIELD, MidiCommand, MidiCue, MidiMessageType, MidiPatch,
     MidiPatchId, MscCommand, PITCH_BEND_MAX, msc_field_problem,
 };
 
-use super::{Chosen, change, pick, short, typed};
+use super::{Chosen, caption, change, label_sized, pick, popup_width, short, typed};
 use crate::cues::{self, Field};
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi as shared;
 use crate::ui::settings::Page;
+use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
 use crate::{strings, ui::cue_list};
 
@@ -43,55 +45,53 @@ fn edit(view: &mut View<'_>, chosen: Chosen<'_>, edit: impl Fn(&mut MidiCue)) {
     });
 }
 
+/// Between the column's lines; the patch line keeps its problem close under it.
+const SPACING: f32 = 10.0;
+const UNDER_TOP: f32 = 4.0;
+/// Between controls on a line.
+const GAP: f32 = 8.0;
+/// Between a voice message's numbers.
+const FIELD_GAP: f32 = 10.0;
+/// A number's name under its box.
+const FIELD_NAME: f32 = 9.0;
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     shared::ask_devices(view);
+    ui.spacing_mut().item_spacing.y = SPACING;
+    ui.spacing_mut().interact_size.y = Size::Small.field_height();
     patch(ui, view, chosen);
-    ui.add_space(6.0);
+    ui.add_space(UNDER_TOP - SPACING);
+    if !chosen.many()
+        && let Some(why) = cue_list::state_detail(&view.doc.store, chosen.first().id)
+    {
+        let red = view.look.red;
+        ctl::label(ui, &why, ctl::font(Size::Small), red, None);
+    }
     let kind = read(chosen, |m| m.message_type);
     match kind {
         Some(MidiMessageType::Voice) => voice(ui, view, chosen),
         Some(MidiMessageType::Msc) => msc(ui, view, chosen),
         Some(MidiMessageType::Sysex) => sysex(ui, view, chosen),
         None => {
-            ui.label(RichText::new(strings::MIXED).color(view.look.dim));
+            caption(ui, strings::MIXED);
         }
-    }
-    if !chosen.many()
-        && let Some(why) = cue_list::state_detail(&view.doc.store, chosen.first().id)
-    {
-        ui.add_space(6.0);
-        ui.label(RichText::new(why).size(12.0).color(view.look.yellow));
     }
 }
 
+/// A line of controls, their tops level.
+fn line<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        add(ui)
+    })
+    .inner
+}
+
 fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(strings::MIDI_PATCH);
-        let none: Option<MidiPatchId> = None;
-        let patches = view.doc.store.workspace().midi_patches.clone();
-        let items: Vec<_> = patches
-            .iter()
-            .map(|p| (Some(p.id), p.name.clone()))
-            .chain([(none, strings::MIDI_NO_PATCH.to_owned())])
-            .collect();
-        let now = chosen.same(|c| match &c.kind {
-            CueKind::Midi { patch, .. } => *patch,
-            _ => None,
-        });
-        if let Some(to) = pick(ui, strings::MIDI_PATCH, 220.0, now.as_ref(), &items) {
-            change(view, chosen, None, |kind| {
-                if let CueKind::Midi { patch, .. } = kind {
-                    *patch = to;
-                }
-            });
-        }
-        new_patch(ui, view, chosen, &patches);
-        if ui.button(strings::MIDI_EDIT_PATCHES).clicked() {
-            view.win.settings_open = true;
-            view.win.settings_page = Page::MidiOutputs;
-        }
-        ui.add_space(6.0);
-        ui.label(strings::MIDI_MESSAGE);
+    line(ui, GAP, |ui| {
+        caption(ui, strings::MIDI_PATCH);
+        patch_popup(ui, view, chosen);
+        caption(ui, strings::MIDI_MESSAGE);
         let types = [
             MidiMessageType::Voice,
             MidiMessageType::Msc,
@@ -99,10 +99,12 @@ fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         ]
         .map(|t| (t, strings::midi_message_type(t).to_owned()));
         let now = read(chosen, |m| m.message_type);
-        if let Some(to) = pick(ui, strings::MIDI_MESSAGE, 190.0, now.as_ref(), &types) {
+        let width = popup_width(ui, types.iter().map(|t| t.1.as_str()), Size::Small);
+        if let Some(to) = pick(ui, strings::MIDI_MESSAGE, width, now.as_ref(), &types) {
             edit(view, chosen, |m| m.message_type = to);
         }
-        if ui.button(strings::MIDI_SEND).clicked() {
+        let send = ctl::Button::new(strings::MIDI_SEND).size(Size::Small);
+        if send.show(ui).clicked() {
             // What was being typed went when the button took the focus.
             let actions = chosen
                 .iter()
@@ -113,9 +115,28 @@ fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     });
 }
 
-/// A patch on an output no patch sends to yet, named after it and chosen for the cues, as one
-/// undo step.
-fn new_patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, patches: &[MidiPatch]) {
+/// The patch pop-up: no patch, the workspace's patches, then opening the MIDI patches in the
+/// settings and a new patch for an output no patch sends to yet.
+fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let none: Option<MidiPatchId> = None;
+    let patches = view.doc.store.workspace().midi_patches.clone();
+    let items: Vec<_> = [(none, strings::MIDI_NO_PATCH.to_owned())]
+        .into_iter()
+        .chain(patches.iter().map(|p| (Some(p.id), p.name.clone())))
+        .collect();
+    let now = chosen.same(|c| match &c.kind {
+        CueKind::Midi { patch, .. } => *patch,
+        _ => None,
+    });
+    let text = match &now {
+        None => strings::MIXED,
+        Some(now) => items
+            .iter()
+            .find(|(item, _)| item == now)
+            .map_or(strings::PATCH_GONE, |(_, text)| text.as_str()),
+    };
+    let names = items.iter().map(|i| i.1.as_str());
+    let width = popup_width(ui, names, Size::Small).max(PATCH_WIDTH);
     let outputs = view
         .doc
         .store
@@ -123,25 +144,71 @@ fn new_patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, patches: &[Mi
         .as_ref()
         .map(|d| d.outputs.clone())
         .unwrap_or_default();
-    let free: Vec<&String> = outputs
-        .iter()
-        .filter(|o| !patches.iter().any(|p| p.device.as_ref() == Some(*o)))
+    let free: Vec<String> = outputs
+        .into_iter()
+        .filter(|o| !patches.iter().any(|p| p.device.as_ref() == Some(o)))
         .collect();
-    let mut made = None;
-    ui.menu_button(strings::MIDI_NEW_PATCH, |ui| {
-        if free.is_empty() {
-            ui.label(RichText::new(strings::MIDI_NO_OUTPUTS).color(view.look.dim));
-        }
-        for device in free {
-            if ui.button(device).clicked() {
-                made = Some(device.clone());
-                ui.close();
+    let dim = view.look.dim;
+    let (response, chose) = ctl::popup(ui, text, Some(width), Size::Small, false, |ui| {
+        ui.set_min_width(width);
+        let mut chose = Chose::Nothing;
+        for (item, text) in &items {
+            let on = now.as_ref() == Some(item);
+            if ui.selectable_label(on, text).clicked() && !on {
+                chose = Chose::Patch(*item);
             }
         }
+        ui.separator();
+        if ui.button(strings::MIDI_EDIT_PATCHES).clicked() {
+            chose = Chose::Settings;
+        }
+        ui.menu_button(strings::MIDI_NEW_PATCH, |ui| {
+            if free.is_empty() {
+                ui.label(RichText::new(strings::MIDI_NO_OUTPUTS).color(dim));
+            }
+            for device in &free {
+                if ui.button(device).clicked() {
+                    chose = Chose::New(device.clone());
+                    ui.close();
+                }
+            }
+        });
+        chose
     });
-    let Some(device) = made else {
-        return;
-    };
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, strings::MIDI_PATCH);
+        info.current_text_value = Some(text.to_owned());
+        info
+    });
+    match chose.unwrap_or(Chose::Nothing) {
+        Chose::Nothing => {}
+        Chose::Patch(to) => change(view, chosen, None, |kind| {
+            if let CueKind::Midi { patch, .. } = kind {
+                *patch = to;
+            }
+        }),
+        Chose::Settings => {
+            view.win.settings_open = true;
+            view.win.settings_page = Page::MidiOutputs;
+        }
+        Chose::New(device) => new_patch(view, chosen, &patches, device),
+    }
+}
+
+/// The patch pop-up's least width.
+const PATCH_WIDTH: f32 = 180.0;
+
+enum Chose {
+    Nothing,
+    Patch(Option<MidiPatchId>),
+    Settings,
+    New(String),
+}
+
+/// A patch on an output no patch sends to yet, named after it and chosen for the cues, as one
+/// undo step.
+fn new_patch(view: &mut View<'_>, chosen: Chosen<'_>, patches: &[MidiPatch], device: String) {
     let names: Vec<&str> = patches.iter().map(|p| p.name.as_str()).collect();
     let id = MidiPatchId(uuid::Uuid::new_v4());
     let patch = MidiPatch {
@@ -165,12 +232,13 @@ fn new_patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, patches: &[Mi
     }
 }
 
-/// A whole number in `range` typed into a field of the message.
+/// A whole number in `range` typed into a field of the message, `width` wide.
 fn number(
     ui: &mut Ui,
     view: &mut View<'_>,
     chosen: Chosen<'_>,
     (name, range, why): (&str, (u32, u32), &'static str),
+    width: f32,
     value: fn(&MidiCue) -> u32,
     write: fn(&mut MidiCue, u32),
 ) {
@@ -191,98 +259,143 @@ fn number(
                 }
             }))
         },
-        |text| short(text).desired_width(56.0),
+        move |text| centred(text, width),
     );
+}
+
+fn centred(text: &mut String, width: f32) -> TextEdit<'_> {
+    short(text)
+        .desired_width(width)
+        .align(egui::Align2::CENTER_CENTER)
+}
+
+/// A voice message's number with its name small under it.
+fn named(ui: &mut Ui, name: &str, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.set_width(width);
+        add(ui);
+        let look = Look::from(ui);
+        let font = egui::FontId::proportional(FIELD_NAME);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(name.to_owned(), font, look.label_dim);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, galley.size().y), Sense::hover());
+        let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top());
+        ui.painter().galley(at.round(), galley, look.label_dim);
+    });
 }
 
 fn voice(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(command) = read(chosen, |m| m.command) else {
-        ui.label(strings::MIXED);
+        caption(ui, strings::MIXED);
         return;
     };
-    ui.horizontal_wrapped(|ui| {
-        ui.label(strings::MIDI_COMMAND);
-        let items = [
-            MidiCommand::NoteOn,
-            MidiCommand::NoteOff,
-            MidiCommand::ProgramChange,
-            MidiCommand::ControlChange,
-            MidiCommand::KeyPressure,
-            MidiCommand::ChannelPressure,
-            MidiCommand::PitchBend,
-        ]
-        .map(|c| (c, strings::midi_command(c).to_owned()));
-        if let Some(to) = pick(ui, strings::MIDI_COMMAND, 150.0, Some(&command), &items) {
-            edit(view, chosen, |m| m.command = to);
-        }
-        ui.label(strings::MIDI_CHANNEL);
-        number(
-            ui,
-            view,
-            chosen,
-            (
-                strings::MIDI_CHANNEL,
-                (1, 16),
-                strings::MIDI_REFUSED_CHANNEL,
-            ),
-            |m| u32::from(m.channel),
-            |m, n| m.channel = n as u8,
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.allocate_ui_with_layout(
+            egui::vec2(0.0, Size::Small.field_height()),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                caption(ui, strings::MIDI_COMMAND);
+                let items = [
+                    MidiCommand::NoteOn,
+                    MidiCommand::NoteOff,
+                    MidiCommand::ProgramChange,
+                    MidiCommand::ControlChange,
+                    MidiCommand::KeyPressure,
+                    MidiCommand::ChannelPressure,
+                    MidiCommand::PitchBend,
+                ]
+                .map(|c| (c, strings::midi_command(c).to_owned()));
+                let width = popup_width(ui, items.iter().map(|i| i.1.as_str()), Size::Small);
+                if let Some(to) = pick(ui, strings::MIDI_COMMAND, width, Some(&command), &items) {
+                    edit(view, chosen, |m| m.command = to);
+                }
+            },
         );
-        if command == MidiCommand::PitchBend {
-            ui.label(strings::midi_byte_1(command));
+        ui.spacing_mut().item_spacing.x = FIELD_GAP;
+        named(ui, strings::MIDI_CHANNEL, 44.0, |ui| {
             number(
                 ui,
                 view,
                 chosen,
                 (
-                    strings::MIDI_BEND,
-                    (0, u32::from(PITCH_BEND_MAX)),
-                    strings::MIDI_REFUSED_BEND,
+                    strings::MIDI_CHANNEL,
+                    (1, 16),
+                    strings::MIDI_REFUSED_CHANNEL,
                 ),
-                |m| u32::from(m.bend),
-                |m, n| m.bend = n as u16,
+                44.0,
+                |m| u32::from(m.channel),
+                |m, n| m.channel = n as u8,
             );
-        } else {
-            ui.label(strings::midi_byte_1(command));
-            number(
-                ui,
-                view,
-                chosen,
-                (strings::MIDI_BYTE_1, (0, 127), strings::MIDI_REFUSED_DATA),
-                |m| u32::from(m.byte1),
-                |m, n| m.byte1 = n as u8,
-            );
-            if let Some(name) = strings::midi_byte_2(command) {
-                ui.label(name);
+        });
+        if command == MidiCommand::PitchBend {
+            named(ui, strings::midi_byte_1(command), 64.0, |ui| {
                 number(
                     ui,
                     view,
                     chosen,
-                    (strings::MIDI_BYTE_2, (0, 127), strings::MIDI_REFUSED_DATA),
-                    |m| u32::from(m.byte2),
-                    |m, n| m.byte2 = n as u8,
+                    (
+                        strings::MIDI_BEND,
+                        (0, u32::from(PITCH_BEND_MAX)),
+                        strings::MIDI_REFUSED_BEND,
+                    ),
+                    64.0,
+                    |m| u32::from(m.bend),
+                    |m, n| m.bend = n as u16,
                 );
+            });
+        } else {
+            named(ui, strings::midi_byte_1(command), 48.0, |ui| {
+                number(
+                    ui,
+                    view,
+                    chosen,
+                    (strings::MIDI_BYTE_1, (0, 127), strings::MIDI_REFUSED_DATA),
+                    48.0,
+                    |m| u32::from(m.byte1),
+                    |m, n| m.byte1 = n as u8,
+                );
+            });
+            if let Some(name) = strings::midi_byte_2(command) {
+                named(ui, name, 48.0, |ui| {
+                    number(
+                        ui,
+                        view,
+                        chosen,
+                        (strings::MIDI_BYTE_2, (0, 127), strings::MIDI_REFUSED_DATA),
+                        48.0,
+                        |m| u32::from(m.byte2),
+                        |m, n| m.byte2 = n as u8,
+                    );
+                });
             }
         }
     });
     if command.fades() {
+        ui.add_space(12.0 - SPACING);
         fade(ui, view, chosen, command);
     }
 }
 
 fn fade(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, command: MidiCommand) {
-    ui.add_space(4.0);
     let doc = view.doc;
     let store = &doc.store;
-    ui.horizontal_wrapped(|ui| {
+    line(ui, GAP, |ui| {
         let now = read(chosen, |m| m.fade);
-        let mut on = now.unwrap_or(false);
-        let tick = egui::Checkbox::new(&mut on, strings::MIDI_FADE).indeterminate(now.is_none());
-        if ui.add(tick).changed() {
-            edit(view, chosen, |m| m.fade = on || now.is_none());
+        let mark = match now {
+            None => ctl::Tick::Mixed,
+            Some(true) => ctl::Tick::On,
+            Some(false) => ctl::Tick::Off,
+        };
+        if ctl::check(ui, mark, strings::MIDI_FADE, Size::Small).clicked() {
+            let on = now != Some(true);
+            edit(view, chosen, |m| m.fade = on);
         }
         let fading = chosen.iter().all(|c| message(c).is_some_and(|m| m.fade));
         ui.add_enabled_ui(fading, |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
             typed(
                 ui,
                 view,
@@ -290,9 +403,9 @@ fn fade(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, command: MidiComma
                 strings::MIDI_FADE_TIME,
                 |cue| Field::Duration.text(store, cue),
                 |store, cue, text| Field::Duration.command(store, cue, text),
-                short,
+                |text| centred(text, 80.0),
             );
-            ui.label(strings::MIDI_FADE_TO);
+            caption(ui, strings::MIDI_FADE_TO);
             let (top, why): (u32, &'static str) = if command == MidiCommand::PitchBend {
                 (u32::from(PITCH_BEND_MAX), strings::MIDI_REFUSED_BEND)
             } else {
@@ -303,6 +416,7 @@ fn fade(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, command: MidiComma
                 view,
                 chosen,
                 (strings::MIDI_FADE_TO, (0, top), why),
+                64.0,
                 |m| u32::from(m.fade_to),
                 |m, n| m.fade_to = n as u16,
             );
@@ -310,9 +424,21 @@ fn fade(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, command: MidiComma
     });
 }
 
+/// An MSC message's lines: their words at the right of one column.
 fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(strings::MIDI_FORMAT);
+    let labels = [
+        strings::MIDI_FORMAT,
+        strings::MIDI_COMMAND,
+        strings::MIDI_DEVICE,
+        strings::MIDI_Q_NUMBER,
+    ]
+    .iter()
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .fold(0.0, f32::max);
+    let height = Size::Small.field_height();
+    ui.spacing_mut().item_spacing.y = GAP;
+    line(ui, GAP, |ui| {
+        label_sized(ui, labels, strings::MIDI_FORMAT, height);
         let now = read(chosen, |m| m.msc_format);
         let mut formats: Vec<u8> = FORMATS.to_vec();
         if let Some(n) = now.filter(|n| !FORMATS.contains(n)) {
@@ -322,27 +448,34 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             .into_iter()
             .map(|f| (f, strings::midi_msc_format(f)))
             .collect();
-        if let Some(to) = pick(ui, strings::MIDI_FORMAT, 140.0, now.as_ref(), &items) {
+        let width = popup_width(ui, items.iter().map(|i| i.1.as_str()), Size::Small);
+        if let Some(to) = pick(ui, strings::MIDI_FORMAT, width, now.as_ref(), &items) {
             edit(view, chosen, |m| m.msc_format = to);
         }
-        ui.label(strings::MIDI_COMMAND);
+    });
+    line(ui, GAP, |ui| {
+        label_sized(ui, labels, strings::MIDI_COMMAND, height);
         let items = MscCommand::ALL.map(|c| (c, strings::midi_msc_command(c).to_owned()));
         let now = read(chosen, |m| m.msc_command);
-        if let Some(to) = pick(ui, strings::MIDI_COMMAND, 120.0, now.as_ref(), &items) {
+        let width = popup_width(ui, items.iter().map(|i| i.1.as_str()), Size::Small);
+        if let Some(to) = pick(ui, strings::MIDI_COMMAND, width, now.as_ref(), &items) {
             edit(view, chosen, |m| m.msc_command = to);
         }
-        ui.label(strings::MIDI_DEVICE);
+    });
+    line(ui, GAP, |ui| {
+        label_sized(ui, labels, strings::MIDI_DEVICE, height);
         number(
             ui,
             view,
             chosen,
             (strings::MIDI_DEVICE, (0, 127), strings::MIDI_REFUSED_DEVICE),
+            44.0,
             |m| u32::from(m.msc_device_id),
             |m, n| m.msc_device_id = n as u8,
         );
     });
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
+    line(ui, GAP, |ui| {
+        label_sized(ui, labels, strings::MIDI_Q_NUMBER, height);
         for (name, read, write) in [
             (
                 strings::MIDI_Q_NUMBER,
@@ -360,7 +493,9 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 |m, t| m.q_path = t.to_owned(),
             ),
         ] {
-            ui.label(name);
+            if name != strings::MIDI_Q_NUMBER {
+                caption(ui, name);
+            }
             typed(
                 ui,
                 view,
@@ -381,18 +516,19 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                         }
                     }))
                 },
-                |text| short(text).desired_width(110.0),
+                |text| short(text).desired_width(90.0),
             );
         }
     });
 }
 
+/// The SysEx bytes as hex text, with a note under them on how they are written.
 fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    ui.label(strings::MIDI_SYSEX);
-    let size = egui::vec2(
-        ui.available_width() - 4.0,
-        (ui.available_height() - 60.0).clamp(48.0, 160.0),
-    );
+    ui.spacing_mut().item_spacing.y = 6.0;
+    // As wide as the note under it, and no narrower than the least.
+    let note = ctl::text_width(ui, strings::MIDI_SYSEX_NOTE, Size::Small).ceil();
+    let width = note.max(SYSEX_WIDTH).min(ui.available_width() - 4.0);
+    let size = egui::vec2(width, SYSEX_HEIGHT);
     typed(
         ui,
         view,
@@ -408,16 +544,24 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         },
         |text| {
             TextEdit::multiline(text)
-                .font(egui::TextStyle::Monospace)
+                .font(egui::FontId::monospace(Size::Small.font()))
                 .hint_text(strings::MIDI_SYSEX_HINT)
                 .desired_width(size.x)
                 .min_size(size)
                 .desired_rows(2)
         },
     );
-    ui.label(
-        RichText::new(strings::MIDI_SYSEX_NOTE)
-            .size(12.0)
-            .color(view.look.dim),
+    let look = Look::from(ui);
+    ui.add(
+        egui::Label::new(
+            RichText::new(strings::MIDI_SYSEX_NOTE)
+                .size(Size::Small.font())
+                .color(look.label_dim),
+        )
+        .wrap(),
     );
 }
+
+/// The SysEx box: at least this wide, and this tall.
+const SYSEX_WIDTH: f32 = 360.0;
+const SYSEX_HEIGHT: f32 = 64.0;

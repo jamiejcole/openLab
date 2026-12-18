@@ -162,21 +162,20 @@ fn a_network_cues_message_is_typed_as_one_line_and_its_fade_chosen() {
 fn a_timecode_cues_times_are_typed_and_kept_at_another_rate() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Timecode", "Settings");
-    fill(&mut s, "Start time", "0:59:00:10");
-    fill(&mut s, "End time", "0:10:00:00");
+    fill(&mut s, strings::TIMECODE_START, "0:59:00:10");
+    fill(&mut s, strings::TIMECODE_END, "0:10:00:00");
     assert!(s.shows("The end cannot come before the start."));
-    assert_eq!(field(&s, "End time"), "2:00:00:00");
-    choose(&mut s, "Frame rate", "25 fps");
-    assert_eq!(field(&s, "Start time"), "0:59:00:10");
-    fill(&mut s, "Channel", "2");
-    fill(&mut s, "End time", "");
-    assert_eq!(field(&s, "End time"), "0:59:00:10");
-    assert!(s.shows("It runs until it is stopped."));
+    assert_eq!(field(&s, strings::TIMECODE_END), "2:00:00:00");
+    choose(&mut s, strings::FRAME_RATE, "25 fps");
+    assert_eq!(field(&s, strings::TIMECODE_START), "0:59:00:10");
+    fill(&mut s, strings::CHANNEL, "2");
+    fill(&mut s, strings::TIMECODE_END, "");
+    assert_eq!(field(&s, strings::TIMECODE_END), "0:59:00:10");
     undo(&mut s);
     undo(&mut s);
     undo(&mut s);
-    assert_eq!(popup(&s, "Frame rate"), "29.97 fps non-drop");
-    assert_eq!(field(&s, "End time"), "2:00:00:00");
+    assert_eq!(popup(&s, strings::FRAME_RATE), "29.97 fps non-drop");
+    assert_eq!(field(&s, strings::TIMECODE_END), "2:00:00:00");
 }
 
 #[test]
@@ -663,7 +662,7 @@ fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
 #[test]
 fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     let mut s = Screen::workspace();
-    with_cue(&mut s, "Text", "Text Style");
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
     let at = widget(&s, Role::TextInput, "Text cue's text").center();
     s.click_at(at, PLAIN);
     s.key(CONTROL, Key::A);
@@ -965,6 +964,32 @@ fn midi_cue_voice_messages() {
     s.key(PLAIN, Key::Space);
     s.advance(0.1);
     assert!(s.sent().is_empty());
+}
+
+/// The patch pop-up opens the MIDI patches in the settings, and makes a patch for an output no
+/// patch sends to yet, chosen for the cue as one undo step.
+#[test]
+fn midi_patch_popup_opens_the_patches_and_adds_one_for_a_device() {
+    let mut s = Screen::workspace();
+    midi_cue(&mut s, SYNTH);
+    s.plug(KEYS, true);
+    choose(&mut s, strings::MIDI_PATCH, strings::MIDI_EDIT_PATCHES);
+    assert!(s.window().settings_open);
+    assert!(s.shows(words::NEW_MIDI_PATCH));
+    s.key(PLAIN, Key::Escape);
+    s.settle();
+    let at = widget(&s, Role::ComboBox, strings::MIDI_PATCH).center();
+    s.click_at(at, PLAIN);
+    let sub = s.h.get_by_label(strings::MIDI_NEW_PATCH).rect().center();
+    s.click_at(sub, PLAIN);
+    let device = s.h.get_by_label(KEYS).rect().center();
+    s.click_at(device, PLAIN);
+    s.settle();
+    assert_eq!(popup(&s, strings::MIDI_PATCH), KEYS);
+    assert_eq!(s.store().workspace().midi_patches.len(), 2);
+    undo(&mut s);
+    assert_eq!(s.store().workspace().midi_patches.len(), 1);
+    assert_eq!(popup(&s, strings::MIDI_PATCH), SYNTH);
 }
 
 #[test]

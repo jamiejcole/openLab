@@ -183,7 +183,9 @@ impl<'a> Run<'a> {
                 self.note(format!("midi {value} {name}"));
             }
             "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
-                if value.as_str().is_some_and(|v| v.starts_with("time-loops-")) =>
+                if value.as_str().is_some_and(|v| {
+                    v.starts_with("time-loops-") || v == "inspector-midi-patch"
+                }) =>
             {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
@@ -295,6 +297,19 @@ impl<'a> Run<'a> {
                 self.s.key(Modifiers::NONE, Key::Enter);
                 self.s.settle();
                 self.note(format!("type {name} {}", step["text"]));
+            }
+            ("open_menu", "inspector-midi-patch") => {
+                let combo = self
+                    .s
+                    .h
+                    .query_by_role_and_label(egui::Role::ComboBox, strings::MIDI_PATCH)
+                    .map(|n| n.rect().center());
+                let Some(at) = combo else {
+                    return self.skip(step, "the patch pop-up is not drawn");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+                self.note("open the MIDI patch pop-up".into());
             }
             ("open_menu", "time-loops-fade-curve") => {
                 self.click_first(strings::FADE_SHAPE);

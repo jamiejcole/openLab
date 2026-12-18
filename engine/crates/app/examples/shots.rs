@@ -181,7 +181,7 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     shot(&mut s, "triggers");
     s.click("I/O");
     shot(&mut s, "io");
-    s.click("Time & Loops");
+    s.click("Timing & Loops");
     shot(&mut s, "time-loops");
     s.key(Modifiers::NONE, Key::Space);
     s.advance(0.8);
@@ -234,7 +234,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             "",
             &[
                 ("I/O", "audio-io"),
-                ("Time & Loops", "audio-time-loops"),
+                ("Timing & Loops", "audio-time-loops"),
                 ("Levels", "audio-levels"),
                 ("Trim", "audio-trim"),
             ],
@@ -258,7 +258,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             &[
                 ("I/O", "video-io"),
                 ("Geometry", "video-geometry"),
-                ("Time & Loops", "video-time-loops"),
+                ("Timing & Loops", "video-time-loops"),
             ],
         ),
         (
@@ -266,7 +266,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             &[
                 ("I/O", "text-io"),
                 ("Geometry", "text-geometry"),
-                ("Text Style", "text-style"),
+                (openlab_app::strings::TEXT_TAB, "text-style"),
             ],
         ),
         ("Fade", &[("Geometry", "fade-geometry")]),
@@ -277,7 +277,12 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             s.settle();
         }
         for (tab, scene) in *tabs {
-            s.click(tab);
+            // The inspector's tab, not a toolbar button of the same name.
+            let at =
+                s.h.get_by_role_and_label(eframe::egui::Role::Tab, tab)
+                    .rect()
+                    .center();
+            s.click_at(at, Modifiers::NONE);
             shot(&mut s, scene);
         }
     }
