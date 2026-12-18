@@ -167,7 +167,8 @@ pub const CONTINUE: &str = "Continue";
 pub const NO_TARGET: &str = "?";
 pub const SHOW_LEFT: &str = "Show the time left";
 pub const SHOW_GONE: &str = "Show the time gone";
-pub const LIST_EMPTY: &str = "No cues yet. Drop audio files here, or choose a cue type above.";
+pub const LIST_EMPTY: &str =
+    "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
 pub const CUE_GONE: &str = "a deleted cue";
 pub const BROKEN_INSIDE: &str = "A cue in this group has a problem.";
 pub const EDIT_CUES: &str = "Set";
@@ -381,7 +382,7 @@ pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
 }
 
 // The window
-pub const NOTHING_STANDING_BY: &str = "Nothing standing by";
+pub const NOTHING_STANDING_BY: &str = "No cue standing by";
 pub const MODE_EDIT: &str = "Edit";
 pub const MODE_SHOW: &str = "Show";
 pub const OUTPUT_LEVEL: &str = "Output level";
