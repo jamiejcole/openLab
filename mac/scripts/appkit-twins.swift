@@ -167,6 +167,36 @@ func table(selected: Int?, emphasized: Bool, alternate: Bool) -> NSView {
     return scroll
 }
 
+/// The macOS app's inspector tab strip, drawn as `InspectorTabBar`'s buttons draw themselves.
+final class TabStrip: NSView {
+    let titles = ["Basics", "Triggers", "Levels"]
+    let chosen = 0, marked = 2
+    static let font = NSFont.systemFont(ofSize: 11)
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        var x: CGFloat = 0
+        for (i, title) in titles.enumerated() {
+            let w = ((title as NSString).size(withAttributes: [.font: Self.font]).width).rounded(.up) + 24
+            let r = NSRect(x: x, y: 0, width: w, height: bounds.height)
+            if i == chosen {
+                NSColor.labelColor.withAlphaComponent(0.10).setFill(); r.fill()
+                NSColor.controlAccentColor.setFill()
+                NSRect(x: r.minX, y: r.maxY - 2, width: w, height: 2).fill()
+            }
+            if i == marked {
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: r.maxX - 8, y: 0)); p.line(to: NSPoint(x: r.maxX, y: 0))
+                p.line(to: NSPoint(x: r.maxX, y: 8)); p.close()
+                NSColor.secondaryLabelColor.setFill(); p.fill()
+            }
+            let s = NSAttributedString(string: title, attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
+            let size = s.size()
+            s.draw(at: NSPoint(x: r.minX + (w - size.width) / 2, y: (r.height - size.height) / 2))
+            x += w
+        }
+    }
+}
+
 func samples() -> [Sample] {
     var out: [Sample] = []
     func add(_ name: String, _ w: CGFloat, _ h: CGFloat, _ frame: NSRect, focus: Bool = false, _ make: @escaping () -> NSView) {
@@ -285,6 +315,7 @@ func samples() -> [Sample] {
     let tableFrame = NSRect(x: 0, y: 0, width: 260, height: 110)
     add("table", 260, 110, tableFrame) { table(selected: nil, emphasized: true, alternate: true) }
     add("table-selected", 260, 110, tableFrame) { table(selected: 1, emphasized: true, alternate: true) }
+    add("tabstrip", 240, 40, NSRect(x: 10, y: 8, width: 220, height: 24)) { TabStrip() }
     // Tab view with its own tabs.
     add("tabview", 300, 80, NSRect(x: 10, y: 6, width: 280, height: 70)) {
         let t = NSTabView()

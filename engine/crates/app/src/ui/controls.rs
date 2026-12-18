@@ -776,6 +776,72 @@ pub fn segments(
     clicked
 }
 
+/// One tab of a tab strip: its title and whether it carries the corner mark (a tab whose
+/// settings differ from the default, as the Levels tab of a cue routed beyond it).
+#[derive(Clone, Copy, Debug)]
+pub struct Tab<'a> {
+    pub title: &'a str,
+    pub marked: bool,
+}
+
+/// The inspector's tab strip, as the macOS app draws it: 24 points high, each tab its title in
+/// the small system font with twelve points each side, the chosen one tinted with an accent line
+/// along its foot. Returns the tab clicked.
+pub fn tab_strip(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    tabs: &[Tab<'_>],
+    chosen: Option<usize>,
+) -> Option<usize> {
+    let id = ui.make_persistent_id(salt);
+    let look = Look::from(ui);
+    let enabled = ui.is_enabled();
+    let mut clicked = None;
+    for (i, tab) in tabs.iter().enumerate() {
+        let width = text_width(ui, tab.title, Size::Small).ceil() + 2.0 * TAB_PAD;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::hover());
+        let response = ui.interact(rect, id.with(i), Sense::click());
+        let is_chosen = chosen == Some(i);
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, is_chosen, tab.title));
+        let painter = ui.painter();
+        if is_chosen {
+            painter.rect_filled(rect, 0, tone(&look, 0.1));
+            painter.rect_filled(
+                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max),
+                0,
+                look.accent,
+            );
+        }
+        if tab.marked {
+            let m = 8.0;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(rect.right() - m, rect.top()),
+                    pos2(rect.right(), rect.top()),
+                    pos2(rect.right(), rect.top() + m),
+                ],
+                look.dim,
+                Stroke::NONE,
+            ));
+        }
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            tab.title,
+            font(Size::Small),
+            ink(&look, enabled),
+        );
+        if response.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// The tab strip's height and each tab's room either side of its title.
+pub const TAB_HEIGHT: f32 = 24.0;
+const TAB_PAD: f32 = 12.0;
+
 /// A text field's bezel around `rect`: the text background inside a one-point edge with
 /// rounded corners, and the focus ring while it is typed in.
 pub fn field_bezel(painter: &egui::Painter, rect: Rect, size: Size, focused: bool, look: &Look) {

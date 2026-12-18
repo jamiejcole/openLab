@@ -326,6 +326,25 @@ fn table_selected(ui: &mut Ui, f: Rect) -> Response {
     table_with(ui, f, Some(1))
 }
 
+fn tabs(ui: &mut Ui, _: Rect) -> Response {
+    let tabs = [
+        controls::Tab {
+            title: "Basics",
+            marked: false,
+        },
+        controls::Tab {
+            title: "Triggers",
+            marked: false,
+        },
+        controls::Tab {
+            title: "Levels",
+            marked: true,
+        },
+    ];
+    controls::tab_strip(ui, "tabs", &tabs, Some(0));
+    ui.response()
+}
+
 fn samples() -> Vec<Sample> {
     let wide = at(10.0, 8.0, 120.0, 24.0);
     let small = at(10.0, 10.0, 100.0, 20.0);
@@ -484,6 +503,7 @@ fn samples() -> Vec<Sample> {
             at(10.0, 6.0, 240.0, 28.0),
             label_22,
         ),
+        sample("tabstrip", [240.0, 40.0], at(10.0, 8.0, 220.0, 24.0), tabs),
         sample("table", [260.0, 110.0], at(0.0, 0.0, 260.0, 110.0), table),
         sample(
             "table-selected",
