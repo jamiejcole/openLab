@@ -328,7 +328,8 @@ fn empty(ui: &Ui, look: &Look, right: Rect) {
     let wrap = EMPTY_WRAP.min(right.width() - 32.0).max(40.0);
     let title = painter.layout_no_wrap(
         strings::LAUNCHER_NO_RECENT.to_owned(),
-        FontId::proportional(13.0),
+        // Medium on the Mac (LauncherWindowController.swift:391), semibold here.
+        semibold(13.0),
         look.label_dim,
     );
     let mut job = egui::text::LayoutJob::simple(
@@ -390,7 +391,9 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool) -> Response 
     draw_picture(painter, icon, Picture::Document, fade(glyph));
     let x = icon.right() + ROW_GAP;
     let width = (rect.right() - ROW_IN - x).max(0.0);
-    let name = clipped(painter, name, FontId::proportional(13.0), fade(main), width);
+    // The Mac's name is the system font's medium weight (LauncherWindowController.swift:52);
+    // the nearest drawn here is semibold.
+    let name = clipped(painter, name, semibold(13.0), fade(main), width);
     let folder = clipped(
         painter,
         folder,

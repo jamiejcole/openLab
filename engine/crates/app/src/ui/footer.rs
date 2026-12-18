@@ -281,7 +281,8 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     let workspace = store.workspace();
     let mut parts = vec![Part {
         text: strings::cue_count(store.index().len(), workspace.cue_lists.len()),
-        colour: look.dim,
+        // A secondary label's words, as the Mac's (FooterBar.swift:85).
+        colour: look.label_dim,
         icon: None,
         font: FontId::proportional(SMALL),
         tip: None,
@@ -314,7 +315,7 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     if let Some(notice) = notice(view) {
         parts.push(Part {
             text: notice.text,
-            colour: if notice.error { look.red } else { look.dim },
+            colour: if notice.error { look.red } else { look.label_dim },
             icon: None,
             font: FontId::proportional(NOTICE_SIZE),
             tip: notice.detail,
