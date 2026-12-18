@@ -266,6 +266,19 @@ pub fn font_name_problem(font: &str) -> Option<&'static str> {
     }
 }
 
+/// The font Windows draws for a font name it does not have: its own Arial wherever a show asks
+/// for Helvetica (the same widths), which is also the font a new Text cue is in. Other names are
+/// their own.
+pub fn windows_font_stand_in(name: &str) -> &str {
+    match name {
+        "Helvetica" => "ArialMT",
+        "Helvetica-Bold" => "Arial-BoldMT",
+        "Helvetica-Oblique" => "Arial-ItalicMT",
+        "Helvetica-BoldOblique" => "Arial-BoldItalicMT",
+        other => other,
+    }
+}
+
 /// Why `text` is refused as a Text cue's text: too long, or holding NUL. Newlines and tabs are
 /// text.
 pub fn text_problem(text: &str) -> Option<&'static str> {
@@ -599,5 +612,12 @@ mod tests {
         assert_eq!(parse_text_colour("ffa000"), None);
         assert_eq!(parse_text_colour("#ffa00"), None);
         assert_eq!(parse_text_colour("#ggaa00"), None);
+    }
+
+    #[test]
+    fn helvetica_is_drawn_in_arial_on_windows_and_other_names_are_their_own() {
+        assert_eq!(windows_font_stand_in("Helvetica-Bold"), "Arial-BoldMT");
+        assert_eq!(windows_font_stand_in("Helvetica"), "ArialMT");
+        assert_eq!(windows_font_stand_in("Georgia"), "Georgia");
     }
 }

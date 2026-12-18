@@ -1117,9 +1117,11 @@ fn copy_dir(from: &Path, to: &Path) {
         let target = to.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
             copy_dir(&entry.path(), &target);
-        } else {
+        } else if entry.path().is_file() {
             std::fs::copy(entry.path(), target).unwrap();
         }
+        // Anything else beside a scenario (a socket, a pipe, a link to nothing) is no part of a
+        // show, and is left behind.
     }
 }
 

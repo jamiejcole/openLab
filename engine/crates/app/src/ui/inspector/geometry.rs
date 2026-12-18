@@ -586,11 +586,27 @@ fn draw_text(
     if let Some(back) = style.background.as_deref() {
         painter.rect_filled(rect, 0, super::text::colour(back));
     }
+    // The lines are drawn into the picture, so nothing of them shows past its frame.
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let ink = super::text::colour(&style.text_colour);
-    let font = super::text::face(&style.font, size);
+    let (font, lines) = crate::ui::cue_fonts::face_and_lines(painter.ctx(), &style.font, size);
+    let natural = match lines {
+        Some(lines) => lines.height * size,
+        None => painter.ctx().fonts_mut(|f| f.row_height(&font)),
+    };
+    let drop = lines.map_or(0.0, |lines| lines.drop * size);
     #[allow(clippy::cast_possible_truncation)]
-    let line = (style.font_size * 1.2 * style.line_spacing) as f32 * scale;
-    let mut top = rect.top();
+    let spacing = style.line_spacing as f32;
+    let line = natural * spacing;
+    // As the stage lays them out: what a line gains or loses with its spacing stands above its
+    // glyphs, and a spacing under 1 moves the first line down by what it takes off, as the
+    // picture is that much taller.
+    let pad = if spacing < 1.0 {
+        (1.0 - spacing) * natural
+    } else {
+        0.0
+    };
+    let mut top = rect.top() + pad + line - natural + drop;
     for words in style.text.lines() {
         if top > rect.bottom() {
             break;

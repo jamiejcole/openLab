@@ -246,32 +246,43 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
         put(view, NetworkPatchProperty::Protocol { value: protocol });
     }
 
-    // Windows lists no network interfaces to choose from, so the interface is typed; empty
-    // lets the system choose.
+    // The interface is a pop-up, as the Mac's (WorkspaceSettingsWindowController+Network.swift
+    // and NetworkInterfaces.swift:48): the system's choice, then the one stored if this machine
+    // lacks it. Windows sends only by the system's choice, so it lists none of its own.
     let mut cell = super::part(ui, *interface_at, clip);
-    let shown = patch.interface.clone().unwrap_or_default();
-    let name = words::row_field(words::COL_INTERFACE, at);
-    let id = cell.make_persistent_id(&name);
-    let state = &mut view.win.settings;
-    if let Some(value) = super::text(&mut cell, state, &name, &shown, interface_at.width()) {
-        let value = Some(value.trim().to_owned()).filter(|v| !v.is_empty());
-        put(view, NetworkPatchProperty::Interface { value });
-    }
-    // Empty is the system's choice, said in the field until typing starts.
-    let typing = matches!(&view.win.settings.draft, Some((d, _)) if *d == id);
-    if shown.is_empty() && !typing {
-        let line = Size::Regular.line();
-        let words_at = Rect::from_min_size(
-            pos2(
-                interface_at.left() + 6.0 - controls::LABEL_INSET,
-                interface_at.center().y - line / 2.0,
-            ),
-            vec2(interface_at.width() - 12.0, line),
+    let choices = interface_choices(patch.interface.as_deref());
+    let shown = choices
+        .iter()
+        .find(|(_, value)| *value == patch.interface)
+        .map_or_else(
+            || words::INTERFACE_AUTOMATIC.to_owned(),
+            |(title, _)| title.clone(),
         );
-        let mut cell = super::part(ui, words_at, clip);
-        let font = controls::font(Size::Regular);
-        let colour = view.look.label_dim;
-        controls::label(&mut cell, words::INTERFACE_AUTOMATIC, font, colour, None);
+    let mut chosen = None;
+    let (response, _) = controls::popup(
+        &mut cell,
+        &shown,
+        Some(interface_at.width()),
+        Size::Regular,
+        false,
+        |ui| {
+            for (title, value) in &choices {
+                if ui.button(title).clicked() {
+                    chosen = Some(value.clone());
+                }
+            }
+        },
+    );
+    let said = words::row_field(words::COL_INTERFACE, at);
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
+        info.current_text_value = Some(shown.clone());
+        info
+    });
+    if let Some(value) = chosen
+        && value != patch.interface
+    {
+        put(view, NetworkPatchProperty::Interface { value });
     }
 
     let mut cell = super::part(ui, *host_at, clip);
@@ -300,6 +311,16 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     }
 }
 
+/// The interface pop-up's entries, each with what it stores: the system's choice, then the
+/// stored interface, said to be missing, as this machine lists none of its own.
+fn interface_choices(stored: Option<&str>) -> Vec<(String, Option<String>)> {
+    let mut out = vec![(words::INTERFACE_AUTOMATIC.to_owned(), None)];
+    if let Some(name) = stored {
+        out.push((words::interface_missing(name), Some(name.to_owned())));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,5 +338,20 @@ mod tests {
         let room = 800.0 - 16.0 - (GRIP + PORT + PROTOCOL + DELETE) - 36.0 - INTERFACE_MOST;
         assert_eq!(name, (room * 0.4).floor());
         assert_eq!(host, (room - name).floor());
+    }
+
+    #[test]
+    fn the_interface_pop_up_offers_the_systems_choice_and_a_stored_one_as_missing() {
+        assert_eq!(
+            interface_choices(None),
+            vec![(words::INTERFACE_AUTOMATIC.to_owned(), None)]
+        );
+        assert_eq!(
+            interface_choices(Some("en7")),
+            vec![
+                (words::INTERFACE_AUTOMATIC.to_owned(), None),
+                (words::interface_missing("en7"), Some("en7".to_owned())),
+            ]
+        );
     }
 }

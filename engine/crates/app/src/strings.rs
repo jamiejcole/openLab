@@ -520,6 +520,20 @@ pub const PATCH_MISSING: &str = "Its patch no longer exists. Choose another.";
 
 pub const VIDEO_FORMAT: &str = "Video format";
 pub const OUTPUT_FORMAT: &str = "Output format";
+pub const OUTPUT_FORMAT_NOT_CONNECTED: &str = "Device not connected";
+pub const OUTPUT_FORMAT_NO_DEVICE: &str = "No device on this computer";
+
+/// The output-format line: the outputs of the device a patch plays on and the rate it runs at,
+/// either alone while the other is not known.
+pub fn output_format(outputs: Option<u32>, sample_rate: Option<u32>) -> String {
+    let count = outputs.map(|n| patch_outputs(n as usize));
+    match (count, sample_rate) {
+        (Some(count), Some(rate)) => format!("{count}, {} kHz", f64::from(rate) / 1000.0),
+        (None, Some(rate)) => format!("{} kHz", f64::from(rate) / 1000.0),
+        (Some(count), None) => count,
+        (None, None) => String::new(),
+    }
+}
 pub const NOT_READ: &str = "Not read";
 pub const EDIT_PATCH: &str = "Edit\u{2026}";
 
@@ -1496,11 +1510,12 @@ pub fn midi_msc_command(command: openlab_core::MscCommand) -> &'static str {
     }
 }
 
-/// What a MIDI cue is named when it has no name of its own.
+/// What a MIDI cue is named when it has no name of its own: the command as its pop-up reads it,
+/// as the Mac's (MidiSpec.swift:275).
 pub fn midi_cue_name(message: &openlab_core::MidiCue) -> String {
     use openlab_core::MidiMessageType as T;
     match message.message_type {
-        T::Voice => format!("MIDI {}", midi_command(message.command).to_lowercase()),
+        T::Voice => format!("MIDI {}", midi_command(message.command)),
         T::Msc => format!("MSC {}", midi_msc_command(message.msc_command)),
         T::Sysex => "MIDI SysEx".to_owned(),
     }

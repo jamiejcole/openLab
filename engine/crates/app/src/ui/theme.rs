@@ -34,7 +34,7 @@ fn font_files() -> Vec<PathBuf> {
 }
 
 /// Whether the bytes start as a font file does: epaint panics on anything else.
-fn is_font(bytes: &[u8]) -> bool {
+pub(crate) fn is_font(bytes: &[u8]) -> bool {
     matches!(
         bytes.get(..4),
         Some([0, 1, 0, 0] | b"true" | b"OTTO" | b"ttcf")
@@ -163,6 +163,7 @@ pub fn install(ctx: &egui::Context) -> bool {
     fonts
         .families
         .insert(FontFamily::Name(DISPLAY.into()), display);
+    super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {
         ctx.set_visuals_of(theme, visuals(&Look::of(theme == Theme::Dark)));
@@ -172,6 +173,9 @@ pub fn install(ctx: &egui::Context) -> bool {
             style.spacing.interact_size.y = 24.0;
             style.interaction.selectable_labels = false;
             style.interaction.tooltip_delay = 0.6;
+            // AppKit's scroll views draw no fade over their edges: a row half out of view is
+            // drawn as it is.
+            style.spacing.scroll.fade.strength = 0.0;
             for font in style.text_styles.values_mut() {
                 font.size = 13.0;
             }
@@ -315,6 +319,9 @@ impl Look {
     }
 }
 
+const LIGHT_TEXT_GAMMA: egui::epaint::FontColorTransferFunction =
+    egui::epaint::FontColorTransferFunction::Gamma(0.5);
+
 fn visuals(look: &Look) -> Visuals {
     use super::controls::{State, face, tone};
     let mut v = if look.dark {
@@ -322,6 +329,12 @@ fn visuals(look: &Look) -> Visuals {
     } else {
         Visuals::light()
     };
+    // Dark text on a light ground drawn by its plain coverage comes out thinner than AppKit's;
+    // this gamma gave the ink of the Mac's labels, list rows and fields most nearly, measured at
+    // 1x and 2x. Light text on dark keeps egui's own, which already matches.
+    if !look.dark {
+        v.text_options.color_transfer_function = LIGHT_TEXT_GAMMA;
+    }
     // egui's own widgets, until each is one of `controls`: AppKit's faces and corners.
     let corner = CornerRadius::same(6);
     v.panel_fill = look.window;
@@ -427,5 +440,36 @@ mod tests {
             widths[1] > widths[0] && widths[2] > widths[1],
             "semibold and bold are drawn heavier: {widths:?}"
         );
+    }
+
+    /// Dark text on light is drawn heavier than its plain coverage, as AppKit draws it; light
+    /// text on dark keeps egui's own transfer.
+    #[test]
+    fn light_text_is_drawn_as_heavy_as_appkits() {
+        let ctx = egui::Context::default();
+        assert!(install(&ctx), "no system font could be read");
+        let of = |theme| {
+            ctx.style_of(theme)
+                .visuals
+                .text_options
+                .color_transfer_function
+        };
+        assert_eq!(of(Theme::Light), LIGHT_TEXT_GAMMA);
+        assert_eq!(
+            of(Theme::Dark),
+            egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT
+        );
+    }
+
+    /// No scroll area in either appearance lays a fade over a row at its edge (the list's first
+    /// row under the header, a settings list's last row).
+    #[test]
+    fn scroll_areas_draw_no_edge_fade() {
+        let ctx = egui::Context::default();
+        assert!(install(&ctx), "no system font could be read");
+        for theme in [Theme::Dark, Theme::Light] {
+            let fade = ctx.style_of(theme).spacing.scroll.fade;
+            assert!(fade.strength <= 0.0, "{theme:?}: {fade:?}");
+        }
     }
 }

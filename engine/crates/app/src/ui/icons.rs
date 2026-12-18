@@ -251,7 +251,15 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             pen.line(&[(0.5, 0.38), (0.5, 0.88)]);
             pen.line(&[(0.26, 0.64), (0.5, 0.9), (0.74, 0.64)]);
         }
-        Icon::File | Icon::FileMissing => {
+        Icon::FileMissing => {
+            // A waste bin: lid and handle over a tapering body with two ribs.
+            pen.line(&[(0.14, 0.24), (0.86, 0.24)]);
+            pen.line(&[(0.38, 0.24), (0.38, 0.1), (0.62, 0.1), (0.62, 0.24)]);
+            pen.line(&[(0.22, 0.24), (0.28, 0.92), (0.72, 0.92), (0.78, 0.24)]);
+            pen.line(&[(0.42, 0.38), (0.43, 0.78)]);
+            pen.line(&[(0.58, 0.38), (0.57, 0.78)]);
+        }
+        Icon::File => {
             pen.line(&[
                 (0.24, 0.08),
                 (0.6, 0.08),
@@ -261,13 +269,8 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
                 (0.24, 0.08),
                 (0.6, 0.08),
             ]);
-            if icon == Icon::File {
-                pen.line(&[(0.36, 0.5), (0.66, 0.5)]);
-                pen.line(&[(0.36, 0.7), (0.66, 0.7)]);
-            } else {
-                pen.line(&[(0.38, 0.46), (0.64, 0.76)]);
-                pen.line(&[(0.64, 0.46), (0.38, 0.76)]);
-            }
+            pen.line(&[(0.36, 0.5), (0.66, 0.5)]);
+            pen.line(&[(0.36, 0.7), (0.66, 0.7)]);
         }
         Icon::Inspector => {
             pen.frame(0.08, 0.14, 0.92, 0.86);

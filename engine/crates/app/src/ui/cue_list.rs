@@ -3,12 +3,14 @@
 //! The cue list, drawn as the macOS app's outline: one row per cue, only those in view, so its
 //! cost does not grow with the show.
 
-use crate::ui::theme::semibold;
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, Role,
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
-use openlab_core::protocol::{ProgressItem, TransportAction, WireCueState, WireProblem};
+use openlab_core::protocol::{
+    CueMediaDuration, ProgressItem, TransportAction, WireCueState, WireProblem,
+};
+use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueContainer, CueId, CueKind, CueProperty, GroupMode,
     Position, RowSize,
@@ -485,14 +487,21 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect, columns: &Columns) 
     let look = view.look;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, look.window);
-    let font = semibold(11.0);
+    // AppKit's header cell, 11 points in the label colour as a cell draws it, as the rows'
+    // (TimeHeaderCell.swift:70). Its titles carry the ink of the regular weight on a light list
+    // and of the semibold on a dark one, measured against the Mac's.
+    let font = if look.dark {
+        crate::ui::theme::semibold(11.0)
+    } else {
+        egui::FontId::proportional(11.0)
+    };
     // The text sits a point above the middle: the line under the header is part of it.
     let y = rect.center().y - 1.0;
     let title = |span: (f32, f32), s: &str, inset: f32| -> f32 {
-        let galley = painter.layout_no_wrap(s.to_owned(), font.clone(), look.label);
+        let galley = painter.layout_no_wrap(s.to_owned(), font.clone(), look.text);
         let width = galley.size().x;
         let room = Rect::from_x_y_ranges(span.0..=(span.1 - BETWEEN / 2.0), (y - 8.0)..=(y + 8.0));
-        clipped(&painter, room, inset, s, &font, look.label);
+        clipped(&painter, room, inset, s, &font, look.text);
         span.0 + inset + width
     };
     title(columns.number, strings::NUMBER, HEADER_IN);
@@ -603,6 +612,20 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
 }
 
 /// The time a Duration cell shows, and how much of the cue is gone.
+/// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
+/// Text cue, a Timecode cue, a Video cue showing a still), as the Mac's
+/// (CueListViewController.swift:2524); none for a file not yet read.
+fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
+    let still = match cue.kind {
+        CueKind::Text { .. } | CueKind::Timecode { .. } => true,
+        CueKind::Video { .. } => media
+            .and_then(|m| m.picture.as_ref())
+            .is_some_and(|p| matches!(p, ProbeReport::Still { .. })),
+        _ => false,
+    };
+    cues::duration(cue, media).or(still.then_some(0.0))
+}
+
 fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
     let store = &view.doc.store;
     let resting = cues::duration(cue, store.durations.get(&cue.id));
@@ -613,9 +636,7 @@ fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
     let Some(p) = store.progress.get(&cue.id) else {
-        let still = matches!(cue.kind, CueKind::Text { .. } | CueKind::Video { .. })
-            && !store.durations.is_empty();
-        return (resting.or(still.then_some(0.0)), None);
+        return (resting_shown(cue, store.durations.get(&cue.id)), None);
     };
     if state == WireCueState::Loaded {
         // Loaded to a time, it stands there.
@@ -929,8 +950,10 @@ fn draw_row(
             ink.mark(colour),
         );
     }
+    // The Duration is never dimmed, zero too, as the Mac's (CueListViewController.swift:2468);
+    // only the waits' zeros are.
     if let Some(seconds) = shown {
-        time(columns.duration, seconds, seconds > 0.0);
+        time(columns.duration, seconds, true);
     }
     let mode = match cue.continue_mode {
         ContinueMode::DoNotContinue => None,
@@ -1174,6 +1197,14 @@ fn purple(look: &Look) -> Color32 {
     }
 }
 
+/// Whether a cue's Target cell shows its file as gone: only when the file named is missing, as
+/// the Mac's (CueListViewController.swift:2490); a cue with no file shows the file glyph.
+fn file_missing(problems: &[WireProblem]) -> bool {
+    problems
+        .iter()
+        .any(|p| matches!(p, WireProblem::MediaMissing { .. }))
+}
+
 fn draw_target(
     painter: &Painter,
     view: &View<'_>,
@@ -1186,10 +1217,7 @@ fn draw_target(
     let store = &view.doc.store;
     let look = &view.look;
     if cue.kind.has_media() {
-        let missing = store
-            .problems(cue.id)
-            .iter()
-            .any(|p| matches!(p, WireProblem::MediaMissing { .. } | WireProblem::NoMedia));
+        let missing = file_missing(store.problems(cue.id));
         let side = (16.0 * scale(view.doc.store.workspace().settings.cue_list_row_size)).round();
         let at = Rect::from_center_size(cell.center(), vec2(side, side));
         if store.copying.cues.contains(&cue.id) {
@@ -1716,5 +1744,60 @@ mod tests {
             text_inset(&[part(0), part(2)]) - text_inset(&[part(0)]),
             2.0 * BOX_STEP
         );
+    }
+
+    #[test]
+    fn only_a_missing_file_shows_the_target_as_gone() {
+        let gone = WireProblem::MediaMissing {
+            media: openlab_core::MediaRef::new("media/a.wav"),
+        };
+        assert!(file_missing(&[gone]));
+        assert!(!file_missing(&[WireProblem::NoMedia]));
+        assert!(!file_missing(&[]));
+    }
+
+    /// A cue that stays up until stopped reads zero at rest, as the Mac's list; a movie or
+    /// sound not yet read reads nothing.
+    #[test]
+    fn a_still_text_or_timecode_cue_reads_zero_at_rest() {
+        use openlab_core::{CueListId, NetworkPatchId, PatchId, Workspace, WorkspaceId};
+        let id = uuid::Uuid::from_u128;
+        let workspace = Workspace::new_empty(
+            WorkspaceId(id(1)),
+            CueListId(id(2)),
+            PatchId(id(3)),
+            NetworkPatchId(id(4)),
+        );
+        let made = |kind: &str| crate::cues::new_cue(kind, &workspace, None).unwrap();
+        assert_eq!(resting_shown(&made("text"), None), Some(0.0));
+        let mut timecode = made("timecode");
+        if let CueKind::Timecode { end_frame, .. } = &mut timecode.kind {
+            *end_frame = None;
+        }
+        assert_eq!(resting_shown(&timecode, None), Some(0.0));
+        let video = made("video");
+        assert_eq!(resting_shown(&video, None), None);
+        let read = |picture| CueMediaDuration {
+            cue: video.id,
+            file: None,
+            trimmed: None,
+            duration: None,
+            channels: None,
+            picture: Some(picture),
+            audio_file: None,
+            audio_tracks: Vec::new(),
+            audio_track: None,
+        };
+        let still = read(ProbeReport::Still {
+            format: openlab_core::video_probe::StillFormat::Png,
+            width: 4,
+            height: 4,
+        });
+        assert_eq!(resting_shown(&video, Some(&still)), Some(0.0));
+        assert_eq!(
+            resting_shown(&video, Some(&read(ProbeReport::Missing))),
+            None
+        );
+        assert_eq!(resting_shown(&made("audio"), None), None);
     }
 }

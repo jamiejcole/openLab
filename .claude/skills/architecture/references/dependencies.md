@@ -39,6 +39,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | eframe (with egui, egui-wgpu, winit and wgpu) | the Windows app's window, input and drawing (`crates/app`). Default features off: no bundled fonts (the system's are used), no OpenGL, no Linux window systems; accesskit, clipboard and wgpu on. wgpu and not OpenGL: DirectX 12 with its software adapter is on every Windows 10 machine, OpenGL drivers are not | MIT/Apache-2.0 (its clipboard-win and error-code: BSL-1.0) |
 | rfd | the system's open and save dialogs (`crates/app`); default features off | MIT |
 | png | writes the self-check's picture of the window (`crates/app` `ui/self_check.rs`); already in the tree through eframe's clipboard images, so it adds no crate | MIT/Apache-2.0 |
+| read-fonts | checks that a font file a Text cue names parses before the Windows app hands it to egui, whose font loader stops the program on one it cannot parse (`crates/app` `ui/cue_fonts.rs`); already in the tree as egui's own font reader, so it adds no crate | MIT/Apache-2.0 |
 | egui_kittest (dev) | drives and draws the Windows app without a screen in its tests and pictures (`crates/app`) | MIT/Apache-2.0 |
 | cargo-fuzz's LLVM harness binding crate (named in `engine/fuzz/Cargo.toml`; fuzz crate only) | fuzz harness; not in shipped binaries | MIT/Apache-2.0 (the LLVM library: Apache-2.0 WITH LLVM-exception) |
 

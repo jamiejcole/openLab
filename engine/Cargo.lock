@@ -2767,6 +2767,7 @@ dependencies = [
  "openlab-core",
  "openlab-engine",
  "png",
+ "read-fonts",
  "rfd",
  "serde",
  "serde_json",

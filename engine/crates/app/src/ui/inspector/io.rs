@@ -4,7 +4,9 @@
 //! stage its picture is drawn on.
 
 use eframe::egui::{self, Ui};
-use openlab_core::protocol::Request;
+use openlab_core::protocol::{
+    DeviceEntry, OutputState, OutputStatus, PatchMappingEntry, Request, ResultData, WireResolution,
+};
 use openlab_core::{CueKind, CueProperty, PatchId, StageId, VideoClock};
 
 use super::{Chosen, basics, change, label_sized, pick, set};
@@ -399,11 +401,131 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
             edit_patch(view, id);
         }
     });
-    if let Some(patch) = shared.and_then(|id| patches.iter().find(|p| p.id == id)) {
-        row(ui, labels, strings::OUTPUT_FORMAT, 16.0, |ui| {
-            value(ui, &strings::patch_outputs(patch.outputs.len()), 16.0);
-        });
+    if let Some(patch) = shared {
+        ask_devices(view);
+        let devices = &view.win.inspector.devices;
+        let open = view
+            .doc
+            .store
+            .status
+            .as_ref()
+            .map_or(&[][..], |s| &s.outputs[..]);
+        if let (Some(listed), Some(mappings)) = (&devices.listed, &devices.mappings)
+            && let Some((text, dim)) = output_format(patch, mappings, listed, open)
+        {
+            row(ui, labels, strings::OUTPUT_FORMAT, 16.0, |ui| {
+                let look = Look::from(ui);
+                let colour = if dim { look.label_dim } else { look.label };
+                let galley = ctl::truncated(ui, &text, Size::Small, ui.available_width(), colour);
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(galley.size().x + 4.0, 16.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().galley(
+                    egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    colour,
+                );
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+            });
+        }
     }
+}
+
+/// This machine's devices and where each patch plays, for the output-format line.
+#[derive(Default)]
+pub(super) struct Devices {
+    listed: Option<Vec<DeviceEntry>>,
+    mappings: Option<Vec<PatchMappingEntry>>,
+    /// The open devices' states and the warning count when last asked: a device that comes,
+    /// goes or is lost changes where the patches play, so they are asked again.
+    asked: Option<(Vec<(String, OutputState)>, usize)>,
+}
+
+/// Asks the engine for the devices and the patches' mappings once, and again when a device
+/// comes, goes or changes state, or the warnings change (InspectorViewController.swift:750).
+fn ask_devices(view: &mut View<'_>) {
+    let now = (
+        view.doc.store.status.as_ref().map_or_else(Vec::new, |s| {
+            s.outputs
+                .iter()
+                .map(|o| (o.name.clone(), o.state))
+                .collect()
+        }),
+        view.doc.store.warnings.len(),
+    );
+    if view.win.inspector.devices.asked.as_ref() == Some(&now) {
+        return;
+    }
+    view.win.inspector.devices.asked = Some(now);
+    view.out.push(Do::Ask(
+        Request::ListDevices,
+        Box::new(|app, key, answer| {
+            if let Ok(body) = answer
+                && let Some(ResultData::Devices { devices, .. }) = body.data
+                && let Some(window) = app.window_mut(key)
+            {
+                window.inspector.devices.listed = Some(devices);
+            }
+        }),
+    ));
+    view.out.push(Do::Ask(
+        Request::ListPatchMappings,
+        Box::new(|app, key, answer| {
+            if let Ok(body) = answer
+                && let Some(ResultData::PatchMappings { patches }) = body.data
+                && let Some(window) = app.window_mut(key)
+            {
+                window.inspector.devices.mappings = Some(patches);
+            }
+        }),
+    ));
+}
+
+/// The output-format line under the patch, as the Mac's (InspectorIO.swift:456 and :510): the
+/// outputs and rate of the device `patch` plays on here, dimmed "not connected" for a device
+/// missing or lost, dimmed "no device" for a patch with none here; `None` for a patch the
+/// engine has not named, whose row is left out.
+fn output_format(
+    patch: PatchId,
+    mappings: &[PatchMappingEntry],
+    listed: &[DeviceEntry],
+    open: &[OutputStatus],
+) -> Option<(String, bool)> {
+    let entry = mappings.iter().find(|e| e.patch == patch)?;
+    let gone =
+        |state: Option<OutputState>| matches!(state, Some(OutputState::Lost | OutputState::Failed));
+    // A device the patch names that is not listed, or is listed lost, is not connected; one
+    // listed and only not open yet is the device, its outputs from the list.
+    let (device, missing) = match &entry.resolution {
+        Some(WireResolution::DeviceMissing { device, .. }) => {
+            match listed.iter().find(|d| d.name == *device) {
+                Some(d) if !gone(d.state) => (Some(device.as_str()), false),
+                _ => (None, true),
+            }
+        }
+        Some(
+            WireResolution::Mapped { device, .. } | WireResolution::ChannelsMissing { device, .. },
+        ) if !device.is_empty() => (Some(device.as_str()), false),
+        _ => (None, false),
+    };
+    let up = device.and_then(|name| open.iter().find(|o| o.name == name));
+    if missing || gone(up.map(|o| o.state)) {
+        return Some((strings::OUTPUT_FORMAT_NOT_CONNECTED.to_owned(), true));
+    }
+    let outputs = up.map(|o| o.channels).filter(|&n| n > 0).or_else(|| {
+        device.and_then(|name| {
+            listed
+                .iter()
+                .find(|d| d.name == name)
+                .map(|d| d.output_channels)
+        })
+    });
+    let rate = up.map(|o| o.sample_rate).filter(|&r| r > 0);
+    if outputs.is_none() && rate.is_none() {
+        return Some((strings::OUTPUT_FORMAT_NO_DEVICE.to_owned(), true));
+    }
+    Some((strings::output_format(outputs, rate), false))
 }
 
 /// Opens the patch's editor, which belongs to the settings window here.
@@ -411,4 +533,100 @@ pub fn edit_patch(view: &mut View<'_>, patch: PatchId) {
     view.win.settings_open = true;
     view.win.settings_page = crate::ui::settings::Page::Audio;
     view.win.settings.patch = Some(patch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(patch: PatchId, resolution: Option<WireResolution>) -> PatchMappingEntry {
+        PatchMappingEntry {
+            patch,
+            mapping: None,
+            resolution,
+        }
+    }
+
+    fn listed(name: &str, outputs: u32, state: Option<OutputState>) -> DeviceEntry {
+        DeviceEntry {
+            name: name.to_owned(),
+            output_channels: outputs,
+            is_default: false,
+            buffer_frames: 512,
+            state,
+            primary: false,
+        }
+    }
+
+    fn up(name: &str, state: OutputState, channels: u32, rate: u32) -> OutputStatus {
+        OutputStatus {
+            name: name.to_owned(),
+            state,
+            primary: false,
+            sample_rate: rate,
+            channels,
+            block_frames: None,
+            latency_ms: None,
+        }
+    }
+
+    /// Each of the Mac's cases: an open device's outputs and rate, one listed and not open yet
+    /// by its outputs alone, a lost or unlisted one not connected, none here, and a patch the
+    /// engine has not named left out.
+    #[test]
+    fn the_output_format_line_reads_the_device_a_patch_plays_on() {
+        let patch = PatchId(uuid::Uuid::from_u128(1));
+        let mapped = |device: &str| {
+            Some(WireResolution::Mapped {
+                device: device.to_owned(),
+                channels: vec![0, 1],
+            })
+        };
+        let missing = |device: &str| {
+            Some(WireResolution::DeviceMissing {
+                device: device.to_owned(),
+                reason: None,
+            })
+        };
+        let desk = [listed("Desk", 8, Some(OutputState::Up))];
+        let open = [up("Desk", OutputState::Up, 2, 48_000)];
+        let line = |r, l: &[DeviceEntry], o: &[OutputStatus]| {
+            output_format(patch, &[entry(patch, r)], l, o)
+        };
+        assert_eq!(
+            line(mapped("Desk"), &desk, &open),
+            Some(("2 outputs, 48 kHz".to_owned(), false))
+        );
+        assert_eq!(
+            line(
+                mapped("Desk"),
+                &desk,
+                &[up("Desk", OutputState::Opening, 0, 0)]
+            ),
+            Some(("8 outputs".to_owned(), false))
+        );
+        let not_connected = Some((strings::OUTPUT_FORMAT_NOT_CONNECTED.to_owned(), true));
+        assert_eq!(
+            line(
+                mapped("Desk"),
+                &desk,
+                &[up("Desk", OutputState::Lost, 2, 48_000)]
+            ),
+            not_connected
+        );
+        assert_eq!(line(missing("Gone"), &desk, &[]), not_connected);
+        assert_eq!(
+            line(missing("Desk"), &desk, &[]),
+            Some(("8 outputs".to_owned(), false))
+        );
+        assert_eq!(
+            line(Some(WireResolution::Unmapped), &desk, &open),
+            Some((strings::OUTPUT_FORMAT_NO_DEVICE.to_owned(), true))
+        );
+        assert_eq!(output_format(patch, &[], &desk, &open), None);
+        assert_eq!(
+            strings::output_format(Some(1), Some(44_100)),
+            "1 output, 44.1 kHz"
+        );
+    }
 }

@@ -561,7 +561,7 @@ fn fader(
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let low = limits.min_db;
     let span = (limits.max_db - low).max(1.0);
-    let knob_h = 20.0;
+    let knob_h = 18.0;
     let travel = rect.height() - knob_h;
     let held = ui.data(|d| d.get_temp::<f64>(id));
     let at_pointer = |y: f32| {
@@ -591,18 +591,7 @@ fn fader(
     painter.rect_filled(groove, CornerRadius::same(2), controls::tone(look, 0.22));
     let part = ((shown - low) / span).clamp(0.0, 1.0) as f32;
     let y = rect.bottom() - knob_h / 2.0 - part * travel;
-    let knob = Rect::from_center_size(pos2(rect.center().x, y), vec2(rect.width() - 2.0, knob_h));
-    if look.dark {
-        painter.rect_filled(knob, CornerRadius::same(9), Color32::from_gray(232));
-    } else {
-        painter.rect_filled(knob, CornerRadius::same(9), Color32::WHITE);
-        painter.rect_stroke(
-            knob,
-            CornerRadius::same(9),
-            Stroke::new(0.5, look.line),
-            StrokeKind::Inside,
-        );
-    }
+    crate::ui::matrix::knob(painter, look, pos2(rect.center().x, y));
     done
 }
 

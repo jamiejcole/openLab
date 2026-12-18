@@ -21,7 +21,7 @@ use openlab_core::{
 use super::{Chosen, Entry, basics, change, entry, pick_sized, typed_in};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::theme::{self, Look};
+use crate::ui::theme::Look;
 use crate::ui::window::View;
 use crate::{cues, geometry, strings};
 
@@ -75,13 +75,9 @@ fn number_in(text: &str, low: f64, high: f64, why: &'static str) -> Result<f64, 
     Ok(v)
 }
 
-/// The face the editing area draws the cue's font in: a bold font's name says so.
-pub(super) fn face(font: &str, size: f32) -> FontId {
-    if font.to_ascii_lowercase().contains("bold") {
-        theme::bold(size)
-    } else {
-        FontId::proportional(size)
-    }
+/// The face the cue's font is drawn in, as the stage draws it.
+pub(super) fn face(ctx: &egui::Context, font: &str, size: f32) -> FontId {
+    crate::ui::cue_fonts::face(ctx, font, size)
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
@@ -128,7 +124,10 @@ fn editor(
     let size = ((now.font_size as f32) * zoom).clamp(1.0, MOST_SHOWN);
     let ink = colour(&now.text_colour);
     let behind = now.background.as_deref().map(colour);
-    let font = face(&now.font, size);
+    let (font, lines) = crate::ui::cue_fonts::face_and_lines(ui.ctx(), &now.font, size);
+    // A line as tall as the stage makes it, the glyphs at its foot (egui's default), so the
+    // first baseline falls where the stage's does.
+    let natural = lines.map(|l| l.height * size);
     let room = (area.width() - 2.0 * 4.0 - ui.spacing().scroll.bar_width).max(20.0);
     #[allow(clippy::cast_possible_truncation)]
     let wrap = now
@@ -150,7 +149,9 @@ fn editor(
                 font_id: font.clone(),
                 color: ink,
                 background: behind.unwrap_or(Color32::TRANSPARENT),
-                line_height: Some(ui.fonts_mut(|f| f.row_height(&font)) * line_spacing),
+                line_height: Some(
+                    natural.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font))) * line_spacing,
+                ),
                 ..TextFormat::default()
             },
         );
@@ -326,7 +327,7 @@ pub(super) fn picture_size(
         return Some((w, h));
     }
     const MEASURE: f32 = 72.0;
-    let font = face(&style.font, MEASURE);
+    let font = face(painter.ctx(), &style.font, MEASURE);
     let widest = style
         .text
         .lines()

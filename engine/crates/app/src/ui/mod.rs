@@ -8,6 +8,7 @@ mod about;
 pub mod actions;
 mod alarm;
 pub mod controls;
+mod cue_fonts;
 pub mod cue_list;
 mod curve;
 pub mod files;

@@ -359,6 +359,16 @@ fn a_network_destination_is_added_and_edited() {
     typed(&mut s, &words::row_field(words::COL_PORT, row), "9000");
     let patch = patches(&s)[row].clone();
     assert_eq!((patch.host.as_str(), patch.port), ("10.0.0.7", 9000));
+    // Its interface is a pop-up showing the system's choice, which it offers.
+    let interface = words::row_field(words::COL_INTERFACE, row);
+    let popup = s.h.get_by_role_and_label(Role::ComboBox, &interface);
+    let shown = popup.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(shown.as_deref(), Some(words::INTERFACE_AUTOMATIC));
+    let at = popup.rect().center();
+    s.click_at(at, NONE);
+    s.click(words::INTERFACE_AUTOMATIC);
+    s.settle();
+    assert_eq!(patches(&s)[row].interface, None);
     // A second destination's grip dragged above the first row puts it first.
     s.click(words::NEW_DESTINATION);
     s.settle();
