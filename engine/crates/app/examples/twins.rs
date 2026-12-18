@@ -816,6 +816,27 @@ impl<'a> Run<'a> {
                 self.click_first(&words::patch_edit_for(&first.unwrap_or_default()));
                 self.note("click Edit".into());
             }
+            // With the settings window in front: a tab of the Cue Templates page's inspector,
+            // the last tab of that name drawn (the workspace's inspector is drawn first).
+            tab if self.focus == "settings" && tab.starts_with("inspector-tab-") => {
+                let name = match &tab["inspector-tab-".len()..] {
+                    "basics" => "Basics",
+                    "triggers" => "Triggers",
+                    "mode" => "Mode",
+                    _ => return self.skip(step, "no such template tab"),
+                };
+                let at = (self.s.h.query_all_by_role_and_label(Role::Tab, name))
+                    .last()
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click the template's {name} tab"));
+                    }
+                    None => self.skip(step, "the tab is not drawn"),
+                }
+            }
             _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
             // A Windows-only step: the first thing drawn with this name.
             label if label.starts_with("label:") => {

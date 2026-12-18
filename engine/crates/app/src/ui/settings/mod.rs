@@ -174,6 +174,8 @@ pub struct State {
     pub stage: Option<StageId>,
     region: Option<RegionId>,
     template: Option<&'static str>,
+    /// The Cue Templates page's tab.
+    template_tab: crate::ui::inspector::Tab,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
     pub osc_state: Option<OscState>,

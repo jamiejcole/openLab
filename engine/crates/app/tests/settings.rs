@@ -696,6 +696,67 @@ fn preferences_show_what_the_engine_keeps_and_change_it() {
     assert!(s.shows(words::CLOCK_DEVICE));
 }
 
+#[test]
+fn a_groups_template_takes_its_mode_and_triggers_from_their_tabs() {
+    use openlab_app::ui::inspector::Tab;
+    let mut s = settings(words::PAGE_TEMPLATES);
+    let tab = |s: &mut Screen, tab: Tab| {
+        let at =
+            s.h.query_all_by_role_and_label(Role::Tab, strings::tab(tab))
+                .map(|n| n.rect().center())
+                .next_back()
+                .unwrap();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    let template = |s: &Screen| {
+        s.store()
+            .workspace()
+            .settings
+            .cue_templates
+            .get("group")
+            .cloned()
+    };
+    // The Group's template has Basics, Triggers and Mode, as the inspector of a group.
+    tab(&mut s, Tab::Mode);
+    let enter = strings::group_mode(openlab_core::GroupMode::StartFirstAndEnter).0;
+    s.click(enter);
+    s.settle();
+    let made = template(&s).expect("its first edit stores the template");
+    assert!(matches!(
+        made.kind,
+        CueKind::Group {
+            mode: openlab_core::GroupMode::StartFirstAndEnter,
+            ..
+        }
+    ));
+
+    tab(&mut s, Tab::Triggers);
+    s.click(strings::FADE_OTHERS);
+    s.settle();
+    typed(&mut s, strings::FADE_OTHERS_TIME, "4");
+    let made = template(&s).unwrap();
+    assert!(made.fade_and_stop_others.enabled);
+    assert_eq!(made.fade_and_stop_others.duration, 4.0);
+
+    // A new Group starts from it.
+    s.click(words::DONE);
+    s.settle();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("group"));
+    s.until("the cue", |s| {
+        !s.store().workspace().cue_lists[0].cues.is_empty()
+    });
+    let cue = s.store().workspace().cue_lists[0].cues[0].clone();
+    assert_eq!(cue.fade_and_stop_others.duration, 4.0);
+    assert!(matches!(
+        cue.kind,
+        CueKind::Group {
+            mode: openlab_core::GroupMode::StartFirstAndEnter,
+            ..
+        }
+    ));
+}
+
 /// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.
 fn saved_with_open_cue(s: &mut Screen, file: &std::path::Path) {
     s.add_waits(&[30.0]);

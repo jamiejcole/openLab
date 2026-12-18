@@ -200,6 +200,84 @@ struct Draft {
     commit: Commit,
     /// The pass it was last drawn in.
     pass: u64,
+    /// Typed into a type's template (the settings' Cue Templates), not a cue on the list.
+    template: Option<Template>,
+}
+
+/// A type's template as the inspector's tabs show it on the settings' Cue Templates page: a cue
+/// under a fixed id that no cue on a list has, whose edits are made template edits.
+#[derive(Clone, Debug)]
+pub struct Template {
+    pub kind: &'static str,
+    pub cue: Cue,
+    /// The workspace has it; else the first edit stores it.
+    pub stored: bool,
+}
+
+impl Template {
+    /// What `command`, made by a tab for the template's cue, is as a template edit: none for one
+    /// that is not about that cue alone.
+    pub fn edit(&self, command: Command) -> Option<Command> {
+        let edit = self.rewrite(command)?;
+        if self.stored {
+            return Some(edit);
+        }
+        let store = Command::SetCueTemplate {
+            kind: self.kind.to_owned(),
+            template: Some(Box::new(self.cue.clone())),
+        };
+        Some(Command::Transaction {
+            commands: vec![store, edit],
+        })
+    }
+
+    fn rewrite(&self, command: Command) -> Option<Command> {
+        match command {
+            Command::SetCueProperty { id, property } if id == self.cue.id => {
+                Some(Command::SetCueTemplateProperty {
+                    kind: self.kind.to_owned(),
+                    property,
+                })
+            }
+            Command::Transaction { commands } => {
+                let commands = commands.into_iter().map(|c| self.rewrite(c));
+                let commands = commands.collect::<Option<Vec<_>>>()?;
+                Some(Command::Transaction { commands })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Draws one tab of a type's template, its edits made template edits.
+pub fn template_tab(ui: &mut Ui, view: &mut View<'_>, tab: Tab, template: &Template) {
+    let from = view.out.len();
+    view.win.inspector.template = Some(template.clone());
+    let cue = &template.cue;
+    let refs = [cue];
+    if let Some(chosen) = Chosen::new(&refs) {
+        ScrollArea::vertical()
+            .id_salt(("template", tab))
+            .auto_shrink(false)
+            .content_margin(TAB_MARGIN)
+            .show(ui, |ui| match tab {
+                Tab::Triggers => triggers::show(ui, view, chosen),
+                Tab::Mode => controls::mode(ui, view, chosen),
+                _ => {}
+            });
+    }
+    view.win.inspector.template = None;
+    let made: Vec<Do> = view.out.drain(from..).collect();
+    for done in made {
+        match done {
+            Do::Edit(command, _) => {
+                if let Some(edit) = template.edit(command) {
+                    view.out.push(Do::Settings(edit));
+                }
+            }
+            other => view.out.push(other),
+        }
+    }
 }
 
 /// The edit typed text makes to one cue, as [`cues::Field::command`].
@@ -234,6 +312,8 @@ pub struct State {
     pub popped: bool,
     /// The Text tab's preview zoom in percent (0 is 100): a view only, never sent or saved.
     text_zoom: u32,
+    /// The template whose tab is being drawn, for the fields typed in it.
+    template: Option<Template>,
     /// The docked inspector's size when last drawn, and the window's when it is popped out.
     docked: egui::Vec2,
     popped_size: egui::Vec2,
@@ -364,6 +444,17 @@ fn send(view: &mut View<'_>, draft: Draft) {
         return;
     }
     let store = &view.doc.store;
+    if let Some(template) = &draft.template {
+        match (draft.commit)(store, &template.cue, &draft.text) {
+            Ok(command) => {
+                if let Some(edit) = command.and_then(|c| template.edit(c)) {
+                    view.out.push(Do::Settings(edit));
+                }
+            }
+            Err(why) => view.out.push(Do::Say(why.to_owned())),
+        }
+        return;
+    }
     let commands: Result<Vec<Option<Command>>, &'static str> = draft
         .cues
         .iter()
@@ -622,6 +713,7 @@ fn typed_in(
             text: typing,
             commit: Box::new(commit),
             pass,
+            template: view.win.inspector.template.clone(),
         });
         if let Some(old) = old {
             send(view, old);

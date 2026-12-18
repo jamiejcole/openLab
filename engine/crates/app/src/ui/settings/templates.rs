@@ -16,6 +16,7 @@ use crate::times;
 use crate::ui::actions;
 use crate::ui::controls::{self, Button, Size, Tab};
 use crate::ui::icons::{self, Icon};
+use crate::ui::inspector::{self, Tab as InspectorTab};
 use crate::ui::theme;
 use crate::ui::window::View;
 
@@ -132,24 +133,72 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     form.y += reset_size.y + TABS_GAP;
 
-    // The editor, under its tab.
+    // The editor, under its tabs: Basics, Triggers, and a Group's Mode, as the inspector shows
+    // the type's template on the Mac.
+    let mut shown = vec![InspectorTab::Basics, InspectorTab::Triggers];
+    if chosen == "group" {
+        shown.push(InspectorTab::Mode);
+    }
+    let at = shown
+        .iter()
+        .position(|t| *t == view.win.settings.template_tab);
+    let at = at.unwrap_or(0);
     let mut cell = form.cell(ui, TABS_X, width - TABS_X, controls::TAB_HEIGHT);
-    let tabs = [Tab {
-        title: words::TEMPLATE_BASICS,
-        marked: false,
-    }];
-    controls::tab_strip(&mut cell, "template tabs", &tabs, Some(0));
+    let tabs: Vec<Tab<'_>> = shown
+        .iter()
+        .map(|t| Tab {
+            title: strings::tab(*t),
+            marked: false,
+        })
+        .collect();
+    let picked = cell
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            controls::tab_strip(ui, "template tabs", &tabs, Some(at))
+        })
+        .inner;
+    let tab = picked.and_then(|i| shown.get(i)).or(shown.get(at)).copied();
+    let tab = tab.unwrap_or(InspectorTab::Basics);
+    view.win.settings.template_tab = tab;
     form.y += controls::TAB_HEIGHT + GAP;
     let bottom = ui.clip_rect().bottom() - UNDER_NOTES;
     let locked = view.doc.show_mode();
-    let edits = ui
-        .add_enabled_ui(!locked, |ui| {
-            editor(ui, view, &mut form, chosen, width, bottom)
-        })
-        .inner;
-    send(view, chosen, edits);
+    if tab == InspectorTab::Basics {
+        let edits = ui
+            .add_enabled_ui(!locked, |ui| {
+                editor(ui, view, &mut form, chosen, width, bottom)
+            })
+            .inner;
+        send(view, chosen, edits);
+    } else if let Some((mut cue, stored)) = template_of(view, chosen) {
+        cue.id = template_id(chosen);
+        let template = inspector::Template {
+            kind: chosen,
+            cue,
+            stored,
+        };
+        let room = Rect::from_min_max(
+            pos2(page.left(), page.top() + form.y),
+            pos2(page.right(), ui.clip_rect().bottom()),
+        );
+        let mut part = super::part(ui, room, ui.clip_rect());
+        part.add_enabled_ui(!locked, |ui| {
+            inspector::template_tab(ui, view, tab, &template);
+        });
+        form.y = room.bottom() - page.top();
+    }
     form.right = width;
     form.end(ui);
+}
+
+/// The id a type's template is shown under: the same each time, and no cue's.
+fn template_id(kind: &str) -> openlab_core::CueId {
+    // FNV-1a over the type's name, under a prefix no new cue's random id has.
+    let hash = kind.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let id = (0xffff_ffff_0000_4000_8000_u128 << 48) | u128::from(hash & 0xffff_ffff_ffff);
+    openlab_core::CueId(uuid::Uuid::from_u128(id))
 }
 
 /// The edit a time field or a tick makes of a template.
