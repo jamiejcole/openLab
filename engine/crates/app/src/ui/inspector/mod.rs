@@ -224,6 +224,12 @@ pub struct State {
     pub focus_notes: bool,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
+    /// The second colour's lock was opened, and no colour picked yet.
+    pub second_unlocked: bool,
+    /// A move to the window or back, made once the frame is drawn.
+    pop_asked: Option<bool>,
+    /// The cues shown last.
+    shown: u128,
     /// The inspector is in a window of its own.
     pub popped: bool,
     /// The docked inspector's size when last drawn, and the window's when it is popped out.
@@ -331,6 +337,9 @@ fn selected<'a>(doc: &'a Doc, selection: &Selection) -> Vec<&'a Cue> {
 /// Sends a draft whose field is gone from the window (another cue was chosen, the tab or the
 /// inspector closed): nothing typed is lost by a click elsewhere.
 pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
+    if let Some(popped) = view.win.inspector.pop_asked.take() {
+        view.win.inspector.set_popped(popped, ctx);
+    }
     let pass = ctx.cumulative_pass_nr();
     if let Some(draft) = view.win.inspector.draft.take_if(|d| d.pass != pass) {
         send(view, draft);
@@ -462,7 +471,6 @@ pub fn entry(
         if ui.is_rect_visible(rect) {
             ctl::field_bezel(ui.painter(), rect, entry.size, focused, &look);
         }
-        let line = entry.size.line();
         let hint = if mixed { strings::MIXED } else { entry.hint };
         let colour = ctl::ink(&look, ui.is_enabled());
         let edit = match entry.tall {
@@ -477,9 +485,9 @@ pub fn entry(
             .hint_text(RichText::new(hint).color(look.faint))
             .margin(egui::Vec2::ZERO)
             .align(if entry.centred {
-                egui::Align2::CENTER_CENTER
+                egui::Align2::CENTER_TOP
             } else {
-                egui::Align2::LEFT_CENTER
+                egui::Align2::LEFT_TOP
             });
         match entry.tall {
             Some(_) => {
@@ -499,8 +507,18 @@ pub fn entry(
                 .inner
             }
             None => {
-                let inner = rect.shrink2(egui::vec2(6.0, (rect.height() - line) / 2.0));
-                ui.put(inner, edit.desired_width(inner.width()))
+                // The text's own line, centred in the bezel as AppKit centres it.
+                let row = ui.fonts_mut(|f| f.row_height(&ctl::font(entry.size)));
+                let inner = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
+                    egui::vec2(rect.width() - 12.0, row),
+                );
+                // A text edit is at least the theme's control height; the bezel is the field.
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    ui.spacing_mut().interact_size.y = row;
+                    ui.add_sized(inner.size(), edit.desired_width(inner.width()))
+                })
+                .inner
             }
         }
     })
@@ -671,6 +689,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if let Some(chosen) = chosen {
         let kind = chosen.same(|c| c.kind.type_name()).unwrap_or_default();
         let state = &mut view.win.inspector;
+        if state.shown != chosen.key {
+            state.shown = chosen.key;
+            state.second_unlocked = false;
+        }
         state.kind = kind;
         let last = state.chosen.get(kind).copied();
         state.tab = last.filter(|t| tabs.contains(t)).unwrap_or_default();
@@ -752,8 +774,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         })
         .inner;
     if popper.clicked() {
-        let popped = !view.win.inspector.popped;
-        view.win.inspector.set_popped(popped, ui.ctx());
+        // Moved at the end of the frame: the inspector is drawn in one place a frame.
+        view.win.inspector.pop_asked = Some(!view.win.inspector.popped);
+        ui.ctx().request_repaint();
     }
     let room = egui::Rect::from_min_max(
         egui::pos2(whole.left() + EDGE, strip.bottom()),
@@ -883,7 +906,8 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.out.push(Do::Act(super::actions::Action::Panic));
     }
     if !open {
-        view.win.inspector.popped = false;
+        view.win.inspector.pop_asked = Some(false);
+        ctx.request_repaint();
     }
 }
 

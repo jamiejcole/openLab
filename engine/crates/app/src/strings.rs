@@ -459,14 +459,14 @@ pub const INSPECT_NONE: &str = "Select a cue to see its settings.";
 pub const MIXED: &str = "Mixed";
 pub const NOTES: &str = "Notes";
 pub const COLOUR: &str = "Colour";
-pub const SECOND_COLOUR: &str = "Colour once played";
+pub const SECOND_COLOUR: &str = "Second color once started";
 pub const FLAGGED: &str = "Flagged";
-pub const AUTO_LOAD: &str = "Load with the cue before";
+pub const AUTO_LOAD: &str = "Load ahead";
 pub const ARMED: &str = "Armed";
-pub const SKIP_DISARMED: &str = "Pass over when disarmed";
+pub const SKIP_DISARMED: &str = "Skip disarmed";
 pub const FILE: &str = "File";
 pub const NO_FILE: &str = "No file";
-pub const CHOOSE: &str = "Choose...";
+pub const CHOOSE: &str = "Choose\u{2026}";
 pub const CLEAR_FILE: &str = "Remove the file";
 pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
@@ -513,6 +513,21 @@ pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered a
 pub const POP_OUT: &str = "Pop Out Inspector Window";
 pub const POP_IN: &str = "Pop In Inspector Window";
 pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
+
+pub const INSPECTOR_COLOUR: &str = "Color";
+pub const TAKES_NO_TARGET: &str = "(takes no target)";
+pub const TARGET_NONE: &str = "(no target)";
+pub const TARGET_GONE: &str = "Its target no longer exists. Choose a new target.";
+pub const NO_FILE_YET: &str = "No file yet: double-click here or use the folder button";
+pub const FILE_MISSING: &str = "The file cannot be found. Choose it again.";
+pub const FILE_UNSUPPORTED: &str = "This file cannot be played. Choose another.";
+pub const CLEAR_TARGET: &str = "Clear target";
+pub const PATCH_MISSING: &str = "Its patch no longer exists. Choose another.";
+
+pub const VIDEO_FORMAT: &str = "Video format";
+pub const OUTPUT_FORMAT: &str = "Output format";
+pub const NOT_READ: &str = "Not read";
+pub const EDIT_PATCH: &str = "Edit\u{2026}";
 
 pub fn inspector_window_title(workspace: &str, cue: &str) -> String {
     format!("{workspace} \u{2014} {cue}")
