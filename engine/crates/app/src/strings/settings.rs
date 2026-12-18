@@ -28,7 +28,7 @@ pub const PAGE_VIDEO_OUTPUTS: &str = "Output Routing";
 pub const PAGE_NETWORK: &str = "Network Outputs";
 pub const PAGE_OSC: &str = "OSC Access";
 pub const GROUP_MIDI: &str = "MIDI";
-pub const PAGE_MIDI_CONTROLS: &str = "MIDI Controls";
+pub const PAGE_MIDI_CONTROLS: &str = "MIDI";
 pub const PAGE_MIDI_OUTPUTS: &str = "MIDI Outputs";
 
 // Shared
@@ -83,15 +83,15 @@ pub const BACKUP_BEFORE: &str = "Back up the file before each save";
 pub const ROTATE: &str = "Thin out old backups";
 
 // Keyboard
-pub const KEYS_WORKSPACE: &str = "Workspace actions";
-pub const KEYS_EDITING: &str = "Editing the selected cue";
+pub const KEYS_WORKSPACE: &str = "Workspace";
+pub const KEYS_EDITING: &str = "Cue editing";
 pub const KEYS_FIXED: &str = "Keys that cannot change";
-pub const PANIC_ALL: &str = "Panic everything";
-pub const STOP_ALL: &str = "Stop everything at once";
+pub const PANIC_ALL: &str = "Panic all (fixed)";
+pub const STOP_ALL: &str = "Hard stop all (fixed)";
 pub const ESC_TWICE: &str = "Esc twice";
 pub const KEYS_NOTE: &str =
     "Press Capture, then the key. A key another action or a cue already has is refused.";
-pub const PRESS_A_KEY: &str = "Press a key\u{2026}";
+pub const PRESS_A_KEY: &str = "Press a key";
 pub const NO_KEY: &str = "none";
 pub const KEY_UNUSABLE: &str = "openLab has no name for that key, so it cannot be used.";
 pub const KEY_RESERVED: &str = "Esc and the up and down arrows cannot be used.";
@@ -100,32 +100,32 @@ pub const KEY_RESERVED: &str = "Esc and the up and down arrows cannot be used.";
 pub fn transport_key(name: &str) -> &'static str {
     match name {
         "go" => "GO",
-        "pause_all" => "Pause everything",
-        "resume_all" => "Resume everything",
-        "load_selected" => "Load the selected cue",
-        "pause_resume_selected" => "Pause or resume the selected cue",
-        "preview_selected" => "Preview the selected cue",
-        "panic_selected" => "Panic the selected cue",
-        "edit_number" => "Edit the number",
-        "edit_name" => "Edit the name",
-        "edit_notes" => "Edit the notes",
-        "edit_target" => "Edit the target",
-        "edit_pre_wait" => "Edit the pre-wait",
-        "edit_duration" => "Edit the duration",
-        "edit_post_wait" => "Edit the post-wait",
-        "cycle_continue" => "Step through continue modes",
+        "pause_all" => "Pause All",
+        "resume_all" => "Resume All",
+        "load_selected" => "Load Selected",
+        "pause_resume_selected" => "Pause or Resume Selected",
+        "preview_selected" => "Preview Selected",
+        "panic_selected" => "Panic Selected",
+        "edit_number" => "Edit number",
+        "edit_name" => "Edit name",
+        "edit_notes" => "Edit notes",
+        "edit_target" => "Edit target",
+        "edit_pre_wait" => "Edit pre-wait",
+        "edit_duration" => "Edit duration",
+        "edit_post_wait" => "Edit post-wait",
+        "cycle_continue" => "Continue mode",
         "toggle_flag" => "Flag or unflag",
-        "cycle_target_type" => "Step through what is targeted",
+        "cycle_target_type" => "Switch target type",
         _ => "",
     }
 }
 
 pub fn capture_for(name: &str) -> String {
-    format!("Take the next key pressed for {}", transport_key(name))
+    format!("Capture a key for {}", transport_key(name))
 }
 
 pub fn clear_for(name: &str) -> String {
-    format!("Take the key away from {}", transport_key(name))
+    format!("Remove the key of {}", transport_key(name))
 }
 
 // OSC addresses of actions
@@ -380,7 +380,7 @@ pub const IMPORT_TITLE: &str = "Import Settings";
 pub const IMPORT_NOTE: &str =
     "The ticked parts replace this workspace's. One Undo takes them back.";
 pub const IMPORT_GO: &str = "Import";
-pub const LEFT_OUT: &str = "Left out of the file";
+pub const LEFT_OUT: &str = "Left out of the file:";
 pub const FILE_UNREADABLE: &str = "The file could not be read.";
 pub const FILE_TOO_LARGE: &str = "The file is too large to be a settings file.";
 pub const FILE_DAMAGED: &str = "The file is not an openLab settings file, or it is damaged.";
@@ -399,7 +399,7 @@ pub fn group(group: Group) -> &'static str {
     match group {
         Group::General => "General",
         Group::Keys => "Keys",
-        Group::OscControls => "OSC addresses of actions",
+        Group::OscControls => "OSC addresses for actions",
         Group::Templates => "Cue templates",
         Group::Audio => "Audio",
         Group::Network => "Network destinations",
@@ -618,3 +618,63 @@ pub const OVERRIDE_MSC_IN: &str = "Show Control (MSC) in";
 pub const OVERRIDE_MSC_OUT: &str = "Show Control (MSC) out";
 pub const OVERRIDE_SYSEX_IN: &str = "SysEx in";
 pub const OVERRIDE_SYSEX_OUT: &str = "SysEx out";
+
+// Settings and preferences: the windows' frames, as the macOS app's.
+pub const PAGE_VIDEO_DEVICES: &str = "Output Devices";
+pub const DONE: &str = "Done";
+
+/// The settings window's title: the workspace it belongs to after it.
+pub fn settings_title(workspace: &str) -> String {
+    format!("Workspace Settings: {workspace}")
+}
+pub const IMPORT_KEYS: &str = "Up and Down move, Space ticks, A ticks all, N ticks none.";
+
+/// What the Import sheet asks, naming where the settings come from.
+pub fn import_prompt(source: &str) -> String {
+    format!(
+        "Choose the settings to bring in from {source}. They replace this workspace's current values."
+    )
+}
+
+/// What a group of an import brings beside its name, where that is not plain.
+pub fn includes(group: Group) -> Option<&'static str> {
+    match group {
+        Group::Audio => {
+            Some("Includes the output patches and the devices they play on this computer.")
+        }
+        Group::Network => {
+            Some("Includes each destination's address and the network interface it sends from.")
+        }
+        Group::Osc => Some(
+            "Includes the OSC and plain-text ports, the passcode table and each passcode's rights.",
+        ),
+        Group::Video => Some(
+            "Includes the stages, the output routes and the display each route is shown on this computer.",
+        ),
+        _ => None,
+    }
+}
+
+// The General page, as the macOS app words it.
+pub const GO_INTERVAL: &str = "Minimum time between GOs";
+pub const KEY_UP: &str = "Wait for the GO key to be released before the next GO";
+pub const PANIC_TIME: &str = "Panic fade time";
+pub const SECONDS: &str = "seconds";
+pub const OPEN_CUE_NUMBER: &str = "When the workspace opens, start cue number:";
+pub const CLOSE_CUE_NUMBER: &str = "Before the workspace closes, offer cue number:";
+pub const AUTOSAVE_THIS: &str = "Autosave this workspace";
+pub const BACKUP_COPIES: &str = "Automatically make backup copies of this workspace";
+pub const BACKUP_COPIES_NOTE: &str = "Each autosave also puts a copy in a backups folder beside the show file, once it has been saved.";
+pub const BACKUP_BEFORE_SAVING: &str = "Make a backup copy before saving";
+pub const ROTATE_BACKUPS: &str = "Rotate backups";
+pub const ROTATE_NOTE: &str =
+    "Keeps the newest 20 from the last hour, then one an hour for a day, then one a day.";
+pub const NUMBER_STEP: &str = "Number new cues, step";
+pub const LOAD_AHEAD: &str = "New cues load ahead";
+pub const LOCK_PLAYHEAD: &str = "Lock the playhead to the selection";
+pub const COPY_MEDIA_ON_ADD: &str = "Copy media into the show folder when files are added";
+pub const COPY_MEDIA_NOTE: &str = "A file set as a cue's target is copied into the show folder's audio or video folder and the cue plays the copy, so the folder holds everything the show needs. A file the folder already has is not copied again. Not while the show has never been saved.";
+pub const ROW_SIZE: &str = "Cue list row size";
+pub const NEWEST_ON_TOP: &str = "Show the newest active cue at the top of Active Cues";
+pub const WAITING: &str = "Waiting\u{2026}";
+pub const ESC: &str = "Esc";

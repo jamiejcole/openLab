@@ -323,3 +323,21 @@ fn display(ui: &mut Ui, view: &mut View<'_>, at: usize, route: &OutputRoute) {
         );
     }
 }
+
+/// Output Devices: the displays this computer has, one a row.
+pub fn devices(ui: &mut Ui, view: &mut View<'_>) {
+    let Some(displays) = view.win.settings.displays.clone() else {
+        ui.label(words::ASKING);
+        return;
+    };
+    for (i, d) in displays.iter().enumerate() {
+        ui.label(format!(
+            "{} {} {}x{} {}",
+            i + 1,
+            d.name,
+            d.width,
+            d.height,
+            d.fps
+        ));
+    }
+}

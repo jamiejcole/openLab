@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{
+    self, Color32, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+};
 use openlab_core::protocol::Request;
 use openlab_core::{
     Command, CueKind, NetworkPatch, NetworkPatchProperty, OscControlAction, OscRights,
@@ -19,11 +21,11 @@ use openlab_core::{
 use openlab_core::{DisplayChoice, PatchMapping};
 use serde_json::{Map, Value};
 
-use super::{State, heading};
+use super::State;
 use crate::client::Doc;
 use crate::strings::settings as words;
+use crate::ui::controls::{self, Button};
 use crate::ui::files::Wanted;
-use crate::ui::tool_window::{self, Tool, Which};
 use crate::ui::window::{Do, View};
 
 pub const VERSION: u64 = 1;
@@ -107,17 +109,38 @@ impl File {
 /// An import being chosen: the file and the groups ticked.
 pub struct Import {
     pub file: File,
+    /// Where it was read from: the file's name.
+    pub source: String,
     pub ticked: HashSet<Group>,
 }
 
 /// A file being read or written beside the window.
 pub enum Job {
-    Reading(mpsc::Receiver<Result<File, &'static str>>),
+    Reading(mpsc::Receiver<Result<File, &'static str>>, String),
     Writing(mpsc::Receiver<Result<(), String>>),
 }
 
 pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
-    if ui.button(words::EXPORT).clicked() {
+    if Button::new(words::IMPORT).show(ui).clicked() {
+        view.out.push(Do::Pick(
+            Wanted::Settings { save: None },
+            Box::new(move |app, key, path| {
+                let (send, receive) = mpsc::channel();
+                let source = path.file_name().map_or_else(String::new, |n| {
+                    format!("\u{201c}{}\u{201d}", n.to_string_lossy())
+                });
+                let _ = std::thread::Builder::new()
+                    .name("settings file".into())
+                    .spawn(move || {
+                        let _ = send.send(read_file(&path));
+                    });
+                if let Some(window) = app.window_mut(key) {
+                    window.settings.job = Some(Job::Reading(receive, source));
+                }
+            }),
+        ));
+    }
+    if Button::new(words::EXPORT).show(ui).clicked() {
         let file = export(view.doc, &view.win.settings);
         let name = format!("{}.{EXTENSION}", view.doc.name());
         view.out.push(Do::Pick(
@@ -140,22 +163,6 @@ pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
             }),
         ));
     }
-    if ui.button(words::IMPORT).clicked() {
-        view.out.push(Do::Pick(
-            Wanted::Settings { save: None },
-            Box::new(move |app, key, path| {
-                let (send, receive) = mpsc::channel();
-                let _ = std::thread::Builder::new()
-                    .name("settings file".into())
-                    .spawn(move || {
-                        let _ = send.send(read_file(&path));
-                    });
-                if let Some(window) = app.window_mut(key) {
-                    window.settings.job = Some(Job::Reading(receive));
-                }
-            }),
-        ));
-    }
 }
 
 fn read_file(path: &PathBuf) -> Result<File, &'static str> {
@@ -173,14 +180,18 @@ fn read_file(path: &PathBuf) -> Result<File, &'static str> {
 fn poll(ctx: &egui::Context, state: &mut State) {
     let Some(job) = state.job.take() else { return };
     match job {
-        Job::Reading(receive) => match receive.try_recv() {
+        Job::Reading(receive, source) => match receive.try_recv() {
             Ok(Ok(file)) => {
                 // Nothing is ticked at first, so a group is replaced only when chosen.
                 let ticked = HashSet::new();
-                state.import = Some(Import { file, ticked });
+                state.import = Some(Import {
+                    file,
+                    source,
+                    ticked,
+                });
             }
             Ok(Err(why)) => state.problem = Some(why.to_owned()),
-            Err(mpsc::TryRecvError::Empty) => state.job = Some(Job::Reading(receive)),
+            Err(mpsc::TryRecvError::Empty) => state.job = Some(Job::Reading(receive, source)),
             Err(mpsc::TryRecvError::Disconnected) => {
                 state.problem = Some(words::FILE_UNREADABLE.to_owned());
             }
@@ -725,62 +736,201 @@ fn osc(workspace: &Workspace, file: &File, out: &mut Vec<Command>) {
     let _ = OscRights::NONE;
 }
 
-/// The Import sheet: the groups the file holds, ticked, and what was left out of it.
+/// Takes in a settings file read or written beside the window.
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     poll(ctx, &mut view.win.settings);
-    let Some(import) = view.win.settings.import.as_mut() else {
+}
+
+/// The Import sheet over the settings window, as the macOS app's: what the file holds, a box
+/// each with what it includes, what was left out of the file, Cancel and Import. Nothing is
+/// ticked at first. While it is up the window behind it takes no clicks.
+pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
+    // Under the sheet: a click anywhere else in the window does nothing.
+    let _ = ui.interact(
+        whole,
+        ui.make_persistent_id("import sheet blocker"),
+        Sense::click_and_drag(),
+    );
+    let look = view.look;
+    let Some(import) = view.win.settings.import.as_ref() else {
         return;
     };
-    let mut open = true;
-    let mut go = false;
-    let mut cancel = false;
+    let groups: Vec<Group> = Group::ALL
+        .into_iter()
+        .filter(|g| import.file.has(*g))
+        .collect();
     let warnings = import.file.warnings.clone();
-    let which = Which::of(Tool::SettingsImport);
-    tool_window::show(
-        ctx,
-        view,
-        which,
-        words::IMPORT_TITLE,
-        &mut open,
-        |ui, view| {
-            let Some(import) = view.win.settings.import.as_mut() else {
-                return;
-            };
-            note_plain(ui, words::IMPORT_NOTE);
-            for group in Group::ALL {
-                if !import.file.has(group) {
-                    continue;
-                }
-                let mut on = import.ticked.contains(&group);
-                if ui.checkbox(&mut on, words::group(group)).changed() {
-                    if on {
-                        import.ticked.insert(group);
-                    } else {
-                        import.ticked.remove(&group);
-                    }
-                }
-            }
-            if !warnings.is_empty() {
-                heading(ui, words::LEFT_OUT);
-                for warning in &warnings {
-                    ui.label(warning);
-                }
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let any = view
+    let width = SHEET_WIDTH;
+    let inner = width - 2.0 * SHEET_INSET;
+    let painter = ui.painter().clone();
+    let font = |size: controls::Size| controls::font(size);
+    let prompt = painter.layout(
+        words::import_prompt(&import.source),
+        font(controls::Size::Regular),
+        look.label,
+        inner,
+    );
+    let hint = painter.layout(
+        words::IMPORT_KEYS.to_owned(),
+        font(controls::Size::Small),
+        look.label_dim,
+        inner,
+    );
+    let warn = (!warnings.is_empty()).then(|| {
+        let mut job = egui::text::LayoutJob::simple(
+            format!("{}\n{}", words::LEFT_OUT, warnings.join("\n")),
+            font(controls::Size::Small),
+            look.orange,
+            inner,
+        );
+        job.wrap.max_rows = 6;
+        painter.layout_job(job)
+    });
+    let rows = groups.len().clamp(1, 5) as f32;
+    let table_h = rows * SHEET_ROW + 4.0;
+    let mut height = SHEET_INSET
+        + prompt.size().y
+        + SHEET_GAP
+        + hint.size().y
+        + SHEET_GAP
+        + table_h
+        + SHEET_GAP
+        + controls::Size::Regular.height()
+        + SHEET_INSET;
+    if let Some(warn) = &warn {
+        height += warn.size().y + SHEET_GAP;
+    }
+    let rect = Rect::from_min_size(
+        pos2(whole.center().x - width / 2.0, whole.top()),
+        vec2(width, height),
+    );
+    // A sheet: the window's own colour a step lighter, rounded at its foot, a shadow under it.
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(if look.dark { 140 } else { 60 }),
+    };
+    painter.add(shadow.as_shape(rect, controls::rounded(10.0)));
+    let fill = if look.dark {
+        Color32::from_gray(40)
+    } else {
+        Color32::from_gray(246)
+    };
+    painter.rect(
+        rect,
+        controls::rounded(10.0),
+        fill,
+        Stroke::new(1.0, look.line),
+        StrokeKind::Inside,
+    );
+    let mut y = rect.top() + SHEET_INSET;
+    let left = rect.left() + SHEET_INSET;
+    painter.galley(pos2(left, y), prompt.clone(), look.label);
+    y += prompt.size().y + SHEET_GAP;
+    painter.galley(pos2(left, y), hint.clone(), look.label_dim);
+    y += hint.size().y + SHEET_GAP;
+    let table = Rect::from_min_size(pos2(left, y), vec2(inner, table_h));
+    painter.rect_stroke(table, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    let mut toggled = None;
+    let mut list = super::part(ui, table.shrink(2.0), whole);
+    ScrollArea::vertical()
+        .id_salt("import groups")
+        .auto_shrink(false)
+        .show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (i, group) in groups.iter().enumerate() {
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), SHEET_ROW), Sense::hover());
+                ui.painter()
+                    .rect_filled(row, 0, controls::row_fill(&look, i, false, true));
+                let on = view
                     .win
                     .settings
                     .import
                     .as_ref()
-                    .is_some_and(|i| !i.ticked.is_empty());
-                go = ui
-                    .add_enabled(any, egui::Button::new(words::IMPORT_GO))
-                    .clicked();
-                cancel = ui.button(words::CANCEL).clicked();
-            });
-        },
+                    .is_some_and(|im| im.ticked.contains(group));
+                let tick = if on {
+                    controls::Tick::On
+                } else {
+                    controls::Tick::Off
+                };
+                let has_note = words::includes(*group).is_some();
+                let top = if has_note {
+                    row.top() + 6.0
+                } else {
+                    row.center().y - 8.0
+                };
+                let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
+                    pos2(row.left() + 4.0, top),
+                    pos2(row.right() - 4.0, row.bottom()),
+                )));
+                if controls::check(
+                    &mut cell,
+                    tick,
+                    words::group(*group),
+                    controls::Size::Regular,
+                )
+                .clicked()
+                {
+                    toggled = Some(*group);
+                }
+                if let Some(note) = words::includes(*group) {
+                    let galley = controls::truncated(
+                        ui,
+                        note,
+                        controls::Size::Small,
+                        row.width() - 8.0,
+                        look.label_dim,
+                    );
+                    ui.painter()
+                        .galley(pos2(row.left() + 4.0, top + 18.0), galley, look.label_dim);
+                }
+            }
+        });
+    y += table_h + SHEET_GAP;
+    if let Some(warn) = warn {
+        let h = warn.size().y;
+        painter.galley(pos2(left, y), warn, look.orange);
+        y += h + SHEET_GAP;
+    }
+    let mut cancel = false;
+    let mut go = false;
+    let mut buttons = super::part(
+        ui,
+        Rect::from_min_size(pos2(left, y), vec2(inner, controls::Size::Regular.height())),
+        whole,
     );
+    let any = view
+        .win
+        .settings
+        .import
+        .as_ref()
+        .is_some_and(|i| !i.ticked.is_empty());
+    buttons.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        go = ui
+            .add_enabled_ui(any, |ui| {
+                Button::new(words::IMPORT_GO).default_button(true).show(ui)
+            })
+            .inner
+            .clicked();
+        cancel = Button::new(words::CANCEL).show(ui).clicked();
+    });
+    let (enter, escape) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    go |= any && enter;
+    cancel |= escape;
+    if let Some(group) = toggled
+        && let Some(import) = view.win.settings.import.as_mut()
+        && !import.ticked.remove(&group)
+    {
+        import.ticked.insert(group);
+    }
     if go && let Some(import) = view.win.settings.import.take() {
         let workspace = view.doc.store.workspace();
         let (commands, after) = commands(workspace, &import.file, &import.ticked);
@@ -794,17 +944,19 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.settings.refresh();
         return;
     }
-    if !open || cancel {
+    if cancel {
         view.win.settings.import = None;
     }
 }
 
+/// The sheet's size and spacing: the macOS app's.
+const SHEET_WIDTH: f32 = 420.0;
+const SHEET_INSET: f32 = 16.0;
+const SHEET_GAP: f32 = 10.0;
+const SHEET_ROW: f32 = 46.0;
+
 fn json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or_default()
-}
-
-fn note_plain(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).small());
 }
 
 /// Adds land after what is there: the indices are worked out in order.

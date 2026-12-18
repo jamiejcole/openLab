@@ -315,6 +315,9 @@ impl<'a> Run<'a> {
     }
 
     fn tab(&mut self, step: &Value, id: &str) {
+        if self.focus == "settings" && self.settings_page(id) {
+            return;
+        }
         let name = if self.focus == "settings" || self.focus == "patch-editor" {
             match id {
                 "general" => words::GROUP_GENERAL,
@@ -567,6 +570,47 @@ mod tool_shots {
                 }
                 _ => return false,
             }
+            true
+        }
+    }
+
+    impl Run<'_> {
+        /// Shows a settings page as the operator does: its category in the list, then its
+        /// segment of the page bar. False for an id that is no page here.
+        pub(super) fn settings_page(&mut self, id: &str) -> bool {
+            use openlab_app::ui::settings::Page;
+            let page = match id {
+                "general" => Page::General,
+                "keys" => Page::Keys,
+                "oscControls" => Page::OscControls,
+                "midiControls" => Page::MidiControls,
+                "cueTemplates" => Page::Templates,
+                "audio" => Page::Audio,
+                "midi" => Page::MidiOutputs,
+                "video" => Page::Video,
+                "videoRouting" => Page::VideoOutputs,
+                "videoDevices" => Page::VideoDevices,
+                "network" => Page::Network,
+                "osc" => Page::Osc,
+                _ => return false,
+            };
+            let category = page.category();
+            let click = |s: &mut Screen, role: egui::Role, name: &str| {
+                let at =
+                    s.h.query_all_by_label(name)
+                        .find(|n| n.accesskit_node().role() == role)
+                        .map(|n| n.rect().center());
+                if let Some(at) = at {
+                    s.click_at(at, Modifiers::NONE);
+                    s.settle();
+                }
+                at.is_some()
+            };
+            let listed = click(&mut self.s, egui::Role::ListItem, category.name());
+            if category.pages().len() > 1 {
+                click(&mut self.s, egui::Role::Tab, page.name());
+            }
+            self.note(format!("settings page {} (listed: {listed})", page.name()));
             true
         }
     }
