@@ -222,7 +222,10 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, state: &mut State, tab: &mut Tab, 
         pos2(whole.left() + PAGE_LEFT, whole.top() + PAGE_TOP),
         pos2(whole.right() - PAGE_LEFT, boxed.bottom() - 1.0),
     );
-    let mut page_ui = settings::part(ui, page.shrink(INSET), whole);
+    // A row may run past the help's width into the page's right margin, as the macOS form's
+    // repeated-OSC row does.
+    let room = Rect::from_min_max(page.min + vec2(INSET, INSET), page.max - vec2(2.0, INSET));
+    let mut page_ui = settings::part(ui, room, whole);
     match tab {
         Tab::General => {
             egui::ScrollArea::vertical()

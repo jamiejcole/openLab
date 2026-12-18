@@ -620,12 +620,33 @@ pub(super) fn field(
     width: f32,
     align: egui::Align,
 ) -> Option<String> {
+    field_sized(
+        ui,
+        state,
+        name,
+        shown,
+        width,
+        align,
+        controls::Size::Regular,
+    )
+}
+
+/// [`field`] at an AppKit control size.
+pub(super) fn field_sized(
+    ui: &mut Ui,
+    state: &mut State,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+) -> Option<String> {
     let id = ui.make_persistent_id(name);
     let mut text = match &state.draft {
         Some((d, text)) if *d == id => text.clone(),
         _ => shown.to_owned(),
     };
-    let response = appkit_field(ui, &mut text, id, width, align);
+    let response = appkit_field(ui, &mut text, id, width, align, size);
     named(&response, name, &text);
     if response.has_focus() || response.changed() {
         state.draft = Some((id, text));
@@ -638,15 +659,15 @@ pub(super) fn field(
     None
 }
 
-/// An AppKit text field at the regular size: its bezel, the words six points in.
+/// An AppKit text field: its bezel, the words six points in.
 fn appkit_field(
     ui: &mut Ui,
     text: &mut String,
     id: Id,
     width: f32,
     align: egui::Align,
+    size: controls::Size,
 ) -> Response {
-    let size = controls::Size::Regular;
     let look = view_look(ui);
     let height = size.field_height();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -662,9 +683,18 @@ fn appkit_field(
             .frame(egui::Frame::NONE)
             .font(controls::font(size))
             .text_color(colour)
-            .align(egui::Align2([align, egui::Align::Center]))
+            .align(egui::Align2([align, egui::Align::Min]))
             .margin(egui::Vec2::ZERO),
     )
+}
+
+/// A check box's state from a flag.
+pub(super) fn tick_of(on: bool) -> controls::Tick {
+    if on {
+        controls::Tick::On
+    } else {
+        controls::Tick::Off
+    }
 }
 
 fn view_look(ui: &Ui) -> super::theme::Look {
@@ -791,12 +821,18 @@ impl Form {
         font: egui::FontId,
         colour: egui::Color32,
     ) -> f32 {
-        let galley = ui.painter().layout(
+        // AppKit's line for the font: a little taller than egui's.
+        let line = (font.size * 1.19).ceil();
+        let mut job = egui::text::LayoutJob::simple(
             text.to_owned(),
             font,
             colour,
             width - 2.0 * controls::LABEL_INSET,
         );
+        if let Some(section) = job.sections.first_mut() {
+            section.format.line_height = Some(line);
+        }
+        let galley = ui.painter().layout_job(job);
         let size = vec2(width, galley.size().y);
         let mut cell = self.cell(ui, x, size.x, size.y);
         let (rect, response) = cell.allocate_exact_size(size, Sense::hover());
@@ -835,4 +871,87 @@ pub(super) fn label_at(form: &mut Form, ui: &mut Ui, x: f32, text: &str, colour:
         colour,
         None,
     );
+}
+
+/// A row's grip, as the macOS app's: three short lines in the secondary colour. It is dragged to
+/// move its row ([`dropped_at`]).
+pub(super) fn grip(ui: &mut Ui, rect: Rect, id: Id, name: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::drag());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    let look = super::theme::Look::from(ui);
+    let colour = if enabled { look.label_dim } else { look.faint };
+    let width = rect.width().min(10.0);
+    let left = rect.center().x - width / 2.0;
+    for i in -1..=1 {
+        let y = (rect.center().y + i as f32 * 3.0).round() + 0.5;
+        ui.painter().line_segment(
+            [pos2(left, y), pos2(left + width, y)],
+            Stroke::new(1.0, colour),
+        );
+    }
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    response
+}
+
+/// Where a row dragged by its grip goes: the line between rows it would land at is drawn while
+/// it is dragged, and its new index is given when it is let go somewhere else. `rows` are the
+/// rows' rects in order and `from` the dragged one's index.
+pub(super) fn dropped_at(ui: &Ui, grip: &Response, rows: &[Rect], from: usize) -> Option<usize> {
+    if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
+        return None;
+    }
+    let y = grip.interact_pointer_pos()?.y;
+    // The gap the pointer is nearest: before the first row whose middle is below it.
+    let gap = rows
+        .iter()
+        .position(|r| y < r.center().y)
+        .unwrap_or(rows.len());
+    if grip.dragged() {
+        let look = super::theme::Look::from(ui);
+        let at = match (rows.get(gap.wrapping_sub(1)), rows.get(gap)) {
+            (Some(above), Some(below)) => (above.bottom() + below.top()) / 2.0,
+            (Some(above), None) => above.bottom() + 1.0,
+            (None, Some(below)) => below.top() - 1.0,
+            (None, None) => return None,
+        };
+        let left = rows.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+        let right = rows
+            .iter()
+            .map(|r| r.right())
+            .fold(f32::NEG_INFINITY, f32::max);
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(left, at - 1.0), pos2(right, at + 1.0)),
+            0,
+            look.accent,
+        );
+        return None;
+    }
+    // A gap after the row itself is one place fewer once it is taken out.
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// A list's border, as AppKit's bezel-bordered scroll view: a one-point line round `rect`.
+pub(super) fn list_border(ui: &Ui, rect: Rect) {
+    let look = super::theme::Look::from(ui);
+    ui.painter()
+        .rect_stroke(rect, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+}
+
+/// The height of `text` wrapped at `width` in `font`, as [`Form::words`] lays it out.
+pub(super) fn text_height(ui: &Ui, text: &str, width: f32, font: egui::FontId) -> f32 {
+    let line = (font.size * 1.19).ceil();
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        font,
+        egui::Color32::WHITE,
+        width - 2.0 * controls::LABEL_INSET,
+    );
+    if let Some(section) = job.sections.first_mut() {
+        section.format.line_height = Some(line);
+    }
+    ui.painter().layout_job(job).size().y
 }

@@ -914,7 +914,20 @@ fn midi_patch_edits() {
     // Each takes an output no patch has.
     let names = |s: &Screen| midi_patches(s).into_iter().map(|p| p.0).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Out A", "Out B"]);
-    click_nth(&mut s, words::MOVE_UP, 1);
+    // The second row's grip, dragged over the first row, puts it first.
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(names(&s), ["Out B", "Out A"]);
+    // Let go where it was, nothing moves.
+    let grip =
+        s.h.query_all_by_label(words::GRIP)
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+    s.drag(grip, grip + egui::vec2(0.0, 2.0));
     assert_eq!(names(&s), ["Out B", "Out A"]);
     // A patch a MIDI cue sends through stays, and the refusal names the cue.
     let first = s.store().workspace().midi_patches[0].id;
@@ -1159,10 +1172,10 @@ fn midi_capture_a_control_row() {
     assert_eq!(row.byte1, openlab_core::ByteMatch::Is(64));
     assert_eq!(row.byte2, openlab_core::ByteMatch::Is(100));
     assert!(s.window().midi_wait.is_none());
-    // A second click on Capture cancels with no change.
+    // A second click on the button, which says it waits, cancels with no change.
     capture(&mut s);
     assert!(s.window().midi_wait.is_some());
-    capture(&mut s);
+    click_nth(&mut s, words::WAITING, 0);
     assert!(s.window().midi_wait.is_none());
     s.play(KEYS, &[0x92, 65, 90]);
     assert_eq!(midi_controls(&s).controls, [row]);

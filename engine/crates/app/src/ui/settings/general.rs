@@ -8,10 +8,10 @@
 use eframe::egui::{Align, Ui};
 use openlab_core::{Command, CueId, RowSize, WorkspaceSetting};
 
-use super::{Form, check_width, label_at, label_width};
+use super::{Form, check_width, label_at, label_width, tick_of};
 use crate::cues;
 use crate::strings::{self, settings as words};
-use crate::ui::controls::{self, Tick};
+use crate::ui::controls;
 use crate::ui::window::{Do, View};
 
 /// The number boxes' column, and the room between columns.
@@ -233,10 +233,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         out.into_iter()
             .map(|setting| Do::Settings(Command::SetWorkspaceSetting { setting })),
     );
-}
-
-fn tick_of(on: bool) -> Tick {
-    if on { Tick::On } else { Tick::Off }
 }
 
 /// A number box, its number at the right: `None` until typing ends with a number in `range`.

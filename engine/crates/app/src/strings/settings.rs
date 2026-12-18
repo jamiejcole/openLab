@@ -572,8 +572,8 @@ pub fn notes_omitted(count: u32) -> String {
 // MIDI Outputs and the MIDI controls
 pub const MIDI_NOTE: &str =
     "Each patch is a name MIDI cues send to, and the output device it reaches on this computer.";
-pub const MOVE_UP: &str = "Up";
-pub const MOVE_DOWN: &str = "Down";
+/// A row grip's name, and its tooltip.
+pub const GRIP: &str = "Drag to move";
 pub const MIDI_PATCH_NAME: &str = "MIDI Patch";
 pub const MIDI_UNTITLED: &str = "Untitled patch";
 pub const NEW_MIDI_PATCH: &str = "Add Patch";

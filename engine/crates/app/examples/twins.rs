@@ -315,7 +315,7 @@ impl<'a> Run<'a> {
     }
 
     fn tab(&mut self, step: &Value, id: &str) {
-        if self.focus == "settings" && self.settings_page(id) {
+        if self.tool_tab(id) {
             return;
         }
         let name = if self.focus == "settings" || self.focus == "patch-editor" {
@@ -577,7 +577,32 @@ mod tool_shots {
     impl Run<'_> {
         /// Shows a settings page as the operator does: its category in the list, then its
         /// segment of the page bar. False for an id that is no page here.
-        pub(super) fn settings_page(&mut self, id: &str) -> bool {
+        /// A page or tab of the settings window or of Preferences: true when it was chosen
+        /// here.
+        pub(super) fn tool_tab(&mut self, id: &str) -> bool {
+            match self.focus.as_str() {
+                "settings" => self.settings_page(id),
+                "preferences" => {
+                    let name = match id {
+                        "general" => openlab_app::strings::settings::PREFS_GENERAL,
+                        "audio" => openlab_app::strings::settings::PREFS_AUDIO,
+                        _ => return false,
+                    };
+                    let at = (self.s.h.query_all_by_label(name))
+                        .find(|n| n.accesskit_node().role() == egui::Role::Tab)
+                        .map(|n| n.rect().center());
+                    if let Some(at) = at {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                    }
+                    self.note(format!("preferences tab {name} (found: {})", at.is_some()));
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        fn settings_page(&mut self, id: &str) -> bool {
             use openlab_app::ui::settings::Page;
             let page = match id {
                 "general" => Page::General,
@@ -631,7 +656,12 @@ mod tool_shots {
 
     /// The tool window's frame as drawn, egui's title bar included.
     fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
-        let owner = s.window().key.0;
+        // Preferences is the app's, not a workspace's.
+        let owner = if which.tool == Tool::Preferences {
+            u64::MAX
+        } else {
+            s.window().key.0
+        };
         let id = egui::Id::unique(("tool window", owner, which));
         s.h.ctx.memory(|m| m.area_rect(id))
     }
