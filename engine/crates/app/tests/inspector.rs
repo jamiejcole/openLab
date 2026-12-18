@@ -108,7 +108,7 @@ fn a_groups_mode_is_chosen_and_undone() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Group", "Mode");
     press(&mut s, Role::RadioButton, "Playlist");
-    press(&mut s, Role::CheckBox, "Play in a random order");
+    press(&mut s, Role::CheckBox, strings::PLAYLIST_SHUFFLE);
     let CueKind::Group { mode, .. } = cue(&s).kind else {
         panic!("not a group");
     };
@@ -118,7 +118,7 @@ fn a_groups_mode_is_chosen_and_undone() {
     };
     assert_eq!(mode, shuffled);
     undo(&mut s);
-    assert!(!ticked(&s, Role::CheckBox, "Play in a random order"));
+    assert!(!ticked(&s, Role::CheckBox, strings::PLAYLIST_SHUFFLE));
     undo(&mut s);
     assert!(!ticked(&s, Role::RadioButton, "Playlist"));
 }
@@ -190,15 +190,15 @@ fn the_cues_that_act_on_cues_have_their_settings() {
     fill(&mut s, "Target", "1");
     select(&mut s, &[3]);
     press(&mut s, Role::Tab, "Load Time");
-    fill(&mut s, "Load the target to", "-12.5");
-    assert_eq!(field(&s, "Load the target to"), "-00:12.500");
+    fill(&mut s, strings::LOAD_TO, "-12.5");
+    assert_eq!(field(&s, strings::LOAD_TO), "-00:12.500");
     undo(&mut s);
-    assert_eq!(field(&s, "Load the target to"), "00:00.000");
+    assert_eq!(field(&s, strings::LOAD_TO), "00:00.000");
 
     select(&mut s, &[4]);
     press(&mut s, Role::Tab, "Devamp");
     choose(&mut s, "Leaves", "The cue's own loop");
-    let stop = "Stop the target when it reaches the slice's end";
+    let stop = strings::DEVAMP_STOP;
     press(&mut s, Role::CheckBox, stop);
     assert!(ticked(&s, Role::CheckBox, stop));
     undo(&mut s);
@@ -208,12 +208,12 @@ fn the_cues_that_act_on_cues_have_their_settings() {
     select(&mut s, &[5]);
     fill(&mut s, "Target", "3");
     press(&mut s, Role::Tab, "New Target");
-    fill(&mut s, "New target", "99");
+    fill(&mut s, strings::NEW_TARGET, "99");
     assert!(s.shows("No cue has that number."));
-    fill(&mut s, "New target", "2");
-    assert_eq!(field(&s, "New target"), "2");
+    fill(&mut s, strings::NEW_TARGET, "2");
+    assert_eq!(field(&s, strings::NEW_TARGET), "2");
     undo(&mut s);
-    assert_eq!(field(&s, "New target"), "");
+    assert_eq!(field(&s, strings::NEW_TARGET), "");
 }
 
 #[test]
@@ -1572,7 +1572,7 @@ fn a_fade_cue_fades_the_rate_of_its_target() {
         _ => panic!("not a fade"),
     };
     assert_eq!(field(&s, "Rate to fade to"), "1");
-    press(&mut s, Role::CheckBox, "Change rate to");
+    press(&mut s, Role::CheckBox, strings::FADE_RATE);
     fill(&mut s, "Rate to fade to", "2");
     assert_eq!((fade(&s).on, fade(&s).to), (true, 2.0));
     fill(&mut s, "Rate to fade to", "0");

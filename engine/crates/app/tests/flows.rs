@@ -832,7 +832,7 @@ fn a_fade_cue_takes_a_playing_cues_rate_up_and_the_list_counts_in_seconds_as_the
     s.click("Fade");
     s.settle();
     s.click("Audio FX");
-    s.click("Change rate to");
+    s.click(strings::FADE_RATE);
     type_in(&mut s, "Rate to fade to", "2");
     s.click("Curve");
     type_in(&mut s, strings::DURATION, "1");

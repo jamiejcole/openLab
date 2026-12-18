@@ -587,50 +587,49 @@ pub const TARGET_PATCH: &str = "Target patch";
 pub const PATCH_NONE: &str = "(no patch)";
 
 // A Group's mode
-pub const MODE_ABOUT: &str = "What the group does when it is started:";
-pub const PLAYLIST_LOOP: &str = "Start again after the last cue";
-pub const PLAYLIST_SHUFFLE: &str = "Play in a random order";
+pub const MODE_ABOUT: &str = "How starting this group starts the cues inside it.";
+pub const PLAYLIST_LOOP: &str = "Loop playlist";
+pub const PLAYLIST_SHUFFLE: &str = "Shuffle playlist";
 
 pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
     match mode {
         GroupMode::Timeline => (
             "Timeline",
-            "Starts every cue in it at once, each after its own pre-wait.",
+            "Every child cue starts together, each after its own pre-wait, so the group plays as a timeline.",
         ),
         GroupMode::Playlist { .. } => (
             "Playlist",
-            "Plays the cues in it one after another, and the playhead goes past the group.",
+            "One child cue plays at a time, in order. Loop and shuffle decide what happens after the last one.",
         ),
         GroupMode::StartFirstAndEnter => (
             "Start first and enter",
-            "Starts the first cue in it, and the playhead goes to the second.",
+            "Starts the first child cue and moves the playhead inside the group, so the next GO runs the second child.",
         ),
         GroupMode::StartFirstAndGoToNext => (
             "Start first",
-            "Starts the first cue in it, and the playhead goes past the group.",
+            "Starts the first child cue and puts the playhead on the cue after the group.",
         ),
         GroupMode::StartRandom => (
             "Start random",
-            "Starts one of the cues in it, chosen by chance.",
+            "Starts one child cue picked at random, then puts the playhead on the cue after the group.",
         ),
     }
 }
 
 // Load, Target and Devamp cues
-pub const LOAD_TO: &str = "Load the target to";
-pub const LOAD_TO_ABOUT: &str = "With a minus in front, that long before the target's end.";
-pub const NEW_TARGET: &str = "New target";
+pub const LOAD_TO: &str = "Load target to time";
+pub const NEW_TARGET: &str = "New target cue number";
 pub const NEW_TARGET_ABOUT: &str =
     "When this cue runs, its target acts on that cue instead, until it is reset.";
 pub const NEW_TARGET_IS_TARGET: &str =
     "The new target cannot be the cue whose target this cue changes.";
 pub const DEVAMP_LEAVES: &str = "Leaves";
-pub const DEVAMP_START_NEXT: &str = "Start the next cue when the target reaches the slice's end";
-pub const DEVAMP_STOP: &str = "Stop the target when it reaches the slice's end";
+pub const DEVAMP_START_NEXT: &str = "Start next cue";
+pub const DEVAMP_STOP: &str = "Stop target when its slice ends";
 
 pub fn devamp_mode(mode: DevampMode) -> &'static str {
     match mode {
-        DevampMode::CurrentSlice => "The slice now looping",
+        DevampMode::CurrentSlice => "The loop now playing",
         DevampMode::LoopingCue => "The cue's own loop",
     }
 }
@@ -675,7 +674,6 @@ pub const CURVE_STRENGTH: &str = "Strength";
 pub const CURVE_DOMAIN: &str = "Level scale";
 pub const CURVE_RESET: &str = "Reset Curve";
 pub const CURVE_LOCK: &str = "Mirror the two curves";
-pub const LOCK_GLYPH: &str = "\u{21c4}";
 pub const CURVE_RISING: &str = "Curve of a level going up";
 pub const CURVE_FALLING: &str = "Curve of a level going down";
 pub const BAD_STRENGTH: &str = "Type a strength from 0.01 to 100.";
@@ -717,7 +715,7 @@ pub const PLAYBACK_RATE: &str = "Playback rate";
 pub const KEEP_PITCH: &str = "Keep pitch";
 pub const BAD_RATE: &str =
     "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
-pub const FADE_RATE: &str = "Change rate to";
+pub const FADE_RATE: &str = "Change rate to:";
 pub const FADE_RATE_TO: &str = "Rate to fade to";
 pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";

@@ -11,11 +11,11 @@ use openlab_core::{
 use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick, typed};
 use crate::cues::{self, Field};
 use crate::store::Store;
-use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
+use crate::{strings, times};
 
 /// The left column's width, its labels' and a time field's, as the macOS app's.
 const LEFT: f32 = 182.0;
@@ -62,12 +62,24 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
                 view,
                 chosen,
                 strings::field(field),
-                |cue| field.text(store, cue),
+                |cue| shown(store, field, cue),
                 move |store, cue, text| field.command(store, cue, text),
                 Entry::short(),
             );
         });
     });
+}
+
+/// A field's text in the Basics tab: a cue with no duration of its own reads zero there, as the
+/// macOS app's field does; an Audio or a Video cue whose file is not read yet reads nothing.
+fn shown(store: &Store, field: Field, cue: &Cue) -> String {
+    let text = field.text(store, cue);
+    let media = matches!(cue.kind, CueKind::Audio { .. } | CueKind::Video { .. });
+    if field == Field::Duration && text.is_empty() && !media {
+        times::precise(0.0)
+    } else {
+        text
+    }
 }
 
 fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
@@ -519,6 +531,9 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     };
     let room = (ui.available_width() - 16.0 - 4.0 - 16.0 - 6.0).max(0.0);
     note_in(ui, &shown, look.label_dim, room);
+    // The note takes the row's room, so clear and show sit at its right end.
+    let glyphs = 16.0 + 4.0 + 16.0 + ui.spacing().item_spacing.x;
+    ui.add_space((ui.available_width() - glyphs).max(0.0));
     ui.spacing_mut().item_spacing.x = 4.0;
     let set_one = target.is_some_and(|t| t.is_some());
     let clear = ui

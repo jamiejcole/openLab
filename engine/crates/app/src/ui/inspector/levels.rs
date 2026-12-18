@@ -19,7 +19,7 @@ use crate::ui::controls::{self as ctl, Size};
 use crate::ui::matrix::{self, Board, Event};
 use crate::ui::window::{Do, View};
 
-const SIDE: f32 = 170.0;
+pub const SIDE: f32 = 170.0;
 /// Room beside a scrolling column for its scroll bar, and under the board for its own.
 const SCROLLER: f32 = 16.0;
 /// Between the column and the board.
@@ -626,6 +626,33 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
 /// how its levels are read beside Preview.
 pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
+    stop_tick(ui, view, chosen);
+    let half = (SIDE - 6.0) / 2.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let modes =
+            [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
+        let mode = |c: &Cue| match c.kind {
+            CueKind::Fade { mode, .. } => mode,
+            _ => FadeMode::Absolute,
+        };
+        let now = chosen.same(mode);
+        ui.add_enabled_ui(free, |ui| {
+            if let Some(to) = pick(ui, strings::FADE_MODE, half, now.as_ref(), &modes) {
+                change(view, chosen, None, |kind| {
+                    if let CueKind::Fade { mode, .. } = kind {
+                        *mode = to;
+                    }
+                });
+            }
+        });
+        preview(ui, view, chosen, half);
+    });
+}
+
+/// Whether a Fade stops its target when it is done.
+pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let free = !view.doc.show_mode();
     let stops = |c: &Cue| {
         matches!(
             c.kind,
@@ -649,36 +676,20 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             }
         });
     }
-    let half = (SIDE - 6.0) / 2.0;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let modes =
-            [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
-        let mode = |c: &Cue| match c.kind {
-            CueKind::Fade { mode, .. } => mode,
-            _ => FadeMode::Absolute,
-        };
-        let now = chosen.same(mode);
-        ui.add_enabled_ui(free, |ui| {
-            if let Some(to) = pick(ui, strings::FADE_MODE, half, now.as_ref(), &modes) {
-                change(view, chosen, None, |kind| {
-                    if let CueKind::Fade { mode, .. } = kind {
-                        *mode = to;
-                    }
-                });
-            }
-        });
-        let preview = ctl::Button::new(strings::PREVIEW)
-            .size(Size::Small)
-            .width(half)
-            .show(ui);
-        if preview.clicked() {
-            let previews = chosen
-                .iter()
-                .map(|c| TransportAction::Preview { cue: c.id });
-            view.out.push(Do::Transport(previews.collect()));
-        }
-    });
+}
+
+/// A Fade's Preview button, `width` wide.
+pub fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, width: f32) {
+    let preview = ctl::Button::new(strings::PREVIEW)
+        .size(Size::Small)
+        .width(width)
+        .show(ui);
+    if preview.clicked() {
+        let previews = chosen
+            .iter()
+            .map(|c| TransportAction::Preview { cue: c.id });
+        view.out.push(Do::Transport(previews.collect()));
+    }
 }
 
 #[cfg(test)]

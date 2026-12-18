@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
-use eframe::egui::{self, Key, Modifiers, Theme, vec2};
+use eframe::egui::{self, Key, Modifiers, Role, Theme, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
@@ -502,6 +502,14 @@ impl<'a> Run<'a> {
             };
             self.s.click_at(point, modifiers);
             self.s.settle();
+            // A row the list holds below its visible part takes no click: chosen by number.
+            if i == 0 && !self.s.selected().contains(&title) {
+                self.act(Action::SelectCue);
+                self.s.type_text(want);
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("select {title} by number"));
+                continue;
+            }
             self.note(format!("select {title}"));
         }
     }
@@ -549,12 +557,20 @@ impl<'a> Run<'a> {
         if !self.s.shows(name) {
             return self.skip(step, "the tab is not drawn");
         }
-        let node = self
+        // An inspector tab before any other control of its name: a Devamp cue's tab shares its
+        // name with the toolbar's button that adds one.
+        let tab = self
             .s
             .h
-            .query_all_by_label(name)
-            .last()
+            .query_by_role_and_label(Role::Tab, name)
             .map(|n| n.rect().center());
+        let node = tab.or_else(|| {
+            self.s
+                .h
+                .query_all_by_label(name)
+                .last()
+                .map(|n| n.rect().center())
+        });
         if let Some(at) = node {
             self.s.click_at(at, Modifiers::NONE);
             self.s.settle();
