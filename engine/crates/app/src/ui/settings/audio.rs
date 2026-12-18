@@ -337,7 +337,7 @@ pub fn new_patch(name: String) -> OutputPatch {
     }
 }
 
-fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &OutputPatch, width: f32) {
+pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &OutputPatch, width: f32) {
     let devices = view.win.settings.devices.clone().unwrap_or_default();
     let mapping = view
         .win
@@ -427,7 +427,7 @@ fn mapping_for(
 }
 
 /// Why the patch cannot play now, or nothing.
-fn problem(view: &View<'_>, patch: PatchId) -> Option<String> {
+pub(super) fn problem(view: &View<'_>, patch: PatchId) -> Option<String> {
     let entry = view
         .win
         .settings

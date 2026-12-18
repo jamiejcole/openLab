@@ -16,6 +16,7 @@ mod network;
 mod osc;
 mod osc_controls;
 mod patch_editor;
+mod patch_routing;
 mod stage_editor;
 mod templates;
 pub mod transfer;
@@ -162,6 +163,12 @@ pub struct State {
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
+    /// The patch editor's chosen box on its board, and the one being typed in.
+    patch_selected: Option<(u32, u32)>,
+    patch_typing: Option<(u32, u32)>,
+    /// The patch the editor was last brought to the front for: a newly opened editor comes in
+    /// front of the settings window whose Edit button opened it, as the macOS app shows it.
+    patch_fronted: Option<PatchId>,
     /// The stage editor is open on this stage, with this region chosen.
     pub stage: Option<StageId>,
     region: Option<RegionId>,

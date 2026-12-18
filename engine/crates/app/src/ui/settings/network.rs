@@ -113,20 +113,21 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let room = ui.max_rect().shrink(LIST_INSET - 1.0);
             let mut xs = [0.0; 7];
             let mut x = room.left();
-            for (at, w) in widths.iter().enumerate() {
-                xs[at] = x;
+            for (slot, w) in xs.iter_mut().zip(widths) {
+                *slot = x;
                 x += w + COLUMN_GAP;
             }
             let mut y = room.top();
             let header = (HEADER_FONT * 1.19).ceil();
-            for (at, text) in [
-                (1, words::COL_NAME),
-                (2, words::COL_PROTOCOL),
-                (3, words::COL_INTERFACE),
-                (4, words::COL_HOST),
-                (5, words::COL_PORT),
-            ] {
-                let rect = Rect::from_min_size(pos2(xs[at], y), vec2(widths[at], header));
+            let titles = [
+                words::COL_NAME,
+                words::COL_PROTOCOL,
+                words::COL_INTERFACE,
+                words::COL_HOST,
+                words::COL_PORT,
+            ];
+            for ((cx, w), text) in xs.iter().zip(widths).skip(1).zip(titles) {
+                let rect = Rect::from_min_size(pos2(*cx, y), vec2(w, header));
                 let mut cell = super::part(ui, rect, ui.clip_rect());
                 controls::label(&mut cell, text, semibold(HEADER_FONT), look.label, None);
             }
@@ -145,11 +146,17 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 if let Some(to) = super::dropped_at(ui, &grip, &rows, at) {
                     moved = Some((patch.id, to));
                 }
-                let cells: Vec<Rect> = (1..7)
-                    .map(|c| Rect::from_min_size(pos2(xs[c], rect.top()), vec2(widths[c], row_h)))
+                let cells: Vec<Rect> = xs
+                    .iter()
+                    .zip(widths)
+                    .skip(1)
+                    .map(|(cx, w)| Rect::from_min_size(pos2(*cx, rect.top()), vec2(w, row_h)))
                     .collect();
                 row(ui, view, at, patch, &cells);
-                let x = Rect::from_center_size(cells[5].center(), vec2(DELETE, DELETE));
+                let Some(last) = cells.last() else {
+                    continue;
+                };
+                let x = Rect::from_center_size(last.center(), vec2(DELETE, DELETE));
                 let mut cell = super::part(ui, x, ui.clip_rect());
                 if icons::button(
                     &mut cell,

@@ -440,7 +440,14 @@ impl<'a> Run<'a> {
                 self.note("click New List".into());
             }
             "settings-patch-edit-1" => {
-                self.click_first(words::EDIT);
+                let first = self
+                    .s
+                    .store()
+                    .workspace()
+                    .patches
+                    .first()
+                    .map(|p| p.name.clone());
+                self.click_first(&words::patch_edit_for(&first.unwrap_or_default()));
                 self.note("click Edit".into());
             }
             _ => self.skip(step, "no counterpart for this control"),

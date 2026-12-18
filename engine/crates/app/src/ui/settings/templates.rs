@@ -151,6 +151,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.end(ui);
 }
 
+/// The edit a time field or a tick makes of a template.
+type TimeEdit = fn(f64) -> CueProperty;
+type TickEdit = fn(bool) -> CueProperty;
+
 /// The template a type has: its own, or the one openLab makes, which an edit stores first.
 fn template_of(view: &View<'_>, kind: &str) -> Option<(Cue, bool)> {
     let workspace = view.doc.store.workspace();
@@ -187,7 +191,7 @@ fn editor(
 
     // Times at the left, each label right-aligned against its field.
     let length = duration(&template);
-    let rows: [(&str, Option<String>, Option<fn(f64) -> CueProperty>); 4] = [
+    let rows: [(&str, Option<String>, Option<TimeEdit>); 4] = [
         (
             strings::NUMBER,
             Some(words::TEMPLATE_NO_NUMBER.to_owned()),
@@ -344,7 +348,7 @@ fn editor(
         &mut edits,
         flagged,
     );
-    let ticks: [(&str, bool, fn(bool) -> CueProperty); 3] = [
+    let ticks: [(&str, bool, TickEdit); 3] = [
         (words::TEMPLATE_LOAD_AHEAD, template.auto_load, auto_load),
         (strings::ARMED, template.armed, armed),
         (

@@ -119,6 +119,21 @@ fn typed(s: &mut Screen, field: &str, text: &str) {
     s.settle();
 }
 
+/// Types a level into a crosspoint's box: a double-click on the box opens its field.
+fn on_board(s: &mut Screen, field: &str, text: &str) {
+    let at =
+        s.h.get_by_role_and_label(Role::SpinButton, field)
+            .rect()
+            .center();
+    s.double_click_at(at);
+    s.settle();
+    s.h.get_by_role_and_label(Role::TextInput, field);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+    s.key(NONE, Key::Enter);
+    s.settle();
+}
+
 /// Clicks the `n`th thing drawn with this name, in the order drawn.
 fn click_nth(s: &mut Screen, name: &str, n: usize) {
     let at = s.h.query_all_by_label(name).nth(n).unwrap().rect().center();
@@ -336,21 +351,44 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     s.settle();
     assert!(s.shows(&words::patch_editor_title(&name)));
     let cell = words::crosspoint(0, 1);
-    typed(&mut s, &cell, "-6");
+    on_board(&mut s, &cell, "-6");
     let patch = patches(&s)[1].clone();
     assert_eq!(patch.id, new);
     assert_eq!(patch.crosspoint(0, 1), Some(-6.0));
-    typed(&mut s, &cell, "-");
-    assert_eq!(
-        patches(&s)[1].crosspoint(0, 1),
-        Some(openlab_core::SILENCE_DB)
-    );
+    // No route where the mapping sends none takes the pair out of the list.
+    on_board(&mut s, &cell, "-");
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), None);
 
+    // Copy Routing: the defaults take the routing back to a new patch's, in one step.
+    on_board(&mut s, &cell, "-6");
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), Some(-6.0));
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(words::COPY_DEFAULTS);
+    s.until("the defaults", |s| patches(s)[1].crosspoints.is_empty());
     // A cue output's level outside the limits is said and not sent.
     typed(&mut s, &words::output_level(0), "40");
     assert_eq!(patches(&s)[1].outputs[0].level_db, 0.0);
     typed(&mut s, &words::output_level(0), "-3");
     assert_eq!(patches(&s)[1].outputs[0].level_db, -3.0);
+    // Another patch's routing comes over with this one's names kept.
+    let main = patches(&s)[0].name.clone();
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(&words::copy_from(&main));
+    s.until("the main patch's levels", |s| {
+        patches(s)[1].outputs[0].level_db == patches(s)[0].outputs[0].level_db
+    });
+
+    // Unmute All takes off every mute in one step.
+    let mute = format!("{} {}", words::MUTE, words::device_output(0));
+    let at = s.h.get_by_label(&mute).rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    assert!(patches(&s)[1].device_output(0).mute);
+    s.click(words::UNMUTE_ALL);
+    s.settle();
+    assert!(!patches(&s)[1].device_output(0).mute);
 
     // Its cue outputs: four, the third named.
     s.click(words::TAB_CUE_OUTPUTS);

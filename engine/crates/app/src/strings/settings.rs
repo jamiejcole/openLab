@@ -277,14 +277,58 @@ pub fn patch_editor_title(patch: &str) -> String {
     format!("Editing {patch}")
 }
 pub const TAB_ROUTING: &str = "Routing";
+pub const PATCH_NAME_TITLE: &str = "Name";
+pub const PATCH_DEVICE_TITLE: &str = "Device";
+pub const UNMUTE_ALL: &str = "Unmute All";
+pub const COPY_ROUTING: &str = "Copy Routing";
+pub const COPY_DEFAULTS: &str = "Defaults";
+
+/// Copy Routing's choice of another patch.
+pub fn copy_from(patch: &str) -> String {
+    format!("From \u{201c}{patch}\u{201d}")
+}
+/// A device output's mute and solo buttons.
+pub const MUTE_SHORT: &str = "M";
+pub const SOLO_SHORT: &str = "S";
+
+/// The routing matrix's main strip and the captions of its columns.
+pub const ROUTING_MAIN: &str = "main";
+pub const ROUTING_CUE_OUTPUTS: &str = "cue outputs";
+pub const ROUTING_INPUTS: &str = "inputs";
+pub const ROUTING_CROSSPOINTS: &str = "crosspoints";
+pub const ROUTING_NO_DEVICE: &str = "Pick a device to route this patch.";
+pub const ROUTING_NOT_CONNECTED: &str =
+    "This device is not connected: the routing is kept and heard when it is back.";
+
+/// Routing kept for device outputs the device does not have.
+pub fn routing_beyond(has: u32, shown: u32) -> String {
+    format!(
+        "This device has {has} outputs: the routing to device outputs past them (up to {shown}) is kept with the show, drawn in red, and not heard here."
+    )
+}
+
+/// A muted cue output's row label, and a muted device output's column label.
+pub fn muted_row(number: usize) -> String {
+    format!("{number} (muted)")
+}
+
+pub fn muted_column(number: u32) -> String {
+    format!("{number} M")
+}
+
+/// A cue output's row title in the patch editor.
+pub fn cue_output_title(output: usize) -> String {
+    format!("Cue output {}:", output + 1)
+}
+
+/// A device output's row title in the patch editor.
+pub fn device_output_title(output: u32) -> String {
+    format!("Device output {}:", output + 1)
+}
 pub const TAB_CUE_OUTPUTS: &str = "Cue Outputs";
 pub const TAB_DEVICE_OUTPUTS: &str = "Device Outputs";
 pub const MAIN_LEVEL: &str = "Main level (dB)";
-pub const COL_CUE_OUTPUT: &str = "Cue output";
-pub const COL_DEVICE_OUTPUT: &str = "Device output";
 pub const OUTPUT_COUNT: &str = "Cue outputs";
-pub const MATRIX_NOTE: &str = "The boxes under the device outputs hold the level each cue output reaches it at. Type a level, or - for none.";
-pub const CUE_OUTPUTS_NOTE: &str = "A cue's Levels tab shows these names under its faders.";
 
 pub fn output_level(output: usize) -> String {
     format!("Level of cue output {}", output + 1)
