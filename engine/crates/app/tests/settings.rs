@@ -761,6 +761,30 @@ fn a_groups_template_takes_its_mode_and_triggers_from_their_tabs() {
     ));
 }
 
+/// A type's template keeps no hotkey (a new cue starts without one): on its Triggers tab the
+/// hotkey's tick and field are off, and a press there waits for no key.
+#[test]
+fn a_templates_hotkey_cannot_be_set() {
+    use openlab_app::ui::inspector::Tab;
+    let mut s = settings(words::PAGE_TEMPLATES);
+    let at =
+        s.h.query_all_by_role_and_label(Role::Tab, strings::tab(Tab::Triggers))
+            .map(|n| n.rect().center())
+            .next_back()
+            .unwrap();
+    s.click_at(at, NONE);
+    s.settle();
+    let field = s.h.get_by_role_and_label(Role::Button, strings::HOTKEY_SET);
+    assert!(field.accesskit_node().is_disabled());
+    let at = field.rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    assert!(!s.shows(strings::HOTKEY_PRESS), "no key is waited for");
+    let tick =
+        s.h.get_by_role_and_label(Role::CheckBox, strings::HOTKEY_ON);
+    assert!(tick.accesskit_node().is_disabled());
+}
+
 #[test]
 fn the_open_cue_box_is_ticked_first_then_takes_a_number_and_unticking_keeps_the_cue() {
     let mut s = Screen::workspace();

@@ -172,8 +172,13 @@ fn hotkey_text(view: &View<'_>, cue: Option<&Cue>) -> (String, bool) {
 
 fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
     let one = (!chosen.many()).then(|| chosen.first());
+    // A type's template keeps no hotkey: the engine refuses one, and a new cue starts without.
+    let template = view.win.inspector.template.is_some();
     ui.horizontal_top(|ui| {
         label_at(ui, plan.labels, strings::TRIGGERS_HOTKEY, LINE, false);
+        if template {
+            ui.disable();
+        }
         let now = chosen.same(|c| c.triggers.hotkey_enabled);
         if bare_check(ui, tick_of(now), strings::HOTKEY_ON).clicked() {
             let on = now != Some(true);
@@ -182,6 +187,7 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         let (text, shown) = hotkey_text(view, one);
         let look = view.look;
         let recording = one.is_some_and(|c| view.win.inspector.recording == Some(c.id));
+        let field_on = one.is_some() && ui.is_enabled();
         let response = ui
             .add_enabled_ui(one.is_some(), |ui| {
                 let (rect, response) = ui.allocate_exact_size(vec2(100.0, LINE), Sense::click());
@@ -207,7 +213,7 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             } else {
                 strings::HOTKEY_SET
             };
-            egui::WidgetInfo::labeled(egui::Role::Button, true, said)
+            egui::WidgetInfo::labeled(egui::Role::Button, field_on, said)
         });
         if let Some(cue) = one {
             if response.clicked() {
