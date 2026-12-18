@@ -317,6 +317,9 @@ pub struct State {
     /// The docked inspector's size when last drawn, and the window's when it is popped out.
     docked: egui::Vec2,
     popped_size: egui::Vec2,
+    /// What the I/O tab's output-format line reads from: this machine's devices and where each
+    /// patch plays, as last answered, and what the devices and warnings were when last asked.
+    devices: io::Devices,
 }
 
 impl State {

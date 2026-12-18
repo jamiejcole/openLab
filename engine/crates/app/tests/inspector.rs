@@ -861,6 +861,18 @@ fn the_text_bar_steps_the_spacing_clears_the_background_and_zooms_only_the_view(
     assert_eq!(style(&s), before, "a zoom sends nothing");
 }
 
+/// An Audio cue's output-format line reads the outputs and rate of the device its patch plays on
+/// here, as the Mac's.
+#[test]
+fn an_audio_cues_output_format_is_its_patchs_device() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Audio", "I/O");
+    s.until("the device's outputs and rate", |s| {
+        s.advance(0.1);
+        s.shows("2 outputs, 48 kHz")
+    });
+}
+
 /// The stage row's Monitor opens the stage's monitor window and Edit… its editor, as the Mac's;
 /// with no stage chosen both are off.
 #[test]
@@ -1147,7 +1159,7 @@ fn midi_cue_voice_messages() {
     s.advance(0.1);
     assert_eq!(messages(&mut s), [vec![0x92, 64, 50]]);
     // With the patch left unset the cue is broken and GO sends nothing.
-    let at = s.row("2 \u{b7} MIDI note on").center();
+    let at = s.row("2 \u{b7} MIDI Note on").center();
     s.click_at(at, PLAIN);
     s.settle();
     choose(&mut s, "Patch", strings::MIDI_NO_PATCH);
@@ -1376,7 +1388,7 @@ fn midi_device_unplugged_while_a_show_runs() {
         s.advance(0.5);
         midi_state(s) != WireCueState::Broken
     });
-    let at = s.row("2 \u{b7} MIDI note on").center();
+    let at = s.row("2 \u{b7} MIDI Note on").center();
     s.click_at(at, PLAIN);
     s.settle();
     s.key(PLAIN, Key::Space);
