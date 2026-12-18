@@ -389,7 +389,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     let whole = ui.available_rect_before_wrap();
     // As on the Mac the inspector spans the window under the list and the sidebar, keeps its
     // height as the window grows and leaves the list its least height.
-    if !show_mode && view.win.layout.inspector {
+    if !show_mode && view.win.layout.inspector && !view.win.inspector.popped {
         let room = ui.available_height();
         let most = (room - ABOVE_LIST - LIST_LEAST_HEIGHT).max(INSPECTOR_LEAST);
         Panel::bottom("inspector")
@@ -453,6 +453,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::preferences::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
+    inspector::window(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {

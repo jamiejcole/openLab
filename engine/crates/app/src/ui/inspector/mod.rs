@@ -23,11 +23,13 @@ pub mod triggers;
 use std::collections::HashMap;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, Frame, Id, Layout, Margin, RichText, Role, ScrollArea,
-    TextEdit, Ui, WidgetInfo,
+    self, Align, Frame, Id, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
 use openlab_core::{Command, Cue, CueId, CueKind};
 
+use super::controls::{self as ctl, Size};
+use super::theme::Look;
+use super::tool_window::{self, Spec, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Doc;
 use crate::rows::Selection;
@@ -56,6 +58,7 @@ pub enum Tab {
     Curve,
     FadeLevels,
     AudioFx,
+    VideoFx,
 }
 
 impl Tab {
@@ -173,7 +176,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 }
             }
         }
-        CueKind::Text { .. } => tabs.extend([Tab::Io, Tab::Geometry, Tab::Text]),
+        CueKind::Text { .. } => tabs.extend([Tab::Io, Tab::Geometry, Tab::Text, Tab::VideoFx]),
         CueKind::Group { .. } => tabs.push(Tab::Mode),
         CueKind::Load { .. } => tabs.push(Tab::LoadTime),
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
@@ -221,6 +224,11 @@ pub struct State {
     pub focus_notes: bool,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
+    /// The inspector is in a window of its own.
+    pub popped: bool,
+    /// The docked inspector's size when last drawn, and the window's when it is popped out.
+    docked: egui::Vec2,
+    popped_size: egui::Vec2,
 }
 
 impl State {
@@ -246,6 +254,26 @@ impl State {
         if let Some(tab) = tabs.get((now + step) % tabs.len().max(1)) {
             self.open(*tab);
         }
+    }
+
+    /// Moves the inspector to a window of its own, or back. The window opens as high as the
+    /// docked inspector and its footer, three quarters as wide as the workspace window, from 800
+    /// to 1200 points.
+    pub fn set_popped(&mut self, popped: bool, ctx: &egui::Context) {
+        if popped && !self.popped {
+            let wide = ctx.content_rect().width();
+            let least = Tool::Inspector.spec().least;
+            let height = if self.docked.y > 1.0 {
+                self.docked.y
+            } else {
+                super::window::INSPECTOR_HEIGHT
+            };
+            self.popped_size = egui::vec2(
+                (wide * 0.75).max(least.x).min(1200.0),
+                (height + POPPED_FOOTER).max(least.y),
+            );
+        }
+        self.popped = popped;
     }
 
     pub fn open(&mut self, tab: Tab) {
@@ -347,7 +375,7 @@ fn field_id(key: u128, name: &str) -> Id {
 
 /// A text field over a value of the chosen cues: it shows what `text` reads, and what is typed is
 /// sent when typing ends (Enter, Tab, a click elsewhere). `name` tells its fields apart and names
-/// it to a screen reader.
+/// it to a screen reader. `edit` makes the field; [`entry`] gives one with AppKit's bezel.
 pub fn typed(
     ui: &mut Ui,
     view: &mut View<'_>,
@@ -356,6 +384,136 @@ pub fn typed(
     text: impl Fn(&Cue) -> String,
     commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
     edit: impl for<'t> FnOnce(&'t mut String) -> TextEdit<'t>,
+) -> egui::Response {
+    typed_in(ui, view, chosen, name, text, commit, |ui, typing, id, mixed| {
+        let mut field = edit(typing).id(id);
+        if mixed {
+            field = field.hint_text(strings::MIXED);
+        }
+        ui.add(field)
+    })
+}
+
+/// How a typed field looks: AppKit's text field, `width` wide.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry<'h> {
+    pub width: f32,
+    pub size: Size,
+    /// The text is centred, as in a level's box; else it starts at the left as AppKit's.
+    pub centred: bool,
+    /// What an empty field shows.
+    pub hint: &'h str,
+    /// Several lines, this high.
+    pub tall: Option<f32>,
+}
+
+impl<'h> Entry<'h> {
+    pub const fn new(width: f32) -> Self {
+        Self {
+            width,
+            size: Size::Regular,
+            centred: false,
+            hint: "",
+            tall: None,
+        }
+    }
+    /// A time or number field, 80 points wide as the macOS app's.
+    pub const fn short() -> Self {
+        Self::new(80.0)
+    }
+    pub const fn small(mut self) -> Self {
+        self.size = Size::Small;
+        self
+    }
+    pub const fn centred(mut self) -> Self {
+        self.centred = true;
+        self
+    }
+    pub const fn hint(mut self, hint: &'h str) -> Self {
+        self.hint = hint;
+        self
+    }
+    pub const fn tall(mut self, height: f32) -> Self {
+        self.tall = Some(height);
+        self
+    }
+    fn height(&self) -> f32 {
+        self.tall.unwrap_or_else(|| self.size.field_height())
+    }
+}
+
+/// [`typed`] in AppKit's text field: its bezel, the text six points in, the focus ring while
+/// typed in, faint while off.
+pub fn entry(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    name: &str,
+    text: impl Fn(&Cue) -> String,
+    commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
+    entry: Entry<'_>,
+) -> egui::Response {
+    let look = view.look;
+    typed_in(ui, view, chosen, name, text, commit, |ui, typing, id, mixed| {
+        let rect = ui
+            .allocate_exact_size(egui::vec2(entry.width, entry.height()), egui::Sense::hover())
+            .0;
+        let focused = ui.memory(|m| m.has_focus(id));
+        if ui.is_rect_visible(rect) {
+            ctl::field_bezel(ui.painter(), rect, entry.size, focused, &look);
+        }
+        let line = entry.size.line();
+        let hint = if mixed { strings::MIXED } else { entry.hint };
+        let colour = ctl::ink(&look, ui.is_enabled());
+        let edit = match entry.tall {
+            Some(_) => TextEdit::multiline(typing).desired_rows(1),
+            None => TextEdit::singleline(typing),
+        };
+        let edit = edit
+            .id(id)
+            .frame(Frame::NONE)
+            .font(ctl::font(entry.size))
+            .text_color(colour)
+            .hint_text(RichText::new(hint).color(look.faint))
+            .margin(egui::Vec2::ZERO)
+            .align(if entry.centred {
+                egui::Align2::CENTER_CENTER
+            } else {
+                egui::Align2::LEFT_CENTER
+            });
+        match entry.tall {
+            Some(_) => {
+                let inner = rect.shrink2(egui::vec2(4.0, 4.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    ScrollArea::vertical()
+                        .id_salt(("entry", id))
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.add_sized(
+                                egui::vec2(inner.width() - 12.0, inner.height()),
+                                edit.desired_width(inner.width() - 12.0),
+                            )
+                        })
+                        .inner
+                })
+                .inner
+            }
+            None => {
+                let inner = rect.shrink2(egui::vec2(6.0, (rect.height() - line) / 2.0));
+                ui.put(inner, edit.desired_width(inner.width()))
+            }
+        }
+    })
+}
+
+fn typed_in(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    name: &str,
+    text: impl Fn(&Cue) -> String,
+    commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
+    add: impl FnOnce(&mut Ui, &mut String, Id, bool) -> egui::Response,
 ) -> egui::Response {
     let id = field_id(chosen.key, name);
     let pass = ui.ctx().cumulative_pass_nr();
@@ -367,11 +525,7 @@ pub fn typed(
         Some(draft) if draft.text != draft.shown => (draft.shown.clone(), draft.text.clone()),
         _ => (now.clone(), now),
     };
-    let mut field = edit(&mut typing).id(id);
-    if mixed {
-        field = field.hint_text(strings::MIXED);
-    }
-    let response = ui.add(field);
+    let response = add(ui, &mut typing, id, mixed);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::TextInput, true, name);
         info.current_text_value = Some(typing.clone());
@@ -426,8 +580,8 @@ pub fn set(
     }
 }
 
-/// A tick box over a setting of the chosen cues: what it was set to, when it is clicked. Cues
-/// that differ are all switched on.
+/// A tick box over a setting of the chosen cues, small as the macOS app's: what it was set to,
+/// when it is clicked. Cues that differ show the mixed mark and are all switched on.
 pub fn tick(
     ui: &mut Ui,
     chosen: Chosen<'_>,
@@ -435,17 +589,34 @@ pub fn tick(
     read: impl Fn(&Cue) -> bool,
 ) -> Option<bool> {
     let now = chosen.same(read);
-    let mut on = now.unwrap_or(false);
-    let tick = egui::Checkbox::new(&mut on, name).indeterminate(now.is_none());
-    ui.add(tick).changed().then_some(on || now.is_none())
+    let mark = match now {
+        None => ctl::Tick::Mixed,
+        Some(true) => ctl::Tick::On,
+        Some(false) => ctl::Tick::Off,
+    };
+    ctl::check(ui, mark, name, Size::Small)
+        .clicked()
+        .then_some(now != Some(true))
 }
 
-/// A pop-up over a setting of the chosen cues: the item picked, when it is another. `now`: `None`
-/// where the cues differ.
+/// A small pop-up over a setting of the chosen cues: the item picked, when it is another.
+/// `now`: `None` where the cues differ.
 pub fn pick<T: PartialEq + Clone>(
     ui: &mut Ui,
     name: &str,
     width: f32,
+    now: Option<&T>,
+    items: &[(T, String)],
+) -> Option<T> {
+    pick_sized(ui, name, width, Size::Small, now, items)
+}
+
+/// [`pick`] at a control size of its own.
+pub fn pick_sized<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    size: Size,
     now: Option<&T>,
     items: &[(T, String)],
 ) -> Option<T> {
@@ -457,25 +628,38 @@ pub fn pick<T: PartialEq + Clone>(
             .map_or(strings::PATCH_GONE, |(_, text)| text.as_str()),
     };
     let mut picked = None;
-    let response = ComboBox::from_id_salt(name)
-        .width(width)
-        .height(360.0)
-        .selected_text(text)
-        .show_ui(ui, |ui| {
-            for (item, text) in items {
-                if ui.selectable_label(now == Some(item), text).clicked() && now != Some(item) {
-                    picked = Some(item.clone());
-                }
+    let (response, _) = ctl::popup(ui, text, Some(width), size, false, |ui| {
+        ui.set_min_width(width);
+        for (item, text) in items {
+            if ui.selectable_label(now == Some(item), text).clicked() && now != Some(item) {
+                picked = Some(item.clone());
             }
-        })
-        .response;
+        }
+    });
+    let enabled = ui.is_enabled();
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::ComboBox, true, name);
+        let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, name);
         info.current_text_value = Some(text.to_owned());
         info
     });
     picked
 }
+
+/// The inspector's parts, as the macOS app lays them out: the tab strip 4 points in from the
+/// top left, the pop-out button 8 in from the right, the tab under the strip 4 in from each
+/// side, the room for a message line at the foot.
+const EDGE: f32 = 4.0;
+const POP_WIDTH: f32 = 22.0;
+const POP_RIGHT: f32 = 8.0;
+/// The message line under the tab, and the room round it.
+const FOOT: f32 = 22.0;
+/// A tab's own room inside the tab view.
+const TAB_MARGIN: Margin = Margin {
+    left: 12,
+    right: 12,
+    top: 8,
+    bottom: 8,
+};
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     view.win.inspector.keys.clear();
@@ -491,79 +675,124 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         let last = state.chosen.get(kind).copied();
         state.tab = last.filter(|t| tabs.contains(t)).unwrap_or_default();
     }
-    Frame::new()
-        .fill(look.bar)
-        .inner_margin(Margin::symmetric(6, 0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.set_min_height(26.0);
-                for tab in &tabs {
-                    let on = view.win.inspector.tab == *tab;
-                    let text = RichText::new(strings::tab(*tab)).size(12.0);
-                    let button = egui::Button::new(text)
-                        .corner_radius(0.0)
-                        .stroke(egui::Stroke::NONE)
-                        .fill(if on {
-                            look.window
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .min_size(egui::vec2(56.0, 26.0))
-                        .selected(false);
-                    if ui.add(button).clicked() {
-                        view.win.inspector.open(*tab);
-                    }
-                }
-                if let Some(chosen) = chosen {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let title = if chosen.many() {
-                            strings::cues_selected(all.len())
-                        } else {
-                            cues::title(&doc.store, chosen.first())
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(title).size(12.0).color(look.dim))
-                                .truncate(),
-                        );
-                    });
-                }
-            });
-        });
+    let whole = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(whole, 0.0, look.window);
+    if !view.win.inspector.popped {
+        view.win.inspector.docked = whole.size();
+    }
     let Some(chosen) = chosen else {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(strings::INSPECT_NONE).color(look.dim));
-        });
+        // Nothing chosen: no tabs, the one sentence in the middle.
+        let galley = ui.painter().layout(
+            strings::INSPECT_NONE.to_owned(),
+            egui::FontId::proportional(24.0),
+            look.faint,
+            (whole.width() - 2.0 * TAB_MARGIN.left as f32).max(1.0),
+        );
+        let at = whole.center() - galley.size() / 2.0;
+        let rect = egui::Rect::from_min_size(at.round(), galley.size());
+        let response = ui.allocate_rect(rect, egui::Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, strings::INSPECT_NONE));
+        ui.painter().galley(rect.min, galley, look.faint);
         return;
     };
+    // The strip, then the button that moves the inspector to a window of its own and back.
+    let strip = egui::Rect::from_min_max(
+        whole.min + egui::vec2(EDGE, EDGE),
+        egui::pos2(
+            whole.right() - POP_RIGHT - POP_WIDTH - EDGE,
+            whole.top() + EDGE + ctl::TAB_HEIGHT,
+        ),
+    );
+    let shown = tabs.iter().position(|t| *t == view.win.inspector.tab);
+    let parts: Vec<ctl::Tab<'_>> = tabs
+        .iter()
+        .map(|t| ctl::Tab {
+            title: strings::tab(*t),
+            marked: false,
+        })
+        .collect();
+    let picked = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
+            ScrollArea::horizontal()
+                .id_salt("inspector tabs")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ctl::tab_strip(ui, "inspector tab strip", &parts, shown)
+                    })
+                    .inner
+                })
+                .inner
+        })
+        .inner;
+    if let Some(tab) = picked.and_then(|i| tabs.get(i)) {
+        view.win.inspector.open(*tab);
+    }
+    let pop = egui::Rect::from_min_size(
+        egui::pos2(whole.right() - POP_RIGHT - POP_WIDTH, whole.top() + EDGE),
+        egui::vec2(POP_WIDTH, ctl::TAB_HEIGHT),
+    );
+    let (drawing, name) = if view.win.inspector.popped {
+        ("inspector-pop-in", strings::POP_IN)
+    } else {
+        ("inspector-pop-out", strings::POP_OUT)
+    };
+    let popper = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(pop), |ui| {
+            ui.add_enabled_ui(!view.doc.show_mode(), |ui| {
+                ctl::Button::icon(drawing, name)
+                    .bezel(ctl::Bezel::Borderless)
+                    .width(POP_WIDTH)
+                    .height(ctl::TAB_HEIGHT)
+                    .show(ui)
+                    .on_hover_text(name)
+            })
+            .inner
+        })
+        .inner;
+    if popper.clicked() {
+        let popped = !view.win.inspector.popped;
+        view.win.inspector.set_popped(popped, ui.ctx());
+    }
+    let room = egui::Rect::from_min_max(
+        egui::pos2(whole.left() + EDGE, strip.bottom()),
+        egui::pos2(whole.right() - EDGE, (whole.bottom() - FOOT).max(strip.bottom())),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+        ui.set_clip_rect(room.intersect(ui.clip_rect()));
+        tab(ui, view, chosen);
+    });
+    ui.advance_cursor_after_rect(whole);
+}
+
+/// The chosen tab's contents, in the room under the strip.
+fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let tab = view.win.inspector.tab;
     if tab.fills() {
-        Frame::new()
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                match tab {
-                    Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
-                    Tab::Trim => levels::show(ui, view, chosen, crate::levels::Side::Trim),
-                    Tab::Curve => fade::show(ui, view, chosen),
-                    Tab::TimeLoops => time_loops::show(ui, view, chosen),
-                    Tab::Geometry => geometry::show(ui, view, chosen),
-                    Tab::Text => text::show(ui, view, chosen),
-                    Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
-                    _ => {
-                        let side = levels::fade_side(chosen.first());
-                        levels::show(ui, view, chosen, side);
-                    }
+        Frame::new().inner_margin(TAB_MARGIN).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            match tab {
+                Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
+                Tab::Trim => levels::show(ui, view, chosen, crate::levels::Side::Trim),
+                Tab::Curve => fade::show(ui, view, chosen),
+                Tab::TimeLoops => time_loops::show(ui, view, chosen),
+                Tab::Geometry => geometry::show(ui, view, chosen),
+                Tab::Text => text::show(ui, view, chosen),
+                Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
+                _ => {
+                    let side = levels::fade_side(chosen.first());
+                    levels::show(ui, view, chosen, side);
                 }
-            });
+            }
+        });
         return;
     }
     ScrollArea::vertical()
-        .id_salt(("inspector", view.win.inspector.tab))
+        .id_salt(("inspector", tab))
         .auto_shrink(false)
-        .content_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| match view.win.inspector.tab {
+        .content_margin(TAB_MARGIN)
+        .show(ui, |ui| match tab {
             Tab::Basics => basics::show(ui, view, chosen),
             Tab::Triggers => triggers::show(ui, view, chosen),
             Tab::Io => io::show(ui, view, chosen),
@@ -575,6 +804,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
             Tab::AudioFx => fade_rate::show(ui, view, chosen),
+            Tab::VideoFx => controls::video_fx(ui),
             Tab::Levels
             | Tab::Trim
             | Tab::FadeLevels
@@ -586,22 +816,105 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         });
 }
 
-/// A label in the left column of a form, right-aligned in `width`.
-pub fn label(ui: &mut Ui, width: f32, text: &str) {
-    let colour = ui.visuals().weak_text_color();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, ui.spacing().interact_size.y),
-        Layout::right_to_left(Align::Center),
+/// The popped-out inspector's footer, which counts the selected cues.
+const POPPED_FOOTER: f32 = 28.0;
+
+/// The inspector in a window of its own while it is popped out, as the macOS app's: the one
+/// inspector, titled with the workspace and the cue (or how many), with a footer counting the
+/// selected cues. Closing the window puts it back in the workspace window; hiding the inspector
+/// hides the window; Show Mode only locks it.
+pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    if !view.win.inspector.popped || !view.win.layout.inspector {
+        return;
+    }
+    let all = selected(view.doc, &view.win.selection);
+    let workspace = view.doc.name();
+    let title = match all.as_slice() {
+        [] => workspace.to_owned(),
+        [one] => {
+            let name = cues::title(&view.doc.store, one);
+            strings::inspector_window_title(workspace, &name)
+        }
+        many => strings::inspector_window_cues(workspace, many.len()),
+    };
+    let count = strings::inspector_window_count(all.len());
+    let which = Which::of(Tool::Inspector);
+    let spec = Spec {
+        size: view.win.inspector.popped_size,
+        ..Tool::Inspector.spec()
+    };
+    let locked = view.doc.show_mode();
+    let mut open = true;
+    let mut frames = std::mem::take(&mut view.win.tools);
+    let shown = tool_window::show_in(
+        ctx,
+        &mut frames,
+        view.win.key.0,
+        which,
+        spec,
+        &title,
+        view.win.below_go,
+        &mut open,
         |ui| {
-            ui.label(RichText::new(text).size(12.0).color(colour));
+            let look = view.look;
+            // Edge to edge: the window's own margin is the inspector's.
+            let whole = ui.clip_rect().intersect(ui.max_rect().expand(8.0));
+            let body = egui::Rect::from_min_max(
+                whole.min,
+                egui::pos2(whole.right(), (whole.bottom() - POPPED_FOOTER).max(whole.top())),
+            );
+            let foot = egui::Rect::from_min_max(egui::pos2(whole.left(), body.bottom()), whole.max);
+            ui.painter().rect_filled(whole, 0.0, look.window);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                ui.add_enabled_ui(!locked, |ui| show(ui, view));
+            });
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(foot.shrink2(egui::vec2(12.0, 0.0))),
+                |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        ctl::label(ui, &count, ctl::font(Size::Small), look.label_dim, None);
+                    });
+                },
+            );
         },
     );
+    view.win.tools = frames;
+    if shown.escape {
+        view.out.push(Do::Act(super::actions::Action::Panic));
+    }
+    if !open {
+        view.win.inspector.popped = false;
+    }
+}
+
+/// A label in the left column of a form: the small system font in the secondary colour,
+/// right-aligned in `width`, as high as a regular field so its words sit on the field's line.
+pub fn label(ui: &mut Ui, width: f32, text: &str) {
+    label_sized(ui, width, text, Size::Regular.field_height());
+}
+
+/// [`label`] beside a control `height` high.
+pub fn label_sized(ui: &mut Ui, width: f32, text: &str, height: f32) {
+    let look = Look::from(ui);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let galley = ctl::truncated(ui, text, Size::Small, width, look.label_dim);
+    let at = egui::pos2(
+        rect.right() - galley.size().x - ctl::LABEL_INSET,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(at.round(), galley, look.label_dim);
+}
+
+/// A caption over a control, as the macOS app's: small, secondary, its own line.
+pub fn caption(ui: &mut Ui, text: &str) {
+    let look = Look::from(ui);
+    ctl::label(ui, text, ctl::font(Size::Small), look.label_dim, None);
 }
 
 /// A one-line field for a time or a number.
 pub fn short(text: &mut String) -> TextEdit<'_> {
     TextEdit::singleline(text)
-        .desired_width(92.0)
-        .align(Align2::CENTER_CENTER)
-        .margin(egui::vec2(4.0, 3.0))
+        .desired_width(80.0)
+        .margin(egui::vec2(6.0, 4.0))
 }

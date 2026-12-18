@@ -65,7 +65,9 @@ impl Spec {
 
 impl Tool {
     /// The macOS app's size for the window, its least and whether it resizes. The inspector's
-    /// window opens at the docked inspector's size, which its caller gives instead.
+    /// window is the least workspace window's width and the least docked inspector with its
+    /// 28-point footer at least; it opens three quarters as wide as the workspace window (800 to
+    /// 1200) and as high as the docked inspector and its footer, which its caller gives instead.
     pub const fn spec(self) -> Spec {
         match self {
             Self::Settings => Spec::sized(900.0, 710.0, 808.0, 710.0),
@@ -79,7 +81,7 @@ impl Tool {
             Self::CopyMedia => Spec::fixed(420.0, 200.0),
             Self::PreshowCheck => Spec::sized(520.0, 400.0, 400.0, 300.0),
             Self::About => Spec::fixed(320.0, 240.0),
-            Self::Inspector => Spec::sized(1200.0, 320.0, 620.0, 180.0),
+            Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
         }
     }

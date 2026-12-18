@@ -136,6 +136,9 @@ impl<'a> Run<'a> {
                 self.s.advance(value.as_f64().unwrap_or(0.1));
                 self.note(format!("advance {value}"));
             }
+            "resize" if self.focus == "inspector-window" => {
+                self.skip(step, "the inspector's window is drawn inside the workspace window here");
+            }
             "resize" => {
                 let w = value[0].as_f64().unwrap() as f32;
                 // The Mac's size is its window's inside; here the menu bar is inside too.
@@ -335,7 +338,7 @@ impl<'a> Run<'a> {
                 "basics" => "Basics",
                 "triggers" => "Triggers",
                 "io" => "I/O",
-                "timeLoops" => "Time & Loops",
+                "timeLoops" => "Timing & Loops",
                 "levels" | "fadeLevels" => "Levels",
                 "trim" => "Trim",
                 "curve" => "Curve",
@@ -345,7 +348,9 @@ impl<'a> Run<'a> {
                 "newTarget" => "New Target",
                 "geometry" | "fadeGeometry" => strings::GEOMETRY,
                 "text" => strings::TEXT_TAB,
-                "devamp" | "network" | "timecode" | "midi" => "Settings",
+                "devamp" => "Devamp",
+                "videoFx" => "Video FX",
+                "network" | "timecode" | "midi" => "Settings",
                 _ => return self.skip(step, "no such inspector tab here"),
             }
         };
@@ -433,6 +438,18 @@ impl<'a> Run<'a> {
                 self.click_first(strings::NEW_LIST);
                 self.note("click New List".into());
             }
+            "inspector-pop-in" | "inspector-pop-out" => {
+                let name = if id == "inspector-pop-in" {
+                    strings::POP_IN
+                } else {
+                    strings::POP_OUT
+                };
+                if self.click_first(name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the button is not drawn");
+                }
+            }
             "settings-patch-edit-1" => {
                 self.click_first(words::EDIT);
                 self.note("click Edit".into());
@@ -466,6 +483,14 @@ impl<'a> Run<'a> {
                 self.focus = "preferences".into();
             }
             "patch-editor" => self.note("focus patch-editor (drawn over the settings)".into()),
+            // The inspector's window (drawn inside the workspace window by this runner).
+            "inspector-window" => {
+                if self.focus != "inspector-window" && self.s.shows(strings::POP_OUT) {
+                    self.click_first(strings::POP_OUT);
+                }
+                self.focus = "inspector-window".into();
+                self.note("focus inspector-window".into());
+            }
             _ => self.skip(step, "no such window here"),
         }
     }

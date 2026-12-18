@@ -509,6 +509,27 @@ pub const DUCK_TIME: &str = "Time to change it";
 pub const SECOND: &str = "Triggered again while playing:";
 pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
 
+// The inspector's frame and its window (the macOS app's words)
+pub const POP_OUT: &str = "Pop Out Inspector Window";
+pub const POP_IN: &str = "Pop In Inspector Window";
+pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
+
+pub fn inspector_window_title(workspace: &str, cue: &str) -> String {
+    format!("{workspace} \u{2014} {cue}")
+}
+
+pub fn inspector_window_cues(workspace: &str, count: usize) -> String {
+    format!("{workspace} \u{2014} {count} cues")
+}
+
+pub fn inspector_window_count(count: usize) -> String {
+    match count {
+        0 => "No selected cues".to_owned(),
+        1 => "1 selected cue".to_owned(),
+        n => format!("{n} selected cues"),
+    }
+}
+
 pub fn cues_selected(count: usize) -> String {
     format!("{count} cues selected")
 }
@@ -995,7 +1016,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Basics => "Basics",
         Tab::Triggers => "Triggers",
         Tab::Io => "I/O",
-        Tab::TimeLoops => "Time & Loops",
+        Tab::TimeLoops => "Timing & Loops",
         Tab::Mode => "Mode",
         Tab::LoadTime => "Load Time",
         Tab::NewTarget => "New Target",
@@ -1006,7 +1027,9 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Geometry => GEOMETRY,
         Tab::Text => TEXT_TAB,
         Tab::FadeGeometry => GEOMETRY,
-        Tab::Devamp | Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
+        Tab::Devamp => "Devamp",
+        Tab::VideoFx => "Video FX",
+        Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
     }
 }
 
