@@ -377,6 +377,56 @@ fn stage_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage) {
     };
     heading(ui, words::STAGE_LOOK);
     Grid::new("stage look").num_columns(2).show(ui, |ui| {
+        let max = f64::from(openlab_core::MAX_STAGE_PIXELS);
+        for (i, column) in [words::COL_WIDTH, words::COL_HEIGHT]
+            .into_iter()
+            .enumerate()
+        {
+            ui.label(column);
+            let now = if i == 0 { stage.width } else { stage.height };
+            let name = words::stage_field(column);
+            if let Some(value) = super::number(ui, view, &name, f64::from(now), 1.0..=max, 60.0) {
+                let (width, height) = if i == 0 {
+                    (value as u32, stage.height)
+                } else {
+                    (stage.width, value as u32)
+                };
+                put(
+                    view,
+                    StageProperty::Size {
+                        width,
+                        height,
+                        regions: None,
+                    },
+                );
+            }
+            ui.end_row();
+        }
+        ui.label(words::COL_LAYER);
+        let name = words::stage_field(words::COL_LAYER);
+        let layer = f64::from(stage.layer);
+        if let Some(value) = super::number(ui, view, &name, layer, 0.0..=1000.0, 60.0) {
+            put(
+                view,
+                StageProperty::Layer {
+                    value: value as u16,
+                },
+            );
+        }
+        ui.end_row();
+        ui.label("");
+        let keep = stage.keep_black;
+        if crate::ui::controls::check(
+            ui,
+            super::tick_of(keep),
+            words::KEEP_BLACK,
+            crate::ui::controls::Size::Regular,
+        )
+        .clicked()
+        {
+            put(view, StageProperty::KeepBlack { value: !keep });
+        }
+        ui.end_row();
         ui.label(words::BLEND_GAMMA);
         let now = stage.blend_gamma.0;
         if let Some(value) = super::number(ui, view, words::BLEND_GAMMA, now, 0.1..=5.0, 50.0) {

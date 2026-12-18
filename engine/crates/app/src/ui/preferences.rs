@@ -1,50 +1,168 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Preferences of this computer, for every workspace: how long a workspace is left alone before
-//! it is autosaved, how much the show log records, how close repeated OSC messages are dropped,
-//! the device whose clock the show runs on and each output device's buffer size. The engine keeps
-//! them in its machine settings; what is shown is what it answered.
+//! Preferences of this computer, for every workspace, in one window of the app's however many
+//! workspaces are open, laid out as the macOS app's: a General tab (how long a workspace is left
+//! alone before it is autosaved, how close repeated OSC messages are dropped, how much the show
+//! log records) and an Audio tab (the device whose clock the show runs on and each output
+//! device's buffer size). The engine keeps them in its machine settings; what is shown is what it
+//! answered.
 
-use eframe::egui::{self, ComboBox, Grid, Ui};
+use eframe::egui::{self, Align, Context, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use openlab_core::protocol::{Request, ResultData};
 
-use super::settings::{self, Machine};
-use super::tool_window::{self, Tool, Which};
-use super::window::View;
-use crate::strings::settings as words;
+use super::controls::{self, Segment, Size};
+use super::settings::{self, Machine, State};
+use super::theme::Look;
+use super::tool_window::{self, Frames, Tool, Which};
+use super::window::{Do, View};
+use crate::client::DocKey;
+use crate::strings::{self, settings as words};
 
-pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
-    if !view.win.settings.preferences_open {
-        view.win.settings.machine = None;
+/// The owner the window is drawn for: the app, not one of its workspaces.
+const APP: u64 = u64::MAX;
+
+/// The tab view's box: in from the window's sides and bottom, its top at the middle of the tabs.
+const BOX_SIDE: f32 = 7.0;
+const BOX_BOTTOM: f32 = 10.0;
+const TABS_TOP: f32 = 5.0;
+/// Where the tabs' pages start, from the window's top and left, and the room round a page.
+const PAGE_TOP: f32 = 33.0;
+const PAGE_LEFT: f32 = 9.0;
+const INSET: f32 = 20.0;
+/// The form's measures: the gap between rows and after the labels, the labels' column, where
+/// help wraps, and the room between a control and its help.
+const ROW_GAP: f32 = 14.0;
+const LABEL_GAP: f32 = 10.0;
+const LABEL_COLUMN: f32 = 110.0;
+const HELP_WIDTH: f32 = 310.0;
+const HELP_GAP: f32 = 4.0;
+/// A number's field, and the room between it and its unit.
+const NUMBER_WIDTH: f32 = 60.0;
+const UNIT_GAP: f32 = 8.0;
+/// The Audio tab: the device list's inset and row gap, and the width its help wraps at.
+const LIST_INSET: f32 = 8.0;
+const LIST_ROW_GAP: f32 = 8.0;
+const LIST_HELP: f32 = 440.0;
+/// A buffer size's pop-up: as wide as the macOS one, which fits its longest size.
+const BUFFER_POPUP: f32 = 78.0;
+
+/// The Mac's semibold face, for the list's headers.
+fn semibold(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+/// The tabs, in the order shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    General,
+    Audio,
+}
+
+/// The Preferences window: one for the app, whichever workspace window asked for it.
+#[derive(Default)]
+pub struct Shared {
+    pub open: bool,
+    /// The workspace window it was asked for in: the engine is asked through its connection,
+    /// and it is drawn with that window (the first window, once that one closes).
+    host: Option<DocKey>,
+    /// What it shows and what is being typed in it.
+    pub state: State,
+    pub tab: Tab,
+    frames: Frames,
+    front: bool,
+}
+
+impl Shared {
+    /// Preferences is asked for: it opens, or comes to the front if it is open.
+    pub(super) fn open(&mut self, ctx: &Context, key: Option<DocKey>) {
+        if !self.open {
+            self.host = key;
+        }
+        self.open = true;
+        self.front = true;
+        ctx.request_repaint();
+    }
+
+    /// The workspace window that draws it, of those open (`first` is the first of them).
+    pub(super) fn host(
+        &self,
+        open: impl Fn(DocKey) -> bool,
+        first: Option<DocKey>,
+    ) -> Option<DocKey> {
+        self.host.filter(|h| open(*h)).or(first)
+    }
+}
+
+pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
+    if !shared.open {
+        shared.state = State::default();
         return;
     }
-    if view.win.settings.machine.is_none() {
-        view.win.settings.machine = Some(Machine::default());
-        ask(view);
+    shared.host = Some(view.win.key);
+    if shared.state.machine.is_none() {
+        shared.state.machine = Some(Machine::default());
+        ask(view, Request::Preferences, store);
+        devices(view);
     }
     let mut open = true;
     let which = Which::of(Tool::Preferences);
-    tool_window::show(
+    let shown = tool_window::show_in(
         ctx,
-        view,
+        &mut shared.frames,
+        APP,
         which,
+        which.tool.spec(),
         words::PREFERENCES,
+        view.win.below_go,
         &mut open,
-        |ui, view| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| contents(ui, view));
+        |ui| {
+            let whole = settings::inside(ui);
+            contents(ui, view, &mut shared.state, &mut shared.tab, whole);
         },
     );
-    view.win.settings.preferences_open = open;
+    if shown.escape {
+        view.out.push(Do::Act(super::actions::Action::Panic));
+    }
+    shared.open = open;
+    if std::mem::take(&mut shared.front) {
+        settings::to_front(ctx, APP, which);
+    }
 }
 
-fn ask(view: &mut View<'_>) {
-    settings::ask(view, Request::Preferences, store);
-    settings::devices(view);
+/// A request whose answer the window keeps; a refusal is said in it.
+fn ask(view: &mut View<'_>, request: Request, then: impl FnOnce(&mut State, ResultData) + 'static) {
+    view.out.push(Do::Ask(
+        request,
+        Box::new(move |app, _key, answer| {
+            let state = &mut app.preferences.state;
+            match answer {
+                Ok(body) => {
+                    if let Some(data) = body.data {
+                        then(state, data);
+                    }
+                }
+                Err(failure) => state.problem = Some(strings::failure(&failure)),
+            }
+        }),
+    ));
 }
 
-fn store(state: &mut settings::State, data: ResultData) {
+/// A change of this machine's settings; the devices are asked for again after it.
+fn tell(view: &mut View<'_>, request: Request) {
+    ask(view, request, |_, _| {});
+    devices(view);
+}
+
+fn devices(view: &mut View<'_>) {
+    ask(view, Request::ListDevices, |state, data| {
+        if let ResultData::Devices { devices, .. } = data {
+            state.devices = Some(devices);
+        }
+    });
+}
+
+fn store(state: &mut State, data: ResultData) {
     if let ResultData::Preferences {
         autosave_interval,
         log_level,
@@ -56,113 +174,521 @@ fn store(state: &mut settings::State, data: ResultData) {
     }
 }
 
-fn contents(ui: &mut Ui, view: &mut View<'_>) {
-    if let Some(problem) = &view.win.settings.problem {
-        ui.colored_label(view.look.red, problem);
+fn contents(ui: &mut Ui, view: &mut View<'_>, state: &mut State, tab: &mut Tab, whole: Rect) {
+    let look = view.look;
+    // The tab view's box, and its tabs over the middle of its top edge.
+    let tabs = [
+        Segment::text(words::PREFS_GENERAL),
+        Segment::text(words::PREFS_AUDIO),
+    ];
+    let tab_h = Size::Regular.height();
+    let boxed = Rect::from_min_max(
+        pos2(
+            whole.left() + BOX_SIDE,
+            whole.top() + TABS_TOP + tab_h / 2.0,
+        ),
+        pos2(whole.right() - BOX_SIDE, whole.bottom() - BOX_BOTTOM),
+    );
+    let painter = ui.painter_at(whole);
+    painter.rect_filled(boxed, 4, controls::tone(&look, 0.03));
+    painter.rect_stroke(boxed, 4, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    let widths: f32 = tabs
+        .iter()
+        .map(|t| controls::segment_fit(ui, t, Size::Regular))
+        .sum::<f32>()
+        + 1.0;
+    let bar = Rect::from_min_size(
+        pos2(whole.center().x - widths / 2.0, whole.top() + TABS_TOP),
+        vec2(widths, tab_h),
+    );
+    let mut bar_ui = settings::part(ui, bar, whole);
+    let chosen = match tab {
+        Tab::General => 0,
+        Tab::Audio => 1,
+    };
+    match controls::segments(
+        &mut bar_ui,
+        "preferences tabs",
+        &tabs,
+        Some(chosen),
+        Size::Regular,
+        None,
+    ) {
+        Some(0) => *tab = Tab::General,
+        Some(1) => *tab = Tab::Audio,
+        _ => {}
     }
-    let values = view.win.settings.machine.as_ref().and_then(|m| m.values);
-    settings::heading(ui, words::PREFS_GENERAL);
-    match values {
-        None => {
-            ui.label(words::ASKING);
+    let page = Rect::from_min_max(
+        pos2(whole.left() + PAGE_LEFT, whole.top() + PAGE_TOP),
+        pos2(whole.right() - PAGE_LEFT, boxed.bottom() - 1.0),
+    );
+    // A row may run past the help's width into the page's right margin, as the macOS form's
+    // repeated-OSC row does.
+    let room = Rect::from_min_max(page.min + vec2(INSET, INSET), page.max - vec2(2.0, INSET));
+    let mut page_ui = settings::part(ui, room, whole);
+    match tab {
+        Tab::General => {
+            egui::ScrollArea::vertical()
+                .id_salt("preferences general")
+                .auto_shrink(false)
+                .show(&mut page_ui, |ui| general(ui, view, state));
         }
-        Some((autosave, log_level, duplicate)) => {
-            let mut change = (None, None, None);
-            Grid::new("preferences").num_columns(2).show(ui, |ui| {
-                ui.label(words::AUTOSAVE_AFTER);
-                let now = f64::from(autosave);
-                let name = words::AUTOSAVE_AFTER;
-                if let Some(v) = settings::number(ui, view, name, now, 5.0..=600.0, 60.0) {
-                    change.0 = Some(v as u32);
-                }
-                ui.end_row();
-                ui.label(words::LOG_LEVEL);
-                let mut level = log_level;
-                ComboBox::from_id_salt("log level")
-                    .selected_text(words::log_level(level))
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        for value in 0..=3 {
-                            ui.selectable_value(&mut level, value, words::log_level(value));
-                        }
-                    });
-                if level != log_level {
-                    change.1 = Some(level);
-                }
-                ui.end_row();
-                ui.label(words::DUPLICATE_OSC);
-                let now = f64::from(duplicate);
-                let name = words::DUPLICATE_OSC;
-                if let Some(v) = settings::number(ui, view, name, now, 0.0..=1000.0, 60.0) {
-                    change.2 = Some(v as u32);
-                }
-                ui.end_row();
-            });
-            settings::note(ui, view, words::AUTOSAVE_NOTE);
-            if change != (None, None, None) {
-                let request = Request::SetPreferences {
-                    autosave_interval: change.0,
-                    log_level: change.1,
-                    duplicate_osc_ms: change.2,
-                };
-                settings::ask(view, request, store);
-            }
-        }
+        Tab::Audio => audio(&mut page_ui, view, state, page.shrink(INSET)),
     }
+}
 
-    settings::heading(ui, words::PREFS_AUDIO);
-    let Some(devices) = view.win.settings.devices.clone() else {
-        ui.label(words::ASKING);
+/// A label of the form's label column, its right edge at the column's, on a control `height`
+/// high.
+fn form_label(ui: &mut Ui, look: &Look, left: f32, top: f32, text: &str, height: f32) {
+    let width = settings::label_width(ui, text);
+    let line = Size::Regular.line();
+    let rect = Rect::from_min_size(
+        pos2(left + LABEL_COLUMN - width, top + (height - line) / 2.0),
+        vec2(width, line),
+    );
+    let mut cell = settings::part(ui, rect, ui.clip_rect());
+    controls::label(
+        &mut cell,
+        text,
+        controls::font(Size::Regular),
+        look.label,
+        None,
+    );
+}
+
+/// Help under a control: small, in the secondary colour, wrapped at `width`. Its height.
+fn help(
+    ui: &mut Ui,
+    look: &Look,
+    left: f32,
+    top: f32,
+    text: &str,
+    width: f32,
+    colour: Option<egui::Color32>,
+) -> f32 {
+    let colour = colour.unwrap_or(look.label_dim);
+    let font = controls::font(Size::Small);
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        font,
+        colour,
+        width - 2.0 * controls::LABEL_INSET,
+    );
+    let rect = Rect::from_min_size(pos2(left, top), vec2(width, galley.size().y));
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("preferences help", text)),
+        Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    ui.painter()
+        .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+    rect.height()
+}
+
+/// A field for a whole number, right-aligned, with its unit after it: the number once typing
+/// ends with one in `range`; anything else is said.
+#[allow(clippy::too_many_arguments)]
+fn number(
+    ui: &mut Ui,
+    state: &mut State,
+    look: &Look,
+    at: egui::Pos2,
+    name: &str,
+    shown: u32,
+    range: std::ops::RangeInclusive<u32>,
+    unit: &str,
+) -> Option<u32> {
+    let height = Size::Regular.field_height();
+    let rect = Rect::from_min_size(at, vec2(NUMBER_WIDTH, height));
+    let mut cell = settings::part(ui, rect, ui.clip_rect());
+    let typed = settings::field(
+        &mut cell,
+        state,
+        name,
+        &shown.to_string(),
+        NUMBER_WIDTH,
+        Align::Max,
+    );
+    let unit_at = pos2(
+        rect.right() + UNIT_GAP,
+        rect.top() + (height - Size::Regular.line()) / 2.0,
+    );
+    let width = settings::label_width(ui, unit);
+    let mut cell = settings::part(
+        ui,
+        Rect::from_min_size(unit_at, vec2(width, Size::Regular.line())),
+        ui.clip_rect(),
+    );
+    controls::label(
+        &mut cell,
+        unit,
+        controls::font(Size::Regular),
+        look.label,
+        None,
+    );
+    let typed = typed?;
+    match typed.trim().parse::<u32>() {
+        Ok(value) if range.contains(&value) => Some(value),
+        _ => {
+            state.problem = Some(words::out_of_range(
+                f64::from(*range.start()),
+                f64::from(*range.end()),
+            ));
+            None
+        }
+    }
+}
+
+fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State) {
+    let look = view.look;
+    let left = ui.max_rect().left();
+    let control = left + LABEL_COLUMN + LABEL_GAP;
+    let mut y = ui.max_rect().top();
+    let field_h = Size::Regular.field_height();
+    let values = state.machine.as_ref().and_then(|m| m.values);
+    let Some((autosave, log_level, duplicate)) = values else {
+        help(ui, &look, control, y, words::ASKING, HELP_WIDTH, None);
         return;
     };
-    if devices.is_empty() {
-        ui.label(words::NO_OUTPUT_DEVICES);
-        return;
+    let mut change = (None, None, None);
+
+    // Autosave after, its help and what was refused.
+    form_label(ui, &look, left, y, words::AUTOSAVE_AFTER, field_h);
+    change.0 = number(
+        ui,
+        state,
+        &look,
+        pos2(control, y),
+        words::AUTOSAVE_AFTER,
+        autosave,
+        5..=600,
+        words::SECONDS,
+    );
+    y += field_h + HELP_GAP;
+    y += help(
+        ui,
+        &look,
+        control,
+        y,
+        words::AUTOSAVE_NOTE,
+        HELP_WIDTH,
+        None,
+    );
+    if let Some(problem) = state.problem.clone() {
+        y += HELP_GAP;
+        y += help(ui, &look, control, y, &problem, HELP_WIDTH, Some(look.red));
     }
+    y += ROW_GAP;
+
+    // The repeated-OSC window: its label leads its field in the control column.
+    let name_w = settings::label_width(ui, words::DUPLICATE_OSC);
+    let line = Size::Regular.line();
+    let mut cell = settings::part(
+        ui,
+        Rect::from_min_size(
+            pos2(control, y + (field_h - line) / 2.0),
+            vec2(name_w, line),
+        ),
+        ui.clip_rect(),
+    );
+    controls::label(
+        &mut cell,
+        words::DUPLICATE_OSC,
+        controls::font(Size::Regular),
+        look.label,
+        None,
+    );
+    change.2 = number(
+        ui,
+        state,
+        &look,
+        pos2(control + name_w + UNIT_GAP, y),
+        words::DUPLICATE_OSC,
+        duplicate,
+        0..=1000,
+        words::MILLISECONDS,
+    );
+    y += field_h + HELP_GAP;
+    y += help(
+        ui,
+        &look,
+        control,
+        y,
+        words::DUPLICATE_NOTE,
+        HELP_WIDTH,
+        None,
+    );
+    y += ROW_GAP;
+
+    // Log level.
+    let popup_h = Size::Regular.height();
+    form_label(ui, &look, left, y, words::LOG_LEVEL, popup_h);
+    let mut cell = settings::part(
+        ui,
+        Rect::from_min_size(pos2(control, y), vec2(HELP_WIDTH, popup_h)),
+        ui.clip_rect(),
+    );
+    let mut level = log_level;
+    let (response, _) = controls::popup(
+        &mut cell,
+        words::log_level(level),
+        Some(HELP_WIDTH),
+        Size::Regular,
+        false,
+        |ui| {
+            for value in 0..=3 {
+                if ui.button(words::log_level(value)).clicked() {
+                    level = value;
+                }
+            }
+        },
+    );
+    let _ = response;
+    if level != log_level {
+        change.1 = Some(level);
+    }
+    y += popup_h + HELP_GAP;
+    y += help(
+        ui,
+        &look,
+        control,
+        y,
+        words::LOG_LEVEL_NOTE,
+        HELP_WIDTH,
+        None,
+    );
+
+    let used = Rect::from_min_max(ui.max_rect().min, pos2(control + HELP_WIDTH, y));
+    ui.allocate_rect(used, Sense::hover());
+    if change != (None, None, None) {
+        let request = Request::SetPreferences {
+            autosave_interval: change.0,
+            log_level: change.1,
+            duplicate_osc_ms: change.2,
+        };
+        ask(view, request, store);
+    }
+}
+
+fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
+    let look = view.look;
+    let left = page.left();
+    let control = left + LABEL_COLUMN + LABEL_GAP;
+    let mut y = page.top();
+    let Some(devices) = state.devices.clone() else {
+        help(ui, &look, control, y, words::ASKING, HELP_WIDTH, None);
+        return;
+    };
+
+    // The clock device, its help, and that a change waits for a restart.
+    let popup_h = Size::Regular.height();
+    form_label(ui, &look, left, y, words::CLOCK_DEVICE, popup_h);
     let primary = devices.iter().find(|d| d.primary).map(|d| d.name.clone());
     let mut chosen = primary.clone();
-    ui.horizontal(|ui| {
-        ui.label(words::CLOCK_DEVICE);
-        ComboBox::from_id_salt("clock device")
-            .selected_text(primary.as_deref().unwrap_or(words::SYSTEM_DEFAULT))
-            .width(260.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen, None, words::SYSTEM_DEFAULT);
-                for device in &devices {
-                    ui.selectable_value(&mut chosen, Some(device.name.clone()), &device.name);
-                }
-            });
-    });
-    settings::note(ui, view, words::CLOCK_NOTE);
-    if chosen != primary {
-        settings::tell(view, Request::SetOutputDevice { device: chosen });
-        view.win.settings.problem = Some(words::RESTART_FOR_CLOCK.to_owned());
-    }
-    Grid::new("buffers")
-        .num_columns(3)
-        .striped(true)
-        .show(ui, |ui| {
-            ui.label(words::COL_DEVICE);
-            ui.label(words::COL_OUTPUTS);
-            ui.label(words::BUFFER);
-            ui.end_row();
+    let mut cell = settings::part(
+        ui,
+        Rect::from_min_size(pos2(control, y), vec2(HELP_WIDTH, popup_h)),
+        ui.clip_rect(),
+    );
+    controls::popup(
+        &mut cell,
+        primary.as_deref().unwrap_or(words::SYSTEM_DEFAULT),
+        Some(HELP_WIDTH),
+        Size::Regular,
+        false,
+        |ui| {
+            if ui.button(words::SYSTEM_DEFAULT).clicked() {
+                chosen = None;
+            }
             for device in &devices {
-                ui.label(&device.name);
-                ui.label(device.output_channels.to_string());
+                if ui.button(&device.name).clicked() {
+                    chosen = Some(device.name.clone());
+                }
+            }
+        },
+    );
+    if chosen != primary {
+        tell(view, Request::SetOutputDevice { device: chosen });
+        state.clock_restart = true;
+    }
+    y += popup_h + HELP_GAP;
+    y += help(ui, &look, control, y, words::CLOCK_NOTE, HELP_WIDTH, None);
+    if state.clock_restart {
+        y += help(
+            ui,
+            &look,
+            control,
+            y,
+            words::RESTART_FOR_CLOCK,
+            HELP_WIDTH,
+            Some(look.orange),
+        );
+    }
+    y += ROW_GAP + 6.0;
+
+    // The headers over the list: semibold, small, secondary.
+    let header_h = Size::Small.line();
+    let bold = semibold(Size::Small.font());
+    let buffer_w = controls::text_width(ui, words::BUFFER_SIZE, Size::Small).ceil()
+        + 2.0 * controls::LABEL_INSET;
+    for (x, w, text) in [
+        (left, page.width() - buffer_w, words::OUTPUT_DEVICE),
+        (page.right() - buffer_w, buffer_w, words::BUFFER_SIZE),
+    ] {
+        let mut cell = settings::part(
+            ui,
+            Rect::from_min_size(pos2(x, y), vec2(w, header_h)),
+            ui.clip_rect(),
+        );
+        controls::label(&mut cell, text, bold.clone(), look.label_dim, None);
+    }
+    y += header_h + LIST_HELP_GAP;
+
+    // Under the list: its help and what was refused.
+    let help_w = LIST_HELP.min(page.width());
+    let help_h = text_height(ui, words::BUFFER_NOTE, help_w);
+    let problem = state.problem.clone();
+    let problem_h = problem
+        .as_deref()
+        .map_or(0.0, |p| text_height(ui, p, help_w) + LIST_HELP_GAP);
+    let list_bottom = (page.bottom() - help_h - problem_h - LIST_HELP_GAP).max(y + 80.0);
+    let list = Rect::from_min_max(pos2(left, y), pos2(page.right(), list_bottom));
+    device_list(ui, view, state, &look, list, &devices);
+    let mut y = list.bottom() + LIST_HELP_GAP;
+    y += help(ui, &look, left, y, words::BUFFER_NOTE, help_w, None);
+    if let Some(problem) = problem {
+        y += LIST_HELP_GAP;
+        help(ui, &look, left, y, &problem, help_w, Some(look.red));
+    }
+}
+
+/// The room between the parts of the Audio tab.
+const LIST_HELP_GAP: f32 = 8.0;
+
+fn text_height(ui: &Ui, text: &str, width: f32) -> f32 {
+    ui.painter()
+        .layout(
+            text.to_owned(),
+            controls::font(Size::Small),
+            egui::Color32::WHITE,
+            width - 2.0 * controls::LABEL_INSET,
+        )
+        .size()
+        .y
+}
+
+/// The output devices in a bordered list: each one's name over its outputs, and its buffer size
+/// at the right.
+fn device_list(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    state: &mut State,
+    look: &Look,
+    list: Rect,
+    devices: &[openlab_core::protocol::DeviceEntry],
+) {
+    let painter = ui.painter_at(list.expand(1.0));
+    painter.rect_stroke(list, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    let mut inner = settings::part(ui, list.shrink(1.0), list.shrink(1.0));
+    egui::ScrollArea::vertical()
+        .id_salt("preferences devices")
+        .auto_shrink(false)
+        .show(&mut inner, |ui| {
+            let room = ui.max_rect().shrink(LIST_INSET);
+            let mut y = room.top();
+            if devices.is_empty() {
+                y += help(
+                    ui,
+                    look,
+                    room.left(),
+                    y,
+                    words::NO_OUTPUT_DEVICES,
+                    room.width(),
+                    None,
+                );
+            }
+            let popup_h = Size::Regular.height();
+            let popup_w = BUFFER_POPUP;
+            for device in devices {
+                let name_room = (room.width() - popup_w - 12.0).max(20.0);
+                let line = Size::Regular.line();
+                let mut cell = settings::part(
+                    ui,
+                    Rect::from_min_size(pos2(room.left(), y), vec2(name_room, line)),
+                    ui.clip_rect(),
+                );
+                controls::label(
+                    &mut cell,
+                    &device.name,
+                    controls::font(Size::Regular),
+                    look.label,
+                    Some(name_room),
+                );
+                let detail = words::device_detail(device.output_channels, device.primary);
+                let mut cell = settings::part(
+                    ui,
+                    Rect::from_min_size(
+                        pos2(room.left(), y + line + 1.0),
+                        vec2(name_room, Size::Small.line()),
+                    ),
+                    ui.clip_rect(),
+                );
+                controls::label(
+                    &mut cell,
+                    &detail,
+                    controls::font(Size::Small),
+                    look.label_dim,
+                    Some(name_room),
+                );
+                let row_h = line + 1.0 + Size::Small.line();
+                let mut cell = settings::part(
+                    ui,
+                    Rect::from_min_size(
+                        pos2(room.right() - popup_w, y + (row_h - popup_h) / 2.0),
+                        vec2(popup_w, popup_h),
+                    ),
+                    ui.clip_rect(),
+                );
+                let now = device.buffer_frames;
+                let mut sizes: Vec<u32> = words::BUFFER_SIZES.to_vec();
+                if !sizes.contains(&now) {
+                    sizes.push(now);
+                }
+                let mut picked = None;
                 let name = words::buffer_of(&device.name);
-                let now = f64::from(device.buffer_frames);
-                if let Some(v) = settings::number(ui, view, &name, now, 16.0..=1024.0, 60.0) {
-                    settings::tell(
+                let (response, _) = controls::popup(
+                    &mut cell,
+                    &now.to_string(),
+                    Some(popup_w),
+                    Size::Regular,
+                    false,
+                    |ui| {
+                        for size in &sizes {
+                            if ui.button(size.to_string()).clicked() {
+                                picked = Some(*size);
+                            }
+                        }
+                    },
+                );
+                response.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name);
+                    info.current_text_value = Some(now.to_string());
+                    info
+                });
+                if let Some(frames) = picked.filter(|f| *f != now) {
+                    state.problem = None;
+                    tell(
                         view,
                         Request::SetBufferSize {
                             device: device.name.clone(),
-                            frames: v as u32,
+                            frames,
                         },
                     );
-                    settings::devices(view);
                 }
-                ui.end_row();
+                y += row_h.max(popup_h) + LIST_ROW_GAP;
             }
+            let used = Rect::from_min_max(room.min, pos2(room.right(), y));
+            ui.allocate_rect(used, Sense::hover());
         });
-    settings::note(ui, view, words::BUFFER_NOTE);
 }

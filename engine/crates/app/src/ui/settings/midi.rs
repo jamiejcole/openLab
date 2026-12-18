@@ -4,18 +4,41 @@
 //! computer. A patch whose device is not connected keeps its saved device name and says so; a
 //! patch a MIDI cue sends through is not removed.
 
-use eframe::egui::{ComboBox, Grid, RichText, Ui, WidgetInfo};
+use eframe::egui::{FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, CueKind, MidiPatch, MidiPatchId, MidiPatchProperty};
 
-use super::{note, set};
+use super::{Form, set};
 use crate::cues;
 use crate::strings::settings as words;
+use crate::ui::controls::{self, Button, Size};
+use crate::ui::icons::{self, Icon};
 use crate::ui::midi;
 use crate::ui::window::View;
 
+/// The page's measures: the gap between its parts and in its top line, the list's inset, its
+/// rows' gap and columns, and where the note wraps.
+const STACK_GAP: f32 = 12.0;
+const LIST_INSET: f32 = 8.0;
+const ROW_GAP: f32 = 6.0;
+const COLUMN_GAP: f32 = 6.0;
+const GRIP: f32 = 14.0;
+const NAME: f32 = 150.0;
+const DEVICE: f32 = 220.0;
+const MARK: f32 = 16.0;
+const REMOVE: f32 = 20.0;
+const NOTE_WIDTH: f32 = 320.0;
+const HEADER_FONT: f32 = 12.0;
+/// The list is never shorter than this.
+const LIST_LEAST: f32 = 200.0;
+
+/// The Mac's semibold face, for the list's headers.
+fn semibold(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     midi::ask_devices(view);
-    note(ui, view, words::MIDI_NOTE);
+    let look = view.look;
     let patches = view.doc.store.workspace().midi_patches.clone();
     let outputs = view
         .doc
@@ -23,48 +46,162 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .midi_devices
         .as_ref()
         .map(|d| d.outputs.clone());
-    if ui.button(words::NEW_MIDI_PATCH).clicked() {
+    let width = ui.available_width();
+    let page = ui.max_rect();
+    let mut form = Form::new(ui);
+
+    // Add Patch, and the note beside it.
+    let add_button = Button::new(words::NEW_MIDI_PATCH);
+    let add_size = add_button.fitting(ui);
+    let note_h = super::text_height(
+        ui,
+        words::MIDI_NOTE,
+        NOTE_WIDTH,
+        controls::font(Size::Small),
+    );
+    let top_h = add_size.y.max(note_h);
+    form.y = (top_h - add_size.y) / 2.0;
+    let mut cell = form.cell(ui, 0.0, add_size.x, add_size.y);
+    if add_button.show(&mut cell).clicked() {
         add(view, &patches, outputs.as_deref().unwrap_or_default());
     }
-    if outputs.as_ref().is_some_and(Vec::is_empty) {
-        note(ui, view, words::MIDI_NO_OUTPUTS);
-    }
+    form.y = (top_h - note_h) / 2.0;
+    let note_x = add_size.x + STACK_GAP;
+    form.words(
+        ui,
+        note_x,
+        NOTE_WIDTH,
+        words::MIDI_NOTE,
+        controls::font(Size::Small),
+        look.label_dim,
+    );
+    form.y = top_h + STACK_GAP;
+
+    // The list: a bordered box down to the page's foot.
+    let list_top = page.top() + form.y;
+    let bottom = ui.clip_rect().bottom().max(list_top + LIST_LEAST);
+    let list = Rect::from_min_max(
+        pos2(page.left(), list_top),
+        pos2(page.left() + width, bottom),
+    );
+    super::list_border(ui, list);
+    let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
     let mut remove = None;
-    let mut mv = None;
-    Grid::new("midi patches")
-        .num_columns(5)
-        .striped(true)
-        .show(ui, |ui| {
-            for title in [words::COL_NAME, words::COL_OUTPUT_DEVICE] {
-                ui.label(title);
+    let mut moved = None;
+    ScrollArea::vertical()
+        .id_salt("midi patches")
+        .auto_shrink(false)
+        .show(&mut inner, |ui| {
+            let room = ui.max_rect().shrink(LIST_INSET - 1.0);
+            let mut y = room.top();
+            let x_name = room.left() + GRIP + COLUMN_GAP;
+            let x_device = x_name + NAME + COLUMN_GAP;
+            let x_mark = x_device + DEVICE + COLUMN_GAP;
+            let x_remove = x_mark + MARK + COLUMN_GAP;
+            let header = (HEADER_FONT * 1.19).ceil();
+            for (x, text) in [
+                (x_name, words::COL_NAME),
+                (x_device, words::COL_OUTPUT_DEVICE),
+            ] {
+                let mut cell = super::part(
+                    ui,
+                    Rect::from_min_size(pos2(x, y), vec2(DEVICE, header)),
+                    ui.clip_rect(),
+                );
+                controls::label(&mut cell, text, semibold(HEADER_FONT), look.label, None);
             }
-            ui.end_row();
-            for (at, patch) in patches.iter().enumerate() {
-                row(ui, view, at, patch, outputs.as_deref());
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(at > 0, eframe::egui::Button::new(words::MOVE_UP))
-                        .clicked()
-                    {
-                        mv = Some((patch.id, at - 1));
-                    }
-                    if ui
-                        .add_enabled(
-                            at + 1 < patches.len(),
-                            eframe::egui::Button::new(words::MOVE_DOWN),
-                        )
-                        .clicked()
-                    {
-                        mv = Some((patch.id, at + 1));
-                    }
+            y += header + ROW_GAP;
+            if outputs.as_ref().is_some_and(Vec::is_empty) && patches.is_empty() {
+                let mut cell = super::part(
+                    ui,
+                    Rect::from_min_size(pos2(x_name, y), vec2(room.width(), 16.0)),
+                    ui.clip_rect(),
+                );
+                controls::label(
+                    &mut cell,
+                    words::MIDI_NO_OUTPUTS,
+                    controls::font(Size::Small),
+                    look.label_dim,
+                    None,
+                );
+            }
+            let row_h = Size::Regular.field_height();
+            let rows: Vec<Rect> = (0..patches.len())
+                .map(|i| {
+                    let top = y + i as f32 * (row_h + ROW_GAP);
+                    Rect::from_min_max(pos2(room.left(), top), pos2(x_remove + REMOVE, top + row_h))
+                })
+                .collect();
+            for (at, (patch, rect)) in patches.iter().zip(&rows).enumerate() {
+                let grip_rect = Rect::from_min_size(rect.min, vec2(GRIP, row_h));
+                let grip = super::grip(
+                    ui,
+                    grip_rect,
+                    ui.make_persistent_id(("midi grip", patch.id.0)),
+                    words::GRIP,
+                );
+                if let Some(to) = super::dropped_at(ui, &grip, &rows, at) {
+                    moved = Some((patch.id, to));
+                }
+                let mut cell = super::part(
+                    ui,
+                    Rect::from_min_size(
+                        pos2(x_name, rect.top()),
+                        vec2(NAME + COLUMN_GAP + DEVICE, row_h),
+                    ),
+                    ui.clip_rect(),
+                );
+                cell.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                    row(ui, view, at, patch, outputs.as_deref());
                 });
-                if ui.button(words::REMOVE).clicked() {
+                let missing = patch
+                    .device
+                    .as_ref()
+                    .is_some_and(|d| outputs.as_ref().is_some_and(|o| !o.contains(d)));
+                if missing {
+                    let mark = Rect::from_center_size(
+                        pos2(x_mark + MARK / 2.0, rect.center().y),
+                        vec2(14.0, 14.0),
+                    );
+                    icons::draw(ui.painter(), mark, Icon::Warning, look.red);
+                    let said = ui.interact(
+                        mark,
+                        ui.make_persistent_id(("midi missing", patch.id.0)),
+                        Sense::hover(),
+                    );
+                    said.widget_info(|| WidgetInfo::labeled(Role::Image, true, words::MIDI_BROKEN));
+                    said.on_hover_text(words::midi_device_missing(
+                        patch.device.as_deref().unwrap_or(""),
+                    ));
+                }
+                let remove_rect = Rect::from_center_size(
+                    pos2(x_remove + REMOVE / 2.0, rect.center().y),
+                    vec2(REMOVE, REMOVE),
+                );
+                let mut cell = super::part(ui, remove_rect, ui.clip_rect());
+                if icons::button(
+                    &mut cell,
+                    Icon::Close,
+                    vec2(REMOVE, REMOVE),
+                    words::REMOVE,
+                    false,
+                )
+                .clicked()
+                {
                     remove = Some(patch.id);
                 }
-                ui.end_row();
             }
+            let end = rows.last().map_or(y, |r| r.bottom()) + LIST_INSET;
+            ui.allocate_rect(
+                Rect::from_min_max(room.min, pos2(room.right(), end)),
+                Sense::hover(),
+            );
         });
-    if let Some((id, index)) = mv {
+    form.y = bottom - page.top();
+    form.right = width;
+    form.end(ui);
+    if let Some((id, index)) = moved {
         set(view, Command::MoveMidiPatch { id, index });
     }
     if let Some(id) = remove {
@@ -138,7 +275,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
         state,
         &words::row_field(words::COL_NAME, at),
         &patch.name,
-        160.0,
+        NAME,
     ) {
         set(
             view,
@@ -159,27 +296,22 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
     };
     let name = words::row_field(words::COL_OUTPUT_DEVICE, at);
     let mut chosen = None;
-    let response = ComboBox::from_id_salt(("midi device", at))
-        .selected_text(&shown)
-        .width(220.0)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(patch.device.is_none(), words::MIDI_NO_DEVICE)
-                .clicked()
-            {
-                chosen = Some(None);
+    let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
+        if ui.button(words::MIDI_NO_DEVICE).clicked() {
+            chosen = Some(None);
+        }
+        for output in outputs.unwrap_or_default() {
+            if ui.button(output).clicked() && patch.device.as_ref() != Some(output) {
+                chosen = Some(Some(output.clone()));
             }
-            if let Some(kept) = missing {
-                ui.label(words::midi_not_connected(kept));
-            }
-            for output in outputs.unwrap_or_default() {
-                let on = patch.device.as_ref() == Some(output);
-                if ui.selectable_label(on, output).clicked() && !on {
-                    chosen = Some(Some(output.clone()));
-                }
-            }
-        })
-        .response;
+        }
+        if let Some(kept) = missing {
+            ui.add_enabled(
+                false,
+                eframe::egui::Button::new(words::midi_not_connected(kept)),
+            );
+        }
+    });
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(eframe::egui::Role::ComboBox, true, &name);
         info.current_text_value = Some(shown.clone());
@@ -193,13 +325,5 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
                 property: MidiPatchProperty::Device { value },
             },
         );
-    }
-    if missing.is_some() {
-        ui.label(RichText::new(words::MIDI_BROKEN).color(view.look.red))
-            .on_hover_text(words::midi_device_missing(
-                patch.device.as_deref().unwrap_or(""),
-            ));
-    } else {
-        ui.label("");
     }
 }

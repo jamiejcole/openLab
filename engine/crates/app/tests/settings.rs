@@ -15,10 +15,12 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Screen, cue_id, wav};
-use eframe::egui::{Key, Modifiers, Role};
+use eframe::egui::{self, Key, Modifiers, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
+use openlab_app::ui::settings::Page;
+use openlab_app::ui::tool_window::{Tool, Which};
 use openlab_core::protocol::WireCueState;
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights};
 
@@ -34,11 +36,72 @@ const CTRL: Modifiers = Modifiers {
 fn settings(page: &str) -> Screen {
     let mut s = Screen::workspace();
     s.key(CTRL, Key::Comma);
-    if page != strings::PAGE_GENERAL {
-        s.click(page);
-    }
-    s.settle();
+    go_to(&mut s, page);
     s
+}
+
+/// Shows a settings page as the operator does: its category in the list down the left, then,
+/// where the category has several pages, the page in the bar over them.
+fn go_to(s: &mut Screen, name: &str) {
+    let page = Page::ALL
+        .into_iter()
+        .find(|p| p.name() == name)
+        .unwrap_or_else(|| panic!("no settings page {name}"));
+    let category = page.category();
+    let click = |s: &mut Screen, role: Role, label: &str| {
+        let at =
+            s.h.query_all_by_label(label)
+                .find(|n| n.accesskit_node().role() == role)
+                .unwrap_or_else(|| panic!("no {role:?} {label}"))
+                .rect()
+                .center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    click(s, Role::ListItem, category.name());
+    if category.pages().len() > 1 {
+        click(s, Role::Tab, page.name());
+    }
+    assert_eq!(s.window().settings_page, page);
+}
+
+/// The General page's backups row: nothing to show before the show is saved; once it is, the
+/// size of its backups folder beside the button that shows the folder, as the macOS app's.
+#[test]
+fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    let reveal = |s: &Screen| {
+        s.h.get_by_label(words::REVEAL_BACKUPS)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(reveal(&s), "nothing to show before the first save");
+    assert!(!s.shows(&words::backups_size(0)));
+
+    let folder = s.dir.path().join("show");
+    std::fs::create_dir(&folder).unwrap();
+    s.picks
+        .borrow_mut()
+        .push_back(folder.join("Hamlet.openlab"));
+    s.key(CTRL | Modifiers::SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+    let backups = folder.join("Hamlet backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("by hand.openlab"), vec![0u8; 2_500]).unwrap();
+    let size = || {
+        std::fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().unwrap().len())
+            .sum::<u64>()
+    };
+
+    // The page is read again when it is shown again.
+    go_to(&mut s, words::PAGE_AUDIO);
+    go_to(&mut s, strings::PAGE_GENERAL);
+    s.until("the size", |s| s.shows(&words::backups_size(size())));
+    assert!(size() >= 2_500);
+    assert!(!reveal(&s));
 }
 
 /// The settings window closed and opened again comes back on the page it was left on, as the
@@ -47,7 +110,7 @@ fn settings(page: &str) -> Screen {
 fn the_settings_window_closed_and_opened_again_is_on_the_page_it_was_left_on() {
     let mut s = settings(words::PAGE_AUDIO);
     assert!(s.shows(words::NEW_PATCH));
-    s.key(CTRL, Key::Comma);
+    s.click(words::DONE);
     s.settle();
     assert!(!s.window().settings_open);
     assert!(!s.shows(words::NEW_PATCH));
@@ -56,10 +119,54 @@ fn the_settings_window_closed_and_opened_again_is_on_the_page_it_was_left_on() {
     assert!(s.shows(words::NEW_PATCH), "back on the Audio Outputs page");
 }
 
+/// Ctrl+, shows Workspace Settings and never hides it: pressed with the window open, it stays
+/// open and comes in front of the workspace's other windows.
+#[test]
+fn ctrl_comma_twice_leaves_settings_open_and_in_front() {
+    let mut s = Screen::workspace();
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.window().settings_open);
+    // Another window comes over it.
+    s.menu(strings::MENU_VIEW, strings::action(Action::Warnings));
+    let settings_layer = egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings))),
+    );
+    let top = |s: &Screen| {
+        s.h.ctx
+            .memory(|m| m.areas().top_layer_id(egui::Order::Middle))
+    };
+    assert_ne!(top(&s), Some(settings_layer));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.window().settings_open);
+    assert_eq!(top(&s), Some(settings_layer));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.window().settings_open, "a second press leaves it open");
+    assert_eq!(top(&s), Some(settings_layer));
+}
+
 /// Types into a field, replacing what it holds, and ends typing with Enter.
 fn typed(s: &mut Screen, field: &str, text: &str) {
     let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
     s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+    s.key(NONE, Key::Enter);
+    s.settle();
+}
+
+/// Types a level into a crosspoint's box: a double-click on the box opens its field.
+fn on_board(s: &mut Screen, field: &str, text: &str) {
+    let at =
+        s.h.get_by_role_and_label(Role::SpinButton, field)
+            .rect()
+            .center();
+    s.double_click_at(at);
+    s.settle();
+    s.h.get_by_role_and_label(Role::TextInput, field);
     s.key_down(CTRL, Key::A, false);
     s.type_text(text);
     s.key(NONE, Key::Enter);
@@ -134,23 +241,41 @@ fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
-    let at =
-        s.h.get_by_role_and_label(Role::TextInput, words::NEW_PASSCODE)
-            .rect();
-    s.click_at(at.center(), NONE);
-    s.type_text("24680");
-    s.click(words::ADD_PASSCODE);
+    // New Passcode adds four digits no row has, with every right.
+    s.click(words::NEW_PASSCODE);
     s.settle();
     assert_eq!(access(&s).passcodes.len(), before + 1);
-    assert!(s.shows("24680"));
-    assert_eq!(access(&s).entry("24680").unwrap().rights, OscRights::ALL);
+    let added = access(&s).passcodes[before].clone();
+    assert!(added.passcode.len() == 4 && added.passcode.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(added.rights, OscRights::ALL);
+
+    // Its code typed over keeps its place and rights; anything but four digits is said and
+    // changes nothing.
+    let field = words::row_field(words::PASSCODE, before);
+    typed(&mut s, &field, "24680");
+    assert!(s.shows(words::PASSCODE_INVALID));
+    assert_eq!(access(&s).passcodes[before].passcode, added.passcode);
+    typed(&mut s, &field, "2468");
+    assert_eq!(access(&s).passcodes[before].passcode, "2468");
+    assert_eq!(access(&s).entry("2468").unwrap().rights, OscRights::ALL);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(access(&s).passcodes[before].passcode, added.passcode);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(access(&s).passcodes[before].passcode, "2468");
 
     // Without View there is neither Edit nor Control.
-    let view = format!("{} 24680", words::RIGHT_VIEW);
+    let view = format!("{} 2468", words::RIGHT_VIEW);
     let at = s.h.get_by_role_and_label(Role::CheckBox, &view).rect();
     s.click_at(at.center(), NONE);
     s.settle();
-    assert_eq!(access(&s).entry("24680").unwrap().rights, OscRights::NONE);
+    assert_eq!(access(&s).entry("2468").unwrap().rights, OscRights::NONE);
+
+    // Delete takes the row out.
+    s.click(&words::delete_passcode("2468"));
+    s.settle();
+    assert!(access(&s).entry("2468").is_none());
 
     // A port outside 1 to 65535 is said, and the old one stays.
     let port = s.store().workspace().settings.osc_port;
@@ -175,23 +300,40 @@ fn an_osc_address_is_typed_for_an_action_and_a_bad_one_is_refused() {
     typed(&mut s, "GO", "no slash");
     assert_eq!(go(&s).as_deref(), Some("/desk/go"));
     assert!(s.shows("starts with a slash"));
-    click_nth(&mut s, words::CLEAR, 0);
+    // An emptied field clears the address.
+    let at = s.h.get_by_role_and_label(Role::TextInput, "GO").rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.key(NONE, Key::Backspace);
+    s.key(NONE, Key::Enter);
+    s.settle();
     assert_eq!(go(&s), None);
 
-    // A wait for an address would swallow the next OSC message: it ends with the page, and Esc.
+    // A wait for an address would swallow the next OSC message: it ends with the window, and Esc.
     let waiting = |s: &Screen| s.store().document.osc_capture.is_some();
     click_nth(&mut s, words::CAPTURE, 0);
     s.until("the wait", |s| waiting(s));
-    assert!(s.shows(words::WAITING_OSC));
-    s.key(CTRL, Key::Comma);
+    assert!(s.shows(words::WAITING));
+    s.click(words::DONE);
     s.until("the wait ends", |s| !waiting(s));
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_OSC_CONTROLS);
+    go_to(&mut s, words::PAGE_OSC_CONTROLS);
     click_nth(&mut s, words::CAPTURE, 0);
     s.until("the wait", |s| waiting(s));
     s.key(NONE, Key::Escape);
     s.until("the wait ends", |s| !waiting(s));
-    assert!(!s.shows(words::WAITING_OSC));
+    assert!(!s.shows(words::WAITING));
+}
+
+/// The button beside the line about OSC Access shows that page.
+#[test]
+fn the_osc_controls_page_goes_to_osc_access() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    assert!(s.shows(&words::osc_access_line()));
+    s.click(words::TO_OSC_ACCESS);
+    s.settle();
+    assert_eq!(s.window().settings_page, Page::Osc);
+    assert!(s.shows(words::OSC_ENABLED));
 }
 
 #[test]
@@ -207,8 +349,18 @@ fn a_network_destination_is_added_and_edited() {
     typed(&mut s, &words::row_field(words::COL_PORT, row), "9000");
     let patch = patches(&s)[row].clone();
     assert_eq!((patch.host.as_str(), patch.port), ("10.0.0.7", 9000));
+    // A second destination's grip dragged above the first row puts it first.
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let second = patches(&s)[row + 1].id;
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[row + 1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[0].id, second);
+    let row = patches(&s).iter().position(|p| p.id == patch.id).unwrap();
     click_nth(&mut s, words::REMOVE, row);
-    assert_eq!(patches(&s).len(), count);
+    assert_eq!(patches(&s).len(), count + 1);
 }
 
 #[test]
@@ -222,28 +374,60 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     let patches = |s: &Screen| s.store().workspace().patches.clone();
     assert_eq!(patches(&s).len(), 2);
     let new = patches(&s)[1].id;
+    // Its grip dragged above the first row puts it first, and back.
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[0].id, new);
+    s.drag(grips[0], grips[1] + egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[1].id, new);
 
     // Editing opens the patch editor on it: a level typed into the matrix routes cue output 1 to
     // device output 2.
-    click_nth(&mut s, words::EDIT, 1);
     let name = patches(&s)[1].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
     assert!(s.shows(&words::patch_editor_title(&name)));
     let cell = words::crosspoint(0, 1);
-    typed(&mut s, &cell, "-6");
+    on_board(&mut s, &cell, "-6");
     let patch = patches(&s)[1].clone();
     assert_eq!(patch.id, new);
     assert_eq!(patch.crosspoint(0, 1), Some(-6.0));
-    typed(&mut s, &cell, "-");
-    assert_eq!(
-        patches(&s)[1].crosspoint(0, 1),
-        Some(openlab_core::SILENCE_DB)
-    );
+    // No route where the mapping sends none takes the pair out of the list.
+    on_board(&mut s, &cell, "-");
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), None);
 
+    // Copy Routing: the defaults take the routing back to a new patch's, in one step.
+    on_board(&mut s, &cell, "-6");
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), Some(-6.0));
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(words::COPY_DEFAULTS);
+    s.until("the defaults", |s| patches(s)[1].crosspoints.is_empty());
     // A cue output's level outside the limits is said and not sent.
     typed(&mut s, &words::output_level(0), "40");
     assert_eq!(patches(&s)[1].outputs[0].level_db, 0.0);
     typed(&mut s, &words::output_level(0), "-3");
     assert_eq!(patches(&s)[1].outputs[0].level_db, -3.0);
+    // Another patch's routing comes over with this one's names kept.
+    let main = patches(&s)[0].name.clone();
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(&words::copy_from(&main));
+    s.until("the main patch's levels", |s| {
+        patches(s)[1].outputs[0].level_db == patches(s)[0].outputs[0].level_db
+    });
+
+    // Unmute All takes off every mute in one step.
+    let mute = format!("{} {}", words::MUTE, words::device_output(0));
+    let at = s.h.get_by_label(&mute).rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    assert!(patches(&s)[1].device_output(0).mute);
+    s.click(words::UNMUTE_ALL);
+    s.settle();
+    assert!(!patches(&s)[1].device_output(0).mute);
 
     // Its cue outputs: four, the third named.
     s.click(words::TAB_CUE_OUTPUTS);
@@ -261,9 +445,11 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
     s.drop_files(&[file]);
     s.until("the length", |s| s.store().durations.len() == 1);
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_AUDIO);
+    go_to(&mut s, words::PAGE_AUDIO);
     s.until("the mappings", |s| s.window().settings.mappings.is_some());
-    click_nth(&mut s, words::EDIT, 0);
+    let first = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&first));
+    s.settle();
     let patch = s.store().workspace().patches[0].id;
     let peak = |s: &Screen| {
         let meters = &s.store().meters.outputs;
@@ -285,31 +471,38 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
 #[test]
 fn a_cue_template_gives_new_cues_its_values() {
     let mut s = settings(words::PAGE_TEMPLATES);
-    choose(&mut s, strings::kind("wait"));
-    s.click(words::CUSTOMISE);
-    s.settle();
+    choose(&mut s, strings::kind("fade"));
+    // The type starts as openLab makes it; the first edit gives it a template of its own.
+    assert!(
+        !s.store()
+            .workspace()
+            .settings
+            .cue_templates
+            .contains_key("fade")
+    );
+    typed(&mut s, &words::template_field(strings::DURATION), "7");
     assert!(
         s.store()
             .workspace()
             .settings
             .cue_templates
-            .contains_key("wait")
+            .contains_key("fade")
     );
-    typed(&mut s, words::T_DURATION, "7");
-    typed(&mut s, words::T_PRE_WAIT, "1.5");
-    let template = s.store().workspace().settings.cue_templates["wait"].clone();
+    typed(&mut s, &words::template_field(strings::PRE_WAIT), "1.5");
+    let template = s.store().workspace().settings.cue_templates["fade"].clone();
     assert_eq!(template.pre_wait, 1.5);
-    assert!(matches!(template.kind, CueKind::Wait { duration } if duration == 7.0));
+    assert!(matches!(template.kind, CueKind::Fade { duration, .. } if duration == 7.0));
 
-    // A new Wait cue starts from it.
-    s.key(CTRL, Key::Comma);
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    // A new Fade cue starts from it.
+    s.click(words::DONE);
+    s.settle();
+    s.menu(strings::MENU_CUES, strings::action(Action::Add("fade")));
     s.until("the cue", |s| {
         s.store().workspace().cue_lists[0].cues.len() == 1
     });
     let cue = s.store().workspace().cue_lists[0].cues[0].clone();
     assert_eq!(cue.pre_wait, 1.5);
-    assert!(matches!(cue.kind, CueKind::Wait { duration } if duration == 7.0));
+    assert!(matches!(cue.kind, CueKind::Fade { duration, .. } if duration == 7.0));
 
     // Back to openLab's own.
     s.key(CTRL, Key::Comma);
@@ -320,7 +513,7 @@ fn a_cue_template_gives_new_cues_its_values() {
             .workspace()
             .settings
             .cue_templates
-            .contains_key("wait")
+            .contains_key("fade")
     );
 }
 
@@ -328,20 +521,40 @@ fn a_cue_template_gives_new_cues_its_values() {
 fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
     let routes = s.store().workspace().routes.len();
+    // A route on no display, its size set under its row once Edit is on.
     s.click(words::NEW_ROUTE);
     s.settle();
-    assert_eq!(s.store().workspace().routes.len(), routes + 1);
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| {
+        s.store().workspace().routes.len() == routes + 1
+    });
+    let field = words::row_field(words::COL_DISPLAY, routes);
+    let display = s.h.get_by_label(&field);
+    assert_eq!(
+        display.accesskit_node().value().as_deref(),
+        Some(words::NO_DISPLAY)
+    );
+    let route = s.store().workspace().routes[routes].name.clone();
+    s.click(&words::edit_named(&route));
+    s.settle();
     typed(&mut s, &words::row_field(words::COL_WIDTH, routes), "1280");
     assert_eq!(s.store().workspace().routes[routes].width, 1280);
+    assert!(s.shows(&words::pixel_size(1280, 1080)));
 
-    s.click(words::PAGE_VIDEO);
+    // An empty stage opens in the stage editor, which holds its size and layer.
+    go_to(&mut s, words::PAGE_VIDEO);
     s.settle();
     let stages = s.store().workspace().stages.len();
     s.click(words::NEW_STAGE);
     s.settle();
-    assert_eq!(s.store().workspace().stages.len(), stages + 1);
-    click_nth(&mut s, words::EDIT, stages);
+    s.click(words::ADD_EMPTY_STAGE);
+    s.until("the stage", |s| {
+        s.store().workspace().stages.len() == stages + 1
+    });
     let name = s.store().workspace().stages[stages].name.clone();
+    assert!(s.shows(&words::pixel_size(1920, 1080)));
+    typed(&mut s, &words::stage_field(words::COL_LAYER), "3");
+    assert_eq!(s.store().workspace().stages[stages].layer, 3);
     assert!(s.shows(&words::stage_editor_title(&name)));
     let stage = |s: &Screen| s.store().workspace().stages[stages].clone();
     let regions = stage(&s).regions.len();
@@ -395,11 +608,11 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     typed(&mut s, "GO", "/other");
     s.picks.borrow_mut().push_back(file);
     s.click(words::IMPORT);
-    s.until("the import sheet", |s| s.shows(words::IMPORT_TITLE));
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
     // Nothing is brought in until a group is ticked.
     s.click(words::IMPORT_GO);
     s.settle();
-    assert!(s.shows(words::IMPORT_TITLE));
+    assert!(s.shows(words::IMPORT_KEYS));
     s.click(words::group(
         openlab_app::ui::settings::transfer::Group::OscControls,
     ));
@@ -421,7 +634,7 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.picks.borrow_mut().push_back(bad);
     s.click(words::IMPORT);
     s.until("the refusal", |s| s.shows(words::FILE_DAMAGED));
-    assert!(!s.shows(words::IMPORT_TITLE));
+    assert!(!s.shows(words::IMPORT_KEYS));
 }
 
 #[test]
@@ -431,27 +644,65 @@ fn preferences_show_what_the_engine_keeps_and_change_it() {
     s.until("the values", |s| {
         s.shows(words::AUTOSAVE_AFTER) && !s.shows(words::ASKING)
     });
-    typed(&mut s, words::AUTOSAVE_AFTER, "45");
-    s.until("the new value", |s| {
-        s.window()
-            .settings
-            .machine
+    let autosave = |s: &Screen| {
+        (s.h.state().preferences.state.machine)
             .as_ref()
             .and_then(|m| m.values)
             .map(|v| v.0)
-            == Some(45)
-    });
+    };
+    typed(&mut s, words::AUTOSAVE_AFTER, "45");
+    s.until("the new value", |s| autosave(s) == Some(45));
     // Out of range: said, and not sent.
     typed(&mut s, words::AUTOSAVE_AFTER, "2");
     assert!(s.shows(&words::out_of_range(5.0, 600.0)));
-    let kept = s
-        .window()
-        .settings
-        .machine
-        .as_ref()
-        .and_then(|m| m.values)
-        .map(|v| v.0);
-    assert_eq!(kept, Some(45));
+    assert_eq!(autosave(&s), Some(45));
+
+    // The Audio tab: the clock device and each device's buffer size.
+    let tab =
+        s.h.query_all_by_label(words::PREFS_AUDIO)
+            .find(|n| n.accesskit_node().role() == Role::Tab)
+            .unwrap()
+            .rect()
+            .center();
+    s.click_at(tab, NONE);
+    s.until("the devices", |s| {
+        s.shows(words::OUTPUT_DEVICE) && s.shows(words::BUFFER_NOTE)
+    });
+    assert!(s.shows(words::CLOCK_DEVICE));
+}
+
+/// Preferences are the computer's, not a workspace's: asked for from a second workspace window,
+/// the one Preferences window comes to the front and no second one opens.
+#[test]
+fn preferences_opened_from_two_workspaces_is_one_window() {
+    let mut s = Screen::workspace();
+    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.until("the values", |s| s.shows(words::AUTOSAVE_AFTER));
+    s.key(CTRL, Key::N);
+    s.until("the second workspace", |s| s.h.state().windows().len() == 2);
+    s.settle();
+    // The second window's File menu, then its Preferences.
+    let file =
+        s.h.query_all_by_label(strings::MENU_FILE)
+            .nth(1)
+            .expect("the second window's menu")
+            .rect()
+            .center();
+    s.click_at(file, NONE);
+    let item =
+        s.h.query_all_by_label_contains(strings::action(Action::Preferences))
+            .last()
+            .expect("its Preferences item")
+            .rect()
+            .center();
+    s.click_at(item, NONE);
+    s.settle();
+    assert!(s.h.state().preferences.open);
+    let windows =
+        s.h.query_all_by_label(words::PREFERENCES)
+            .filter(|n| n.accesskit_node().role() == Role::Window)
+            .count();
+    assert_eq!(windows, 1);
 }
 
 #[test]
@@ -768,8 +1019,7 @@ fn settings_after_plug(devices: &[(&str, bool)], page: &str) -> Screen {
         s.plug(name, *output);
     }
     s.key(CTRL, Key::Comma);
-    s.click(page);
-    s.settle();
+    go_to(&mut s, page);
     s
 }
 
@@ -788,7 +1038,7 @@ fn midi_new_workspace_gets_patches() {
         ]
     );
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_MIDI_OUTPUTS);
+    go_to(&mut s, words::PAGE_MIDI_OUTPUTS);
     s.settle();
     assert_eq!(popup_text(&s, "Output device 2"), "Out B");
 }
@@ -806,7 +1056,20 @@ fn midi_patch_edits() {
     // Each takes an output no patch has.
     let names = |s: &Screen| midi_patches(s).into_iter().map(|p| p.0).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Out A", "Out B"]);
-    click_nth(&mut s, words::MOVE_UP, 1);
+    // The second row's grip, dragged over the first row, puts it first.
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(names(&s), ["Out B", "Out A"]);
+    // Let go where it was, nothing moves.
+    let grip =
+        s.h.query_all_by_label(words::GRIP)
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+    s.drag(grip, grip + egui::vec2(0.0, 2.0));
     assert_eq!(names(&s), ["Out B", "Out A"]);
     // A patch a MIDI cue sends through stays, and the refusal names the cue.
     let first = s.store().workspace().midi_patches[0].id;
@@ -1012,7 +1275,7 @@ fn midi_pages_are_locked_in_show_mode() {
     s.key(CTRL | Modifiers::SHIFT, Key::CloseBracket);
     assert!(s.h.state().client.docs()[0].show_mode());
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_MIDI_CONTROLS);
+    go_to(&mut s, words::PAGE_MIDI_CONTROLS);
     s.settle();
     let before = midi_controls(&s);
     s.click(words::MIDI_MSC);
@@ -1022,10 +1285,10 @@ fn midi_pages_are_locked_in_show_mode() {
             .rect();
     s.click_at(at.center(), NONE);
     s.type_text("5");
-    s.key(NONE, Key::Enter);
+    s.key(NONE, Key::Tab);
     s.settle();
     assert_eq!(midi_controls(&s), before);
-    s.click(words::PAGE_MIDI_OUTPUTS);
+    go_to(&mut s, words::PAGE_MIDI_OUTPUTS);
     s.settle();
     let patches = midi_patches(&s);
     s.click(words::NEW_MIDI_PATCH);
@@ -1051,10 +1314,10 @@ fn midi_capture_a_control_row() {
     assert_eq!(row.byte1, openlab_core::ByteMatch::Is(64));
     assert_eq!(row.byte2, openlab_core::ByteMatch::Is(100));
     assert!(s.window().midi_wait.is_none());
-    // A second click on Capture cancels with no change.
+    // A second click on the button, which says it waits, cancels with no change.
     capture(&mut s);
     assert!(s.window().midi_wait.is_some());
-    capture(&mut s);
+    click_nth(&mut s, words::WAITING, 0);
     assert!(s.window().midi_wait.is_none());
     s.play(KEYS, &[0x92, 65, 90]);
     assert_eq!(midi_controls(&s).controls, [row]);
@@ -1118,7 +1381,8 @@ fn midi_overrides() {
     s.click(words::NEW_MIDI_PATCH);
     s.settle();
     let patch = s.store().workspace().midi_patches[0].id;
-    s.key(CTRL, Key::Comma);
+    s.click(words::DONE);
+    s.settle();
     assert!(!s.window().settings_open);
     let note = CueKind::Midi {
         patch: Some(patch),

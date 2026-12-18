@@ -805,17 +805,32 @@ pub fn segments(
     size: Size,
     width: Option<f32>,
 ) -> Option<usize> {
-    let id = ui.make_persistent_id(salt);
-    let pad = size.segment_pad();
     let widths: Vec<f32> = parts
         .iter()
-        .map(|part| {
-            width.unwrap_or_else(|| match part.content {
-                Content::Text(text) => text_width(ui, text, size).ceil() + 2.0 * pad,
-                Content::Icon(..) => size.line() + 2.0 * pad,
-            })
-        })
+        .map(|part| width.unwrap_or_else(|| segment_fit(ui, part, size)))
         .collect();
+    segments_at(ui, salt, parts, chosen, size, &widths)
+}
+
+/// A segment's fitting width: its title or icon and the room each side.
+pub fn segment_fit(ui: &Ui, part: &Segment<'_>, size: Size) -> f32 {
+    let pad = size.segment_pad();
+    match part.content {
+        Content::Text(text) => text_width(ui, text, size).ceil() + 2.0 * pad,
+        Content::Icon(..) => size.line() + 2.0 * pad,
+    }
+}
+
+/// [`segments`] with each segment's width given.
+fn segments_at(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    parts: &[Segment<'_>],
+    chosen: Option<usize>,
+    size: Size,
+    widths: &[f32],
+) -> Option<usize> {
+    let id = ui.make_persistent_id(salt);
     let total = widths.iter().sum::<f32>() + parts.len().saturating_sub(1) as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(total, size.height()), Sense::hover());
     let look = Look::from(ui);
@@ -825,7 +840,7 @@ pub fn segments(
     crisp(ui).rect_filled(rect, rounded(radius), face(&look, State::Normal));
     let mut clicked = None;
     let mut x = rect.left();
-    for (i, (part, w)) in parts.iter().zip(&widths).enumerate() {
+    for (i, (part, w)) in parts.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         let live = enabled && part.enabled;
         let response = ui.interact(
@@ -1623,9 +1638,52 @@ pub fn divider(painter: &egui::Painter, from: Pos2, to: Pos2, look: &Look) {
     painter.line_segment([from, to], Stroke::new(1.0, look.line));
 }
 
+/// A segmented control stretched over `total` points, as AppKit stretches one given a width
+/// wider than it fits: each segment its fitting width and an equal share of what is left over.
+/// Never narrower than it fits. Returns the segment clicked.
+pub fn segments_filling(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    parts: &[Segment<'_>],
+    chosen: Option<usize>,
+    size: Size,
+    total: f32,
+) -> Option<usize> {
+    let fits: Vec<f32> = parts.iter().map(|p| segment_fit(ui, p, size)).collect();
+    let widths = filling(&fits, total);
+    segments_at(ui, salt, parts, chosen, size, &widths)
+}
+
+/// Each segment's width over `total` (one point between segments): its fitting width and an
+/// equal share of what is left over.
+pub fn filling(fits: &[f32], total: f32) -> Vec<f32> {
+    let lines = fits.len().saturating_sub(1) as f32;
+    let spare = (total - lines - fits.iter().sum::<f32>()).max(0.0);
+    let share = spare / fits.len().max(1) as f32;
+    fits.iter().map(|f| f + share).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The settings page bar at 900 points: Keyboard, OSC and MIDI over 738 points, measured
+    /// from AppKit at 263, 236 and 238 (each its fit and a third of the rest).
+    #[test]
+    fn a_stretched_segmented_control_shares_the_extra_width_equally() {
+        let widths = filling(&[77.0, 50.0, 52.0], 738.0);
+        let measured = [263.0, 236.0, 238.0];
+        for (w, m) in widths.iter().zip(measured) {
+            assert!((w - m).abs() <= 1.5, "{widths:?}");
+        }
+        assert!((widths.iter().sum::<f32>() + 2.0 - 738.0).abs() < 0.01);
+        assert_eq!(
+            filling(&[80.0, 60.0], 100.0),
+            vec![80.0, 60.0],
+            "never narrower"
+        );
+        assert!(filling(&[], 100.0).is_empty());
+    }
 
     #[test]
     fn sizes_are_appkits() {

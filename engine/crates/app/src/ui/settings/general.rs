@@ -1,112 +1,417 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! General settings: GO, panic, the list, new cues, the cues run at open and close, and saving.
+//! The General page, laid out as the macOS app's grid: the time between GOs and the key-up rule,
+//! the panic fade, the cues run at open and close, saving and backups, numbering and loading new
+//! cues, the playhead lock, copying media, and the cue list's row size. Labels and boxes down the
+//! left, number boxes in a column of their own with their units beside them, a rule between groups.
 
-use eframe::egui::{DragValue, Grid, Ui};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{Align, Ui};
 use openlab_core::{Command, CueId, RowSize, WorkspaceSetting};
 
-use super::{heading, note};
+use super::{Form, check_width, label_at, label_width, tick_of};
 use crate::cues;
 use crate::strings::{self, settings as words};
+use crate::ui::controls;
 use crate::ui::window::{Do, View};
+
+/// The number boxes' column, and the room between columns.
+const BOX: f32 = 70.0;
+const COLUMN_GAP: f32 = 10.0;
+/// A note wraps at this width, as the Mac's do.
+const NOTE: f32 = 460.0;
+/// The room between the row-size buttons.
+const RADIO_GAP: f32 = 12.0;
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let settings = view.doc.store.workspace().settings.clone();
-    let out = &mut Vec::new();
-    let set = |out: &mut Vec<Do>, setting: WorkspaceSetting| {
-        out.push(Do::Settings(Command::SetWorkspaceSetting { setting }));
+    let mut out: Vec<WorkspaceSetting> = Vec::new();
+    let line = controls::Size::Regular.line();
+    let field_h = controls::Size::Regular.field_height();
+
+    // The first column is as wide as what it holds; the box column is the boxes'; the last as
+    // wide as the units or what spans the two (the row sizes).
+    let first = [
+        label_width(ui, words::GO_INTERVAL),
+        label_width(ui, words::PANIC_TIME),
+        label_width(ui, words::ROW_SIZE),
+        check_width(ui, words::KEY_UP),
+        check_width(ui, words::OPEN_CUE_NUMBER),
+        check_width(ui, words::CLOSE_CUE_NUMBER),
+        check_width(ui, words::AUTOSAVE_THIS),
+        check_width(ui, words::BACKUP_COPIES),
+        check_width(ui, words::BACKUP_BEFORE_SAVING),
+        check_width(ui, words::ROTATE_BACKUPS),
+        check_width(ui, words::NUMBER_STEP),
+        check_width(ui, words::LOAD_AHEAD),
+        check_width(ui, words::LOCK_PLAYHEAD),
+        check_width(ui, words::COPY_MEDIA_ON_ADD),
+        check_width(ui, words::NEWEST_ON_TOP),
+    ]
+    .into_iter()
+    .fold(0.0_f32, f32::max);
+    let sizes = [RowSize::Small, RowSize::Medium, RowSize::Large];
+    let radios: f32 = sizes
+        .iter()
+        .map(|s| check_width(ui, strings::row_size(*s)))
+        .sum::<f32>()
+        + RADIO_GAP * 2.0;
+    let box_x = first + COLUMN_GAP;
+    let unit_x = box_x + BOX + COLUMN_GAP;
+    let last = label_width(ui, words::SECONDS).max(radios - BOX - COLUMN_GAP);
+    let width = unit_x + last;
+    let note_width = NOTE.min(width);
+
+    let mut form = Form::new(ui);
+    let colour = view.look.label;
+
+    // A label, a number box and its unit; gives what was typed once typing ends.
+    let seconds =
+        |form: &mut Form, ui: &mut Ui, view: &mut View<'_>, label: &str, now: f64, max: f64| {
+            label_at(form, ui, 0.0, label, colour);
+            let mut cell = form.cell(ui, box_x, BOX, field_h);
+            let typed = number_box(&mut cell, view, label, now, 0.0..=max);
+            label_at(form, ui, unit_x, words::SECONDS, colour);
+            form.next(field_h, 0.0);
+            typed
+        };
+    let tick = |form: &mut Form, ui: &mut Ui, on: bool, text: &str| -> bool {
+        let mut cell = form.cell(ui, 0.0, check_width(ui, text), line);
+        let clicked =
+            controls::check(&mut cell, tick_of(on), text, controls::Size::Regular).clicked();
+        form.next(line, 0.0);
+        clicked
     };
-    Grid::new("general").num_columns(2).show(ui, |ui| {
-        ui.label(strings::SET_MIN_GO);
-        let mut value = settings.min_go_interval;
-        if ui.add(seconds(&mut value, 10.0)).changed() {
-            set(out, WorkspaceSetting::MinGoInterval { value });
+
+    if let Some(value) = seconds(
+        &mut form,
+        ui,
+        view,
+        words::GO_INTERVAL,
+        settings.min_go_interval,
+        10.0,
+    ) {
+        out.push(WorkspaceSetting::MinGoInterval { value });
+    }
+    if tick(&mut form, ui, settings.go_needs_key_up, words::KEY_UP) {
+        out.push(WorkspaceSetting::GoNeedsKeyUp {
+            value: !settings.go_needs_key_up,
+        });
+    }
+    form.rule(ui, width);
+    if let Some(value) = seconds(
+        &mut form,
+        ui,
+        view,
+        words::PANIC_TIME,
+        settings.panic_duration,
+        60.0,
+    ) {
+        out.push(WorkspaceSetting::PanicDuration { value });
+    }
+    form.rule(ui, width);
+
+    start_cues(&mut form, ui, view, &mut out, box_x, note_width);
+    form.rule(ui, width);
+
+    if tick(&mut form, ui, settings.autosave, words::AUTOSAVE_THIS) {
+        out.push(WorkspaceSetting::Autosave {
+            value: !settings.autosave,
+        });
+    }
+    form.rule(ui, width);
+    if tick(
+        &mut form,
+        ui,
+        settings.backup_automatically,
+        words::BACKUP_COPIES,
+    ) {
+        out.push(WorkspaceSetting::BackupAutomatically {
+            value: !settings.backup_automatically,
+        });
+    }
+    form.note(ui, words::BACKUP_COPIES_NOTE, note_width, 4.0);
+    backups_row(&mut form, ui, view, box_x);
+    if tick(
+        &mut form,
+        ui,
+        settings.backup_before_saving,
+        words::BACKUP_BEFORE_SAVING,
+    ) {
+        out.push(WorkspaceSetting::BackupBeforeSaving {
+            value: !settings.backup_before_saving,
+        });
+    }
+    if tick(
+        &mut form,
+        ui,
+        settings.rotate_backups,
+        words::ROTATE_BACKUPS,
+    ) {
+        out.push(WorkspaceSetting::RotateBackups {
+            value: !settings.rotate_backups,
+        });
+    }
+    form.note(ui, words::ROTATE_NOTE, note_width, 4.0);
+    form.rule(ui, width);
+
+    {
+        let mut cell = form.cell(ui, 0.0, check_width(ui, words::NUMBER_STEP), line);
+        let on = settings.auto_number_new_cues;
+        if controls::check(
+            &mut cell,
+            tick_of(on),
+            words::NUMBER_STEP,
+            controls::Size::Regular,
+        )
+        .clicked()
+        {
+            out.push(WorkspaceSetting::AutoNumberNewCues { value: !on });
         }
-        ui.end_row();
-        ui.label(strings::SET_PANIC);
-        let mut value = settings.panic_duration;
-        if ui.add(seconds(&mut value, 60.0)).changed() {
-            set(out, WorkspaceSetting::PanicDuration { value });
-        }
-        ui.end_row();
-        ui.label(strings::SET_ROWS);
-        ui.horizontal(|ui| {
-            for value in [RowSize::Small, RowSize::Medium, RowSize::Large] {
-                let on = settings.cue_list_row_size == value;
-                if ui.radio(on, strings::row_size(value)).clicked() && !on {
-                    set(out, WorkspaceSetting::CueListRowSize { value });
-                }
+        let mut cell = form.cell(ui, box_x, BOX, field_h);
+        cell.add_enabled_ui(on, |ui| {
+            let now = settings.auto_number_increment;
+            if let Some(value) = number_box(ui, view, words::NUMBER_STEP, now, 0.001..=1000.0) {
+                out.push(WorkspaceSetting::AutoNumberIncrement { value });
             }
         });
-        ui.end_row();
-    });
-    let tick = |ui: &mut Ui,
-                out: &mut Vec<Do>,
-                value: bool,
-                text: &str,
-                make: fn(bool) -> WorkspaceSetting| {
-        let mut value = value;
-        if ui.checkbox(&mut value, text).changed() {
-            set(out, make(value));
-        }
-    };
-    tick(
+        form.next(field_h, 0.0);
+    }
+    if tick(
+        &mut form,
         ui,
-        out,
-        settings.lock_playhead,
-        strings::SET_LOCK,
-        |value| WorkspaceSetting::LockPlayhead { value },
-    );
-    tick(
-        ui,
-        out,
-        settings.go_needs_key_up,
-        strings::SET_KEY_UP,
-        |value| WorkspaceSetting::GoNeedsKeyUp { value },
-    );
-    tick(
-        ui,
-        out,
-        settings.active_cues_newest_top,
-        words::ACTIVE_TOP,
-        |value| WorkspaceSetting::ActiveCuesNewestTop { value },
-    );
-
-    heading(ui, words::NEW_CUES);
-    ui.horizontal(|ui| {
-        tick(
-            ui,
-            out,
-            settings.auto_number_new_cues,
-            words::AUTO_NUMBER,
-            |value| WorkspaceSetting::AutoNumberNewCues { value },
-        );
-        let mut value = settings.auto_number_increment;
-        let drag = DragValue::new(&mut value)
-            .range(0.001..=1000.0)
-            .speed(0.1)
-            .max_decimals(3)
-            .update_while_editing(false);
-        if ui.add(drag).changed() {
-            set(out, WorkspaceSetting::AutoNumberIncrement { value });
-        }
-    });
-    tick(
-        ui,
-        out,
         settings.new_cues_auto_load,
-        words::AUTO_LOAD,
-        |value| WorkspaceSetting::NewCuesAutoLoad { value },
-    );
-    tick(
+        words::LOAD_AHEAD,
+    ) {
+        out.push(WorkspaceSetting::NewCuesAutoLoad {
+            value: !settings.new_cues_auto_load,
+        });
+    }
+    form.rule(ui, width);
+    if tick(&mut form, ui, settings.lock_playhead, words::LOCK_PLAYHEAD) {
+        out.push(WorkspaceSetting::LockPlayhead {
+            value: !settings.lock_playhead,
+        });
+    }
+    if tick(
+        &mut form,
         ui,
-        out,
         settings.copy_media_on_add,
-        words::COPY_MEDIA,
-        |value| WorkspaceSetting::CopyMediaOnAdd { value },
-    );
+        words::COPY_MEDIA_ON_ADD,
+    ) {
+        out.push(WorkspaceSetting::CopyMediaOnAdd {
+            value: !settings.copy_media_on_add,
+        });
+    }
+    form.note(ui, words::COPY_MEDIA_NOTE, note_width, 0.0);
+    form.rule(ui, width);
 
-    heading(ui, words::OPEN_CLOSE);
+    label_at(&mut form, ui, 0.0, words::ROW_SIZE, colour);
+    let mut x = box_x;
+    for value in sizes {
+        let name = strings::row_size(value);
+        let w = check_width(ui, name);
+        let mut cell = form.cell(ui, x, w, line);
+        let on = settings.cue_list_row_size == value;
+        if controls::radio(&mut cell, on, name).clicked() && !on {
+            out.push(WorkspaceSetting::CueListRowSize { value });
+        }
+        x += w + RADIO_GAP;
+    }
+    form.next(line, 0.0);
+    if tick(
+        &mut form,
+        ui,
+        settings.active_cues_newest_top,
+        words::NEWEST_ON_TOP,
+    ) {
+        out.push(WorkspaceSetting::ActiveCuesNewestTop {
+            value: !settings.active_cues_newest_top,
+        });
+    }
+    form.right = form.right.max(width);
+    form.end(ui);
+    view.out.extend(
+        out.into_iter()
+            .map(|setting| Do::Settings(Command::SetWorkspaceSetting { setting })),
+    );
+}
+
+/// The backups folder beside a saved show file, as the engine names it: `<name> backups`.
+fn backups_folder(show: &Path) -> Option<PathBuf> {
+    let stem = show.file_stem()?;
+    let mut name = OsString::from(stem);
+    name.push(" backups");
+    Some(show.parent()?.join(name))
+}
+
+/// Starts reading the size of the show's backups folder, once the show has been saved.
+pub(super) fn read_backups_size(view: &mut View<'_>) {
+    let state = &mut view.win.settings;
+    state.backups_reading = None;
+    let Some(folder) = view
+        .doc
+        .store
+        .document
+        .path
+        .as_deref()
+        .and_then(|p| backups_folder(Path::new(p)))
+    else {
+        state.backups_size = None;
+        return;
+    };
+    let (send, receive) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("backups size".into())
+        .spawn(move || {
+            // The page may be gone by the time the size is known: nobody to tell is fine.
+            let _ = send.send(folder_size(&folder, FOLDER_DEPTH));
+        });
+    if started.is_ok() {
+        state.backups_reading = Some(receive);
+    }
+}
+
+/// How deep a backups folder is read: the engine writes it flat, so anything deeper is not its.
+const FOLDER_DEPTH: u32 = 4;
+
+/// Bytes of the files in `folder` and its folders `depth` deep, not following links, skipping
+/// hidden names; 0 for a folder that is not there or cannot be read.
+fn folder_size(folder: &Path, depth: u32) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file() {
+            let bytes = entry.metadata().map_or(0, |m| m.len());
+            total = total.saturating_add(bytes);
+        } else if kind.is_dir() && depth > 0 {
+            total = total.saturating_add(folder_size(&entry.path(), depth - 1));
+        }
+    }
+    total
+}
+
+/// The button that shows the backups folder (or the show file, before there is one), and the
+/// folder's size in the box column; nothing to show until the show has been saved once.
+fn backups_row(form: &mut Form, ui: &mut Ui, view: &mut View<'_>, box_x: f32) {
+    let state = &mut view.win.settings;
+    if let Some(reading) = &state.backups_reading {
+        match reading.try_recv() {
+            Ok(size) => {
+                state.backups_size = Some(size);
+                state.backups_reading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => state.backups_reading = None,
+        }
+    }
+    let show = view.doc.store.document.path.clone();
+    let height = controls::Size::Regular.height();
+    let button = controls::Button::new(words::REVEAL_BACKUPS);
+    let w = button.fitting(ui).x;
+    let mut cell = form.cell(ui, 0.0, w, height);
+    let clicked = cell
+        .add_enabled_ui(show.is_some(), |ui| button.show(ui))
+        .inner
+        .clicked();
+    if let Some(show) = show.as_deref() {
+        let size = words::backups_size(view.win.settings.backups_size.unwrap_or(0));
+        let line = controls::Size::Regular.line();
+        let top = form.y;
+        form.y += (height - line) / 2.0;
+        label_at(form, ui, box_x, &size, view.look.label_dim);
+        form.y = top;
+        if clicked {
+            let show = Path::new(show);
+            let folder = backups_folder(show).filter(|f| f.is_dir());
+            if let Err(error) = reveal(folder.as_deref().unwrap_or(show), folder.is_some()) {
+                view.win.settings.problem = Some(words::reveal_failed(&error.to_string()));
+            }
+        }
+    }
+    form.next(height, 0.0);
+}
+
+/// Shows `path` in this computer's file browser: a folder opened, a file selected in its own.
+fn reveal(path: &Path, folder: bool) -> std::io::Result<()> {
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("explorer");
+        if folder {
+            c.arg(path);
+        } else {
+            let mut select = OsString::from("/select,");
+            select.push(path);
+            c.arg(select);
+        }
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        if !folder {
+            c.arg("-R");
+        }
+        c.arg(path);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(if folder {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        });
+        c
+    };
+    command.spawn().map(drop)
+}
+
+/// A number box, its number at the right: `None` until typing ends with a number in `range`.
+fn number_box(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    name: &str,
+    shown: f64,
+    range: std::ops::RangeInclusive<f64>,
+) -> Option<f64> {
+    let typed = super::field(
+        ui,
+        &mut view.win.settings,
+        name,
+        &super::trim(shown),
+        BOX,
+        Align::Max,
+    )?;
+    match typed.trim().parse::<f64>() {
+        Ok(value) if value.is_finite() && range.contains(&value) => Some(value),
+        _ => {
+            view.win.settings.problem = Some(words::out_of_range(*range.start(), *range.end()));
+            None
+        }
+    }
+}
+
+/// The two rows that start a cue when the workspace opens and closes: a box, and the cue's number
+/// (or name) in a box beside it, with a note under the first.
+fn start_cues(
+    form: &mut Form,
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    out: &mut Vec<WorkspaceSetting>,
+    box_x: f32,
+    note_width: f32,
+) {
+    let settings = view.doc.store.workspace().settings.clone();
     let doc = view.doc;
     let store = &doc.store;
     let title = |cue: Option<CueId>| {
@@ -118,78 +423,101 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         (true, settings.open_cue_on, settings.open_cue),
         (false, settings.close_cue_on, settings.close_cue),
     ];
+    let line = controls::Size::Regular.line();
+    let field_h = controls::Size::Regular.field_height();
     let mut problem = None;
-    Grid::new("open close").num_columns(2).show(ui, |ui| {
-        for (opening, on, cue) in rows {
-            let make = move |on: bool, cue: Option<CueId>| {
-                if opening {
-                    WorkspaceSetting::OpenCue { on, cue }
-                } else {
-                    WorkspaceSetting::CloseCue { on, cue }
-                }
-            };
-            let mut ticked = on;
-            let name = if opening {
-                words::OPEN_CUE
+    for (opening, on, cue) in rows {
+        let make = move |on: bool, cue: Option<CueId>| {
+            if opening {
+                WorkspaceSetting::OpenCue { on, cue }
             } else {
-                words::CLOSE_CUE
-            };
-            if ui
-                .add_enabled(
-                    cue.is_some(),
-                    eframe::egui::Checkbox::new(&mut ticked, name),
-                )
-                .changed()
-            {
-                set(out, make(ticked, cue));
+                WorkspaceSetting::CloseCue { on, cue }
             }
-            let shown = title(cue);
-            if let Some(typed) = super::text(ui, &mut view.win.settings, name, &shown, 90.0) {
-                match typed.trim() {
-                    "" => set(out, make(false, None)),
-                    typed => match cues::find(store, typed) {
-                        Some(found) => set(out, make(true, Some(found))),
-                        None => problem = Some(strings::NO_SUCH_CUE),
-                    },
-                }
+        };
+        let name = if opening {
+            words::OPEN_CUE_NUMBER
+        } else {
+            words::CLOSE_CUE_NUMBER
+        };
+        let mut cell = form.cell(ui, 0.0, check_width(ui, name), line);
+        // The box can be ticked once a cue is named.
+        cell.add_enabled_ui(cue.is_some(), |ui| {
+            if controls::check(ui, tick_of(on), name, controls::Size::Regular).clicked() {
+                out.push(make(!on, cue));
             }
-            ui.end_row();
+        });
+        let shown = title(cue);
+        let mut cell = form.cell(ui, box_x, BOX, field_h);
+        if let Some(typed) = super::field(
+            &mut cell,
+            &mut view.win.settings,
+            name,
+            &shown,
+            BOX,
+            Align::Max,
+        ) {
+            match typed.trim() {
+                "" => out.push(make(false, None)),
+                typed => match cues::find(store, typed) {
+                    Some(found) => out.push(make(true, Some(found))),
+                    None => problem = Some(strings::NO_SUCH_CUE),
+                },
+            }
         }
-    });
-    note(ui, view, words::OPEN_CLOSE_NOTE);
-
-    heading(ui, words::SAVING);
-    tick(ui, out, settings.autosave, words::AUTOSAVE, |value| {
-        WorkspaceSetting::Autosave { value }
-    });
-    tick(
-        ui,
-        out,
-        settings.backup_automatically,
-        words::BACKUP_AUTO,
-        |value| WorkspaceSetting::BackupAutomatically { value },
-    );
-    tick(
-        ui,
-        out,
-        settings.backup_before_saving,
-        words::BACKUP_BEFORE,
-        |value| WorkspaceSetting::BackupBeforeSaving { value },
-    );
-    tick(ui, out, settings.rotate_backups, words::ROTATE, |value| {
-        WorkspaceSetting::RotateBackups { value }
-    });
+        form.next(field_h, 0.0);
+        if opening {
+            form.note(ui, words::OPEN_CLOSE_NOTE, note_width, 4.0);
+        }
+    }
     if let Some(problem) = problem {
         view.win.settings.problem = Some(problem.to_owned());
     }
-    view.out.append(out);
 }
 
-fn seconds(value: &mut f64, max: f64) -> DragValue<'_> {
-    DragValue::new(value)
-        .range(0.0..=max)
-        .speed(0.05)
-        .max_decimals(2)
-        .suffix(" s")
-        .update_while_editing(false)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backups_folder_is_named_for_the_show() {
+        let show = Path::new("shows").join("Hamlet.openlab");
+        let folder = backups_folder(&show);
+        assert_eq!(folder, Some(Path::new("shows").join("Hamlet backups")));
+        assert_eq!(backups_folder(Path::new("")), None);
+    }
+
+    #[test]
+    fn a_size_is_said_in_a_file_browsers_units() {
+        let said: Vec<String> = [0, 1, 999, 12_400, 1_940_000, 2_254_000_000]
+            .into_iter()
+            .map(words::byte_count)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "0 bytes",
+                "1 byte",
+                "999 bytes",
+                "12 KB",
+                "1.9 MB",
+                "2.25 GB"
+            ]
+        );
+    }
+
+    /// The size counts files in the folder and below it, not hidden ones, and a folder that is
+    /// not there is 0.
+    #[test]
+    fn the_backups_size_counts_the_files_under_the_folder() {
+        let dir = std::env::temp_dir().join(format!("openlab-backups-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("a.openlab"), [0u8; 100]).unwrap();
+        std::fs::write(dir.join("inner").join("b.openlab"), [0u8; 20]).unwrap();
+        std::fs::write(dir.join(".hidden"), [0u8; 7]).unwrap();
+        assert_eq!(folder_size(&dir, FOLDER_DEPTH), 120);
+        assert_eq!(folder_size(&dir, 0), 100);
+        assert_eq!(folder_size(&dir.join("missing"), FOLDER_DEPTH), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

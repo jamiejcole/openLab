@@ -16,12 +16,16 @@ mod network;
 mod osc;
 mod osc_controls;
 mod patch_editor;
+mod patch_routing;
 mod stage_editor;
 mod templates;
 pub mod transfer;
 mod video;
 
-use eframe::egui::{self, Id, Response, RichText, ScrollArea, TextEdit, Ui, WidgetInfo};
+use eframe::egui::{
+    self, Id, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
 use openlab_core::protocol::{
     DeviceEntry, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
 };
@@ -30,30 +34,32 @@ use openlab_core::{Command, OscControlAction, PatchId, RegionId, StageId, Transp
 
 pub(crate) use keys::record as record_key;
 
-use super::actions::Action;
+use super::controls::{self, Button, Segment};
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Answer;
 use crate::strings::{self, settings as words};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     #[default]
     General,
     Keys,
     OscControls,
+    MidiControls,
     Templates,
     Audio,
     Video,
     VideoOutputs,
+    VideoDevices,
+    MidiOutputs,
     Network,
     Osc,
-    MidiControls,
-    MidiOutputs,
 }
 
 impl Page {
-    pub const ALL: [Self; 11] = [
+    /// Every page, in the macOS app's order.
+    pub const ALL: [Self; 12] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
@@ -62,9 +68,10 @@ impl Page {
         Self::Audio,
         Self::Video,
         Self::VideoOutputs,
+        Self::VideoDevices,
+        Self::MidiOutputs,
         Self::Network,
         Self::Osc,
-        Self::MidiOutputs,
     ];
 
     pub fn name(self) -> &'static str {
@@ -76,6 +83,7 @@ impl Page {
             Self::Audio => words::PAGE_AUDIO,
             Self::Video => words::PAGE_VIDEO,
             Self::VideoOutputs => words::PAGE_VIDEO_OUTPUTS,
+            Self::VideoDevices => words::PAGE_VIDEO_DEVICES,
             Self::Network => words::PAGE_NETWORK,
             Self::Osc => words::PAGE_OSC,
             Self::MidiControls => words::PAGE_MIDI_CONTROLS,
@@ -83,18 +91,61 @@ impl Page {
         }
     }
 
-    /// The heading it is listed under, for the first page under each.
-    fn heading(self) -> Option<&'static str> {
+    /// The category it is listed under.
+    pub fn category(self) -> Category {
         match self {
-            Self::General => Some(words::GROUP_GENERAL),
-            Self::Keys => Some(words::GROUP_CONTROLS),
-            Self::Templates => Some(words::GROUP_TEMPLATES),
-            Self::Audio => Some(words::GROUP_AUDIO),
-            Self::Video => Some(words::GROUP_VIDEO),
-            Self::Network => Some(words::GROUP_NETWORK),
-            Self::MidiOutputs => Some(words::GROUP_MIDI),
-            _ => None,
+            Self::General => Category::General,
+            Self::Keys | Self::OscControls | Self::MidiControls => Category::Controls,
+            Self::Templates => Category::Templates,
+            Self::Audio => Category::Audio,
+            Self::Video | Self::VideoOutputs | Self::VideoDevices => Category::Video,
+            Self::MidiOutputs => Category::Midi,
+            Self::Network | Self::Osc => Category::Network,
         }
+    }
+}
+
+/// The list down the left of the window: each category shows its pages, the first when it is
+/// chosen, in a bar over them when there are several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    General,
+    Controls,
+    Templates,
+    Audio,
+    Video,
+    Midi,
+    Network,
+}
+
+impl Category {
+    pub const ALL: [Self; 7] = [
+        Self::General,
+        Self::Controls,
+        Self::Templates,
+        Self::Audio,
+        Self::Video,
+        Self::Midi,
+        Self::Network,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => words::GROUP_GENERAL,
+            Self::Controls => words::GROUP_CONTROLS,
+            Self::Templates => words::GROUP_TEMPLATES,
+            Self::Audio => words::GROUP_AUDIO,
+            Self::Video => words::GROUP_VIDEO,
+            Self::Midi => words::GROUP_MIDI,
+            Self::Network => words::GROUP_NETWORK,
+        }
+    }
+
+    pub fn pages(self) -> Vec<Page> {
+        Page::ALL
+            .into_iter()
+            .filter(|p| p.category() == self)
+            .collect()
     }
 }
 
@@ -112,22 +163,38 @@ pub struct State {
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
+    /// The patch editor's chosen box on its board, and the one being typed in.
+    patch_selected: Option<(u32, u32)>,
+    patch_typing: Option<(u32, u32)>,
+    /// The patch the editor was last brought to the front for: a newly opened editor comes in
+    /// front of the settings window whose Edit button opened it, as the macOS app shows it.
+    patch_fronted: Option<PatchId>,
     /// The stage editor is open on this stage, with this region chosen.
     pub stage: Option<StageId>,
     region: Option<RegionId>,
     template: Option<&'static str>,
-    new_passcode: String,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
     pub osc_state: Option<OscState>,
     pub displays: Option<Vec<Display>>,
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
+    /// The output route whose settings show under its row (its Edit button is on).
+    route_editing: Option<openlab_core::RouteId>,
+    /// The size of the show's backups folder in bytes, once read; and the read under way, off
+    /// this thread, since a folder of thousands of backups on a slow disk takes a while.
+    pub(super) backups_size: Option<u64>,
+    pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
+    /// A stage just added, whose editor opens once the engine has it.
+    stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
     pub problem: Option<String>,
     pub import: Option<transfer::Import>,
     /// A settings file being read or written.
     pub job: Option<transfer::Job>,
-    pub preferences_open: bool,
+    /// The window is to be brought to the front when next drawn.
+    front: bool,
+    /// Another clock device was chosen: it is used once openLab starts again.
+    pub clock_restart: bool,
     /// This computer's preferences, as the engine answered.
     pub machine: Option<Machine>,
     /// Find Missing Files is open.
@@ -147,9 +214,13 @@ pub struct Machine {
 /// The OSC port as the engine has it open, or why not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OscState {
+    /// False when the engine runs no OSC: every field below is then unknown.
+    pub running: bool,
     pub port: u16,
     pub open: bool,
     pub error: Option<String>,
+    /// The plain-text port beside it, when the engine has one for the workspace.
+    pub text: Option<openlab_core::protocol::OscTextState>,
 }
 
 impl State {
@@ -173,6 +244,23 @@ impl State {
     pub fn refresh(&mut self) {
         self.asked = None;
     }
+
+    /// Workspace Settings is asked for: it opens, or comes to the front if it is open. It is
+    /// never closed this way, as the macOS app's command only shows its window.
+    pub fn open_in_front(&mut self, open: &mut bool) {
+        *open = true;
+        self.front = true;
+    }
+}
+
+/// Brings a tool window of `owner` to the front, whether it is a window of its own or drawn in
+/// its workspace window.
+pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
+    tool_window::front(ctx, owner, which);
+    if ctx.embed_viewports() {
+        let id = Id::unique(("tool window", owner, which));
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+    }
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
@@ -191,54 +279,209 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let mut open = true;
-    let title = strings::action(Action::Settings).trim_end_matches('.');
+    let title = words::settings_title(view.doc.name());
     tool_window::show(
         ctx,
         view,
         Which::of(Tool::Settings),
-        title,
+        &title,
         &mut open,
         |ui, view| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(140.0);
-                    for page in Page::ALL {
-                        if let Some(heading) = page.heading() {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(heading).small().color(view.look.dim));
-                        }
-                        let on = view.win.settings_page == page;
-                        if ui.selectable_label(on, page.name()).clicked() {
-                            view.win.settings_page = page;
-                        }
-                    }
-                    ui.add_space(12.0);
-                    transfer::buttons(ui, view);
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    if view.win.settings.asked != Some(view.win.settings_page) {
-                        view.win.settings.asked = Some(view.win.settings_page);
-                        view.win.settings.problem = None;
-                        ask_for(view, view.win.settings_page);
-                    }
-                    ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| show(ui, view));
-                });
-            });
+            let whole = inside(ui);
+            if frame(ui, view, whole) {
+                view.win.settings_open = false;
+            }
         },
     );
-    view.win.settings_open = open;
+    view.win.settings_open &= open;
+    if std::mem::take(&mut view.win.settings.front) {
+        to_front(ctx, view.win.key.0, Which::of(Tool::Settings));
+    }
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);
     transfer::window(ctx, view);
 }
 
-fn show(ui: &mut Ui, view: &mut View<'_>) {
-    if let Some(problem) = &view.win.settings.problem {
-        ui.colored_label(view.look.red, problem);
+/// The window's whole inside, under its title bar: the macOS app lays its window out from its
+/// edges, where egui gives the room inside a margin.
+pub(crate) fn inside(ui: &mut Ui) -> Rect {
+    let margin = if ui.ctx().embed_viewports() {
+        f32::from(ui.style().spacing.window_margin.left)
+    } else {
+        // `CentralPanel`'s own.
+        8.0
+    };
+    let room = ui.max_rect();
+    // The window keeps the size it was given: nothing is laid out past its room.
+    ui.allocate_rect(room, Sense::hover());
+    room.expand(margin)
+}
+
+/// A part of the window to lay out in, drawn over the rest of it.
+pub(crate) fn part(ui: &mut Ui, rect: Rect, clip: Rect) -> Ui {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(clip));
+    child
+}
+
+/// The window's room round its parts, and the parts' sizes: the macOS app's.
+const EDGE: f32 = 12.0;
+const LIST_WIDTH: f32 = 130.0;
+const LIST_ROW: f32 = 24.0;
+const GAP: f32 = 8.0;
+const BOTTOM_ROW: f32 = 32.0;
+const BOTTOM_GAP: f32 = 10.0;
+/// How far inside its part a page is laid out.
+pub(crate) const PAGE_INSET: f32 = 16.0;
+
+/// The category list, the page bar and the page, and Import, Export, the message and Done
+/// under them. True when Done was pressed.
+fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
+    // Taken before the page draws: the Return that ends typing in a field takes the keys from it
+    // in this frame, and must not press Done as well.
+    let typing = ui.ctx().memory(|m| m.focused().is_some()) || view.win.settings.typing();
+    let bottom = Rect::from_min_max(
+        pos2(whole.left() + EDGE, whole.bottom() - EDGE - BOTTOM_ROW),
+        pos2(whole.right() - EDGE, whole.bottom() - EDGE),
+    );
+    let list = Rect::from_min_max(
+        pos2(whole.left() + EDGE, whole.top() + EDGE),
+        pos2(whole.left() + EDGE + LIST_WIDTH, bottom.top() - BOTTOM_GAP),
+    );
+    categories(ui, view, list);
+    let pages = Rect::from_min_max(
+        pos2(list.right() + GAP, list.top()),
+        pos2(whole.right() - EDGE, list.bottom()),
+    );
+    let page = view.win.settings_page;
+    let siblings = page.category().pages();
+    let mut top = pages.top();
+    if siblings.len() > 1 {
+        let parts: Vec<Segment<'_>> = siblings.iter().map(|p| Segment::text(p.name())).collect();
+        let chosen = siblings.iter().position(|p| *p == page);
+        let bar = Rect::from_min_size(
+            pages.min,
+            vec2(pages.width(), controls::Size::Regular.height()),
+        );
+        let mut bar_ui = part(ui, bar, whole);
+        let clicked = controls::segments_filling(
+            &mut bar_ui,
+            "settings pages",
+            &parts,
+            chosen,
+            controls::Size::Regular,
+            pages.width(),
+        );
+        if let Some(page) = clicked.and_then(|i| siblings.get(i)) {
+            view.win.settings_page = *page;
+        }
+        top = bar.bottom() + GAP;
     }
+    if view.win.settings.asked != Some(view.win.settings_page) {
+        view.win.settings.asked = Some(view.win.settings_page);
+        view.win.settings.problem = None;
+        ask_for(view, view.win.settings_page);
+    }
+    let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);
+    let content = holder.shrink(PAGE_INSET);
+    let mut page_ui = part(ui, content, whole);
+    // A page fits the window at its least size; one that does not scrolls.
+    ScrollArea::vertical()
+        .id_salt(("settings page", view.win.settings_page))
+        .auto_shrink(false)
+        .show(&mut page_ui, |ui| show(ui, view));
+    let done = bottom_row(ui, view, bottom, whole, typing);
+    if view.win.settings.import.is_some() {
+        transfer::sheet(ui, view, whole);
+    }
+    done
+}
+
+/// The categories, one a row, the chosen one's row in the selection colour.
+fn categories(ui: &mut Ui, view: &mut View<'_>, list: Rect) {
+    let look = view.look;
+    let painter = ui.painter().clone();
+    painter.rect_stroke(list, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    let chosen = view.win.settings_page.category();
+    let id = ui.make_persistent_id("settings categories");
+    for (i, category) in Category::ALL.into_iter().enumerate() {
+        let row = Rect::from_min_size(
+            pos2(list.left() + 1.0, list.top() + 1.0 + LIST_ROW * i as f32),
+            vec2(list.width() - 2.0, LIST_ROW),
+        );
+        let on = category == chosen;
+        let response = ui.interact(row, id.with(i), Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, on, category.name()));
+        if on {
+            painter.rect_filled(row, 0, look.selection);
+        }
+        let colour = if on { look.on_selection } else { look.label };
+        let room = row.width() - 2.0 * CATEGORY_TEXT;
+        let galley =
+            controls::truncated(ui, category.name(), controls::Size::Regular, room, colour);
+        let at = pos2(
+            row.left() + CATEGORY_TEXT,
+            (row.center().y - galley.size().y / 2.0).round(),
+        );
+        painter.galley(at, galley, colour);
+        // The category on show keeps its page.
+        if response.clicked()
+            && !on
+            && let Some(first) = category.pages().first()
+        {
+            view.win.settings_page = *first;
+        }
+    }
+}
+
+/// How far in from a category row's left its name is drawn.
+const CATEGORY_TEXT: f32 = 12.0;
+
+/// Import and Export at the left, what the page last said, Done at the right. True when Done
+/// was pressed (or Return, with no text being typed).
+fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typing: bool) -> bool {
+    let mut row = part(ui, bottom, whole);
+    let mut done = false;
+    row.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        transfer::buttons(ui, view);
+        let done_button = Button::new(words::DONE).default_button(true);
+        let done_width = done_button.fitting(ui).x;
+        let left = ui.cursor().left();
+        let message_room = (bottom.right() - done_width - GAP - left).max(0.0);
+        let message = view.win.settings.problem.clone().unwrap_or_default();
+        message_line(ui, view, &message, message_room);
+        ui.add_space((bottom.right() - done_width - ui.cursor().left()).max(0.0));
+        done = done_button.show(ui).clicked();
+    });
+    // Return presses Done while nothing is typed in a field.
+    if !typing
+        && view.win.settings.import.is_none()
+        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    {
+        done = true;
+    }
+    done
+}
+
+/// What a page last said (a refusal, a file written): red, in the small font, two lines at most.
+fn message_line(ui: &mut Ui, view: &View<'_>, text: &str, width: f32) {
+    let font = controls::font(controls::Size::Small);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, view.look.red, width);
+    job.wrap.max_rows = 2;
+    job.wrap.break_anywhere = false;
+    let galley = ui.painter().layout_job(job);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, BOTTOM_ROW), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, view.look.red);
+}
+
+fn show(ui: &mut Ui, view: &mut View<'_>) {
     match view.win.settings_page {
         Page::General => general::show(ui, view),
         Page::Keys => keys::show(ui, view),
@@ -247,6 +490,7 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::Audio => audio::show(ui, view),
         Page::Video => video::stages(ui, view),
         Page::VideoOutputs => video::outputs(ui, view),
+        Page::VideoDevices => video::devices(ui, view),
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
         // Show Mode locks MIDI controls and patches, as the Mac does.
@@ -278,20 +522,32 @@ fn ask_for(view: &mut View<'_>, page: Page) {
                     window.settings.osc_state = Some(match answer {
                         Ok(body) => match body.data {
                             Some(ResultData::Osc {
-                                port, open, error, ..
-                            }) => OscState { port, open, error },
+                                port,
+                                open,
+                                error,
+                                text,
+                            }) => OscState {
+                                running: true,
+                                port,
+                                open,
+                                error,
+                                text,
+                            },
                             _ => return,
                         },
                         Err(_) => OscState {
+                            running: false,
                             port,
                             open: false,
-                            error: Some(words::OSC_NOT_RUNNING.to_owned()),
+                            error: None,
+                            text: None,
                         },
                     });
                 }),
             ));
         }
-        Page::Video | Page::VideoOutputs => {
+        Page::General => general::read_backups_size(view),
+        Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {
                 if let ResultData::Displays { displays, .. } = data {
                     state.displays = Some(displays);
@@ -382,16 +638,46 @@ pub(super) fn text(
     shown: &str,
     width: f32,
 ) -> Option<String> {
-    let label = name;
+    field(ui, state, name, shown, width, egui::Align::Min)
+}
+
+/// [`text`] with its words placed as `align` says (a number's at the right, as AppKit's).
+pub(super) fn field(
+    ui: &mut Ui,
+    state: &mut State,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+) -> Option<String> {
+    field_sized(
+        ui,
+        state,
+        name,
+        shown,
+        width,
+        align,
+        controls::Size::Regular,
+    )
+}
+
+/// [`field`] at an AppKit control size.
+pub(super) fn field_sized(
+    ui: &mut Ui,
+    state: &mut State,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+) -> Option<String> {
     let id = ui.make_persistent_id(name);
     let mut text = match &state.draft {
         Some((d, text)) if *d == id => text.clone(),
         _ => shown.to_owned(),
     };
-    // Sized outright: a grid column would otherwise keep the narrow width of its first frame.
-    let size = egui::vec2(width, ui.spacing().interact_size.y);
-    let response = ui.add_sized(size, TextEdit::singleline(&mut text).id(id));
-    named(&response, label, &text);
+    let response = appkit_field(ui, &mut text, id, width, align, size);
+    named(&response, name, &text);
     if response.has_focus() || response.changed() {
         state.draft = Some((id, text));
     }
@@ -401,6 +687,48 @@ pub(super) fn text(
         return (text != shown).then_some(text);
     }
     None
+}
+
+/// An AppKit text field: its bezel, the words six points in.
+fn appkit_field(
+    ui: &mut Ui,
+    text: &mut String,
+    id: Id,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+) -> Response {
+    let look = view_look(ui);
+    let height = size.field_height();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let inner = rect.shrink2(vec2(6.0, (height - size.line()) / 2.0));
+    // The bezel under the words, with the focus ring while the field has the keys.
+    let focused = ui.memory(|m| m.has_focus(id));
+    controls::field_bezel(ui.painter(), rect, size, focused, &look);
+    let colour = controls::ink(&look, ui.is_enabled());
+    ui.put(
+        inner,
+        TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .font(controls::font(size))
+            .text_color(colour)
+            .align(egui::Align2([align, egui::Align::Min]))
+            .margin(egui::Vec2::ZERO),
+    )
+}
+
+/// A check box's state from a flag.
+pub(super) fn tick_of(on: bool) -> controls::Tick {
+    if on {
+        controls::Tick::On
+    } else {
+        controls::Tick::Off
+    }
+}
+
+fn view_look(ui: &Ui) -> super::theme::Look {
+    super::theme::Look::from(ui)
 }
 
 /// A number typed in a field: `None` until typing ends with a number in `range`; anything else
@@ -452,4 +780,208 @@ pub(super) fn heading(ui: &mut Ui, text: &str) {
 /// A line under a control that says what it does.
 pub(super) fn note(ui: &mut Ui, view: &View<'_>, text: &str) {
     ui.label(RichText::new(text).small().color(view.look.dim));
+}
+
+/// A page laid out as an AppKit grid is: rows down from the page's top, each as tall as its
+/// tallest cell and `ROW_GAP` under the one before, the cells at the columns' left edges.
+pub(super) struct Form {
+    origin: Pos2,
+    clip: Rect,
+    /// The top of the next row, from the page's top.
+    pub y: f32,
+    /// The widest a row reached, from the page's left.
+    pub right: f32,
+}
+
+/// The room between two rows of a settings grid.
+pub(super) const ROW_GAP: f32 = 6.0;
+
+impl Form {
+    pub fn new(ui: &Ui) -> Self {
+        Self {
+            origin: ui.max_rect().min,
+            clip: ui.clip_rect(),
+            y: 0.0,
+            right: 0.0,
+        }
+    }
+
+    /// A cell `x` in from the page's left, `width` wide and `height` high, on this row.
+    pub fn cell(&mut self, ui: &mut Ui, x: f32, width: f32, height: f32) -> Ui {
+        let rect = Rect::from_min_size(self.origin + vec2(x, self.y), vec2(width, height));
+        self.right = self.right.max(x + width);
+        part(ui, rect, self.clip)
+    }
+
+    /// The row ends `height` down; the next starts the grid's gap after it, and `extra` more
+    /// (a negative padding pulls it up, as AppKit's `topPadding`).
+    pub fn next(&mut self, height: f32, extra: f32) {
+        self.y += height + ROW_GAP + extra;
+    }
+
+    /// A rule across `width`: a row of a one-point line, a point of padding over and under it.
+    pub fn rule(&mut self, ui: &Ui, width: f32) {
+        let top = self.origin.y + self.y + 1.0;
+        let look = super::theme::Look::from(ui);
+        ui.painter().with_clip_rect(self.clip).rect_filled(
+            Rect::from_min_size(pos2(self.origin.x, top), vec2(width, 1.0)),
+            0,
+            look.line,
+        );
+        self.next(3.0, 0.0);
+    }
+
+    /// A note in the small font and the secondary colour, wrapped at `width`; its row starts
+    /// `pull` points nearer the row above.
+    pub fn note(&mut self, ui: &mut Ui, text: &str, width: f32, pull: f32) {
+        self.y -= pull;
+        let look = super::theme::Look::from(ui);
+        let font = controls::font(controls::Size::Small);
+        let h = self.words(ui, 0.0, width, text, font, look.label_dim);
+        self.next(h, 0.0);
+    }
+
+    /// Words wrapped at `width`, `x` in on this row, as an AppKit wrapping label: its height.
+    pub fn words(
+        &mut self,
+        ui: &mut Ui,
+        x: f32,
+        width: f32,
+        text: &str,
+        font: egui::FontId,
+        colour: egui::Color32,
+    ) -> f32 {
+        // AppKit's line for the font: a little taller than egui's.
+        let line = (font.size * 1.19).ceil();
+        let mut job = egui::text::LayoutJob::simple(
+            text.to_owned(),
+            font,
+            colour,
+            width - 2.0 * controls::LABEL_INSET,
+        );
+        if let Some(section) = job.sections.first_mut() {
+            section.format.line_height = Some(line);
+        }
+        let galley = ui.painter().layout_job(job);
+        let size = vec2(width, galley.size().y);
+        let mut cell = self.cell(ui, x, size.x, size.y);
+        let (rect, response) = cell.allocate_exact_size(size, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+        cell.painter()
+            .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+        size.y
+    }
+
+    /// Takes the room the rows used, so the page scrolls when it is taller than its part.
+    pub fn end(self, ui: &mut Ui) {
+        let used = Rect::from_min_size(self.origin, vec2(self.right, (self.y - ROW_GAP).max(0.0)));
+        ui.allocate_rect(used, Sense::hover());
+    }
+}
+
+/// A label's width as AppKit's: its words and an inset each side.
+pub(super) fn label_width(ui: &Ui, text: &str) -> f32 {
+    controls::text_width(ui, text, controls::Size::Regular).ceil() + 2.0 * controls::LABEL_INSET
+}
+
+/// A check box's width with its title.
+pub(super) fn check_width(ui: &Ui, text: &str) -> f32 {
+    // The box, the gap after it, the title.
+    16.0 + 6.0 + controls::text_width(ui, text, controls::Size::Regular).ceil()
+}
+
+/// A label in the regular font and the label colour, on a row `height` high, at its top.
+pub(super) fn label_at(form: &mut Form, ui: &mut Ui, x: f32, text: &str, colour: egui::Color32) {
+    let width = label_width(ui, text);
+    let mut cell = form.cell(ui, x, width, controls::Size::Regular.line());
+    controls::label(
+        &mut cell,
+        text,
+        controls::font(controls::Size::Regular),
+        colour,
+        None,
+    );
+}
+
+/// A row's grip, as the macOS app's: three short lines in the secondary colour. It is dragged to
+/// move its row ([`dropped_at`]).
+pub(super) fn grip(ui: &mut Ui, rect: Rect, id: Id, name: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::drag());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    let look = super::theme::Look::from(ui);
+    let colour = if enabled { look.label_dim } else { look.faint };
+    let width = rect.width().min(10.0);
+    let left = rect.center().x - width / 2.0;
+    for i in -1..=1 {
+        let y = (rect.center().y + i as f32 * 3.0).round() + 0.5;
+        ui.painter().line_segment(
+            [pos2(left, y), pos2(left + width, y)],
+            Stroke::new(1.0, colour),
+        );
+    }
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    response
+}
+
+/// Where a row dragged by its grip goes: the line between rows it would land at is drawn while
+/// it is dragged, and its new index is given when it is let go somewhere else. `rows` are the
+/// rows' rects in order and `from` the dragged one's index.
+pub(super) fn dropped_at(ui: &Ui, grip: &Response, rows: &[Rect], from: usize) -> Option<usize> {
+    if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
+        return None;
+    }
+    let y = grip.interact_pointer_pos()?.y;
+    // The gap the pointer is nearest: before the first row whose middle is below it.
+    let gap = rows
+        .iter()
+        .position(|r| y < r.center().y)
+        .unwrap_or(rows.len());
+    if grip.dragged() {
+        let look = super::theme::Look::from(ui);
+        let at = match (rows.get(gap.wrapping_sub(1)), rows.get(gap)) {
+            (Some(above), Some(below)) => (above.bottom() + below.top()) / 2.0,
+            (Some(above), None) => above.bottom() + 1.0,
+            (None, Some(below)) => below.top() - 1.0,
+            (None, None) => return None,
+        };
+        let left = rows.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+        let right = rows
+            .iter()
+            .map(|r| r.right())
+            .fold(f32::NEG_INFINITY, f32::max);
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(left, at - 1.0), pos2(right, at + 1.0)),
+            0,
+            look.accent,
+        );
+        return None;
+    }
+    // A gap after the row itself is one place fewer once it is taken out.
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// A list's border, as AppKit's bezel-bordered scroll view: a one-point line round `rect`.
+pub(super) fn list_border(ui: &Ui, rect: Rect) {
+    let look = super::theme::Look::from(ui);
+    ui.painter()
+        .rect_stroke(rect, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+}
+
+/// The height of `text` wrapped at `width` in `font`, as [`Form::words`] lays it out.
+pub(super) fn text_height(ui: &Ui, text: &str, width: f32, font: egui::FontId) -> f32 {
+    let line = (font.size * 1.19).ceil();
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        font,
+        egui::Color32::WHITE,
+        width - 2.0 * controls::LABEL_INSET,
+    );
+    if let Some(section) = job.sections.first_mut() {
+        section.format.line_height = Some(line);
+    }
+    ui.painter().layout_job(job).size().y
 }

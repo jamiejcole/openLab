@@ -1195,10 +1195,18 @@ fn midi_device_unplugged_while_a_show_runs() {
     assert_eq!(state_of(&s, 1), WireCueState::Running);
     // The patch shows its mark in the settings.
     s.key(CONTROL, Key::Comma);
-    s.click(words::PAGE_MIDI_OUTPUTS);
+    // The MIDI category's one page.
+    let at =
+        s.h.query_all_by_label(words::GROUP_MIDI)
+            .find(|n| n.accesskit_node().role() == Role::ListItem)
+            .unwrap()
+            .rect()
+            .center();
+    s.click_at(at, PLAIN);
     s.settle();
     assert!(s.shows(words::MIDI_BROKEN));
-    s.key(CONTROL, Key::Comma);
+    s.click(words::DONE);
+    s.settle();
     // GO on it sends nothing and the show goes on; a warning row is logged.
     s.key(PLAIN, Key::Space);
     s.advance(0.1);

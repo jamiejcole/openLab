@@ -136,6 +136,9 @@ impl<'a> Run<'a> {
         }) else {
             return self.skip(step, "no step this runner knows");
         };
+        if self.tool_step(&action, &value) {
+            return;
+        }
         match action.as_str() {
             "shot" => self.shot(value.as_str().unwrap_or("shot")),
             "advance" => {
@@ -580,7 +583,10 @@ impl<'a> Run<'a> {
     }
 
     fn tab(&mut self, step: &Value, id: &str) {
-        let name = if self.focus == "settings" {
+        if self.tool_tab(id) {
+            return;
+        }
+        let name = if self.focus == "settings" || self.focus == "patch-editor" {
             match id {
                 "general" => words::GROUP_GENERAL,
                 "keys" => words::PAGE_KEYS,
@@ -747,10 +753,23 @@ impl<'a> Run<'a> {
                 }
             }
             "settings-patch-edit-1" => {
-                self.click_first(words::EDIT);
+                let first = self
+                    .s
+                    .store()
+                    .workspace()
+                    .patches
+                    .first()
+                    .map(|p| p.name.clone());
+                self.click_first(&words::patch_edit_for(&first.unwrap_or_default()));
                 self.note("click Edit".into());
             }
             _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
+            // A Windows-only step: the first thing drawn with this name.
+            label if label.starts_with("label:") => {
+                let label = &label["label:".len()..];
+                self.click_first(label);
+                self.note(format!("click {label}"));
+            }
             _ => self.skip(step, "no counterpart for this control"),
         }
     }
@@ -779,7 +798,6 @@ impl<'a> Run<'a> {
                 self.act(Action::Preferences);
                 self.focus = "preferences".into();
             }
-            "patch-editor" => self.note("focus patch-editor (drawn over the settings)".into()),
             "launcher" => {
                 // The app starts again with the recents the scenario names ("Name" or
                 // "Name@/folder"), as the launcher is what it shows with nothing open.
@@ -833,6 +851,10 @@ impl<'a> Run<'a> {
                 self.focus = "inspector-window".into();
                 self.note("focus inspector-window".into());
             }
+            "patch-editor" => {
+                self.note("focus patch-editor (drawn over the settings)".into());
+                self.focus = "patch-editor".into();
+            }
             _ => self.skip(step, "no such window here"),
         }
     }
@@ -875,5 +897,210 @@ fn copy_dir(from: &Path, to: &Path) {
         } else {
             std::fs::copy(entry.path(), target).unwrap();
         }
+    }
+}
+
+/// A tool window (settings, patch editor, preferences, status, about) pictured alone, as the
+/// Mac's runner pictures the window in front. The harness draws a tool window inside the
+/// workspace window (`tool_window`'s embedded form), so the workspace window is made large
+/// enough to hold it, a "resize" drags the tool window's corner to the size, and a shot is cut
+/// to the tool window: its inside, under egui's title bar.
+mod tool_shots {
+    use super::*;
+    use openlab_app::ui::tool_window::{Tool, Which};
+
+    thread_local! {
+        /// The size each tool window was last asked to be, at least its own size.
+        static SIZES: std::cell::RefCell<std::collections::HashMap<Which, egui::Vec2>> =
+            std::cell::RefCell::default();
+    }
+
+    impl Run<'_> {
+        /// A shot or resize while a tool window is in front: true when it was taken here.
+        pub(super) fn tool_step(&mut self, action: &str, value: &Value) -> bool {
+            let Some(which) = which(&self.s, &self.focus) else {
+                return false;
+            };
+            match action {
+                "resize" => {
+                    let want = egui::vec2(
+                        value[0].as_f64().unwrap_or(0.0) as f32,
+                        value[1].as_f64().unwrap_or(0.0) as f32,
+                    );
+                    SIZES.with(|m| m.borrow_mut().insert(which, want));
+                    let got = resize(&mut self.s, which, want);
+                    self.note(format!("resize {which:?} to {want:?}: {got:?}"));
+                }
+                "shot" => {
+                    let want = SIZES.with(|m| m.borrow().get(&which).copied());
+                    if want.is_none() {
+                        let size = which.tool.spec().size;
+                        SIZES.with(|m| m.borrow_mut().insert(which, size));
+                        let got = resize(&mut self.s, which, size);
+                        self.note(format!("sized {which:?} to {size:?}: {got:?}"));
+                    }
+                    self.s.settle();
+                    self.s.frame();
+                    self.shots += 1;
+                    let name = value.as_str().unwrap_or("shot");
+                    let path = self.out.join(format!("{:02}-{name}.png", self.shots));
+                    let scale = self.s.h.ctx.pixels_per_point();
+                    let got = shot(&mut self.s, which, scale, &path);
+                    self.note(format!("shot {} ({which:?} {got:?})", path.display()));
+                }
+                _ => return false,
+            }
+            true
+        }
+    }
+
+    impl Run<'_> {
+        /// Shows a settings page as the operator does: its category in the list, then its
+        /// segment of the page bar. False for an id that is no page here.
+        /// A page or tab of the settings window or of Preferences: true when it was chosen
+        /// here.
+        pub(super) fn tool_tab(&mut self, id: &str) -> bool {
+            match self.focus.as_str() {
+                "settings" => self.settings_page(id),
+                "preferences" => {
+                    let name = match id {
+                        "general" => openlab_app::strings::settings::PREFS_GENERAL,
+                        "audio" => openlab_app::strings::settings::PREFS_AUDIO,
+                        _ => return false,
+                    };
+                    let at = (self.s.h.query_all_by_label(name))
+                        .find(|n| n.accesskit_node().role() == egui::Role::Tab)
+                        .map(|n| n.rect().center());
+                    if let Some(at) = at {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                    }
+                    self.note(format!("preferences tab {name} (found: {})", at.is_some()));
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        fn settings_page(&mut self, id: &str) -> bool {
+            use openlab_app::ui::settings::Page;
+            let page = match id {
+                "general" => Page::General,
+                "keys" => Page::Keys,
+                "oscControls" => Page::OscControls,
+                "midiControls" => Page::MidiControls,
+                "cueTemplates" => Page::Templates,
+                "audio" => Page::Audio,
+                "midi" => Page::MidiOutputs,
+                "video" => Page::Video,
+                "videoRouting" => Page::VideoOutputs,
+                "videoDevices" => Page::VideoDevices,
+                "network" => Page::Network,
+                "osc" => Page::Osc,
+                _ => return false,
+            };
+            let category = page.category();
+            let click = |s: &mut Screen, role: egui::Role, name: &str| {
+                let at =
+                    s.h.query_all_by_label(name)
+                        .find(|n| n.accesskit_node().role() == role)
+                        .map(|n| n.rect().center());
+                if let Some(at) = at {
+                    s.click_at(at, Modifiers::NONE);
+                    s.settle();
+                }
+                at.is_some()
+            };
+            let listed = click(&mut self.s, egui::Role::ListItem, category.name());
+            if category.pages().len() > 1 {
+                click(&mut self.s, egui::Role::Tab, page.name());
+            }
+            self.note(format!("settings page {} (listed: {listed})", page.name()));
+            true
+        }
+    }
+
+    /// The tool window a focus name stands for, if it is one.
+    pub fn which(s: &Screen, focus: &str) -> Option<Which> {
+        let window = s.h.state().windows().first().map(|_| s.window())?;
+        Some(match focus {
+            "settings" => Which::of(Tool::Settings),
+            "preferences" => Which::of(Tool::Preferences),
+            "status" => Which::of(Tool::Status),
+            "about" => Which::of(Tool::About),
+            "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
+            "stage-editor" => Which::part(Tool::StageEditor, window.settings.stage?.0.as_u128()),
+            _ => return None,
+        })
+    }
+
+    /// The tool window's frame as drawn, egui's title bar included.
+    fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
+        // Preferences is the app's, not a workspace's.
+        let owner = if which.tool == Tool::Preferences {
+            u64::MAX
+        } else {
+            s.window().key.0
+        };
+        let id = egui::Id::unique(("tool window", owner, which));
+        s.h.ctx.memory(|m| m.area_rect(id))
+    }
+
+    /// The height of egui's title bar over a tool window's inside.
+    fn title_bar(s: &Screen) -> f32 {
+        let style = s.h.ctx.global_style();
+        let font = style.text_styles[&egui::TextStyle::Heading].size;
+        let margin = style.spacing.window_margin;
+        // As egui lays a window's title out: its heading row and the margin round it.
+        (font.max(style.spacing.interact_size.y) + f32::from(margin.top) + f32::from(margin.bottom))
+            .round()
+    }
+
+    /// Makes the workspace window large enough for a tool window `inside` big, then drags the
+    /// tool window's corner until its inside is that size.
+    pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
+        let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
+        s.h.set_size(room);
+        s.frame();
+        s.frame();
+        // Up to the top left of the room first, so it can grow right and down.
+        let at = frame(s, which)?;
+        let grip = egui::pos2(at.center().x, at.top() + 8.0);
+        s.drag(grip, grip + (egui::pos2(20.0, 220.0) - at.min));
+        for _ in 0..3 {
+            let at = frame(s, which)?;
+            let want = egui::vec2(inside.x, inside.y + title_bar(s));
+            let delta = want - at.size();
+            if delta.length() < 0.5 {
+                break;
+            }
+            let corner = at.max - egui::vec2(2.0, 2.0);
+            s.drag(corner, corner + delta);
+        }
+        let at = frame(s, which)?;
+        Some(egui::vec2(at.width(), at.height() - title_bar(s)))
+    }
+
+    /// Writes the picture of the tool window's inside to `path`.
+    pub fn shot(s: &mut Screen, which: Which, scale: f32, path: &Path) -> Option<egui::Vec2> {
+        let at = frame(s, which)?;
+        let inside =
+            egui::Rect::from_min_max(egui::pos2(at.left(), at.top() + title_bar(s)), at.max);
+        let image = s.h.render().ok()?;
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let px = |v: f32| (v * scale).round().max(0.0) as usize;
+        let (x0, y0) = (px(inside.left()).min(w), px(inside.top()).min(h));
+        let (x1, y1) = (px(inside.right()).min(w), px(inside.bottom()).min(h));
+        let raw = image.as_raw();
+        let mut cut = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        for y in y0..y1 {
+            cut.extend_from_slice(&raw[(y * w + x0) * 4..(y * w + x1) * 4]);
+        }
+        let file = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
+        let mut png = png::Encoder::new(file, (x1 - x0) as u32, (y1 - y0) as u32);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header().ok()?.write_image_data(&cut).ok()?;
+        Some(inside.size())
     }
 }
