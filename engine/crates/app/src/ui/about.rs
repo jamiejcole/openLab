@@ -53,7 +53,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
 
 /// The artwork decoded once per app: `None` when it cannot be read, and the window shows no
 /// picture then.
-fn texture(ctx: &egui::Context) -> Option<TextureHandle> {
+pub(super) fn texture(ctx: &egui::Context) -> Option<TextureHandle> {
     let id = egui::Id::unique("about icon");
     if let Some(found) = ctx.data(|d| d.get_temp::<Option<TextureHandle>>(id)) {
         return found;

@@ -7,6 +7,7 @@ use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit, Ui};
 use openlab_core::protocol::RecoveryEntryInfo;
 use openlab_core::{Cue, CueListId};
 
+use super::controls::Button;
 use super::theme::Look;
 use crate::{paste, strings};
 
@@ -97,26 +98,210 @@ pub enum Reply {
     DeleteAutosave(usize),
 }
 
+/// How wide a sheet is: an alert, a prompt, and the two that list choices.
+fn width(kind: &Kind) -> f32 {
+    match kind {
+        Kind::QlabImport(_) => 560.0,
+        Kind::PasteProperties { .. } => 620.0,
+        Kind::Recover { .. } => 380.0,
+        k if alert(k).is_some() => ALERT_WIDTH,
+        _ => PROMPT_WIDTH,
+    }
+}
+
+const ALERT_WIDTH: f32 = 260.0;
+const PROMPT_WIDTH: f32 = 300.0;
+
+/// The question as a sheet, as the macOS app shows one: hung from the top of the window under
+/// its menu bar, over the window but not darkening it, and only its own buttons answer it. Esc
+/// panics, as everywhere, and is its Cancel where it has one.
 pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
-    let mut reply = None;
-    let modal = egui::Modal::new(egui::Id::unique("question")).show(ctx, |ui| {
-        let wide = matches!(question.kind, Kind::PasteProperties { .. });
-        let wide_import = matches!(question.kind, Kind::QlabImport(_));
-        ui.set_width(if wide_import {
-            560.0
-        } else if wide {
-            620.0
-        } else {
-            380.0
+    let look = Look::of(ctx.global_style().visuals.dark_mode);
+    let wide = width(&question.kind);
+    let (side, top, bottom) = if alert(&question.kind).is_some() {
+        (15, 20, 16)
+    } else {
+        (20, 20, 16)
+    };
+    let frame = egui::Frame::new()
+        .fill(look.window)
+        .stroke(egui::Stroke::new(1.0, look.line))
+        .corner_radius(egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 10,
+            se: 10,
+        })
+        .shadow(ctx.global_style().visuals.popup_shadow)
+        .inner_margin(egui::Margin {
+            left: side,
+            right: side,
+            top,
+            bottom,
         });
-        ui.spacing_mut().item_spacing.y = 8.0;
-        reply = contents(ui, question);
-    });
-    if reply.is_none() && modal.should_close() && !matches!(question.kind, Kind::Problem { .. }) {
-        reply = Some(Reply::No);
+    let area = egui::Modal::default_area(egui::Id::unique("question")).anchor(
+        egui::Align2::CENTER_TOP,
+        egui::vec2(0.0, super::window::MENU_BAR),
+    );
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    let modal = egui::Modal::new(egui::Id::unique("question"))
+        .area(area)
+        .frame(frame)
+        .backdrop_color(egui::Color32::TRANSPARENT)
+        .show(ctx, |ui| {
+            ui.set_width(wide - 2.0 * f32::from(side));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            contents(ui, question)
+        });
+    modal.inner.or_else(|| {
+        // Esc is the Cancel of a question that has one; a click outside answers nothing.
+        let cancel = match alert(&question.kind) {
+            Some(spec) => spec.escape,
+            None => (!matches!(question.kind, Kind::Problem { .. })).then_some(Reply::No),
+        };
+        if escape { cancel } else { None }
+    })
+}
+
+/// An alert's words and buttons: the first button is the default, answered by Return; the
+/// questions that stop or close something put Cancel first, so a stray Return does nothing.
+struct AlertSpec {
+    message: String,
+    buttons: Vec<(&'static str, Reply)>,
+    escape: Option<Reply>,
+}
+
+fn alert(kind: &Kind) -> Option<AlertSpec> {
+    let cancel = (strings::CANCEL, Reply::No);
+    Some(match kind {
+        Kind::Problem { text, .. } => AlertSpec {
+            message: text.clone(),
+            buttons: vec![(strings::OK, Reply::No)],
+            escape: None,
+        },
+        Kind::QuitPlaying | Kind::ClosePlaying => AlertSpec {
+            message: if *kind == Kind::QuitPlaying {
+                strings::QUIT_PLAYING
+            } else {
+                strings::CLOSE_PLAYING
+            }
+            .to_owned(),
+            buttons: vec![cancel, (strings::STOP_AND_CLOSE, Reply::Yes)],
+            escape: Some(Reply::No),
+        },
+        Kind::Unsaved { .. } => AlertSpec {
+            message: strings::UNSAVED_TEXT.to_owned(),
+            buttons: vec![
+                (strings::SAVE, Reply::Yes),
+                cancel,
+                (strings::DONT_SAVE, Reply::Discard),
+            ],
+            escape: Some(Reply::No),
+        },
+        Kind::Recovery {
+            name, modified_ms, ..
+        } => AlertSpec {
+            message: format!(
+                "{}\n{}",
+                strings::recovery_text(name),
+                strings::ago(now_ms(), *modified_ms)
+            ),
+            buttons: vec![
+                (strings::RECOVERY_RESTORE, Reply::Yes),
+                cancel,
+                (strings::RECOVERY_IGNORE, Reply::Discard),
+            ],
+            escape: Some(Reply::No),
+        },
+        Kind::DeleteList { cues, .. } => AlertSpec {
+            message: strings::delete_list_text(*cues),
+            buttons: vec![
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
+                cancel,
+            ],
+            escape: Some(Reply::No),
+        },
+        _ => return None,
+    })
+}
+
+/// The alert as AppKit lays it out: the app's icon, the title in bold, the words, then the
+/// buttons: side by side with the default at the right when there are two, else one under the
+/// other with the default at the top.
+fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
+    let look = Look::from(ui);
+    let width = ui.available_width();
+    // The room between the parts is AppKit's, measured, not egui's.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (icon, _) = ui.allocate_exact_size(egui::vec2(width, 64.0), egui::Sense::hover());
+    if let Some(texture) = super::about::texture(ui.ctx()) {
+        ui.painter().image(
+            texture.id(),
+            egui::Rect::from_min_size(icon.min + egui::vec2(5.0, 0.0), egui::vec2(64.0, 64.0)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+    ui.add_space(18.0);
+    let text = |ui: &mut Ui, words: &str, font: egui::FontId| {
+        let galley = ui.painter().layout(
+            words.to_owned(),
+            font,
+            look.label,
+            width - 2.0 * TEXT_INDENT,
+        );
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words));
+        ui.painter()
+            .galley(rect.min + egui::vec2(TEXT_INDENT, 0.0), galley, look.label);
+    };
+    text(ui, title, super::theme::bold(13.0));
+    ui.add_space(10.0);
+    text(ui, &spec.message, egui::FontId::proportional(13.0));
+    ui.add_space(16.0);
+    let mut reply = None;
+    let button = |ui: &mut Ui, i: usize, name: &str, w: f32| {
+        Button::new(name)
+            .default_button(i == 0)
+            .width(w)
+            .height(ALERT_BUTTON)
+            .show(ui)
+            .clicked()
+    };
+    if spec.buttons.len() == 2 {
+        let w = ((width - 8.0) / 2.0).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = width - 2.0 * w;
+            for i in [1, 0] {
+                if let Some((name, answer)) = spec.buttons.get(i)
+                    && button(ui, i, name, w)
+                {
+                    reply = Some(answer.clone());
+                }
+            }
+        });
+    } else {
+        for (i, (name, answer)) in spec.buttons.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(8.0);
+            }
+            if button(ui, i, name, width) {
+                reply = Some(answer.clone());
+            }
+        }
+    }
+    if ui.input(|i| i.key_pressed(Key::Enter))
+        && let Some((_, answer)) = spec.buttons.first()
+    {
+        reply = Some(answer.clone());
     }
     reply
 }
+
+/// How far the words stand in from the buttons' edges, and the buttons' height.
+const TEXT_INDENT: f32 = 7.0;
+const ALERT_BUTTON: f32 = 28.0;
 
 fn title(kind: &Kind) -> String {
     match kind {
@@ -138,7 +323,12 @@ fn title(kind: &Kind) -> String {
 }
 
 fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
-    ui.label(RichText::new(title(&question.kind)).size(17.0).strong());
+    if let Some(spec) = alert(&question.kind) {
+        return show_alert(ui, &title(&question.kind), &spec);
+    }
+    let heading =
+        egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
+    ui.add(heading);
     if let Kind::QlabImport(choices) = &mut question.kind {
         return super::qlab_import::contents(ui, choices);
     }
@@ -146,59 +336,6 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     let mut reply = None;
     let kind = question.kind.clone();
     match &kind {
-        Kind::Problem { text, .. } => {
-            ui.label(text);
-            buttons(ui, &mut reply, &[(strings::OK, Reply::No)]);
-            if enter {
-                reply = Some(Reply::No);
-            }
-        }
-        Kind::QuitPlaying | Kind::ClosePlaying => {
-            ui.label(if kind == Kind::QuitPlaying {
-                strings::QUIT_PLAYING
-            } else {
-                strings::CLOSE_PLAYING
-            });
-            // Enter answers neither: stopping a show takes a click.
-            buttons(
-                ui,
-                &mut reply,
-                &[
-                    (strings::CANCEL, Reply::No),
-                    (strings::STOP_AND_CLOSE, Reply::Yes),
-                ],
-            );
-        }
-        Kind::Unsaved { .. } => {
-            ui.label(strings::UNSAVED_TEXT);
-            buttons(
-                ui,
-                &mut reply,
-                &[
-                    (strings::SAVE, Reply::Yes),
-                    (strings::DONT_SAVE, Reply::Discard),
-                    (strings::CANCEL, Reply::No),
-                ],
-            );
-            if enter {
-                reply = Some(Reply::Yes);
-            }
-        }
-        Kind::Recovery {
-            name, modified_ms, ..
-        } => {
-            ui.label(strings::recovery_text(name));
-            ui.label(strings::ago(now_ms(), *modified_ms));
-            buttons(
-                ui,
-                &mut reply,
-                &[
-                    (strings::RECOVERY_RESTORE, Reply::Yes),
-                    (strings::RECOVERY_IGNORE, Reply::Discard),
-                    (strings::CANCEL, Reply::No),
-                ],
-            );
-        }
         Kind::Recover { entries } => recover(ui, question, entries, &mut reply),
         Kind::Renumber => {
             field(ui, question, strings::RENUMBER_START, false);
@@ -217,17 +354,12 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             field(ui, question, strings::LIST_NAME, false);
             confirm(ui, question, &mut reply, enter);
         }
-        Kind::DeleteList { cues, .. } => {
-            ui.label(strings::delete_list_text(*cues));
-            buttons(
-                ui,
-                &mut reply,
-                &[
-                    (strings::action(super::actions::Action::Delete), Reply::Yes),
-                    (strings::CANCEL, Reply::No),
-                ],
-            );
-        }
+        Kind::Problem { .. }
+        | Kind::QuitPlaying
+        | Kind::ClosePlaying
+        | Kind::Unsaved { .. }
+        | Kind::Recovery { .. }
+        | Kind::DeleteList { .. } => {}
         Kind::QlabImport(_) => {}
         Kind::PasteProperties { .. } => paste_properties(ui, question, &mut reply, enter),
     }

@@ -118,6 +118,7 @@ impl<'a> Run<'a> {
                 "midi",
                 "device",
                 "cue_prompt",
+                "delete_list",
                 "paste_properties",
                 "open_menu",
                 "choose",
@@ -173,6 +174,7 @@ impl<'a> Run<'a> {
                 self.s.advance(0.1);
                 self.note(format!("midi {value} {name}"));
             }
+            _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
     }
@@ -481,6 +483,35 @@ impl Run<'_> {
             ("focus", "about") => {
                 self.s.menu(words::MENU_TOOLS, strings::action(Action::About));
                 self.focus = "about".into();
+            }
+            // The list's Delete from its menu in the sidebar; a second list first, as the last
+            // one cannot be deleted here.
+            ("delete_list", name) => {
+                if !self.s.shows(strings::NEW_LIST) {
+                    self.act(Action::ToggleSidebar);
+                }
+                self.s.click(strings::NEW_LIST);
+                self.s.settle();
+                let row = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListItem)
+                    .map(|n| n.rect().center());
+                let Some(at) = row else { return false };
+                self.s.h.event(egui::Event::PointerMoved(at));
+                for pressed in [true, false] {
+                    self.s.h.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                self.s.frame();
+                self.s.frame();
+                self.s.click(strings::DELETE_LIST);
+                self.s.settle();
             }
             ("tab", page) if self.focus == "status" => {
                 let name = match page {
