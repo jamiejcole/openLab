@@ -310,12 +310,14 @@ fn press(
     actions::of_key(modifiers, key, physical, &[]).and_then(|action| once(Press::Act(action)))
 }
 
-/// Ctrl with one of these edits the text a caret is in.
+/// Ctrl with one of these edits the text a caret is in (V: Ctrl+Shift+V is no Paste Properties
+/// there, whose paste the field would take).
 fn is_text_command(key: Key, modifiers: Modifiers) -> bool {
     modifiers.command
         && matches!(
             key,
             Key::A
+                | Key::V
                 | Key::Z
                 | Key::Y
                 | Key::Backspace
@@ -443,6 +445,26 @@ mod tests {
         let moved = actions::toolbox(&["memo".to_owned()]);
         let memo = actions::of_key(Modifiers::COMMAND, Key::Num0, None, &moved);
         assert_eq!(memo, Some(Action::Add("memo")));
+    }
+
+    /// Ctrl+Shift+V is Paste Properties, which asks for the clipboard; in a field being typed in
+    /// it is the field's, or the field would take that paste.
+    #[test]
+    fn ctrl_shift_v_is_paste_properties_except_in_a_field() {
+        let place = |typing| Place {
+            typing,
+            list: true,
+            question: false,
+            sheet: false,
+            recording: false,
+            page_takes_new: false,
+        };
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(
+            press(None, place(false), Key::V, None, both, false),
+            Some(vec![Press::Act(Action::PasteProperties)])
+        );
+        assert_eq!(press(None, place(true), Key::V, None, both, false), None);
     }
 
     #[test]
