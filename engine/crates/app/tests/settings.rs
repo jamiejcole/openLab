@@ -394,32 +394,38 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
 #[test]
 fn a_cue_template_gives_new_cues_its_values() {
     let mut s = settings(words::PAGE_TEMPLATES);
-    choose(&mut s, strings::kind("wait"));
-    s.click(words::CUSTOMISE);
-    s.settle();
+    choose(&mut s, strings::kind("fade"));
+    // The type starts as openLab makes it; the first edit gives it a template of its own.
+    assert!(
+        !s.store()
+            .workspace()
+            .settings
+            .cue_templates
+            .contains_key("fade")
+    );
+    typed(&mut s, &words::template_field(strings::DURATION), "7");
     assert!(
         s.store()
             .workspace()
             .settings
             .cue_templates
-            .contains_key("wait")
+            .contains_key("fade")
     );
-    typed(&mut s, words::T_DURATION, "7");
-    typed(&mut s, words::T_PRE_WAIT, "1.5");
-    let template = s.store().workspace().settings.cue_templates["wait"].clone();
+    typed(&mut s, &words::template_field(strings::PRE_WAIT), "1.5");
+    let template = s.store().workspace().settings.cue_templates["fade"].clone();
     assert_eq!(template.pre_wait, 1.5);
-    assert!(matches!(template.kind, CueKind::Wait { duration } if duration == 7.0));
+    assert!(matches!(template.kind, CueKind::Fade { duration, .. } if duration == 7.0));
 
-    // A new Wait cue starts from it.
+    // A new Fade cue starts from it.
     s.click(words::DONE);
     s.settle();
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    s.menu(strings::MENU_CUES, strings::action(Action::Add("fade")));
     s.until("the cue", |s| {
         s.store().workspace().cue_lists[0].cues.len() == 1
     });
     let cue = s.store().workspace().cue_lists[0].cues[0].clone();
     assert_eq!(cue.pre_wait, 1.5);
-    assert!(matches!(cue.kind, CueKind::Wait { duration } if duration == 7.0));
+    assert!(matches!(cue.kind, CueKind::Fade { duration, .. } if duration == 7.0));
 
     // Back to openLab's own.
     s.key(CTRL, Key::Comma);
@@ -430,7 +436,7 @@ fn a_cue_template_gives_new_cues_its_values() {
             .workspace()
             .settings
             .cue_templates
-            .contains_key("wait")
+            .contains_key("fade")
     );
 }
 

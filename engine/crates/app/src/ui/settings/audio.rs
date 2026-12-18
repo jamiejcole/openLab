@@ -77,12 +77,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let small = controls::font(Size::Small);
     let note_x = add_size.x + STACK_GAP;
-    let note_h = super::text_height(ui, words::PATCHES_NOTE, width - note_x, small.clone());
+    let note_w = (width - note_x).max(0.0);
+    let note_h = super::text_height(ui, words::PATCHES_NOTE, note_w, small.clone());
     form.y = (add_size.y - note_h) / 2.0;
     form.words(
         ui,
         note_x,
-        width - note_x,
+        note_w,
         words::PATCHES_NOTE,
         small.clone(),
         look.label_dim,

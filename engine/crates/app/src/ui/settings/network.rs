@@ -75,7 +75,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let small = controls::font(Size::Small);
     let note_x = add_size.x + STACK_GAP;
-    let note_w = NOTE_WIDTH.min(width - note_x);
+    let note_w = NOTE_WIDTH.min(width - note_x).max(0.0);
     let note_h = super::text_height(ui, words::NETWORK_NOTE, note_w, small.clone());
     form.y = (add_size.y - note_h) / 2.0;
     form.words(

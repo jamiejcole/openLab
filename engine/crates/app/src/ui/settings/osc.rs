@@ -132,7 +132,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         add_passcode(view, &access);
     }
     let note_x = add_size.x + AFTER_ADD;
-    let note_w = NOTE_WIDTH.min(width - note_x);
+    let note_w = NOTE_WIDTH.min(width - note_x).max(0.0);
     let note_h = super::text_height(ui, words::PASSCODE_NOTE, note_w, small.clone());
     form.y = top + (add_size.y - note_h) / 2.0;
     form.words(

@@ -315,20 +315,20 @@ pub fn crosspoint(output: u32, device_output: u32) -> String {
 }
 
 // Cue Templates
-pub const TEMPLATES_NOTE: &str =
-    "What a new cue of each type starts with. Cues already made do not change.";
-pub const TEMPLATE_BUILT_IN: &str = "New cues of this type start as openLab makes them.";
-pub const CUSTOMISE: &str = "Make a Template";
-pub const TEMPLATE_RESET: &str = "Back to openLab's Own";
-pub const T_NAME: &str = "Name";
-pub const T_PRE_WAIT: &str = "Pre-wait (s)";
-pub const T_DURATION: &str = "Duration (s)";
-pub const T_POST_WAIT: &str = "Post-wait (s)";
-pub const T_COLOUR: &str = "Colour";
-pub const T_ARMED: &str = "Armed";
-pub const T_FLAGGED: &str = "Flagged";
-pub const T_AUTO_LOAD: &str = "Loads when the cue before it starts";
-pub const T_NOTES: &str = "Notes";
+pub const TEMPLATES_NOTE: &str = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
+pub const TEMPLATE_RESET: &str = "Reset Template";
+pub const TEMPLATE_RESET_TIP: &str = "Give this type its built-in settings again.";
+pub const TEMPLATE_BASICS: &str = "Basics";
+pub const TEMPLATE_NO_NUMBER: &str = "n/a";
+pub const TEMPLATE_NO_TARGET: &str = "(takes no target)";
+pub const TEMPLATE_LOAD_AHEAD: &str = "Load ahead";
+pub const TEMPLATE_SKIP_DISARMED: &str = "Skip disarmed";
+pub const TEMPLATE_BAD_TIME: &str = "A time is seconds, or minutes and seconds such as 1:30.";
+
+/// A field of the template editor, by its label.
+pub fn template_field(name: &str) -> String {
+    format!("Template {name}")
+}
 
 // Video
 pub const STAGES_NOTE: &str = "The stages cues are drawn on. Edit lays out a stage's regions; Monitor shows it in a window of its own.";

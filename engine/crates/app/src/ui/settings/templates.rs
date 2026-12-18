@@ -4,178 +4,511 @@
 //! starts as openLab makes it; customising one makes its template from that, and the fields here
 //! edit it. Cues already made are not changed.
 
-use eframe::egui::{Button, ComboBox, Grid, Ui};
+use eframe::egui::{
+    Align, Color32, FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
+};
 use openlab_core::{Command, ContinueMode, Cue, CueColor, CueKind, CueProperty};
 
-use super::{note, set};
+use super::{Form, set, tick_of};
 use crate::cues;
 use crate::strings::{self, settings as words};
+use crate::times;
 use crate::ui::actions;
+use crate::ui::controls::{self, Button, Size, Tab};
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme;
 use crate::ui::window::View;
 
+/// The page's measures: the gap between its parts, the list's height and rows, the reset row's
+/// gap, and the editor under them: its label column, fields and row step, its middle and right
+/// columns, and the room under the notes.
+const GAP: f32 = 8.0;
+const LIST_HEIGHT: f32 = 132.0;
+const ROW: f32 = 22.0;
+const ROW_INSET: f32 = 10.0;
+const TABS_X: f32 = 4.0;
+const LABEL_RIGHT: f32 = 68.0;
+const FIELD_X: f32 = 74.0;
+const FIELD_WIDTH: f32 = 80.0;
+const STEP: f32 = 32.0;
+const CONTINUE_WIDTH: f32 = 124.0;
+const MIDDLE_X: f32 = 206.0;
+const NAME_X: f32 = 230.0;
+const RIGHT_WIDTH: f32 = 118.0;
+const RIGHT_GAP: f32 = 8.0;
+const SWATCH_WIDTH: f32 = 40.0;
+const NOTES_LEAST: f32 = 48.0;
+const UNDER_NOTES: f32 = 29.0;
+const TABS_GAP: f32 = 13.0;
+const LAST_TICK: f32 = 6.5;
+const TICK_STEP: f32 = 18.25;
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
-    note(ui, view, words::TEMPLATES_NOTE);
+    let look = view.look;
     let workspace = view.doc.store.workspace();
     let kinds = actions::toolbox(&workspace.settings.toolbox_order);
-    let chosen = view.win.settings.template.unwrap_or("audio");
-    ui.horizontal_top(|ui| {
-        // Two columns, so every type is in sight beside the form.
-        Grid::new("template kinds").num_columns(2).show(ui, |ui| {
+    let chosen = view.win.settings.template.unwrap_or("group");
+    let stored = workspace.settings.cue_templates.contains_key(chosen);
+    let page = ui.max_rect();
+    let width = ui.available_width();
+    let mut form = Form::new(ui);
+
+    let font = controls::font(Size::Regular);
+    let h = form.words(
+        ui,
+        0.0,
+        width,
+        words::TEMPLATES_NOTE,
+        font.clone(),
+        look.label,
+    );
+    form.y += h + GAP;
+
+    // Every type, one to a row, in a bordered list.
+    let top = page.top() + form.y;
+    let list = Rect::from_min_size(pos2(page.left(), top), vec2(width, LIST_HEIGHT));
+    super::list_border(ui, list);
+    let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
+    ScrollArea::vertical()
+        .id_salt("template kinds")
+        .auto_shrink(false)
+        .show(&mut inner, |ui| {
+            let left = ui.max_rect().left();
+            let right = ui.max_rect().right();
+            let mut y = ui.max_rect().top();
             for (at, kind) in kinds.iter().enumerate() {
-                let custom = workspace.settings.cue_templates.contains_key(*kind);
-                let name = if custom {
-                    format!("{} *", strings::kind(kind))
+                let rect = Rect::from_min_max(pos2(left, y), pos2(right, y + ROW));
+                let response = ui.allocate_rect(rect, Sense::click());
+                let picked = *kind == chosen;
+                let name = strings::kind(kind);
+                response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, name));
+                let fill = if picked {
+                    look.accent
+                } else if at % 2 == 1 {
+                    controls::tone(&look, 0.03)
                 } else {
-                    strings::kind(kind).to_owned()
+                    Color32::TRANSPARENT
                 };
-                if ui.selectable_label(*kind == chosen, name).clicked() {
+                ui.painter().rect_filled(rect, 0, fill);
+                let colour = if picked { Color32::WHITE } else { look.label };
+                let text =
+                    Rect::from_min_max(pos2(left + ROW_INSET, y), pos2(right - 6.0, y + ROW));
+                let mut cell = super::part(ui, text, ui.clip_rect());
+                cell.add_space((ROW - Size::Regular.line()) / 2.0);
+                controls::label(
+                    &mut cell,
+                    name,
+                    font.clone(),
+                    colour,
+                    Some(text.width().max(0.0)),
+                );
+                if response.clicked() {
                     view.win.settings.template = Some(kind);
                 }
-                if at % 2 == 1 {
-                    ui.end_row();
-                }
+                y += ROW;
             }
+            ui.allocate_rect(
+                Rect::from_min_max(pos2(left, top), pos2(right, y)),
+                Sense::hover(),
+            );
         });
-        ui.separator();
-        ui.vertical(|ui| form(ui, view, chosen));
-    });
+    form.y += LIST_HEIGHT + GAP;
+
+    // Reset Template, and why it was refused.
+    let reset = Button::new(words::TEMPLATE_RESET);
+    let reset_size = reset.fitting(ui);
+    let mut cell = form.cell(ui, 0.0, reset_size.x, reset_size.y);
+    let can_reset = stored && !view.doc.show_mode();
+    let clicked = cell.add_enabled_ui(can_reset, |ui| reset.show(ui)).inner;
+    if clicked.on_hover_text(words::TEMPLATE_RESET_TIP).clicked() {
+        set(
+            view,
+            Command::SetCueTemplate {
+                kind: chosen.to_owned(),
+                template: None,
+            },
+        );
+    }
+    form.y += reset_size.y + TABS_GAP;
+
+    // The editor, under its tab.
+    let mut cell = form.cell(ui, TABS_X, width - TABS_X, controls::TAB_HEIGHT);
+    let tabs = [Tab {
+        title: words::TEMPLATE_BASICS,
+        marked: false,
+    }];
+    controls::tab_strip(&mut cell, "template tabs", &tabs, Some(0));
+    form.y += controls::TAB_HEIGHT + GAP;
+    let bottom = ui.clip_rect().bottom() - UNDER_NOTES;
+    let locked = view.doc.show_mode();
+    let edits = ui
+        .add_enabled_ui(!locked, |ui| {
+            editor(ui, view, &mut form, chosen, width, bottom)
+        })
+        .inner;
+    send(view, chosen, edits);
+    form.right = width;
+    form.end(ui);
 }
 
-fn form(ui: &mut Ui, view: &mut View<'_>, kind: &'static str) {
-    let doc = view.doc;
-    let workspace = doc.store.workspace();
-    let Some(template) = workspace.settings.cue_templates.get(kind) else {
-        ui.label(words::TEMPLATE_BUILT_IN);
-        if ui.button(words::CUSTOMISE).clicked() {
-            let network = workspace.network_patches.first().map(|p| p.id);
-            if let Some(mut cue) = cues::new_cue(kind, workspace, network) {
-                cue.number = None;
-                cue.triggers.hotkey = None;
-                cue.triggers.hotkey_enabled = false;
-                set(
-                    view,
-                    Command::SetCueTemplate {
-                        kind: kind.to_owned(),
-                        template: Some(Box::new(cue)),
-                    },
-                );
-            }
-        }
-        return;
-    };
+/// The template a type has: its own, or the one openLab makes, which an edit stores first.
+fn template_of(view: &View<'_>, kind: &str) -> Option<(Cue, bool)> {
+    let workspace = view.doc.store.workspace();
+    if let Some(template) = workspace.settings.cue_templates.get(kind) {
+        return Some((template.clone(), true));
+    }
+    let network = workspace.network_patches.first().map(|p| p.id);
+    let mut cue = cues::new_cue(kind, workspace, network)?;
+    cue.number = None;
+    cue.triggers.hotkey = None;
+    cue.triggers.hotkey_enabled = false;
+    Some((cue, false))
+}
+
+/// The Basics of the type's template, as the inspector lays them out: times and Continue at the
+/// left, the name, target and notes in the middle, colour and the ticks at the right. The
+/// changes made.
+fn editor(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    form: &mut Form,
+    kind: &'static str,
+    width: f32,
+    bottom: f32,
+) -> Vec<CueProperty> {
+    let look = view.look;
     let mut edits = Vec::new();
-    Grid::new(("template", kind)).num_columns(2).show(ui, |ui| {
-        ui.label(words::T_NAME);
-        let state = &mut view.win.settings;
-        if let Some(value) = super::text(ui, state, words::T_NAME, &template.name, 200.0) {
-            edits.push(CueProperty::Name { value });
-        }
-        ui.end_row();
-        ui.label(words::T_PRE_WAIT);
-        if let Some(value) = super::number(
-            ui,
-            view,
-            words::T_PRE_WAIT,
-            template.pre_wait,
-            0.0..=86_400.0,
-            60.0,
-        ) {
-            edits.push(CueProperty::PreWait { value });
-        }
-        ui.end_row();
-        if let Some(duration) = duration(template) {
-            ui.label(words::T_DURATION);
-            if let Some(value) =
-                super::number(ui, view, words::T_DURATION, duration, 0.0..=86_400.0, 60.0)
-            {
-                edits.push(CueProperty::Duration { value });
-            }
-            ui.end_row();
-        }
-        ui.label(words::T_POST_WAIT);
-        if let Some(value) = super::number(
-            ui,
-            view,
-            words::T_POST_WAIT,
-            template.post_wait,
-            0.0..=86_400.0,
-            60.0,
-        ) {
-            edits.push(CueProperty::PostWait { value });
-        }
-        ui.end_row();
-        ui.label(strings::CONTINUE);
-        let mut mode = template.continue_mode;
-        ComboBox::from_id_salt(("template continue", kind))
-            .selected_text(strings::continue_mode(mode))
-            .show_ui(ui, |ui| {
-                for value in [
-                    ContinueMode::DoNotContinue,
-                    ContinueMode::AutoContinue,
-                    ContinueMode::AutoFollow,
-                ] {
-                    ui.selectable_value(&mut mode, value, strings::continue_mode(value));
-                }
-            });
-        if mode != template.continue_mode {
-            edits.push(CueProperty::ContinueMode { value: mode });
-        }
-        ui.end_row();
-        ui.label(words::T_COLOUR);
-        let mut colour = template.color;
-        ComboBox::from_id_salt(("template colour", kind))
-            .selected_text(strings::colour(colour))
-            .show_ui(ui, |ui| {
-                for value in CueColor::ALL {
-                    ui.selectable_value(&mut colour, value, strings::colour(value));
-                }
-            });
-        if colour != template.color {
-            edits.push(CueProperty::Color { value: colour });
-        }
-        ui.end_row();
-    });
-    for (now, name, make) in [
+    let Some((template, _)) = template_of(view, kind) else {
+        return edits;
+    };
+    let small = controls::font(Size::Small);
+    let top = form.y;
+    let field_h = Size::Regular.field_height();
+
+    // Times at the left, each label right-aligned against its field.
+    let length = duration(&template);
+    let rows: [(&str, Option<String>, Option<fn(f64) -> CueProperty>); 4] = [
         (
-            template.armed,
-            words::T_ARMED,
-            armed as fn(bool) -> CueProperty,
+            strings::NUMBER,
+            Some(words::TEMPLATE_NO_NUMBER.to_owned()),
+            None,
         ),
-        (template.flagged, words::T_FLAGGED, flagged),
-        (template.auto_load, words::T_AUTO_LOAD, auto_load),
-    ] {
-        let mut value = now;
-        if ui.checkbox(&mut value, name).changed() {
-            edits.push(make(value));
+        (
+            strings::DURATION,
+            Some(times::precise(length.unwrap_or(0.0))),
+            length.map(|_| duration_property as fn(f64) -> CueProperty),
+        ),
+        (
+            strings::PRE_WAIT,
+            Some(times::precise(template.pre_wait)),
+            Some(pre_wait as fn(f64) -> CueProperty),
+        ),
+        (
+            strings::POST_WAIT,
+            Some(times::precise(template.post_wait)),
+            Some(post_wait as fn(f64) -> CueProperty),
+        ),
+    ];
+    for (at, (name, shown, make)) in rows.into_iter().enumerate() {
+        form.y = top + at as f32 * STEP;
+        left_label(ui, form, name, field_h, small.clone(), look.label);
+        let mut cell = form.cell(ui, FIELD_X, FIELD_WIDTH, field_h);
+        let typed = cell
+            .add_enabled_ui(make.is_some(), |ui| {
+                super::field(
+                    ui,
+                    &mut view.win.settings,
+                    &words::template_field(name),
+                    shown.as_deref().unwrap_or_default(),
+                    FIELD_WIDTH,
+                    Align::Min,
+                )
+            })
+            .inner;
+        if let (Some(typed), Some(make)) = (typed, make) {
+            match times::parse(&typed) {
+                Some(value) => edits.push(make(value)),
+                None => view.win.settings.problem = Some(words::TEMPLATE_BAD_TIME.to_owned()),
+            }
         }
     }
-    ui.label(words::T_NOTES);
-    let state = &mut view.win.settings;
-    if let Some(value) = super::text(ui, state, words::T_NOTES, &template.notes, 300.0) {
+    form.y = top + 3.0 * STEP + field_h + GAP;
+    let popup_h = Size::Small.height();
+    left_label(
+        ui,
+        form,
+        strings::CONTINUE,
+        popup_h,
+        small.clone(),
+        look.label,
+    );
+    let mut cell = form.cell(ui, FIELD_X, CONTINUE_WIDTH, popup_h);
+    let now = template.continue_mode;
+    let (response, _) = controls::popup(
+        &mut cell,
+        strings::continue_mode(now),
+        Some(CONTINUE_WIDTH),
+        Size::Small,
+        false,
+        |ui| {
+            for value in [
+                ContinueMode::DoNotContinue,
+                ContinueMode::AutoContinue,
+                ContinueMode::AutoFollow,
+            ] {
+                if ui.button(strings::continue_mode(value)).clicked() && value != now {
+                    edits.push(CueProperty::ContinueMode { value });
+                }
+            }
+        },
+    );
+    let said = words::template_field(strings::CONTINUE);
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
+        info.current_text_value = Some(strings::continue_mode(now).to_owned());
+        info
+    });
+
+    // The name, the target and the notes in the middle.
+    let right_x = (width - RIGHT_WIDTH).max(NAME_X + 120.0);
+    let middle_right = right_x - RIGHT_GAP;
+    let line = (11.0_f32 * 1.19).ceil();
+    form.y = top;
+    let mut cell = form.cell(ui, MIDDLE_X, middle_right - MIDDLE_X, line);
+    controls::label(&mut cell, strings::NAME, small.clone(), look.label, None);
+    form.y = top + 16.0;
+    let icon = Rect::from_min_size(
+        form_pos(form, MIDDLE_X, (field_h - 16.0) / 2.0),
+        vec2(16.0, 16.0),
+    );
+    icons::draw(ui.painter(), icon, Icon::Kind(kind), look.label_dim);
+    let mut cell = form.cell(ui, NAME_X, middle_right - NAME_X, field_h);
+    let shown = if template.name.is_empty() {
+        strings::kind(kind).to_owned()
+    } else {
+        template.name.clone()
+    };
+    let name = words::template_field(strings::NAME);
+    if let Some(value) = super::text(
+        &mut cell,
+        &mut view.win.settings,
+        &name,
+        &shown,
+        middle_right - NAME_X,
+    ) && value != shown
+    {
+        edits.push(CueProperty::Name { value });
+    }
+    form.y = top + 16.0 + field_h + 8.0;
+    let mut cell = form.cell(ui, MIDDLE_X, middle_right - MIDDLE_X, line);
+    controls::label(&mut cell, strings::TARGET, small.clone(), look.label, None);
+    form.y += line + 2.0;
+    if !template.kind.has_target() {
+        let mut cell = form.cell(ui, MIDDLE_X, middle_right - MIDDLE_X, Size::Regular.line());
+        let font = controls::font(Size::Regular);
+        controls::label(&mut cell, words::TEMPLATE_NO_TARGET, font, look.label, None);
+    }
+    form.y += Size::Regular.line() + 14.0;
+    let mut cell = form.cell(ui, MIDDLE_X, middle_right - MIDDLE_X, line);
+    controls::label(&mut cell, strings::NOTES, small.clone(), look.label, None);
+    form.y += line + 4.0;
+    let notes_top = form_pos(form, 0.0, 0.0).y;
+    let notes_bottom = bottom.max(notes_top + NOTES_LEAST);
+    let notes = Rect::from_min_max(
+        pos2(form_pos(form, MIDDLE_X, 0.0).x, notes_top),
+        pos2(form_pos(form, middle_right, 0.0).x, notes_bottom),
+    );
+    if let Some(value) = notes_box(ui, view, notes, &template.notes) {
         edits.push(CueProperty::Notes {
             value,
             runs: Vec::new(),
         });
     }
-    for property in edits {
-        set(
-            view,
-            Command::SetCueTemplateProperty {
+
+    // Colour and Flagged at the top right; the ticks at the foot of the notes.
+    form.y = top;
+    let mut cell = form.cell(ui, right_x, RIGHT_WIDTH, line);
+    controls::label(&mut cell, strings::COLOUR, small.clone(), look.label, None);
+    form.y = top + 16.0;
+    let mut cell = form.cell(ui, right_x, SWATCH_WIDTH, popup_h);
+    if let Some(value) = colour(&mut cell, template.color) {
+        edits.push(CueProperty::Color { value });
+    }
+    form.y = top + 16.0 + popup_h + 6.0;
+    tick(
+        ui,
+        form,
+        right_x,
+        strings::FLAGGED,
+        template.flagged,
+        &mut edits,
+        flagged,
+    );
+    let ticks: [(&str, bool, fn(bool) -> CueProperty); 3] = [
+        (words::TEMPLATE_LOAD_AHEAD, template.auto_load, auto_load),
+        (strings::ARMED, template.armed, armed),
+        (
+            words::TEMPLATE_SKIP_DISARMED,
+            template.skip_if_disarmed,
+            skip_disarmed,
+        ),
+    ];
+    let foot = notes_bottom - form.origin.y;
+    for (at, (name, now, make)) in ticks.into_iter().enumerate() {
+        let centre = foot - LAST_TICK - (2 - at) as f32 * TICK_STEP;
+        form.y = centre - 7.0;
+        tick(ui, form, right_x, name, now, &mut edits, make);
+    }
+    form.y = foot + GAP;
+    edits
+}
+
+/// The page position `x` in and `down` below the form's current row.
+fn form_pos(form: &Form, x: f32, down: f32) -> eframe::egui::Pos2 {
+    form.origin + vec2(x, form.y + down)
+}
+
+/// A label right-aligned against the left column's fields, centred on a row `height` high.
+fn left_label(
+    ui: &mut Ui,
+    form: &mut Form,
+    text: &str,
+    height: f32,
+    font: FontId,
+    colour: Color32,
+) {
+    let line = (font.size * 1.19).ceil();
+    let width = controls::text_width(ui, text, Size::Small).ceil() + 2.0 * controls::LABEL_INSET;
+    let top = form.y;
+    form.y += (height - line) / 2.0;
+    let mut cell = form.cell(ui, LABEL_RIGHT - width, width, line);
+    controls::label(&mut cell, text, font, colour, None);
+    form.y = top;
+}
+
+/// A small check box with its title, `x` in on this row.
+fn tick(
+    ui: &mut Ui,
+    form: &mut Form,
+    x: f32,
+    text: &str,
+    now: bool,
+    edits: &mut Vec<CueProperty>,
+    make: fn(bool) -> CueProperty,
+) {
+    let mut cell = form.cell(ui, x, RIGHT_WIDTH, 14.0);
+    if controls::check(&mut cell, tick_of(now), text, Size::Small).clicked() {
+        edits.push(make(!now));
+    }
+}
+
+/// The colour pop-up: the chosen colour's dot and the chevrons; a colour chosen from its menu.
+fn colour(ui: &mut Ui, now: CueColor) -> Option<CueColor> {
+    let mut chosen = None;
+    let (response, _) = controls::popup(ui, "", Some(SWATCH_WIDTH), Size::Small, false, |ui| {
+        for value in CueColor::ALL {
+            if ui.button(strings::colour(value)).clicked() && value != now {
+                chosen = Some(value);
+            }
+        }
+    });
+    let said = words::template_field(strings::COLOUR);
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
+        info.current_text_value = Some(strings::colour(now).to_owned());
+        info
+    });
+    let look = theme::Look::from(&*ui);
+    let centre = pos2(response.rect.left() + 10.0, response.rect.center().y);
+    let line = eframe::egui::Stroke::new(1.0, look.label_dim);
+    match theme::cue_colour(now) {
+        Some(fill) => ui.painter().circle(centre, 5.5, fill, line),
+        None => ui.painter().circle_stroke(centre, 5.5, line),
+    };
+    chosen
+}
+
+/// The notes in a bordered box filling `rect`: the text typed, once typing ends.
+fn notes_box(ui: &mut Ui, view: &mut View<'_>, rect: Rect, now: &str) -> Option<String> {
+    super::list_border(ui, rect);
+    let mut cell = super::part(ui, rect.shrink(4.0), ui.clip_rect());
+    let name = words::template_field(strings::NOTES);
+    let id = cell.make_persistent_id(&name);
+    let state = &mut view.win.settings;
+    let mut text = match &state.draft {
+        Some((d, text)) if *d == id => text.clone(),
+        _ => now.to_owned(),
+    };
+    let look = view.look;
+    let response = cell.add_sized(
+        rect.shrink(4.0).size(),
+        eframe::egui::TextEdit::multiline(&mut text)
+            .id(id)
+            .frame(eframe::egui::Frame::NONE)
+            .font(controls::font(Size::Regular))
+            .text_color(look.label)
+            .margin(eframe::egui::Vec2::ZERO),
+    );
+    super::named(&response, &name, &text);
+    if response.has_focus() || response.changed() {
+        state.draft = Some((id, text));
+    }
+    if response.lost_focus()
+        && let Some((_, text)) = state.draft.take_if(|(d, _)| *d == id)
+    {
+        return (text != now).then_some(text);
+    }
+    None
+}
+
+/// Sends the edits: to the stored template, or, the first time, the template openLab makes
+/// with the edits, so the type has one of its own from then on.
+fn send(view: &mut View<'_>, kind: &str, edits: Vec<CueProperty>) {
+    if edits.is_empty() {
+        return;
+    }
+    let Some((template, stored)) = template_of(view, kind) else {
+        return;
+    };
+    let mut commands = Vec::new();
+    if !stored {
+        commands.push(Command::SetCueTemplate {
+            kind: kind.to_owned(),
+            template: Some(Box::new(template)),
+        });
+    }
+    commands.extend(
+        edits
+            .into_iter()
+            .map(|property| Command::SetCueTemplateProperty {
                 kind: kind.to_owned(),
                 property,
-            },
-        );
+            }),
+    );
+    match commands.len() {
+        1 => {
+            if let Some(command) = commands.pop() {
+                set(view, command);
+            }
+        }
+        _ => set(view, Command::Transaction { commands }),
     }
-    ui.add_space(8.0);
-    if ui.add(Button::new(words::TEMPLATE_RESET)).clicked() {
-        set(
-            view,
-            Command::SetCueTemplate {
-                kind: kind.to_owned(),
-                template: None,
-            },
-        );
-    }
+}
+
+fn pre_wait(value: f64) -> CueProperty {
+    CueProperty::PreWait { value }
+}
+
+fn post_wait(value: f64) -> CueProperty {
+    CueProperty::PostWait { value }
+}
+
+fn duration_property(value: f64) -> CueProperty {
+    CueProperty::Duration { value }
+}
+
+fn skip_disarmed(value: bool) -> CueProperty {
+    CueProperty::SkipIfDisarmed { value }
 }
 
 fn armed(value: bool) -> CueProperty {
