@@ -3,7 +3,6 @@
 //! The cue list, drawn as the macOS app's outline: one row per cue, only those in view, so its
 //! cost does not grow with the show.
 
-use crate::ui::theme::semibold;
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, Role,
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
@@ -472,14 +471,21 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect, columns: &Columns) 
     let look = view.look;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, look.window);
-    let font = semibold(11.0);
+    // AppKit's header cell, 11 points in the label colour as a cell draws it, as the rows'
+    // (TimeHeaderCell.swift:70). Its titles carry the ink of the regular weight on a light list
+    // and of the semibold on a dark one, measured against the Mac's.
+    let font = if look.dark {
+        crate::ui::theme::semibold(11.0)
+    } else {
+        egui::FontId::proportional(11.0)
+    };
     // The text sits a point above the middle: the line under the header is part of it.
     let y = rect.center().y - 1.0;
     let title = |span: (f32, f32), s: &str, inset: f32| -> f32 {
-        let galley = painter.layout_no_wrap(s.to_owned(), font.clone(), look.label);
+        let galley = painter.layout_no_wrap(s.to_owned(), font.clone(), look.text);
         let width = galley.size().x;
         let room = Rect::from_x_y_ranges(span.0..=(span.1 - BETWEEN / 2.0), (y - 8.0)..=(y + 8.0));
-        clipped(&painter, room, inset, s, &font, look.label);
+        clipped(&painter, room, inset, s, &font, look.text);
         span.0 + inset + width
     };
     title(columns.number, strings::NUMBER, HEADER_IN);
