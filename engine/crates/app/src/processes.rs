@@ -210,14 +210,22 @@ fn detach(command: &mut Command) {
     command.process_group(0);
 }
 
+/// A marker that is there but cannot be looked at or opened (a sharing violation from antivirus
+/// or backup software on Windows, its rights changed) says nothing of the engine: it is taken for
+/// a live one, since one taken for gone is an alarm that the show stopped while it may play on,
+/// and another engine started (which the live one's lock refuses). Only a missing marker, or one
+/// the lock can be taken on, is a run that is over.
 fn is_locked(path: &Path) -> bool {
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-        return false;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
     }
-    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
-        return false;
-    };
-    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => matches!(file.try_lock(), Err(TryLockError::WouldBlock)),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 #[cfg(test)]
@@ -271,4 +279,38 @@ mod tests {
         drop(held);
         assert!(!is_locked(&path));
     }
+
+    /// A marker that is there but cannot be opened (another program holds it, or its rights
+    /// changed) cannot say the engine is gone: it is taken for a live one, never as a reason to
+    /// tell the operator the show stopped and start another engine.
+    #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "making a file unopenable here needs Unix permissions"
+    )]
+    fn a_marker_that_cannot_be_opened_is_a_live_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("running-1.json");
+        let held = fs::File::create(&path).unwrap();
+        held.lock().unwrap();
+        unopenable(&path);
+        assert!(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .is_err()
+        );
+        assert!(is_locked(&path));
+    }
+
+    #[cfg(unix)]
+    fn unopenable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    /// The test is ignored here; run anyway, the file stays openable and it fails.
+    #[cfg(not(unix))]
+    fn unopenable(_: &Path) {}
 }

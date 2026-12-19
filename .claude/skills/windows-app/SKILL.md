@@ -27,6 +27,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 ## Layers
 - `session.rs`: the sockets, token and reconnect, on a thread of its own; `supervisor.rs` (pure) with `processes.rs` finds, starts, watches and replaces the engine from that thread.
   - A live engine (its run marker locked) that this app did not start is never ended, however it fails to answer: after 3 failed attempts in a row (no `welcome`, or refused, reset or closed: the engine closes connections over its handshake places, which any local program can hold) it is `Alarm::NotResponding` and the app keeps trying. The one engine ended is one started here that no connection reached and that missed its start deadline.
+  - An engine lives while its run marker is locked (`processes.rs`); a marker that is there but cannot be opened (antivirus or backup software holding it) is taken for a live engine, never as a stop.
 - `client.rs`: one app connection and one per workspace; requests give a `Call` to poll. `reattach.rs` takes workspaces up again after a new engine or a new app.
 - `store.rs`: a workspace as the snapshot and changes build it. Pure; a change costs what it touches. `cues.rs`, `rows.rs`, `times.rs` and `ui/transport.rs` are pure rules over it.
 - `ui/`: reads the store and pushes `Do`s (`ui/window.rs`); `ui/perform.rs` carries them out after the frame. A view never touches the client.
