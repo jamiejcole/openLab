@@ -12,6 +12,7 @@ Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connect
 - A slow, stuck or hostile client costs only itself: bounded queue per client, fan-out never waits, a stalled write times out.
 - A client never sees state go back in time: a snapshot is never overtaken by a later broadcast; a stale snapshot is followed by a fresh one, never dropped.
 - A lagged client is resynced, not closed.
+- Every snapshot fits one frame: the engine keeps each workspace within `MAX_WORKSPACE_WEIGHT` (skill `edit-commands`, its size limits), so no accepted workspace is one an app cannot connect to.
 - A pre-auth peer cannot make the engine buffer large data (16 KiB cap before `hello`).
 - A frame that cannot be read does not close the connection (32 in a row do).
 - Every refusal is counted and logged at a bounded rate, so a UI that cannot connect can be diagnosed.

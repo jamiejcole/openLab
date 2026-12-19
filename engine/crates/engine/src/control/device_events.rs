@@ -948,16 +948,15 @@ impl DocCx<'_> {
                 continue;
             }
             let name = &output.name;
-            list.push(WireWarning::Notice {
-                code: "audio_dropouts".to_owned(),
-                message: format!(
-                    "audio device \"{name}\" dropped out {count} time(s): gaps in its sound"
-                ),
-                cue: None,
-                device: Some(name.clone()),
-                patch: None,
-                count: Some(count),
-            });
+            let mut dropouts = device_notice(
+                "audio_dropouts",
+                format!("audio device \"{name}\" dropped out {count} time(s): gaps in its sound"),
+                name,
+            );
+            if let WireWarning::Notice { count: c, .. } = &mut dropouts {
+                *c = Some(count);
+            }
+            list.push(dropouts);
         }
         let ws_id = self.doc.model.ws().id;
         for patch in &self.doc.model.ws().patches {

@@ -507,6 +507,7 @@ fn run_with(
     if let Some(vd) = virtual_device {
         say(&format!("audio: the virtual device ({:?})", vd.mode()));
         config.clock = vd.epoch_clock();
+        config.autosave_clock = vd.autosave_clock();
         if vd.mode() == VirtualMode::Stepped {
             // Stepped time starts at a known UTC instant; its local time is that, whatever
             // zone the machine running the tests is in.

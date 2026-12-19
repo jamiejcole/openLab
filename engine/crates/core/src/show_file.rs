@@ -15,6 +15,10 @@ pub const FORMAT_VERSION: u32 = 9;
 /// Larger inputs are refused before parsing.
 pub const MAX_SHOW_FILE_BYTES: usize = 64 * 1024 * 1024;
 
+// A workspace within its weight has a compact show file within the limit, with room for its
+// envelope and the longest show path an autosave names.
+const _: () = assert!(crate::weight::MAX_WORKSPACE_WEIGHT + 1024 * 1024 < MAX_SHOW_FILE_BYTES);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedShow {
     pub workspace: Workspace,
@@ -26,6 +30,13 @@ pub struct LoadedShow {
 pub enum LoadError {
     #[error("show file is {size} bytes; the limit is {limit}")]
     TooLarge { size: usize, limit: usize },
+    /// The workspace is too large for a snapshot of it to reach the app
+    /// ([`crate::MAX_WORKSPACE_WEIGHT`]).
+    #[error(
+        "the show is too large to send to the app (its weight passes {limit} bytes); \
+         its cues, notes and names hold too much"
+    )]
+    TooLargeForApp { limit: usize },
     #[error("not a valid show file: {0}")]
     Syntax(serde_json::Error),
     #[error("show file has no format_version")]
@@ -111,6 +122,21 @@ struct ShowPathProbe {
 
 /// Parses, migrates to [`FORMAT_VERSION`] and validates a show file. Never panics.
 pub fn load_show(text: &str) -> Result<LoadedShow, LoadError> {
+    let loaded = read_show(text)?;
+    // A file can hold more than one frame can carry to the app (it is pretty and its limit is
+    // larger): an app could open it but never connect to it.
+    if crate::weight::workspace_weight(&loaded.workspace, crate::weight::MAX_WORKSPACE_WEIGHT)
+        .is_none()
+    {
+        return Err(LoadError::TooLargeForApp {
+            limit: crate::weight::MAX_WORKSPACE_WEIGHT,
+        });
+    }
+    Ok(loaded)
+}
+
+/// [`load_show`] but for the weight.
+fn read_show(text: &str) -> Result<LoadedShow, LoadError> {
     if text.len() > MAX_SHOW_FILE_BYTES {
         return Err(LoadError::TooLarge {
             size: text.len(),
@@ -228,8 +254,9 @@ fn group_fades_now_relative(workspace: &Workspace) -> Vec<ValidationIssue> {
     out
 }
 
-/// Serialises a workspace: pretty-printed, fields in a fixed order, trailing newline, so equal
-/// workspaces give byte-identical files. Refuses a workspace whose file would not load back.
+/// Serialises a workspace: pretty-printed (compact when that would pass [`MAX_SHOW_FILE_BYTES`]),
+/// fields in a fixed order, trailing newline, so equal workspaces give byte-identical files.
+/// Refuses a workspace whose file would not load back.
 pub fn save_show(workspace: &Workspace) -> Result<String, SaveError> {
     show_text(workspace, None)
 }
@@ -253,8 +280,21 @@ fn show_text(workspace: &Workspace, show_path: Option<&str>) -> Result<String, S
         show_path,
         workspace,
     };
-    let mut text = serde_json::to_string_pretty(&file).map_err(SaveError::Serialize)?;
+    // Pretty, unless that would pass the file limit: deep groups and long arrays indent every
+    // line. The compact text is never longer than the workspace's weight and a little, which
+    // every workspace the engine keeps is within, so a save, autosave and backup can always be
+    // written. Counted without building it (the counter's two more bytes a line only make it
+    // choose compact sooner).
+    let pretty = crate::weight::json_len(&file, true, MAX_SHOW_FILE_BYTES - 1).is_some();
+    let mut text = if pretty {
+        serde_json::to_string_pretty(&file)
+    } else {
+        serde_json::to_string(&file)
+    }
+    .map_err(SaveError::Serialize)?;
     text.push('\n');
+    // Checked as its open checks it, the weight too: a save never writes a file that will not
+    // open.
     load_show(&text).map_err(SaveError::WouldNotLoad)?;
     Ok(text)
 }

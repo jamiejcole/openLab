@@ -230,8 +230,8 @@ pub struct ControlConfig {
     /// Where backups, autosaves and the settings file live. `None`: nothing can be saved
     /// (saves answer `io`), autosave and recovery are off.
     pub app_dirs: Option<AppDirs>,
-    /// Wall-clock milliseconds for backup names, autosave pacing and wall-clock triggers
-    /// (tests inject one).
+    /// Wall-clock milliseconds for backup names, times written to files and wall-clock
+    /// triggers (tests inject one). Never for measuring how long something took: it can step.
     pub clock: EpochClock,
     /// The computer's time zone, for wall-clock triggers: the host sets the system's; tests
     /// and the offline driver have UTC or one of their own.
@@ -263,9 +263,13 @@ pub struct ControlConfig {
     pub waveform_timeout: Duration,
     /// The clock `probe_timeout` is measured on (tests inject one that only moves when told).
     pub probe_clock: media::ProbeClock,
-    /// The monotonic clock the save watchdog measures `doc_timeout` on (a wall-clock step must
-    /// not fail a save or postpone the watchdog; tests inject one).
+    /// The monotonic clock the save and read watchdogs measure `doc_timeout` on (a wall-clock
+    /// step must not fail a save or a read, or postpone a watchdog; tests inject one).
     pub stall_clock: media::ProbeClock,
+    /// The monotonic clock autosaves are paced by: a wall clock stepped back must not stop
+    /// them, nor one stepped forward bring one early. The system's; a stepped virtual device
+    /// sets its own time; tests inject one.
+    pub autosave_clock: media::ProbeClock,
     /// Which volume a media path is on, for probe scheduling (tests inject one; the media
     /// watch's `bucket_of` by default).
     pub probe_volume: Option<fn(&std::path::Path) -> String>,
@@ -348,6 +352,7 @@ impl ControlConfig {
             waveform_timeout: waveform_reader::WAVEFORM_TIMEOUT,
             probe_clock: media::ProbeClock::system(),
             stall_clock: media::ProbeClock::system(),
+            autosave_clock: media::ProbeClock::system(),
             probe_volume: None,
             show_log: crate::diag::ShowLog::default(),
             status: None,
@@ -594,6 +599,9 @@ struct Doc {
     /// The workspace and its cue engine: an edit of the workspace always reaches the engine.
     model: DocModel,
     history: History,
+    /// An upper bound on how much of a snapshot frame the workspace takes: an edit that would
+    /// take it past what one frame carries is refused (`History::execute_within`).
+    weight: openlab_core::Weight,
     media: MediaCatalog,
     /// Network cues' output and the look-ups of their hosts (CT-30, PB-10, NFR-07).
     net: NetOut,
@@ -722,10 +730,12 @@ impl Control {
             control.eng.config.preload_budget,
         );
         let engine = CueEngine::new(control.eng.engine_config(id)?);
+        let weight = openlab_core::Weight::of(&ws);
         let doc = Doc::new(
             &control.eng,
             id,
             DocModel::new(ws, engine),
+            weight,
             show_path,
             media,
         );
@@ -1347,6 +1357,7 @@ impl Doc {
         eng: &Engine,
         id: DocId,
         model: DocModel,
+        weight: openlab_core::Weight,
         show_path: Option<PathBuf>,
         media: MediaCatalog,
     ) -> Self {
@@ -1362,6 +1373,7 @@ impl Doc {
             id,
             model,
             history: History::new(),
+            weight,
             media,
             net,
             events: Vec::new(),
@@ -1608,26 +1620,12 @@ fn refused(id: openlab_core::protocol::RequestId, e: &CommandError) -> ServerMes
 }
 
 fn notice(code: &str, message: String, cue: Option<CueId>) -> WireWarning {
-    WireWarning::Notice {
-        patch: None,
-        code: code.to_owned(),
-        message,
-        cue,
-        device: None,
-        count: None,
-    }
+    WireWarning::notice(code, message, cue)
 }
 
 /// A notice about the audio device named `device`.
 fn device_notice(code: &str, message: String, device: &str) -> WireWarning {
-    WireWarning::Notice {
-        patch: None,
-        code: code.to_owned(),
-        message,
-        cue: None,
-        device: Some(device.to_owned()),
-        count: None,
-    }
+    WireWarning::device_notice(code, message, device)
 }
 
 fn request_name(r: &Request) -> &'static str {

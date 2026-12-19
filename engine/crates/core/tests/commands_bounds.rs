@@ -635,3 +635,88 @@ fn cue_levels_reach_128_outputs_and_no_more_on_every_path_that_makes_a_cue() {
         assert_refused(&w, command);
     }
 }
+
+/// Memos holding 60 KiB of notes each, `n` of them.
+fn heavy(n: u128) -> Workspace {
+    workspace(
+        (1..=n)
+            .map(|k| Cue {
+                notes: "n".repeat(60 * 1024),
+                ..cue(k, CueKind::Memo)
+            })
+            .collect(),
+    )
+}
+
+/// An edit that would take the workspace over the weight a snapshot frame carries is refused
+/// with `WorkspaceTooLarge`; workspace, undo and redo stay as they were, and the kept weight too.
+#[test]
+fn an_edit_past_the_workspace_weight_is_refused_and_changes_nothing() {
+    let mut ws = heavy(495);
+    ws.cue_lists[0].cues.push(cue(1000, CueKind::Memo));
+    let room = |ws: &Workspace| MAX_WORKSPACE_WEIGHT - workspace_weight(ws, usize::MAX).unwrap();
+    // Filled until less room is left than one cue's notes may hold.
+    let mut k = 2000;
+    while room(&ws) >= 64 * 1024 {
+        ws.cue_lists[0].cues.push(Cue {
+            notes: "n".repeat(60 * 1024),
+            ..cue(k, CueKind::Memo)
+        });
+        k += 1;
+    }
+    let room = room(&ws);
+    let mut history = History::new();
+    let mut weight = Weight::of(&ws);
+    let set = |n: usize| Command::SetCueProperty {
+        id: cue_id(1000),
+        property: CueProperty::Notes {
+            value: "x".repeat(n),
+            runs: Vec::new(),
+        },
+    };
+    assert!(room > 1024 && room < 64 * 1024, "room {room}");
+    history
+        .execute_within(&mut ws, set(1), None, &mut weight)
+        .unwrap();
+    history.step_within(&mut ws, true, &mut weight).unwrap();
+    let before = ws.clone();
+    let kept = weight;
+    assert!(matches!(
+        history.execute_within(&mut ws, set(room + 1), None, &mut weight),
+        Err(CommandError::WorkspaceTooLarge { .. })
+    ));
+    assert_eq!(ws, before);
+    assert_eq!(weight, kept);
+    assert!(history.can_redo(), "the redo step stays");
+    assert!(!history.can_undo());
+    // One that fits is taken.
+    history
+        .execute_within(&mut ws, set(room / 2), None, &mut weight)
+        .unwrap();
+}
+
+/// A workspace already over the weight (installed so): an edit that adds nothing (a delete) is
+/// taken, so it can be made smaller; an undo that would take it back over is refused and its
+/// step stays to be undone later.
+#[test]
+fn over_the_weight_a_delete_is_taken_and_an_undo_back_over_is_refused() {
+    let mut ws = heavy(540);
+    let mut history = History::new();
+    let mut weight = Weight::of(&ws);
+    assert!(weight.bound() > MAX_WORKSPACE_WEIGHT);
+    history
+        .execute_within(
+            &mut ws,
+            Command::RemoveCue { id: cue_id(1) },
+            None,
+            &mut weight,
+        )
+        .unwrap();
+    let after_delete = ws.clone();
+    assert!(matches!(
+        history.step_within(&mut ws, true, &mut weight),
+        Err(CommandError::WorkspaceTooLarge { .. })
+    ));
+    assert_eq!(ws, after_delete);
+    assert!(history.can_undo() && !history.can_redo());
+}

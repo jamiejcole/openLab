@@ -6,6 +6,7 @@
 use crate::command::{Command, CommandError, CueProperty, Inverse};
 use crate::model::Workspace;
 use crate::step_name::{StepName, step_name};
+use crate::weight::Weight;
 
 /// The undo and redo stacks. Each entry is the command that reverses one step, so redo needs no
 /// memory of the original command.
@@ -56,6 +57,36 @@ impl History {
         command: Command,
         key: Option<&str>,
     ) -> Result<bool, CommandError> {
+        self.execute_checked(workspace, command, key, |_| Ok(()))
+    }
+
+    /// As [`execute_coalescing`](Self::execute_coalescing), refused with
+    /// [`CommandError::WorkspaceTooLarge`] (nothing changes, neither workspace nor history) if
+    /// it would take the workspace over [`crate::MAX_WORKSPACE_WEIGHT`]; `weight` is the
+    /// document's and follows the edit.
+    pub fn execute_within(
+        &mut self,
+        workspace: &mut Workspace,
+        command: Command,
+        key: Option<&str>,
+        weight: &mut Weight,
+    ) -> Result<bool, CommandError> {
+        let footprint = command.footprint();
+        let before = Weight::before(workspace, &footprint);
+        self.execute_checked(workspace, command, key, |ws| {
+            weight.after(ws, &footprint, &before)
+        })
+    }
+
+    /// Applies `command`, then `check`s the workspace: refused, it is put back as it was and
+    /// nothing is recorded.
+    fn execute_checked(
+        &mut self,
+        workspace: &mut Workspace,
+        command: Command,
+        key: Option<&str>,
+        check: impl FnOnce(&Workspace) -> Result<(), CommandError>,
+    ) -> Result<bool, CommandError> {
         let name = step_name(&command, workspace);
         let view_aid = command.is_view_aid();
         let inverse = workspace
@@ -64,6 +95,19 @@ impl History {
         if is_empty_transaction(&inverse) {
             // Not an edit: an open gesture stays open.
             return Ok(false);
+        }
+        if let Err(refused) = check(workspace) {
+            return Err(match workspace.apply_restoring(inverse) {
+                Ok(_) => refused,
+                Err(rollback) => {
+                    self.clear();
+                    CommandError::RollbackFailed {
+                        index: 0,
+                        source: Box::new(refused),
+                        rollback: Box::new(rollback),
+                    }
+                }
+            });
         }
         if view_aid {
             // Saved with the show but no editing step: undo and redo, and an open gesture, stay as
@@ -103,6 +147,53 @@ impl History {
     pub fn redo(&mut self, workspace: &mut Workspace) -> Result<bool, CommandError> {
         self.open = None;
         step(&mut self.redo, &mut self.undo, workspace).inspect_err(|e| self.drop_if_stale(e))
+    }
+
+    /// As [`undo`](Self::undo) (`undo`) or [`redo`](Self::redo), refused as
+    /// [`execute_within`](Self::execute_within) is: the step stays where it was.
+    pub fn step_within(
+        &mut self,
+        workspace: &mut Workspace,
+        undo: bool,
+        weight: &mut Weight,
+    ) -> Result<bool, CommandError> {
+        let next = if undo {
+            self.undo.last()
+        } else {
+            self.redo.last()
+        };
+        let Some(footprint) = next.map(|s| s.command.footprint()) else {
+            return Ok(false);
+        };
+        let before = Weight::before(workspace, &footprint);
+        self.open = None;
+        let (from, to) = if undo {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        if !step(from, to, workspace).inspect_err(|e| self.drop_if_stale(e))? {
+            return Ok(false);
+        }
+        let Err(refused) = weight.after(workspace, &footprint, &before) else {
+            return Ok(true);
+        };
+        let (from, to) = if undo {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        match step(to, from, workspace) {
+            Ok(_) => Err(refused),
+            Err(rollback) => {
+                self.clear();
+                Err(CommandError::RollbackFailed {
+                    index: 0,
+                    source: Box::new(refused),
+                    rollback: Box::new(rollback),
+                })
+            }
+        }
     }
 
     /// The command the next [`undo`](Self::undo) applies: its [`footprint`](Command::footprint)

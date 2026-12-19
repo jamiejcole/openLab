@@ -137,6 +137,44 @@ fn only_audible_damage_is_listed_as_a_warning() {
     );
 }
 
+/// Sixty files too large to preload (a budget that holds one): the Warnings list names the
+/// first fifty and says how many more there are, so it does not grow with the show.
+#[test]
+fn notices_about_many_media_files_list_fifty_and_count_the_rest() {
+    let cues: Vec<_> = (1..=60)
+        .map(|n| {
+            let mut c = audio(n, &wav(&dc(1000, 0.25)), 0);
+            if let CueKind::Audio { preload, .. } = &mut c.kind {
+                *preload = true;
+            }
+            c
+        })
+        .collect();
+    let ws = workspace(cues);
+    let mut config = config(&ws);
+    config.preload_budget = 4000;
+    let mut s = show_with(ws, config);
+    s.run(BLOCK);
+    let doc = s.control().doc_ids()[0];
+    let over: Vec<String> = (s.control().doc(doc).unwrap().warnings().iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } if code == "preload_over_budget" => {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        over.len(),
+        openlab_core::MAX_NOTICES_OF_A_KIND + 1,
+        "{over:?}"
+    );
+    assert_eq!(
+        over.last().map(String::as_str),
+        Some("9 more file(s) do not fit the preload memory budget and are streamed")
+    );
+}
+
 #[test]
 fn a_stream_that_fails_breaks_its_cue_with_stream_failed() {
     let path = wav(&dc(2000, 0.5));

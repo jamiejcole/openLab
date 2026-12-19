@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use openlab_audio::VoiceId;
 use openlab_core::protocol::{
     CueMeter, OutputMeter, PatchLiveLevel, PatchLiveLevels, ProgressItem, RuntimeChange,
-    ServerMessage, WaitProgress, WireWait, WorkspaceInfo,
+    ServerMessage, WaitProgress, WireWait, WireWarning, WorkspaceInfo,
 };
-use openlab_core::{Input, SampleTime, Timer, db_to_gain};
+use openlab_core::{Input, MAX_NOTICES_OF_A_KIND, SampleTime, Timer, db_to_gain};
 
 use super::voices::Effects;
 use super::{Control, DocCx, DocId, Engine, Listed, LoadedPoint, MeterRound, REPORT_HZ, notice};
@@ -495,33 +495,51 @@ impl DocCx<'_> {
     /// cue engine and clients what they changed.
     pub(super) fn refresh_warnings(&mut self) {
         let mut list = self.doc.file.notices.clone();
+        // A notice a file: at most MAX_NOTICES_OF_A_KIND of each, then how many more, so the
+        // list a snapshot carries does not grow with the show.
         let mut damaged: Vec<(&str, usize)> = self.doc.media.damaged().collect();
         damaged.sort_unstable();
-        for (path, n) in damaged {
+        let more = damaged.len().saturating_sub(MAX_NOTICES_OF_A_KIND);
+        for (path, n) in damaged.into_iter().take(MAX_NOTICES_OF_A_KIND) {
             list.push(notice(
                 "damaged_media",
                 format!("{path} is damaged ({n} part(s)): it plays with gaps or ends early"),
                 None,
             ));
         }
+        more_files(&mut list, "damaged_media", more, "are damaged too");
         let mut over: Vec<&str> = self.doc.media.over_budget().collect();
         over.sort_unstable();
-        for path in over {
+        let more = over.len().saturating_sub(MAX_NOTICES_OF_A_KIND);
+        for path in over.into_iter().take(MAX_NOTICES_OF_A_KIND) {
             list.push(notice(
                 "preload_over_budget",
                 format!("{path} does not fit the preload memory budget and is streamed"),
                 None,
             ));
         }
+        more_files(
+            &mut list,
+            "preload_over_budget",
+            more,
+            "do not fit the preload memory budget and are streamed",
+        );
         let mut failed: Vec<&str> = self.doc.media.preload_failed().collect();
         failed.sort_unstable();
-        for path in failed {
+        let more = failed.len().saturating_sub(MAX_NOTICES_OF_A_KIND);
+        for path in failed.into_iter().take(MAX_NOTICES_OF_A_KIND) {
             list.push(notice(
                 "preload_failed",
                 format!("{path} could not be loaded into memory and is streamed"),
                 None,
             ));
         }
+        more_files(
+            &mut list,
+            "preload_failed",
+            more,
+            "could not be loaded into memory and are streamed",
+        );
         // Cues whose slices cannot be played are broken cues (`slices_unplayable`, below), not
         // workspace notices.
         self.doc
@@ -603,5 +621,12 @@ impl DocCx<'_> {
                 now,
             );
         }
+    }
+}
+
+/// The notice that `more` files beyond those listed are as they are (`what`).
+fn more_files(list: &mut Vec<WireWarning>, code: &str, more: usize, what: &str) {
+    if more > 0 {
+        list.push(notice(code, format!("{more} more file(s) {what}"), None));
     }
 }

@@ -16,6 +16,63 @@ use crate::cue_engine::{
 use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
 
+/// The most a reason, device name or font name in a cue's problem takes as JSON (escapes
+/// counted, quotes not): longer text is cut ([`cut_text`]), so what a snapshot says about each
+/// cue is bounded (`MAX_WORKSPACE_WEIGHT`).
+pub const MAX_PROBLEM_TEXT: usize = 256;
+
+/// As [`MAX_PROBLEM_TEXT`], for a notice's message and device name ([`WireWarning::notice`]).
+pub const MAX_NOTICE_TEXT: usize = 1024;
+
+/// The most sound tracks of a movie a Video cue's lengths list ([`CueMediaDuration`]).
+pub const MAX_AUDIO_TRACKS: usize = 16;
+
+/// What `c` takes in a JSON string.
+fn escaped_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if u32::from(c) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// `text` as sent: whole when it takes at most `limit` bytes as JSON (escapes counted, quotes
+/// not), else its longest start that does with an ellipsis after it.
+pub fn cut_text(text: &str, limit: usize) -> String {
+    cut_string(text.to_owned(), limit)
+}
+
+/// [`cut_text`] of text already owned (kept as it is when it fits).
+fn cut_string(mut text: String, limit: usize) -> String {
+    let whole = text
+        .chars()
+        .fold(0usize, |n, c| n.saturating_add(escaped_len(c)));
+    if whole <= limit {
+        return text;
+    }
+    const MORE: char = '\u{2026}';
+    let room = limit.saturating_sub(MORE.len_utf8());
+    let mut used = 0usize;
+    let mut end = 0;
+    for (at, c) in text.char_indices() {
+        used = used.saturating_add(escaped_len(c));
+        if used > room {
+            break;
+        }
+        end = at + c.len_utf8();
+    }
+    // `end` follows a character, so this always cuts.
+    if text.is_char_boundary(end) {
+        text.truncate(end);
+    }
+    text.push(MORE);
+    text
+}
+
+fn problem_text(text: &str) -> String {
+    cut_text(text, MAX_PROBLEM_TEXT)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WireCueState {
@@ -256,7 +313,7 @@ impl From<&CueProblem> for WireProblem {
             },
             CueProblem::MediaUnsupported { media, reason } => Self::MediaUnsupported {
                 media: media.clone(),
-                reason: reason.clone(),
+                reason: problem_text(reason),
             },
             CueProblem::NoPatch => Self::NoPatch,
             CueProblem::NoChannel => Self::NoChannel,
@@ -267,38 +324,53 @@ impl From<&CueProblem> for WireProblem {
             CueProblem::PatchMissing { patch } => Self::PatchMissing { patch: *patch },
             CueProblem::DeviceUnavailable { patch, resolution } => Self::DeviceUnavailable {
                 patch: *patch,
-                resolution: resolution.into(),
+                resolution: problem_resolution(resolution),
             },
             CueProblem::NetworkPatchMissing { patch } => {
                 Self::NetworkPatchMissing { patch: *patch }
             }
             CueProblem::NetworkHostInvalid { patch, reason } => Self::NetworkHostInvalid {
                 patch: *patch,
-                reason: reason.clone(),
+                reason: problem_text(reason),
             },
             CueProblem::NetworkMessageInvalid { reason } => Self::NetworkMessageInvalid {
-                reason: reason.clone(),
+                reason: problem_text(reason),
             },
             CueProblem::MidiPatchUnset => Self::MidiPatchUnset,
             CueProblem::MidiPatchMissing { patch } => Self::MidiPatchMissing { patch: *patch },
             CueProblem::MidiDeviceMissing { patch, device } => Self::MidiDeviceMissing {
                 patch: *patch,
-                device: device.clone(),
+                device: device.as_deref().map(problem_text),
             },
             CueProblem::MidiSysexInvalid { problem } => {
                 Self::MidiSysexInvalid { problem: *problem }
             }
             CueProblem::SlicesUnplayable { reason } => Self::SlicesUnplayable {
-                reason: reason.clone(),
+                reason: problem_text(reason),
             },
             CueProblem::NothingPlays => Self::NothingPlays,
             CueProblem::StartedBroken => Self::StartedBroken,
-            CueProblem::MissingFont { font } => Self::MissingFont { font: font.clone() },
+            CueProblem::MissingFont { font } => Self::MissingFont {
+                font: problem_text(font),
+            },
             CueProblem::InvalidSize => Self::InvalidSize,
             CueProblem::NoStage => Self::NoStage,
             CueProblem::StageMissing { stage } => Self::StageMissing { stage: *stage },
         }
     }
+}
+
+/// A patch's resolution as a cue's problem says it: its device name cut ([`MAX_PROBLEM_TEXT`]).
+/// A patch that plays (`mapped`) is never a problem, so its channel list is never sent here.
+fn problem_resolution(resolution: &PatchResolution) -> WireResolution {
+    let mut wire = WireResolution::from(resolution);
+    if let WireResolution::Mapped { device, .. }
+    | WireResolution::DeviceMissing { device, .. }
+    | WireResolution::ChannelsMissing { device, .. } = &mut wire
+    {
+        *device = problem_text(device);
+    }
+    wire
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +505,28 @@ pub enum WireWarning {
 }
 
 impl WireWarning {
+    /// A notice from the binary, about `cue` when given; its message is cut to
+    /// [`MAX_NOTICE_TEXT`], so the notices a snapshot lists are bounded.
+    pub fn notice(code: &str, message: String, cue: Option<CueId>) -> Self {
+        Self::Notice {
+            code: code.to_owned(),
+            message: cut_string(message, MAX_NOTICE_TEXT),
+            cue,
+            device: None,
+            patch: None,
+            count: None,
+        }
+    }
+
+    /// A notice about the audio device named `device`, its name cut as the message is.
+    pub fn device_notice(code: &str, message: String, device: &str) -> Self {
+        let mut notice = Self::notice(code, message, None);
+        if let Self::Notice { device: d, .. } = &mut notice {
+            *d = Some(cut_text(device, MAX_NOTICE_TEXT));
+        }
+        notice
+    }
+
     /// `rate` is the device sample rate, to turn a late start in samples into time.
     pub fn from_engine(warning: &EngineWarning, rate: NonZeroU32) -> Self {
         match warning {
