@@ -267,8 +267,19 @@ fn is_held(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Held by every test that starts a process and every test that takes a lock back just
+    /// after letting it go: a process started from this test binary holds a copy of every file
+    /// open in it until it runs its program, and with it any lock on one.
+    pub(crate) static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(crate) fn no_starts() -> std::sync::MutexGuard<'static, ()> {
+        STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// On Windows the shipping engine is told to start this very program again after a crash;
     /// elsewhere it is told nothing.
@@ -376,6 +387,7 @@ mod tests {
         ignore = "making a file unopenable here needs Unix permissions"
     )]
     fn a_marker_left_unopenable_by_an_unclean_end_starts_an_engine() {
+        let _starts = no_starts();
         use crate::supervisor::{Alarm, CannotStart, Notice, Supervisor};
         let (dir, processes) = unopenable_marker(4242);
         let lock = dir.path().join("openLab").join("engine.lock");
@@ -405,6 +417,7 @@ mod tests {
         ignore = "making a file unopenable here needs Unix permissions"
     )]
     fn a_marker_that_cannot_be_opened_is_gone_while_this_runs_own_engine_holds_the_lock() {
+        let _starts = no_starts();
         let (dir, mut processes) = unopenable_marker(4242);
         let lock = dir.path().join("openLab").join("engine.lock");
         let held = fs::File::create(&lock).unwrap();
