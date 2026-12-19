@@ -535,12 +535,41 @@ pub struct DeviceShow {
 impl DeviceShow {
     /// A show of `ws` playing on the first of `devices` (the primary); a patch mapped to
     /// another listed device opens it too.
-    pub fn new(ws: Workspace, devices: Vec<ListedDevice>, mut config: ControlConfig) -> Self {
+    pub fn new(ws: Workspace, devices: Vec<ListedDevice>, config: ControlConfig) -> Self {
+        Self::start(ws, devices, config, false)
+    }
+
+    /// A show of `ws` on an engine started with no output device, as the host starts one when
+    /// none is listed: `devices` are listed (none, or none at the show's rate), and the primary
+    /// opens the first device the engine can play on once one is plugged in; `primary` is the
+    /// id of the one the test expects (what the single-stream calls act on). Its mixer has as
+    /// many outputs as openLab allows, as the host's has.
+    pub fn without_device(
+        ws: Workspace,
+        devices: Vec<ListedDevice>,
+        config: ControlConfig,
+        primary: &str,
+    ) -> Self {
+        let mut show = Self::start(ws, devices, config, true);
+        primary.clone_into(&mut show.fake.state.lock().unwrap().primary);
+        primary.clone_into(&mut show.primary);
+        show
+    }
+
+    fn start(
+        ws: Workspace,
+        devices: Vec<ListedDevice>,
+        mut config: ControlConfig,
+        waiting: bool,
+    ) -> Self {
         // As many patch matrices as the engine hands out slots.
         let mut mixer = mixer_config();
         mixer.patches = mixer.patches.max(config.mixer_patches);
         // The primary's mixer is the one configured, if a test gives one.
-        let mixer = *config.output_mixer.get_or_insert(mixer);
+        let mut mixer = *config.output_mixer.get_or_insert(mixer);
+        if waiting {
+            mixer.output_channels = openlab_audio::MAX_OUTPUT_CHANNELS;
+        }
         let fake = Fake::new(devices.clone());
         let (ctl, mixer) = Mixer::new(mixer).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
@@ -559,21 +588,22 @@ impl DeviceShow {
         };
         let probe_wait_steps = WAIT_STEPS
             .max(u32::try_from(config.probe_timeout.as_millis() / 20).unwrap_or(u32::MAX));
-        let primary = devices[0].id.clone();
-        let request = OpenRequest {
-            device_id: Some(primary.clone()),
-            buffer_frames: Some(u32::try_from(BLOCK).unwrap()),
+        let buffer = Some(u32::try_from(BLOCK).unwrap());
+        let layer = Box::new(FakeLayer(Arc::clone(&fake)));
+        let (primary, device) = if waiting {
+            let device =
+                devices::start_waiting(layer, mixer, buffer, devices, inbox_tx.clone(), clock);
+            (String::new(), device)
+        } else {
+            let primary = devices[0].id.clone();
+            let request = OpenRequest {
+                device_id: Some(primary.clone()),
+                buffer_frames: buffer,
+            };
+            let device = devices::start(layer, mixer, request, devices, inbox_tx.clone(), clock);
+            (primary, device)
         };
-        let device = devices::start(
-            Box::new(FakeLayer(Arc::clone(&fake))),
-            mixer,
-            request,
-            devices,
-            inbox_tx.clone(),
-            clock,
-        )
-        .unwrap()
-        .with_sleep_clock(sleep_clock);
+        let device = device.unwrap().with_sleep_clock(sleep_clock);
         let (out_tx, outbound) = outbound_channel(4096);
         let control = Control::new(
             ws,
