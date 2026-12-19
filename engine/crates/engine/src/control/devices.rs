@@ -403,6 +403,7 @@ pub fn start_with_timeout(
         jobs: jobs_tx,
         lists: Some(lists_tx),
         opened: true,
+        wide: false,
         reconfiguring: false,
         parked: false,
         resuming: false,
@@ -420,6 +421,88 @@ pub fn start_with_timeout(
         stream: Stream::Up,
         info,
         outage: None,
+        attempts: 0,
+        up_since: now,
+        stuck: None,
+        alloc_base: 0,
+        spare: Some(spare),
+    })
+}
+
+/// Starts the device threads with no device to open: none is listed, or none can be used. The
+/// device is down and opens nothing until the engine names one ([`Device::aim`]); then it opens
+/// as a device coming back does, with the reopen backoff on a failure. Until its first open it
+/// has never played ([`Device::has_opened`]). `mixer` is as wide as openLab allows, so a device
+/// with fewer channels drops none the show was opened with ([`Device::is_wide`]).
+pub fn start_waiting(
+    layer: Box<dyn DeviceLayer>,
+    mixer: Mixer,
+    buffer_frames: Option<u32>,
+    listed: Vec<ListedDevice>,
+    inbox: Sender<Inbox>,
+    wall: WallClock,
+) -> Result<Device, StartError> {
+    let (jobs_tx, jobs) = crossbeam_channel::unbounded();
+    let (lists_tx, lists) = crossbeam_channel::unbounded::<()>();
+    let mut lister = layer.lister();
+    let spare = layer.another();
+    let list_inbox = inbox.clone();
+    thread::Builder::new()
+        .name("openlab-device".into())
+        .spawn(move || worker(layer, &jobs, &inbox, None, 0))
+        .map_err(StartError::Thread)?;
+    thread::Builder::new()
+        .name("openlab-device-list".into())
+        .spawn(move || {
+            while lists.recv().is_ok() {
+                let listed = catch_unwind(AssertUnwindSafe(|| lister.list()))
+                    .unwrap_or_else(|_| Err(panicked("list")));
+                if list_inbox
+                    .send(Inbox::Device(0, DeviceAnswer::Listed(listed)))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .map_err(StartError::Thread)?;
+    let now = wall();
+    let sleep_clock = system_sleep_clock();
+    let info = StreamInfo {
+        device_id: String::new(),
+        name: String::new(),
+        channels: 0,
+        outputs_dropped: false,
+        block_frames: buffer_frames,
+        sample_rate: 0,
+        monitor: DeviceMonitor::idle(),
+    };
+    Ok(Device {
+        key: 0,
+        jobs: jobs_tx,
+        lists: Some(lists_tx),
+        opened: false,
+        wide: true,
+        reconfiguring: false,
+        parked: false,
+        resuming: false,
+        wall,
+        in_flight: VecDeque::new(),
+        listing: None,
+        list_stuck: false,
+        listed,
+        next_list: now,
+        missing_reads: 0,
+        callbacks_at_list: 0,
+        stall: Stall::new(&info, now, sleep_clock()),
+        sleep_clock,
+        request: OpenRequest {
+            device_id: None,
+            buffer_frames,
+        },
+        stream: Stream::Down(Box::new(mixer)),
+        info,
+        outage: Some(Outage { next_try: now }),
         attempts: 0,
         up_since: now,
         stuck: None,
@@ -468,6 +551,7 @@ fn spawn(
         jobs: jobs_tx,
         lists: None,
         opened: false,
+        wide: false,
         reconfiguring: false,
         parked: false,
         resuming: false,
@@ -746,6 +830,9 @@ pub struct Device {
     lists: Option<Sender<()>>,
     /// The stream has been up at least once.
     opened: bool,
+    /// Started with no device ([`start_waiting`]): its mixer has as many outputs as openLab
+    /// allows, so a device with fewer drops none the show was opened with.
+    wide: bool,
     /// The stream was closed to be opened again at once at another buffer size.
     reconfiguring: bool,
     /// Closed because nothing plays on it any more ([`Device::park`]): not watched, not
@@ -838,6 +925,42 @@ impl Device {
     /// first open answers).
     pub fn has_opened(&self) -> bool {
         self.opened
+    }
+
+    /// Started with no device ([`start_waiting`]): its mixer is as wide as openLab allows.
+    pub fn is_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// The device a stream would open (`None`: started with no device and none named yet).
+    pub fn target(&self) -> Option<&str> {
+        self.request.device_id.as_deref()
+    }
+
+    /// Names the device to open, for a device started with no device ([`start_waiting`]) that
+    /// has not opened yet: it is tried at once, then with the reopen backoff while it fails.
+    /// Ignored once the stream has opened (it is bound to its device), or while an open or
+    /// close is under way (the next call can name it). Returns whether it was taken.
+    pub fn aim(&mut self, device_id: &str, name: &str, buffer_frames: u32) -> bool {
+        if self.opened || !matches!(self.stream, Stream::Down(_)) {
+            return false;
+        }
+        // The same device again keeps its backoff.
+        if self.request.device_id.as_deref() == Some(device_id) {
+            return true;
+        }
+        self.attempts = 0;
+        self.request = OpenRequest {
+            device_id: Some(device_id.to_owned()),
+            buffer_frames: Some(buffer_frames),
+        };
+        device_id.clone_into(&mut self.info.device_id);
+        name.clone_into(&mut self.info.name);
+        self.info.block_frames = Some(buffer_frames);
+        if let Some(o) = &mut self.outage {
+            o.next_try = o.next_try.min((self.wall)());
+        }
+        true
     }
 
     /// The frames per callback the device is asked for.
@@ -1014,6 +1137,7 @@ impl Device {
         if let Some(o) = &self.outage
             && now >= o.next_try
             && matches!(self.stream, Stream::Down(_))
+            && self.request.device_id.is_some()
         {
             self.reopen();
         }

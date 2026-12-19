@@ -1033,6 +1033,16 @@ impl Engine {
         self.outputs.rendered()
     }
 
+    /// The engine started with no output device and its primary has not played since
+    /// ([`devices::start_waiting`]).
+    fn no_device_yet(&self) -> bool {
+        self.outputs
+            .primary()
+            .backend
+            .device()
+            .is_some_and(|d| !d.has_opened())
+    }
+
     /// The devices patches resolve against, from the outputs that play. The offline driver
     /// renders every configured device's patches into its one mixer.
     fn refresh_playable(&mut self) {
