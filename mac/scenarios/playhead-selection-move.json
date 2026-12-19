@@ -1,0 +1,30 @@
+{
+  "about": "The playhead and selection moving together row by row, by click and by Up and Down: each step redraws only the row the playhead left and the row it reached. Shows the playhead mark, the standby in the masthead, the row colours, a flagged row, a disarmed row, a broken row and a running cue as the playhead passes over and leaves them.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1300, "height": 820},
+  "steps": [
+    {"select": "2.1"},
+    {"click": "inspector-armed"},
+    {"select": "1"},
+    {"shot": "playhead-on-first"},
+    {"key": "space"},
+    {"advance": 0.5},
+    {"shot": "after-go-first-running"},
+    {"key": "up"},
+    {"shot": "up-onto-running-cue"},
+    {"key": "down"},
+    {"key": "down"},
+    {"shot": "down-onto-group"},
+    {"key": "down"},
+    {"shot": "down-onto-disarmed"},
+    {"key": "down"},
+    {"shot": "down-onto-flagged"},
+    {"key": "down"},
+    {"shot": "down-onto-broken"},
+    {"key": "up"},
+    {"shot": "up-off-broken"},
+    {"select": "1"},
+    {"shot": "click-back-to-running"}
+  ]
+}

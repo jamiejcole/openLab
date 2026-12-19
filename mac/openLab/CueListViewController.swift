@@ -1431,7 +1431,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             takeSuccessor(after: deletes)
             onModelApplied?()
         case .runtime(let cues, let heads):
-            refresh(cues.union(heads))
+            refresh(cues)
+            refillInPlace(heads.subtracting(cues))
             if !heads.isEmpty { playheadChanged() }
         case .progress(let ids):
             // A Wait cue's post-wait counts with its action.
@@ -1697,6 +1698,25 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let all = outlineView.tableColumns
         let wanted = columns.map { ids in IndexSet(all.indices.filter { ids.contains(all[$0].identifier.rawValue) }) }
         outlineView.reloadData(forRowIndexes: rows, columnIndexes: wanted ?? IndexSet(all.indices))
+    }
+
+    /// Draws the rows of `ids` again by filling the cells they already have, as a selection's playhead move
+    /// does for the two rows it touches. A row reload would rebuild the window's key-view loop and lay the
+    /// row out again for each row, which took about a third of a Down's time on a long list; a row with no
+    /// cells made yet is filled when the table asks for them. A playhead move changes no time, so the
+    /// columns' hour width is left alone.
+    private func refillInPlace(_ ids: Set<ModelID>) {
+        for id in ids {
+            guard let node = nodes[id] else { continue }
+            let row = outlineView.row(forItem: node)
+            guard row >= 0 else { continue }
+            configureRow(node, row: row)
+            for (index, column) in outlineView.tableColumns.enumerated() {
+                guard let cell = outlineView.view(atColumn: index, row: row, makeIfNecessary: false) as? CueCell
+                else { continue }
+                fill(cell, column: column.identifier.rawValue, node: node)
+            }
+        }
     }
 
     private func configureRow(_ node: CueNode, row: Int? = nil) {

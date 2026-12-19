@@ -725,13 +725,27 @@ final class CueListTests: XCTestCase {
         XCTAssertTrue(h.vc.isPlayheadRow(H.fade))
         let row = try XCTUnwrap(h.spy.rowView(atRow: 1, makeIfNecessary: true) as? CueRowView)
         XCTAssertTrue(row.isPlayhead)
-        XCTAssertEqual(try XCTUnwrap(h.cell("status", H.fade)).images[0].accessibilityLabel(), loc("cue.playhead"))
+        let fadeStatus = try XCTUnwrap(h.cell("status", H.fade))
+        XCTAssertEqual(fadeStatus.images[0].accessibilityLabel(), loc("cue.playhead"))
+        let introStatus = try XCTUnwrap(h.cell("status", H.intro))
+        let introName = try XCTUnwrap(h.cell("name", H.intro)).label.stringValue
+        try h.runtime(#"{"type":"cue_state","cue":"\#(H.fade)","state":"broken"}"#)
+        h.spy.resetCounts()
         try h.runtime(#"{"type":"playhead","list":"\#(H.list)","cue":"\#(H.intro)"}"#)
         XCTAssertTrue(h.vc.isPlayheadRow(H.intro))
         XCTAssertFalse(row.isPlayhead)
-        XCTAssertEqual(h.spy.rowsReloaded, 2)
+        // The two rows' cells are filled where they stand: no row reload, which would rebuild the key-view loop.
+        XCTAssertEqual(h.spy.rowsReloaded, 0)
         XCTAssertEqual(h.spy.wholeReloads, 0)
-        XCTAssertTrue(try XCTUnwrap(h.cell("status", H.fade)).images[0].isHidden)
+        XCTAssertTrue(try XCTUnwrap(h.cell("status", H.fade)) === fadeStatus, "the same cell, filled again")
+        XCTAssertTrue(fadeStatus.images[0].isHidden)
+        XCTAssertEqual(fadeStatus.images[1].accessibilityLabel(), loc("cue.state.broken"), "its state mark stays")
+        XCTAssertFalse(fadeStatus.images[4].isHidden, "and its type icon")
+        XCTAssertEqual(introStatus.images[0].accessibilityLabel(), loc("cue.playhead"))
+        XCTAssertFalse(introStatus.images[0].isHidden)
+        XCTAssertEqual(try XCTUnwrap(h.cell("name", H.intro)).label.stringValue, introName, "the other cells unchanged")
+        let introRow = try XCTUnwrap(h.spy.rowView(atRow: h.spy.row(forItem: h.vc.node(H.intro)), makeIfNecessary: true))
+        XCTAssertTrue(try XCTUnwrap(introRow as? CueRowView).isPlayhead)
     }
 
     /// Flow (#698): a closed group whose child holds the playhead shows no small playhead on its row, as QLab.
