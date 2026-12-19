@@ -1743,9 +1743,13 @@ fn assert_heard(s: &OfflineShow, at: usize, ranges: &[std::ops::Range<usize>], w
     );
     let got = frames_heard(&out, at, want.len());
     if let Some(p) = (0..want.len()).find(|&p| got[p] != want[p]) {
+        // The samples after it tell a gap (silence), a restart (frames from 0) and a blend apart.
+        let next: Vec<f32> = out[at + p..(at + p + 8).min(out.len())].to_vec();
         panic!(
-            "{what}: sample {p} is file frame {}, want {}",
-            got[p], want[p]
+            "{what}: sample {p} is file frame {}, want {}; the next samples {next:?}, stalls {}",
+            got[p],
+            want[p],
+            s.stalls()
         );
     }
 }
