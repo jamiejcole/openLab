@@ -4804,6 +4804,42 @@ fn a_re_spelling_that_would_pass_the_limit_after_an_edit_during_a_save_as_is_ref
     assert!(snapshot_sendable(&r.s));
 }
 
+/// A Save As into another folder whose re-spelled references leave the show just under the
+/// limit: the move is taken up as the writer thread prepared it, and the show is weighed as it
+/// is now, not as it was before the move: an edit that would pass the limit by what the
+/// re-spelling added is refused, and the snapshot still reaches the app.
+#[test]
+fn after_a_save_as_moves_the_show_an_edit_is_weighed_with_its_re_spelled_references() {
+    let (a, mut ws, grows) = relative_audio_cues();
+    ws.cue_lists[0].cues.push(cue(900_001, CueKind::Memo));
+    fill_to_within(&mut ws, grows + 3000);
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let mut r = rig_with(ws, Some(a_show), None);
+    r.s.settle_media();
+    let b = tempfile::tempdir().unwrap();
+    let b_show = b.path().join("copy.openlab");
+    let replies = request(
+        &mut r.s,
+        Request::SaveAs {
+            path: b_show.to_string_lossy().into_owned(),
+        },
+    );
+    ok_result(&replies);
+    let doc = r.s.control().doc_ids()[0];
+    let view = r.s.control().doc(doc).unwrap();
+    assert_eq!(view.moves_taken_up(), 1);
+    assert_ne!(media_of(view.workspace(), 1), "sfx/hit.wav");
+    // Fits the room the show had before the move, not the room it has after it.
+    let refused = command_result(&mut r.s, set_notes(900_001, "e".repeat(4000)), None)
+        .expect_err("an edit past the limit was taken");
+    assert!(
+        refused.contains("too large to send to the app"),
+        "{refused}"
+    );
+    assert!(snapshot_sendable(&r.s));
+}
+
 fn undo_redo(s: &mut OfflineShow, undo: bool) {
     let id = s.request_id();
     let message = if undo {
