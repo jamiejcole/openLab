@@ -1,0 +1,28 @@
+{
+  "about": "The cue toolbar at 800, 1040 and 1880 pt, the sidebar closed then open: the buttons share the row from GO's left edge to the notes field's right edge, ending before the sidebar.",
+  "show": "Demo",
+  "window": {"width": 800, "height": 800},
+  "appearance": "light",
+  "steps": [
+    {"advance": 0.1},
+    {"shot": "toolbar-800"},
+    {"click": "toggle-sidebar"},
+    {"advance": 0.1},
+    {"shot": "toolbar-800-sidebar"},
+    {"click": "toggle-sidebar"},
+    {"resize": [1040, 800]},
+    {"advance": 0.1},
+    {"shot": "toolbar-1040"},
+    {"click": "toggle-sidebar"},
+    {"advance": 0.1},
+    {"shot": "toolbar-1040-sidebar"},
+    {"click": "toggle-sidebar"},
+    {"resize": [1880, 800]},
+    {"advance": 0.1},
+    {"shot": "toolbar-1880"},
+    {"click": "toggle-sidebar"},
+    {"advance": 0.1},
+    {"shot": "toolbar-1880-sidebar"},
+    {"click": "toggle-sidebar"}
+  ]
+}

@@ -2780,8 +2780,15 @@ final class ScenarioShotTests: XCTestCase {
 
     /// Runs the scenario and returns its `steps.log`.
     private func runLog(of json: String) async throws -> String {
-        try await ScenarioRunner(scenario: try scenario(json), out: out).run()
-        return try String(contentsOf: out.appendingPathComponent("steps.log"), encoding: .utf8)
+        let logFile = out.appendingPathComponent("steps.log")
+        do { try await ScenarioRunner(scenario: try scenario(json), out: out).run() } catch let skip as XCTSkip {
+            throw skip
+        } catch {
+            // XCTest can name an async test's thrown error by something else entirely; the log names the step.
+            XCTFail((try? String(contentsOf: logFile, encoding: .utf8)) ?? "\(error)")
+            throw error
+        }
+        return try String(contentsOf: logFile, encoding: .utf8)
     }
 
     func testHoverReadsTheTooltipOfTheHeaderAndTheSegmentUnderThePointer() async throws {
@@ -2789,7 +2796,7 @@ final class ScenarioShotTests: XCTestCase {
             of: """
                 {"show": "Demo", "steps": [
                   {"hover": "cue-list", "header": "Duration"},
-                  {"hover": "cue-toolbar", "at": [0.06, 0.5]},
+                  {"hover": "cue-toolbar", "segment": "Audio"},
                   {"hover": "cue-toolbar", "segment": "Wait"},
                   {"hover": "cue-toolbar", "segment": "Wait", "at": [0.97, 0.5]},
                   {"hover": "cue-toolbar", "segment": "Memo", "at": [0.03, 0.5]}]}
@@ -2809,7 +2816,8 @@ final class ScenarioShotTests: XCTestCase {
     }
 
     /// The segment rectangles the runner aims at and reads tooltips by are AppKit's layout: each as wide
-    /// as the toolbar sets it, left to right, apart, inside the control; none before it is laid out.
+    /// as the toolbar sets it (within the point AppKit rounds a share of the row to), left to right, apart,
+    /// inside the control; none before it is laid out.
     func testSegmentRectsAreTheSegmentsAsLaidOut() throws {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1000, height: 60), styleMask: [.titled], backing: .buffered,
@@ -2826,7 +2834,7 @@ final class ScenarioShotTests: XCTestCase {
         let rects = try XCTUnwrap(ScenarioRunner.segmentRects(of: bar))
         XCTAssertEqual(rects.count, bar.segmentCount)
         for (i, r) in rects.enumerated() {
-            XCTAssertEqual(r.width, bar.width(forSegment: i), accuracy: 0.5, "segment \(i): \(rects)")
+            XCTAssertEqual(r.width, bar.width(forSegment: i), accuracy: 1, "segment \(i): \(rects)")
             XCTAssertTrue(bar.bounds.insetBy(dx: -1, dy: -1).contains(r), "segment \(i): \(r) in \(bar.bounds)")
             if i > 0 { XCTAssertGreaterThanOrEqual(r.minX, rects[i - 1].maxX, "segment \(i) after \(i - 1)") }
         }

@@ -1359,6 +1359,45 @@ fn a_window_made_shorter_keeps_the_selected_row_in_view() {
     assert!((s.window().scrolled - before).abs() < 0.5 || s.window().scrolled < before);
 }
 
+/// The cue toolbar runs from the GO button's left edge to the GO area's right edge, so beside an
+/// open sidebar it ends where the GO area does, and its buttons grow to share the row, as QLab's
+/// and the Mac's do: at the least, a middle and a wide window, the sidebar closed and open.
+#[test]
+fn the_cue_toolbar_fills_its_row_from_go_to_the_notes_field() {
+    use openlab_app::ui::actions::Action;
+    use openlab_app::ui::window::{DEFAULT_SIZE, MENU_BAR};
+    let mut s = workspace_at(DEFAULT_SIZE);
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+    let (first, last) = (strings::kind("group"), strings::kind("memo"));
+    for sidebar in [false, true] {
+        if sidebar {
+            s.click(strings::action(Action::ToggleSidebar));
+            assert!(s.shows(strings::NEW_LIST), "the sidebar is open");
+        }
+        for width in [800.0, 1040.0, 1880.0] {
+            resize(&mut s, eframe::egui::vec2(width, 800.0 + MENU_BAR));
+            let what = format!("{width}, sidebar {sidebar}");
+            let go = s.at(strings::action(Action::Go));
+            // The standing-by box is as wide as the notes box under it.
+            let field = s.at(strings::NOTHING_STANDING_BY);
+            let (group, memo) = (all_at(&s, first)[0], all_at(&s, last)[0]);
+            assert!((group.left() - go.left()).abs() < 0.5, "{what}: {group:?}");
+            assert!(
+                (memo.right() - field.right()).abs() < 0.5,
+                "{what}: {memo:?} {field:?}"
+            );
+            if sidebar {
+                let side = s.at(strings::NEW_LIST);
+                assert!(memo.right() < side.left(), "{what}: beside the sidebar");
+            }
+            if width > 1800.0 {
+                assert!(memo.width() > 60.0, "{what}: the buttons grow {memo:?}");
+                assert!(group.width() > 60.0, "{what}: the buttons grow {group:?}");
+            }
+        }
+    }
+}
+
 fn key_of(s: &Screen) -> openlab_app::client::DocKey {
     s.window().key
 }
@@ -2230,4 +2269,87 @@ fn paste_properties_from_a_list_window_pastes_onto_its_own_cues() {
         s.row_names().iter().any(|r| r == "3 \u{b7} cue 1")
     });
     assert!(s.row_names().iter().any(|r| r == "2 \u{b7} cue 2"));
+}
+
+/// A Video cue with a movie runs on the real stage host: it is added by dropping the movie,
+/// GO starts it and the list shows it playing with the time the engine reports (the time
+/// itself is painted, not text a test can read), the picture reaches the display (the stage
+/// host's frame count is read back), and Esc stops it and takes the picture off. Runs where
+/// the stage host is built beside the test engine (the video job); elsewhere, and where the
+/// movie's decoder is a virtual machine's hardware, it records a skip.
+#[test]
+fn a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let movie = dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, 100, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    match common::decodes_reliably(&host, &movie) {
+        Ok(true) => {}
+        Ok(false) if !common::stage_required() => {
+            return common::skip("the movie decodes in a virtual machine's hardware");
+        }
+        Ok(false) => {}
+        Err(why) => panic!("the decoder test: {why}"),
+    }
+    let mut launch = common::launch(dir.path());
+    launch
+        .arguments
+        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+
+    s.drop_files(&[movie]);
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    let id = s.window().rows.all()[0].cue;
+    assert!(matches!(
+        s.store().cue(id).unwrap().kind,
+        CueKind::Video { .. }
+    ));
+    assert_eq!(s.row_names(), ["1 \u{b7} clip.mov"]);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+
+    s.click("GO");
+    s.advance(1.0);
+    assert_eq!(s.store().state(id).state, WireCueState::Running);
+    assert!(s.store().is_playing());
+    assert!(s.shows("1 \u{b7} clip.mov, playing"));
+    let left = s.store().progress[&id]
+        .remaining
+        .expect("a movie has an end");
+    assert!(
+        s.store().progress[&id].elapsed > 0.5 && left < 3.5,
+        "{left}"
+    );
+
+    // The picture is on the display: a frame of the movie, about 25 into its second.
+    let frame = display_frame(&mut s).expect("the movie is on V1");
+    assert!((15..=35).contains(&frame), "{frame}");
+
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+    assert!(!s.store().is_playing());
+    assert!(!s.shows("1 \u{b7} clip.mov, playing"));
+    assert_eq!(display_frame(&mut s), None, "the picture left V1");
+}
+
+/// The frame number the stage host reads off what display V1 shows, if it shows a movie.
+fn display_frame(s: &mut Screen) -> Option<u16> {
+    let body = s
+        .request(openlab_core::protocol::Request::DisplayProbe {
+            display: "V1".into(),
+            points: vec![[0.5, 0.5]],
+        })
+        .unwrap();
+    match body.data {
+        Some(openlab_core::protocol::ResultData::StageProbe { frame, .. }) => frame,
+        other => panic!("{other:?}"),
+    }
 }
