@@ -41,6 +41,7 @@ const LABELS: f32 = 78.0;
 /// baselines), between a row's words and its controls, and between the controls.
 pub const ROW_GAP: f32 = 10.0;
 const LABEL_GAP: f32 = 8.0;
+const CROP_GAP: f32 = 4.0;
 pub const LINE_GAP: f32 = 4.0;
 /// The preview's colours: round the stage, the stage, its edge, the picture's edge and its
 /// anchor.
@@ -339,7 +340,9 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
     // The crop's four edges as a cross: top and bottom over and under the gap between left and
     // right, the reset beside the bottom box; its words at its left, half way down.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = LABEL_GAP;
+        // The Mac's cross stands 6 points after the word's ink (measured), closer than its rows'
+        // label gap.
+        ui.spacing_mut().item_spacing.x = CROP_GAP;
         let line = FIELD_H;
         let tall = 3.0 * line + 2.0 * 3.0;
         let (words, _) = ui.allocate_exact_size(
