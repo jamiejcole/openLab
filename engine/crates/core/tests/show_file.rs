@@ -2841,3 +2841,114 @@ fn a_show_mode_nested_too_deep_is_refused_without_a_crash() {
         assert!(!loaded.workspace.show_mode);
     }
 }
+
+/// A workspace too large for its snapshot to reach the app (560 memos of 60 KiB of notes,
+/// about 34 MiB, within the file limit) is refused by a save and an autosave as its open
+/// refuses it: no file is written that would then not open.
+#[test]
+fn a_save_never_writes_a_file_its_open_would_refuse() {
+    let mut ws = workspace((1..=560).map(|n| cue(n, CueKind::Memo)).collect());
+    for c in &mut ws.cue_lists[0].cues {
+        c.notes = "n".repeat(60 * 1024);
+    }
+    assert!(workspace_weight(&ws, MAX_WORKSPACE_WEIGHT).is_none());
+    for saved in [
+        save_show(&ws),
+        save_recovery(&ws, Some("/shows/Big.openlab")),
+    ] {
+        match saved {
+            Err(SaveError::WouldNotLoad(LoadError::TooLargeForApp { .. })) => {}
+            Err(other) => panic!("refused for {other}"),
+            Ok(text) => panic!(
+                "saved {} bytes; its open: {:?}",
+                text.len(),
+                load_show(&text).err()
+            ),
+        }
+    }
+    ws.cue_lists[0].cues.truncate(400);
+    assert!(load_show(&save_show(&ws).unwrap()).is_ok());
+}
+
+/// The length of `value` as pretty JSON, counted without building it.
+fn pretty_len(value: &impl serde::Serialize) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer_pretty(&mut count, value).unwrap();
+    count.0
+}
+
+/// `fades` Fade cues with a path of 1,000 points, inside 30 groups nested one in another: each
+/// line of a point indented some 200 spaces in a pretty file.
+fn deep_paths(fades: u128) -> Workspace {
+    let points = (0..1000)
+        .map(|n| Pair {
+            x: f64::from(n),
+            y: -f64::from(n),
+        })
+        .collect::<Vec<_>>();
+    let mut inner: Vec<Cue> = (0..fades)
+        .map(|n| {
+            let mut c = cue(10_000 + n, fade(1));
+            if let CueKind::Fade { path, .. } = &mut c.kind {
+                path.points = points.clone();
+            }
+            c
+        })
+        .collect();
+    for level in 0..30 {
+        inner = vec![cue(1_000 + level, group(inner))];
+    }
+    inner.push(cue(1, audio()));
+    workspace(inner)
+}
+
+/// A workspace well within its weight whose pretty show file would pass `MAX_SHOW_FILE_BYTES`
+/// (deep groups indent every line, and a path has a line a number) is saved compact, in one
+/// line, and loads back as it was; a save, an autosave and a backup can always be written. Its
+/// compact file is no longer than its weight and an envelope, so every workspace the engine
+/// keeps has a file that fits. A small one stays pretty.
+#[test]
+fn a_workspace_too_large_for_a_pretty_file_is_saved_compact() {
+    let ws = deep_paths(90);
+    let file_limit = MAX_SHOW_FILE_BYTES;
+    assert!(pretty_len(&ws) > file_limit, "pretty {}", pretty_len(&ws));
+    let weight = workspace_weight(&ws, MAX_WORKSPACE_WEIGHT).expect("within the weight");
+    let path = "/Shows/Deep.openlab";
+    for text in [
+        save_show(&ws).unwrap(),
+        save_recovery(&ws, Some(path)).unwrap(),
+    ] {
+        assert_eq!(text.lines().count(), 1, "compact");
+        assert!(
+            text.len() <= weight + 64 + path.len(),
+            "{} > {weight}",
+            text.len()
+        );
+        assert_eq!(load_show(&text).unwrap().workspace, ws);
+    }
+    let small = deep_paths(2);
+    let pretty = save_show(&small).unwrap();
+    assert!(pretty.lines().count() > 1000, "pretty");
+    assert_eq!(load_show(&pretty).unwrap().workspace, small);
+}
+
+/// Show Mode is kept by the engine and written by a save (and in a snapshot's copy), not
+/// edited: a workspace weighs the same either way, so a workspace at the limit saved in Show
+/// Mode still opens.
+#[test]
+fn show_mode_leaves_a_workspace_weight_as_it_is() {
+    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
+    let off = workspace_weight(&ws, usize::MAX).unwrap();
+    ws.show_mode = true;
+    assert_eq!(workspace_weight(&ws, usize::MAX).unwrap(), off);
+}

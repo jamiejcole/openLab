@@ -774,10 +774,12 @@ impl DocCx<'_> {
         let command = retarget_command(self.doc.model.ws(), &retargets);
         let footprint = command.footprint();
         let mut edit = self.doc.model.edit();
-        let result =
-            self.doc
-                .history
-                .execute_coalescing(&mut edit, command, Some(applying.key.as_str()));
+        let result = self.doc.history.execute_within(
+            &mut edit,
+            command,
+            Some(applying.key.as_str()),
+            &mut self.doc.weight,
+        );
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => self.edited(now, &footprint),

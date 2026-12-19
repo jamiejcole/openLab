@@ -64,15 +64,16 @@ use crate::persist::{
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
-const MAX_LOAD_NOTICES: usize = 50;
+const MAX_LOAD_NOTICES: usize = openlab_core::MAX_NOTICES_OF_A_KIND;
 /// Document workers abandoned while stuck in a read, at most; beyond this, requests that need
 /// to read a file are refused until one of them comes back (each stuck thread is a leaked
 /// thread, like a stuck probe worker).
 const MAX_STUCK_WORKERS: usize = 4;
 
 /// Where "now" in wall-clock milliseconds since the Unix epoch comes from: names backups and
-/// paces autosave. The loop's own time is sample time, which stands still while a device is
-/// down, so this is separate; tests inject a [`ManualClock`].
+/// dates what is written. The loop's own time is sample time, which stands still while a
+/// device is down, so this is separate; tests inject a [`ManualClock`]. It can step (NTP, a
+/// date change), so intervals are measured on the monotonic clocks of `ControlConfig`.
 #[derive(Clone)]
 pub struct EpochClock(Arc<dyn Fn() -> i64 + Send + Sync>);
 
@@ -191,6 +192,8 @@ pub struct DocParts {
     /// The workspace and a cue engine that has followed it once (its static problems and
     /// playheads worked out) ...
     model: DocModel,
+    /// The workspace's weight, counted here rather than on the control thread.
+    weight: openlab_core::Weight,
     /// The show file it came from or is bound to; `None` for an autosave restored as untitled.
     path: Option<PathBuf>,
     /// Has changes the show file lacks (restored from an autosave).
@@ -241,6 +244,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
     let mut checks = PlanChecks::default();
     checks.check_all(model.ws(), &NoProbes, config.sample_rate());
     DocParts {
+        weight: openlab_core::Weight::of(model.ws()),
         model,
         path,
         dirty,
@@ -488,8 +492,9 @@ struct PendingDoc {
     reply: ReplyTx,
     /// The show file an `open` reads: claimed while it is read, so a save-as cannot take it.
     path: Option<PathBuf>,
-    /// When the request was handed to the worker ([`ControlConfig::clock`], milliseconds).
-    started_ms: i64,
+    /// When the request was handed to the worker ([`ControlConfig::stall_clock`]: a wall-clock
+    /// step must neither fail a read early nor hold off its timeout).
+    started: Instant,
     /// Time allowed on top of the engine's read timeout: a folder walk has its own time limit,
     /// which the stall check must outwait.
     extra_ms: i64,
@@ -599,12 +604,14 @@ pub(super) struct DocFile {
     restored_done: Option<PathBuf>,
     /// The revision last handed to the autosave.
     autosaved_revision: Option<u64>,
-    dirty_since: Option<i64>,
-    last_autosave: Option<i64>,
+    /// When the workspace became dirty, was last autosaved, and (below) last changed, on
+    /// [`ControlConfig::autosave_clock`].
+    dirty_since: Option<Instant>,
+    last_autosave: Option<Instant>,
     /// The revision the next field was last set for, and when the workspace changed to it: the
     /// autosave waits for the workspace to be quiet.
     edit_seen: Option<u64>,
-    last_edit: Option<i64>,
+    last_edit: Option<Instant>,
     /// The last autosave's backup failed (said once per run of failures, as `autosave_failed`).
     backup_failed: bool,
     /// Notices about how the workspace was loaded (repairs, recovery), shown with the
@@ -1553,7 +1560,10 @@ impl DocCx<'_> {
         let command = Command::Transaction { commands };
         let footprint = command.footprint();
         let mut edit = self.doc.model.edit();
-        let result = self.doc.history.execute(&mut edit, command);
+        let result =
+            self.doc
+                .history
+                .execute_within(&mut edit, command, None, &mut self.doc.weight);
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => {
@@ -1625,7 +1635,10 @@ impl DocCx<'_> {
             }
             let footprint = command.footprint();
             let mut edit = self.doc.model.edit();
-            let result = self.doc.history.execute(&mut edit, command);
+            let result =
+                self.doc
+                    .history
+                    .execute_within(&mut edit, command, None, &mut self.doc.weight);
             edit.ended(&footprint, &result);
             match result {
                 Ok(true) => {
@@ -1999,6 +2012,8 @@ impl DocCx<'_> {
             ws.show_mode = edit.show_mode;
             let old = std::mem::replace(&mut *edit, ws);
             drop(edit);
+            // Its media references were spelled again: counted again (the move is rare).
+            self.doc.weight.measure(self.doc.model.ws());
             self.eng.docs.discard(Box::new(old));
             // The snapshot's copy is the same workspace, show mode included.
             snapshot_ws.show_mode = self.doc.model.ws().show_mode;
@@ -2026,8 +2041,15 @@ impl DocCx<'_> {
             respelled |= now_respelled;
             if let Some(command) = command {
                 // The engine is told of the whole workspace (the guard's drop): this clears
-                // history and resends every client the model anyway.
-                let result = self.doc.model.edit().apply(command);
+                // history and resends every client the model anyway. An edit made while the
+                // copy was written can leave no room for the longer spellings: then they are
+                // refused, as an edit would be, and the cues show their files missing.
+                let result = openlab_core::apply_within(
+                    &mut self.doc.model.edit(),
+                    command,
+                    &mut self.doc.weight,
+                );
+                self.doc.weight.measure(self.doc.model.ws());
                 // A failed rollback leaves some relinks applied: the model did change.
                 changed = match &result {
                     Ok(_) => true,
@@ -2150,11 +2172,11 @@ impl DocCx<'_> {
             self.doc.file.dirty_since = None;
             return;
         }
-        let now_ms = self.config_clock_ms();
-        let dirty_since = *self.doc.file.dirty_since.get_or_insert(now_ms);
+        let now = self.eng.config.autosave_clock.now();
+        let dirty_since = *self.doc.file.dirty_since.get_or_insert(now);
         if self.doc.file.edit_seen != Some(self.doc.revision) {
             self.doc.file.edit_seen = Some(self.doc.revision);
-            self.doc.file.last_edit = Some(now_ms);
+            self.doc.file.last_edit = Some(now);
         }
         if !self.doc.model.ws().settings.autosave {
             return;
@@ -2164,13 +2186,14 @@ impl DocCx<'_> {
         {
             return;
         }
-        let seconds = |ms: i64| ms as f64 / 1000.0;
+        // Seconds since the workspace became dirty: a time before it counts as that moment.
+        let seconds = |t: Instant| t.saturating_duration_since(dirty_since).as_secs_f64();
         let interval = f64::from(self.eng.config.machine.autosave_interval);
         if !autosave_due(
-            Some(seconds(dirty_since)),
+            Some(0.0),
             self.doc.file.last_autosave.map(seconds),
             self.doc.file.last_edit.map(seconds),
-            seconds(now_ms),
+            seconds(now),
             interval,
         ) {
             return;
@@ -2182,12 +2205,12 @@ impl DocCx<'_> {
             self.doc.saved_workspace(),
             self.doc.show_path.clone(),
             self.doc.revision,
-            now_ms,
+            self.config_clock_ms(),
         );
         self.doc.file.autosave = Some(rx);
         self.doc.file.autosave_path.clone_from(&self.doc.show_path);
         self.doc.file.autosaved_revision = Some(self.doc.revision);
-        self.doc.file.last_autosave = Some(now_ms);
+        self.doc.file.last_autosave = Some(now);
     }
 }
 
@@ -2237,11 +2260,14 @@ impl Engine {
     /// applied) is not stuck: the request is left to that answer, unless no answer comes for
     /// twice the timeout either (then the thread is gone).
     fn stalled(&self, pending: &PendingDoc, flags: &WorkerFlags) -> bool {
-        let elapsed = self
-            .config
-            .clock
-            .now_ms()
-            .saturating_sub(pending.started_ms);
+        let elapsed = i64::try_from(
+            self.config
+                .stall_clock
+                .now()
+                .saturating_duration_since(pending.started)
+                .as_millis(),
+        )
+        .unwrap_or(i64::MAX);
         let timeout_ms = self.docs.timeout_ms.saturating_add(pending.extra_ms);
         if elapsed < timeout_ms {
             return false;
@@ -2380,7 +2406,7 @@ impl Engine {
             id,
             reply: to.clone(),
             path: None,
-            started_ms: self.config.clock.now_ms(),
+            started: self.config.stall_clock.now(),
             extra_ms: 0,
         }
     }
@@ -2874,6 +2900,7 @@ impl Control {
         };
         let DocParts {
             mut model,
+            weight,
             path,
             mut dirty,
             notices,
@@ -2914,7 +2941,7 @@ impl Control {
         // The checks walked the workspace already, and no file has answered since: what the
         // catalog noted for them is in them.
         let _ = media.take_plan_changes();
-        let mut doc = Doc::new(&self.eng, doc_id, model, path, media);
+        let mut doc = Doc::new(&self.eng, doc_id, model, weight, path, media);
         doc.checks = checks;
         doc.show_mode = show_mode;
         doc.file.notices = notices;

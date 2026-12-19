@@ -22,16 +22,11 @@ fn notice_change(
     cue: Option<CueId>,
     count: Option<u64>,
 ) -> RuntimeChange {
-    RuntimeChange::Warning {
-        warning: WireWarning::Notice {
-            patch: None,
-            code: code.to_owned(),
-            message,
-            cue,
-            device: None,
-            count,
-        },
+    let mut warning = WireWarning::notice(code, message, cue);
+    if let WireWarning::Notice { count: c, .. } = &mut warning {
+        *c = count;
     }
+    RuntimeChange::Warning { warning }
 }
 
 impl DocCx<'_> {

@@ -6230,3 +6230,486 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
         assert!(decode_client(&one).is_err(), "{removed} as a single key");
     }
 }
+
+/// Text at its worst for its length as JSON: every character escaped as `\u0001`.
+fn worst_text(bytes: usize) -> String {
+    "\u{1}".repeat(bytes)
+}
+
+/// The longest a JSON number of these fields can be written.
+const WORST_SECONDS: f64 = -1.234_567_890_123_456_7e-300;
+
+/// The problem sets one cue of `kind` can have at once (the cue engine's `combine`), each at
+/// its longest: every variant appears in one of them.
+fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
+    let reason = worst_text(4096);
+    let device = worst_text(512);
+    let channels_missing = |patch| CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::ChannelsMissing {
+            device: device.clone(),
+            needed: u32::MAX,
+            available: u32::MAX,
+        },
+    };
+    let device_missing = |patch| CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::DeviceMissing {
+            device: device.clone(),
+        },
+    };
+    let count_mismatch = |patch| CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::OutputCountMismatch {
+            mapped: usize::MAX,
+            outputs: usize::MAX,
+        },
+    };
+    let unmapped = |patch| CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::Unmapped,
+    };
+    let target = cue_id(u128::MAX);
+    let patch = patch_id(u128::MAX);
+    let started = vec![CueProblem::StartedBroken];
+    let unsupported = CueProblem::MediaUnsupported {
+        media: media.clone(),
+        reason: reason.clone(),
+    };
+    let slices = CueProblem::SlicesUnplayable {
+        reason: reason.clone(),
+    };
+    let missing = CueProblem::MediaMissing {
+        media: media.clone(),
+    };
+    match kind {
+        CueKind::Audio { .. } => vec![
+            vec![unsupported, channels_missing(patch)],
+            vec![slices, device_missing(patch)],
+            vec![missing, CueProblem::PatchMissing { patch }],
+            vec![CueProblem::NoMedia, count_mismatch(patch)],
+            vec![CueProblem::NothingPlays, unmapped(patch)],
+            started,
+        ],
+        CueKind::Video { .. } => vec![
+            vec![
+                unsupported,
+                channels_missing(patch),
+                CueProblem::StageMissing {
+                    stage: stage_id(u128::MAX),
+                },
+            ],
+            vec![slices, device_missing(patch), CueProblem::NoStage],
+            vec![missing, CueProblem::NoPatch, CueProblem::NoStage],
+            vec![CueProblem::NoMedia, CueProblem::PatchMissing { patch }],
+            started,
+        ],
+        CueKind::Fade { .. } => vec![
+            vec![
+                CueProblem::TargetWrongKind { target },
+                CueProblem::NothingToFade,
+                CueProblem::PathTooShort,
+            ],
+            vec![
+                channels_missing(patch),
+                CueProblem::NothingToFade,
+                CueProblem::PathTooShort,
+            ],
+            vec![
+                CueProblem::TargetMissing { target },
+                CueProblem::NothingToFade,
+            ],
+            vec![CueProblem::TargetSelf, CueProblem::PathTooShort],
+            vec![CueProblem::NoTarget, CueProblem::NothingToFade],
+            vec![CueProblem::PatchMissing { patch }],
+            started,
+        ],
+        CueKind::Target { .. } => vec![
+            vec![
+                CueProblem::TargetWrongKind { target },
+                CueProblem::NewTargetWrongKind { target },
+            ],
+            vec![
+                CueProblem::TargetMissing { target },
+                CueProblem::NewTargetUnnumbered { target },
+            ],
+            vec![CueProblem::NoTarget, CueProblem::NoNewTarget],
+            vec![
+                CueProblem::TargetSelf,
+                CueProblem::NewTargetMissing { target },
+            ],
+            started,
+        ],
+        CueKind::Timecode { .. } => vec![
+            vec![
+                channels_missing(patch),
+                CueProblem::ChannelMissing {
+                    patch,
+                    channel: u16::MAX,
+                },
+            ],
+            vec![CueProblem::PatchMissing { patch }, CueProblem::NoChannel],
+            started,
+        ],
+        CueKind::Network { .. } => vec![
+            vec![
+                CueProblem::NetworkHostInvalid {
+                    patch: net_id(u128::MAX),
+                    reason: reason.clone(),
+                },
+                CueProblem::NetworkMessageInvalid {
+                    reason: reason.clone(),
+                },
+            ],
+            vec![CueProblem::NetworkPatchMissing {
+                patch: net_id(u128::MAX),
+            }],
+            started,
+        ],
+        CueKind::Midi { .. } => {
+            let midi = MidiPatchId(uuid::Uuid::from_u128(u128::MAX));
+            let sysex = CueProblem::MidiSysexInvalid {
+                problem: SysExProblem::InvalidCharacters,
+            };
+            vec![
+                vec![
+                    CueProblem::MidiDeviceMissing {
+                        patch: midi,
+                        device: Some(device.clone()),
+                    },
+                    sysex.clone(),
+                ],
+                vec![CueProblem::MidiPatchMissing { patch: midi }, sysex.clone()],
+                vec![CueProblem::MidiPatchUnset, sysex],
+                vec![CueProblem::MidiDeviceMissing {
+                    patch: midi,
+                    device: None,
+                }],
+                started,
+            ]
+        }
+        CueKind::Text { .. } => vec![
+            vec![
+                CueProblem::MissingFont {
+                    font: reason.clone(),
+                },
+                CueProblem::InvalidSize,
+                CueProblem::StageMissing {
+                    stage: stage_id(u128::MAX),
+                },
+            ],
+            vec![CueProblem::InvalidSize, CueProblem::NoStage],
+            started,
+        ],
+        CueKind::Start { .. }
+        | CueKind::Stop { .. }
+        | CueKind::Pause { .. }
+        | CueKind::Load { .. }
+        | CueKind::Reset { .. }
+        | CueKind::Devamp { .. }
+        | CueKind::GoTo { .. }
+        | CueKind::Arm { .. }
+        | CueKind::Disarm { .. } => vec![
+            vec![CueProblem::TargetWrongKind { target }],
+            vec![CueProblem::TargetMissing { target }],
+            vec![CueProblem::TargetSelf],
+            vec![CueProblem::NoTarget],
+            started,
+        ],
+        CueKind::Group { .. } | CueKind::Wait { .. } | CueKind::Memo => vec![started],
+    }
+}
+
+/// A cue's media lengths at their longest, for the kinds that have them.
+fn worst_lengths(cue: &Cue) -> Option<CueMediaDuration> {
+    let mut lengths = CueMediaDuration {
+        cue: cue.id,
+        file: Some(WORST_SECONDS),
+        trimmed: Some(WORST_SECONDS),
+        duration: Some(WORST_SECONDS),
+        channels: Some(u16::MAX),
+        picture: None,
+        audio_file: None,
+        audio_tracks: Vec::new(),
+        audio_track: None,
+    };
+    match cue.kind {
+        CueKind::Audio { .. } => {
+            lengths.audio_file = Some(AudioFileFormat {
+                codec: "pcm_float".into(),
+                channels: u16::MAX,
+                sample_rate: u32::MAX,
+            });
+        }
+        CueKind::Video { .. } => {
+            // A probe line's reason is at most 512 bytes and has no control characters.
+            lengths.picture = Some(video_probe::ProbeReport::Unsupported {
+                reason: "\"".repeat(512),
+            });
+            lengths.audio_tracks = vec![
+                AudioTrackFormat {
+                    codec: "\"\\\"\\".into(),
+                    channels: u16::MAX,
+                    sample_rate: u32::MAX,
+                };
+                16
+            ];
+            lengths.audio_track = Some(u32::MAX);
+        }
+        _ => return None,
+    }
+    Some(lengths)
+}
+
+/// The snapshot of `ws` with each of its cues in every runtime table at once, at its longest.
+fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
+    let cues: Vec<&Cue> = ws.cues().collect();
+    let ids: Vec<CueId> = cues.iter().map(|c| c.id).collect();
+    let groups: Vec<CueId> = cues
+        .iter()
+        .filter(|c| matches!(c.kind, CueKind::Group { .. }))
+        .map(|c| c.id)
+        .collect();
+    Snapshot {
+        cue_states: ids
+            .iter()
+            .map(|&cue| CueStateEntry {
+                cue,
+                state: WireCueState::PostWaiting,
+                reason: Some(WireBrokenReason::VoiceRejected),
+            })
+            .collect(),
+        problems: cues
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let sets = worst_problems(&c.kind, media);
+                CueProblems {
+                    cue: c.id,
+                    problems: sets[n % sets.len()].iter().map(WireProblem::from).collect(),
+                }
+            })
+            .collect(),
+        group_warnings: groups.clone(),
+        playheads: ws
+            .cue_lists
+            .iter()
+            .map(|l| PlayheadEntry {
+                list: l.id,
+                cue: Some(cue_id(u128::MAX)),
+            })
+            .collect(),
+        previewing: ids.clone(),
+        played: ids.clone(),
+        playlist_next: groups
+            .iter()
+            .map(|&group| PlaylistNextEntry {
+                group,
+                cue: cue_id(u128::MAX),
+            })
+            .collect(),
+        media_durations: cues.iter().filter_map(|c| worst_lengths(c)).collect(),
+        warnings: cues
+            .iter()
+            .filter(|c| matches!(c.kind, CueKind::Video { .. }))
+            .map(|c| WireWarning::Notice {
+                code: "audio_track_missing".into(),
+                message: format!(
+                    "a Video cue's file has no audio track {}; its first track plays",
+                    u32::MAX
+                ),
+                cue: Some(c.id),
+                device: None,
+                patch: None,
+                count: None,
+            })
+            .collect(),
+        workspace: ws.clone(),
+        ..snapshot()
+    }
+}
+
+fn snapshot_len(snapshot: Snapshot) -> usize {
+    encode_server(&ServerMessage::Snapshot {
+        snapshot: Box::new(snapshot),
+    })
+    .unwrap()
+    .len()
+}
+
+/// A snapshot of a workspace at its worst for its weight, kind by kind (every kind of cue the
+/// current show file has): every cue in every runtime table at once at its longest, with each
+/// problem set its kind can have (every problem variant, reasons, device and font names far
+/// longer than sent, its media reference copied in), its longest media lengths (a movie with
+/// 16 sound tracks), and a Video cue's missing-track notice. What those cues add to the
+/// snapshot is no more than what they add to the workspace's weight, so a workspace the engine
+/// accepts ([`MAX_WORKSPACE_WEIGHT`]) always has a snapshot that fits one frame.
+#[test]
+fn a_snapshot_with_every_cue_in_every_runtime_table_is_within_the_workspace_weight() {
+    let example = load_show(include_str!("../../../fixtures/show/v9-example.openlab"))
+        .unwrap()
+        .workspace;
+    let media = MediaRef::new(format!("media/{}.wav", "\"long name\" ".repeat(40)));
+    let mut kinds: Vec<Cue> = Vec::new();
+    for c in example.cues() {
+        if kinds
+            .iter()
+            .all(|k| k.kind.type_name() != c.kind.type_name())
+        {
+            kinds.push(c.clone());
+        }
+    }
+    assert_eq!(kinds.len(), 20, "every kind of cue");
+    let mut over = Vec::new();
+    for template in kinds {
+        let mut base = example.clone();
+        base.cue_lists.iter_mut().for_each(|l| l.cues.clear());
+        let mut full = base.clone();
+        full.cue_lists[0].cues = (0..24)
+            .map(|n| {
+                let mut c = Cue {
+                    id: cue_id(1000 + n),
+                    ..template.clone()
+                };
+                match &mut c.kind {
+                    CueKind::Audio { media: m, .. } | CueKind::Video { media: m, .. } => {
+                        *m = Some(media.clone());
+                    }
+                    CueKind::Group { children, .. } => children.clear(),
+                    _ => {}
+                }
+                c
+            })
+            .collect();
+        let sent = snapshot_len(worst_snapshot(&full, &media))
+            .saturating_sub(snapshot_len(worst_snapshot(&base, &media)));
+        let weight = workspace_weight(&full, usize::MAX).unwrap()
+            - workspace_weight(&base, usize::MAX).unwrap();
+        if sent > weight {
+            over.push(format!(
+                "{}: the snapshot grew {} bytes a cue, the weight {}",
+                template.kind.type_name(),
+                sent / 24,
+                weight / 24
+            ));
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+}
+
+/// A notice built as the engine builds it, at its longest: message and device name far longer
+/// than sent, about a patch and with a count.
+fn worst_notice(code: &str, patch: Option<PatchId>, device: bool) -> WireWarning {
+    let long = worst_text(8192);
+    let mut notice = if device {
+        WireWarning::device_notice(code, long.clone(), &long)
+    } else {
+        WireWarning::notice(code, long, Some(cue_id(u128::MAX)))
+    };
+    if let WireWarning::Notice {
+        patch: p, count, ..
+    } = &mut notice
+    {
+        *p = patch;
+        *count = Some(u64::MAX);
+    }
+    notice
+}
+
+/// An output patch's notices at their longest (its device unusable, its routing past the
+/// device, no mixer patch left) add no more to a snapshot than the patch adds to the weight.
+/// The notices about the workspace as a whole, as many as there can be (every kind about media
+/// files and repairs at its limit and one more, a machine of 16 output devices each with every
+/// device notice and fault, 16 stalled volumes) at their longest, with a 32 KiB document path,
+/// fit the snapshot's reserve.
+#[test]
+fn notices_at_their_longest_are_within_the_weight_and_its_reserve() {
+    let base = workspace(Vec::new());
+    let mut full = base.clone();
+    full.patches.extend((0..24).map(|n| patch(5000 + n, 1)));
+    let with_notices = |ws: &Workspace| Snapshot {
+        warnings: ws
+            .patches
+            .iter()
+            .flat_map(|p| {
+                [
+                    "patch_device_unusable",
+                    "patch_routing_beyond_device",
+                    "mixer_patches_exhausted",
+                ]
+                .map(|code| worst_notice(code, Some(p.id), true))
+            })
+            .collect(),
+        workspace: ws.clone(),
+        ..snapshot()
+    };
+    let sent = snapshot_len(with_notices(&full)) - snapshot_len(with_notices(&base));
+    let weight =
+        workspace_weight(&full, usize::MAX).unwrap() - workspace_weight(&base, usize::MAX).unwrap();
+    assert!(
+        sent <= weight,
+        "patches' notices {sent} bytes, weight {weight}"
+    );
+
+    let listed = MAX_NOTICES_OF_A_KIND + 1;
+    let mut warnings = Vec::new();
+    for code in [
+        "load_repair",
+        "damaged_media",
+        "preload_over_budget",
+        "preload_failed",
+    ] {
+        warnings.extend((0..listed).map(|_| worst_notice(code, None, false)));
+    }
+    for _ in 0..16 {
+        for code in [
+            "device_unrecoverable",
+            "device_lost",
+            "device_stalled",
+            "audio_dropouts",
+            "outputs_dropped",
+        ] {
+            warnings.push(worst_notice(code, None, true));
+        }
+        warnings
+            .extend((0..MAX_DEVICE_OUTPUTS + 2).map(|_| worst_notice("audio_fault", None, false)));
+        warnings.push(worst_notice("media_volume_not_responding", None, false));
+    }
+    for code in [
+        "device_list_stuck",
+        "media_watch_stopped",
+        "disk_behind",
+        "realtime_allocation",
+        "recovery_untitled",
+    ] {
+        warnings.push(worst_notice(code, None, false));
+    }
+    let mut empty = snapshot();
+    empty.workspace = workspace(Vec::new());
+    empty.document.path = Some("p".repeat(32 * 1024));
+    empty.warnings = warnings;
+    let sent = snapshot_len(empty);
+    assert!(
+        sent <= SNAPSHOT_RESERVE,
+        "the workspace's notices {sent} bytes, the reserve {SNAPSHOT_RESERVE}"
+    );
+}
+
+/// Text sent within its limit is whole; longer, it is cut at a character, ends with an
+/// ellipsis and, written as JSON, still takes at most the limit (escapes counted).
+#[test]
+fn text_past_its_limit_is_cut_to_it_as_json() {
+    assert_eq!(cut_text("Interface", 9), "Interface");
+    for text in [
+        "a".repeat(300),
+        "é".repeat(300),
+        "\"".repeat(300),
+        worst_text(300),
+    ] {
+        let cut = cut_text(&text, 100);
+        assert!(cut.ends_with('\u{2026}'), "{cut:?}");
+        let json = serde_json::to_string(&cut).unwrap().len() - 2;
+        assert!((95..=100).contains(&json), "{json} bytes: {cut:?}");
+        assert!(text.starts_with(cut.trim_end_matches('\u{2026}')));
+    }
+}

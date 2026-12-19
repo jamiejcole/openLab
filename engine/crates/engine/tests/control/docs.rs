@@ -50,7 +50,18 @@ impl Drop for Unblock {
 struct Rig {
     s: OfflineShow,
     env: Env,
+    /// The wall clock: backup names and the times written to files.
     clock: ManualClock,
+    /// The monotonic clock: autosave pacing and the watchdogs.
+    time: ProbeTime,
+}
+
+impl Rig {
+    /// Time passes: both clocks move on together.
+    fn advance(&self, ms: u64) {
+        self.clock.advance(i64::try_from(ms).unwrap());
+        self.time.advance(std::time::Duration::from_millis(ms));
+    }
 }
 
 fn rig_with(ws: Workspace, show_path: Option<PathBuf>, hook: Option<SaveHook>) -> Rig {
@@ -66,14 +77,18 @@ fn rig_tweak(
 ) -> Rig {
     let env = env();
     let clock = ManualClock::new(T0);
+    let time = ProbeTime::new();
     let mut c = config(&ws);
     c.app_dirs = Some(env.dirs.clone());
     c.clock = clock.clock();
+    c.stall_clock = time.clock();
+    c.autosave_clock = time.clock();
     tweak(&mut c);
     Rig {
         s: show_with(ws, c),
         env,
         clock,
+        time,
     }
 }
 
@@ -420,7 +435,7 @@ fn discarding_edits_removes_their_autosave_so_it_is_not_offered_later() {
     let path = r.env.show_path();
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     let recovery = r.env.dirs.recovery_dir();
     assert_eq!(names(&recovery).len(), 1, "autosaved");
@@ -611,7 +626,7 @@ fn a_failed_save_is_an_io_error_and_the_workspace_stays_dirty() {
 fn saving_keeps_backups_and_leaves_no_temporary_files() {
     let mut r = saved_rig(memo_ws("one", &[1]));
     for n in 0..3 {
-        r.clock.advance(1000);
+        r.advance(1000);
         rename(&mut r.s, 1, &format!("edit {n}"));
         ok_result(&request(&mut r.s, Request::Save));
     }
@@ -696,16 +711,16 @@ fn autosave_fires_on_the_workspace_interval_and_a_save_clears_it() {
     let mut r = saved_rig(ws);
     let recovery = r.env.dirs.recovery_dir();
     // Clean: nothing, however long.
-    r.clock.advance(3_600_000);
+    r.advance(3_600_000);
     r.s.settle_docs();
     assert!(names(&recovery).is_empty());
     // Dirty at t: nothing at t + 29.999 s, a file at t + 30 s.
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(29_999);
+    r.advance(29_999);
     r.s.settle_docs();
     assert!(names(&recovery).is_empty());
-    r.clock.advance(1);
+    r.advance(1);
     r.s.settle_docs();
     assert_eq!(names(&recovery).len(), 1);
     // The recovery file holds the edit and the show file does not.
@@ -718,7 +733,7 @@ fn autosave_fires_on_the_workspace_interval_and_a_save_clears_it() {
         .unwrap()
         .modified()
         .unwrap();
-    r.clock.advance(600_000);
+    r.advance(600_000);
     r.s.settle_docs();
     let after = fs::metadata(recovery.join(&names(&recovery)[0]))
         .unwrap()
@@ -742,14 +757,14 @@ fn autosave_fires_on_the_workspace_interval_and_a_save_clears_it() {
     assert_eq!(recovered_name(&r), "edited again");
     rename(&mut r.s, 1, "edited a third time");
     r.s.settle_docs();
-    r.clock.advance(29_999);
+    r.advance(29_999);
     r.s.settle_docs();
     assert_eq!(
         recovered_name(&r),
         "edited again",
         "not before the interval has passed"
     );
-    r.clock.advance(1);
+    r.advance(1);
     r.s.settle_docs();
     assert_eq!(recovered_name(&r), "edited a third time");
     // Saving removes it.
@@ -779,7 +794,7 @@ fn save_as_removes_the_autosave_left_at_the_old_path() {
     let old = r.env.show_path();
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &old), "edited");
     let new = r.env.show_dir().join("moved.openlab");
@@ -808,7 +823,7 @@ fn save_as_keeps_the_autosaves_set_aside_from_the_old_path() {
     let old = r.env.show_path();
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     let own = r.env.dirs.recovery_path(workspace, Some(&old));
     let stem = own.file_stem().unwrap().to_str().unwrap().to_owned();
@@ -844,7 +859,7 @@ fn save_keeps_the_autosaves_set_aside_from_the_path() {
     let old = r.env.show_path();
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     let own = r.env.dirs.recovery_path(workspace, Some(&old));
     let stem = own.file_stem().unwrap().to_str().unwrap().to_owned();
@@ -878,7 +893,11 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
         }
     }));
     let ws = memo_ws("one", &[1]);
-    let mut r = rig_with(ws, None, Some(hook));
+    // The Save As is held past an autosave interval, which is not a stalled write.
+    let mut r = rig_tweak(ws, |c| {
+        c.save_hook = Some(hook);
+        c.doc_timeout = std::time::Duration::from_secs(600);
+    });
     let _unblock = Unblock(release_tx.clone());
     let old = r.env.show_path();
     ok_result(&request(
@@ -893,9 +912,9 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
     // has been quiet for the interval.
     rename(&mut r.s, 1, "before");
     r.s.tick();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
-    r.clock.advance(60_000);
+    r.advance(60_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &old), "before");
 
@@ -933,7 +952,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
     });
     r.s.tick();
     // Quiet for the autosave interval: it is due while the Save As is still held.
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.tick();
     hold.store(false, std::sync::atomic::Ordering::SeqCst);
     release_tx.send(()).unwrap();
@@ -965,7 +984,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
         .unwrap();
     rename(&mut r.s, 1, "after");
     r.s.settle_docs();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &new), "after");
     assert_eq!(
@@ -978,7 +997,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
     r.s.close_doc(other, true).unwrap();
     rename(&mut r.s, 1, "later");
     r.s.settle_docs();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &new), "later");
     assert_eq!(
@@ -1007,7 +1026,7 @@ fn a_recovery_file_kept_at_open_survives_a_save_as_elsewhere() {
     // Unsaved edits autosaved at P1 (as a crashed run leaves them).
     rename(&mut r.s, 1, "crash");
     r.s.tick();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &old), "crash");
     let file = r.env.dirs.recovery_path(workspace, Some(&old));
@@ -1049,7 +1068,7 @@ fn an_untitled_workspace_autosaves_under_its_id_alone() {
     let mut r = rig(memo_ws("one", &[1]));
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     let id = r.s.control().workspace().id;
     assert_eq!(
@@ -1065,7 +1084,7 @@ fn the_workspace_list_carries_the_hash_its_autosave_is_named_by() {
     let mut r = saved_rig(memo_ws("one", &[1]));
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     let entries = match data(&request(&mut r.s, Request::ScanRecovery)) {
         ResultData::RecoveryEntries { entries } => entries,
@@ -1096,7 +1115,7 @@ fn crash_with_autosave(r: Rig) -> (Env, PathBuf, openlab_core::WorkspaceId) {
     let path = r.env.show_path();
     rename(&mut r.s, 1, "unsaved work");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     let id = r.s.control().workspace().id;
     let recovery = r.env.dirs.recovery_path(id, Some(&path));
@@ -1110,13 +1129,17 @@ fn crash_with_autosave(r: Rig) -> (Env, PathBuf, openlab_core::WorkspaceId) {
 
 fn restart(env: Env, ws: Workspace) -> Rig {
     let clock = ManualClock::new(T0);
+    let time = ProbeTime::new();
     let mut c = config(&ws);
     c.app_dirs = Some(env.dirs.clone());
     c.clock = clock.clock();
+    c.stall_clock = time.clock();
+    c.autosave_clock = time.clock();
     Rig {
         s: show_with(ws, c),
         env,
         clock,
+        time,
     }
 }
 
@@ -2109,6 +2132,48 @@ fn stall_first_read() -> (DocHook, mpsc::Receiver<()>, mpsc::Sender<()>) {
     (hook, entered, release_tx)
 }
 
+/// A read that stalls times out after the timeout on the monotonic clock: a wall clock
+/// stepped forward does not fail it early, and one stepped back does not hold it past it.
+#[test]
+fn a_stalled_read_times_out_on_time_whatever_the_wall_clock_does() {
+    let (hook, entered, release) = stall_first_read();
+    let mut r = rig_tweak(memo_ws("one", &[1]), |c| {
+        c.doc_hook = Some(hook);
+        c.doc_timeout = std::time::Duration::from_secs(20);
+    });
+    let _unblock = Unblock(release);
+    let stuck_show = r.env.show_dir().join("stuck.openlab");
+    write_show(&stuck_show, &memo_ws("stuck", &[8]));
+    let (tx, mut rx) = reply_channel();
+    r.s.deliver(Inbox::Client {
+        message: ClientMessage::Request {
+            id: RequestId(1),
+            request: open(&stuck_show),
+        },
+        reply: tx,
+    });
+    entered.recv().unwrap();
+    r.clock.advance(3_600_000);
+    r.s.tick();
+    assert!(
+        rx.try_recv().is_err(),
+        "failed by a wall-clock step forward"
+    );
+    r.clock.advance(-7_200_000);
+    r.advance(19_999);
+    r.s.tick();
+    assert!(rx.try_recv().is_err(), "failed short of the timeout");
+    r.advance(1);
+    r.s.tick();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerMessage::Result {
+            outcome: Outcome::Error(ref e),
+            ..
+        } if e.code == ErrorCode::Io
+    ));
+}
+
 #[test]
 fn a_stalled_read_times_out_with_io_and_the_next_request_works() {
     let (hook, entered, release) = stall_first_read();
@@ -2130,7 +2195,7 @@ fn a_stalled_read_times_out_with_io_and_the_next_request_works() {
     });
     entered.recv().unwrap();
     // Still waiting just short of the timeout; a second request is refused meanwhile.
-    r.clock.advance(19_999);
+    r.advance(19_999);
     r.s.tick();
     assert!(rx.try_recv().is_err());
     let (rtx, mut rrx) = reply_channel();
@@ -2148,7 +2213,7 @@ fn a_stalled_read_times_out_with_io_and_the_next_request_works() {
             ..
         } if e.code == ErrorCode::CommandRefused
     ));
-    r.clock.advance(1);
+    r.advance(1);
     r.s.tick();
     assert!(matches!(
         rx.try_recv().unwrap(),
@@ -2348,7 +2413,7 @@ fn an_answer_already_in_the_inbox_when_the_timeout_fires_is_not_reported_as_io()
         r.s.control().doc_answers_posted() != 0
     });
     assert_eq!(r.s.control().doc_answers_posted(), 1);
-    r.clock.advance(25_000);
+    r.advance(25_000);
     // A tick that does not apply the inbox first: the timeout check runs with the answer unread.
     r.s.control_mut().tick();
     assert!(rx.try_recv().is_err(), "not failed with io");
@@ -2482,7 +2547,7 @@ fn an_autosave_in_flight_cannot_bring_back_edits_the_operator_discarded() {
     ));
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.tick();
     entered.recv().unwrap(); // the autosave of the edit is mid-write
     let (tx, mut rx) = reply_channel();
@@ -2676,11 +2741,9 @@ fn a_stalled_save_is_answered_io_after_the_document_timeout() {
             let _ = release.lock().unwrap().recv();
         }
     }));
-    let time = ProbeTime::new();
     let mut r = rig_tweak(memo_ws("one", &[1]), |c| {
         c.save_hook = Some(hook);
         c.doc_timeout = std::time::Duration::from_secs(20);
-        c.stall_clock = time.clock();
     });
     let _unblock = Unblock(release_tx);
     let (tx, mut rx) = reply_channel();
@@ -2697,11 +2760,11 @@ fn a_stalled_save_is_answered_io_after_the_document_timeout() {
     r.s.tick();
     // A wall-clock step does not count: only the monotonic stall clock does.
     r.clock.advance(3_600_000);
-    time.advance(std::time::Duration::from_millis(19_999));
+    r.time.advance(std::time::Duration::from_millis(19_999));
     r.s.tick();
     r.s.tick();
     assert!(rx.try_recv().is_err(), "still waiting short of the timeout");
-    time.advance(std::time::Duration::from_millis(1));
+    r.time.advance(std::time::Duration::from_millis(1));
     r.s.tick();
     r.s.tick();
     assert!(matches!(
@@ -3242,7 +3305,7 @@ fn a_recovered_autosave_binds_to_its_show_file_and_its_relative_media_plays_on_g
     let autosave = r.env.dirs.recovery_path(wid, Some(&path));
     rename(&mut r.s, 1, "edited again");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, wid, &path), "edited again");
     match data(&request(&mut r.s, Request::ScanRecovery)) {
@@ -3456,7 +3519,7 @@ fn a_set_aside_autosave_stays_untitled_and_the_current_autosave_is_kept() {
     assert!(has_untitled_notice(snap), "{:?}", snap.warnings);
     rename(&mut r.s, 1, "edits to the set-aside work");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     assert_eq!(
         fs::read(&autosave).unwrap(),
@@ -3523,7 +3586,7 @@ fn dont_save_on_a_recovered_workspace_keeps_the_autosaves_it_did_not_write() {
         },
     ));
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     assert!(
         fs::read_to_string(&autosave)
@@ -3653,7 +3716,7 @@ fn dont_save_on_an_untitled_workspace_removes_the_autosave_it_wrote() {
     let id = r.s.control().workspace().id;
     rename(&mut r.s, 1, "edited");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.settle_docs();
     let autosave = r.env.dirs.recovery_path(id, None);
     assert!(autosave.exists());
@@ -3677,11 +3740,9 @@ fn a_first_autosave_that_stalls_cannot_bring_back_discarded_edits() {
             let _ = release.lock().unwrap().recv();
         }
     }));
-    let time = ProbeTime::new();
     let mut r = rig_tweak(memo_ws("one", &[1]), |c| {
         c.save_hook = Some(hook);
         c.doc_timeout = std::time::Duration::from_secs(20);
-        c.stall_clock = time.clock();
     });
     let path = r.env.show_path();
     save_as(&mut r.s, &path);
@@ -3689,11 +3750,11 @@ fn a_first_autosave_that_stalls_cannot_bring_back_discarded_edits() {
     let wid = r.s.control().workspace().id;
     rename(&mut r.s, 1, "edits to drop");
     r.s.tick();
-    r.clock.advance(31_000);
+    r.advance(31_000);
     r.s.tick();
     entered.recv().unwrap(); // mid-write
     r.s.tick();
-    time.advance(std::time::Duration::from_secs(21));
+    r.time.advance(std::time::Duration::from_secs(21));
     for _ in 0..3 {
         r.s.tick(); // answered Stalled, and the answer collected
     }
@@ -4202,14 +4263,14 @@ fn autosave_interval_is_an_app_preference() {
     rename_in(&mut r.s, first, 1, "edited");
     rename_in(&mut r.s, two, 1, "edited too");
     r.s.settle_docs();
-    r.clock.advance(4_999);
+    r.advance(4_999);
     r.s.settle_docs();
     assert!(
         !has_recovery(&r, "one", &r.env.show_path()),
         "not before 5 s"
     );
     assert!(!has_recovery(&r, "two", &two_path));
-    r.clock.advance(1);
+    r.advance(1);
     r.s.settle_docs();
     assert!(
         has_recovery(&r, "one", &r.env.show_path()),
@@ -4230,13 +4291,75 @@ fn autosave_waits_for_quiet_but_never_longer_than_ten_minutes() {
     for step in 1..=330_u32 {
         rename(&mut r.s, 1, &format!("edit {step}"));
         r.s.settle_docs();
-        r.clock.advance(2_000);
+        r.advance(2_000);
         r.s.settle_docs();
         if step * 2 < 600 {
             assert!(names(&recovery).is_empty(), "autosaved at {} s", step * 2);
         }
     }
     assert_eq!(names(&recovery).len(), 1, "one by the ten-minute mark");
+}
+
+/// The wall clock is stepped back an hour (NTP, a date change) while the show has unsaved
+/// edits: autosaves go on every interval as before, so a crash loses at most one interval.
+#[test]
+fn a_wall_clock_stepped_back_does_not_stop_autosaves() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let recovery = r.env.dirs.recovery_dir();
+    rename(&mut r.s, 1, "edit 0");
+    r.s.settle_docs();
+    r.clock.advance(-3_600_000);
+    for step in 1..=20_u32 {
+        r.advance(30_000);
+        r.s.settle_docs();
+        assert_eq!(
+            names(&recovery).len(),
+            1,
+            "an autosave {} s after the clock went back",
+            step * 30
+        );
+        rename(&mut r.s, 1, &format!("edit {step}"));
+        r.s.settle_docs();
+    }
+    r.advance(30_000);
+    r.s.settle_docs();
+    assert_eq!(
+        recovered_at(&r, memo_ws("one", &[1]).id, &r.env.show_path()),
+        "edit 20"
+    );
+}
+
+/// The wall clock is stepped forward an hour: the edit made just before is autosaved one
+/// interval after it, not at once, and the edits after it are paced as before.
+#[test]
+fn a_wall_clock_stepped_forward_neither_brings_an_autosave_early_nor_storms() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let recovery = r.env.dirs.recovery_dir();
+    rename(&mut r.s, 1, "edited");
+    r.s.settle_docs();
+    r.clock.advance(3_600_000);
+    r.s.settle_docs();
+    assert!(names(&recovery).is_empty(), "autosaved at the step");
+    r.advance(29_999);
+    r.s.settle_docs();
+    assert!(names(&recovery).is_empty(), "autosaved before the interval");
+    r.advance(1);
+    r.s.settle_docs();
+    assert_eq!(names(&recovery).len(), 1);
+    rename(&mut r.s, 1, "edited again");
+    r.s.settle_docs();
+    r.clock.advance(3_600_000);
+    r.advance(29_999);
+    r.s.settle_docs();
+    let one = memo_ws("one", &[1]).id;
+    assert_eq!(
+        recovered_at(&r, one, &r.env.show_path()),
+        "edited",
+        "not before the interval"
+    );
+    r.advance(1);
+    r.s.settle_docs();
+    assert_eq!(recovered_at(&r, one, &r.env.show_path()), "edited again");
 }
 
 #[test]
@@ -4249,7 +4372,7 @@ fn autosave_on_off_stays_per_workspace() {
     rename_in(&mut r.s, first, 1, "edited");
     rename_in(&mut r.s, two, 1, "edited too");
     r.s.settle_docs();
-    r.clock.advance(600_000);
+    r.advance(600_000);
     r.s.settle_docs();
     assert!(!has_recovery(&r, "one", &r.env.show_path()));
     assert!(has_recovery(&r, "two", &two_path));
@@ -4273,7 +4396,7 @@ fn backup_folder_sits_beside_the_workspace() {
     ));
     rename(&mut r.s, 1, "act one");
     r.s.settle_docs();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     let folder = r.env.show_dir().join("Hamlet backups");
     assert_eq!(names(&folder).len(), 1, "{:?}", names(&r.env.show_dir()));
@@ -4294,7 +4417,7 @@ fn backup_folder_sits_beside_the_workspace() {
     ));
     rename(&mut r.s, 1, "act one");
     r.s.settle_docs();
-    r.clock.advance(30_000);
+    r.advance(30_000);
     r.s.settle_docs();
     assert!(!r.env.show_dir().join("Macbeth backups").exists());
     assert_eq!(names(&r.env.dirs.recovery_dir()).len(), 1);
@@ -4305,7 +4428,7 @@ fn no_automatic_backup_before_the_first_manual_save() {
     let mut r = rig(memo_ws("Untitled", &[1]));
     rename(&mut r.s, 1, "edited");
     r.s.settle_docs();
-    r.clock.advance(120_000);
+    r.advance(120_000);
     r.s.settle_docs();
     assert_eq!(
         names(&r.env.dirs.recovery_dir()).len(),
@@ -4323,7 +4446,7 @@ fn no_automatic_backup_before_the_first_manual_save() {
     ));
     rename(&mut r.s, 1, "edited again");
     r.s.settle_docs();
-    r.clock.advance(120_000);
+    r.advance(120_000);
     r.s.settle_docs();
     assert_eq!(names(&r.env.show_dir().join("Untitled backups")).len(), 1);
 }
@@ -4339,7 +4462,7 @@ fn back_up_before_saving_one_per_minute() {
         },
     ));
     let folder = r.env.show_dir().join("My Show backups");
-    r.clock.advance(300_000);
+    r.advance(300_000);
     rename(&mut r.s, 1, "12:05");
     ok_result(&request(&mut r.s, Request::Save));
     assert_eq!(names(&folder).len(), 1);
@@ -4358,10 +4481,335 @@ fn back_up_before_saving_one_per_minute() {
         "cue 1",
         "the state it was opened in"
     );
-    r.clock.advance(30_000);
+    r.advance(30_000);
     rename(&mut r.s, 1, "12:05:30");
     ok_result(&request(&mut r.s, Request::Save));
     let left = names(&folder);
     assert_eq!(left.len(), 1, "one backup for the minute: {left:?}");
     assert_eq!(held(&left[0]), "12:05", "the last one made in it");
+}
+
+/// Notes of `kib` KiB: a show of `cues` memos holding them weighs about `cues * kib` KiB.
+fn heavy_ws(name: &str, cues: u128, kib: usize) -> Workspace {
+    let mut ws = memo_ws(name, &(1..=cues).collect::<Vec<_>>());
+    for cue in &mut ws.cue_lists[0].cues {
+        cue.notes = "n".repeat(kib * 1024);
+    }
+    ws
+}
+
+/// Whether the doc's snapshot can be sent to the app (one frame).
+fn snapshot_sendable(s: &OfflineShow) -> bool {
+    let snapshot = Box::new(s.control().snapshot());
+    openlab_core::protocol::encode_server(&ServerMessage::Snapshot { snapshot }).is_ok()
+}
+
+fn command_result(
+    s: &mut OfflineShow,
+    command: Command,
+    coalesce: Option<&str>,
+) -> Result<(), String> {
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id,
+        command: Box::new(command),
+        coalesce: coalesce.map(str::to_owned),
+    });
+    match replies.iter().find_map(|m| match m {
+        ServerMessage::Result { outcome, .. } => Some(outcome),
+        _ => None,
+    }) {
+        Some(Outcome::Ok(_)) => Ok(()),
+        Some(Outcome::Error(e)) if e.code == ErrorCode::CommandRefused => Err(e.message.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn set_notes(n: u128, notes: String) -> Command {
+    Command::SetCueProperty {
+        id: show::id(n),
+        property: CueProperty::Notes {
+            value: notes,
+            runs: Vec::new(),
+        },
+    }
+}
+
+/// A show file the app could open but whose snapshot no frame can carry (560 memos with 60 KiB
+/// of notes each, 34 MiB) is refused on open with a clear error, and the open workspace stays;
+/// one well under the limit opens and its snapshot can be sent.
+#[test]
+fn a_show_too_large_to_send_to_the_app_is_refused_on_open() {
+    let mut r = rig(memo_ws("open", &[1]));
+    let big = r.env.show_dir().join("big.openlab");
+    // As a hand or another program could write it: a save refuses it.
+    let text = format!(
+        r#"{{"format_version":{},"workspace":{}}}"#,
+        openlab_core::FORMAT_VERSION,
+        serde_json::to_string(&heavy_ws("big", 560, 60)).unwrap()
+    );
+    fs::write(&big, text).unwrap();
+    let replies = request(&mut r.s, open(&big));
+    let outcome = replies.iter().find_map(|m| match m {
+        ServerMessage::Result { outcome, .. } => Some(outcome),
+        _ => None,
+    });
+    match outcome {
+        Some(Outcome::Error(e)) => {
+            assert_eq!(e.code, ErrorCode::BadShowFile);
+            assert!(
+                e.message.contains("too large to send to the app"),
+                "{}",
+                e.message
+            );
+        }
+        other => panic!("opened: {other:?}"),
+    }
+    assert_eq!(r.s.control().workspace().name, "open");
+    let fits = r.env.show_dir().join("fits.openlab");
+    write_show(&fits, &heavy_ws("fits", 400, 60));
+    ok_result(&request(&mut r.s, open(&fits)));
+    assert_eq!(r.s.control().workspace().name, "fits");
+    assert!(snapshot_sendable(&r.s));
+}
+
+/// Typing long notes into cue after cue of a show near the limit: the edit that would make the
+/// snapshot too large to send is refused and changes nothing; the show stays one the app can
+/// connect to.
+#[test]
+fn an_edit_that_would_make_the_snapshot_too_large_is_refused() {
+    let mut ws = heavy_ws("edit", 490, 60);
+    ws.cue_lists[0]
+        .cues
+        .extend((1001..=1060).map(|n| cue(n, CueKind::Memo)));
+    let mut r = rig(ws);
+    let refused = (1001..=1060).find_map(|n| {
+        command_result(&mut r.s, set_notes(n, "m".repeat(60 * 1024)), None)
+            .err()
+            .map(|e| (n, e))
+    });
+    let (n, message) = refused.expect("every edit was taken");
+    assert!(
+        message.contains("too large to send to the app"),
+        "{message}"
+    );
+    assert_eq!(r.s.control().workspace().find_cue(id(n)).unwrap().notes, "");
+    assert!(snapshot_sendable(&r.s));
+    // A shorter value still fits where the long one did not.
+    command_result(&mut r.s, set_notes(n, "short".into()), None).unwrap();
+}
+
+/// Pasting cues into a show near the limit: the paste that would make the snapshot too large
+/// is refused whole (no cue of it is added).
+#[test]
+fn a_paste_that_would_make_the_snapshot_too_large_is_refused_whole() {
+    let mut r = rig(heavy_ws("paste", 470, 60));
+    let list = r.s.control().workspace().cue_lists[0].id;
+    let clipboard: Vec<_> = (0..15)
+        .map(|k| {
+            let mut c = cue(2000 + k, CueKind::Memo);
+            c.notes = "p".repeat(60 * 1024);
+            c
+        })
+        .collect();
+    let mut refused = None;
+    for _ in 0..8 {
+        let before = r.s.control().workspace().cues().count();
+        let paste = Command::PasteClipboard {
+            at: openlab_core::Position {
+                list,
+                parent: None,
+                index: 0,
+            },
+            cues: clipboard.clone(),
+            source_dir: None,
+        };
+        if let Err(e) = command_result(&mut r.s, paste, None) {
+            assert_eq!(r.s.control().workspace().cues().count(), before);
+            refused = Some(e);
+            break;
+        }
+    }
+    let message = refused.expect("every paste was taken");
+    assert!(
+        message.contains("too large to send to the app"),
+        "{message}"
+    );
+    assert!(snapshot_sendable(&r.s));
+}
+
+/// One typing gesture (one coalesce key) into a show filled to the limit: the keystroke that
+/// would make the snapshot too large is refused, the gesture's earlier text stays and one undo
+/// takes it back; undo and redo of a large delete and the edit it made room for stay within the
+/// limit.
+#[test]
+fn a_refused_keystroke_keeps_the_gesture_and_undo_and_redo_stay_within_the_limit() {
+    let mut ws = heavy_ws("undo", 490, 60);
+    ws.cue_lists[0]
+        .cues
+        .extend((1001..=1060).map(|n| cue(n, CueKind::Memo)));
+    let mut r = rig(ws);
+    let full = (1001..=1060)
+        .find(|&n| command_result(&mut r.s, set_notes(n, "m".repeat(60 * 1024)), None).is_err())
+        .expect("every edit was taken");
+    let keystroke = |k: usize| set_notes(full, "k".repeat(k * 8 * 1024));
+    let refused = (1..=8)
+        .find(|&k| command_result(&mut r.s, keystroke(k), Some("typing")).is_err())
+        .expect("every keystroke was taken");
+    assert!(refused > 1, "the first keystroke already did not fit");
+    let notes = |s: &OfflineShow, n| s.control().workspace().find_cue(id(n)).unwrap().notes.len();
+    assert_eq!(notes(&r.s, full), (refused - 1) * 8 * 1024);
+    assert!(snapshot_sendable(&r.s));
+    undo_redo(&mut r.s, true);
+    assert_eq!(notes(&r.s, full), 0);
+    assert_eq!(
+        notes(&r.s, full - 1),
+        60 * 1024,
+        "one undo took only the gesture"
+    );
+    // A delete frees room an edit then uses; undoing both and redoing both fits throughout.
+    command_result(&mut r.s, Command::RemoveCue { id: id(1) }, None).unwrap();
+    command_result(&mut r.s, set_notes(full, "d".repeat(60 * 1024)), None).unwrap();
+    undo_redo(&mut r.s, true);
+    undo_redo(&mut r.s, true);
+    assert_eq!(notes(&r.s, 1), 60 * 1024);
+    assert_eq!(notes(&r.s, full), 0);
+    undo_redo(&mut r.s, false);
+    undo_redo(&mut r.s, false);
+    assert!(r.s.control().workspace().find_cue(id(1)).is_none());
+    assert_eq!(notes(&r.s, full), 60 * 1024);
+    assert!(snapshot_sendable(&r.s));
+}
+
+fn weight_of(ws: &Workspace) -> usize {
+    openlab_core::workspace_weight(ws, usize::MAX).unwrap()
+}
+
+/// Memos of notes added to `ws` until it weighs `MAX_WORKSPACE_WEIGHT - room` to the byte, the
+/// last of them (id 900_000) with notes to spare.
+fn fill_to_within(ws: &mut Workspace, room: usize) {
+    let target = openlab_core::MAX_WORKSPACE_WEIGHT - room;
+    let memo = |n: u128, kib: usize| {
+        let mut c = cue(n, CueKind::Memo);
+        c.notes = "n".repeat(kib * 1024);
+        c
+    };
+    let empty = weight_of(ws);
+    ws.cue_lists[0].cues.push(memo(800_000, 60));
+    let each = weight_of(ws) - empty;
+    let more = (target - weight_of(ws)).saturating_sub(64 * 1024) / each;
+    ws.cue_lists[0]
+        .cues
+        .extend((1..=more as u128).map(|n| memo(800_000 + n, 60)));
+    ws.cue_lists[0].cues.push(memo(900_000, 0));
+    let short = target - weight_of(ws);
+    ws.cue_lists[0].cues.last_mut().unwrap().notes = "n".repeat(short);
+    assert_eq!(weight_of(ws), target);
+}
+
+/// 200 Audio cues on `sfx/hit.wav` in a fresh folder A, and how much the workspace grows when a
+/// Save As into another folder re-spells their references (to the file's whole path).
+fn relative_audio_cues() -> (tempfile::TempDir, Workspace, usize) {
+    let a = tempfile::tempdir().unwrap();
+    fs::create_dir_all(a.path().join("sfx")).unwrap();
+    let sound = a.path().join("sfx").join("hit.wav");
+    fs::copy(wav(&dc(800, 0.5)), &sound).unwrap();
+    let mut ws = workspace((1..=200).map(|n| audio(n, &sound, 0)).collect());
+    ws.settings.copy_media_on_add = false;
+    let mut respelled = ws.clone();
+    let whole = sound.to_string_lossy().replace('\\', "/");
+    for (relative, whole_path) in [(&mut ws, "sfx/hit.wav"), (&mut respelled, whole.as_str())] {
+        for c in &mut relative.cue_lists[0].cues {
+            if let CueKind::Audio { media, .. } = &mut c.kind {
+                *media = Some(MediaRef::new(whole_path));
+            }
+        }
+    }
+    let grows = weight_of(&respelled) - weight_of(&ws);
+    (a, ws, grows)
+}
+
+/// A show near the limit whose relative media references, re-spelled for a Save As into another
+/// folder, would take it past: the Save As fails with the reason and writes nothing there; the
+/// show stays where it was, its file and its references as they were, and its snapshot reaches
+/// the app.
+#[test]
+fn a_save_as_that_would_pass_the_limit_fails_and_leaves_the_show_where_it_was() {
+    let (a, mut ws, grows) = relative_audio_cues();
+    fill_to_within(&mut ws, grows / 2);
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let before = fs::read(&a_show).unwrap();
+    let mut r = rig_with(ws, Some(a_show.clone()), None);
+    r.s.settle_media();
+    let b = tempfile::tempdir().unwrap();
+    let b_show = b.path().join("copy.openlab");
+    let replies = request(
+        &mut r.s,
+        Request::SaveAs {
+            path: b_show.to_string_lossy().into_owned(),
+        },
+    );
+    match outcome(&replies) {
+        Outcome::Error(e) => assert!(
+            e.message.contains("too large to send to the app"),
+            "{}",
+            e.message
+        ),
+        Outcome::Ok(_) => panic!(
+            "saved: {:?}",
+            load_show(&fs::read_to_string(&b_show).unwrap()).err()
+        ),
+    }
+    assert!(!b_show.exists(), "a file was written in the new folder");
+    assert_eq!(fs::read(&a_show).unwrap(), before, "the show's own file");
+    let doc = r.s.control().doc_ids()[0];
+    let view = r.s.control().doc(doc).unwrap();
+    assert_eq!(view.show_path(), Some(a_show.as_path()));
+    assert_eq!(media_of(view.workspace(), 1), "sfx/hit.wav");
+    assert!(snapshot_sendable(&r.s));
+}
+
+/// The same Save As fits as it began, but an edit made while it is written leaves no room for
+/// the re-spelling: the file is saved, the live references are not re-spelled (an error says
+/// why, and the cues show their files missing from the new folder), and the show stays one the
+/// app can connect to.
+#[test]
+fn a_re_spelling_that_would_pass_the_limit_after_an_edit_during_a_save_as_is_refused() {
+    let (a, mut ws, grows) = relative_audio_cues();
+    ws.cue_lists[0].cues.push(cue(900_001, CueKind::Memo));
+    fill_to_within(&mut ws, grows + 3000);
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let mut r = rig_with(ws, Some(a_show), None);
+    r.s.settle_media();
+    r.s.take_outbound();
+    let b = tempfile::tempdir().unwrap();
+    let b_show = b.path().join("copy.openlab");
+    let mut replies = start_save_as(&mut r.s, &b_show);
+    command_result(&mut r.s, set_notes(900_001, "e".repeat(grows + 1000)), None).unwrap();
+    r.s.settle_docs();
+    let answers: Vec<ServerMessage> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+    ok_result(&answers);
+    assert!(load_show(&fs::read_to_string(&b_show).unwrap()).is_ok());
+    let out = r.s.take_outbound();
+    assert!(
+        error_logs(&out).iter().any(|l| l.contains("too large")),
+        "{:?}",
+        error_logs(&out)
+    );
+    let ws = r.s.control().workspace();
+    assert_eq!(media_of(ws, 1), "sfx/hit.wav");
+    assert!(openlab_core::workspace_weight(ws, openlab_core::MAX_WORKSPACE_WEIGHT).is_some());
+    assert!(snapshot_sendable(&r.s));
+}
+
+fn undo_redo(s: &mut OfflineShow, undo: bool) {
+    let id = s.request_id();
+    let message = if undo {
+        ClientMessage::Undo { id }
+    } else {
+        ClientMessage::Redo { id }
+    };
+    ok_result(&s.send(message));
 }

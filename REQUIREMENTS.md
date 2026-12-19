@@ -122,7 +122,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 
 ### 5.3 Show control output
 - [x] **CT-30** `v0.0.1` **Network** — sends OSC (UDP/TCP) or raw UDP/TCP string messages to a configured destination; parameter fades for OSC values.
-- [ ] **CT-31** **MIDI** — sends note, CC, program change, pitch bend, SysEx, MIDI Show Control (MSC) messages; CC fades.
+- [x] **CT-31** **MIDI** — sends note, CC, program change, pitch bend, SysEx, MIDI Show Control (MSC) messages; CC fades.
 - [ ] **CT-32** **MIDI File** — plays a Standard MIDI File to a MIDI output, synced to the cue clock.
 - [x] **CT-33** **Timecode** — generates LTC (via audio output) or MTC (via MIDI) at a chosen frame rate and start time.
 
@@ -157,7 +157,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **AUD-10** `v0.0.1` Integrated fade-in/fade-out inside an Audio cue.
 - [x] **AUD-11** `v0.0.1` Start/end trim (in/out points).
 - [x] **AUD-12** `v0.0.1` Slices and loops: mark slice points; each slice can loop N times or infinitely; Devamp support.
-- [ ] **AUD-13** `v0.0.3` Playback rate change, with optional pitch preservation.
+- [x] **AUD-13** `v0.0.3` Playback rate change, with optional pitch preservation.
 - [x] **AUD-14** `v0.0.1` Waveform display with zoom; drag to set trims, fades, slice points.
 - [ ] **AUD-15** Loudness analysis (LUFS/peak) and optional normalisation per cue (non-destructive).
 - [ ] **AUD-16** Built-in effects per cue and per output: parametric EQ, compressor/limiter, delay, reverb, high/low-pass.
@@ -201,7 +201,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 
 ## 10. Triggers & Inputs
 - [x] **TRG-01** `v0.0.1` Keyboard hotkeys for GO, Stop All, Pause/Resume All, playhead navigation, and per-cue triggers; fully remappable; work regardless of which panel has focus (in Show Mode).
-- [ ] **TRG-02** `v0.0.3` MIDI input triggers: note, CC, program change, MSC; per-cue and global (GO/Stop via MIDI).
+- [x] **TRG-02** `v0.0.3` MIDI input triggers: note, CC, program change, MSC; per-cue and global (GO/Stop via MIDI).
 - [x] **TRG-03** `v0.0.1` OSC input triggers: per-cue and global.
 - [ ] **TRG-04** Timecode input (LTC via audio, MTC via MIDI) triggering cues at specific timecode values; chase/freewheel handling for dropouts.
 - [x] **TRG-05** Wall-clock triggers (time of day, with day-of-week).
@@ -294,7 +294,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 - [x] **QA-01** `v0.0.1` Unit tests for all engine logic (cue state machine, scheduling, continue modes, groups, fades, routing math, file format).
 - [x] **QA-02** `v0.0.1` Scheduler and engine testable against a virtual clock — deterministic, no real-time sleeps in tests.
 - [x] **QA-03** `v0.0.1` Offline render tests: run cue sequences headlessly, render audio to buffers, assert on sample-level output (timing, levels, fades).
-- [x] **QA-04** `v0.0.1` Fuzz testing of workspace loader, media decoders, OSC and MIDI parsers. (v0.0.1: loader, decoders, OSC and the protocol are fuzzed in CI; there is no MIDI input in v0.0.1 — TRG-02 is untagged — so the MIDI parser gets its fuzz target when it exists.)
+- [x] **QA-04** `v0.0.1` Fuzz testing of workspace loader, media decoders, OSC and MIDI parsers. (The loader, decoders, OSC, the protocol and the MIDI parser are fuzzed in CI.)
 - [x] **QA-05** `v0.0.1` Soak tests (24 h continuous random cue playback) with memory/CPU/drift checks.
 - [x] **QA-06** `v0.0.1` Performance benchmarks with regression gates in CI.
 - [x] **QA-07** `v0.0.1` CI on macOS (Intel + Apple Silicon) and Windows for every commit; tests must pass to merge.
@@ -319,11 +319,10 @@ Where a tagged requirement is only partly in v0.0.1, the limit is:
 - **NFR-31** Windows compiles and passes tests in CI; no installer, no hardware validation.
 - **WS-02** at most 8 workspaces open; they share one audio device (AUD-03).
 - **CL-05** cue lists only (carts later).
-- **CUE-09** hotkey, OSC and wall-clock triggers; MIDI triggers need MIDI (TRG-02) and timecode triggers need timecode input (TRG-04), neither built (checked 2026-12-10).
+- **CUE-09** hotkey, OSC, MIDI and wall-clock triggers; timecode triggers need timecode input (TRG-04), not built (checked 2026-12-19).
 - **CT-10** audio level fades only (video fades in v0.0.2).
 - **WS-06**: per-cue-type defaults are the Cue Templates page (CUE-10); workspace templates, per-user templates and the launcher tab are not built.
 - **CT-30**: OSC messages, sent once or, with a duration, resent or 1D/2D faded at 1 to 120 messages a second; raw UDP/TCP string messages later.
-- **PB-10** network output override only: MIDI output is not built, and the timecode output override for the Timecode cue's LTC is #947 (checked 2026-12-10).
 - **PB-12** wall clock only.
 - **AUD-19** meters on the Levels tab and in the patch editor; Audio cues have no Trim tab yet (#899), so none there (checked 2026-12-10).
 - **AUD-01** CoreAudio and WASAPI; ASIO later.
@@ -349,8 +348,7 @@ Scope decided by the user on 2026-11-13; the work is the open issues of the `v0.
 - **Video:** Video cues (video files and stills), stages each sent to a chosen display, geometry, opacity and geometry fades (CT-10 video part), the video's audio through the audio engine, black when idle, a stage monitor window.
 - **VID-01 / VID-02** a stage is one region on one display; stages spanning several displays, masks and warping came later (#889).
 - **VID-04** no blend modes (they sit with video effects, VID-10).
-- **VID-07** no playback rate (with AUD-13: #892).
-- **CT-33** LTC through an audio output only; MTC needs MIDI, which is not built (checked 2026-12-10).
+- **CT-33** LTC through an audio output only; MTC is not built (checked 2026-12-19).
 - **AUD-02** a device per patch; no written guidance on aggregate devices or clocks that differ (checked 2026-12-10).
 - **WS-04** as QLab 5, which has no separate bundle command: media is copied into the show folder on demand, and that folder travels whole (checked 2026-12-10).
-- **Not in v0.0.2:** Camera and Text cues, NDI, Syphon, video effects, edge blending; cue templates, carts, Mic cues, MIDI triggers, the group timeline view and playback rate (Text cues and edge blending came later; what is still to come is listed in #785).
+- **Not in v0.0.2:** Camera and Text cues, NDI, Syphon, video effects, edge blending; cue templates, carts, Mic cues, MIDI triggers, the group timeline view and playback rate (Text cues, edge blending, MIDI triggers and playback rate came later; what is still to come is listed in #785).

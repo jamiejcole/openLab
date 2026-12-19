@@ -72,3 +72,10 @@ path = "fuzz_targets/qlab.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "midi"
+path = "fuzz_targets/midi.rs"
+test = false
+doc = false
+bench = false

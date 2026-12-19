@@ -762,10 +762,12 @@ impl DocCx<'_> {
                 let footprint = command.footprint();
                 let sets_media = openlab_core::media_set_by(self.doc.model.ws(), &command);
                 let mut edit = self.doc.model.edit();
-                let result =
-                    self.doc
-                        .history
-                        .execute_coalescing(&mut edit, command, coalesce.as_deref());
+                let result = self.doc.history.execute_within(
+                    &mut edit,
+                    command,
+                    coalesce.as_deref(),
+                    &mut self.doc.weight,
+                );
                 edit.ended(&footprint, &result);
                 match result {
                     Ok(changed) => {
@@ -803,11 +805,10 @@ impl DocCx<'_> {
                 // is performed, as QLab 5 does; the engine stops the cue as it stops a deleted
                 // one when it follows the edit.
                 let mut edit = self.doc.model.edit();
-                let result = if undo {
-                    self.doc.history.undo(&mut edit)
-                } else {
-                    self.doc.history.redo(&mut edit)
-                };
+                let result = self
+                    .doc
+                    .history
+                    .step_within(&mut edit, undo, &mut self.doc.weight);
                 edit.ended(&footprint, &result);
                 match result {
                     Ok(true) => {

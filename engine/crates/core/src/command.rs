@@ -547,6 +547,13 @@ pub enum CommandError {
     InvalidModel(Vec<ValidationIssue>),
     #[error("transactions cannot be nested")]
     NestedTransaction,
+    /// The workspace would be too large for a snapshot of it to reach the app
+    /// ([`crate::MAX_WORKSPACE_WEIGHT`]).
+    #[error(
+        "the workspace would be too large to send to the app (its weight would pass {limit} bytes); \
+         remove cues or shorten notes first"
+    )]
+    WorkspaceTooLarge { limit: usize },
     #[error("command {index} of the transaction was refused: {source}")]
     InTransaction {
         index: usize,

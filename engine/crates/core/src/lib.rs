@@ -48,6 +48,7 @@ mod video_text;
 mod video_timing;
 mod video_warp;
 mod wall_clock;
+mod weight;
 
 pub use backup::*;
 pub use changes::*;
@@ -90,6 +91,7 @@ pub use video_text::*;
 pub use video_timing::*;
 pub use video_warp::*;
 pub use wall_clock::*;
+pub use weight::*;
 
 /// Crate version, as set in the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
