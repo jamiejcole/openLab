@@ -233,19 +233,38 @@ pub struct TestPort {
     pub udp: Option<std::net::UdpSocket>,
 }
 
-/// See [`TestPort`]. Panics after 100 tries without one.
+/// See [`TestPort`]. The first port tried is the system's choice; each later one is 101 on from
+/// the one before, not the system's next choice: Windows hands out ports one after another and
+/// reserves UDP ports in blocks of them (error 10013), so tries next to a refused port can all meet
+/// the same block. The engine's default OSC ports are never given. Panics after 100 tries without
+/// one.
 pub fn test_port(hold_udp: bool) -> TestPort {
     let localhost = std::net::Ipv4Addr::LOCALHOST;
-    (0..100)
-        .find_map(|_| {
-            let tcp = std::net::TcpListener::bind((localhost, 0)).ok()?;
-            let port = tcp.local_addr().ok()?.port();
-            let udp = std::net::UdpSocket::bind((localhost, port)).ok()?;
-            Some(TestPort {
-                port,
-                tcp,
-                udp: hold_udp.then_some(udp),
-            })
-        })
-        .expect("a loopback port free for both TCP and UDP within 100 tries")
+    let defaults = [
+        openlab_core::DEFAULT_OSC_PORT,
+        openlab_core::DEFAULT_OSC_TEXT_PORT,
+    ];
+    // 0 asks the system; a port it gave is then stepped from, within 1024..=65535.
+    let mut port: u16 = 0;
+    for _ in 0..100 {
+        if let Ok(tcp) = std::net::TcpListener::bind((localhost, port))
+            && let Ok(addr) = tcp.local_addr()
+        {
+            port = addr.port();
+            if !defaults.contains(&port)
+                && let Ok(udp) = std::net::UdpSocket::bind((localhost, port))
+            {
+                return TestPort {
+                    port,
+                    tcp,
+                    udp: hold_udp.then_some(udp),
+                };
+            }
+        }
+        if port != 0 {
+            let step = (u32::from(port).saturating_sub(1024) + 101) % (65536 - 1024) + 1024;
+            port = u16::try_from(step).unwrap_or(1024);
+        }
+    }
+    panic!("no loopback port free for both TCP and UDP within 100 tries");
 }

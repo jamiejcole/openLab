@@ -180,6 +180,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - `tests/flows.rs` holds the operator's flows, `tests/settings.rs` those of the settings pages, tool windows and Find, `tests/store.rs` the store and the pure rules, `tests/engine_link.rs` the link and a killed engine.
 - The harness draws every window inside its workspace window, sharing one input; what a window of its own does with its keys is unit-tested with `tool_window::tests::drawn` (viewports not embedded, which egui then draws inside for want of a system, reading the keys of the window they are in).
 - A launcher test that hangs one recent's look (`App::set_recent_exists`) waits until the other looks have answered (`App::recent_reach`) before it moves the app's clock past the wait: on Windows a look can answer after that, which marks its row not reachable for a moment and takes a notice away when its answer comes.
+- The tests' double click on a recent (`Screen::open_recent`) first waits until the launcher has taken in every look that can still answer (`App::recent_looking`): an answer between the two clicks that drops a gone file's row, or brings one back, moves the rows under the pointer and nothing opens.
 - The tests start the engine beside them, built with its `test-support` feature: after changing the engine, `cargo build -p openlab-engine --features test-support`.
 - `Ctrl` in a test is `command` and `ctrl`, or `command` and `mac_cmd` on a Mac, as the system reports it.
 

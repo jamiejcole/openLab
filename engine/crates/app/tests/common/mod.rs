@@ -24,6 +24,7 @@ use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey, Failure};
 use openlab_app::cues::Field;
 use openlab_app::prefs::Prefs;
 use openlab_app::processes::EngineLaunch;
+use openlab_app::recent_check::Reach;
 use openlab_app::session::{Session, Waker};
 use openlab_app::store::Store;
 use openlab_app::ui::files::{Picker, Wanted};
@@ -638,8 +639,19 @@ impl Screen {
         self.frame();
     }
 
-    /// Opens a recent workspace in the launcher, by its name: a double click.
+    /// Opens a recent workspace in the launcher, by its name: a double click. First the launcher
+    /// takes in every look at its recents' files that can still answer: an answer between the
+    /// two clicks can take a row away or bring one back, which moves the rows under the pointer
+    /// (a thread's start and a file's look are slow on Windows). A look that has run out of time
+    /// is a test's hung disk, which may never answer.
     pub fn open_recent(&mut self, name: &str) {
+        let recent = Prefs::load(self.dir.path()).recent().to_vec();
+        self.until("the recents' looks answer", |s| {
+            let app = s.h.state();
+            recent
+                .iter()
+                .all(|p| !app.recent_looking(p) || app.recent_reach(p) == Reach::Unreachable)
+        });
         let at = self.at(name).center();
         self.double_click_at(at);
     }

@@ -523,8 +523,9 @@ struct Moved {
     /// The copy as written, its media references re-spelled for the new folder (`None`: none
     /// was, or the re-spelling was refused and the copy was written as it was).
     /// With a second copy of it, for the snapshot every client is sent once it is taken up
-    /// (cloning 2,000 cues takes the control thread a third of a millisecond).
-    workspace: Option<(Workspace, Workspace)>,
+    /// (cloning 2,000 cues takes the control thread a third of a millisecond), and its weight
+    /// (counting it takes the control thread several audio blocks).
+    workspace: Option<(Workspace, Workspace, openlab_core::Weight)>,
     /// Some re-spelled reference was relative (older history entries then name wrong paths).
     respelled: bool,
     /// The re-spelling failed part way (logged once the save is answered).
@@ -1448,9 +1449,9 @@ fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Option<Com
 
 /// The writer thread's part of a Save As from `old_dir` into `new_dir`, done to `copy` before
 /// it is written: its media references re-spelled for the new folder ([`rebase`], applied as
-/// the relink command it makes, so it is judged as any edit is), and the catalog's entries for
-/// the new folder built from it. The control thread then only swaps them in, if the doc has not
-/// changed meanwhile.
+/// the relink command it makes, so it is judged as any edit is), its weight counted, and the
+/// catalog's entries for the new folder built from it. The control thread then only swaps them
+/// in, if the doc has not changed meanwhile.
 fn prepare_move(copy: &mut Workspace, old_dir: Option<&Path>, new_dir: &Path) -> Moved {
     let (command, respelled) = rebase(copy, old_dir, new_dir);
     let mut rebased = false;
@@ -1471,7 +1472,8 @@ fn prepare_move(copy: &mut Workspace, old_dir: Option<&Path>, new_dir: &Path) ->
     let mut indexed = index_workspace(copy, Some(new_dir));
     indexed.prepare();
     Moved {
-        workspace: rebased.then(|| (copy.clone(), copy.clone())),
+        // A copy past the weight limit is never written: the save refuses a file its open would.
+        workspace: rebased.then(|| (copy.clone(), copy.clone(), openlab_core::Weight::of(copy))),
         respelled: rebased && respelled,
         failure,
         indexed,
@@ -2005,15 +2007,15 @@ impl DocCx<'_> {
         self.doc.file.moves_taken_up += 1;
         let changed = workspace.is_some();
         let mut prebuilt = None;
-        if let Some((mut ws, mut snapshot_ws)) = workspace {
+        if let Some((mut ws, mut snapshot_ws, weight)) = workspace {
             // The copy is the workspace with the relinks applied, but for the Show Mode flag,
-            // which a save writes from the doc's own.
+            // which a save writes from the doc's own (and which weighs the same either way).
             let mut edit = self.doc.model.edit();
             ws.show_mode = edit.show_mode;
             let old = std::mem::replace(&mut *edit, ws);
             drop(edit);
-            // Its media references were spelled again: counted again (the move is rare).
-            self.doc.weight.measure(self.doc.model.ws());
+            // Its media references were spelled again: the writer thread counted it again.
+            self.doc.weight = weight;
             self.eng.docs.discard(Box::new(old));
             // The snapshot's copy is the same workspace, show mode included.
             snapshot_ws.show_mode = self.doc.model.ws().show_mode;
