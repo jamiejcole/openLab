@@ -230,8 +230,8 @@ pub struct ControlConfig {
     /// Where backups, autosaves and the settings file live. `None`: nothing can be saved
     /// (saves answer `io`), autosave and recovery are off.
     pub app_dirs: Option<AppDirs>,
-    /// Wall-clock milliseconds for backup names, autosave pacing and wall-clock triggers
-    /// (tests inject one).
+    /// Wall-clock milliseconds for backup names, times written to files and wall-clock
+    /// triggers (tests inject one). Never for measuring how long something took: it can step.
     pub clock: EpochClock,
     /// The computer's time zone, for wall-clock triggers: the host sets the system's; tests
     /// and the offline driver have UTC or one of their own.
@@ -263,9 +263,13 @@ pub struct ControlConfig {
     pub waveform_timeout: Duration,
     /// The clock `probe_timeout` is measured on (tests inject one that only moves when told).
     pub probe_clock: media::ProbeClock,
-    /// The monotonic clock the save watchdog measures `doc_timeout` on (a wall-clock step must
-    /// not fail a save or postpone the watchdog; tests inject one).
+    /// The monotonic clock the save and read watchdogs measure `doc_timeout` on (a wall-clock
+    /// step must not fail a save or a read, or postpone a watchdog; tests inject one).
     pub stall_clock: media::ProbeClock,
+    /// The monotonic clock autosaves are paced by: a wall clock stepped back must not stop
+    /// them, nor one stepped forward bring one early. The system's; a stepped virtual device
+    /// sets its own time; tests inject one.
+    pub autosave_clock: media::ProbeClock,
     /// Which volume a media path is on, for probe scheduling (tests inject one; the media
     /// watch's `bucket_of` by default).
     pub probe_volume: Option<fn(&std::path::Path) -> String>,
@@ -348,6 +352,7 @@ impl ControlConfig {
             waveform_timeout: waveform_reader::WAVEFORM_TIMEOUT,
             probe_clock: media::ProbeClock::system(),
             stall_clock: media::ProbeClock::system(),
+            autosave_clock: media::ProbeClock::system(),
             probe_volume: None,
             show_log: crate::diag::ShowLog::default(),
             status: None,

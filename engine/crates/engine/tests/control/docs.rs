@@ -52,7 +52,7 @@ struct Rig {
     env: Env,
     /// The wall clock: backup names and the times written to files.
     clock: ManualClock,
-    /// The monotonic clock: autosave pacing and the read timeout.
+    /// The monotonic clock: autosave pacing and the watchdogs.
     time: ProbeTime,
 }
 
@@ -82,6 +82,7 @@ fn rig_tweak(
     c.app_dirs = Some(env.dirs.clone());
     c.clock = clock.clock();
     c.stall_clock = time.clock();
+    c.autosave_clock = time.clock();
     tweak(&mut c);
     Rig {
         s: show_with(ws, c),
@@ -892,7 +893,11 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
         }
     }));
     let ws = memo_ws("one", &[1]);
-    let mut r = rig_with(ws, None, Some(hook));
+    // The Save As is held past an autosave interval, which is not a stalled write.
+    let mut r = rig_tweak(ws, |c| {
+        c.save_hook = Some(hook);
+        c.doc_timeout = std::time::Duration::from_secs(600);
+    });
     let _unblock = Unblock(release_tx.clone());
     let old = r.env.show_path();
     ok_result(&request(
@@ -1129,6 +1134,7 @@ fn restart(env: Env, ws: Workspace) -> Rig {
     c.app_dirs = Some(env.dirs.clone());
     c.clock = clock.clock();
     c.stall_clock = time.clock();
+    c.autosave_clock = time.clock();
     Rig {
         s: show_with(ws, c),
         env,
@@ -2149,7 +2155,10 @@ fn a_stalled_read_times_out_on_time_whatever_the_wall_clock_does() {
     entered.recv().unwrap();
     r.clock.advance(3_600_000);
     r.s.tick();
-    assert!(rx.try_recv().is_err(), "failed by a wall-clock step forward");
+    assert!(
+        rx.try_recv().is_err(),
+        "failed by a wall-clock step forward"
+    );
     r.clock.advance(-7_200_000);
     r.advance(19_999);
     r.s.tick();
@@ -2732,11 +2741,9 @@ fn a_stalled_save_is_answered_io_after_the_document_timeout() {
             let _ = release.lock().unwrap().recv();
         }
     }));
-    let time = ProbeTime::new();
     let mut r = rig_tweak(memo_ws("one", &[1]), |c| {
         c.save_hook = Some(hook);
         c.doc_timeout = std::time::Duration::from_secs(20);
-        c.stall_clock = time.clock();
     });
     let _unblock = Unblock(release_tx);
     let (tx, mut rx) = reply_channel();
@@ -2753,11 +2760,11 @@ fn a_stalled_save_is_answered_io_after_the_document_timeout() {
     r.s.tick();
     // A wall-clock step does not count: only the monotonic stall clock does.
     r.clock.advance(3_600_000);
-    time.advance(std::time::Duration::from_millis(19_999));
+    r.time.advance(std::time::Duration::from_millis(19_999));
     r.s.tick();
     r.s.tick();
     assert!(rx.try_recv().is_err(), "still waiting short of the timeout");
-    time.advance(std::time::Duration::from_millis(1));
+    r.time.advance(std::time::Duration::from_millis(1));
     r.s.tick();
     r.s.tick();
     assert!(matches!(
@@ -3733,11 +3740,9 @@ fn a_first_autosave_that_stalls_cannot_bring_back_discarded_edits() {
             let _ = release.lock().unwrap().recv();
         }
     }));
-    let time = ProbeTime::new();
     let mut r = rig_tweak(memo_ws("one", &[1]), |c| {
         c.save_hook = Some(hook);
         c.doc_timeout = std::time::Duration::from_secs(20);
-        c.stall_clock = time.clock();
     });
     let path = r.env.show_path();
     save_as(&mut r.s, &path);
@@ -3749,7 +3754,7 @@ fn a_first_autosave_that_stalls_cannot_bring_back_discarded_edits() {
     r.s.tick();
     entered.recv().unwrap(); // mid-write
     r.s.tick();
-    time.advance(std::time::Duration::from_secs(21));
+    r.time.advance(std::time::Duration::from_secs(21));
     for _ in 0..3 {
         r.s.tick(); // answered Stalled, and the answer collected
     }
@@ -4318,7 +4323,10 @@ fn a_wall_clock_stepped_back_does_not_stop_autosaves() {
     }
     r.advance(30_000);
     r.s.settle_docs();
-    assert_eq!(recovered_at(&r, memo_ws("one", &[1]).id, &r.env.show_path()), "edit 20");
+    assert_eq!(
+        recovered_at(&r, memo_ws("one", &[1]).id, &r.env.show_path()),
+        "edit 20"
+    );
 }
 
 /// The wall clock is stepped forward an hour: the edit made just before is autosaved one
@@ -4344,7 +4352,11 @@ fn a_wall_clock_stepped_forward_neither_brings_an_autosave_early_nor_storms() {
     r.advance(29_999);
     r.s.settle_docs();
     let one = memo_ws("one", &[1]).id;
-    assert_eq!(recovered_at(&r, one, &r.env.show_path()), "edited", "not before the interval");
+    assert_eq!(
+        recovered_at(&r, one, &r.env.show_path()),
+        "edited",
+        "not before the interval"
+    );
     r.advance(1);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, one, &r.env.show_path()), "edited again");

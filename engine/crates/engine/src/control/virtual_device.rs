@@ -218,6 +218,18 @@ impl VirtualDevice {
         }
     }
 
+    /// The engine's autosave clock (`ControlConfig::autosave_clock`): device time (stepped), so
+    /// a test's autosave comes when its device time passes the interval, or the system's.
+    pub fn autosave_clock(&self) -> super::ProbeClock {
+        match self.shared.mode {
+            VirtualMode::Realtime => super::ProbeClock::system(),
+            VirtualMode::Stepped => {
+                let me = self.clone();
+                super::ProbeClock::new(move || me.base + me.elapsed())
+            }
+        }
+    }
+
     /// The clock that counts sleep (the device policy's sleep detection): stepped, it moves
     /// with the monotonic one, so a stepped engine never sees a sleep.
     pub fn sleep_clock(&self) -> SleepClock {

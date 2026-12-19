@@ -71,8 +71,9 @@ const MAX_LOAD_NOTICES: usize = 50;
 const MAX_STUCK_WORKERS: usize = 4;
 
 /// Where "now" in wall-clock milliseconds since the Unix epoch comes from: names backups and
-/// paces autosave. The loop's own time is sample time, which stands still while a device is
-/// down, so this is separate; tests inject a [`ManualClock`].
+/// dates what is written. The loop's own time is sample time, which stands still while a
+/// device is down, so this is separate; tests inject a [`ManualClock`]. It can step (NTP, a
+/// date change), so intervals are measured on the monotonic clocks of `ControlConfig`.
 #[derive(Clone)]
 pub struct EpochClock(Arc<dyn Fn() -> i64 + Send + Sync>);
 
@@ -488,8 +489,9 @@ struct PendingDoc {
     reply: ReplyTx,
     /// The show file an `open` reads: claimed while it is read, so a save-as cannot take it.
     path: Option<PathBuf>,
-    /// When the request was handed to the worker ([`ControlConfig::clock`], milliseconds).
-    started_ms: i64,
+    /// When the request was handed to the worker ([`ControlConfig::stall_clock`]: a wall-clock
+    /// step must neither fail a read early nor hold off its timeout).
+    started: Instant,
     /// Time allowed on top of the engine's read timeout: a folder walk has its own time limit,
     /// which the stall check must outwait.
     extra_ms: i64,
@@ -599,12 +601,14 @@ pub(super) struct DocFile {
     restored_done: Option<PathBuf>,
     /// The revision last handed to the autosave.
     autosaved_revision: Option<u64>,
-    dirty_since: Option<i64>,
-    last_autosave: Option<i64>,
+    /// When the workspace became dirty, was last autosaved, and (below) last changed, on
+    /// [`ControlConfig::autosave_clock`].
+    dirty_since: Option<Instant>,
+    last_autosave: Option<Instant>,
     /// The revision the next field was last set for, and when the workspace changed to it: the
     /// autosave waits for the workspace to be quiet.
     edit_seen: Option<u64>,
-    last_edit: Option<i64>,
+    last_edit: Option<Instant>,
     /// The last autosave's backup failed (said once per run of failures, as `autosave_failed`).
     backup_failed: bool,
     /// Notices about how the workspace was loaded (repairs, recovery), shown with the
@@ -2150,11 +2154,11 @@ impl DocCx<'_> {
             self.doc.file.dirty_since = None;
             return;
         }
-        let now_ms = self.config_clock_ms();
-        let dirty_since = *self.doc.file.dirty_since.get_or_insert(now_ms);
+        let now = self.eng.config.autosave_clock.now();
+        let dirty_since = *self.doc.file.dirty_since.get_or_insert(now);
         if self.doc.file.edit_seen != Some(self.doc.revision) {
             self.doc.file.edit_seen = Some(self.doc.revision);
-            self.doc.file.last_edit = Some(now_ms);
+            self.doc.file.last_edit = Some(now);
         }
         if !self.doc.model.ws().settings.autosave {
             return;
@@ -2164,13 +2168,14 @@ impl DocCx<'_> {
         {
             return;
         }
-        let seconds = |ms: i64| ms as f64 / 1000.0;
+        // Seconds since the workspace became dirty: a time before it counts as that moment.
+        let seconds = |t: Instant| t.saturating_duration_since(dirty_since).as_secs_f64();
         let interval = f64::from(self.eng.config.machine.autosave_interval);
         if !autosave_due(
-            Some(seconds(dirty_since)),
+            Some(0.0),
             self.doc.file.last_autosave.map(seconds),
             self.doc.file.last_edit.map(seconds),
-            seconds(now_ms),
+            seconds(now),
             interval,
         ) {
             return;
@@ -2182,12 +2187,12 @@ impl DocCx<'_> {
             self.doc.saved_workspace(),
             self.doc.show_path.clone(),
             self.doc.revision,
-            now_ms,
+            self.config_clock_ms(),
         );
         self.doc.file.autosave = Some(rx);
         self.doc.file.autosave_path.clone_from(&self.doc.show_path);
         self.doc.file.autosaved_revision = Some(self.doc.revision);
-        self.doc.file.last_autosave = Some(now_ms);
+        self.doc.file.last_autosave = Some(now);
     }
 }
 
@@ -2237,11 +2242,14 @@ impl Engine {
     /// applied) is not stuck: the request is left to that answer, unless no answer comes for
     /// twice the timeout either (then the thread is gone).
     fn stalled(&self, pending: &PendingDoc, flags: &WorkerFlags) -> bool {
-        let elapsed = self
-            .config
-            .clock
-            .now_ms()
-            .saturating_sub(pending.started_ms);
+        let elapsed = i64::try_from(
+            self.config
+                .stall_clock
+                .now()
+                .saturating_duration_since(pending.started)
+                .as_millis(),
+        )
+        .unwrap_or(i64::MAX);
         let timeout_ms = self.docs.timeout_ms.saturating_add(pending.extra_ms);
         if elapsed < timeout_ms {
             return false;
@@ -2380,7 +2388,7 @@ impl Engine {
             id,
             reply: to.clone(),
             path: None,
-            started_ms: self.config.clock.now_ms(),
+            started: self.config.stall_clock.now(),
             extra_ms: 0,
         }
     }

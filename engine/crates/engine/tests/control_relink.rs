@@ -537,8 +537,10 @@ fn deliver(r: &mut Rig, request: Request) -> (RequestId, openlab_engine::control
 #[test]
 fn a_slow_folder_does_not_block_the_control_thread_and_a_stalled_walk_times_out() {
     let (hook, entered, release) = hold_first_job();
+    let time = show::ProbeTime::new();
     let mut r = rig_with(&["a.wav"], |c| {
         c.doc_hook = Some(hook);
+        c.stall_clock = time.clock();
         c.doc_timeout = std::time::Duration::from_secs(20);
         c.relink_limits.max_duration = std::time::Duration::from_secs(30);
     });
@@ -576,11 +578,11 @@ fn a_slow_folder_does_not_block_the_control_thread_and_a_stalled_walk_times_out(
     r.s.run(BLOCK * 4);
     assert!(rx.try_recv().is_err(), "not answered yet");
     // The walk's own 30 s budget is outwaited by the stall check, not cut at 20 s.
-    r.clock.advance(25_000);
+    time.advance(std::time::Duration::from_millis(25_000));
     r.s.tick();
     assert!(rx.try_recv().is_err());
     // Past budget plus timeout, a walk that never returns fails with io and frees the queue.
-    r.clock.advance(26_000);
+    time.advance(std::time::Duration::from_millis(26_000));
     r.s.tick();
     assert!(matches!(
         rx.try_recv().unwrap(),

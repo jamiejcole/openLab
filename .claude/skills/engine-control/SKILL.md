@@ -10,7 +10,9 @@ description: "Load when changing or reviewing the engine control thread, engine/
 
 ## Must not break
 - **The control thread never touches the disk, sockets or the device layer.** Reads and saves go to the document worker and writer, probes and preloads to probe workers, sends to per-destination workers, device open/close/list to device threads. A GO never waits on any of them.
-- **No thread or clock of its own.** Time is the master clock: the primary device's sample counter (skill `devices`, several devices). Wall clock is used only by the device policy, the master clock while the primary is away and another device plays, the probe/document watchdogs and wall-clock triggers.
+- **No thread or clock of its own.** Time is the master clock: the primary device's sample counter (skill `devices`, several devices). Wall clock is used only by the device policy, the master clock while the primary is away and another device plays, the probe/document watchdogs, autosave pacing and wall-clock triggers.
+  The watchdogs and autosave pacing measure on monotonic clocks (`probe_clock`, `stall_clock`, `autosave_clock`, injectable), never on the epoch clock `ControlConfig::clock`, which can step (NTP, a date change).
+  The epoch clock dates things (backup names, log times, wall-clock triggers) and paces only log and push throttles, which count a clock gone back as time passed (a step forward lets one report through early).
 - **Every workspace edit reaches the cue engine** (only through `DocModel::edit()`; a forgotten signal must not compile). A refused or no-op command changes and broadcasts nothing.
 - Exactly one `result` per command/transport/undo/redo/request, and `model_changed` goes out before it.
 - `VoiceId`s are engine-wide and never reused; each has an owning doc. A voice event no open doc owns is dropped.

@@ -22,13 +22,20 @@ use openlab_engine::persist::JobKind;
 
 const T0: i64 = 1_700_000_000_000;
 
-fn launch(env: &Env, tweak: impl FnOnce(&mut ControlConfig)) -> (OfflineShow, ManualClock) {
+/// The show with its wall clock and its monotonic clock (autosave pacing, watchdogs).
+fn launch(
+    env: &Env,
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> (OfflineShow, ManualClock, ProbeTime) {
     let clock = ManualClock::new(T0);
+    let time = ProbeTime::new();
     let mut c = config(&workspace(Vec::new()));
     c.app_dirs = Some(env.dirs.clone());
     c.clock = clock.clock();
+    c.stall_clock = time.clock();
+    c.autosave_clock = time.clock();
     tweak(&mut c);
-    (OfflineShow::empty(mixer_config(), c).unwrap(), clock)
+    (OfflineShow::empty(mixer_config(), c).unwrap(), clock, time)
 }
 
 fn result(msgs: &[ServerMessage]) -> &Outcome {
@@ -95,7 +102,7 @@ fn errors(s: &mut OfflineShow) -> Vec<String> {
 #[test]
 fn the_engine_starts_with_no_doc_and_the_client_opens_one() {
     let env = env();
-    let (mut s, _clock) = launch(&env, |_| {});
+    let (mut s, _clock, _time) = launch(&env, |_| {});
     assert!(s.control().doc_ids().is_empty());
     let id = s.request_id();
     let replies = s.send(ClientMessage::Request {
@@ -120,7 +127,7 @@ fn shutdown_writes_a_recovery_file_per_dirty_doc_and_the_next_launch_restores_bo
     let env = env();
     let path = env.show_path();
     fs::write(&path, save_show(&memo_show("Saved show")).unwrap()).unwrap();
-    let (mut s, _clock) = launch(&env, |_| {});
+    let (mut s, _clock, _time) = launch(&env, |_| {});
     let saved = opened(&app_request(
         &mut s,
         Request::Open {
@@ -162,7 +169,7 @@ fn shutdown_writes_a_recovery_file_per_dirty_doc_and_the_next_launch_restores_bo
     assert!(s.control().doc(clean).is_some());
     drop(s);
 
-    let (mut s, _clock) = launch(&env, |_| {});
+    let (mut s, _clock, _time) = launch(&env, |_| {});
     let mut entries = match data(&app_request(&mut s, Request::ScanRecovery)) {
         ResultData::RecoveryEntries { entries } => entries,
         other => panic!("{other:?}"),
@@ -206,7 +213,7 @@ fn a_final_write_on_a_hung_disk_is_bounded_and_logged() {
             let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(30));
         }
     }));
-    let (mut s, _clock) = launch(&env, |c| {
+    let (mut s, _clock, _time) = launch(&env, |c| {
         c.save_hook = Some(hook);
         c.shutdown_wait = Duration::ZERO;
     });
@@ -273,7 +280,7 @@ fn a_final_write_that_fails_once_is_retried() {
             fs::remove_file(&folder).unwrap();
         }
     }));
-    let (mut s, _clock) = launch(&env, |c| c.save_hook = Some(hook));
+    let (mut s, _clock, _time) = launch(&env, |c| c.save_hook = Some(hook));
     let doc = opened(&app_request(&mut s, Request::New {}));
     rename(&mut s, doc, "Flaky");
     s.settle_docs();
@@ -302,7 +309,7 @@ fn a_final_write_that_fails_twice_is_given_up_and_logged() {
             *counted.lock().unwrap() += 1;
         }
     }));
-    let (mut s, _clock) = launch(&env, |c| c.save_hook = Some(hook));
+    let (mut s, _clock, _time) = launch(&env, |c| c.save_hook = Some(hook));
     let doc = opened(&app_request(&mut s, Request::New {}));
     rename(&mut s, doc, "Broken");
     s.settle_docs();
@@ -335,7 +342,7 @@ fn a_doc_whose_last_edit_is_autosaved_is_not_written_again() {
             *counted.lock().unwrap() += 1;
         }
     }));
-    let (mut s, clock) = launch(&env, |c| c.save_hook = Some(hook));
+    let (mut s, _clock, time) = launch(&env, |c| c.save_hook = Some(hook));
     let doc = opened(&app_request(&mut s, Request::New {}));
     edit(
         &mut s,
@@ -345,7 +352,7 @@ fn a_doc_whose_last_edit_is_autosaved_is_not_written_again() {
         },
     );
     s.tick();
-    clock.advance(31_000);
+    time.advance(Duration::from_millis(31_000));
     s.settle_docs();
     assert_eq!(*writes.lock().unwrap(), 1);
     assert_eq!(
@@ -437,7 +444,7 @@ fn show_mode_and_running_cues_keep_the_computer_awake() {
 #[test]
 fn unsaved_changes_with_nowhere_to_write_are_logged_at_shutdown() {
     let env = env();
-    let (mut s, _clock) = launch(&env, |c| c.app_dirs = None);
+    let (mut s, _clock, _time) = launch(&env, |c| c.app_dirs = None);
     let doc = opened(&app_request(&mut s, Request::New {}));
     edit(
         &mut s,
@@ -481,7 +488,7 @@ fn a_slow_save_of_one_show_does_not_hold_up_another_shows_final_write() {
             let _ = release.lock().unwrap().send(());
         }
     }));
-    let (mut s, _clock) = launch(&env, |c| {
+    let (mut s, _clock, _time) = launch(&env, |c| {
         c.save_hook = Some(hook);
         c.shutdown_wait = Duration::from_secs(25);
     });
@@ -528,10 +535,8 @@ fn a_show_whose_save_is_stuck_still_gets_its_final_recovery_write() {
             let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(60));
         }
     }));
-    let time = ProbeTime::new();
-    let (mut s, _clock) = launch(&env, |c| {
+    let (mut s, _clock, time) = launch(&env, |c| {
         c.save_hook = Some(hook);
-        c.stall_clock = time.clock();
         c.doc_timeout = Duration::from_secs(20);
         c.shutdown_wait = Duration::from_secs(20);
     });
@@ -620,14 +625,14 @@ fn an_autosave_of_the_last_edit_in_flight_at_shutdown_is_waited_for() {
         }
         (hook.0)(kind);
     }));
-    let (mut s, clock) = launch(&env, |c| {
+    let (mut s, _clock, time) = launch(&env, |c| {
         c.save_hook = Some(counting);
         c.shutdown_wait = Duration::from_secs(30);
     });
     let doc = opened(&app_request(&mut s, Request::New {}));
     rename(&mut s, doc, "last edit");
     s.tick();
-    clock.advance(31_000);
+    time.advance(Duration::from_millis(31_000));
     s.tick();
     // The autosave of this revision is on the writer, held there.
     entered.recv().unwrap();
@@ -657,14 +662,14 @@ fn an_autosave_of_the_last_edit_in_flight_at_shutdown_is_waited_for() {
 fn an_older_autosave_in_flight_at_shutdown_is_superseded_by_the_final_write() {
     let env = env();
     let (hook, entered, release) = hold_first_autosave();
-    let (mut s, clock) = launch(&env, |c| {
+    let (mut s, _clock, time) = launch(&env, |c| {
         c.save_hook = Some(hook);
         c.shutdown_wait = Duration::from_secs(30);
     });
     let doc = opened(&app_request(&mut s, Request::New {}));
     rename(&mut s, doc, "first edit");
     s.tick();
-    clock.advance(31_000);
+    time.advance(Duration::from_millis(31_000));
     s.tick();
     entered.recv().unwrap();
     // An edit after the autosave went out: the held one is of an older revision.
