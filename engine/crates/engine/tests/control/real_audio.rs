@@ -2173,9 +2173,10 @@ fn a_slice_edit_whose_file_stalls_plays_on_then_is_heard_once_it_can_be_read() {
     s.take_outbound();
     gate(&path);
     set_slices(&mut s, 10, &[(1.0, ENDLESS)], ONCE);
-    // Unsettled: the driver would wait for the stalled stream. The ring the old voice plays
-    // from holds two seconds, so it never runs dry meanwhile.
-    s.run_unsettled(Q as u64 * 2);
+    // The new stream's open is held, so it is not waited for; the old voice's stream is, as
+    // a device's disk worker keeps its ring ahead of the playhead in real time.
+    s.run_holding_prepared(Q as u64 * 2);
+    assert_eq!(s.stalls(), 0, "a wait gave up");
     let told: Vec<String> = warnings(&s.take_outbound())
         .into_iter()
         .filter_map(|w| match w {
