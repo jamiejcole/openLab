@@ -196,7 +196,8 @@ impl Drop for Rig {
 pub struct Screen {
     pub h: Harness<'static, App>,
     pub dir: tempfile::TempDir,
-    /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled.
+    /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled, and one
+    /// given an empty path stays up.
     pub picks: Rc<RefCell<VecDeque<PathBuf>>>,
     abandoned: bool,
     woken: mpsc::Receiver<()>,
@@ -851,11 +852,19 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
+/// Answers each dialog with the next of `picks`; an empty path leaves that dialog up, as one the
+/// operator has not answered yet.
 fn picker(picks: Rc<RefCell<VecDeque<PathBuf>>>) -> Picker {
+    let open = RefCell::new(Vec::new());
     Box::new(move |_: Wanted, wake: Waker| {
         let (send, receive) = mpsc::channel();
-        send.send(picks.borrow_mut().pop_front()).unwrap();
-        wake();
+        match picks.borrow_mut().pop_front() {
+            Some(pick) if pick.as_os_str().is_empty() => open.borrow_mut().push(send),
+            pick => {
+                send.send(pick).unwrap();
+                wake();
+            }
+        }
         receive
     })
 }

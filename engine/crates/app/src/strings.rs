@@ -1237,6 +1237,16 @@ pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
 pub const STOP_AND_CLOSE: &str = "Stop and Close";
+pub fn close_show_mode_title(workspace: &str) -> String {
+    format!("Close \u{201c}{workspace}\u{201d} while it is in Show Mode?")
+}
+pub const CLOSE_SHOW_MODE: &str =
+    "Show Mode protects a live show from stray changes. Closing the workspace ends it.";
+pub const CLOSE_WORKSPACE: &str = "Close Workspace";
+pub const QUIT_SHOW_MODE_TITLE: &str = "Quit openLab while a workspace is in Show Mode?";
+pub const QUIT_SHOW_MODE: &str =
+    "Show Mode protects a live show from stray changes. Quitting closes every workspace.";
+pub const QUIT: &str = "Quit";
 pub const UNSAVED_TEXT: &str = "Your changes are lost if you don't save them.";
 pub const RECOVERY_TITLE: &str = "Open the autosave?";
 

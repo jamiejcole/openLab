@@ -325,7 +325,11 @@ impl App {
             name: doc.name().to_owned(),
             folder,
         };
-        self.pick(wanted, Purpose::SaveAs { doc: key, leaving });
+        // Another file dialog is up and a second cannot be: the close waits for nothing, so it
+        // ends, and the operator asks again once that dialog is answered.
+        if !self.pick(wanted, Purpose::SaveAs { doc: key, leaving }) && leaving {
+            self.leaving = None;
+        }
     }
 
     fn saved(&mut self, key: DocKey, path: Option<&str>, answer: Answer, leaving: bool) {
@@ -342,7 +346,7 @@ impl App {
                 }
             }
             Err(failure) => {
-                if leaving {
+                if leaving && self.leaving.as_ref().is_some_and(|l| l.waits_for(key)) {
                     self.leaving = None;
                 }
                 self.problem(Some(key), strings::NOT_SAVED, strings::failure(&failure));

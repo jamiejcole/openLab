@@ -396,11 +396,14 @@ impl App {
         }
     }
 
-    fn pick(&mut self, wanted: Wanted, purpose: Purpose) {
-        if self.dialog.is_none() {
-            let dialog = (self.picker)(wanted, self.wake.clone());
-            self.dialog = Some((dialog, purpose));
+    /// Shows a file dialog; false when another is up already, as only one can be.
+    fn pick(&mut self, wanted: Wanted, purpose: Purpose) -> bool {
+        if self.dialog.is_some() {
+            return false;
         }
+        let dialog = (self.picker)(wanted, self.wake.clone());
+        self.dialog = Some((dialog, purpose));
+        true
     }
 
     /// The launcher: the first window with no workspace open, or a window of its own beside the

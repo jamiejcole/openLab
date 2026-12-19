@@ -20,6 +20,12 @@ pub enum Kind {
     },
     QuitPlaying,
     ClosePlaying,
+    /// Close a workspace in Show Mode that plays nothing and has no close cue to offer.
+    CloseShowMode {
+        name: String,
+    },
+    /// Quit while a workspace is in Show Mode, none of those asking anything else plays.
+    QuitShowMode,
     Unsaved {
         name: String,
     },
@@ -248,6 +254,17 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             buttons: vec![cancel, (strings::STOP_AND_CLOSE, Reply::Yes)],
             escape: Some(Reply::No),
         },
+        // As while playing: Cancel first, so a stray Return keeps the show up.
+        Kind::CloseShowMode { .. } => AlertSpec {
+            message: strings::CLOSE_SHOW_MODE.to_owned(),
+            buttons: vec![cancel, (strings::CLOSE_WORKSPACE, Reply::Yes)],
+            escape: Some(Reply::No),
+        },
+        Kind::QuitShowMode => AlertSpec {
+            message: strings::QUIT_SHOW_MODE.to_owned(),
+            buttons: vec![cancel, (strings::QUIT, Reply::Yes)],
+            escape: Some(Reply::No),
+        },
         Kind::Unsaved { .. } => AlertSpec {
             message: strings::UNSAVED_TEXT.to_owned(),
             buttons: vec![
@@ -399,6 +416,8 @@ fn title(kind: &Kind) -> String {
     match kind {
         Kind::Problem { title, .. } => (*title).to_owned(),
         Kind::QuitPlaying | Kind::ClosePlaying => strings::PLAYING_TITLE.to_owned(),
+        Kind::CloseShowMode { name } => strings::close_show_mode_title(name),
+        Kind::QuitShowMode => strings::QUIT_SHOW_MODE_TITLE.to_owned(),
         Kind::Unsaved { name } => strings::unsaved_title(name),
         Kind::Recovery { .. } => strings::RECOVERY_TITLE.to_owned(),
         Kind::Recover { .. } => strings::RECOVER_TITLE.to_owned(),
@@ -469,6 +488,8 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         Kind::Problem { .. }
         | Kind::QuitPlaying
         | Kind::ClosePlaying
+        | Kind::CloseShowMode { .. }
+        | Kind::QuitShowMode
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
