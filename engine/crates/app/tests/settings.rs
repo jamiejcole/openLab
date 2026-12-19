@@ -960,6 +960,93 @@ fn a_disarmed_open_cue_is_not_started_and_the_footer_says_so() {
     assert_eq!(open_cue_state(&s), WireCueState::Idle);
 }
 
+/// A workspace whose close cue is cue 2, a wait `close` seconds long after a 30-second one;
+/// returns its name.
+fn with_close_cue(s: &mut Screen, close: f64) -> String {
+    s.add_waits(&[30.0, close]);
+    let key = s.window().key;
+    let setting = openlab_core::WorkspaceSetting::CloseCue {
+        on: true,
+        cue: Some(cue_id(2)),
+    };
+    let set = Command::SetWorkspaceSetting { setting };
+    s.h.state_mut().client.edit(key, set, None);
+    s.settle();
+    s.h.state().client.doc(key).unwrap().name().to_owned()
+}
+
+#[test]
+fn closing_a_workspace_with_a_close_cue_asks_first_and_runs_it_only_once_nothing_can_cancel() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 1.0);
+    let state = |s: &Screen, n| s.store().state(cue_id(n)).state;
+    s.key(NONE, Key::Space);
+    s.until("cue 1 plays", |s| state(s, 1) == WireCueState::Running);
+    let title = strings::close_cue_title("2", &name);
+    // The question says cues play, and stands in for the playing confirmation.
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    let said = format!("{} {}", strings::CLOSE_CUE_TEXT, strings::CLOSE_CUE_PLAYING);
+    assert!(s.shows(&said));
+    assert!(!s.shows(strings::STOP_AND_CLOSE));
+    // Cancel keeps the workspace and starts nothing.
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(!s.shows(&title));
+    assert_eq!(s.h.state().windows().len(), 1);
+    assert_eq!(state(&s, 2), WireCueState::Idle);
+    assert_eq!(state(&s, 1), WireCueState::Running);
+    // Don't Run, then Cancel at the save question: still open, the cue never started.
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::CANCEL);
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1);
+    assert_eq!(state(&s, 2), WireCueState::Idle);
+    // Run Cue: not before the save question is answered, then it plays and the workspace
+    // stays until it has ended.
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    s.click(strings::CLOSE_CUE_RUN);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(state(&s, 2), WireCueState::Idle);
+    s.click(strings::DONT_SAVE);
+    s.until("the close cue plays", |s| {
+        state(s, 2) == WireCueState::Running
+    });
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.advance(1.5);
+    s.until("the workspace closes", |s| s.h.state().windows().is_empty());
+}
+
+/// A close cue that runs on is waited for a while, not for ever.
+#[test]
+fn a_close_cue_that_runs_on_does_not_hold_the_close_up() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 60.0);
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| {
+        s.shows(&strings::close_cue_title("2", &name))
+    });
+    // Nothing plays: the question does not say so.
+    assert!(s.shows(strings::CLOSE_CUE_TEXT));
+    s.key(NONE, Key::Enter);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::DONT_SAVE);
+    s.until("the close cue plays", |s| {
+        s.store().state(cue_id(2)).state == WireCueState::Running
+    });
+    let now = s.h.ctx.input(|i| i.time);
+    s.h.input_mut().time = Some(now + 4.0);
+    s.frame();
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.h.input_mut().time = Some(now + 5.5);
+    s.until("the workspace closes", |s| s.h.state().windows().is_empty());
+}
+
 #[test]
 fn at_launch_the_last_workspaces_reopen_or_a_new_blank_one_opens() {
     let shows = tempfile::tempdir().unwrap();

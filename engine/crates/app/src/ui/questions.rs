@@ -62,6 +62,15 @@ pub enum Kind {
         number: String,
         workspace: String,
     },
+    /// Whether to run the close cue of the workspace about to close; `playing` and `show_mode`
+    /// say so in the question, which stands in for the playing confirmation.
+    CloseCue {
+        cue: CueId,
+        number: String,
+        workspace: String,
+        playing: bool,
+        show_mode: bool,
+    },
     /// What becomes of a QLab workspace's parts in the new workspace.
     QlabImport(Box<super::qlab_import::Choices>),
     /// Which of several files of one name a missing file's cue should use.
@@ -271,6 +280,30 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: Some(Reply::No),
         },
+        // As the save question: the action first, the way out without it, Cancel.
+        Kind::CloseCue {
+            playing, show_mode, ..
+        } => {
+            let mut message = strings::CLOSE_CUE_TEXT.to_owned();
+            for (on, words) in [
+                (*playing, strings::CLOSE_CUE_PLAYING),
+                (*show_mode, strings::CLOSE_CUE_SHOW_MODE),
+            ] {
+                if on {
+                    message.push(' ');
+                    message.push_str(words);
+                }
+            }
+            AlertSpec {
+                message,
+                buttons: vec![
+                    (strings::CLOSE_CUE_RUN, Reply::Yes),
+                    (strings::CLOSE_CUE_SKIP, Reply::Discard),
+                    cancel,
+                ],
+                escape: Some(Reply::No),
+            }
+        }
         // Don't Run is the default: a stray Return starts nothing.
         Kind::OpenCue { .. } => AlertSpec {
             message: strings::OPEN_CUE_TEXT.to_owned(),
@@ -378,6 +411,9 @@ fn title(kind: &Kind) -> String {
         Kind::OpenCue {
             number, workspace, ..
         } => strings::open_cue_title(number, workspace),
+        Kind::CloseCue {
+            number, workspace, ..
+        } => strings::close_cue_title(number, workspace),
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
         Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
         Kind::MissingFile(_) => strings::settings::MISSING_TITLE.to_owned(),
@@ -437,6 +473,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
         | Kind::OpenCue { .. }
+        | Kind::CloseCue { .. }
         | Kind::SelectCue { .. }
         | Kind::MovePlayhead => {}
         Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}

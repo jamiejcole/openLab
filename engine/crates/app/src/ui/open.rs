@@ -235,7 +235,7 @@ impl App {
         self.start_open_cue(key, id, number);
     }
 
-    fn notice(&mut self, key: DocKey, text: impl Into<String>) {
+    pub(super) fn notice(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
         }

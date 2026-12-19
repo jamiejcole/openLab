@@ -916,6 +916,9 @@ impl App {
                 let discard = reply == Reply::Discard;
                 self.leave_answer(doc, reply != Reply::No, Some(discard));
             }
+            Kind::CloseCue { cue, number, .. } => {
+                self.close_cue_answer(doc, *cue, number, reply.clone());
+            }
             Kind::Recovery { path, .. } => {
                 use openlab_core::protocol::RecoveryChoice;
                 let choice = match reply {

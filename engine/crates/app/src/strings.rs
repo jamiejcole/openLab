@@ -1261,6 +1261,26 @@ pub fn open_cue_broken(cue: &str) -> String {
 pub fn open_cue_failed(cue: &str, why: &str) -> String {
     format!("Open cue {cue} could not be started: {why}")
 }
+pub fn close_cue_title(cue: &str, workspace: &str) -> String {
+    format!("Do you want to run cue {cue} before closing \u{201c}{workspace}\u{201d}?")
+}
+pub const CLOSE_CUE_TEXT: &str =
+    "Don\u{2019}t Run closes the workspace without it. Cancel keeps the workspace open.";
+pub const CLOSE_CUE_PLAYING: &str = "Cues are still playing in it, and closing stops them.";
+pub const CLOSE_CUE_SHOW_MODE: &str = "It is in Show Mode.";
+pub const CLOSE_CUE_RUN: &str = "Run Cue";
+pub const CLOSE_CUE_SKIP: &str = "Don\u{2019}t Run";
+pub const CLOSE_CUE_GONE: &str =
+    "The close cue is no longer in the workspace, so it was not offered.";
+pub fn close_cue_disarmed(cue: &str) -> String {
+    format!("Close cue {cue} is disarmed, so it was not offered.")
+}
+pub fn close_cue_broken(cue: &str) -> String {
+    format!("Close cue {cue} is broken, so it was not offered.")
+}
+pub fn close_cue_failed(cue: &str, why: &str) -> String {
+    format!("Close cue {cue} could not be started: {why}")
+}
 pub fn not_reopened(name: &str, why: &str) -> String {
     format!("{name} was not reopened: {why}")
 }
