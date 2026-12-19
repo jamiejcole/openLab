@@ -966,6 +966,7 @@ impl Control {
                 },
             ),
             StageEvent::PictureFailed { picture, reason } => {
+                self.eng.picture_let_go();
                 if self.eng.prime_failed(picture, &reason) {
                     self.reprime();
                 } else {

@@ -421,6 +421,11 @@ pub(super) struct Pictures {
     /// Pictures the stage host reported failed, for their doc's next tick, and whether their
     /// start was still waiting for the open (nothing seen or heard: the cue was only skipped).
     failed: Vec<(DocId, CueId, RunId, String, bool)>,
+    /// This stage host reported a picture or prime failed, or the engine dropped a picture
+    /// whose open it had not answered: a decoder stuck past its limit is let go, never stopped,
+    /// and may bring the process down later, so a crash of this stage host may be that
+    /// decoder's (`pictures_host_stopped`).
+    let_go: bool,
 }
 
 impl Pictures {
@@ -801,8 +806,14 @@ impl Engine {
     ///   run's picture of that file later takes the count over). A file opened ahead that is
     ///   the only repeat suspect is not opened ahead again; with others, the running ones are
     ///   tried alone and nothing is opened ahead meanwhile, so it ends up alone too.
+    /// - A picture or prime this stage host reported failed, or a picture dropped before it
+    ///   answered its open (`let_go`), is gone from the engine, but its decoder may still be
+    ///   running there, stuck past its limit. After one, no
+    ///   running picture is the culprit of a crash, alone or on trial: those suspected twice
+    ///   are tried alone on the next stage host, which has no such decoder.
     pub(super) fn pictures_host_stopped(&mut self, crashed: bool) {
         let ahead = self.primes_host_stopped(crashed);
+        let let_go = std::mem::take(&mut self.pictures.let_go);
         for l in self.pictures.live.values_mut() {
             l.trial = l.trial.filter(|_| crashed);
         }
@@ -822,6 +833,7 @@ impl Engine {
         // The pictures on trial are the culprit only if nothing else was opening or decoding
         // (a GO meanwhile, or a picture opened ahead): else they are suspects with the rest.
         let others = ahead.is_some()
+            || let_go
             || (self.pictures.live.iter())
                 .any(|(id, l)| !on_trial.contains(id) && !l.held_back && decoding(l));
         if !on_trial.is_empty() && !others {
@@ -854,7 +866,7 @@ impl Engine {
         match (repeat.as_slice(), ahead) {
             ([], None) => {}
             ([], Some(file)) => self.bar_prime_file(&file),
-            ([culprit], None) => self.picture_failed(
+            ([culprit], None) if !let_go => self.picture_failed(
                 *culprit,
                 "the video output crashed twice while it played this file".to_owned(),
             ),
@@ -974,10 +986,27 @@ impl Engine {
         self.picture_paced(id, news);
     }
 
+    /// The stage host reported a picture or prime failed: a crash of it from now on may be that
+    /// picture's decoder, let go there (`pictures_host_stopped`).
+    pub(super) fn picture_let_go(&mut self) {
+        self.pictures.let_go = true;
+    }
+
+    /// Takes `picture` from the pictures up. One whose open the stage host up has not answered
+    /// leaves its decoder there, maybe stuck past its limit and let go: a crash of that stage
+    /// host may be that decoder's (`let_go`, as for a failure the stage host reports).
+    fn drop_live(&mut self, picture: u64) -> Option<Live> {
+        let l = self.pictures.live.remove(&picture)?;
+        if !l.opened && !l.held_back && self.stages.up {
+            self.pictures.let_go = true;
+        }
+        Some(l)
+    }
+
     /// The stage host could not decode or draw `picture`: its cue breaks at its doc's next
     /// tick.
     pub(super) fn picture_failed(&mut self, picture: u64, reason: String) {
-        if let Some(l) = self.pictures.live.remove(&picture) {
+        if let Some(l) = self.drop_live(picture) {
             let waited = l.wait.is_some();
             self.pictures
                 .failed
@@ -1012,9 +1041,13 @@ impl Engine {
         let now = self.picture_sample();
         let before = self.pictures.live.len();
         let held = self.pictures.sequence.held_pictures();
-        self.pictures
-            .live
-            .retain(|id, l| held.contains(id) || l.ends.is_none_or(|end| end >= now));
+        let over: Vec<u64> = (self.pictures.live.iter())
+            .filter(|(id, l)| !held.contains(id) && l.ends.is_some_and(|end| end < now))
+            .map(|(id, _)| *id)
+            .collect();
+        for picture in over {
+            self.drop_live(picture);
+        }
         // The clock past their ends, so the stage host drops them now: with no picture left up
         // no more clocks go, and one held short of an end would keep its last frame drawn.
         if self.pictures.live.len() < before {
@@ -1037,7 +1070,7 @@ impl Engine {
             .map(|(id, _)| *id)
             .collect();
         for picture in gone {
-            self.pictures.live.remove(&picture);
+            self.drop_live(picture);
             self.picture(ToStage::Unload { picture });
         }
         self.pictures.held.retain(|h| h.doc != doc);
@@ -1444,7 +1477,7 @@ impl DocCx<'_> {
                 if let Some(id) = loaded
                     && !self.still_plays(id, cue)
                 {
-                    self.eng.pictures.live.remove(&id);
+                    self.eng.drop_live(id);
                     self.eng.picture(ToStage::Unload { picture: id });
                     self.sound_action(&Action::UnloadVoice { cue, run }, fx);
                 }
@@ -1600,7 +1633,7 @@ impl DocCx<'_> {
                 self.sound_action(action, fx);
                 self.eng.pictures.take_held(doc, run);
                 if let Some(id) = self.eng.pictures.find(doc, run) {
-                    self.eng.pictures.live.remove(&id);
+                    self.eng.drop_live(id);
                     self.eng.picture(ToStage::Unload { picture: id });
                 }
             }
@@ -1923,7 +1956,7 @@ impl DocCx<'_> {
         fx: &mut Effects,
     ) {
         let doc = self.doc.id;
-        self.eng.pictures.live.remove(&id);
+        self.eng.drop_live(id);
         self.eng.picture(ToStage::Unload { picture: id });
         self.sound_action(&Action::UnloadVoice { cue, run: from }, fx);
         match self.load_picture(cue, run, position) {
@@ -1999,7 +2032,7 @@ impl DocCx<'_> {
             if self.start_if_open(id, fx) || now < since.saturating_add(limit) {
                 continue;
             }
-            let Some(l) = self.eng.pictures.live.remove(&id) else {
+            let Some(l) = self.eng.drop_live(id) else {
                 continue;
             };
             let (cue, run) = (l.cue, l.run);
@@ -2371,7 +2404,7 @@ impl DocCx<'_> {
             Err(Refused::Pending) => {
                 // Probed again (its file changed or came back): it waits, unseen, and starts
                 // from its head when the answer comes, as a start held by its probe does.
-                self.eng.pictures.live.remove(&id);
+                self.eng.drop_live(id);
                 self.eng.picture(ToStage::Unload { picture: id });
                 self.sound_action(&Action::UnloadVoice { cue, run }, fx);
                 self.eng.pictures.held.push(Held {
