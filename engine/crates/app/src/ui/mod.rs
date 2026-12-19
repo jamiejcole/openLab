@@ -458,6 +458,11 @@ impl App {
         self.launcher_checked = None;
     }
 
+    /// What the launcher last learned of a recent workspace's file.
+    pub fn recent_reach(&self, path: &str) -> Reach {
+        self.recent_check.state(path)
+    }
+
     fn launcher(&mut self, ui: &mut egui::Ui, beside: bool) {
         self.note_modifiers(ui.ctx());
         let presses = keys::take(

@@ -1863,8 +1863,7 @@ fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holdin
     let files = saved_recents(&mut s, &["alpha", "beta"]);
     let folder = files[1].parent().unwrap().to_str().unwrap().to_owned();
     let said = strings::launcher_unreachable(&folder);
-    let release = stalled(&mut s, files[1].clone());
-    let start = s.h.ctx.input(|i| i.time);
+    let (release, start) = stalled(&mut s, files[1].clone());
     let at = |s: &mut Screen, seconds: f64| {
         s.h.input_mut().time = Some(start + seconds);
         s.frame();
@@ -1913,8 +1912,18 @@ fn saved_recents(s: &mut Screen, names: &[&str]) -> Vec<PathBuf> {
 }
 
 /// The disk under `file` hangs every look at it until the sender returned is sent to (or
-/// dropped); the others are looked at as they are.
-fn stalled(s: &mut Screen, file: PathBuf) -> std::sync::mpsc::Sender<()> {
+/// dropped); the others are looked at as they are. Returns that sender and the app's clock when
+/// the looks were asked for. The others have answered by then: one answering only after the
+/// test moves the clock past the wait would be marked not reachable, and its late answer would
+/// change the list and take a notice away under the test's next click (a thread's start and a
+/// file's look are slow on Windows).
+fn stalled(s: &mut Screen, file: PathBuf) -> (std::sync::mpsc::Sender<()>, f64) {
+    let others: Vec<String> = openlab_app::prefs::Prefs::load(s.dir.path())
+        .recent()
+        .iter()
+        .filter(|p| std::path::Path::new(p) != file)
+        .cloned()
+        .collect();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = std::sync::Mutex::new(released);
     s.h.state_mut()
@@ -1925,7 +1934,13 @@ fn stalled(s: &mut Screen, file: PathBuf) -> std::sync::mpsc::Sender<()> {
             path.exists()
         }));
     s.frame();
-    release
+    let asked = s.h.ctx.input(|i| i.time);
+    s.until("the other files' looks answer", |s| {
+        let app = s.h.state();
+        let found = |p: &String| app.recent_reach(p) == openlab_app::recent_check::Reach::Found;
+        others.iter().all(found)
+    });
+    (release, asked)
 }
 
 /// The notice about a recent whose disk does not answer offers to forget it: Clear Recent Show
@@ -1934,8 +1949,7 @@ fn stalled(s: &mut Screen, file: PathBuf) -> std::sync::mpsc::Sender<()> {
 fn a_recent_whose_disk_does_not_answer_is_cleared_from_its_notice() {
     let mut s = Screen::new();
     let files = saved_recents(&mut s, &["alpha", "beta"]);
-    let _release = stalled(&mut s, files[1].clone());
-    let start = s.h.ctx.input(|i| i.time);
+    let (_release, start) = stalled(&mut s, files[1].clone());
     s.h.input_mut().time = Some(start + openlab_app::recent_check::WAIT + 0.1);
     s.frame();
     s.settle();
