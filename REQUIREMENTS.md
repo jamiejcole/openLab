@@ -157,7 +157,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **AUD-10** `v0.0.1` Integrated fade-in/fade-out inside an Audio cue.
 - [x] **AUD-11** `v0.0.1` Start/end trim (in/out points).
 - [x] **AUD-12** `v0.0.1` Slices and loops: mark slice points; each slice can loop N times or infinitely; Devamp support.
-- [ ] **AUD-13** `v0.0.3` Playback rate change, with optional pitch preservation.
+- [x] **AUD-13** `v0.0.3` Playback rate change, with optional pitch preservation.
 - [x] **AUD-14** `v0.0.1` Waveform display with zoom; drag to set trims, fades, slice points.
 - [ ] **AUD-15** Loudness analysis (LUFS/peak) and optional normalisation per cue (non-destructive).
 - [ ] **AUD-16** Built-in effects per cue and per output: parametric EQ, compressor/limiter, delay, reverb, high/low-pass.
@@ -348,7 +348,6 @@ Scope decided by the user on 2026-11-13; the work is the open issues of the `v0.
 - **Video:** Video cues (video files and stills), stages each sent to a chosen display, geometry, opacity and geometry fades (CT-10 video part), the video's audio through the audio engine, black when idle, a stage monitor window.
 - **VID-01 / VID-02** a stage is one region on one display; stages spanning several displays, masks and warping came later (#889).
 - **VID-04** no blend modes (they sit with video effects, VID-10).
-- **VID-07** no playback rate (with AUD-13: #892).
 - **CT-33** LTC through an audio output only; MTC is not built (checked 2026-12-19).
 - **AUD-02** a device per patch; no written guidance on aggregate devices or clocks that differ (checked 2026-12-10).
 - **WS-04** as QLab 5, which has no separate bundle command: media is copied into the show folder on demand, and that folder travels whole (checked 2026-12-10).

@@ -17,7 +17,8 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     if skipped != 0 {
         return Err(format!("{skipped} events left out with no cap"));
     }
-    // Every event takes at least two bytes of the packet, so more than that is a loop gone wrong.
+    // Every event takes at least one byte of the packet (running status), so more than that is a
+    // loop gone wrong.
     if all.len() > data.len() {
         return Err(format!("{} events from {} bytes", all.len(), data.len()));
     }
