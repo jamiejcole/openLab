@@ -182,6 +182,14 @@ impl VirtualDevice {
         }
     }
 
+    /// The first device is not plugged in (`--virtual-unplugged`): an engine on it starts with
+    /// no output device, and `restore_device` plugs it in.
+    pub fn unplug_first(&self) {
+        if let Some(port) = self.port(None) {
+            port.present.store(false, Ordering::Release);
+        }
+    }
+
     /// The control inbox, for a stepped `advance` to wait on.
     pub fn with_inbox(mut self, inbox: Receiver<Inbox>) -> Self {
         self.inbox = Some(inbox);

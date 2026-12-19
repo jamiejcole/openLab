@@ -426,6 +426,8 @@ impl Engine {
     pub(super) fn output_statuses(&self) -> Vec<OutputStatus> {
         self.outputs
             .iter()
+            // A primary started with no device is no device until one is found for it.
+            .filter(|(_, o)| o.backend.device().is_none_or(|d| d.target().is_some()))
             .map(|(key, o)| {
                 let (channels, block_frames, latency_ms) = match o.backend.device() {
                     // Nothing is known of a stream that has never opened: its info holds only
@@ -464,7 +466,8 @@ impl Engine {
             Some(d) => {
                 let info = d.info();
                 DeviceStatus {
-                    name: Some(info.name.clone()),
+                    // None while the engine has had no device to name (started with none).
+                    name: d.target().map(|_| info.name.clone()),
                     state: wire_device_state(d),
                     sample_rate: self.rate.get(),
                     block_frames: info.block_frames,
@@ -825,6 +828,9 @@ impl Control {
 fn wire_device_state(d: &super::devices::Device) -> DeviceState {
     if d.unrecoverable().is_some() {
         DeviceState::Failed
+    } else if !d.has_opened() {
+        // Started with no device and none has played yet: nothing was lost.
+        DeviceState::Absent
     } else if d.is_down() {
         DeviceState::Lost
     } else {

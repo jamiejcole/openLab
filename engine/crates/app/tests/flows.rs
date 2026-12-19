@@ -747,6 +747,49 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
     assert!(!s.shows(strings::RESTARTED));
 }
 
+/// The computer has no audio output device: the engine starts all the same, so no alarm; a new
+/// workspace opens, a dropped sound is listed broken and says why, Space on it plays nothing,
+/// and a Wait cue plays.
+#[test]
+fn with_no_output_device_a_workspace_opens_and_its_audio_cues_say_why_they_cannot_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-unplugged".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    let files = sounds(&s, &["a"], 2.0);
+    s.drop_files(&files);
+    s.until("it is broken", |s| s.shows("1 \u{b7} a.wav, broken"));
+    let cue = s.window().rows.all()[0].cue;
+    s.key(CTRL, Key::B);
+    let problems = s.store().problems(cue).to_vec();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let reason = {
+        let label = openlab_app::ui::warnings::labeler(s.store());
+        strings::problem(&problems[0], "audio", &label)
+    };
+    assert!(reason.contains("Patch 1"), "{reason}");
+    assert!(s.shows(&reason), "{reason}");
+    assert!(!s.shows(strings::FOOTER_ALARM));
+    s.add_waits(&[30.0]);
+    let first = s.row("1 \u{b7} a.wav").center();
+    s.click_at(first, NONE);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} a.wav"));
+    // GO plays nothing and moves on to the next cue.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(s.store().state(cue).state, WireCueState::Broken);
+    assert!(!s.store().is_playing());
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert!(s.store().is_playing());
+    assert!(s.shows("2 \u{b7} cue 2, playing"));
+    assert!(!s.shows(strings::FOOTER_ALARM));
+}
+
 #[test]
 fn a_killed_app_leaves_the_show_playing_and_the_next_one_takes_it_up() {
     let dir = tempfile::tempdir().unwrap();

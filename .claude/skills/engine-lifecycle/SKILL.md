@@ -30,7 +30,7 @@ The app is `platform::relaunch::valid_app`: a bundle id on macOS, a whole progra
 1. Block the shutdown signals (`platform::signals`) before any thread exists, so every thread inherits the mask.
 2. Instance lock, then the signal thread, so a start stuck in the audio system still answers a signal.
 3. Show log, panic hook, run marker (see `references/diagnostics.md`), then the `engine.json` check.
-4. Default output device (skill `devices`), mixer, UI server, OSC, `Control::empty`.
+4. Default output device (skill `devices`; with none listed or usable the engine starts without one, a `warn` and a stderr line say so), mixer, UI server, OSC, `Control::empty`.
 5. `--open` requests. From here a signal is a graceful shutdown. Then `engine.json`, the stdin thread (`--watch-stdin`), the control thread.
 - `--open` (dev and tests) sends the app-scope `open` without a recovery choice and prints each outcome on stderr (`opened PATH (doc N)`, `could not open PATH: ...`, `not opened PATH: an autosave newer ...`); a failure leaves the engine running. A stderr line `listening on 127.0.0.1:PORT` says it is up.
 
@@ -92,7 +92,7 @@ Shutdown lets it go; the OS drops it if the process dies. Elsewhere none is held
 
 ## Tests
 
-- `tests/cli.rs` runs the binary: `engine.json` private with this pid, `--open` of a missing file leaves the engine running, SIGTERM exits 0 and removes the file and marker. It skips with a note when the machine has no output device. `tests/diag_crash.rs` panics a child with the hook and reads the report; a child that aborts with its marker written is reported by the next start.
+- `tests/cli.rs` runs the binary: `engine.json` private with this pid, `--open` of a missing file leaves the engine running, SIGTERM exits 0 and removes the file and marker. They run with or without an output device (the engine starts either way). `tests/diag_crash.rs` panics a child with the hook and reads the report; a child that aborts with its marker written is reported by the next start.
 - Windows only (`tests/net/relaunch.rs`, `examples/app_probe.rs`): the real engine is given the probe's path, an app connection names a live probe's pid, the process is killed and the connection dropped, and the engine starts the probe again (it reports back over a socket). Its example is built by `cargo test` of the whole package, not by one test binary.
 - Use child processes and injected clocks, not sleeps (CLAUDE.md). `host::stop`, `host::engine_file`, `run_marker`, `platform::signals`, `platform::exit` and `tests/net/ws.rs` (no relaunch once stopping; waiting relaunch gives up) cover the rules above.
 

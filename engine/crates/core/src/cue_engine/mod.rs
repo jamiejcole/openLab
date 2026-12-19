@@ -150,6 +150,10 @@ pub struct CueEngine {
     /// Cues whose length `Input::CueLengths` changed in this call: a playlist around one may be
     /// loaded past its span now (`sync_playlist_marks`).
     lengths_changed: Vec<CueId>,
+    /// Cues loaded to a time in this call. Loading a loaded cue again reports no state change,
+    /// yet a playlist's new load point may put it at or past its span, or back before it
+    /// (`sync_playlist_marks`).
+    loaded_now: Vec<CueId>,
     /// One pass of each Audio cue's trimmed range, from the binary (`Input::CuePassLengths`).
     pass_lengths: BTreeMap<CueId, SampleTime>,
     /// How many such passes have run (a cost measure, see `model_syncs`).
@@ -234,6 +238,7 @@ impl CueEngine {
             limits: LevelLimits::default(),
             lengths: BTreeMap::new(),
             lengths_changed: Vec::new(),
+            loaded_now: Vec::new(),
             pass_lengths: BTreeMap::new(),
             model_syncs: 0,
             whole_show_passes: 0,

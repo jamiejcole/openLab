@@ -339,6 +339,11 @@ impl Outputs {
         matches!(self.clock, Clock::Wall { .. })
     }
 
+    /// The primary is a device that has never opened ([`super::devices::start_waiting`]).
+    fn primary_never_played(&self) -> bool {
+        matches!(&self.primary.backend, Backend::Device(d) if !d.has_opened())
+    }
+
     fn wall_samples(&self, since: Instant) -> SampleTime {
         let Some(wall) = &self.wall else { return 0 };
         let elapsed = wall().saturating_duration_since(since);
@@ -347,11 +352,13 @@ impl Outputs {
     }
 
     /// Follows the devices: the master clock comes from the primary while it plays, from the
-    /// wall clock while it is away and another device plays, and stands still while none
-    /// does. Called each tick and after every device event; the value never goes back.
+    /// wall clock while it is away and another device plays (or it has never played), and
+    /// stands still while none does. Called each tick and after every device event; the value never goes back.
     pub fn follow_clock(&mut self) {
         let primary_up = self.primary().is_up();
-        let others_up = self.others.iter().any(Output::is_up);
+        // A primary that has never played (the engine started with no device) holds no clock
+        // to stand on: the show's waits run on the wall clock, as with another device playing.
+        let others_up = self.others.iter().any(Output::is_up) || self.primary_never_played();
         let now = self.rendered();
         let wall_now = self.wall.as_ref().map(|w| w());
         self.clock = match (self.clock, primary_up) {
