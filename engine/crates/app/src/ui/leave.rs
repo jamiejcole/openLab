@@ -387,10 +387,18 @@ impl App {
         let Some(leave) = &mut self.leaving else {
             return;
         };
-        while let Some(key) = leave.left.pop() {
+        while let Some(&key) = leave.left.last() {
             let Some(doc) = self.client.doc(key) else {
+                leave.left.pop();
                 continue;
             };
+            // What the close ended the typing of (or any edit just sent) is not in `dirty` until
+            // the engine has taken it: without the wait, a workspace saved before it would close
+            // without asking and the change would be lost.
+            if self.client.answering(key) {
+                return;
+            }
+            leave.left.pop();
             if doc.store.document.dirty {
                 let name = doc.name().to_owned();
                 leave.ask(Some(key));

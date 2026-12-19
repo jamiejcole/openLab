@@ -824,6 +824,39 @@ fn closing_the_app_asks_while_cues_play_and_about_unsaved_changes() {
     s.until("the app has ended", |s| s.h.state().has_ended());
 }
 
+/// A saved workspace with a name still being typed in the list when the app is quit, on an engine
+/// slow to answer: the typing ends, and the quit waits for the engine to take the change, which is
+/// then asked about as any unsaved change is, not lost to a quit that went on first.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn quitting_while_typing_in_a_saved_workspace_asks_about_the_typed_change() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| {
+        file.exists() && !s.store().document.dirty
+    });
+    s.double_click_at(s.cell("1 \u{b7} cue 1", Field::Name));
+    assert!(s.window().editing.is_some());
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("Finale");
+    let paused = s.pause_engine();
+    s.key_unanswered(CTRL, Key::Q);
+    s.frame();
+    assert!(!s.h.state().has_ended(), "the app quit without asking");
+    drop(paused);
+    s.until("asked about the change", |s| {
+        s.shows(strings::UNSAVED_TEXT) || s.h.state().has_ended()
+    });
+    assert!(!s.h.state().has_ended(), "the app quit without asking");
+    s.click(strings::SAVE);
+    s.until("the app has ended", |s| s.h.state().has_ended());
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("Finale"), "the typed name is saved");
+}
+
 /// The quit question puts Cancel first and so has no default, as NSAlert's on the macOS app: a
 /// stray Return during a show leaves the question up and the cues playing; Esc puts it away
 /// without quitting.
