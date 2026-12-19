@@ -10,8 +10,12 @@ use crate::host::Refresh;
 use crate::monitor_layout::Frame;
 
 /// `ID:WxH,ID:WxH...` displays drawn offscreen, no windows, each refreshing 60
-/// times a second or as `@FPS` after its size says (`V1:1920x1080@50`; 0: no refresh rate).
+/// times a second or as `@FPS` after its size says (`V1:1920x1080@50`; 0: no refresh rate);
+/// `none`: a machine with no display.
 pub fn virtual_displays(list: &str) -> Option<Vec<Display>> {
+    if list == "none" {
+        return Some(Vec::new());
+    }
     list.split(',')
         .map(|item| {
             let (id, size) = item.split_once(':')?;
@@ -187,7 +191,9 @@ mod tests {
         assert_eq!(d[1].fps, 60);
         let d = virtual_displays("A:64x36@50,B:64x36@0").unwrap();
         assert_eq!((d[0].fps, d[1].fps), (50, 0));
+        assert_eq!(virtual_displays("none"), Some(Vec::new()));
         for bad in [
+            "none,A:64x36",
             "",
             "A",
             "A:1920",

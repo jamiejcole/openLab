@@ -205,8 +205,9 @@ impl Engine {
     /// the main one, then "Output 2" and on for the others in the order they are listed), each
     /// sized as its display and shown on it on this machine, and one stage, "Stage 1", of the
     /// main display's size with one region covering it sent to Output 1. With no display listed
-    /// one route, 1920 x 1080 on no display: for good when this machine has none, until the
-    /// first list when the stage host has not listed them yet ([`Control::place_unplaced`]).
+    /// one route, 1920 x 1080 on no display: for good when this machine has none (the stage
+    /// host's first list, right after its `hello`, is then empty), until that first list when
+    /// it has not come yet ([`Control::place_unplaced`]).
     pub(super) fn add_default_outputs(&mut self, ws: &mut openlab_core::Workspace) {
         let mut displays: Vec<_> = self.stages.displays.clone();
         // The main display first; the sort is stable, so the others keep their listed order.
@@ -1053,7 +1054,8 @@ impl Control {
     /// would give its Output 1. A route whose display was chosen meanwhile (no display too: the
     /// choice drops it from `unplaced`), or that its open workspace no longer has, is left as it
     /// is. Only this machine's choice changes, as at the workspace's making: no undo step, and
-    /// the show file is unchanged. With no display listed every route stays on none.
+    /// the show file is unchanged. An empty first list (a machine with no display) leaves every
+    /// route on none for good: a display plugged in later places none of them.
     fn place_unplaced(&mut self, unplaced: Vec<(openlab_core::WorkspaceId, RouteId)>) {
         let displays = &self.eng.stages.displays;
         let Some(main) = displays
