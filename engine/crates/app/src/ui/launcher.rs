@@ -41,18 +41,20 @@ const ROW_IN: f32 = 12.0;
 /// The table's own inset of each row's contents, beyond the cell's 12.
 const CELL_IN: f32 = 6.0;
 const ROW_ICON: f32 = 20.0;
+const ROW_PICTURE: f32 = 16.0;
 const ROW_GAP: f32 = 10.0;
 const EMPTY_WRAP: f32 = 240.0;
 
 /// The most recents listed, as the macOS app lists.
-const MOST: usize = 10;
+pub(super) const MOST: usize = 10;
 
 /// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the recent workspace
 /// that is selected, the first one until another is chosen; a click selects it, a double click or
-/// Return opens it.
+/// Return opens it. `unreachable`: which listed recents are on a disk that did not answer.
 pub fn show(
     ui: &mut Ui,
     recent: &[String],
+    unreachable: &[bool],
     ready: bool,
     busy: bool,
     row: &mut Option<usize>,
@@ -175,7 +177,8 @@ pub fn show(
                 // Rows follow one another with no gap, as the table's.
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, path) in recent.iter().take(MOST).enumerate() {
-                    let response = recent_row(ui, &look, path, i == at);
+                    let gone = unreachable.get(i).copied().unwrap_or(false);
+                    let response = recent_row(ui, &look, path, i == at, gone);
                     if response.clicked() || response.secondary_clicked() {
                         at = i;
                     }
@@ -199,6 +202,8 @@ pub fn show(
 #[derive(Clone, Copy)]
 enum Picture {
     Document,
+    /// A triangle with an exclamation mark: a recent on a disk that did not answer.
+    Warning,
     New,
     Folder,
     Bring,
@@ -357,11 +362,20 @@ fn empty(ui: &Ui, look: &Look, right: Rect) {
 
 /// One recent workspace: its name over the folder it is in, a document beside them. The selected
 /// row is filled, in the accent while the window has the keys and grey otherwise, its words in
-/// the selection's own colour.
-fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool) -> Response {
+/// the selection's own colour. One on a disk that did not answer (`gone`) says so before its
+/// folder, its name dimmed and a warning in orange for its picture
+/// (LauncherWindowController.swift:80-104).
+fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool, gone: bool) -> Response {
     let (folder, file) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
     let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let folder_text = folder;
+    let said;
+    let folder_text = if gone {
+        said = strings::launcher_unreachable(folder);
+        said.as_str()
+    } else {
+        folder
+    };
+    let folder = folder_text;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(egui::Role::ListItem, enabled, selected, name));
@@ -378,6 +392,8 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool) -> Response 
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
     let (main, sub, glyph) = if selected && front {
         (look.on_selection, look.on_selection, look.on_selection)
+    } else if gone {
+        (look.label_dim, look.label_dim, look.orange)
     } else {
         (look.label, look.label_dim, look.dim)
     };
@@ -388,7 +404,14 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool) -> Response 
         ),
         vec2(ROW_ICON, ROW_ICON),
     );
-    draw_picture(painter, icon, Picture::Document, fade(glyph));
+    let picture = if gone {
+        Picture::Warning
+    } else {
+        Picture::Document
+    };
+    // The Mac's symbols sit in its 20-point slot at their own size, about 11 by 14 points.
+    let drawn = Rect::from_center_size(icon.center(), vec2(ROW_PICTURE, ROW_PICTURE));
+    draw_picture(painter, drawn, picture, fade(glyph));
     let x = icon.right() + ROW_GAP;
     let width = (rect.right() - ROW_IN - x).max(0.0);
     // The Mac's name is the system font's medium weight (LauncherWindowController.swift:52);
@@ -472,6 +495,22 @@ fn draw_picture(painter: &Painter, slot: Rect, picture: Picture, colour: Color32
     match picture {
         Picture::Document => {
             page(painter);
+        }
+        Picture::Warning => {
+            let w = side * 0.75;
+            let top = box_.center().y - w * 0.46;
+            let foot = box_.center().y + w * 0.46;
+            let c = box_.center().x;
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    pos2(c, top),
+                    pos2(c + w / 2.0, foot),
+                    pos2(c - w / 2.0, foot),
+                ],
+                stroke,
+            ));
+            painter.line_segment([pos2(c, top + w * 0.3), pos2(c, foot - w * 0.27)], stroke);
+            painter.circle_filled(pos2(c, foot - w * 0.13), stroke.width * 0.7, colour);
         }
         Picture::Folder => {
             let r = Rect::from_center_size(box_.center(), vec2(side, side * 0.72));

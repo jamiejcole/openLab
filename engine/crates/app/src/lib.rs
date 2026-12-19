@@ -26,6 +26,7 @@ pub mod paste;
 pub mod prefs;
 pub mod processes;
 mod reattach;
+pub mod recent_check;
 pub mod rows;
 pub mod session;
 pub mod slices;

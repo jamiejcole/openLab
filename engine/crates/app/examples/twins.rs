@@ -906,6 +906,21 @@ impl<'a> Run<'a> {
                     scale,
                 };
                 self.s = Screen::with(look, dir);
+                // As the Mac's runner: a show under /Volumes is on a disk that does not
+                // answer, so its look never returns and runs out of time; the others are there.
+                self.s.h.state_mut().set_recent_exists(std::sync::Arc::new(
+                    |path: &std::path::Path| {
+                        if path.starts_with("/Volumes") {
+                            loop {
+                                std::thread::park();
+                            }
+                        }
+                        true
+                    },
+                ));
+                self.s.frame();
+                let now = self.s.h.ctx.input(|i| i.time);
+                self.s.h.input_mut().time = Some(now + openlab_app::recent_check::WAIT + 0.1);
                 self.s.settle();
                 self.focus = "launcher".into();
                 self.note("focus launcher (the app started again)".into());

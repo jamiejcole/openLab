@@ -1640,6 +1640,10 @@ pub const LAUNCHER_OPEN_DETAIL: &str = "Choose a saved file";
 pub const LAUNCHER_QLAB_DETAIL: &str = "Bring in a QLab 5 workspace";
 pub const LAUNCHER_RECENT: &str = "Recent Workspaces";
 pub const LAUNCHER_FORGET: &str = "Clear Recent Show";
+/// A recent workspace's folder, on a disk that did not answer.
+pub fn launcher_unreachable(folder: &str) -> String {
+    format!("Not reachable: {folder}")
+}
 pub const LAUNCHER_NO_RECENT: &str = "No recent workspaces";
 pub const LAUNCHER_NO_RECENT_DETAIL: &str = "Workspaces you open or save will be listed here.";
 pub const LAUNCHER_STARTING_DETAIL: &str =

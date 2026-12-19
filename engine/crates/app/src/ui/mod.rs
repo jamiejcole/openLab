@@ -49,7 +49,7 @@ pub mod window;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -60,6 +60,7 @@ use openlab_core::CueId;
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
+use crate::recent_check::{Reach, RecentCheck};
 use crate::session::Waker;
 use crate::strings;
 use actions::Action;
@@ -123,6 +124,10 @@ pub struct App {
     launcher_open: bool,
     /// The recent workspace the launcher has selected.
     launcher_row: Option<usize>,
+    /// Whether the recent workspaces' files are there, and the list last looked at; none
+    /// while the launcher is not shown, so it looks again each time it shows.
+    recent_check: RecentCheck,
+    launcher_checked: Option<Vec<String>>,
     /// What the first window last was made for: the launcher (true) or a workspace.
     root_launcher: bool,
     /// The Preferences window, one for the app.
@@ -153,6 +158,7 @@ pub struct Setup {
 impl App {
     pub fn new(setup: Setup) -> Self {
         let launcher_first = setup.open.is_empty();
+        let recent_check = RecentCheck::new(Arc::clone(&setup.wake));
         Self {
             client: setup.client,
             prefs: setup.prefs,
@@ -175,6 +181,8 @@ impl App {
             started: Instant::now(),
             launcher_open: false,
             launcher_row: None,
+            recent_check,
+            launcher_checked: None,
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
             launched: false,
@@ -397,6 +405,37 @@ impl App {
 
     /// The launcher: the first window with no workspace open, or a window of its own beside the
     /// workspaces (`beside`).
+    /// Looks at the listed recent workspaces' files off this thread when the launcher shows or
+    /// its list changes, takes in the answers, and says which are not reachable.
+    fn check_recents(&mut self, ctx: &Context) -> Vec<bool> {
+        let shown: Vec<String> = self
+            .prefs
+            .recent()
+            .iter()
+            .take(launcher::MOST)
+            .cloned()
+            .collect();
+        let now = ctx.input(|i| i.time);
+        if self.launcher_checked.as_ref() != Some(&shown) {
+            self.recent_check.refresh(&shown, now);
+            self.launcher_checked = Some(shown.clone());
+        }
+        if let Some(left) = self.recent_check.poll(now) {
+            ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or_default());
+        }
+        shown
+            .iter()
+            .map(|path| self.recent_check.state(path) == Reach::Unreachable)
+            .collect()
+    }
+
+    /// How the launcher looks at a recent workspace's file (a disk that does not answer, in a
+    /// test).
+    pub fn set_recent_exists(&mut self, exists: crate::recent_check::Exists) {
+        self.recent_check = RecentCheck::with(exists, Arc::clone(&self.wake));
+        self.launcher_checked = None;
+    }
+
     fn launcher(&mut self, ui: &mut egui::Ui, beside: bool) {
         self.note_modifiers(ui.ctx());
         let presses = keys::take(
@@ -420,11 +459,14 @@ impl App {
         }
         let ready = self.client.is_connected();
         let busy = self.opening > 0;
+        let unreachable = self.check_recents(ui.ctx());
         let recent = self.prefs.recent();
         let mut row = self.launcher_row;
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
-            .show(ui, |ui| launcher::show(ui, recent, ready, busy, &mut row))
+            .show(ui, |ui| {
+                launcher::show(ui, recent, &unreachable, ready, busy, &mut row)
+            })
             .inner;
         self.launcher_row = row;
         if !beside {
@@ -687,6 +729,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.held.begin_frame();
         let launcher = self.windows.is_empty();
+        if !launcher && !self.launcher_open {
+            self.launcher_checked = None;
+        }
         if launcher != self.root_launcher {
             self.root_launcher = launcher;
             self.remake_first_window(ui.ctx(), launcher);

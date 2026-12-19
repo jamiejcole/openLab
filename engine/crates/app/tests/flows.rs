@@ -1853,6 +1853,64 @@ fn the_launchers_recent_selection_opens_with_return_and_a_double_click_and_one_i
     );
 }
 
+/// A recent workspace on a disk that has stopped answering: the launcher keeps drawing while the
+/// look at its file hangs, says the file is not reachable once the look runs out of time, and
+/// shows it as before when the disk answers after all.
+#[test]
+fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holding_the_launcher() {
+    let mut s = Screen::new();
+    let mut files = Vec::new();
+    for name in ["alpha", "beta"] {
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        let file = s.dir.path().join(format!("{name}.openlab"));
+        s.picks.borrow_mut().push_back(file.clone());
+        s.key(CTRL, Key::S);
+        s.until("it is saved", |s| s.store().document.path.is_some());
+        s.key(CTRL, Key::W);
+        s.until("the launcher", |s| s.h.state().windows().is_empty());
+        files.push(file);
+    }
+    let folder = files[1].parent().unwrap().to_str().unwrap().to_owned();
+    let said = strings::launcher_unreachable(&folder);
+    // The disk under beta hangs every look until it is let go.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let stalled = files[1].clone();
+    s.h.state_mut()
+        .set_recent_exists(std::sync::Arc::new(move |path: &std::path::Path| {
+            if path == stalled {
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(60));
+            }
+            path.exists()
+        }));
+    s.frame();
+    let start = s.h.ctx.input(|i| i.time);
+    let mut at = |s: &mut Screen, seconds: f64| {
+        s.h.input_mut().time = Some(start + seconds);
+        s.frame();
+        s.settle();
+    };
+    at(&mut s, openlab_app::recent_check::WAIT - 0.1);
+    assert!(!s.shows(&said), "said before the look ran out");
+    assert!(s.shows("beta") && s.shows("alpha"));
+    at(&mut s, openlab_app::recent_check::WAIT + 0.1);
+    assert!(s.shows(&said));
+    assert!(s.shows("beta"), "the row stays listed");
+    // The launcher is still drawn and still opens what is there.
+    assert!(s.shows("alpha"));
+    // The disk answers: the row is as it was.
+    release.send(()).unwrap();
+    s.until("the late answer", |s| !s.shows(&said));
+    assert!(s.shows("beta"));
+    s.click("alpha");
+    s.key(NONE, Key::Enter);
+    s.until("it opens", |s| !s.h.state().windows().is_empty());
+}
+
 /// What the list window's row menu and keys do is about its own selection, as the workspace
 /// window's are about its own: here the list window has every cue chosen while the workspace
 /// window follows only the playhead.
