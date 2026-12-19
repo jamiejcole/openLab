@@ -125,6 +125,7 @@ impl<'a> Run<'a> {
                 "device",
                 "cue_prompt",
                 "delete_list",
+                "confirm",
                 "paste_properties",
                 "open_menu",
                 "choose",
@@ -1035,6 +1036,20 @@ impl Run<'_> {
                     self.s.click_at(at, Modifiers::NONE);
                     self.s.settle();
                 }
+            }
+            // The confirmation before a workspace in Show Mode closes, or the app quits: asked
+            // here by Close or Quit itself.
+            ("confirm", which) => {
+                let key = match which {
+                    "close_show_mode" => Key::W,
+                    "quit_show_mode" => Key::Q,
+                    _ => return false,
+                };
+                // One shown before is put away first, as the Mac's runner shows one at a time.
+                if self.s.h.state().question().is_some() {
+                    self.s.key(Modifiers::NONE, Key::Escape);
+                }
+                self.s.key(Modifiers::COMMAND, key);
             }
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.

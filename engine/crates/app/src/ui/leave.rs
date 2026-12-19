@@ -167,11 +167,21 @@ impl App {
     pub(super) fn close_all(&mut self) {
         let mut keys: Vec<DocKey> = self.client.docs().iter().map(|d| d.key).collect();
         keys.reverse();
+        // Asked for while a close is under way, it closes every workspace after that one (a
+        // quit closes them all already); the one being closed is gone by then and is skipped.
+        self.forget_gone();
+        if let Some(leave) = &mut self.leaving {
+            if !leave.quit {
+                leave.next = keys;
+            }
+            return;
+        }
         self.close_each(keys);
     }
 
     /// Closes the last of `keys`, then the others.
     fn close_each(&mut self, mut keys: Vec<DocKey>) {
+        keys.retain(|key| self.client.doc(*key).is_some());
         let Some(first) = keys.pop() else { return };
         self.leave(Some(first));
         if let Some(leave) = &mut self.leaving {

@@ -824,8 +824,9 @@ fn closing_the_app_asks_while_cues_play_and_about_unsaved_changes() {
     s.until("the app has ended", |s| s.h.state().has_ended());
 }
 
-/// The quit question's default is Cancel, as on the macOS app, so a stray Return during a show
-/// leaves the cues playing; Esc puts the question away without quitting.
+/// The quit question puts Cancel first and so has no default, as NSAlert's on the macOS app: a
+/// stray Return during a show leaves the question up and the cues playing; Esc puts it away
+/// without quitting.
 #[test]
 fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     let mut s = Screen::workspace();
@@ -834,10 +835,10 @@ fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     s.key(CTRL, Key::Q);
     assert!(s.shows(strings::QUIT_PLAYING));
     s.key(NONE, Key::Enter);
-    assert!(!s.shows(strings::QUIT_PLAYING));
+    s.settle();
+    assert!(s.shows(strings::QUIT_PLAYING));
     assert!(s.store().is_playing());
     assert!(!s.h.state().has_ended());
-    s.key(CTRL, Key::Q);
     s.key(NONE, Key::Escape);
     assert!(!s.shows(strings::QUIT_PLAYING));
     assert!(!s.h.state().has_ended());

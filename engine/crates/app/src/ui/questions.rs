@@ -228,8 +228,9 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     })
 }
 
-/// An alert's words and buttons: the first button is the default, answered by Return; the
-/// questions that stop or close something put Cancel first, so a stray Return does nothing.
+/// An alert's words and buttons: the first button is the default, answered by Return, unless it
+/// is Cancel: the questions that stop or close something put Cancel first, which leaves no
+/// default (as NSAlert gives a first Cancel Escape, not Return), so a stray Return does nothing.
 struct AlertSpec {
     message: String,
     buttons: Vec<(&'static str, Reply)>,
@@ -335,8 +336,7 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
 }
 
 /// The alert as AppKit lays it out: the app's icon, the title in bold, the words, then the
-/// buttons: side by side with the default at the right when there are two, else one under the
-/// other with the default at the top.
+/// buttons in NSAlert's order and places.
 fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
     let look = Look::from(ui);
     let width = ui.available_width();
@@ -370,37 +370,49 @@ fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
     text(ui, &spec.message, egui::FontId::proportional(13.0));
     ui.add_space(16.0);
     let mut reply = None;
+    let has_default = spec
+        .buttons
+        .first()
+        .is_some_and(|(name, _)| *name != strings::CANCEL);
     let button = |ui: &mut Ui, i: usize, name: &str, w: f32| {
         Button::new(name)
-            .default_button(i == 0)
+            .default_button(i == 0 && has_default)
             .width(w)
             .height(ALERT_BUTTON)
             .show(ui)
             .clicked()
     };
-    if spec.buttons.len() == 2 {
-        let w = ((width - 8.0) / 2.0).floor();
+    // NSAlert's order (measured): the buttons in turn, a Cancel last; two whose titles fit half
+    // the width stand side by side from the right, else one under the other from the top.
+    let (cancels, others): (Vec<_>, Vec<_>) = spec
+        .buttons
+        .iter()
+        .enumerate()
+        .partition(|(_, (name, _))| *name == strings::CANCEL);
+    let order: Vec<_> = others.into_iter().chain(cancels).collect();
+    let half = ((width - 8.0) / 2.0).floor();
+    let fits = |name: &str| Button::new(name).height(ALERT_BUTTON).fitting(ui).x <= half;
+    if order.len() == 2 && order.iter().all(|(_, (name, _))| fits(name)) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = width - 2.0 * w;
-            for i in [1, 0] {
-                if let Some((name, answer)) = spec.buttons.get(i)
-                    && button(ui, i, name, w)
-                {
+            ui.spacing_mut().item_spacing.x = width - 2.0 * half;
+            for (i, (name, answer)) in order.iter().rev() {
+                if button(ui, *i, name, half) {
                     reply = Some(answer.clone());
                 }
             }
         });
     } else {
-        for (i, (name, answer)) in spec.buttons.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(8.0);
+        for (n, (i, (name, answer))) in order.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(6.0);
             }
-            if button(ui, i, name, width) {
+            if button(ui, *i, name, width) {
                 reply = Some(answer.clone());
             }
         }
     }
-    if ui.input(|i| i.key_pressed(Key::Enter))
+    if has_default
+        && ui.input(|i| i.key_pressed(Key::Enter))
         && let Some((_, answer)) = spec.buttons.first()
     {
         reply = Some(answer.clone());

@@ -1,0 +1,12 @@
+{
+  "about": "Closing and quitting in Show Mode ask first, Cancel at the left or foot and no default: the close confirmation, then the quit one, dark.",
+  "show": "new",
+  "appearance": "dark",
+  "steps": [
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"confirm": "close_show_mode"},
+    {"shot": "show-mode-close-dark"},
+    {"confirm": "quit_show_mode"},
+    {"shot": "show-mode-quit-dark"}
+  ]
+}

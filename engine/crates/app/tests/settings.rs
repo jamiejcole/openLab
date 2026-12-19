@@ -1246,6 +1246,37 @@ fn close_all_closes_each_workspace_in_turn_and_cancel_keeps_the_rest() {
     assert!(!s.h.state().has_ended());
 }
 
+/// Close All asked for while a Close of one workspace asks about its close cue closes the other
+/// too once that close is done, each asked about in turn.
+#[test]
+fn close_all_while_a_close_is_asked_about_closes_the_others_after_it() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let a = s.window().key;
+    saved_as(&mut s, a, "alpha");
+    let (b, _) = second_with_close_cue(&mut s, &[30.0, 1.0]);
+    saved_as(&mut s, b, "beta");
+    let a_title = strings::close_cue_title("2", "alpha");
+    let b_title = strings::close_cue_title("2", "beta");
+    s.key(CTRL, Key::W);
+    s.until("a question", |s| s.shows(&a_title) || s.shows(&b_title));
+    let (first, then, other) = if s.shows(&a_title) {
+        (a_title, b_title, b)
+    } else {
+        (b_title, a_title, a)
+    };
+    s.key(Modifiers { alt: true, ..CTRL }, Key::W);
+    s.settle();
+    assert!(s.shows(&first));
+    assert!(!s.shows(&then));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("the other's question", |s| s.shows(&then));
+    assert_eq!(s.window().key, other);
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("both closed", |s| s.h.state().windows().is_empty());
+    assert!(!s.h.state().has_ended());
+}
+
 /// With one workspace asking about its close cue and another playing with none, Quit still asks
 /// whether the playing cues may be stopped, Cancel first, and only then about the close cue.
 #[test]
@@ -1276,8 +1307,11 @@ fn quitting_with_a_playing_workspace_that_has_no_close_cue_still_asks_to_stop_it
     s.key(CTRL, Key::Q);
     s.until("the playing question", |s| s.shows(strings::QUIT_PLAYING));
     assert!(!s.shows(&a_title));
-    // Cancel is the default.
+    // Cancel comes first, so Return answers nothing.
     s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(s.shows(strings::QUIT_PLAYING));
+    s.click(strings::CANCEL);
     s.settle();
     assert!(!s.shows(strings::QUIT_PLAYING));
     assert_eq!(state_in(&s, b, B + 1), WireCueState::Running);
@@ -1419,6 +1453,9 @@ fn closing_or_quitting_in_show_mode_asks_first_and_return_keeps_the_show() {
     assert!(s.shows(strings::CLOSE_SHOW_MODE));
     s.key(NONE, Key::Enter);
     s.settle();
+    assert!(s.shows(&title), "Return answers nothing");
+    s.key(NONE, Key::Escape);
+    s.settle();
     assert!(!s.shows(&title));
     assert_eq!(s.h.state().windows().len(), 1);
     s.key(CTRL, Key::W);
@@ -1438,6 +1475,12 @@ fn closing_or_quitting_in_show_mode_asks_first_and_return_keeps_the_show() {
     });
     assert!(s.shows(strings::QUIT_SHOW_MODE));
     s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(
+        s.shows(strings::QUIT_SHOW_MODE_TITLE),
+        "Return answers nothing"
+    );
+    s.key(NONE, Key::Escape);
     s.settle();
     assert!(!s.shows(strings::QUIT_SHOW_MODE_TITLE));
     assert!(!s.h.state().has_ended());
