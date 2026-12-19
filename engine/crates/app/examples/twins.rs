@@ -922,6 +922,16 @@ impl<'a> Run<'a> {
                 let now = self.s.h.ctx.input(|i| i.time);
                 self.s.h.input_mut().time = Some(now + openlab_app::recent_check::WAIT + 0.1);
                 self.s.settle();
+                // "notice": the first show on a disk that does not answer is opened, as a
+                // double click does, for the notice that says so.
+                if step.get("notice").and_then(Value::as_bool) == Some(true)
+                    && let Some(gone) = recent.iter().find(|p| p.starts_with("/Volumes"))
+                {
+                    let name = gone.rsplit('/').next().unwrap_or(gone);
+                    let name = name.trim_end_matches(".openlab").to_owned();
+                    self.s.open_recent(&name);
+                    self.s.settle();
+                }
                 self.focus = "launcher".into();
                 self.note("focus launcher (the app started again)".into());
             }

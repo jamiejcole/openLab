@@ -128,6 +128,11 @@ pub struct App {
     /// while the launcher is not shown, so it looks again each time it shows.
     recent_check: RecentCheck,
     launcher_checked: Option<Vec<String>>,
+    /// The recents the launcher last listed, and whether each was unreachable: a change takes
+    /// away a notice about the list as it was.
+    launcher_listed: Vec<(String, bool)>,
+    /// The recent workspace whose disk did not answer when it was opened from the launcher.
+    pub(super) launcher_notice: Option<String>,
     /// What the first window last was made for: the launcher (true) or a workspace.
     root_launcher: bool,
     /// The Preferences window, one for the app.
@@ -183,6 +188,8 @@ impl App {
             launcher_row: None,
             recent_check,
             launcher_checked: None,
+            launcher_listed: Vec::new(),
+            launcher_notice: None,
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
             launched: false,
@@ -409,8 +416,10 @@ impl App {
     /// The launcher: the first window with no workspace open, or a window of its own beside the
     /// workspaces (`beside`).
     /// Looks at the listed recent workspaces' files off this thread when the launcher shows or
-    /// its list changes, takes in the answers, and says which are not reachable.
-    fn check_recents(&mut self, ctx: &Context) -> Vec<bool> {
+    /// its list changes, takes in the answers, and gives the rows to list: those whose file is
+    /// gone are left out, and come back once it is there again (AppController+Lifecycle.swift:
+    /// 425-444), and which are not reachable.
+    fn check_recents(&mut self, ctx: &Context) -> Vec<(usize, String, bool)> {
         let shown: Vec<String> = self
             .prefs
             .recent()
@@ -426,10 +435,20 @@ impl App {
         if let Some(left) = self.recent_check.poll(now) {
             ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or_default());
         }
-        shown
-            .iter()
-            .map(|path| self.recent_check.state(path) == Reach::Unreachable)
-            .collect()
+        let listed: Vec<(usize, String, bool)> = shown
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, path)| match self.recent_check.state(&path) {
+                Reach::Missing => None,
+                reach => Some((at, path, reach == Reach::Unreachable)),
+            })
+            .collect();
+        let now: Vec<(String, bool)> = listed.iter().map(|(_, p, u)| (p.clone(), *u)).collect();
+        if now != self.launcher_listed {
+            self.launcher_notice = None;
+            self.launcher_listed = now;
+        }
+        listed
     }
 
     /// How the launcher looks at a recent workspace's file (a disk that does not answer, in a
@@ -462,13 +481,30 @@ impl App {
         }
         let ready = self.client.is_connected();
         let busy = self.opening > 0;
-        let unreachable = self.check_recents(ui.ctx());
-        let recent = self.prefs.recent();
+        let listed = self.check_recents(ui.ctx());
+        let recent: Vec<launcher::Recent<'_>> = listed
+            .iter()
+            .map(|(at, path, unreachable)| launcher::Recent {
+                at: *at,
+                path,
+                unreachable: *unreachable,
+            })
+            .collect();
+        let said = self.launcher_notice.as_ref().and_then(|path| {
+            let at = self.prefs.recent().iter().position(|p| p == path)?;
+            Some((
+                strings::launcher_unreachable_notice(launcher::shown_name(path)),
+                at,
+            ))
+        });
+        let notice = said
+            .as_ref()
+            .map(|(text, at)| launcher::Notice { text, forget: *at });
         let mut row = self.launcher_row;
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
             .show(ui, |ui| {
-                launcher::show(ui, recent, &unreachable, ready, busy, &mut row)
+                launcher::show(ui, &recent, notice, ready, busy, &mut row)
             })
             .inner;
         self.launcher_row = row;
@@ -734,6 +770,8 @@ impl eframe::App for App {
         let launcher = self.windows.is_empty();
         if !launcher && !self.launcher_open {
             self.launcher_checked = None;
+            // A workspace window in front takes away what the launcher said.
+            self.launcher_notice = None;
         }
         if launcher != self.root_launcher {
             self.root_launcher = launcher;

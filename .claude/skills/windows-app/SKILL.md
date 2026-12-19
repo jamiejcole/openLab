@@ -161,6 +161,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
   The cues chosen start only after the save questions, each waited for until it ends (seen to play, then not live) or 5 seconds of the app's clock pass; a refused start is said in the footer and the close goes on; a refusal that comes after its wait ran out leaves the close cue running then alone.
 - Each listed recent is looked at off the UI thread (`recent_check.rs`): one thread per file, never two for one file; a look not answered in 4 seconds of the app's clock marks the row not reachable (its folder line says so, its name dimmed, an orange warning for its picture), and a late answer replaces that.
   The launcher never waits on a look; it looks again each time it shows or its list changes.
+  A recent whose file is gone is not listed (it stays in the recents and is listed again once the file is back). One not reachable opened from the launcher is said under the list (a filled orange warning, the words, Clear Recent Show) and nothing opens; that notice goes when the listed rows change or a workspace window shows.
 - The app ends with a goodbye that stops the engine. Killed, it says none, and the engine plays on for the next start.
 - The engine is the program beside the app's own, as cargo builds it too; tests name theirs in `EngineLaunch`.
 - On Windows the shipping engine is started with `--relaunch-app <this program>`, so it starts the app again after a crash while it plays on.

@@ -15,6 +15,7 @@ use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, sent, transport};
 use crate::client::{DocKey, Failure};
+use crate::recent_check::Reach;
 use crate::{cues, paste, strings, times};
 
 /// What the window commands of the Window and View menus do to the system's window.
@@ -593,10 +594,16 @@ impl App {
                 return;
             }
             Action::OpenRecent(at) => {
-                if let Some(path) = self.prefs.recent().get(at).cloned() {
-                    self.open(path.into(), None);
+                let Some(path) = self.prefs.recent().get(at).cloned() else {
+                    return;
+                };
+                // The disk may have stopped answering since the list was drawn: said under the
+                // list, and the launcher stays (AppController.swift:278-284).
+                if key.is_none() && self.recent_check.state(&path) == Reach::Unreachable {
+                    self.launcher_notice = Some(path);
+                    return;
                 }
-                return;
+                return self.open(path.into(), None);
             }
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),

@@ -1859,33 +1859,10 @@ fn the_launchers_recent_selection_opens_with_return_and_a_double_click_and_one_i
 #[test]
 fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holding_the_launcher() {
     let mut s = Screen::new();
-    let mut files = Vec::new();
-    for name in ["alpha", "beta"] {
-        s.click(strings::LAUNCH_NEW);
-        s.until("the workspace", |s| !s.h.state().windows().is_empty());
-        let file = s.dir.path().join(format!("{name}.openlab"));
-        s.picks.borrow_mut().push_back(file.clone());
-        s.key(CTRL, Key::S);
-        s.until("it is saved", |s| s.store().document.path.is_some());
-        s.key(CTRL, Key::W);
-        s.until("the launcher", |s| s.h.state().windows().is_empty());
-        files.push(file);
-    }
+    let files = saved_recents(&mut s, &["alpha", "beta"]);
     let folder = files[1].parent().unwrap().to_str().unwrap().to_owned();
     let said = strings::launcher_unreachable(&folder);
-    // The disk under beta hangs every look until it is let go.
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let released = std::sync::Mutex::new(released);
-    let stalled = files[1].clone();
-    s.h.state_mut()
-        .set_recent_exists(std::sync::Arc::new(move |path: &std::path::Path| {
-            if path == stalled {
-                // Let go when the test sends, or ends and drops the sender.
-                let _ = released.lock().unwrap().recv();
-            }
-            path.exists()
-        }));
-    s.frame();
+    let release = stalled(&mut s, files[1].clone());
     let start = s.h.ctx.input(|i| i.time);
     let at = |s: &mut Screen, seconds: f64| {
         s.h.input_mut().time = Some(start + seconds);
@@ -1898,15 +1875,109 @@ fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holdin
     at(&mut s, openlab_app::recent_check::WAIT + 0.1);
     assert!(s.shows(&said));
     assert!(s.shows("beta"), "the row stays listed");
+    // Opened, it is said under the list and the launcher stays (AppController.swift:278-284).
+    let notice = strings::launcher_unreachable_notice("beta");
+    s.open_recent("beta");
+    s.settle();
+    assert!(s.shows(&notice));
+    assert!(s.h.state().windows().is_empty());
     // The launcher is still drawn and still opens what is there.
     assert!(s.shows("alpha"));
-    // The disk answers: the row is as it was.
+    // The disk answers: the row is as it was, and the notice about the list as it was goes.
     release.send(()).unwrap();
     s.until("the late answer", |s| !s.shows(&said));
     assert!(s.shows("beta"));
+    assert!(!s.shows(&notice));
     s.click("alpha");
     s.key(NONE, Key::Enter);
     s.until("it opens", |s| !s.h.state().windows().is_empty());
+}
+
+/// Saves a new workspace under each name in the test's folder and closes it, so the launcher
+/// lists them; their files.
+fn saved_recents(s: &mut Screen, names: &[&str]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for name in names {
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        let file = s.dir.path().join(format!("{name}.openlab"));
+        s.picks.borrow_mut().push_back(file.clone());
+        s.key(CTRL, Key::S);
+        s.until("it is saved", |s| s.store().document.path.is_some());
+        s.key(CTRL, Key::W);
+        s.until("the launcher", |s| s.h.state().windows().is_empty());
+        files.push(file);
+    }
+    files
+}
+
+/// The disk under `file` hangs every look at it until the sender returned is sent to (or
+/// dropped); the others are looked at as they are.
+fn stalled(s: &mut Screen, file: PathBuf) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    s.h.state_mut()
+        .set_recent_exists(std::sync::Arc::new(move |path: &std::path::Path| {
+            if path == file {
+                let _ = released.lock().unwrap().recv();
+            }
+            path.exists()
+        }));
+    s.frame();
+    release
+}
+
+/// The notice about a recent whose disk does not answer offers to forget it: Clear Recent Show
+/// takes it off the list, and the notice with it.
+#[test]
+fn a_recent_whose_disk_does_not_answer_is_cleared_from_its_notice() {
+    let mut s = Screen::new();
+    let files = saved_recents(&mut s, &["alpha", "beta"]);
+    let _release = stalled(&mut s, files[1].clone());
+    let start = s.h.ctx.input(|i| i.time);
+    s.h.input_mut().time = Some(start + openlab_app::recent_check::WAIT + 0.1);
+    s.frame();
+    s.settle();
+    s.open_recent("beta");
+    s.settle();
+    let notice = strings::launcher_unreachable_notice("beta");
+    assert!(s.shows(&notice));
+    s.click(strings::LAUNCHER_FORGET);
+    s.settle();
+    assert!(!s.shows(&notice));
+    assert!(!s.shows("beta"));
+    assert!(s.shows("alpha"));
+    assert_eq!(
+        openlab_app::prefs::Prefs::load(s.dir.path()).recent().len(),
+        1
+    );
+}
+
+/// A recent whose file is gone is not listed; it is kept, and listed again once the file is back
+/// (AppController+Lifecycle.swift:425-444).
+#[test]
+fn a_recent_whose_file_is_gone_is_not_listed_until_it_is_back() {
+    let mut s = Screen::new();
+    let files = saved_recents(&mut s, &["alpha", "beta"]);
+    let kept = std::fs::read(&files[1]).unwrap();
+    std::fs::remove_file(&files[1]).unwrap();
+    let again = |s: &mut Screen| {
+        s.open_recent("alpha");
+        s.until("it opens", |s| !s.h.state().windows().is_empty());
+        s.key(CTRL, Key::W);
+        s.until("the launcher", |s| s.h.state().windows().is_empty());
+        s.settle();
+    };
+    again(&mut s);
+    s.until("the gone one is not listed", |s| !s.shows("beta"));
+    assert!(s.shows("alpha"));
+    assert_eq!(
+        openlab_app::prefs::Prefs::load(s.dir.path()).recent().len(),
+        2
+    );
+    std::fs::write(&files[1], kept).unwrap();
+    again(&mut s);
+    s.until("it is listed again", |s| s.shows("beta"));
 }
 
 /// What the list window's row menu and keys do is about its own selection, as the workspace

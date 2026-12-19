@@ -12,6 +12,7 @@ use eframe::egui::{
 use std::sync::Arc;
 
 use super::actions::Action;
+use super::controls::{Button, Size};
 use super::theme::Look;
 use crate::strings;
 
@@ -44,17 +45,42 @@ const ROW_ICON: f32 = 20.0;
 const ROW_PICTURE: f32 = 16.0;
 const ROW_GAP: f32 = 10.0;
 const EMPTY_WRAP: f32 = 240.0;
+/// The notice under the list: 12 in on every side, its mark 16 wide and 8 before its words,
+/// which are 12 points, and its button 8 under them (LauncherWindowController.swift:404-431).
+const NOTICE_IN: f32 = 12.0;
+const NOTICE_MARK: f32 = 16.0;
+const NOTICE_GAP: f32 = 8.0;
+const NOTICE_TEXT: f32 = 12.0;
+/// AppKit's line for 12-point text.
+const NOTICE_LINE: f32 = 15.0;
+/// The Mac's words run past the box's inset: its first line ends 8.5 points from the column's
+/// edge (measured), so they wrap 4 points from it.
+const NOTICE_WRAP_OUT: f32 = 4.0;
+
+/// A recent workspace the launcher lists: where it is among the recents, its file, and whether
+/// its disk did not answer.
+pub struct Recent<'a> {
+    pub at: usize,
+    pub path: &'a str,
+    pub unreachable: bool,
+}
+
+/// What the line under the list says, and the recent its button forgets.
+pub struct Notice<'a> {
+    pub text: &'a str,
+    pub forget: usize,
+}
 
 /// The most recents listed, as the macOS app lists.
 pub(super) const MOST: usize = 10;
 
-/// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the recent workspace
+/// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the listed recent
 /// that is selected, the first one until another is chosen; a click selects it, a double click or
-/// Return opens it. `unreachable`: which listed recents are on a disk that did not answer.
+/// Return opens it. `notice`: a line under the list, with a button that forgets a recent.
 pub fn show(
     ui: &mut Ui,
-    recent: &[String],
-    unreachable: &[bool],
+    recent: &[Recent<'_>],
+    notice: Option<Notice<'_>>,
     ready: bool,
     busy: bool,
     row: &mut Option<usize>,
@@ -146,11 +172,23 @@ pub fn show(
         look.label_dim,
     );
     ui.allocate_rect(whole, Sense::hover());
+    // The notice sits right under the list, which keeps what is left above it.
+    let mut foot = right.bottom();
+    if let Some(notice) = notice {
+        let (top, forget) = notice_box(ui, &look, right, notice.text);
+        foot = top;
+        if forget {
+            chosen = Some(Action::ForgetRecent(notice.forget));
+        }
+    }
     if recent.is_empty() {
         *row = None;
         empty(ui, &look, right);
     } else {
-        let list = Rect::from_min_max(pos2(right.left(), right.top() + LIST_TOP), right.max);
+        let list = Rect::from_min_max(
+            pos2(right.left(), right.top() + LIST_TOP),
+            pos2(right.right(), foot.max(right.top() + LIST_TOP)),
+        );
         let shown = recent.len().min(MOST);
         let mut at = row.filter(|at| *at < shown).unwrap_or(0);
         if enabled && !ui.ctx().text_edit_focused() {
@@ -163,7 +201,7 @@ pub fn show(
             match step {
                 (true, _, _) => at = (at + 1).min(shown - 1),
                 (_, true, _) => at = at.saturating_sub(1),
-                (_, _, true) => chosen = Some(Action::OpenRecent(at)),
+                (_, _, true) => chosen = recent.get(at).map(|r| Action::OpenRecent(r.at)),
                 _ => {}
             }
         }
@@ -176,18 +214,17 @@ pub fn show(
             .show(&mut rows, |ui| {
                 // Rows follow one another with no gap, as the table's.
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, path) in recent.iter().take(MOST).enumerate() {
-                    let gone = unreachable.get(i).copied().unwrap_or(false);
-                    let response = recent_row(ui, &look, path, i == at, gone);
+                for (i, shown) in recent.iter().take(MOST).enumerate() {
+                    let response = recent_row(ui, &look, shown.path, i == at, shown.unreachable);
                     if response.clicked() || response.secondary_clicked() {
                         at = i;
                     }
                     if response.double_clicked() {
-                        chosen = Some(Action::OpenRecent(i));
+                        chosen = Some(Action::OpenRecent(shown.at));
                     }
                     response.context_menu(|ui| {
                         if ui.button(strings::LAUNCHER_FORGET).clicked() {
-                            chosen = Some(Action::ForgetRecent(i));
+                            chosen = Some(Action::ForgetRecent(shown.at));
                             ui.close();
                         }
                     });
@@ -196,6 +233,68 @@ pub fn show(
         *row = Some(at);
     }
     chosen
+}
+
+/// The notice at the foot of the recents column: a filled orange warning beside the words, the
+/// button under them (LauncherWindowController.swift:404-431, 503-514). Returns its top, and
+/// whether its button was pressed.
+fn notice_box(ui: &mut Ui, look: &Look, column: Rect, text: &str) -> (f32, bool) {
+    let left = column.left() + NOTICE_IN;
+    let words_x = left + NOTICE_MARK + NOTICE_GAP;
+    let wrap = (column.right() - NOTICE_WRAP_OUT - words_x).max(1.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: FontId::proportional(NOTICE_TEXT),
+            color: look.label,
+            line_height: Some(NOTICE_LINE),
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = wrap;
+    let galley = ui.painter().layout_job(job);
+    let button = Button::new(strings::LAUNCHER_FORGET).size(Size::Small);
+    let fit = button.fitting(ui);
+    let button_rect = Rect::from_min_size(pos2(left, column.bottom() - NOTICE_IN - fit.y), fit);
+    let words_top = button_rect.top() - NOTICE_GAP - galley.size().y;
+    let words = Rect::from_min_size(pos2(words_x, words_top), galley.size());
+    ui.painter().galley(words.min, galley, look.label);
+    let said = ui.interact(words, egui::Id::unique("launcher notice"), Sense::hover());
+    said.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, text));
+    // The mark's top is level with the first line's top, as the stack aligns them.
+    let mark = Rect::from_min_size(pos2(left, words_top), vec2(NOTICE_MARK, NOTICE_MARK));
+    filled_warning(ui.painter(), mark, look.orange, look.row);
+    let pressed = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(button_rect), |ui| {
+            button.show(ui)
+        })
+        .inner
+        .clicked();
+    (words_top - NOTICE_IN, pressed)
+}
+
+/// A filled warning triangle with its mark cut out in the ground's colour, 13 by 12 points in a
+/// 16-point slot, its top 2 points over the slot's, as the Mac's filled warning symbol draws.
+fn filled_warning(painter: &Painter, slot: Rect, colour: Color32, ground: Color32) {
+    // The outline's half width rounds the corners and makes up the size.
+    let (w, h) = (12.0, 11.0);
+    let top = slot.top() - 1.5;
+    let c = slot.left() + 1.5 + w / 2.0;
+    let points = vec![
+        pos2(c, top),
+        pos2(c + w / 2.0, top + h),
+        pos2(c - w / 2.0, top + h),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        points.clone(),
+        colour,
+        Stroke::NONE,
+    ));
+    // Round the corners a little, as the symbol's are.
+    painter.add(egui::Shape::closed_line(points, Stroke::new(1.0, colour)));
+    let stem = Stroke::new(1.6, ground);
+    painter.line_segment([pos2(c, top + 3.6), pos2(c, top + 7.8)], stem);
+    painter.circle_filled(pos2(c, top + 9.8), 0.9, ground);
 }
 
 /// The pictures beside the actions: openLab's own line drawings.
@@ -366,8 +465,8 @@ fn empty(ui: &Ui, look: &Look, right: Rect) {
 /// folder, its name dimmed and a warning in orange for its picture
 /// (LauncherWindowController.swift:80-104).
 fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool, gone: bool) -> Response {
-    let (folder, file) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
-    let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let (folder, _) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+    let name = shown_name(path);
     let said;
     let folder_text = if gone {
         said = strings::launcher_unreachable(folder);
@@ -434,6 +533,12 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool, gone: bool) 
     let said = ui.interact(place, response.id.with("folder"), Sense::hover());
     said.widget_info(|| WidgetInfo::labeled(egui::Role::Label, enabled, folder_text));
     response.on_hover_text(path)
+}
+
+/// A recent workspace's name: its file's, less the extension.
+pub(super) fn shown_name(path: &str) -> &str {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
 }
 
 /// Text cut to a width, ending with an ellipsis where it is cut.
