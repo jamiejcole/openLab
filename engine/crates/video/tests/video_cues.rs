@@ -12181,14 +12181,20 @@ fn a_new_workspace_on_a_machine_with_no_display_stays_on_none_when_one_is_plugge
     c.stage_host = Some(test_stage_host_on("none", &[]));
     let mut s = OfflineShow::empty(mixer_config_at(RATE, BLOCK), c).unwrap();
     s.set_settle_timeout(SETTLE);
-    assert!(s.wait_for(|c| c.stage_host_pid().is_some()), "the stage host is up");
+    assert!(
+        s.wait_for(|c| c.stage_host_pid().is_some()),
+        "the stage host is up"
+    );
     s.open_doc(openlab_engine::control::DocSource::New).unwrap();
     s.settle_stages();
     let made = s.control().workspace().clone();
     let [route] = made.routes.as_slice() else {
         panic!("one route with no display: {:?}", made.routes)
     };
-    assert_eq!(s.control().route_state(route.id), Some(&RouteState::NoDisplay));
+    assert_eq!(
+        s.control().route_state(route.id),
+        Some(&RouteState::NoDisplay)
+    );
     let v1 = openlab_core::stage_link::Display {
         id: "V1".into(),
         name: "Virtual V1".into(),
@@ -12198,7 +12204,10 @@ fn a_new_workspace_on_a_machine_with_no_display_stays_on_none_when_one_is_plugge
         main: false,
     };
     s.control_mut().set_virtual_displays(vec![v1]);
-    assert!(s.wait_for(|c| c.displays().len() == 1), "the projector is listed");
+    assert!(
+        s.wait_for(|c| c.displays().len() == 1),
+        "the projector is listed"
+    );
     s.settle_stages();
     assert_eq!(route_display_told(&mut s, route.id), None);
     assert_eq!(
@@ -12207,7 +12216,10 @@ fn a_new_workspace_on_a_machine_with_no_display_stays_on_none_when_one_is_plugge
             .route_display(made.id, route.id),
         None
     );
-    assert_eq!(s.control().route_state(route.id), Some(&RouteState::NoDisplay));
+    assert_eq!(
+        s.control().route_state(route.id),
+        Some(&RouteState::NoDisplay)
+    );
 }
 
 /// A workspace whose Output 1 is on V1 → GO on a Video cue before the stage host has answered
