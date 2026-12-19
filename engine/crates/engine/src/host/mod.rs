@@ -58,12 +58,13 @@ use stop::Stop;
 /// Rates tried, in order, when the device supports several.
 const RATES: [u32; 3] = [48_000, 44_100, 96_000];
 
+/// The show's rate when the engine starts with no device: the first a device is asked for.
+const NO_DEVICE_RATE: u32 = RATES[0];
+
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
     #[error("audio device: {0}")]
     Device(#[from] DeviceError),
-    #[error("no audio output device")]
-    NoDevice,
     #[error("{0}")]
     Open(#[from] StartError),
     #[error("mixer: {0}")]
@@ -112,6 +113,10 @@ pub struct Options {
     /// loopback and a port the system picks, so engines of tests side by side do not meet.
     #[cfg(feature = "test-support")]
     pub virtual_osc: bool,
+    /// The virtual device starts unplugged (`--virtual-unplugged`; test-support builds only):
+    /// the engine starts with no output device, and `restore_device` plugs it in.
+    #[cfg(feature = "test-support")]
+    pub virtual_unplugged: bool,
 }
 
 /// This run's `engine.json` once written: shared by the run, the thread that marks it stopping
@@ -377,6 +382,9 @@ fn audio(options: &Options) -> Result<Audio, HostError> {
     #[cfg(feature = "test-support")]
     if let Some(mode) = options.virtual_device {
         let vd = VirtualDevice::new(mode);
+        if options.virtual_unplugged {
+            vd.unplug_first();
+        }
         return Ok(Audio {
             layer: vd.layer(),
             devices: vd.listed(),
@@ -425,45 +433,79 @@ fn run_with(
         virtual_device,
     } = audio(options)?;
     let machine = dirs.map(load_machine_settings_checked);
-    let (device, device_note) = choose_device(
+    let chosen = choose_device(
         &devices,
         default.as_deref(),
         machine
             .as_ref()
             .and_then(|(loaded, _)| loaded.settings.output_device.as_deref()),
     )
-    .ok_or(HostError::NoDevice)?;
-    let rate = RATES
-        .into_iter()
-        .find(|&r| {
-            device
-                .configs
-                .iter()
-                .any(|c| (c.min_rate..=c.max_rate).contains(&r))
-        })
-        .or_else(|| device.configs.first().map(|c| c.max_rate))
-        .ok_or(HostError::NoDevice)?;
-    let outputs = usize::from(device.max_channels()).clamp(1, MAX_OUTPUT_CHANNELS);
-    let mixer_config = MixerConfig {
-        sample_rate: rate,
-        output_channels: outputs,
-        patches: MAX_PATCHES,
-        ..MixerConfig::default()
-    };
-    let (ctl, mixer) = Mixer::new(mixer_config).map_err(HostError::Mixer)?;
-    // The buffer size set for this device on this machine (AUD-21), else the default.
-    let buffer_frames = machine
-        .as_ref()
-        .map_or(openlab_core::DEFAULT_BUFFER_FRAMES, |(loaded, _)| {
-            loaded.settings.buffer_frames_for(&device.name)
-        });
-    let request = OpenRequest {
-        device_id: Some(device.id.clone()),
-        buffer_frames: Some(buffer_frames),
-    };
+    .and_then(|(device, note)| {
+        let rate = RATES
+            .into_iter()
+            .find(|&r| {
+                device
+                    .configs
+                    .iter()
+                    .any(|c| (c.min_rate..=c.max_rate).contains(&r))
+            })
+            .or_else(|| device.configs.first().map(|c| c.max_rate))?;
+        Some((device, note, rate))
+    });
     let (inbox_tx, inbox) = crossbeam_channel::unbounded();
-    let device = devices::start(layer, mixer, request, devices, inbox_tx.clone(), wall)?
-        .with_sleep_clock(sleep);
+    let (device, device_note, mixer_config) = match chosen {
+        Some((device, note, rate)) => {
+            let outputs = usize::from(device.max_channels()).clamp(1, MAX_OUTPUT_CHANNELS);
+            let mixer_config = MixerConfig {
+                sample_rate: rate,
+                output_channels: outputs,
+                patches: MAX_PATCHES,
+                ..MixerConfig::default()
+            };
+            let (ctl, mixer) = Mixer::new(mixer_config).map_err(HostError::Mixer)?;
+            // The buffer size set for this device on this machine (AUD-21), else the default.
+            let buffer_frames = machine
+                .as_ref()
+                .map_or(openlab_core::DEFAULT_BUFFER_FRAMES, |(loaded, _)| {
+                    loaded.settings.buffer_frames_for(&device.name)
+                });
+            let request = OpenRequest {
+                device_id: Some(device.id.clone()),
+                buffer_frames: Some(buffer_frames),
+            };
+            let device = devices::start(layer, mixer, request, devices, inbox_tx.clone(), wall)?;
+            ((ctl, device), note, mixer_config)
+        }
+        None => {
+            // No device, or none openLab can play on: the show opens and edits, and everything
+            // but sound runs. The engine waits for a device to appear and opens it then.
+            let mixer_config = MixerConfig {
+                sample_rate: NO_DEVICE_RATE,
+                output_channels: MAX_OUTPUT_CHANNELS,
+                patches: MAX_PATCHES,
+                ..MixerConfig::default()
+            };
+            let (ctl, mixer) = Mixer::new(mixer_config).map_err(HostError::Mixer)?;
+            let buffer_frames = Some(openlab_core::DEFAULT_BUFFER_FRAMES);
+            let device = devices::start_waiting(
+                layer,
+                mixer,
+                buffer_frames,
+                devices,
+                inbox_tx.clone(),
+                wall,
+            )
+            .map_err(HostError::Open)?;
+            let note = "no audio output device openLab can play on: audio cues cannot play until \
+                        one is connected"
+                .to_owned();
+            say(&note);
+            ((ctl, device), Some(note), mixer_config)
+        }
+    };
+    let (ctl, device) = device;
+    let device = device.with_sleep_clock(sleep);
+    let rate = mixer_config.sample_rate;
     let block = device
         .info()
         .block_frames
@@ -978,7 +1020,7 @@ mod tests {
 
         let result = supervised(Some(dirs.clone()), CrashHook::Skip, |_, slot| {
             write(slot);
-            Err(HostError::NoDevice)
+            Err(HostError::Thread(std::io::Error::other("no thread")))
         });
         assert!(result.is_err());
         assert!(!path.exists(), "a failed start removes it too");

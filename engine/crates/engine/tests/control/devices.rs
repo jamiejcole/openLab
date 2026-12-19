@@ -7364,3 +7364,314 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
     s.run(30_000);
     assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
 }
+
+/// A show on an engine started with no output device listed: the patch maps to `Fake 1`, which
+/// is not here.
+fn no_device_show(cues: Vec<openlab_core::Cue>) -> DeviceShow {
+    let ws = workspace(cues);
+    let c = device_config(&ws);
+    DeviceShow::without_device(ws, vec![], c, DEV)
+}
+
+/// The engine starts with no output device: the show opens, an audio cue is broken with the
+/// missing device named and GO on it plays nothing, and every other cue runs on the wall
+/// clock: a memo's pre-wait counts down and auto-continues into a Wait cue that ends.
+#[test]
+fn with_no_output_device_the_show_runs_every_cue_but_sound_and_audio_cues_are_broken() {
+    let path = wav(&dc(400, 0.5));
+    let mut memo = cue(2, CueKind::Memo);
+    memo.pre_wait = 0.5;
+    memo.continue_mode = ContinueMode::AutoContinue;
+    let mut s = no_device_show(vec![
+        audio(1, &path, 0),
+        memo,
+        cue(3, CueKind::Wait { duration: 1.0 }),
+    ]);
+    assert!(s.control().device_down());
+    // Broken by its patch, naming the device it needs.
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    let problems = s.control().engine().problems(id(1)).to_vec();
+    assert!(
+        matches!(
+            &problems[..],
+            [openlab_core::CueProblem::DeviceUnavailable {
+                resolution: openlab_core::PatchResolution::DeviceMissing { device },
+                ..
+            }] if device == DEV_NAME
+        ),
+        "{problems:?}"
+    );
+    // The patch's warning names the device as not connected; nothing says a device was lost.
+    s.wait_wall(Duration::from_secs(1), 1);
+    let msgs = s.take_outbound();
+    let warned = workspace_warnings(&msgs).unwrap_or_default();
+    assert!(
+        warned.contains(&"patch_device_missing".to_owned()),
+        "{warned:?}"
+    );
+    assert!(!warned.contains(&"device_lost".to_owned()), "{warned:?}");
+    assert!(
+        !warned.contains(&"outputs_dropped".to_owned()),
+        "{warned:?}"
+    );
+    assert!(list_devices(&mut s).is_empty());
+
+    // GO on the audio cue is refused as broken.
+    s.transport(TransportAction::Start { cue: id(1) });
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    // The memo's pre-wait runs, then it continues into the Wait cue, which ends.
+    let at = s.control().rendered();
+    start(&mut s, 2);
+    s.play(u64::from(RATE) / 4);
+    assert_eq!(s.control().engine().state(id(2)), CueState::PreWaiting);
+    s.play(u64::from(RATE) / 2);
+    assert_eq!(s.control().engine().state(id(3)), CueState::Running);
+    s.play(u64::from(RATE));
+    assert_eq!(s.control().engine().state(id(3)), CueState::Idle);
+    assert!(
+        s.control().rendered() >= at + u64::from(RATE),
+        "show time runs on the wall clock"
+    );
+    assert!(!s.fake.any_rendering());
+}
+
+/// The device a patch maps to is plugged in after a start with none: it opens as the main
+/// output without a restart, the broken cue becomes playable, and GO plays it there.
+#[test]
+fn a_device_plugged_in_after_a_start_with_none_plays_the_audio_cues_without_a_restart() {
+    let path = wav(&dc(400, 0.5));
+    let mut s = no_device_show(vec![audio(1, &path, 0)]);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    s.play(BLOCK * 10);
+    s.take_outbound();
+
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(!s.control().device_down(), "the device was not opened");
+    // The buffer size set for that device on this machine (here the default).
+    assert_eq!(
+        s.fake.requested(DEV),
+        vec![Some(openlab_core::DEFAULT_BUFFER_FRAMES)]
+    );
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert_eq!(list_devices(&mut s), vec![primary(OutputState::Up)]);
+    let msgs = s.take_outbound();
+    assert_eq!(problems(&msgs, 1), vec![vec![]]);
+    // Its two channels are all a mixer opened as wide as openLab allows reaches: not a fault.
+    let warned = workspace_warnings(&msgs).unwrap_or_default();
+    assert!(warned.is_empty(), "{warned:?}");
+    // The patch's gains come up on the device's first blocks.
+    s.run(BLOCK * 4);
+    let at = go(&mut s);
+    s.run(300);
+    assert_eq!(first_nonzero(&s.device_channel(DEV, 0)), Some(at as usize));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+}
+
+/// A new workspace's patch has no mapping on this machine and there is no device to give it
+/// the default: its cue is broken (not mapped), the patch says it has no device, and the
+/// device that comes is mapped to it by default and plays it.
+#[test]
+fn a_patch_never_mapped_says_it_has_no_device_until_one_comes_and_is_mapped_to_it() {
+    let path = wav(&dc(400, 0.5));
+    let ws = workspace(vec![audio(1, &path, 0)]);
+    let mut c = device_config(&ws);
+    c.machine = MachineSettings::default();
+    let mut s = DeviceShow::without_device(ws, vec![], c, DEV);
+    let problems_now = s.control().engine().problems(id(1)).to_vec();
+    assert!(
+        matches!(
+            &problems_now[..],
+            [openlab_core::CueProblem::DeviceUnavailable {
+                resolution: openlab_core::PatchResolution::Unmapped,
+                ..
+            }]
+        ),
+        "{problems_now:?}"
+    );
+    s.wait_wall(Duration::from_secs(1), 1);
+    let warned = workspace_warnings(&s.take_outbound()).unwrap_or_default();
+    assert_eq!(warned, vec!["patch_no_device".to_owned()]);
+
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    let msgs = s.take_outbound();
+    assert_eq!(workspace_warnings(&msgs), Some(vec![]));
+    go(&mut s);
+    s.run(300);
+    assert!(first_nonzero(&s.device_channel(DEV, 0)).is_some());
+}
+
+/// Started with no device, the engine opens the device chosen in settings when it comes, not
+/// another one listed before it; a device that cannot run at the show's rate is never opened as
+/// the main output, and the engine says why once.
+#[test]
+fn a_start_with_no_device_opens_the_chosen_device_and_never_one_at_another_rate() {
+    let path = wav(&dc(400, 0.5));
+    let ws = workspace(vec![audio(1, &path, 0)]);
+    let mut c = device_config(&ws);
+    c.machine.output_device = Some(DEV_NAME.to_owned());
+    let odd = listed_at("fake:9", "Odd", 2, RATE * 3);
+    let mut s = DeviceShow::without_device(ws, vec![odd], c, DEV);
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(s.control().device_down());
+    assert_eq!(s.fake.opens_asked(), 0);
+    let msgs = s.take_outbound();
+    let said = logs(&msgs, LogLevel::Warn);
+    assert_eq!(
+        said.iter()
+            .filter(|l| l.contains("\"Odd\" cannot be the main output"))
+            .count(),
+        1,
+        "{said:?}"
+    );
+
+    s.fake.plug(listed("fake:2", "Other", 2));
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(!s.control().device_down());
+    assert_eq!(s.fake.requested(DEV).len(), 1);
+    assert!(s.fake.requested("fake:2").is_empty());
+    let said = logs(&s.take_outbound(), LogLevel::Warn);
+    assert!(!said.iter().any(|l| l.contains("\"Odd\"")), "{said:?}");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+/// A device found after a start with none is the primary like any other: unplugged, its cues
+/// stop and the show's clock stands, as for a device lost mid-show; plugged back, it reopens.
+#[test]
+fn a_device_found_after_a_start_with_none_is_lost_and_reopened_like_any_primary() {
+    let path = wav(&dc(40_000, 0.5));
+    let mut s = no_device_show(vec![audio(1, &path, 0)]);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    go(&mut s);
+    s.run(BLOCK * 8);
+    lose(&mut s);
+    let msgs = s.take_outbound();
+    assert_eq!(notices(&msgs), vec!["device_lost".to_owned()]);
+    let at = s.control().rendered();
+    s.play(BLOCK * 20);
+    assert_eq!(
+        s.control().rendered(),
+        at,
+        "the clock stands while no device plays"
+    );
+    replug(&mut s);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+}
+
+/// A device found after a start with none that refuses to open (in use by another program) is
+/// tried again with the reopen backoff, not on every tick; its patch says why it cannot play,
+/// and once it can be opened it plays.
+#[test]
+fn a_device_found_after_a_start_with_none_that_will_not_open_is_retried_with_the_backoff() {
+    let path = wav(&dc(400, 0.5));
+    let mut s = no_device_show(vec![audio(1, &path, 0)]);
+    s.fake.refuse_opens(Some(DEV));
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 1);
+    let asked = s.fake.opens_asked();
+    assert_eq!(asked, 1);
+    // 200 ms of ticks: within the first backoff step, nothing is tried again.
+    for _ in 0..20 {
+        s.advance(Duration::from_millis(10));
+        s.settle_devices();
+    }
+    assert_eq!(s.fake.opens_asked(), asked);
+    assert!(s.control().device_down());
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    let warned = workspace_warnings(&s.take_outbound()).unwrap_or_default();
+    assert!(
+        warned.contains(&"patch_device_unusable".to_owned()),
+        "{warned:?}"
+    );
+
+    s.fake.refuse_opens(None);
+    s.wait_wall(Duration::from_secs(5), 10);
+    assert!(!s.control().device_down());
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+/// A device plugged in during a memo's pre-wait after a start with none: the show's clock goes
+/// on from where the wall clock had it, with no jump at the device's first open, so the Wait the
+/// memo continues into starts once, when the pre-wait ends, and ends a second later.
+#[test]
+fn a_device_plugged_in_during_a_pre_wait_after_a_start_with_none_keeps_the_waits_on_time() {
+    let mut memo = cue(2, CueKind::Memo);
+    memo.pre_wait = 3.0;
+    memo.continue_mode = ContinueMode::AutoContinue;
+    let mut s = no_device_show(vec![memo, cue(3, CueKind::Wait { duration: 1.0 })]);
+    let rate = u64::from(RATE);
+    start(&mut s, 2);
+    // Block by block, the wall clock and the device (once it plays) moving together; `at` is
+    // the time since GO.
+    let (mut opened, mut starts, mut ends) = (None, Vec::new(), Vec::new());
+    let mut was = CueState::Idle;
+    for block in 1..=6 * rate / BLOCK {
+        if block == rate / BLOCK {
+            s.fake.plug(listed(DEV, DEV_NAME, 2));
+        }
+        s.play(BLOCK);
+        s.wait_list();
+        s.settle_devices();
+        let at = block * BLOCK;
+        if opened.is_none() && !s.control().device_down() {
+            opened = Some(at);
+        }
+        let state = s.control().engine().state(id(3));
+        if state != was {
+            match state {
+                CueState::Running => starts.push(at),
+                CueState::Idle => ends.push(at),
+                _ => {}
+            }
+            was = state;
+        }
+    }
+    let opened = opened.expect("the device never opened");
+    assert!(opened < 2 * rate, "opened at {opened}, not mid pre-wait");
+    assert_eq!(starts.len(), 1, "the Wait started at {starts:?}");
+    assert!(
+        starts[0].abs_diff(3 * rate) <= 4 * BLOCK,
+        "the Wait started at {}, not at the pre-wait's end {}",
+        starts[0],
+        3 * rate
+    );
+    assert_eq!(ends.len(), 1, "the Wait ended at {ends:?}");
+    assert!(
+        (ends[0] - starts[0]).abs_diff(rate) <= 4 * BLOCK,
+        "the Wait ran from {} to {}",
+        starts[0],
+        ends[0]
+    );
+}
+
+/// A device listed before its formats could be read is not said to be at another rate after a
+/// start with none: no warning, and once its formats are read it opens as the main output.
+#[test]
+fn a_device_whose_formats_are_not_read_yet_is_not_warned_about_after_a_start_with_none() {
+    let path = wav(&dc(400, 0.5));
+    let ws = workspace(vec![audio(1, &path, 0)]);
+    let c = device_config(&ws);
+    let unread = devices::ListedDevice {
+        configs: vec![],
+        ..listed(DEV, DEV_NAME, 2)
+    };
+    let mut s = DeviceShow::without_device(ws, vec![unread], c, DEV);
+    s.wait_wall(Duration::from_secs(2), 2);
+    assert!(s.control().device_down());
+    assert_eq!(s.fake.opens_asked(), 0);
+    let said = logs(&s.take_outbound(), LogLevel::Warn);
+    assert!(
+        !said.iter().any(|l| l.contains("cannot be the main output")),
+        "{said:?}"
+    );
+
+    s.fake.unplug(DEV, false);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(!s.control().device_down(), "the device was not opened");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}

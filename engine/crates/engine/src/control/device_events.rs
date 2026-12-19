@@ -12,7 +12,7 @@ use openlab_core::{
     PatchId, PatchResolution, RunId, SYSTEM_OUTPUT, SampleTime,
 };
 
-use super::devices::{Device, DeviceAnswer, DeviceEvent, OutputKey};
+use super::devices::{Device, DeviceAnswer, DeviceEvent, ListedDevice, OutputKey};
 use super::outputs::Output;
 use super::transport::Scope;
 use super::voices::Effects;
@@ -20,6 +20,7 @@ use super::{Backend, Control, DocCx, Engine, device_notice, notice};
 
 impl Control {
     pub(super) fn poll_device(&mut self) {
+        self.aim_primary();
         for key in 0..self.eng.outputs.len() {
             let events = match self.eng.outputs.get_mut(key).map(|o| &mut o.backend) {
                 Some(Backend::Device(d)) => d.poll(),
@@ -76,6 +77,18 @@ impl Control {
                     self.eng.check_buffer(key);
                 }
                 DeviceEvent::Opened => {
+                    // A primary started with no device has a mixer as wide as openLab allows:
+                    // its patches are as wide as the device it found.
+                    if key == 0
+                        && let Some(channels) = self
+                            .eng
+                            .outputs
+                            .get(0)
+                            .and_then(|o| o.backend.device())
+                            .map(|d| usize::from(d.info().channels))
+                    {
+                        self.eng.patches.set_width(0, channels);
+                    }
                     self.eng.unusable.remove(&name);
                     self.device_restored(&name, "opened");
                     self.eng.check_buffer(key);
@@ -99,6 +112,8 @@ impl Control {
                 // them only through a loss or a reopen; resolving again is cheap. A device a
                 // patch maps to may have come.
                 DeviceEvent::ListChanged => {
+                    // A device for a primary that never played, before another output takes it.
+                    self.aim_primary();
                     // A device that left the list is missing, whatever kept it from playing
                     // before: it is reported as not connected.
                     if !self.eng.unusable.is_empty() {
@@ -245,6 +260,79 @@ impl Control {
         self.eng
             .log_device(LogLevel::Info, format!("audio device \"{name}\" {what}"));
         self.mark_warnings_dirty();
+    }
+
+    /// The engine started with no device ([`super::devices::start_waiting`]) and its primary has
+    /// not opened yet: it is aimed at a listed device, as a start would choose one (the device
+    /// chosen in machine settings, else the system's output, else the first listed), among those
+    /// that can run at the show's rate and are not open as another output. A target still
+    /// listed is kept; one gone from the list is replaced when another can be used.
+    pub(super) fn aim_primary(&mut self) {
+        // Every tick: nothing is looked at, or allocated, once the primary has opened.
+        if !self.eng.no_device_yet() {
+            return;
+        }
+        let rate = self.eng.rate.get();
+        let others: Vec<String> = self
+            .eng
+            .outputs
+            .iter()
+            .filter(|(key, _)| *key != 0)
+            .map(|(_, o)| o.name.clone())
+            .collect();
+        let chosen = self.eng.config.machine.output_device.clone();
+        let Some(Backend::Device(d)) = self.eng.outputs.get(0).map(|o| &o.backend) else {
+            return;
+        };
+        let listed = d.listed();
+        let at_rate = |l: &&ListedDevice| {
+            l.configs
+                .iter()
+                .any(|c| (c.min_rate..=c.max_rate).contains(&rate))
+        };
+        let usable = |l: &&ListedDevice| at_rate(l) && !others.contains(&l.name);
+        if let Some(target) = d.target()
+            && listed.iter().filter(usable).any(|l| l.id == target)
+        {
+            return;
+        }
+        let wrong_rate: Vec<String> = listed
+            .iter()
+            // A device whose formats could not be read yet is not known to be at another rate.
+            .filter(|l| !l.configs.is_empty() && !at_rate(l))
+            .map(|l| l.name.clone())
+            .collect();
+        let pick = chosen
+            .as_deref()
+            .and_then(|n| listed.iter().filter(usable).find(|l| l.name == n))
+            .or_else(|| listed.iter().filter(usable).find(|l| l.is_default))
+            .or_else(|| listed.iter().find(usable))
+            .map(|l| (l.id.clone(), l.name.clone()));
+        for name in wrong_rate {
+            self.output_warning(
+                &name,
+                format!(
+                    "audio device \"{name}\" cannot be the main output: it cannot play at {rate} \
+                     Hz, the rate openLab started at with no device; restart openLab with a \
+                     device connected to choose another rate"
+                ),
+            );
+        }
+        let Some((id, name)) = pick else { return };
+        let buffer = self.eng.config.machine.buffer_frames_for(&name);
+        let Some(primary) = self.eng.outputs.get_mut(0) else {
+            return;
+        };
+        let Backend::Device(d) = &mut primary.backend else {
+            return;
+        };
+        if d.aim(&id, &name, buffer) && primary.name != name {
+            primary.name.clone_from(&name);
+            self.eng.log_device(
+                LogLevel::Info,
+                format!("audio device \"{name}\" is connected: opening it as the main output"),
+            );
+        }
     }
 
     /// Opens, as outputs of their own, the listed devices patch mappings name that are not
@@ -918,7 +1006,7 @@ impl DocCx<'_> {
                     None,
                 ));
             }
-            if d.info().outputs_dropped && !d.is_down() && d.has_opened() {
+            if d.info().outputs_dropped && !d.is_down() && d.has_opened() && !d.is_wide() {
                 list.push(device_notice(
                     "outputs_dropped",
                     format!(
@@ -1013,14 +1101,15 @@ impl DocCx<'_> {
                     ));
                 }
                 // The operator chose no device for it (a patch never mapped gets the default),
-                // and some cue plays on it: a spare patch with no device stops nothing.
+                // or there has been no device to give it the default (the engine started with
+                // none), and some cue plays on it: a spare patch with no device stops nothing.
                 Some(PatchResolution::Unmapped)
                     if self
                         .eng
                         .config
                         .machine
                         .patch_entry(ws_id, patch.id)
-                        .is_some_and(|m| m.is_none())
+                        .map_or(self.eng.no_device_yet(), |m| m.is_none())
                         && self.patch_in_use(patch.id) =>
                 {
                     list.push(notice(

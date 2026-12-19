@@ -447,8 +447,9 @@ jobs:
   # The Windows packages (windows/build.ps1): the portable zip and the installer, built in release and
   # checked (windows/verify.ps1); then the installer is run silently, the installed app checks itself
   # (a workspace, a sound, GO, a picture of its window, quit), the screen is pictured meanwhile, and it
-  # is uninstalled (windows/check-installed.ps1). The runner has no audio device, and the engine does not
-  # start without one, so the job first gives it a virtual one (below). The packages and pictures are kept.
+  # is uninstalled (windows/check-installed.ps1). The runner has no audio device; the engine starts
+  # without one, but GO's sound check needs one, so the job first gives it a virtual one (below). The
+  # packages and pictures are kept.
   windows-package:
     name: Windows packages
     needs: changes

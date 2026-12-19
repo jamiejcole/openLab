@@ -439,6 +439,7 @@ impl CueEngine {
                 seek: None,
             }),
         );
+        self.loaded_now.push(cue);
         self.report(cue, before, cx.now, cx);
     }
 
