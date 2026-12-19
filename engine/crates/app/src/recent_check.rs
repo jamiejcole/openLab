@@ -68,6 +68,11 @@ impl RecentCheck {
         self.states.get(path).copied().unwrap_or(Reach::Checking)
     }
 
+    /// Whether a look at the file is under way: its answer has not been taken in.
+    pub fn looking(&self, path: &str) -> bool {
+        self.in_flight.contains(path)
+    }
+
     /// Looks at each file again; `now` is the app's clock in seconds. Nothing waits: a file
     /// keeps what it showed until its answer comes, except one last found, which is not known
     /// to be there now.
@@ -209,7 +214,10 @@ mod tests {
         for _ in 0..2 {
             answered.recv_timeout(Duration::from_secs(30)).unwrap();
         }
+        // Answered, but not yet taken in.
+        assert!(check.looking(&paths[0]));
         assert_eq!(check.poll(0.0), None);
+        assert!(!check.looking(&paths[0]) && !check.looking(&paths[1]));
         assert_eq!(check.state(&paths[0]), Reach::Found);
         assert_eq!(check.state(&paths[1]), Reach::Missing);
         // Looked at again, a file last found is not known to be there until it answers.
