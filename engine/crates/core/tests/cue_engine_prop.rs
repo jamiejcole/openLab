@@ -5207,3 +5207,53 @@ fn a_playlists_mark_is_not_contradicted_by_a_child_its_continue_pauses() {
         panic!("{e}");
     }
 }
+
+/// A playlist whose only child (a Start cue with a pre-wait, moved into it) gives it a span of
+/// that pre-wait is loaded past that span, so its start plays no child and it marks none; it is
+/// then loaded again to a time inside its own pre-wait. That load reports no state change (it
+/// was loaded already), yet its start now plays the child: the mark names it.
+#[test]
+fn a_playlist_loaded_again_before_its_span_marks_its_child() {
+    let spec = |kind: u8| Spec {
+        kind,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let step = |op: u8, a: u8, b: u8| Step { dt: 0, op, a, b };
+    let case = Case {
+        // A looping sound and a Devamp of it; a Start cue (pre-wait 1 s) aimed at the playlist;
+        // the playlist (pre-wait 0.5 s).
+        specs: vec![
+            spec(27),
+            Spec {
+                pre: 2,
+                target: 146,
+                ..spec(5)
+            },
+            Spec {
+                pre: 1,
+                armed: true,
+                group_mode: 4,
+                second: 2,
+                ..spec(22)
+            },
+        ],
+        // Move the Start cue into the playlist, load the playlist to 1.5 s, then to 0.12 s.
+        steps: vec![step(30, 52, 0), step(6, 164, 75), step(6, 92, 6)],
+        lookahead: 381,
+        min_go: 0,
+        panic: 0,
+    };
+    if let Err(e) = invariants(&case) {
+        panic!("{e}");
+    }
+}

@@ -62,8 +62,9 @@ impl CueEngine {
     /// the groups they were and are in, and the groups inside a touched group (an added subtree);
     /// the groups that had a mark (one may be gone); every group with a run; each lost or broken
     /// cue, with its group; the groups around a run whose voice start or a committed command is
-    /// still ahead; and each cue whose state, arming or length changed in this call, with the
-    /// groups around it. So a call costs what it touched (and how deep it is nested).
+    /// still ahead; each cue loaded in this call; and each cue whose state, arming or length
+    /// changed in this call, with the groups around it. So a call costs what it touched (and how
+    /// deep it is nested).
     pub(super) fn sync_playlist_marks(&mut self, edit: Option<MarksEdit>, cx: &mut Ctx) {
         let ws = cx.ws;
         let tree = self.problems.tree();
@@ -118,6 +119,7 @@ impl CueEngine {
         for cue in std::mem::take(&mut self.lengths_changed) {
             look.extend(tree.ancestors(cue));
         }
+        look.extend(std::mem::take(&mut self.loaded_now));
         for action in &cx.out {
             let cue = match action {
                 Action::StateChanged { cue, .. } | Action::SetArmed { cue, .. } => *cue,
