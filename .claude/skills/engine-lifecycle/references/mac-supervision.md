@@ -6,7 +6,7 @@ Files: `mac/openLab/Engine/EngineSupervisor.swift`, `EngineProcesses.swift`, `En
 
 - **Never signal an engine this app run has talked to.** A dropped connection is retried with backoff for as long as its pid lives.
 - **Never attach to or signal a `stopping: true` engine**; wait for its pid.
-- **Never end an engine that merely answers slowly**: a socket that opens but sends no `welcome` within 10 s is busy (its control loop may be stalled while the audio thread plays), not silent.
+- **Never end a live engine this app did not spawn, however it fails to answer**: a socket that opens but sends no `welcome` within 10 s is busy (its control loop may be stalled while the audio thread plays), and a refused, reset or closed one says no more (the engine itself closes connections over its 8 handshake places, which any local program can hold).
 - **Quit closes with `discard_changes` only after every prompt is answered**, so a later cancelled prompt never loses edits.
 - A reused pid is never signalled: liveness is `kill(pid, 0)` plus the process's executable name (`openlab-engine`).
 - The alarm is a standard alert window (`EngineAlarm.swift`, `FloatingAlert`) shown without a modal and never takes the keys: Esc and transport keys keep working mid-show.
@@ -33,7 +33,7 @@ This holds at launch and for a replacement after a crash. Nothing plays on it, s
 - `stopping: true`: no connection opened, no signal. The app polls for the pid to exit (up to 25 s, just past the engine's 24 s `EXIT_DEADLINE`), then starts a new engine with no alarm. Still alive after that: reported once ("still shutting down", taken down when an engine answers) and waited for.
 - After such a wait the new engine's autosaves are always offered (none: nothing shown): the stopped engine may have been forced out before its final recovery writes finished, and a forced exit removes `engine.json` like a clean one.
 - An engine this app was connected to that leaves a `stopping: true` file behind (killed, or removal blocked on a hung disk) is alarmed as a stop, not a crash.
-- An engine this app did not spawn: connections refused or reset 3 times while no connection has been made in this app run: SIGTERM, 25 s, SIGKILL, then a new engine (all logged). After 3 attempts that open a socket but get no `welcome`, the alarm says the engine is not responding and the app keeps retrying without ending it.
+- An engine this app did not spawn whose pid lives: after 3 attempts in a row with no `welcome` (refused, reset, closed, or no answer in time) while no connection has been made in this app run, the alarm says the engine is not responding (logged), and the app keeps retrying without signalling it or starting another; the alarm comes down when it answers. An engine that answers with an error is talking and is not counted.
 
 ## Running, crash and reattach
 

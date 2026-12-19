@@ -176,6 +176,7 @@ mod tests {
 
     #[test]
     fn a_second_instance_hands_its_files_to_the_first() {
+        let _starts = crate::processes::tests::no_starts();
         let dir = tempfile::tempdir().unwrap();
         let none: Waker = Arc::new(|| {});
         let (woke, woken) = mpsc::channel();

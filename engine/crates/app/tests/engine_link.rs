@@ -153,3 +153,57 @@ fn a_killed_engine_is_replaced_and_its_workspaces_taken_up_again() {
     assert_eq!(rig.client.docs().len(), 1);
     assert!(rig.store(doc).cue(cue_id(1)).is_some());
 }
+
+/// A second app starts while a show plays and another local program holds every one of the
+/// engine's handshake places with idle sockets, so the engine closes the new app's connections
+/// at once: the new app says the engine is not answering and keeps trying, and the engine plays
+/// on and is reached once the places are free.
+#[test]
+fn a_second_app_never_ends_an_engine_that_closes_its_connections() {
+    let mut first = Rig::new();
+    let doc = first.new_workspace();
+    let command = add(&first, doc, 1, CueKind::Wait { duration: 600.0 });
+    first.client.edit(doc, command, None);
+    first
+        .client
+        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    first.advance(1.0);
+    first.until("the cue runs", |r| {
+        r.store(doc).state(cue_id(1)).state == WireCueState::Running
+    });
+
+    let launch = common::launch(first.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    // The engine's handshake places (8) and more.
+    let held: Vec<std::net::TcpStream> = (0..12)
+        .map(|_| std::net::TcpStream::connect(("127.0.0.1", info.port)).unwrap())
+        .collect();
+    let mut second = Rig::starting(launch.clone(), tempfile::tempdir().unwrap());
+    second.until("the operator is told", |r| {
+        r.events.contains(&ClientEvent::Alarm(Alarm::NotResponding))
+    });
+    assert!(SystemProcesses::new(launch.clone()).is_engine(info.pid));
+    first.pump();
+    assert!(
+        first
+            .events
+            .iter()
+            .all(|e| !matches!(e, ClientEvent::Alarm(_))),
+        "{:?}",
+        first.events
+    );
+
+    drop(held);
+    second.until("the second app reaches the engine", |r| {
+        r.events.contains(&ClientEvent::Ready {
+            offer_recovery: false,
+        })
+    });
+    first.advance(1.0);
+    assert_eq!(
+        first.store(doc).state(cue_id(1)).state,
+        WireCueState::Running
+    );
+    assert_eq!(read_info(&launch.info_path()).unwrap().pid, info.pid);
+    second.client.end(false);
+}

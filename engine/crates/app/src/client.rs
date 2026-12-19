@@ -310,6 +310,17 @@ impl Client {
         self.pending.len()
     }
 
+    /// Whether `doc`'s connection has a message the engine answers at once still unanswered: an
+    /// edit sent and not answered yet may still make the workspace unsaved, and its change comes
+    /// before its answer. Bounded: each such message fails at its deadline or with its connection.
+    pub fn answering(&self, doc: DocKey) -> bool {
+        self.doc(doc).is_some_and(|d| {
+            self.pending
+                .iter()
+                .any(|((conn, _), p)| *conn == d.conn && p.deadline.is_some())
+        })
+    }
+
     /// What the app has to act on since the last call.
     pub fn take_events(&mut self) -> Vec<ClientEvent> {
         std::mem::take(&mut self.events)

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Decides when to start the engine, when to end one that never answered, and when to say that it
-//! is gone. No UI, threads or clock: the session thread tells it what happened and the time.
+//! Decides when to start the engine, when to end one started here that never answered, and when to
+//! say that it is gone. No UI, threads or clock: the session thread tells it what happened and the
+//! time.
 //!
-//! Show safety: an engine this app run has talked to is never ended. One that is alive but does
-//! not answer is ended only at launch, before any connection, after [`PROBE_ATTEMPTS`] refused or
-//! reset attempts (a slow `welcome` is a busy engine, not a silent one). Later a dropped
-//! connection is retried for as long as the engine's process lives; only once that is gone is it an
-//! alarm and a new engine. The one other engine ended is one started here that no connection has
+//! Show safety: an engine this app did not start is never ended while its process lives, however
+//! it fails to answer: it may be playing a show another app run started. A refused, reset or
+//! closed connection says no more than a slow `welcome` does (the engine itself closes
+//! connections over its handshake limit, which any local program can fill), so after
+//! [`PROBE_ATTEMPTS`] of any of them the operator is told and the app goes on trying. A dropped
+//! connection is retried for as long as the engine's process lives; only once that is gone is it
+//! an alarm and a new engine. The one engine ended is one started here that no connection has
 //! reached (nothing is bound to it, so nothing plays on it) and that missed its start deadline.
 
 use crate::processes::{EngineInfo, Processes};
@@ -65,7 +68,7 @@ pub enum CannotStart {
     /// The engine program is not where it should be.
     Missing,
     Spawn(String),
-    /// A silent engine could not be ended.
+    /// An engine started here that missed its deadline could not be ended.
     Unkillable,
 }
 
@@ -78,8 +81,8 @@ pub enum Alarm {
         crashed: bool,
     },
     CannotStart(CannotStart),
-    /// An engine not started here takes connections but sends no `welcome`. It is left alone: it
-    /// may be playing.
+    /// A live engine not started here does not answer: no `welcome`, or its connections refused,
+    /// reset or closed. It is left alone (it may be playing) and the app goes on trying.
     NotResponding,
     /// The engine started here does not answer yet.
     NewEngineNotAnswering,
@@ -105,7 +108,6 @@ pub enum Notice {
 struct Ending {
     pid: u32,
     until: f64,
-    silent: bool,
 }
 
 struct Awaiting {
@@ -117,7 +119,6 @@ struct Awaiting {
 pub struct Supervisor<P> {
     processes: P,
     notices: Vec<Notice>,
-    ever_connected: bool,
     /// The engine of the last connection that reached `welcome`.
     last_run: Option<EngineInfo>,
     /// The process whose end was last handled (alarmed, or ended here).
@@ -130,7 +131,7 @@ pub struct Supervisor<P> {
     unanswered_attempts: u32,
     start_timeouts: i32,
     spawn_times: Vec<f64>,
-    silent_attempts: u32,
+    /// Failed attempts on a live engine not started here, before the first connection.
     busy_attempts: u32,
     spawn_limit_told: bool,
     ending: Option<Ending>,
@@ -144,7 +145,6 @@ impl<P: Processes> Supervisor<P> {
         Self {
             processes,
             notices: Vec::new(),
-            ever_connected: false,
             last_run: None,
             handled: Vec::new(),
             spawned: None,
@@ -153,7 +153,6 @@ impl<P: Processes> Supervisor<P> {
             unanswered_attempts: 0,
             start_timeouts: 0,
             spawn_times: Vec::new(),
-            silent_attempts: 0,
             busy_attempts: 0,
             spawn_limit_told: false,
             ending: None,
@@ -208,12 +207,10 @@ impl<P: Processes> Supervisor<P> {
             Link::Connecting => {}
             Link::Connected(run) => {
                 let new_run = self.last_run.as_ref().map(|r| &r.token) != Some(&run.token);
-                self.ever_connected = true;
                 self.last_run = Some(run.clone());
                 if self.spawned == Some(run.pid) {
                     self.spawned = None;
                 }
-                self.silent_attempts = 0;
                 self.busy_attempts = 0;
                 self.start_timeouts = 0;
                 self.spawn_limit_told = false;
@@ -233,12 +230,10 @@ impl<P: Processes> Supervisor<P> {
     /// Called a few times a second: the waits that no connection attempt ends.
     pub fn poll(&mut self, now: f64) {
         if let Some(ending) = &self.ending {
-            let (pid, until, silent) = (ending.pid, ending.until, ending.silent);
+            let (pid, until) = (ending.pid, ending.until);
             if !self.processes.is_engine(pid) {
                 self.ending = None;
-                // An engine no connection ever reached has nothing to recover.
-                self.recovery_pending |= silent;
-                if !self.quitting && !(silent && self.ever_connected) {
+                if !self.quitting {
                     self.spawn_if_allowed(now);
                 }
             } else if now >= until {
@@ -350,33 +345,29 @@ impl<P: Processes> Supervisor<P> {
             self.spawned_did_not_answer(live.pid, failure, now);
             return;
         }
-        match failure {
-            LinkFailure::Transport(_) | LinkFailure::Lost => {
-                self.silent_attempts += 1;
-                if self.silent_attempts >= PROBE_ATTEMPTS && !self.handled.contains(&live.pid) {
-                    self.log(format!("the engine with pid {} is silent", live.pid));
-                    self.end(live.pid, true, now);
-                }
+        // Its process lives: busy, perhaps playing, never ended for it.
+        if matches!(
+            failure,
+            LinkFailure::Transport(_) | LinkFailure::Lost | LinkFailure::NoWelcome
+        ) {
+            self.busy_attempts += 1;
+            if self.busy_attempts == PROBE_ATTEMPTS {
+                self.log(format!(
+                    "the engine with pid {} does not answer ({failure:?}): left running",
+                    live.pid
+                ));
+                self.alarm(Alarm::NotResponding);
             }
-            // It took the connection: busy, perhaps playing.
-            LinkFailure::NoWelcome => {
-                self.busy_attempts += 1;
-                if self.busy_attempts == PROBE_ATTEMPTS {
-                    self.alarm(Alarm::NotResponding);
-                }
-            }
-            _ => {}
         }
     }
 
-    fn end(&mut self, pid: u32, silent: bool, now: f64) {
+    fn end(&mut self, pid: u32, now: f64) {
         self.handled.push(pid);
         self.log(format!("ending the engine with pid {pid}"));
         self.processes.end(pid);
         self.ending = Some(Ending {
             pid,
             until: now + END_WAIT,
-            silent,
         });
     }
 
@@ -415,7 +406,7 @@ impl<P: Processes> Supervisor<P> {
         self.start_timeouts += 1;
         self.log(format!("the engine with pid {pid} missed its deadline"));
         self.alarm(Alarm::StartTimedOut);
-        self.end(pid, false, now);
+        self.end(pid, now);
         true
     }
 
@@ -602,11 +593,15 @@ mod tests {
         assert_eq!(s.processes().next_pid, 4);
     }
 
+    /// However a live engine found at launch fails to answer (the engine itself closes
+    /// connections over its handshake limit), it is never ended: the operator is told once and
+    /// the app goes on trying until it answers.
     #[test]
-    fn a_silent_engine_found_at_launch_is_replaced_but_a_busy_one_is_left() {
-        for (failure, ended) in [
-            (LinkFailure::Transport(String::new()), true),
-            (LinkFailure::NoWelcome, false),
+    fn a_live_engine_found_at_launch_that_does_not_answer_is_left_running() {
+        for failure in [
+            LinkFailure::Transport("connection reset".to_owned()),
+            LinkFailure::Lost,
+            LinkFailure::NoWelcome,
         ] {
             let mut fake = Fake {
                 file: Some(info(9)),
@@ -615,13 +610,17 @@ mod tests {
             fake.alive.insert(9);
             let mut s = Supervisor::new(fake);
             s.start(0.0);
-            for _ in 0..5 {
-                s.observe(&Link::Failed(failure.clone()), 1.0);
-                s.poll(1.5);
+            for i in 0..20 {
+                s.observe(&Link::Failed(failure.clone()), 1.0 + f64::from(i));
+                s.poll(1.5 + f64::from(i));
             }
-            assert_eq!(s.processes().ended.contains(&9), ended);
-            assert_eq!(s.processes().next_pid, u32::from(ended));
-            assert_eq!(alarms(&mut s).contains(&Alarm::NotResponding), !ended);
+            assert!(s.processes().ended.is_empty(), "{failure:?}");
+            assert_eq!(s.processes().next_pid, 0, "{failure:?}");
+            assert_eq!(alarms(&mut s), [Alarm::NotResponding], "{failure:?}");
+            s.observe(&Link::Connected(info(9)), 30.0);
+            assert!(s.take_notices().contains(&Notice::Ready {
+                offer_recovery: false
+            }));
         }
     }
 

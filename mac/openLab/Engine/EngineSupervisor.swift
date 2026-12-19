@@ -5,11 +5,13 @@ import Foundation
 
 /// Finds or starts the engine and notices when it is gone. No UI: it says what happened on `alarms` and `ready`.
 ///
-/// Show safety: an engine this app run has talked to is never signalled. Ending an engine that
-/// is alive but does not answer (SIGTERM, then SIGKILL) happens only at launch, before any
-/// connection, after `probeAttempts` refused or reset attempts (a slow `welcome` is busy, not silence). Later a dropped connection is retried for
+/// Show safety: an engine this app did not spawn is never signalled while its pid lives, however
+/// it fails to answer: it may be playing a show another app run started. A refused, reset or
+/// closed connection says no more than a slow `welcome` (the engine itself closes connections
+/// over its handshake limit, which any local program can fill), so after `probeAttempts` of any
+/// of them the operator is told and the app goes on trying. A dropped connection is retried for
 /// as long as the engine's pid lives; only once it is gone is it an alarm and a new engine.
-/// The one other engine ended is a spawned one no connection has reached (nothing is bound to it,
+/// The one engine ended is a spawned one no connection has reached (nothing is bound to it,
 /// so nothing plays on it) that missed its start deadline: it wrote no `engine.json` in time, or
 /// wrote it and did not answer in time. The deadline doubles each time that happens, and starts
 /// again from `startDeadline` once a connection is made.
@@ -21,9 +23,10 @@ final class EngineSupervisor {
         case engineStopped(crashed: Bool)
         /// No engine could be started (or several in a row died at once).
         case cannotStart(String)
-        /// A live engine this app did not spawn accepts connections but sends no `welcome`,
-        /// `probeAttempts` times in a row at launch. It is not signalled (its audio may be
-        /// playing): the operator is told. Taken down when an engine answers.
+        /// A live engine this app did not spawn does not answer at launch (no `welcome`, or its
+        /// connections refused, reset or closed), `probeAttempts` times in a row. It is not
+        /// signalled (its audio may be playing): the operator is told and the app goes on
+        /// trying. Taken down when an engine answers.
         case notResponding
         /// The engine this app spawned wrote its file and failed `probeAttempts` attempts. No
         /// connection has reached it, so nothing plays on it: it is ended at its deadline
@@ -46,7 +49,7 @@ final class EngineSupervisor {
     var recoveryPending = false
 
     /// Failed connection attempts before something is done about a live engine: one not spawned
-    /// here is ended at launch if silent, or alarmed if busy; one spawned here is alarmed.
+    /// here is alarmed and left running; one spawned here is alarmed.
     var probeAttempts = 3
     /// How long an engine gets to exit after SIGTERM (its shutdown is bounded under 20 s on a
     /// hung disk), and after SIGKILL.
@@ -88,7 +91,6 @@ final class EngineSupervisor {
     /// Consecutive spawned engines that missed their deadline.
     private var startTimeouts = 0
     private var spawnTimes: [Double] = []
-    private var silentAttempts = 0
     private var busyAttempts = 0
     private var terminating = false
     private var spawnLimitReported = false
@@ -145,7 +147,6 @@ final class EngineSupervisor {
             everConnected = true
             lastRun = run
             if run?.pid == spawned { spawned = nil }
-            silentAttempts = 0
             busyAttempts = 0
             startTimeouts = 0
             spawnLimitReported = false
@@ -161,8 +162,8 @@ final class EngineSupervisor {
         }
     }
 
-    /// Called on each failed connection attempt: decides whether to wait, end a silent engine
-    /// (launch only) or start a new one.
+    /// Called on each failed connection attempt: decides whether to wait, alarm, end an engine
+    /// spawned here that missed its deadline, or start a new one.
     private func evaluate(_ failure: ConnectionFailure) {
         guard !session.isShuttingDown, !terminating, !quitting else { return }
         let info = try? processes.readInfo().get()
@@ -173,24 +174,17 @@ final class EngineSupervisor {
             if let live = filed {
                 if live.stopping { return awaitStop(live.pid) }
                 if live.pid == spawned { return spawnedEngineDidNotAnswer(live.pid, failure) }
-                // Only silence counts (refused or reset connections): an engine that answers with
-                // an error is talking, and one that accepts the socket but is slow to send its
-                // `welcome` is busy (its control loop may be stalled while the audio thread plays),
-                // so neither is ever ended for it.
+                // Its pid lives: busy, perhaps playing, and never ended for it. An engine that
+                // answers with an error is talking, and is not counted.
                 switch failure {
-                case .transport, .lost: break
-                case .noWelcome:
-                    engineLog.error(
-                        "engine pid \(live.pid, privacy: .public) accepted the connection but sent no welcome: busy, waiting"
-                    )
+                case .transport, .lost, .noWelcome:
                     busyAttempts += 1
-                    if busyAttempts == probeAttempts { alarms.send(.notResponding) }
-                    return
-                default: return
-                }
-                silentAttempts += 1
-                if silentAttempts >= probeAttempts, !handled.contains(live.pid) {
-                    Task { await terminateThenSpawn(live.pid) }
+                    guard busyAttempts == probeAttempts else { return }
+                    engineLog.error(
+                        "engine pid \(live.pid, privacy: .public) does not answer: left running, waiting"
+                    )
+                    alarms.send(.notResponding)
+                default: break
                 }
                 return
             }
@@ -264,7 +258,7 @@ final class EngineSupervisor {
             "engine pid \(pid, privacy: .public) \(what, privacy: .public) within \(deadline, privacy: .public) s: ending it"
         )
         alarms.send(.startTimedOut)
-        Task { await terminateThenSpawn(pid, silent: false) }
+        Task { await terminateThenSpawn(pid) }
         return true
     }
 
@@ -315,11 +309,10 @@ final class EngineSupervisor {
         processes.signal(pid, .terminate)
     }
 
-    /// The engine `pid` is alive but never answered (`silent`: not spawned here, named in
-    /// `engine.json`, launch only), or was spawned here and missed its start deadline. A second
+    /// The engine `pid` was spawned here, never reached and missed its start deadline. A second
     /// engine refuses to start while it runs, so it is ended first.
-    private func terminateThenSpawn(_ pid: Int32, silent: Bool = true) async {
-        guard !silent || !everConnected, !terminating else { return }
+    private func terminateThenSpawn(_ pid: Int32) async {
+        guard !terminating else { return }
         terminating = true
         defer { terminating = false }
         handled.insert(pid)
@@ -334,8 +327,7 @@ final class EngineSupervisor {
                 return
             }
         }
-        if silent { recoveryPending = true }  // an engine never reached has nothing to recover
-        guard !silent || !everConnected, !session.isShuttingDown, !quitting else { return }
+        guard !session.isShuttingDown, !quitting else { return }
         spawnIfAllowed()
     }
 

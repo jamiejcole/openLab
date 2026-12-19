@@ -274,13 +274,24 @@ impl<R> Default for Shown<R> {
     }
 }
 
-/// The keys every window of its own takes first: whether Esc was pressed, left in the input so a
-/// pop-up it closes or a field it ends sees it too, and, where `undoes`, Undo or Redo by its key,
-/// taken out, unless a field being typed in keeps it for its own text.
+/// The keys every window of its own takes first: whether Esc was pressed (not its repeats: each
+/// would be another panic), left in the input so a pop-up it closes or a field it ends sees it
+/// too, and, where `undoes`, Undo or Redo by its key, taken out, unless a field being typed in
+/// keeps it for its own text.
 fn own_keys(ctx: &Context, undoes: bool) -> (bool, Option<Action>) {
     let typing = ctx.text_edit_focused();
     ctx.input_mut(|i| {
-        let escape = i.key_pressed(Key::Escape);
+        let escape = i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        });
         let mut undo = None;
         if undoes && !typing {
             i.events.retain(|event| {
@@ -315,12 +326,19 @@ pub fn workspace_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press
     presses
 }
 
-/// Only the cue hotkeys of the workspace's keys, for a window that takes no others. Any other
-/// key stays in the input for the window's own widgets.
+/// Only the cue hotkeys of the workspace's keys, and the GO key's key-up, for a window that
+/// takes no others: this window has the keys, so a GO key held into it is let go of here or
+/// never, and with GO waiting for its key-up the next GO would do nothing. Any other key stays
+/// in the input for the window's own widgets.
 fn hotkey_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
     let before = ctx.input(|i| i.events.clone());
     let presses = workspace_keys(ctx, doc, place);
-    let wanted = |p: &Press| matches!(p, Press::HotkeyDown(_) | Press::HotkeyUp(_));
+    let wanted = |p: &Press| {
+        matches!(
+            p,
+            Press::HotkeyDown(_) | Press::HotkeyUp(_) | Press::GoKeyUp
+        )
+    };
     if presses.iter().all(wanted) {
         return presses;
     }
@@ -488,39 +506,57 @@ pub(crate) mod tests {
         set: impl FnOnce(&mut super::super::window::Window),
         draw: impl FnOnce(&mut Ui, &mut View<'_>),
     ) -> (Vec<Do>, super::super::window::Window) {
+        let mut draw = Some(draw);
+        drawn_frames(vec![events], set, |ui, view| {
+            if let Some(draw) = draw.take() {
+                draw(ui, view);
+            }
+        })
+    }
+
+    /// [`drawn`] over several passes of one context, a pass for each item of `frames`: a key
+    /// held across them is down to egui as it is to the system.
+    pub(crate) fn drawn_frames(
+        frames: Vec<Vec<Event>>,
+        set: impl FnOnce(&mut super::super::window::Window),
+        mut draw: impl FnMut(&mut Ui, &mut View<'_>),
+    ) -> (Vec<Do>, super::super::window::Window) {
         let doc = doc();
         let mut win = super::super::window::Window::new(&doc, crate::prefs::Layout::default());
         set(&mut win);
         let ctx = Context::default();
         ctx.set_embed_viewports(false);
-        let mut input = RawInput {
-            events,
-            ..RawInput::default()
-        };
-        input.viewports.insert(
-            ViewportId::ROOT,
-            egui::ViewportInfo {
-                focused: Some(true),
-                ..Default::default()
-            },
-        );
         let mut out = Vec::new();
-        let mut draw = Some(draw);
-        let mut done = ctx.run_ui(input, |ui| {
-            if let Some(draw) = draw.take() {
-                let mut view = View {
-                    doc: &doc,
-                    win: &mut win,
-                    out: &mut out,
-                    look: super::super::theme::Look::of(false),
-                    bound: true,
-                    recent: &[],
-                    now: 0.0,
-                };
-                draw(ui, &mut view);
-            }
-        });
-        done.textures_delta.clear();
+        for events in frames {
+            let mut input = RawInput {
+                events,
+                ..RawInput::default()
+            };
+            input.viewports.insert(
+                ViewportId::ROOT,
+                egui::ViewportInfo {
+                    focused: Some(true),
+                    ..Default::default()
+                },
+            );
+            let mut drawn = false;
+            let mut done = ctx.run_ui(input, |ui| {
+                // One draw a pass, as the system gives one.
+                if !std::mem::replace(&mut drawn, true) {
+                    let mut view = View {
+                        doc: &doc,
+                        win: &mut win,
+                        out: &mut out,
+                        look: super::super::theme::Look::of(false),
+                        bound: true,
+                        recent: &[],
+                        now: 0.0,
+                    };
+                    draw(ui, &mut view);
+                }
+            });
+            done.textures_delta.clear();
+        }
         (out, win)
     }
 
@@ -688,6 +724,18 @@ pub(crate) mod tests {
         );
     }
 
+    /// The GO key pressed in the workspace window and let go with the settings window in front
+    /// is let go of there: with GO waiting for its key-up, the next GO would otherwise do nothing.
+    #[test]
+    fn a_go_key_let_go_in_the_settings_window_is_let_go() {
+        let (out, win) = settings_in_front(vec![release(Key::Space)]);
+        assert!(
+            win.tool_has_keys,
+            "the window has the keys, so nothing else lets go"
+        );
+        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKeyUp))));
+    }
+
     /// A hotkey typed into a field of the settings window is the field's.
     #[test]
     fn a_hotkey_typed_into_a_settings_field_does_not_fire() {
@@ -769,6 +817,37 @@ pub(crate) mod tests {
             .filter(|d| matches!(d, Do::Press(Press::Act(Action::Panic))))
             .count();
         assert_eq!(panics, 1, "one panic, which ends the capture");
+    }
+
+    /// Esc held in a window of its own is one panic, as in the workspace window: the key's
+    /// repeats would each be another, and a second panic during the first's fade stops every cue
+    /// at once.
+    #[test]
+    fn esc_held_in_a_window_of_its_own_is_one_panic() {
+        let esc = |repeat: bool| Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        // Down, then the system's repeats, a pass each.
+        let held = vec![
+            vec![esc(false)],
+            vec![esc(true)],
+            vec![esc(true)],
+            vec![esc(true)],
+        ];
+        let (out, _) = drawn_frames(
+            held,
+            |w| w.settings_open = true,
+            |ui, view| super::super::settings::window(ui.ctx(), view),
+        );
+        let panics = out
+            .iter()
+            .filter(|d| matches!(d, Do::Press(Press::Act(Action::Panic))))
+            .count();
+        assert_eq!(panics, 1);
     }
 
     /// The settings window and its editors undo and redo the workspace's edits by their keys.

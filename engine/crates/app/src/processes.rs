@@ -124,6 +124,16 @@ impl SystemProcesses {
             .join("Running")
             .join(format!("running-{pid}.json"))
     }
+
+    fn engine_lock(&self) -> PathBuf {
+        self.launch.app_support.join("openLab").join("engine.lock")
+    }
+
+    fn child_alive(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
 }
 
 impl Processes for SystemProcesses {
@@ -146,7 +156,13 @@ impl Processes for SystemProcesses {
                 }
             };
         }
-        is_locked(&self.marker(pid))
+        match marker_lock(&self.marker(pid)) {
+            Some(locked) => locked,
+            // While this run's own engine lives the instance lock is its, so the engine the
+            // marker names is gone; and trying the lock could refuse that engine as it starts.
+            None if self.child_alive() => false,
+            None => is_held(&self.engine_lock()),
+        }
     }
 
     fn spawn(&mut self) -> io::Result<u32> {
@@ -210,19 +226,60 @@ fn detach(command: &mut Command) {
     command.process_group(0);
 }
 
-fn is_locked(path: &Path) -> bool {
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-        return false;
+/// Whether the run marker at `path` is locked; `None` when it is there but cannot be looked at
+/// or opened (a sharing violation from antivirus or backup software on Windows, its rights
+/// changed), which says nothing of its engine. Only a missing marker, or one the lock can be
+/// taken on, is a run that is over.
+fn marker_lock(path: &Path) -> Option<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Some(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
     }
-    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
-        return false;
-    };
-    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => Some(matches!(file.try_lock(), Err(TryLockError::WouldBlock))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// For a marker that says nothing: whether any engine holds the instance lock every engine
+/// takes as the first act of its start and holds for its life. It is tried and let go at once.
+/// Free (or missing: an engine makes it before anything else) is no engine, so a marker left
+/// unopenable by an unclean end never keeps the show from starting. A lock that cannot be opened
+/// or tried is taken for held: one taken for free is an alarm that the show stopped while it may
+/// play on. Held by an engine other than this run's own is taken for this one; there is only ever one.
+///
+/// An engine starting in the instant this holds the lock is refused and exits; the supervisor
+/// starts another.
+fn is_held(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        // Not a file the engine could lock (it goes ahead without it), or not to be looked at.
+        _ => return true,
+    }
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => !matches!(file.try_lock(), Ok(())),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Held by every test that starts a process and every test that takes a lock back just
+    /// after letting it go: a process started from this test binary holds a copy of every file
+    /// open in it until it runs its program, and with it any lock on one.
+    pub(crate) static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(crate) fn no_starts() -> std::sync::MutexGuard<'static, ()> {
+        STARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// On Windows the shipping engine is told to start this very program again after a crash;
     /// elsewhere it is told nothing.
@@ -261,14 +318,127 @@ mod tests {
 
     #[test]
     fn an_engine_runs_while_its_marker_is_locked() {
+        let _starts = no_starts();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("running-1.json");
-        assert!(!is_locked(&path));
+        assert_eq!(marker_lock(&path), Some(false));
         let held = fs::File::create(&path).unwrap();
-        assert!(!is_locked(&path));
+        assert_eq!(marker_lock(&path), Some(false));
         held.lock().unwrap();
-        assert!(is_locked(&path));
+        assert_eq!(marker_lock(&path), Some(true));
         drop(held);
-        assert!(!is_locked(&path));
+        assert_eq!(marker_lock(&path), Some(false));
     }
+
+    /// `app_support` with `engine.json` naming `pid` and that pid's run marker, there but not
+    /// to be opened (another program holds it, or its rights changed); the engine program is
+    /// missing, so a start is seen as its alarm and nothing runs.
+    fn unopenable_marker(pid: u32) -> (tempfile::TempDir, SystemProcesses) {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir.path().join("openLab").join("Running");
+        fs::create_dir_all(&running).unwrap();
+        fs::write(
+            dir.path().join("openLab").join("engine.json"),
+            format!(r#"{{"port":7,"token":"t","pid":{pid},"version":"x"}}"#),
+        )
+        .unwrap();
+        let marker = running.join(format!("running-{pid}.json"));
+        fs::write(&marker, "{}").unwrap();
+        unopenable(&marker);
+        assert!(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&marker)
+                .is_err()
+        );
+        let processes = SystemProcesses::new(EngineLaunch {
+            program: dir.path().join("no-engine"),
+            app_support: dir.path().to_path_buf(),
+            arguments: Vec::new(),
+            ends_with_app: false,
+        });
+        (dir, processes)
+    }
+
+    /// A marker that cannot be opened cannot say the engine is gone: while an engine holds the
+    /// instance lock it is taken for a live one, never as a reason to tell the operator the
+    /// show stopped and start another engine. So is a lock that cannot be opened either.
+    #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "making a file unopenable here needs Unix permissions"
+    )]
+    fn a_marker_that_cannot_be_opened_is_a_live_engine() {
+        let (dir, mut processes) = unopenable_marker(4242);
+        let lock = dir.path().join("openLab").join("engine.lock");
+        let held = fs::File::create(&lock).unwrap();
+        held.lock().unwrap();
+        assert!(processes.is_engine(4242));
+        drop(held);
+        unopenable(&lock);
+        assert!(processes.is_engine(4242));
+    }
+
+    /// An engine that ended uncleanly and left its marker unopenable holds no instance lock: the
+    /// app starts an engine instead of attaching to one that is not there for ever.
+    #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "making a file unopenable here needs Unix permissions"
+    )]
+    fn a_marker_left_unopenable_by_an_unclean_end_starts_an_engine() {
+        let _starts = no_starts();
+        use crate::supervisor::{Alarm, CannotStart, Notice, Supervisor};
+        let (dir, processes) = unopenable_marker(4242);
+        let lock = dir.path().join("openLab").join("engine.lock");
+        for lock_there in [true, false] {
+            if lock_there {
+                fs::write(&lock, "4242").unwrap();
+            } else {
+                fs::remove_file(&lock).unwrap();
+            }
+            let mut supervisor = Supervisor::new(SystemProcesses::new(processes.launch.clone()));
+            supervisor.start(0.0);
+            let notices = supervisor.take_notices();
+            assert!(
+                notices.contains(&Notice::Alarm(Alarm::CannotStart(CannotStart::Missing))),
+                "lock there: {lock_there}: {notices:?}"
+            );
+            assert!(!supervisor.processes().is_engine(4242));
+        }
+    }
+
+    /// While the engine this run started holds the instance lock, an engine named by a marker
+    /// that cannot be opened is gone, not live: the restart after an unclean end raises no
+    /// alarm, and the replacement's own start deadline still holds.
+    #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "making a file unopenable here needs Unix permissions"
+    )]
+    fn a_marker_that_cannot_be_opened_is_gone_while_this_runs_own_engine_holds_the_lock() {
+        let _starts = no_starts();
+        let (dir, mut processes) = unopenable_marker(4242);
+        let lock = dir.path().join("openLab").join("engine.lock");
+        let held = fs::File::create(&lock).unwrap();
+        held.lock().unwrap();
+        processes.child = Some(Command::new("sleep").arg("30").spawn().unwrap());
+        assert!(!processes.is_engine(4242));
+        if let Some(mut child) = processes.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(processes.is_engine(4242));
+    }
+
+    #[cfg(unix)]
+    fn unopenable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    /// The test is ignored here; run anyway, the file stays openable and it fails.
+    #[cfg(not(unix))]
+    fn unopenable(_: &Path) {}
 }

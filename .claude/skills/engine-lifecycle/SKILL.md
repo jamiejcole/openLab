@@ -42,7 +42,7 @@ The app is `platform::relaunch::valid_app`: a bundle id on macOS, a whole progra
 - **`stopping: true` contract:** a client must not attach; wait for that pid to exit, then find or start the next engine.
 - **Lock:** exclusive lock on `<app-support>/openLab/engine.lock` (`host::instance_lock`; std `File::try_lock`: `flock` on Unix, `LockFileEx` on Windows), held with the open file for the process's life, so a crash releases it and a leftover file never refuses a start. The holder writes its pid into it.
 - A start that finds the lock held fails at once with `another openLab engine is running (pid N, port P)` (exit 1), touching nothing of the other's. Pid and port come from `engine.json` when it is the holder's; otherwise the message says `starting or stopping`.
-- Where the lock cannot be taken (unwritable folder, filesystem without locks, a non-file named `engine.lock`) a stderr line says so and the start goes on with the older check: a start while `engine.json` names a live engine fails the same way, and the app attaches to that engine (or, if it does not answer, ends it by pid before starting another).
+- Where the lock cannot be taken (unwritable folder, filesystem without locks, a non-file named `engine.lock`) a stderr line says so and the start goes on with the older check: a start while `engine.json` names a live engine fails the same way, and the app attaches to that engine (or, if it does not answer, says it is not responding and keeps trying: an engine an app did not start is never ended while it lives).
 
 ## Graceful shutdown
 
