@@ -17,7 +17,8 @@ use crate::cues::Field;
 ///
 /// So a key held while the keys move from one workspace window to another is let go when it
 /// comes up, not at the move; it is let go at once only in a frame where no workspace window has
-/// the keys (another program's or a settings window), since its key-up could then be lost.
+/// the keys, nor a list window or the inspector's of one (another program's or a settings window
+/// is in front), since its key-up could then be lost.
 #[derive(Debug, Default)]
 pub struct Held {
     keys: Vec<Hotkey>,
@@ -47,7 +48,8 @@ impl Held {
         self.focused = false;
     }
 
-    /// A workspace window drawn this frame, and whether it has the keys.
+    /// A workspace window drawn this frame, or a window of its own with its keys, and whether it
+    /// has the keys.
     pub fn window(&mut self, focused: bool) {
         self.focused |= focused;
     }
@@ -131,8 +133,14 @@ pub struct Place {
     pub list: bool,
     /// A question waits for an answer: only GO, panic and the key map work under it.
     pub question: bool,
+    /// The question is a sheet that takes the keys itself (the paste sheet's Space, arrows and
+    /// quick-set letters): none of them is the app's. Esc is still the panic.
+    pub sheet: bool,
     /// A cue's hotkey is being set: the next key is it.
     pub recording: bool,
+    /// The settings window, drawn inside this one (where the system gives no windows of their
+    /// own), shows a page that takes Ctrl+N for its add pull-down: the key is the page's.
+    pub page_takes_new: bool,
 }
 
 /// Takes the key events that are the app's out of the input, and says what they ask for.
@@ -211,6 +219,12 @@ fn press(
     }
     if place.recording {
         return once(Press::Record(hotkey(key, modifiers)));
+    }
+    if place.sheet {
+        return None;
+    }
+    if place.page_takes_new && key == Key::N && modifiers.command && !modifiers.shift {
+        return None;
     }
     let types = !modifiers.command && !modifiers.ctrl;
     if types && place.typing {
@@ -296,12 +310,14 @@ fn press(
     actions::of_key(modifiers, key, physical, &[]).and_then(|action| once(Press::Act(action)))
 }
 
-/// Ctrl with one of these edits the text a caret is in.
+/// Ctrl with one of these edits the text a caret is in (V: Ctrl+Shift+V is no Paste Properties
+/// there, whose paste the field would take).
 fn is_text_command(key: Key, modifiers: Modifiers) -> bool {
     modifiers.command
         && matches!(
             key,
             Key::A
+                | Key::V
                 | Key::Z
                 | Key::Y
                 | Key::Backspace
@@ -390,6 +406,20 @@ mod tests {
         assert_eq!(held.end_frame(), Some(vec![]));
     }
 
+    /// The workspace window behind its list window (or its inspector's) is told first that it
+    /// has no keys, then the window in front that it has them: the key stays down for its key-up.
+    #[test]
+    fn a_hotkey_held_in_a_list_window_in_front_stays_down() {
+        let f5 = hotkey(Key::F5, Modifiers::NONE).unwrap();
+        let mut held = Held::default();
+        held.begin_frame();
+        held.window(false);
+        held.down(f5.clone());
+        held.window(true);
+        assert_eq!(held.end_frame(), None);
+        assert_eq!(held.up(&f5), vec![f5]);
+    }
+
     #[test]
     fn ctrl_and_a_digit_adds_the_cue_type_command_and_that_digit_adds_on_the_mac() {
         let toolbox = actions::toolbox(&[]);
@@ -415,6 +445,26 @@ mod tests {
         let moved = actions::toolbox(&["memo".to_owned()]);
         let memo = actions::of_key(Modifiers::COMMAND, Key::Num0, None, &moved);
         assert_eq!(memo, Some(Action::Add("memo")));
+    }
+
+    /// Ctrl+Shift+V is Paste Properties, which asks for the clipboard; in a field being typed in
+    /// it is the field's, or the field would take that paste.
+    #[test]
+    fn ctrl_shift_v_is_paste_properties_except_in_a_field() {
+        let place = |typing| Place {
+            typing,
+            list: true,
+            question: false,
+            sheet: false,
+            recording: false,
+            page_takes_new: false,
+        };
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(
+            press(None, place(false), Key::V, None, both, false),
+            Some(vec![Press::Act(Action::PasteProperties)])
+        );
+        assert_eq!(press(None, place(true), Key::V, None, both, false), None);
     }
 
     #[test]

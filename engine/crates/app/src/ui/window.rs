@@ -23,6 +23,12 @@ use openlab_core::protocol::TransportAction;
 /// What a part of the window asks for. Carried out after the frame is drawn, in order.
 pub enum Do {
     Act(Action),
+    /// A command from a list window: it acts on that window's selection and list.
+    ActIn(u64, Action),
+    /// A key pressed in a list window.
+    PressIn(u64, super::keys::Press),
+    /// A key pressed in another window of its own that has the workspace's keys.
+    Press(super::keys::Press),
     /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
     /// undo step.
     Edit(Command, Option<String>),
@@ -87,6 +93,25 @@ pub struct Window {
     pub editing: Option<CellEdit>,
     pub layout: Layout,
     pub sidebar_tab: SidebarTab,
+    /// The lists open in windows of their own, and the number the next takes.
+    pub list_windows: Vec<super::list_window::ListWindow>,
+    list_windows_made: u64,
+    /// The list being drawn is a list window's: what acts on the selection is left out.
+    pub in_list_window: bool,
+    /// The list window that has the keys while windows share one input (the one last clicked),
+    /// none when the workspace window has them.
+    pub keys_in: Option<u64>,
+    /// The list window a command is being carried out for, while it is.
+    pub acting_in: Option<u64>,
+    /// A window of its own that takes this workspace's keys (a list window, the inspector's)
+    /// had the system's keys in this pass.
+    pub tool_has_keys: bool,
+    /// A question waits over this window: keys in its other windows are taken as under it.
+    pub asking: bool,
+    /// Each list's Target column width, with the store's edit count and the row size it is for.
+    pub target_widths: std::collections::HashMap<CueListId, (u64, openlab_core::RowSize, f32)>,
+    /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
+    pub sidebar_open: std::collections::HashSet<CueListId>,
     pub inspector: inspector::State,
     /// Whole-value edits sent and not answered yet: later edits build on them.
     pub sent: super::sent::Sent,
@@ -97,17 +122,23 @@ pub struct Window {
     pub scroll_to: Option<CueId>,
     /// How far down the list is scrolled.
     pub scrolled: f32,
+    /// The height the list's rows had when last drawn.
+    pub list_room: Option<f32>,
+    /// The inspector's height as last dragged: a window too short for it squeezes it, and it
+    /// takes this back when the window grows again.
+    pub inspector_height: f32,
     /// The window under its top: where its own little windows stay, so none hides GO or the cue
     /// standing by.
     pub below_go: egui::Rect,
+    /// Where this window's tool windows are, so each opens again where it was left.
+    pub tools: super::tool_window::Frames,
     pub drag: Option<Vec<CueId>>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
+    /// The workspace status window is open; `status` is what it keeps.
     pub warnings_open: bool,
-    pub log_open: bool,
-    pub log_problems_only: bool,
-    /// The log's newest records are on their way.
-    pub log_asked: bool,
+    pub status: super::status::State,
+    pub about_open: bool,
     pub settings_open: bool,
     pub settings_page: settings::Page,
     /// The settings window's pages and the little windows of its tools.
@@ -137,6 +168,9 @@ pub struct Window {
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
+    /// The footer's line of the newest copy into the show folder, and the copies seen.
+    pub notice: Option<super::footer::Notice>,
+    copies_seen: u64,
 }
 
 impl Window {
@@ -152,18 +186,30 @@ impl Window {
             editing: None,
             layout,
             sidebar_tab: SidebarTab::default(),
+            sidebar_open: std::collections::HashSet::new(),
+            list_windows: Vec::new(),
+            list_windows_made: 0,
+            in_list_window: false,
+            keys_in: None,
+            acting_in: None,
+            tool_has_keys: false,
+            asking: false,
+            target_widths: std::collections::HashMap::new(),
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
-            elapsed: [false; 3],
+            // The Mac's time columns start counting up.
+            elapsed: [true; 3],
             scroll_to: None,
             scrolled: 0.0,
+            list_room: None,
+            inspector_height: INSPECTOR_HEIGHT,
             below_go: egui::Rect::NOTHING,
+            tools: super::tool_window::Frames::default(),
             drag: None,
             dropped: Vec::new(),
             warnings_open: false,
-            log_open: false,
-            log_problems_only: false,
-            log_asked: false,
+            status: super::status::State::default(),
+            about_open: false,
             settings_open: false,
             settings_page: settings::Page::default(),
             settings: settings::State::default(),
@@ -181,6 +227,8 @@ impl Window {
             placed: false,
             notices_seen: 0,
             notice_at: 0.0,
+            notice: None,
+            copies_seen: doc.store.copies_ended,
         }
     }
 
@@ -263,6 +311,12 @@ impl Window {
             self.notices_seen = doc.notice_count;
             self.notice_at = now;
         }
+        if store.copies_ended != self.copies_seen {
+            self.copies_seen = store.copies_ended;
+            if let Some(report) = &store.copied {
+                self.notice = super::footer::copy_notice(store, report, now);
+            }
+        }
         chose
     }
 
@@ -279,6 +333,15 @@ impl Window {
             }
             None => self.selection.clear(),
         }
+    }
+
+    /// Opens `list` in a window of its own, beside any already open.
+    pub fn open_list_window(&mut self, list: CueListId) {
+        self.list_windows_made += 1;
+        self.list_windows.push(super::list_window::ListWindow::new(
+            self.list_windows_made,
+            list,
+        ));
     }
 
     pub fn show_list(&mut self, list: CueListId) {
@@ -375,93 +438,121 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if let Some(alarm) = alarm {
         alarm::banner(ui, view, alarm);
     }
+    // Exactly its height, its line included, so the window's areas sit where the Mac's do under
+    // its title bar.
     Panel::top("menu")
         .frame(bar)
+        .exact_size(MENU_BAR)
         .show(ui, |ui| menus::bar(ui, view));
+    // The footer is the window's own colour, 36 points high, as on the Mac.
     Panel::bottom("footer")
-        .frame(bar.inner_margin(Margin::symmetric(8, 4)))
-        .show(ui, |ui| footer::show(ui, view));
-
-    if view.win.layout.sidebar {
-        Panel::right("sidebar")
-            .resizable(true)
-            .default_size(250.0)
-            .size_range(200.0..=420.0)
-            .frame(plain)
-            .show(ui, |ui| sidebar::show(ui, view));
-    }
-    Panel::top("masthead")
-        .frame(plain.inner_margin(Margin::symmetric(8, 8)))
+        .frame(plain)
+        .exact_size(footer::HEIGHT)
         .show_separator_line(false)
-        .show(ui, |ui| masthead::show(ui, view));
-    view.win.below_go = ui.available_rect_before_wrap();
-    if show_mode {
-        view.win.find.close();
-    }
-    if view.win.find.open {
-        Panel::top("find")
-            .frame(plain.inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
-            .show(ui, |ui| super::find::bar(ui, view));
-    } else if !show_mode && view.win.layout.toolbar {
-        Panel::top("toolbar")
-            .frame(plain.inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 0,
-                bottom: 8,
-            }))
-            .show(ui, |ui| toolbar::show(ui, view));
-    }
-    if !show_mode && view.win.layout.inspector {
+        .show(ui, |ui| {
+            footer::show(ui, view);
+            footer::wake(ui, view);
+        });
+
+    // Little windows open over all but the menu bar, footer and GO area, inspector included.
+    let whole = ui.available_rect_before_wrap();
+    // As on the Mac the inspector spans the window under the list and the sidebar, keeps its
+    // height as the window grows and leaves the list its least height.
+    if !show_mode && view.win.layout.inspector && !view.win.inspector.popped {
         let room = ui.available_height();
-        Panel::bottom("inspector")
+        let most = (room - ABOVE_LIST - LIST_LEAST_HEIGHT).max(INSPECTOR_LEAST);
+        // As the Mac's soft height: what was dragged is what the inspector asks for, a short
+        // window squeezes it, and it is that again once there is room. The panel keeps the size
+        // it was last drawn at, so a squeezed size is let go of to be asked for again.
+        let wanted = view.win.inspector_height.min(most).max(INSPECTOR_LEAST);
+        let id = ui.scope_id().with("inspector");
+        let drawn =
+            egui::containers::panel::PanelState::load(ui.ctx(), id).map(|state| state.size().y);
+        if drawn.is_some_and(|h| (h - wanted).abs() > 0.5) {
+            ui.ctx()
+                .data_mut(|d| d.remove::<egui::containers::panel::PanelState>(id));
+        }
+        let shown = Panel::bottom("inspector")
             .resizable(true)
-            .default_size((room * 0.48).clamp(180.0, 330.0))
-            .size_range(120.0..=(room - 110.0).max(130.0))
+            .default_size(wanted)
+            .size_range(INSPECTOR_LEAST..=most)
             .frame(plain)
             .show(ui, |ui| {
                 // A panel is as high as what is in it: kept where it was dragged to.
                 ui.set_min_size(ui.available_size());
                 inspector::show(ui, view);
             });
+        // Only a drag of its divider (the panel's own resize handle) sets the height asked for.
+        let dragged = ui
+            .ctx()
+            .read_response(id.with("__resize"))
+            .is_some_and(|r| r.dragged() || r.drag_stopped());
+        if dragged {
+            view.win.inspector_height = shown.response.rect.height();
+        }
+    }
+    // The sidebar keeps its width as the window grows; the list takes the rest.
+    if view.win.layout.sidebar {
+        let most = (ui.available_width() - LIST_LEAST_WIDTH).max(SIDEBAR_LEAST);
+        Panel::right("sidebar")
+            .resizable(true)
+            .default_size(SIDEBAR_WIDTH.min(most))
+            .size_range(SIDEBAR_LEAST..=most)
+            .frame(plain)
+            .show_separator_line(false)
+            .show(ui, |ui| sidebar::show(ui, view));
+    }
+    if view.win.layout.masthead {
+        Panel::top("masthead")
+            .frame(plain)
+            .show_separator_line(false)
+            .show(ui, |ui| masthead::show(ui, view));
+    }
+    view.win.below_go = egui::Rect::from_min_max(
+        egui::pos2(whole.left(), ui.available_rect_before_wrap().top()),
+        whole.max,
+    );
+    if show_mode {
+        view.win.find.close();
+    }
+    // Find takes the cue toolbar's row while it is open.
+    if view.win.find.open {
+        Panel::top("find")
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| super::find::bar(ui, view));
+    } else if !show_mode && view.win.layout.toolbar {
+        Panel::top("toolbar")
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| toolbar::show(ui, view));
+    }
+    if !show_mode && view.win.layout.toolbox {
+        Panel::left("toolbox")
+            .frame(plain)
+            .exact_size(super::toolbox::WIDTH)
+            .show_separator_line(false)
+            .resizable(false)
+            .show(ui, |ui| super::toolbox::show(ui, view));
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
         .show(ui, |ui| cue_list::show(ui, view));
 
-    super::warnings::window(ui.ctx(), view);
-    super::log::window(ui.ctx(), view);
+    super::status::window(ui.ctx(), view);
+    super::about::window(ui.ctx(), view);
     settings::window(ui.ctx(), view);
-    super::preferences::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
+    super::list_window::windows(ui.ctx(), view);
+    inspector::window(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {
         ui.ctx().request_repaint_after(Duration::from_millis(60));
     }
-}
-
-/// A little window over the list, as the warnings are. `open`: false once it is closed.
-pub fn little<'o>(
-    view: &View<'_>,
-    name: &'static str,
-    size: [f32; 2],
-    open: &'o mut bool,
-) -> egui::Window<'o> {
-    let room = view.win.below_go;
-    egui::Window::new(name)
-        .id(egui::Id::unique((name, view.win.key.0)))
-        .open(open)
-        .collapsible(false)
-        .default_size(size)
-        .default_pos(room.min + (room.size() - size.into()).max(egui::Vec2::ZERO) / 2.0)
-        .constrain_to(room)
 }
 
 /// The window's title.
@@ -470,12 +561,36 @@ pub fn title(doc: &Doc, win: &Window) -> String {
     strings::window_title(doc.name(), list, doc.store.document.dirty, doc.show_mode())
 }
 
-pub const MIN_SIZE: egui::Vec2 = vec2(760.0, 480.0);
-/// The inner size a workspace window asks for when it has none of its own.
-pub const DEFAULT_SIZE: egui::Vec2 = vec2(1180.0, 760.0);
+/// The menu bar's height: on the Mac the menus are on the screen's own bar, here they take a
+/// row of the window, so the window is that much taller for the same room below.
+pub const MENU_BAR: f32 = 28.0;
+/// The least window: the macOS app's (800 by 500, the list's sideways scroll bar and the GO
+/// area's standby box insets), and the menu bar.
+pub const MIN_SIZE: egui::Vec2 = vec2(800.0, 521.0 + MENU_BAR);
+/// The inner size a workspace window asks for when it has none of its own: the macOS app's
+/// 1200 by 800, and the menu bar.
+pub const DEFAULT_SIZE: egui::Vec2 = vec2(1200.0, 800.0 + MENU_BAR);
+/// The launcher's own window: the macOS app's default size and its least.
+pub const LAUNCHER_SIZE: egui::Vec2 = vec2(640.0, 400.0);
+pub const LAUNCHER_LEAST: egui::Vec2 = vec2(560.0, 380.0);
+/// The sidebar: its width when shown and the least a drag leaves it, the macOS app's.
+pub const SIDEBAR_WIDTH: f32 = 280.0;
+pub const SIDEBAR_LEAST: f32 = 250.0;
+/// The inspector: its height when first shown and the least a drag leaves it.
+pub const INSPECTOR_HEIGHT: f32 = 320.0;
+pub const INSPECTOR_LEAST: f32 = 180.0;
+/// The least the cue list keeps beside the sidebar and above the inspector: one row and the
+/// sideways scroll bar under it, under the header.
+pub const LIST_LEAST_WIDTH: f32 = 200.0;
+pub const LIST_LEAST_HEIGHT: f32 = 71.0;
+/// The cue toolbar's and the find bar's height.
+pub const BAR_HEIGHT: f32 = 36.0;
+/// What stands over the list at the least: the GO area (56 points and its margins), the cue
+/// toolbar (36) and the list's header (28).
+const ABOVE_LIST: f32 = 140.0;
 /// What a monitor keeps around a window's inside: the window's frame and title bar, and the
 /// taskbar. The system does not tell the app its work area, so this is the usual one's.
-const SCREEN_RESERVE: egui::Vec2 = vec2(16.0, 96.0);
+pub(crate) const SCREEN_RESERVE: egui::Vec2 = vec2(16.0, 96.0);
 
 /// Where a new window of inner size `wanted` goes on a monitor of `monitor` points, when it
 /// does not fit there: the largest inner size that does, never under [`MIN_SIZE`], and the
@@ -505,8 +620,8 @@ mod fit_tests {
         assert_eq!(corner, egui::Pos2::ZERO);
         // Only the side that does not fit is made smaller, and the window is centred on it.
         let (size, corner) = fit(DEFAULT_SIZE, Some(vec2(1100.0, 1080.0))).unwrap();
-        assert_eq!(size, vec2(1084.0, 760.0));
-        assert_eq!(corner, egui::pos2(0.0, 112.0));
+        assert_eq!(size, vec2(1084.0, 828.0));
+        assert_eq!(corner, egui::pos2(0.0, 78.0));
         assert_eq!(fit(DEFAULT_SIZE, Some(vec2(1920.0, 1080.0))), None);
         assert_eq!(fit(DEFAULT_SIZE, None), None);
         // A monitor smaller than the least window: the least window, from the corner.

@@ -58,11 +58,18 @@ fn main() -> ExitCode {
         Ok(session) => session,
         Err(e) => return refuse(check.as_deref(), &strings::cannot_run(&e)),
     };
+    // The launcher is a window of its own size; a workspace asked for on the command line opens
+    // at a workspace's.
+    let (size, least) = if files.is_empty() {
+        (ui::window::LAUNCHER_SIZE, ui::window::LAUNCHER_LEAST)
+    } else {
+        (ui::window::DEFAULT_SIZE, ui::window::MIN_SIZE)
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(strings::APP_NAME)
-            .with_inner_size(ui::window::DEFAULT_SIZE)
-            .with_min_inner_size(ui::window::MIN_SIZE),
+            .with_inner_size(size)
+            .with_min_inner_size(least),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

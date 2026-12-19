@@ -1,82 +1,313 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The workspace's cue lists.
+//! The Cue Lists tab: the workspace's lists, each opening to show its cues set in by their depth,
+//! with New List and Open in New Window under them.
 
-use eframe::egui::{self, FontId, Panel, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
-use openlab_core::{Command, CueListId};
+use eframe::egui::{
+    self, Color32, FontId, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo,
+    pos2, vec2,
+};
+use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
-use crate::ui::cue_list::clipped;
+use crate::ui::controls::{self, Size};
+use crate::ui::cue_list::{clipped, state_mark};
+use crate::ui::icons;
 use crate::ui::questions::{Kind, Question};
 use crate::ui::window::{Do, View};
+use crate::{cues, store::Store};
 
-pub fn show(ui: &mut Ui, view: &mut View<'_>) {
-    let look = view.look;
-    let editable = !view.doc.show_mode();
-    let store = &view.doc.store;
-    if editable {
-        Panel::bottom("new-list")
-            .frame(egui::Frame::new().inner_margin(6))
-            .show(ui, |ui| {
-                if ui.button(strings::NEW_LIST).clicked() {
-                    let index = store.workspace().cue_lists.len();
-                    let id = CueListId(uuid::Uuid::new_v4());
-                    view.edit(Command::AddCueList {
-                        index,
-                        id,
-                        name: strings::list_name(index + 1),
-                    });
-                    view.win.show_list_when_made = Some(id);
-                }
-            });
-    }
-    let lists = &store.workspace().cue_lists;
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for list in lists {
-            let on = list.id == view.win.list;
-            let size = vec2(ui.available_width(), 26.0);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, on, &list.name));
-            let text = if on {
-                ui.painter().rect_filled(rect, 0.0, look.selection);
-                look.on_selection
-            } else {
-                look.text
+/// A row's height, and its parts: the state mark's slot, then the disclosure mark and the name.
+const ROW: f32 = 20.0;
+const CELL: f32 = 5.0;
+const MARK: f32 = 16.0;
+const MARK_AT: f32 = 4.0;
+const STATUS: f32 = MARK + 8.0;
+const DISCLOSURE: f32 = 14.0;
+const NAME_GAP: f32 = 4.0;
+/// How far in each level of cues is.
+const INDENT: f32 = 12.0;
+/// The buttons under the lists.
+const BUTTONS: f32 = 20.0;
+const GAP: f32 = 8.0;
+
+/// One row of the tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    List(usize),
+    Cue {
+        list: CueListId,
+        cue: CueId,
+        depth: u16,
+    },
+}
+
+/// The rows shown: each list, and under an open one its cues in order, every level.
+fn lines(store: &Store, open: &std::collections::HashSet<CueListId>) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (i, list) in store.workspace().cue_lists.iter().enumerate() {
+        lines.push(Line::List(i));
+        if !open.contains(&list.id) {
+            continue;
+        }
+        // Iterative, so a deep show cannot run out of stack.
+        let mut stack: Vec<(&[Cue], usize, u16)> = vec![(list.cues.as_slice(), 0, 1)];
+        while let Some((cues, next, depth)) = stack.pop() {
+            let Some(cue) = cues.get(next) else {
+                continue;
             };
-            let cell = rect.shrink2(vec2(10.0, 0.0));
+            stack.push((cues, next + 1, depth));
+            lines.push(Line::Cue {
+                list: list.id,
+                cue: cue.id,
+                depth,
+            });
+            if !cue.children().is_empty() {
+                stack.push((cue.children(), 0, depth.saturating_add(1)));
+            }
+        }
+    }
+    lines
+}
+
+pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect) {
+    let editable = !view.doc.show_mode();
+    let buttons = Rect::from_min_max(pos2(area.left(), area.bottom() - BUTTONS), area.max);
+    let table = Rect::from_min_max(area.min, pos2(area.right(), buttons.top() - GAP));
+    ui.scope_builder(UiBuilder::new().max_rect(table), |ui| {
+        rows(ui, view, table, editable);
+    });
+    ui.scope_builder(UiBuilder::new().max_rect(buttons), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let new = ui
+                .add_enabled_ui(editable, |ui| {
+                    controls::Button::new(strings::NEW_LIST)
+                        .size(Size::Small)
+                        .show(ui)
+                })
+                .inner;
+            if new.clicked() {
+                let index = view.doc.store.workspace().cue_lists.len();
+                let id = CueListId(uuid::Uuid::new_v4());
+                view.edit(Command::AddCueList {
+                    index,
+                    id,
+                    name: strings::list_name(index + 1),
+                });
+                view.win.show_list_when_made = Some(id);
+            }
+            let open = controls::Button::new(strings::OPEN_IN_WINDOW).size(Size::Small);
+            let width = open.fitting(ui).x;
+            ui.add_space((ui.available_width() - width).max(0.0));
+            if open.show(ui).clicked() {
+                let list = view.win.list;
+                view.win.open_list_window(list);
+            }
+        });
+    });
+}
+
+fn rows(ui: &mut Ui, view: &mut View<'_>, table: Rect, editable: bool) {
+    let look = view.look;
+    let lines = lines(&view.doc.store, &view.win.sidebar_open);
+    let shown = view.win.list;
+    // A selected cue shown in the tree is the row picked; else the list the window shows.
+    let cue_picked = lines.iter().any(|l| {
+        matches!(l, Line::Cue { list, cue, .. } if *list == shown && view.win.selection.contains(*cue))
+    });
+    ScrollArea::vertical()
+        .id_salt("sidebar-lists")
+        .auto_shrink(false)
+        .show_viewport(ui, |ui, viewport| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            #[allow(clippy::cast_precision_loss)]
+            let content = (lines.len() as f32 * ROW).max(viewport.height());
+            let (whole, _) = ui.allocate_exact_size(vec2(table.width(), content), Sense::hover());
+            // The bands run on below the last list, as a table's do.
+            let mut y = whole.top();
+            let mut at = 0usize;
+            while y < whole.bottom() {
+                let band = Rect::from_min_size(pos2(whole.left(), y), vec2(whole.width(), ROW));
+                if !at.is_multiple_of(2) {
+                    ui.painter().rect_filled(band, 0.0, look.row_alt);
+                }
+                y += ROW;
+                at += 1;
+            }
+            for (i, line) in lines.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let rect = Rect::from_min_size(
+                    pos2(whole.left(), whole.top() + i as f32 * ROW),
+                    vec2(whole.width(), ROW),
+                );
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let picked = match line {
+                    Line::List(i) => {
+                        !cue_picked
+                            && view.doc.store.workspace().cue_lists.get(*i).map(|l| l.id)
+                                == Some(shown)
+                    }
+                    Line::Cue { list, cue, .. } => {
+                        *list == shown && view.win.selection.contains(*cue)
+                    }
+                };
+                row(ui, view, *line, rect, picked, editable);
+            }
+        });
+}
+
+fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, editable: bool) {
+    let look = view.look;
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("list-row", line_key(line))),
+        Sense::click(),
+    );
+    if picked {
+        ui.painter().rect_filled(rect, 0.0, look.selection_behind);
+    }
+    let cell = rect.left() + CELL;
+    let font = FontId::proportional(13.0);
+    let text_at = |depth: u16| cell + STATUS + f32::from(depth) * INDENT + DISCLOSURE + NAME_GAP;
+    match line {
+        Line::List(i) => {
+            let Some(list) = view.doc.store.workspace().cue_lists.get(i) else {
+                return;
+            };
+            let (id, name, empty) = (list.id, list.name.clone(), list.cues.is_empty());
+            let open = view.win.sidebar_open.contains(&id);
+            response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &name));
+            let disclosure =
+                Rect::from_min_size(pos2(cell + STATUS, rect.top()), vec2(DISCLOSURE, ROW));
+            let mut on_disclosure = false;
+            if !empty {
+                chevron(ui, disclosure, open, look.dim);
+                let said = strings::sidebar_open_list(&name);
+                let mark = ui.interact(
+                    disclosure,
+                    ui.scope_id().with(("list-open", id.0)),
+                    Sense::click(),
+                );
+                mark.widget_info(|| WidgetInfo::labeled(Role::Button, true, &said));
+                if mark.clicked() {
+                    on_disclosure = true;
+                    if open {
+                        view.win.sidebar_open.remove(&id);
+                    } else {
+                        view.win.sidebar_open.insert(id);
+                    }
+                }
+            }
+            let words = Rect::from_x_y_ranges(rect.left()..=(rect.right() - 4.0), rect.y_range());
             clipped(
                 ui.painter(),
-                cell,
-                0.0,
-                &list.name,
-                &FontId::proportional(13.0),
-                text,
+                words,
+                text_at(0) - rect.left(),
+                &name,
+                &font,
+                look.text,
+            );
+            if response.clicked() && !on_disclosure {
+                view.win.show_list(id);
+            }
+            response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
+        }
+        Line::Cue { cue, depth, .. } => {
+            let store = &view.doc.store;
+            let Some(c) = store.cue(cue) else {
+                return;
+            };
+            let shown = cues::name(store, c);
+            let (label, colour) = if shown.is_empty() {
+                (strings::kind(c.kind.type_name()).to_owned(), look.dim)
+            } else {
+                (shown.into_owned(), look.text)
+            };
+            let words = match c.number.as_deref().filter(|n| !n.is_empty()) {
+                Some(number) => format!("{number}  {label}"),
+                None => label,
+            };
+            let title = cues::title(store, c);
+            response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &title));
+            if let Some((icon, tint)) = state_mark(store.state(cue).state, &look) {
+                let mark = Rect::from_center_size(
+                    pos2(cell + MARK_AT + MARK / 2.0, rect.center().y),
+                    vec2(MARK, MARK),
+                );
+                icons::draw(ui.painter(), mark, icon, tint);
+            }
+            let room = Rect::from_x_y_ranges(rect.left()..=(rect.right() - 4.0), rect.y_range());
+            clipped(
+                ui.painter(),
+                room,
+                text_at(depth) - rect.left(),
+                &words,
+                &font,
+                colour,
             );
             if response.clicked() {
-                view.win.show_list(list.id);
+                view.out.push(Do::Reveal(cue));
             }
-            response.context_menu(|ui| {
-                ui.add_enabled_ui(editable, |ui| {
-                    if ui.button(strings::RENAME).clicked() {
-                        ask(view, Kind::RenameList { list: list.id }, list.name.clone());
-                        ui.close();
-                    }
-                    let delete = egui::Button::new(strings::DELETE_LIST);
-                    if ui.add_enabled(lists.len() > 1, delete).clicked() {
-                        ask(
-                            view,
-                            Kind::DeleteList {
-                                list: list.id,
-                                name: list.name.clone(),
-                                cues: store.index().list_order(list.id).len(),
-                            },
-                            String::new(),
-                        );
-                        ui.close();
-                    }
-                });
-            });
+        }
+    }
+}
+
+fn line_key(line: Line) -> (u128, u128) {
+    match line {
+        Line::List(i) => (0, i as u128),
+        Line::Cue { cue, .. } => (1, cue.0.as_u128()),
+    }
+}
+
+/// A list's disclosure mark: a chevron pointing down while it is open, right while closed.
+fn chevron(ui: &Ui, rect: Rect, open: bool, colour: Color32) {
+    let c = rect.center();
+    let points = if open {
+        vec![
+            pos2(c.x - 4.0, c.y - 2.0),
+            pos2(c.x, c.y + 2.0),
+            pos2(c.x + 4.0, c.y - 2.0),
+        ]
+    } else {
+        vec![
+            pos2(c.x - 2.0, c.y - 4.0),
+            pos2(c.x + 2.0, c.y),
+            pos2(c.x - 2.0, c.y + 4.0),
+        ]
+    };
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(1.5, colour)));
+}
+
+fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, editable: bool) {
+    let store = &view.doc.store;
+    let count = store.workspace().cue_lists.len();
+    if ui.button(strings::OPEN_IN_WINDOW).clicked() {
+        view.win.open_list_window(list);
+        ui.close();
+    }
+    ui.separator();
+    ui.add_enabled_ui(editable, |ui| {
+        if ui.button(strings::RENAME).clicked() {
+            ask(view, Kind::RenameList { list }, name.to_owned());
+            ui.close();
+        }
+        let delete = egui::Button::new(strings::DELETE_LIST);
+        if ui.add_enabled(count > 1, delete).clicked() {
+            let cues = view.doc.store.index().list_order(list).len();
+            ask(
+                view,
+                Kind::DeleteList {
+                    list,
+                    name: name.to_owned(),
+                    cues,
+                },
+                String::new(),
+            );
+            ui.close();
         }
     });
 }

@@ -195,6 +195,130 @@ impl Prop {
     }
 }
 
+impl Prop {
+    /// The name the app keeps a property by.
+    pub fn name(self) -> String {
+        format!("{self:?}")
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
+/// A quick set of the paste sheet: a key that ticks a set of boxes, or clears them when all are
+/// ticked already (PastePreset.swift). The sheet shows only the boxes its categories offer, so a
+/// set touches only what is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    All,
+    Clear,
+    Previous,
+    AudioLevelsAndPatch,
+    VideoGeometry,
+    FadeCurve,
+    AudioLevels,
+    AudioPatch,
+}
+
+impl Preset {
+    pub const ALL: [Self; 8] = [
+        Self::All,
+        Self::Clear,
+        Self::Previous,
+        Self::AudioLevelsAndPatch,
+        Self::VideoGeometry,
+        Self::FadeCurve,
+        Self::AudioLevels,
+        Self::AudioPatch,
+    ];
+
+    /// The key that applies it.
+    pub fn key(self) -> eframe::egui::Key {
+        match self {
+            Self::All => eframe::egui::Key::A,
+            Self::Clear => eframe::egui::Key::C,
+            Self::Previous => eframe::egui::Key::P,
+            Self::AudioLevelsAndPatch => eframe::egui::Key::Num1,
+            Self::VideoGeometry => eframe::egui::Key::Num2,
+            Self::FadeCurve => eframe::egui::Key::Num3,
+            Self::AudioLevels => eframe::egui::Key::Num4,
+            Self::AudioPatch => eframe::egui::Key::Num5,
+        }
+    }
+
+    /// The key as the list shows it.
+    pub fn key_name(self) -> &'static str {
+        match self {
+            Self::All => "a",
+            Self::Clear => "c",
+            Self::Previous => "p",
+            Self::AudioLevelsAndPatch => "1",
+            Self::VideoGeometry => "2",
+            Self::FadeCurve => "3",
+            Self::AudioLevels => "4",
+            Self::AudioPatch => "5",
+        }
+    }
+
+    /// The properties a numbered set names, every one, shown or not.
+    fn named(self) -> &'static [Prop] {
+        match self {
+            Self::AudioLevelsAndPatch => &[Prop::Levels, Prop::OutputPatch],
+            Self::VideoGeometry => &[Prop::VideoGeometry],
+            Self::FadeCurve => &[Prop::FadeCurve],
+            Self::AudioLevels => &[Prop::Levels],
+            Self::AudioPatch => &[Prop::OutputPatch],
+            Self::All | Self::Clear | Self::Previous => &[],
+        }
+    }
+
+    /// The boxes this set acts on: those it names that are shown; every shown box for All; the
+    /// set last pasted, less what is not shown, for Previous.
+    pub fn properties(self, visible: &[Prop], previous: &[Prop]) -> Vec<Prop> {
+        let keep = |list: &[Prop]| {
+            visible
+                .iter()
+                .copied()
+                .filter(|p| list.contains(p))
+                .collect::<Vec<_>>()
+        };
+        match self {
+            Self::All => visible.to_vec(),
+            Self::Clear => Vec::new(),
+            Self::Previous => keep(previous),
+            _ => keep(self.named()),
+        }
+    }
+
+    /// The ticks after the key: its boxes cleared when all of them are ticked, else all ticked,
+    /// the other boxes as they are. Clear clears every box.
+    pub fn toggled(self, ticked: &[Prop], visible: &[Prop], previous: &[Prop]) -> Vec<Prop> {
+        if self == Self::Clear {
+            return Vec::new();
+        }
+        let mine = self.properties(visible, previous);
+        if mine.is_empty() {
+            return ticked.to_vec();
+        }
+        let mut out: Vec<Prop> = ticked.to_vec();
+        if mine.iter().all(|p| ticked.contains(p)) {
+            out.retain(|p| !mine.contains(p));
+        } else {
+            out.extend(mine.into_iter().filter(|p| !ticked.contains(p)));
+        }
+        out
+    }
+
+    pub fn name(self) -> String {
+        format!("{self:?}")
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
 /// The categories and properties offered for `source` onto `cues`, in the dialog's order.
 pub fn offered(store: &Store, source: &Cue, cues: &[&Cue]) -> Vec<(Category, Vec<Prop>)> {
     let mut out: Vec<(Category, Vec<Prop>)> = Vec::new();
@@ -387,4 +511,33 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
 /// The first copied cue, if the text is cues.
 pub fn source(text: &str) -> Option<Cue> {
     cues::clipboard_cues(text)?.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_sets_flip_only_the_boxes_shown() {
+        let shown = [Prop::Name, Prop::Levels, Prop::OutputPatch];
+        let none: [Prop; 0] = [];
+        // A set ticks its boxes, then clears them when all are ticked; the others stay.
+        let on = Preset::AudioLevels.toggled(&[Prop::Name], &shown, &none);
+        assert_eq!(on, [Prop::Name, Prop::Levels]);
+        assert_eq!(
+            Preset::AudioLevels.toggled(&on, &shown, &none),
+            [Prop::Name]
+        );
+        // A set naming a box that is not shown changes nothing.
+        assert_eq!(Preset::VideoGeometry.toggled(&on, &shown, &none), on);
+        // Every box, and untick all.
+        assert_eq!(Preset::All.toggled(&[], &shown, &none), shown);
+        assert!(Preset::Clear.toggled(&shown, &shown, &none).is_empty());
+        // The last set, less what is not shown.
+        let last = [Prop::Name, Prop::Rate];
+        assert_eq!(Preset::Previous.properties(&shown, &last), [Prop::Name]);
+        for p in Prop::ALL {
+            assert_eq!(Prop::from_name(&p.name()), Some(p));
+        }
+    }
 }

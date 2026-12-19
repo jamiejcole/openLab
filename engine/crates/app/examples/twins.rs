@@ -1,0 +1,1401 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    clippy::indexing_slicing
+)]
+
+//! Runs one of the macOS app's scenario files (`mac/scenarios/*.json`) on this app, so the two
+//! can be put side by side: `cargo run -p openlab-app --example twins -- SCENARIO.json OUT [SCALE]`.
+//! Writes `OUT/<nn>-<shot>.png`, numbered as the Mac's runner numbers them, and `OUT/steps.log`.
+//! A step this app has no counterpart for is logged as skipped and the run goes on. SCALE (1 or 2,
+//! default 2) is pixels per point, as the Mac's shots are drawn at 2.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use common::{Look, Screen, wav};
+use eframe::egui::{self, Key, Modifiers, Role, Theme, vec2};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use openlab_app::strings::{self, settings as words};
+use openlab_app::ui::actions::Action;
+use openlab_app::ui::window::MENU_BAR;
+use serde_json::Value;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let scenario = PathBuf::from(args.next().expect("the scenario file"));
+    let out = PathBuf::from(args.next().expect("the folder for the pictures"));
+    let scale: f32 = args.next().map_or(2.0, |s| s.parse().expect("a scale"));
+    std::fs::create_dir_all(&out).unwrap();
+    let text = std::fs::read_to_string(&scenario).unwrap();
+    let plan: Value = serde_json::from_str(&text).unwrap();
+    let mut run = Run::start(&plan, scenario.parent().unwrap(), &out, scale);
+    for step in plan["steps"].as_array().cloned().unwrap_or_default() {
+        run.step(&step);
+    }
+    std::fs::write(out.join("steps.log"), &run.log).unwrap();
+    print!("{}", run.log);
+}
+
+struct Run<'a> {
+    s: Screen,
+    out: &'a Path,
+    shots: usize,
+    log: String,
+    /// What the steps act on: the workspace window, or the settings window over it.
+    focus: String,
+    /// The window's size, appearance and scale, for an app started again.
+    look: ([f32; 2], Theme, f32),
+}
+
+impl<'a> Run<'a> {
+    fn start(plan: &Value, base: &Path, out: &'a Path, scale: f32) -> Self {
+        let theme = match plan["appearance"].as_str() {
+            Some("light") => Theme::Light,
+            _ => Theme::Dark,
+        };
+        let size = [
+            plan["window"]["width"].as_f64().unwrap_or(1200.0) as f32,
+            plan["window"]["height"].as_f64().unwrap_or(800.0) as f32 + MENU_BAR,
+        ];
+        let look = Look {
+            size,
+            theme,
+            pictures: true,
+            scale,
+        };
+        let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+        let mut log = String::new();
+        match plan["show"].as_str().unwrap_or("new") {
+            "new" => {
+                s.click("New Workspace");
+                s.until("the workspace", |s| !s.h.state().windows().is_empty());
+            }
+            show => {
+                let file = open_copy(&mut s, show, base, plan);
+                // The engine looks at the show's media after it opens: each file is read or
+                // missing (its warning) before the first step, as the Mac's runner waits.
+                s.until("the media looked at", media_looked_at);
+                writeln!(log, "show {show} from {}", file.display()).unwrap();
+            }
+        }
+        s.settle();
+        Self {
+            s,
+            out,
+            shots: 0,
+            log,
+            focus: "workspace".into(),
+            look: (size, theme, scale),
+        }
+    }
+
+    fn note(&mut self, line: String) {
+        self.log.push_str(&line);
+        self.log.push('\n');
+    }
+
+    fn skip(&mut self, step: &Value, why: &str) {
+        self.note(format!("skip {step}: {why}"));
+    }
+
+    fn step(&mut self, step: &Value) {
+        let Some((action, value)) = step.as_object().and_then(|o| {
+            let keys = [
+                "select",
+                "tab",
+                "key",
+                "advance",
+                "resize",
+                "shot",
+                "click",
+                "focus",
+                "tool",
+                "type",
+                "list",
+                "row_menu",
+                "list_menu",
+                "midi",
+                "device",
+                "cue_prompt",
+                "delete_list",
+                "paste_properties",
+                "open_menu",
+                "choose",
+                "hover",
+                "menu_command",
+                "scroll",
+                "magnify",
+                "double_click",
+                "drag",
+                "engine",
+                "find_missing_files",
+            ];
+            keys.iter()
+                .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
+        }) else {
+            return self.skip(step, "no step this runner knows");
+        };
+        if self.tool_step(&action, &value) {
+            return;
+        }
+        match action.as_str() {
+            "shot" => self.shot(value.as_str().unwrap_or("shot")),
+            "advance" => {
+                self.s.advance(value.as_f64().unwrap_or(0.1));
+                self.note(format!("advance {value}"));
+            }
+            "resize" => {
+                let w = value[0].as_f64().unwrap() as f32;
+                // The Mac's size is its window's inside; here the menu bar is inside too.
+                let h = value[1].as_f64().unwrap() as f32 + MENU_BAR;
+                self.s.h.set_size(vec2(w, h));
+                self.s.frame();
+                self.s.frame();
+                self.note(format!("resize {w}x{h}"));
+            }
+            "select" => self.select(&value),
+            "tab" => self.tab(step, value.as_str().unwrap_or("")),
+            "key" => self.key(step, value.as_str().unwrap_or("")),
+            "click" if self.status_step("click", value.as_str().unwrap_or("")) => {}
+            "click" => self.click(step, value.as_str().unwrap_or("")),
+            "focus" => self.focus(step, value.as_str().unwrap_or("")),
+            "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
+            "tool" if value == "find" => self.act(Action::Find),
+            "type" if value == "find-field" => {
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.settle();
+                self.note(format!("type find {}", step["text"]));
+            }
+            "engine" if value == "stop" => {
+                let launch = common::launch(self.s.dir.path());
+                if let Ok(info) = openlab_app::processes::read_info(&launch.info_path()) {
+                    use openlab_app::processes::{Processes as _, SystemProcesses};
+                    SystemProcesses::new(launch).end(info.pid);
+                }
+                let (headline, _) =
+                    strings::alarm(&openlab_app::supervisor::Alarm::EngineStopped {
+                        crashed: true,
+                    });
+                self.s.until("the alarm", |s| s.shows(headline));
+                self.note("engine stop".into());
+            }
+            "menu_command" => match value.as_str() {
+                Some("undo") => self.act(Action::Undo),
+                Some("redo") => self.act(Action::Redo),
+                _ => self.skip(step, "no such command here"),
+            },
+            "find_missing_files" => {
+                let folder = step["folder"].as_str().unwrap_or("found");
+                let dir = self.s.dir.path().join(folder);
+                for file in value.as_array().cloned().unwrap_or_default() {
+                    let path = dir.join(file.as_str().unwrap_or("x.wav"));
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    wav(&path, 1.0);
+                }
+                self.act(Action::FindMissing);
+                self.s
+                    .until("a missing file", |s| !s.shows(words::NOTHING_MISSING));
+                self.s.picks.borrow_mut().push_back(dir);
+                self.s.click(strings::MISSING_CHOOSE);
+                self.s.settle();
+                self.focus = "missing".into();
+            }
+            "paste_properties" => {
+                let number = value.as_str().unwrap_or("");
+                self.select(&Value::String(number.into()));
+                self.s.copy();
+                self.act(Action::PasteProperties);
+                self.s.paste();
+            }
+            "midi" => {
+                let name = step["name"].as_str().unwrap_or("MIDI");
+                match value.as_str() {
+                    Some("plug") => self.s.plug(name, step["output"].as_bool() == Some(true)),
+                    Some("unplug") => self.s.unplug(name),
+                    _ => return self.skip(step, "MIDI step"),
+                }
+                self.s.advance(0.1);
+                self.note(format!("midi {value} {name}"));
+            }
+            "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
+                if value.as_str().is_some_and(|v| {
+                    v.starts_with("time-loops-") || v == "inspector-midi-patch"
+                }) =>
+            {
+                self.time_loops(step, &action, value.as_str().unwrap_or(""));
+            }
+            _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
+            _ => self.skip(step, "no counterpart in this app's runner"),
+        }
+    }
+
+    // The inspector's Timing & Loops tab.
+
+    /// The waveform's rect: the picture named for screen readers.
+    fn waveform(&self) -> Option<egui::Rect> {
+        self.s
+            .h
+            .query_all_by_label_contains(strings::WAVEFORM)
+            .find(|n| n.accesskit_node().role() == egui::Role::Image)
+            .map(|n| n.rect())
+    }
+
+    /// A point in the waveform at fractions of its width and height, as the Mac's steps give.
+    fn in_waveform(&self, at: &Value) -> Option<egui::Pos2> {
+        let rect = self.waveform()?;
+        let x = at[0].as_f64().unwrap_or(0.5) as f32;
+        let y = at[1].as_f64().unwrap_or(0.5) as f32;
+        Some(rect.min + vec2(rect.width() * x, rect.height() * y))
+    }
+
+    fn time_loops(&mut self, step: &Value, action: &str, id: &str) {
+        match (action, id) {
+            ("click", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    self.s.click_at(at, Modifiers::NONE);
+                    self.note(format!("click waveform {}", step["at"]));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            ("double_click", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    self.s.double_click_at(at);
+                    self.s.settle();
+                    self.note(format!("double-click waveform {}", step["at"]));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            // A pinch: the Mac's magnification m zooms by 1 + m about the pointer.
+            ("magnify", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    let by = step["by"].as_f64().unwrap_or(0.0) as f32;
+                    self.s.h.hover_at(at);
+                    self.s.h.event(egui::Event::Zoom(1.0 + by));
+                    self.s.settle();
+                    self.note(format!("magnify waveform by {by}"));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            // A trackpad's sideways scroll, in points.
+            ("scroll", "time-loops-waveform") => match self.in_waveform(&step["at"]) {
+                Some(at) => {
+                    let dx = step["dx"].as_f64().unwrap_or(0.0) as f32;
+                    let dy = step["dy"].as_f64().unwrap_or(0.0) as f32;
+                    self.s.h.hover_at(at);
+                    self.s.h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(dx, dy),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    });
+                    self.s.settle();
+                    self.note(format!("scroll waveform {dx} {dy}"));
+                }
+                None => self.skip(step, "the waveform is not drawn"),
+            },
+            ("drag", "time-loops-waveform") => {
+                match (
+                    self.in_waveform(&step["from"]),
+                    self.in_waveform(&step["to"]),
+                ) {
+                    (Some(from), Some(to)) => {
+                        self.s.drag(from, to);
+                        self.note(format!("drag waveform {} {}", step["from"], step["to"]));
+                    }
+                    _ => self.skip(step, "the waveform is not drawn"),
+                }
+            }
+            ("type", _) => {
+                let name = match id {
+                    "time-loops-start" => strings::START_TIME,
+                    "time-loops-end" => strings::END_TIME,
+                    "time-loops-count" => strings::PLAY_TIMES,
+                    "time-loops-rate" => strings::PLAYBACK_RATE,
+                    "time-loops-slice-count" => strings::SLICE_COUNT,
+                    _ => return self.skip(step, "no counterpart for this field"),
+                };
+                let field = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::Role::TextInput)
+                    .map(|n| n.rect().center());
+                let Some(at) = field else {
+                    return self.skip(step, "the field is not drawn");
+                };
+                // The slice count's field already has the focus; a click would not change that.
+                if id != "time-loops-slice-count" {
+                    self.s.click_at(at, Modifiers::NONE);
+                }
+                self.s.key(Modifiers::COMMAND, Key::A);
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.s.settle();
+                self.note(format!("type {name} {}", step["text"]));
+            }
+            ("open_menu", "inspector-midi-patch") => {
+                let combo = self
+                    .s
+                    .h
+                    .query_by_role_and_label(egui::Role::ComboBox, strings::MIDI_PATCH)
+                    .map(|n| n.rect().center());
+                let Some(at) = combo else {
+                    return self.skip(step, "the patch pop-up is not drawn");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+                self.note("open the MIDI patch pop-up".into());
+            }
+            ("open_menu", "time-loops-fade-curve") => {
+                self.click_first(strings::FADE_SHAPE);
+                self.note("open the fade shape".into());
+            }
+            ("choose", "time-loops-fade-curve") => {
+                let item = step["item"].as_str().unwrap_or("");
+                // The Mac's lock item is worded our own way here.
+                let item = if item.starts_with("Keep Fades") {
+                    strings::FADES_TO_TRIMS
+                } else {
+                    item
+                };
+                if self.s.h.query_all_by_label(item).next().is_none() {
+                    self.click_first(strings::FADE_SHAPE);
+                }
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label(item)
+                    .find(|n| n.accesskit_node().role() == egui::Role::MenuItem)
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("choose {item}"));
+                    }
+                    None => self.skip(step, "no such item"),
+                }
+            }
+            ("click", _) => {
+                let name = match id {
+                    "time-loops-add-slice" => {
+                        if self.s.shows(strings::NEW_SLICES) {
+                            strings::NEW_SLICES
+                        } else {
+                            strings::NEW_SLICE
+                        }
+                    }
+                    "time-loops-delete-slices" => strings::DELETE_SLICES,
+                    "time-loops-fades" => strings::BUILT_IN_FADES,
+                    "time-loops-hold-at-end" => strings::HOLD_AT_END,
+                    "time-loops-loop" => strings::PLAY_ENDLESS,
+                    "time-loops-play" => strings::PLAY_TIMES,
+                    "time-loops-preserve-pitch" => strings::KEEP_PITCH,
+                    "time-loops-preview" => {
+                        if self.s.shows(strings::STOP_PREVIEW) {
+                            strings::STOP_PREVIEW
+                        } else {
+                            strings::PREVIEW
+                        }
+                    }
+                    "time-loops-reset" => strings::RESET_PREVIEW,
+                    "time-loops-zoom-in" => strings::ZOOM_IN_ABOUT,
+                    "time-loops-zoom-out" => strings::ZOOM_OUT_ABOUT,
+                    _ => return self.skip(step, "no counterpart for this control"),
+                };
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() != egui::Role::TextInput)
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click {name}"));
+                    }
+                    None => self.skip(step, "the control is not drawn"),
+                }
+            }
+            _ => self.skip(step, "no counterpart in this app's runner"),
+        }
+    }
+
+    fn shot(&mut self, name: &str) {
+        self.s.settle();
+        self.s.frame();
+        self.shots += 1;
+        let path = self.out.join(format!("{:02}-{name}.png", self.shots));
+        // The Mac's runner shoots the cue prompt's sheet alone.
+        if self.focus == "cue-prompt" {
+            let sheet = self
+                .s
+                .h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("question")));
+            if let Some(sheet) = sheet {
+                let scale = self.s.h.ctx.pixels_per_point();
+                let got = tool_shots::cut(&mut self.s, sheet, scale, &path);
+                self.note(format!("shot {} (the sheet {got:?})", path.display()));
+                return;
+            }
+        }
+        self.s.h.render().unwrap().save(&path).unwrap();
+        self.note(format!("shot {}", path.display()));
+    }
+
+    fn act(&mut self, action: Action) {
+        let chord = match action {
+            Action::LoadToTime => Some((Modifiers::COMMAND, Key::T)),
+            Action::ToggleInspector => Some((Modifiers::COMMAND, Key::I)),
+            Action::ToggleToolbox => Some((Modifiers::COMMAND, Key::K)),
+            Action::ToggleSidebar => Some((Modifiers::COMMAND, Key::L)),
+            Action::Warnings => Some((Modifiers::COMMAND, Key::B)),
+            Action::Settings => Some((Modifiers::COMMAND, Key::Comma)),
+            Action::Undo => Some((Modifiers::COMMAND, Key::Z)),
+            Action::Redo => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)),
+            Action::SelectCue => Some((Modifiers::COMMAND, Key::J)),
+            Action::MovePlayheadToCue => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::J)),
+            Action::Find => Some((Modifiers::COMMAND, Key::F)),
+            _ => None,
+        };
+        match chord {
+            Some((m, k)) => self.s.key(m, k),
+            None => {
+                let (menu, item) = match action {
+                    Action::Preferences => (strings::menu::FILE, strings::menu::PREFERENCES),
+                    Action::PasteProperties => {
+                        (strings::menu::EDIT, strings::menu::PASTE_PROPERTIES)
+                    }
+                    Action::FindMissing => (strings::menu::TOOLS, strings::menu::FIND_MISSING),
+                    Action::Overrides => (strings::menu::WINDOW, strings::menu::OVERRIDES),
+                    _ => (strings::menu::VIEW, strings::action(action)),
+                };
+                self.menu(menu, item);
+            }
+        }
+        self.note(format!("act {}", strings::action(action)));
+    }
+
+    /// Clicks the first thing drawn with this whole name (the menu bar's comes first).
+    fn click_first(&mut self, name: &str) -> bool {
+        let at = self
+            .s
+            .h
+            .query_all_by_label(name)
+            .next()
+            .map(|n| n.rect().center());
+        if let Some(at) = at {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+        }
+        at.is_some()
+    }
+
+    fn menu(&mut self, menu: &str, item: &str) {
+        self.click_first(menu);
+        let at = self
+            .s
+            .h
+            .query_all_by_label_contains(item)
+            .next()
+            .map(|n| n.rect().center());
+        if let Some(at) = at {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+        }
+    }
+
+    /// Whether a row with this title is drawn now (a row scrolled out of view is not).
+    fn row_drawn(&self, title: &str) -> Option<egui::Rect> {
+        let state = format!("{title}, ");
+        self.s
+            .h
+            .query_all_by_label_contains(title)
+            .find(|n| {
+                let node = n.accesskit_node();
+                node.role() == egui::Role::ListItem
+                    && node
+                        .label()
+                        .is_some_and(|l| l == title || l.starts_with(&state))
+            })
+            .map(|n| n.rect())
+    }
+
+    /// Whether `title`'s row is drawn above the inspector's tabs, where a click reaches it.
+    fn row_in_view(&self, title: &str) -> bool {
+        let Some(row) = self.row_drawn(title) else {
+            return false;
+        };
+        let tabs = self
+            .s
+            .h
+            .query_all_by_role(egui::Role::Tab)
+            .map(|n| n.rect().top())
+            .fold(f32::INFINITY, f32::min);
+        row.bottom() <= tabs - 4.0
+    }
+
+    /// Scrolls the cue list down a row's height at a time, over the list, until `title` is drawn.
+    fn scroll_list_to(&mut self, title: &str) {
+        let Some(over) = self.s.h.query_all_by_role(egui::Role::ListItem).next() else {
+            return;
+        };
+        let over = over.rect().center();
+        for _ in 0..40 {
+            if self.row_in_view(title) {
+                return;
+            }
+            self.s.h.hover_at(over);
+            self.s.h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -40.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            });
+            self.s.settle();
+        }
+    }
+
+    fn select(&mut self, value: &Value) {
+        let wanted: Vec<String> = match value {
+            Value::Array(items) => items
+                .iter()
+                .map(|v| v.as_str().unwrap_or("").to_owned())
+                .collect(),
+            other => vec![
+                other
+                    .as_str()
+                    .map_or_else(|| other.to_string(), str::to_owned),
+            ],
+        };
+        let titles = self.s.row_names();
+        for (i, want) in wanted.iter().enumerate() {
+            let numbered = format!("{want} \u{b7} ");
+            let title = titles
+                .iter()
+                .find(|t| t.starts_with(&numbered))
+                .or_else(|| {
+                    titles
+                        .iter()
+                        .find(|t| *t == want || t.ends_with(&format!(" \u{b7} {want}")))
+                })
+                .cloned();
+            let Some(title) = title else {
+                self.note(format!("select {want}: no such row among {titles:?}"));
+                return;
+            };
+            // A further row out of view is scrolled to, so the rows before it stay chosen.
+            if i > 0 && !self.row_in_view(&title) {
+                self.scroll_list_to(&title);
+            }
+            let Some(at) = self.row_drawn(&title) else {
+                // Out of view: chosen by its number, as View > Select Cue does.
+                self.act(Action::SelectCue);
+                self.s.type_text(want);
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("select {title} by number"));
+                continue;
+            };
+            // The name column, clear of the status marks and the number.
+            let point = egui::pos2(at.left() + at.width() * 0.3, at.center().y);
+            let modifiers = if i == 0 {
+                Modifiers::NONE
+            } else {
+                Modifiers::COMMAND
+            };
+            self.s.click_at(point, modifiers);
+            self.s.settle();
+            // A row the list holds below its visible part takes no click: chosen by number.
+            if i == 0 && !self.s.selected().contains(&title) {
+                self.act(Action::SelectCue);
+                self.s.type_text(want);
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("select {title} by number"));
+                continue;
+            }
+            self.note(format!("select {title}"));
+        }
+        let chosen = self.s.selected();
+        if chosen.len() != wanted.len() {
+            self.note(format!("selected {chosen:?}"));
+        }
+    }
+
+    fn tab(&mut self, step: &Value, id: &str) {
+        if self.status_step("tab", id) {
+            return;
+        }
+        if self.tool_tab(id) {
+            return;
+        }
+        let name = if self.focus == "settings" || self.focus == "patch-editor" {
+            match id {
+                "general" => words::GROUP_GENERAL,
+                "keys" => words::PAGE_KEYS,
+                "oscControls" => words::PAGE_OSC_CONTROLS,
+                "midiControls" => words::PAGE_MIDI_CONTROLS,
+                "cueTemplates" => words::PAGE_TEMPLATES,
+                "audio" => words::PAGE_AUDIO,
+                "midi" => words::PAGE_MIDI_OUTPUTS,
+                "video" => words::PAGE_VIDEO,
+                "videoRouting" => words::PAGE_VIDEO_OUTPUTS,
+                "network" => words::PAGE_NETWORK,
+                "osc" => words::PAGE_OSC,
+                "routing" => words::TAB_ROUTING,
+                "cueOutputs" => words::TAB_CUE_OUTPUTS,
+                "deviceOutputs" => words::TAB_DEVICE_OUTPUTS,
+                _ => return self.skip(step, "no such settings page here"),
+            }
+        } else {
+            match id {
+                "basics" => "Basics",
+                "triggers" => "Triggers",
+                "io" => "I/O",
+                "timeLoops" => "Timing & Loops",
+                "levels" | "fadeLevels" => "Levels",
+                "trim" => "Trim",
+                "curve" => "Curve",
+                "fadeAudioFx" => "Audio FX",
+                "mode" => "Mode",
+                "loadTime" => "Load Time",
+                "newTarget" => "New Target",
+                "geometry" | "fadeGeometry" => strings::GEOMETRY,
+                "text" => strings::TEXT_TAB,
+                "devamp" => "Devamp",
+                "videoFx" => "Video FX",
+                "network" | "timecode" | "midi" => "Settings",
+                _ => return self.skip(step, "no such inspector tab here"),
+            }
+        };
+        if !self.s.shows(name) {
+            return self.skip(step, "the tab is not drawn");
+        }
+        // An inspector tab before any other control of its name: a Devamp cue's tab shares its
+        // name with the toolbar's button that adds one.
+        let tab = self
+            .s
+            .h
+            .query_by_role_and_label(Role::Tab, name)
+            .map(|n| n.rect().center());
+        let node = tab.or_else(|| {
+            self.s
+                .h
+                .query_all_by_label(name)
+                .last()
+                .map(|n| n.rect().center())
+        });
+        if let Some(at) = node {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+            self.note(format!("tab {name}"));
+        }
+    }
+
+    fn key(&mut self, step: &Value, key: &str) {
+        let key = match key {
+            "space" | " " => Key::Space,
+            "escape" => Key::Escape,
+            "return" => Key::Enter,
+            "tab" => Key::Tab,
+            "delete" => Key::Backspace,
+            "up" => Key::ArrowUp,
+            "down" => Key::ArrowDown,
+            "left" => Key::ArrowLeft,
+            "right" => Key::ArrowRight,
+            other => match Key::from_name(&other.to_uppercase()) {
+                Some(k) => k,
+                None => return self.skip(step, "no such key"),
+            },
+        };
+        let mut modifiers = Modifiers::NONE;
+        for m in step["modifiers"].as_array().cloned().unwrap_or_default() {
+            match m.as_str() {
+                Some("shift") => modifiers |= Modifiers::SHIFT,
+                Some("command") => modifiers |= Modifiers::COMMAND,
+                Some("option") => modifiers |= Modifiers::ALT,
+                Some("control") => modifiers |= Modifiers::CTRL,
+                _ => {}
+            }
+        }
+        self.s.key(modifiers, key);
+        self.note(format!("key {key:?}"));
+    }
+
+    fn click(&mut self, step: &Value, id: &str) {
+        let x = step["at"][0].as_f64().unwrap_or(0.5);
+        match id {
+            "toggle-sidebar" => self.act(Action::ToggleSidebar),
+            "toggle-inspector" => self.act(Action::ToggleInspector),
+            "toggle-masthead" => self.act(Action::ToggleMasthead),
+            "toggle-toolbox" => self.act(Action::ToggleToolbox),
+            "cue-list-disclosure" => {
+                let list = self
+                    .s
+                    .store()
+                    .workspace()
+                    .cue_lists
+                    .first()
+                    .map(|l| l.name.clone());
+                let name = strings::sidebar_open_list(&list.unwrap_or_default());
+                if self.click_first(&name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the sidebar's lists are not drawn");
+                }
+            }
+            "mode-switch" => {
+                let name = if x < 0.5 {
+                    strings::action(Action::EditMode)
+                } else {
+                    strings::action(Action::ShowMode)
+                };
+                self.click_first(name);
+                self.note(format!("click {name}"));
+            }
+            "sidebar-tabs" => {
+                // The tabs are named by their counts: "1 Cue List", "3 Active Cues".
+                let part = if x < 0.5 { "Cue List" } else { "Active Cue" };
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label_contains(part)
+                    .find(|n| {
+                        n.accesskit_node()
+                            .label()
+                            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+                    })
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click the {part} tab"));
+                    }
+                    None => self.skip(step, "the sidebar is not drawn"),
+                }
+            }
+            "go-button" => {
+                self.click_first("GO");
+                self.note("click GO".into());
+            }
+            "new-list-button" => {
+                self.click_first(strings::NEW_LIST);
+                self.note("click New List".into());
+            }
+            "inspector-pop-in" | "inspector-pop-out" => {
+                let name = if id == "inspector-pop-in" {
+                    strings::POP_IN
+                } else {
+                    strings::POP_OUT
+                };
+                if self.click_first(name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the button is not drawn");
+                }
+            }
+            "settings-patch-edit-1" => {
+                let first = self
+                    .s
+                    .store()
+                    .workspace()
+                    .patches
+                    .first()
+                    .map(|p| p.name.clone());
+                self.click_first(&words::patch_edit_for(&first.unwrap_or_default()));
+                self.note("click Edit".into());
+            }
+            // With the settings window in front: a tab of the Cue Templates page's inspector,
+            // the last tab of that name drawn (the workspace's inspector is drawn first).
+            tab if self.focus == "settings" && tab.starts_with("inspector-tab-") => {
+                let name = match &tab["inspector-tab-".len()..] {
+                    "basics" => "Basics",
+                    "triggers" => "Triggers",
+                    "mode" => "Mode",
+                    _ => return self.skip(step, "no such template tab"),
+                };
+                let at = (self.s.h.query_all_by_role_and_label(Role::Tab, name))
+                    .last()
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click the template's {name} tab"));
+                    }
+                    None => self.skip(step, "the tab is not drawn"),
+                }
+            }
+            _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
+            // A Windows-only step: the first thing drawn with this name.
+            label if label.starts_with("label:") => {
+                let label = &label["label:".len()..];
+                self.click_first(label);
+                self.note(format!("click {label}"));
+            }
+            _ => self.skip(step, "no counterpart for this control"),
+        }
+    }
+
+    fn focus(&mut self, step: &Value, what: &str) {
+        match what {
+            "settings" => {
+                if self.focus != "settings" {
+                    self.act(Action::Settings);
+                }
+                self.focus = "settings".into();
+            }
+            "workspace" => {
+                if self.focus == "settings" {
+                    self.act(Action::Settings);
+                }
+                // The Mac's other windows are windows of their own, out of the workspace
+                // window's picture; here they are drawn over it, so they are closed.
+                let closed = tool_shots::close_all(&mut self.s);
+                tool_shots::restore_room(&mut self.s);
+                self.focus = "workspace".into();
+                self.note(format!("focus workspace (closed {closed:?})"));
+            }
+            "status" => {
+                self.act(Action::Warnings);
+                self.focus = "status".into();
+            }
+            "preferences" => {
+                self.act(Action::Preferences);
+                self.focus = "preferences".into();
+            }
+            "launcher" => {
+                // The app starts again with the recents the scenario names ("Name" or
+                // "Name@/folder"), as the launcher is what it shows with nothing open.
+                let named = step.get("recents").and_then(Value::as_array);
+                let recent: Vec<String> = named
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|name| {
+                        let (name, folder) =
+                            name.split_once('@').unwrap_or((name, "/Shows/Season"));
+                        format!("{folder}/{name}.openlab")
+                    })
+                    .collect();
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+                let stored = serde_json::json!({ "recent": recent });
+                std::fs::write(
+                    dir.path().join("openLab/windows-app.json"),
+                    stored.to_string(),
+                )
+                .unwrap();
+                // At the Mac launcher's own size, to set beside its pictures.
+                let (_, theme, scale) = self.look;
+                let look = Look {
+                    size: [640.0, 400.0],
+                    theme,
+                    pictures: true,
+                    scale,
+                };
+                self.s = Screen::with(look, dir);
+                self.s.settle();
+                self.focus = "launcher".into();
+                self.note("focus launcher (the app started again)".into());
+            }
+            "list-window" => {
+                if self.s.window().list_windows.is_empty() {
+                    // Opened from the sidebar, which is put back as it was.
+                    let hidden = !self.s.window().layout.sidebar;
+                    if hidden {
+                        self.act(Action::ToggleSidebar);
+                    }
+                    self.click_first(strings::OPEN_IN_WINDOW);
+                    if hidden {
+                        self.act(Action::ToggleSidebar);
+                    }
+                }
+                self.focus = "list-window".into();
+                self.note("focus list-window (drawn over the workspace window)".into());
+            }
+            // The inspector's window (drawn inside the workspace window by this runner).
+            "inspector-window" => {
+                if self.focus != "inspector-window" && self.s.shows(strings::POP_OUT) {
+                    self.click_first(strings::POP_OUT);
+                }
+                self.focus = "inspector-window".into();
+                let wide = self.s.h.ctx.content_rect().width();
+                self.note(format!("focus inspector-window (workspace {wide} wide)"));
+            }
+            "patch-editor" => {
+                self.note("focus patch-editor (drawn over the settings)".into());
+                self.focus = "patch-editor".into();
+            }
+            _ if self.status_step("focus", what) => {}
+            _ => self.skip(step, "no such window here"),
+        }
+    }
+}
+
+impl Run<'_> {
+    /// The status and About windows' steps: a page of the status window, the About window
+    /// brought up. False when the step is not one of theirs.
+    fn status_step(&mut self, step: &str, what: &str) -> bool {
+        match (step, what) {
+            ("focus", "about") => {
+                self.menu(strings::menu::HELP, strings::menu::ABOUT);
+                self.focus = "about".into();
+            }
+            ("click", "cue-prompt-close" | "paste-properties-cancel") => {
+                self.s.key(Modifiers::NONE, Key::Escape);
+                self.s.settle();
+                self.focus = "workspace".into();
+            }
+            ("focus", "missing") => {
+                self.act(Action::FindMissing);
+                self.focus = "missing".into();
+            }
+            ("focus", "qlab-import") => {
+                let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/qlab/cue-types/cue-types.qlab5");
+                self.s.picks.borrow_mut().push_back(file);
+                self.s
+                    .menu(strings::menu::FILE, strings::menu::NEW_FROM_QLAB);
+                self.s.until("the QLab sheet", |s| s.shows(strings::CANCEL));
+            }
+            ("focus", "sheet" | "qlab-notes") => {}
+            ("click", "qlab-create") => {
+                self.s.click(words::QLAB_CREATE);
+                self.s.settle();
+            }
+            ("click", "qlab-primary") => self.s.key(Modifiers::NONE, Key::Enter),
+            ("cue_prompt", which) => {
+                // The Mac's runner puts the sheet before away first.
+                if self.s.shows(strings::SELECT_PROMPT) {
+                    self.s.key(Modifiers::NONE, Key::Escape);
+                    self.s.settle();
+                }
+                let action = if which == "move" {
+                    Action::MovePlayheadToCue
+                } else {
+                    Action::SelectCue
+                };
+                self.act(action);
+                self.focus = "cue-prompt".into();
+            }
+            ("click", "missing-file-choice-use") => {
+                self.s.click(words::FOUND_USE);
+                self.s.settle();
+            }
+            ("click", "missing-file-choice-skip") => {
+                self.s.click(words::FOUND_SKIP);
+                self.s.settle();
+            }
+            ("click", "missing-file-choice-list") => {
+                let at = self
+                    .s
+                    .h
+                    .query_all_by_label_contains("gone")
+                    .chain(self.s.h.query_all_by_label_contains("o.wav"))
+                    .next()
+                    .map(|n| n.rect().center());
+                if let Some(at) = at {
+                    self.s.click_at(at, Modifiers::NONE);
+                    self.s.settle();
+                }
+            }
+            // The list's Delete from its menu in the sidebar; a second list first, as the last
+            // one cannot be deleted here.
+            ("delete_list", name) => {
+                if !self.s.shows(strings::NEW_LIST) {
+                    self.act(Action::ToggleSidebar);
+                }
+                self.s.click(strings::NEW_LIST);
+                self.s.settle();
+                let row = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::ListItem)
+                    .map(|n| n.rect().center());
+                let Some(at) = row else { return false };
+                self.s.h.event(egui::Event::PointerMoved(at));
+                for pressed in [true, false] {
+                    self.s.h.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                self.s.frame();
+                self.s.frame();
+                self.s.click(strings::DELETE_LIST);
+                self.s.settle();
+            }
+            ("tab", page) if self.focus == "status" => {
+                let name = match page {
+                    "warnings" => strings::STATUS_WARNINGS,
+                    "logs" => strings::STATUS_LOGS,
+                    "info" => strings::STATUS_INFO,
+                    _ => return false,
+                };
+                let tab = self
+                    .s
+                    .h
+                    .query_all_by_label(name)
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Tab)
+                    .map(|n| n.rect().center());
+                let Some(at) = tab else { return false };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+            }
+            _ => return false,
+        }
+        self.note(format!("{step} {what}"));
+        true
+    }
+}
+
+/// Copies a show (a test show's name, or a file beside the scenario) with its folder into the
+/// screen's folder, writes the scenario's media into it, and hands it to the app to open.
+fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../mac/TestShows");
+    let (folder, name) = if show.ends_with(".openlab") {
+        let file = base.join(show);
+        let name = file.file_name().unwrap().to_owned();
+        (file.parent().unwrap().to_owned(), name)
+    } else {
+        (root.join(show), format!("{show}.openlab").into())
+    };
+    let into = s.dir.path().join("show");
+    copy_dir(&folder, &into);
+    if let Some(media) = plan["media"].as_object() {
+        for (path, seconds) in media {
+            if path.ends_with(".wav") {
+                wav(&into.join(path), seconds.as_f64().unwrap_or(5.0));
+            }
+        }
+    }
+    let file = into.join(name);
+    s.hand_over(vec![file.clone()]);
+    s.until("the show", |s| !s.h.state().windows().is_empty());
+    s.settle();
+    file
+}
+
+/// Every cue with a file has its length read or a problem.
+fn media_looked_at(s: &mut Screen) -> bool {
+    let store = s.store();
+    let mut stack: Vec<&openlab_core::Cue> = store
+        .workspace()
+        .cue_lists
+        .iter()
+        .flat_map(|l| l.cues.iter())
+        .collect();
+    while let Some(cue) = stack.pop() {
+        stack.extend(cue.children());
+        let has_file = cue.kind.media().is_some_and(|m| !m.as_str().is_empty());
+        if has_file && !store.durations.contains_key(&cue.id) && store.problems(cue.id).is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else if entry.path().is_file() {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+        // Anything else beside a scenario (a socket, a pipe, a link to nothing) is no part of a
+        // show, and is left behind.
+    }
+}
+
+/// A tool window (settings, patch editor, preferences, status, about) pictured alone, as the
+/// Mac's runner pictures the window in front. The harness draws a tool window inside the
+/// workspace window (`tool_window`'s embedded form), so the workspace window is made large
+/// enough to hold it, a "resize" drags the tool window's corner to the size, and a shot is cut
+/// to the tool window: its inside, under egui's title bar.
+mod tool_shots {
+    use super::*;
+    use openlab_app::ui::tool_window::{Tool, Which};
+
+    thread_local! {
+        /// The size each tool window was last asked to be, at least its own size.
+        static SIZES: std::cell::RefCell<std::collections::HashMap<Which, egui::Vec2>> =
+            std::cell::RefCell::default();
+        /// The workspace window's size before a tool window was sized, which grows it.
+        static ROOM: std::cell::Cell<Option<egui::Vec2>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The workspace window back at its size before tool windows were sized.
+    pub fn restore_room(s: &mut Screen) {
+        if let Some(room) = ROOM.with(std::cell::Cell::take) {
+            s.h.set_size(room);
+            s.frame();
+            s.frame();
+        }
+    }
+
+    impl Run<'_> {
+        /// A shot or resize while a tool window is in front: true when it was taken here.
+        pub(super) fn tool_step(&mut self, action: &str, value: &Value) -> bool {
+            let Some(which) = which(&self.s, &self.focus) else {
+                return false;
+            };
+            match action {
+                "resize" => {
+                    let want = egui::vec2(
+                        value[0].as_f64().unwrap_or(0.0) as f32,
+                        value[1].as_f64().unwrap_or(0.0) as f32,
+                    );
+                    SIZES.with(|m| m.borrow_mut().insert(which, want));
+                    let got = resize(&mut self.s, which, want);
+                    self.note(format!("resize {which:?} to {want:?}: {got:?}"));
+                }
+                "shot" => {
+                    let want = SIZES.with(|m| m.borrow().get(&which).copied());
+                    // The inspector's window opens at a size made from the workspace window's,
+                    // as the Mac's does: that size, not the room the workspace window leaves it.
+                    if want.is_none() {
+                        let size = if which.tool == Tool::Inspector {
+                            self.s.window().inspector.popped_size()
+                        } else {
+                            which.tool.spec().size
+                        };
+                        SIZES.with(|m| m.borrow_mut().insert(which, size));
+                        let got = resize(&mut self.s, which, size);
+                        self.note(format!("sized {which:?} to {size:?}: {got:?}"));
+                    }
+                    self.s.settle();
+                    self.s.frame();
+                    self.shots += 1;
+                    let name = value.as_str().unwrap_or("shot");
+                    let path = self.out.join(format!("{:02}-{name}.png", self.shots));
+                    let scale = self.s.h.ctx.pixels_per_point();
+                    let got = shot(&mut self.s, which, scale, &path);
+                    self.note(format!("shot {} ({which:?} {got:?})", path.display()));
+                }
+                _ => return false,
+            }
+            true
+        }
+    }
+
+    impl Run<'_> {
+        /// Shows a settings page as the operator does: its category in the list, then its
+        /// segment of the page bar. False for an id that is no page here.
+        /// A page or tab of the settings window or of Preferences: true when it was chosen
+        /// here.
+        pub(super) fn tool_tab(&mut self, id: &str) -> bool {
+            match self.focus.as_str() {
+                "settings" => self.settings_page(id),
+                "preferences" => {
+                    let name = match id {
+                        "general" => openlab_app::strings::settings::PREFS_GENERAL,
+                        "audio" => openlab_app::strings::settings::PREFS_AUDIO,
+                        _ => return false,
+                    };
+                    let at = (self.s.h.query_all_by_label(name))
+                        .find(|n| n.accesskit_node().role() == egui::Role::Tab)
+                        .map(|n| n.rect().center());
+                    if let Some(at) = at {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                    }
+                    self.note(format!("preferences tab {name} (found: {})", at.is_some()));
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        fn settings_page(&mut self, id: &str) -> bool {
+            use openlab_app::ui::settings::Page;
+            let page = match id {
+                "general" => Page::General,
+                "keys" => Page::Keys,
+                "oscControls" => Page::OscControls,
+                "midiControls" => Page::MidiControls,
+                "cueTemplates" => Page::Templates,
+                "audio" => Page::Audio,
+                "midi" => Page::MidiOutputs,
+                "video" => Page::Video,
+                "videoRouting" => Page::VideoOutputs,
+                "videoDevices" => Page::VideoDevices,
+                "network" => Page::Network,
+                "osc" => Page::Osc,
+                _ => return false,
+            };
+            let category = page.category();
+            let click = |s: &mut Screen, role: egui::Role, name: &str| {
+                let at =
+                    s.h.query_all_by_label(name)
+                        .find(|n| n.accesskit_node().role() == role)
+                        .map(|n| n.rect().center());
+                if let Some(at) = at {
+                    s.click_at(at, Modifiers::NONE);
+                    s.settle();
+                }
+                at.is_some()
+            };
+            let listed = click(&mut self.s, egui::Role::ListItem, category.name());
+            if category.pages().len() > 1 {
+                click(&mut self.s, egui::Role::Tab, page.name());
+            }
+            self.note(format!("settings page {} (listed: {listed})", page.name()));
+            true
+        }
+    }
+
+    /// The tool window a focus name stands for, if it is one.
+    pub fn which(s: &Screen, focus: &str) -> Option<Which> {
+        let window = s.h.state().windows().first().map(|_| s.window())?;
+        Some(match focus {
+            "settings" => Which::of(Tool::Settings),
+            "preferences" => Which::of(Tool::Preferences),
+            "status" => Which::of(Tool::Status),
+            "about" => Which::of(Tool::About),
+            "inspector-window" => Which::of(Tool::Inspector),
+            "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
+            "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
+            "stage-editor" => Which::part(Tool::StageEditor, window.settings.stage?.0.as_u128()),
+            _ => return None,
+        })
+    }
+
+    /// The tool window's frame as drawn, egui's title bar included.
+    fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
+        // Preferences is the app's, not a workspace's.
+        let owner = if which.tool == Tool::Preferences {
+            u64::MAX
+        } else {
+            s.window().key.0
+        };
+        let id = egui::Id::unique(("tool window", owner, which));
+        s.h.ctx.memory(|m| m.area_rect(id))
+    }
+
+    /// The height of egui's title bar over a tool window's inside.
+    fn title_bar(s: &Screen) -> f32 {
+        let style = s.h.ctx.global_style();
+        let font = style.text_styles[&egui::TextStyle::Heading].size;
+        let margin = style.spacing.window_margin;
+        // As egui lays a window's title out: its heading row and the margin round it.
+        (font.max(style.spacing.interact_size.y) + f32::from(margin.top) + f32::from(margin.bottom))
+            .round()
+    }
+
+    /// Makes the workspace window large enough for a tool window `inside` big, then drags the
+    /// tool window's corner until its inside is that size.
+    pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
+        let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
+        if ROOM.with(std::cell::Cell::get).is_none() {
+            let was = s.h.ctx.content_rect().size();
+            ROOM.with(|r| r.set(Some(was)));
+        }
+        s.h.set_size(room);
+        s.frame();
+        s.frame();
+        // Up to the top left of the room first, so it can grow right and down.
+        let at = frame(s, which)?;
+        let grip = egui::pos2(at.center().x, at.top() + 8.0);
+        s.drag(grip, grip + (egui::pos2(20.0, 220.0) - at.min));
+        for _ in 0..3 {
+            let at = frame(s, which)?;
+            let want = egui::vec2(inside.x, inside.y + title_bar(s));
+            let delta = want - at.size();
+            if delta.length() < 0.5 {
+                break;
+            }
+            let corner = at.max - egui::vec2(2.0, 2.0);
+            s.drag(corner, corner + delta);
+        }
+        let at = frame(s, which)?;
+        Some(egui::vec2(at.width(), at.height() - title_bar(s)))
+    }
+
+    /// Closes the status, Preferences, About and list windows drawn over the workspace window,
+    /// by their title bars' close buttons: the ones closed.
+    pub fn close_all(s: &mut Screen) -> Vec<Tool> {
+        let mut closed = Vec::new();
+        let lists = s.window().list_windows.iter();
+        let lists: Vec<Which> = lists
+            .map(|l| Which::part(Tool::List, u128::from(l.id)))
+            .collect();
+        let tools = [Tool::Status, Tool::Preferences, Tool::About].map(Which::of);
+        for which in tools.into_iter().chain(lists) {
+            let tool = which.tool;
+            let shown = |s: &Screen| {
+                let owner = if tool == Tool::Preferences {
+                    u64::MAX
+                } else {
+                    s.window().key.0
+                };
+                let id = egui::Id::unique(("tool window", owner, which));
+                let layer = egui::LayerId::new(egui::Order::Middle, id);
+                s.h.ctx.memory(|m| m.areas().is_visible(&layer))
+            };
+            if !shown(s) {
+                continue;
+            }
+            let Some(at) = frame(s, which) else { continue };
+            // egui's close button sits at the title bar's right, inside the window margin.
+            let style = s.h.ctx.global_style();
+            let margin = f32::from(style.spacing.window_margin.right);
+            let button = style.spacing.interact_size.y;
+            let x = egui::pos2(
+                at.right() - margin - button / 2.0,
+                at.top() + title_bar(s) / 2.0,
+            );
+            s.click_at(x, Modifiers::NONE);
+            s.settle();
+            if !shown(s) {
+                closed.push(tool);
+            }
+        }
+        closed
+    }
+
+    /// Writes the picture of the tool window's inside to `path`.
+    pub fn shot(s: &mut Screen, which: Which, scale: f32, path: &Path) -> Option<egui::Vec2> {
+        let at = frame(s, which)?;
+        let inside =
+            egui::Rect::from_min_max(egui::pos2(at.left(), at.top() + title_bar(s)), at.max);
+        cut(s, inside, scale, path)
+    }
+
+    /// Writes the picture of `inside`, in points, to `path`.
+    pub fn cut(s: &mut Screen, inside: egui::Rect, scale: f32, path: &Path) -> Option<egui::Vec2> {
+        let image = s.h.render().ok()?;
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let px = |v: f32| (v * scale).round().max(0.0) as usize;
+        let (x0, y0) = (px(inside.left()).min(w), px(inside.top()).min(h));
+        let (x1, y1) = (px(inside.right()).min(w), px(inside.bottom()).min(h));
+        let raw = image.as_raw();
+        let mut cut = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        for y in y0..y1 {
+            cut.extend_from_slice(&raw[(y * w + x0) * 4..(y * w + x1) * 4]);
+        }
+        let file = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
+        let mut png = png::Encoder::new(file, (x1 - x0) as u32, (y1 - y0) as u32);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header().ok()?.write_image_data(&cut).ok()?;
+        Some(inside.size())
+    }
+}

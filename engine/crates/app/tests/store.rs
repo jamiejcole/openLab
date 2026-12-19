@@ -317,3 +317,97 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     rows.update(&held, list);
     assert_eq!(down(&held, &rows), Some(cue_id(5)));
 }
+
+/// The Warnings list says each thing once (WarningRows): refusals count on their cue's row, a late
+/// start is one row whatever its lateness, a device's notices are one row per device, and a
+/// warning that comes again carries its count.
+#[test]
+fn the_warnings_list_coalesces_repeats_and_devices() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let notice = |code: &str, device: Option<&str>, count: Option<u64>| RuntimeChange::Warning {
+        warning: WireWarning::Notice {
+            code: code.to_owned(),
+            message: String::new(),
+            cue: None,
+            device: device.map(str::to_owned),
+            patch: None,
+            count,
+        },
+    };
+    let late = |late_ms| RuntimeChange::Warning {
+        warning: WireWarning::LateStart {
+            cue: first,
+            late_ms,
+        },
+    };
+    runtime(
+        &mut held,
+        vec![
+            RuntimeChange::Problems {
+                cue: first,
+                problems: vec![WireProblem::NoMedia],
+            },
+            RuntimeChange::Warning {
+                warning: WireWarning::CueBroken { cue: first },
+            },
+            RuntimeChange::Warning {
+                warning: WireWarning::CueBroken { cue: first },
+            },
+            late(30),
+            late(80),
+            notice("device_stalled", Some("Desk"), None),
+            notice("audio_dropouts", Some("Desk"), Some(4)),
+            notice("audio_dropouts", Some("Desk"), Some(7)),
+            notice("underrun", None, None),
+            notice("underrun", None, Some(2)),
+        ],
+    );
+    let all = rows(&held);
+    let titles: Vec<&str> = all.iter().map(|r| r.title.as_str()).collect();
+    // The broken cue's own row first: its problem, then how often it was refused.
+    assert!(all[0].broken && all[0].cue == Some(first), "{all:?}");
+    assert_eq!(
+        all[0].detail,
+        format!(
+            "{}\n{}",
+            "No file is chosen yet. Choose one on the Basics tab.",
+            "It was asked to start 2 times while it had a problem, so it did not play. Fix the problem first."
+        )
+    );
+    // One late-start row with the latest lateness, never one per warning.
+    let lates: Vec<_> = all
+        .iter()
+        .filter(|r| r.detail.contains("ms late"))
+        .collect();
+    assert_eq!(lates.len(), 1, "{all:?}");
+    assert!(
+        lates[0].detail.starts_with("Started 80 ms late."),
+        "{lates:?}"
+    );
+    assert!(lates[0].detail.ends_with("(2 times)"), "{lates:?}");
+    // One row per device and problem: a stall, and the dropouts with the latest count.
+    let device: Vec<_> = all
+        .iter()
+        .filter(|r| r.title.starts_with("Audio device"))
+        .collect();
+    assert_eq!(device.len(), 2, "{titles:?}");
+    assert_eq!(device[0].title, "Audio device \u{201c}Desk\u{201d}");
+    assert!(
+        device[0].detail.starts_with("Has stopped responding."),
+        "{device:?}"
+    );
+    assert!(
+        device[1].detail.contains("7 short gaps so far"),
+        "{device:?}"
+    );
+    // The disk notice: three underruns' worth in one row, its title the words, with a count.
+    let under: Vec<_> = all
+        .iter()
+        .filter(|r| r.title.contains("disk could not keep up"))
+        .collect();
+    assert_eq!(under.len(), 1, "{titles:?}");
+    assert!(under[0].title.ends_with("(3 times)"), "{under:?}");
+    assert_eq!(all.len(), 5, "{titles:?}");
+}

@@ -3,14 +3,61 @@
 //! I/O: the file a cue plays, the patch its sound plays to and, for a Video or Text cue, the
 //! stage its picture is drawn on.
 
-use eframe::egui::Ui;
+use eframe::egui::{self, Ui};
+use openlab_core::protocol::{
+    DeviceEntry, OutputState, OutputStatus, PatchMappingEntry, Request, ResultData, WireResolution,
+};
 use openlab_core::{CueKind, CueProperty, PatchId, StageId, VideoClock};
 
-use super::{Chosen, basics, change, label, pick, set};
+use super::{Chosen, basics, change, label_sized, pick, set};
 use crate::strings;
-use crate::ui::window::View;
+use crate::ui::controls::{self as ctl, Size};
+use crate::ui::theme::Look;
+use crate::ui::window::{Do, View};
 
-const LABELS: f32 = 90.0;
+/// The labels' column: as wide as the longest of them, as the macOS app's grid.
+fn labels_width(ui: &Ui) -> f32 {
+    [
+        strings::FILE,
+        strings::VIDEO_FORMAT,
+        strings::SOUND_FORMAT,
+        strings::STAGE,
+        strings::OUTPUT_PATCH,
+        strings::OUTPUT_FORMAT,
+    ]
+    .iter()
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .fold(0.0, f32::max)
+}
+
+/// A row of the grid: the label at the right of its column, then what `add` draws.
+fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut Ui)) {
+    // The row is as high as its controls: a horizontal layout starts at the interact height.
+    let keep = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = height;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        label_sized(ui, labels, title, height);
+        add(ui);
+    });
+    ui.spacing_mut().interact_size.y = keep;
+}
+
+/// A value of the grid in the small font.
+fn value(ui: &mut Ui, text: &str, height: f32) {
+    let look = Look::from(ui);
+    let galley = ctl::truncated(ui, text, Size::Small, ui.available_width(), look.label);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 4.0, height),
+        egui::Sense::hover(),
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        look.label,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+}
 
 fn patch_of(kind: &CueKind) -> Option<Option<PatchId>> {
     match kind {
@@ -32,33 +79,19 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let video = matches!(cue.kind, CueKind::Video { .. });
     let text = matches!(cue.kind, CueKind::Text { .. });
     let free = !view.doc.show_mode();
+    let labels = labels_width(ui);
+    let whole = ui.max_rect();
     ui.add_enabled_ui(free, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
         if !text {
-            ui.horizontal(|ui| basics::file(ui, view, chosen, LABELS));
-            format_rows(ui, view, chosen);
+            row(ui, labels, strings::FILE, 20.0, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                basics::file_row(ui, view, chosen);
+            });
+            format_rows(ui, view, chosen, labels);
         }
         if video || text {
-            stage_row(ui, view, chosen);
-        }
-        if video {
-            ui.horizontal(|ui| {
-                label(ui, LABELS, strings::VIDEO_CLOCK);
-                let items = [
-                    (VideoClock::Video, strings::CLOCK_VIDEO.to_owned()),
-                    (VideoClock::Audio, strings::CLOCK_AUDIO.to_owned()),
-                ];
-                let now = chosen.same(|c| match &c.kind {
-                    CueKind::Video { sound, .. } => sound.clock,
-                    _ => VideoClock::Video,
-                });
-                if let Some(clock) = pick(ui, strings::VIDEO_CLOCK, 200.0, now.as_ref(), &items) {
-                    change(view, chosen, None, |kind| {
-                        if let CueKind::Video { sound, .. } = kind {
-                            sound.clock = clock;
-                        }
-                    });
-                }
-            });
+            stage_row(ui, view, chosen, labels);
         }
         // A Video cue whose movie has no sound has no patch to choose.
         if text
@@ -69,38 +102,77 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         {
             return;
         }
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-        patch_row(ui, view, chosen, video);
+        // The rule runs edge to edge of the tab, 12 points from the rows each side.
+        ui.add_space(12.0 - 8.0);
+        let y = ui.cursor().top().round() + 0.5;
+        ui.painter().line_segment(
+            [
+                egui::pos2(whole.left() - 12.0, y),
+                egui::pos2(whole.right() + 12.0, y),
+            ],
+            egui::Stroke::new(1.0, view.look.line),
+        );
+        ui.add_space(12.0);
+        patch_row(ui, view, chosen, video, labels);
     });
 }
 
-fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    if chosen.many() {
-        return;
-    }
-    let cue = chosen.first();
+fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) {
+    let line = Size::Small.height();
     let store = &view.doc.store;
-    let Some(media) = store.durations.get(&cue.id) else {
+    let video = chosen
+        .iter()
+        .all(|c| matches!(c.kind, CueKind::Video { .. }));
+    let one = (!chosen.many()).then(|| chosen.first());
+    let media = one.and_then(|cue| store.durations.get(&cue.id));
+    if video {
+        let format = match media.and_then(|m| m.picture.as_ref()) {
+            Some(picture) => strings::picture_format(picture),
+            None if chosen.many() => strings::MIXED.to_owned(),
+            None => strings::NOT_READ.to_owned(),
+        };
+        row(ui, labels, strings::VIDEO_FORMAT, line, |ui| {
+            // The clock pop-up keeps its whole title at the row's right; the format takes the rest.
+            let clock_width = [strings::CLOCK_VIDEO, strings::CLOCK_AUDIO]
+                .iter()
+                .map(|t| ctl::text_width(ui, t, Size::Small).ceil())
+                .fold(0.0, f32::max)
+                + CLOCK_INSETS;
+            let room = (ui.available_width() - clock_width - 8.0).max(40.0);
+            ui.allocate_ui(egui::vec2(room, line), |ui| value(ui, &format, line));
+            let items = [
+                (VideoClock::Video, strings::CLOCK_VIDEO.to_owned()),
+                (VideoClock::Audio, strings::CLOCK_AUDIO.to_owned()),
+            ];
+            let now = chosen.same(|c| match &c.kind {
+                CueKind::Video { sound, .. } => sound.clock,
+                _ => VideoClock::Video,
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(clock) =
+                    pick(ui, strings::VIDEO_CLOCK, clock_width, now.as_ref(), &items)
+                {
+                    change(view, chosen, None, |kind| {
+                        if let CueKind::Video { sound, .. } = kind {
+                            sound.clock = clock;
+                        }
+                    });
+                }
+            });
+        });
+    } else if chosen.iter().all(|c| c.kind.media().is_some()) {
+        let format = match media.and_then(|m| m.audio_file.as_ref()) {
+            Some(f) => strings::sound_format(&f.codec, f.channels, f.sample_rate),
+            None if chosen.many() => strings::MIXED.to_owned(),
+            None => strings::NOT_READ.to_owned(),
+        };
+        row(ui, labels, strings::FORMAT, 16.0, |ui| {
+            value(ui, &format, 16.0)
+        });
+    }
+    let (Some(cue), Some(media)) = (one, media) else {
         return;
     };
-    if let Some(picture) = &media.picture {
-        ui.horizontal(|ui| {
-            label(ui, LABELS, strings::FORMAT);
-            ui.label(strings::picture_format(picture));
-        });
-    }
-    if let Some(format) = &media.audio_file {
-        ui.horizontal(|ui| {
-            label(ui, LABELS, strings::FORMAT);
-            ui.label(strings::sound_format(
-                &format.codec,
-                format.channels,
-                format.sample_rate,
-            ));
-        });
-    }
     let tracks = &media.audio_tracks;
     if tracks.is_empty() {
         return;
@@ -110,11 +182,14 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         _ => 0,
     };
     let known = (stored as usize) < tracks.len();
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::SOUND_FORMAT);
+    row(ui, labels, strings::SOUND_FORMAT, line, |ui| {
         if tracks.len() == 1 && known {
             if let Some(t) = tracks.first() {
-                ui.label(strings::sound_format(&t.codec, t.channels, t.sample_rate));
+                value(
+                    ui,
+                    &strings::sound_format(&t.codec, t.channels, t.sample_rate),
+                    line,
+                );
             }
             return;
         }
@@ -145,14 +220,51 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             });
         }
         if !known {
-            ui.label(strings::FIRST_TRACK_PLAYS);
+            value(ui, strings::FIRST_TRACK_PLAYS, line);
         }
     });
 }
 
-fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let workspace = view.doc.store.workspace();
-    let stages = &workspace.stages;
+/// A small pop-up's room round its title: its left inset and its chevrons.
+const CLOCK_INSETS: f32 = 40.0;
+
+/// Where a stage goes, as the stage pop-up says it: each route's display here, a display that
+/// is not connected, or that the route has none.
+fn destinations(store: &crate::store::Store, stage: &openlab_core::Stage) -> Vec<String> {
+    let routes = &store.workspace().routes;
+    let mut names: Vec<String> = Vec::new();
+    for route in routes {
+        if !stage.regions.iter().any(|r| r.route == Some(route.id)) {
+            continue;
+        }
+        let mapping = store
+            .routes
+            .iter()
+            .find(|e| e.route == route.id)
+            .and_then(|e| e.mapping.as_ref());
+        let name = match mapping {
+            Some(m) => store
+                .displays
+                .iter()
+                .find(|d| d.id == m.display)
+                .map_or_else(
+                    || strings::settings::display_absent(&m.name),
+                    |d| d.name.clone(),
+                ),
+            None => strings::route_no_display(&route.name),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The stage row, as the Mac's: the stage pop-up (each stage with where it goes) taking the
+/// row's room, then Monitor, the stage's size and Edit… at its right.
+fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) {
+    let store = &view.doc.store;
+    let stages = &store.workspace().stages;
     // A stage that is gone reads as none, as the cue plays on none.
     let now = chosen.same(|c| {
         stage_of(&c.kind)
@@ -160,23 +272,90 @@ fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             .filter(|id| stages.iter().any(|s| s.id == *id))
     });
     let mut items = vec![(None, strings::NO_STAGE.to_owned())];
-    items.extend(stages.iter().map(|s| (Some(s.id), s.name.clone())));
-    let size = now
-        .flatten()
+    items.extend(stages.iter().map(|s| {
+        (
+            Some(s.id),
+            strings::stage_title(&s.name, &destinations(store, s)),
+        )
+    }));
+    // The stage every shown cue is on, if it is in the workspace: what Monitor and Edit… open.
+    let watched = now.flatten();
+    let size = watched
         .and_then(|id| stages.iter().find(|s| s.id == id))
         .map(|s| strings::pixel_size(s.width, s.height));
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::STAGE);
-        if let Some(stage) = pick(ui, strings::STAGE, 220.0, now.as_ref(), &items) {
+    let video = store.video != Some(false);
+    let line = Size::Small.height();
+    row(ui, labels, strings::STAGE, line, |ui| {
+        let buttons = ctl::Button::new(strings::STAGE_MONITOR)
+            .size(Size::Small)
+            .fitting(ui)
+            .x
+            + ctl::Button::new(strings::EDIT_STAGE)
+                .size(Size::Small)
+                .fitting(ui)
+                .x;
+        let size_width = size
+            .as_ref()
+            .map_or(0.0, |s| ctl::text_width(ui, s, Size::Small).ceil() + 4.0);
+        let width = (ui.available_width() - buttons - size_width - 3.0 * 8.0).max(200.0);
+        if let Some(stage) = pick(ui, strings::STAGE, width, now.as_ref(), &items) {
             set(view, chosen, |_| CueProperty::Stage { value: stage });
         }
-        if let Some(size) = size {
-            ui.label(size);
+        // Watching and opening the editor change no cue: they work in Show Mode too.
+        let monitor = ui
+            .add_enabled_ui(watched.is_some() && video, |ui| {
+                ctl::Button::new(strings::STAGE_MONITOR)
+                    .size(Size::Small)
+                    .show(ui)
+                    .on_hover_text(strings::STAGE_MONITOR_TIP)
+            })
+            .inner;
+        if monitor.clicked()
+            && let Some(stage) = watched
+        {
+            open_monitor(view, stage);
+        }
+        if let Some(size) = &size {
+            value(ui, size, line);
+        }
+        let edit = ui
+            .add_enabled_ui(watched.is_some(), |ui| {
+                ctl::Button::new(strings::EDIT_STAGE)
+                    .size(Size::Small)
+                    .show(ui)
+                    .on_hover_text(strings::EDIT_STAGE_NAME)
+            })
+            .inner;
+        if edit.clicked()
+            && let Some(stage) = watched
+        {
+            edit_stage(view, stage);
         }
     });
 }
 
-fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool) {
+/// Opens the stage's monitor window, or brings it to the front; a refusal is said.
+fn open_monitor(view: &mut View<'_>, stage: StageId) {
+    view.out.push(Do::Ask(
+        Request::SetStageMonitor { stage, open: true },
+        Box::new(move |app, key, answer| {
+            if let Err(failure) = answer
+                && let Some(doc) = app.client.doc_mut(key)
+            {
+                doc.notice(strings::failure(&failure));
+            }
+        }),
+    ));
+}
+
+/// Opens the stage's editor, which is the settings window's here, on the Video page.
+fn edit_stage(view: &mut View<'_>, stage: StageId) {
+    view.win.settings_open = true;
+    view.win.settings_page = crate::ui::settings::Page::Video;
+    view.win.settings.stage = Some(stage);
+}
+
+fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, labels: f32) {
     let patches = &view.doc.store.workspace().patches;
     let now = chosen.same(|c| patch_of(&c.kind).flatten());
     let gone = now
@@ -193,9 +372,15 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool) 
     if gone && let Some(id) = now.flatten() {
         items.push((Some(id), strings::PATCH_GONE.to_owned()));
     }
-    ui.horizontal(|ui| {
-        label(ui, LABELS, strings::OUTPUT_PATCH);
-        if let Some(to) = pick(ui, strings::OUTPUT_PATCH, 260.0, now.as_ref(), &items)
+    let line = Size::Small.height();
+    let shared = now
+        .flatten()
+        .filter(|id| patches.iter().any(|p| p.id == *id));
+    row(ui, labels, strings::OUTPUT_PATCH, line, |ui| {
+        let edit = ctl::Button::new(strings::EDIT_PATCH).size(Size::Small);
+        let edit_width = edit.fitting(ui).x;
+        let width = (ui.available_width() - edit_width - 8.0).max(200.0);
+        if let Some(to) = pick(ui, strings::OUTPUT_PATCH, width, now.as_ref(), &items)
             && to.is_none_or(|id| patches.iter().any(|p| p.id == id))
         {
             change(view, chosen, None, |kind| match kind {
@@ -208,14 +393,240 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool) 
                 _ => {}
             });
         }
+        let clicked = ui
+            .add_enabled_ui(shared.is_some(), |ui| edit.show(ui))
+            .inner
+            .clicked();
+        if clicked && let Some(id) = shared {
+            edit_patch(view, id);
+        }
     });
-    if let Some(patch) = now
-        .flatten()
-        .and_then(|id| patches.iter().find(|p| p.id == id))
-    {
-        ui.horizontal(|ui| {
-            label(ui, LABELS, "");
-            ui.label(strings::patch_outputs(patch.outputs.len()));
-        });
+    if let Some(patch) = shared {
+        ask_devices(view);
+        let devices = &view.win.inspector.devices;
+        let open = view
+            .doc
+            .store
+            .status
+            .as_ref()
+            .map_or(&[][..], |s| &s.outputs[..]);
+        if let (Some(listed), Some(mappings)) = (&devices.listed, &devices.mappings)
+            && let Some((text, dim)) = output_format(patch, mappings, listed, open)
+        {
+            row(ui, labels, strings::OUTPUT_FORMAT, 16.0, |ui| {
+                let look = Look::from(ui);
+                let colour = if dim { look.label_dim } else { look.label };
+                let galley = ctl::truncated(ui, &text, Size::Small, ui.available_width(), colour);
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(galley.size().x + 4.0, 16.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().galley(
+                    egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    colour,
+                );
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+            });
+        }
+    }
+}
+
+/// This machine's devices and where each patch plays, for the output-format line.
+#[derive(Default)]
+pub(super) struct Devices {
+    listed: Option<Vec<DeviceEntry>>,
+    mappings: Option<Vec<PatchMappingEntry>>,
+    /// The open devices' states and the warning count when last asked: a device that comes,
+    /// goes or is lost changes where the patches play, so they are asked again.
+    asked: Option<(Vec<(String, OutputState)>, usize)>,
+}
+
+/// Asks the engine for the devices and the patches' mappings once, and again when a device
+/// comes, goes or changes state, or the warnings change (InspectorViewController.swift:750).
+fn ask_devices(view: &mut View<'_>) {
+    let now = (
+        view.doc.store.status.as_ref().map_or_else(Vec::new, |s| {
+            s.outputs
+                .iter()
+                .map(|o| (o.name.clone(), o.state))
+                .collect()
+        }),
+        view.doc.store.warnings.len(),
+    );
+    if view.win.inspector.devices.asked.as_ref() == Some(&now) {
+        return;
+    }
+    view.win.inspector.devices.asked = Some(now);
+    view.out.push(Do::Ask(
+        Request::ListDevices,
+        Box::new(|app, key, answer| {
+            if let Ok(body) = answer
+                && let Some(ResultData::Devices { devices, .. }) = body.data
+                && let Some(window) = app.window_mut(key)
+            {
+                window.inspector.devices.listed = Some(devices);
+            }
+        }),
+    ));
+    view.out.push(Do::Ask(
+        Request::ListPatchMappings,
+        Box::new(|app, key, answer| {
+            if let Ok(body) = answer
+                && let Some(ResultData::PatchMappings { patches }) = body.data
+                && let Some(window) = app.window_mut(key)
+            {
+                window.inspector.devices.mappings = Some(patches);
+            }
+        }),
+    ));
+}
+
+/// The output-format line under the patch, as the Mac's (InspectorIO.swift:456 and :510): the
+/// outputs and rate of the device `patch` plays on here, dimmed "not connected" for a device
+/// missing or lost, dimmed "no device" for a patch with none here; `None` for a patch the
+/// engine has not named, whose row is left out.
+fn output_format(
+    patch: PatchId,
+    mappings: &[PatchMappingEntry],
+    listed: &[DeviceEntry],
+    open: &[OutputStatus],
+) -> Option<(String, bool)> {
+    let entry = mappings.iter().find(|e| e.patch == patch)?;
+    let gone =
+        |state: Option<OutputState>| matches!(state, Some(OutputState::Lost | OutputState::Failed));
+    // A device the patch names that is not listed, or is listed lost, is not connected; one
+    // listed and only not open yet is the device, its outputs from the list.
+    let (device, missing) = match &entry.resolution {
+        Some(WireResolution::DeviceMissing { device, .. }) => {
+            match listed.iter().find(|d| d.name == *device) {
+                Some(d) if !gone(d.state) => (Some(device.as_str()), false),
+                _ => (None, true),
+            }
+        }
+        Some(
+            WireResolution::Mapped { device, .. } | WireResolution::ChannelsMissing { device, .. },
+        ) if !device.is_empty() => (Some(device.as_str()), false),
+        _ => (None, false),
+    };
+    let up = device.and_then(|name| open.iter().find(|o| o.name == name));
+    if missing || gone(up.map(|o| o.state)) {
+        return Some((strings::OUTPUT_FORMAT_NOT_CONNECTED.to_owned(), true));
+    }
+    let outputs = up.map(|o| o.channels).filter(|&n| n > 0).or_else(|| {
+        device.and_then(|name| {
+            listed
+                .iter()
+                .find(|d| d.name == name)
+                .map(|d| d.output_channels)
+        })
+    });
+    let rate = up.map(|o| o.sample_rate).filter(|&r| r > 0);
+    if outputs.is_none() && rate.is_none() {
+        return Some((strings::OUTPUT_FORMAT_NO_DEVICE.to_owned(), true));
+    }
+    Some((strings::output_format(outputs, rate), false))
+}
+
+/// Opens the patch's editor, which belongs to the settings window here.
+pub fn edit_patch(view: &mut View<'_>, patch: PatchId) {
+    view.win.settings_open = true;
+    view.win.settings_page = crate::ui::settings::Page::Audio;
+    view.win.settings.patch = Some(patch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(patch: PatchId, resolution: Option<WireResolution>) -> PatchMappingEntry {
+        PatchMappingEntry {
+            patch,
+            mapping: None,
+            resolution,
+        }
+    }
+
+    fn listed(name: &str, outputs: u32, state: Option<OutputState>) -> DeviceEntry {
+        DeviceEntry {
+            name: name.to_owned(),
+            output_channels: outputs,
+            is_default: false,
+            buffer_frames: 512,
+            state,
+            primary: false,
+        }
+    }
+
+    fn up(name: &str, state: OutputState, channels: u32, rate: u32) -> OutputStatus {
+        OutputStatus {
+            name: name.to_owned(),
+            state,
+            primary: false,
+            sample_rate: rate,
+            channels,
+            block_frames: None,
+            latency_ms: None,
+        }
+    }
+
+    /// Each of the Mac's cases: an open device's outputs and rate, one listed and not open yet
+    /// by its outputs alone, a lost or unlisted one not connected, none here, and a patch the
+    /// engine has not named left out.
+    #[test]
+    fn the_output_format_line_reads_the_device_a_patch_plays_on() {
+        let patch = PatchId(uuid::Uuid::from_u128(1));
+        let mapped = |device: &str| {
+            Some(WireResolution::Mapped {
+                device: device.to_owned(),
+                channels: vec![0, 1],
+            })
+        };
+        let missing = |device: &str| {
+            Some(WireResolution::DeviceMissing {
+                device: device.to_owned(),
+                reason: None,
+            })
+        };
+        let desk = [listed("Desk", 8, Some(OutputState::Up))];
+        let open = [up("Desk", OutputState::Up, 2, 48_000)];
+        let line = |r, l: &[DeviceEntry], o: &[OutputStatus]| {
+            output_format(patch, &[entry(patch, r)], l, o)
+        };
+        assert_eq!(
+            line(mapped("Desk"), &desk, &open),
+            Some(("2 outputs, 48 kHz".to_owned(), false))
+        );
+        assert_eq!(
+            line(
+                mapped("Desk"),
+                &desk,
+                &[up("Desk", OutputState::Opening, 0, 0)]
+            ),
+            Some(("8 outputs".to_owned(), false))
+        );
+        let not_connected = Some((strings::OUTPUT_FORMAT_NOT_CONNECTED.to_owned(), true));
+        assert_eq!(
+            line(
+                mapped("Desk"),
+                &desk,
+                &[up("Desk", OutputState::Lost, 2, 48_000)]
+            ),
+            not_connected
+        );
+        assert_eq!(line(missing("Gone"), &desk, &[]), not_connected);
+        assert_eq!(
+            line(missing("Desk"), &desk, &[]),
+            Some(("8 outputs".to_owned(), false))
+        );
+        assert_eq!(
+            line(Some(WireResolution::Unmapped), &desk, &open),
+            Some((strings::OUTPUT_FORMAT_NO_DEVICE.to_owned(), true))
+        );
+        assert_eq!(output_format(patch, &[], &desk, &open), None);
+        assert_eq!(
+            strings::output_format(Some(1), Some(44_100)),
+            "1 output, 44.1 kHz"
+        );
     }
 }

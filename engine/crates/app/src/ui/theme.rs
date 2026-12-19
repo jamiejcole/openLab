@@ -34,43 +34,148 @@ fn font_files() -> Vec<PathBuf> {
 }
 
 /// Whether the bytes start as a font file does: epaint panics on anything else.
-fn is_font(bytes: &[u8]) -> bool {
+pub(crate) fn is_font(bytes: &[u8]) -> bool {
     matches!(
         bytes.get(..4),
         Some([0, 1, 0, 0] | b"true" | b"OTTO" | b"ttcf")
     )
 }
 
+/// The family of large text (the GO area's names, big headings): the system font drawn as
+/// AppKit draws it from 20 points up. The Mac's variable system font has a display cut there,
+/// set tighter than its text cut; elsewhere it is the text family's fonts.
+pub const DISPLAY: &str = "display";
+
+/// Large text in [`DISPLAY`].
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(DISPLAY.into()))
+}
+
+/// The families of the system font's semibold and bold weights, as AppKit's
+/// `.semibold` and `.bold` (titles, headings, a summary). Where the system lacks the weight's
+/// file they are the regular face.
+pub const SEMIBOLD: &str = "semibold";
+pub const BOLD: &str = "bold";
+
+/// Text in the semibold weight.
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Text in the bold weight.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// The files of the heavier weights on Windows: Segoe UI Semibold and Bold. On macOS the
+/// system font is one variable file, whose weight is set instead.
+fn weight_files() -> [(&'static str, PathBuf); 2] {
+    let windows = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
+    [
+        (SEMIBOLD, windows.join("Fonts").join("seguisb.ttf")),
+        (BOLD, windows.join("Fonts").join("segoeuib.ttf")),
+    ]
+}
+
+/// The weight axis's value for each heavier family: AppKit's semibold and bold.
+fn weight_of(family: &str) -> f32 {
+    if family == BOLD { 700.0 } else { 590.0 }
+}
+
 /// Loads the system's fonts. False: none could be read, and egui has nothing to draw with.
 pub fn install(ctx: &egui::Context) -> bool {
     let mut fonts = FontDefinitions::empty();
     let mut names = Vec::new();
+    let mut display = Vec::new();
+    // Each heavier family's own faces, first in its list, before the regular ones.
+    let mut heavier: Vec<(&str, Vec<String>)> = vec![(SEMIBOLD, Vec::new()), (BOLD, Vec::new())];
     for file in font_files() {
         if let Ok(bytes) = std::fs::read(&file)
             && is_font(&bytes)
         {
             let name = file.to_string_lossy().into_owned();
-            fonts
-                .font_data
-                .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+            let data = FontData::from_owned(bytes);
+            // The Mac's system font is one variable file. AppKit draws text up to 17 points with
+            // its text cut (optical size 17), wider than the file's default display cut, and
+            // large text with the cut of its size (22 for the GO area's 22-point names).
+            if file.ends_with("SFNS.ttf") {
+                let cut = |size: f32| egui::FontTweak {
+                    coords: egui::epaint::text::VariationCoords::new([(b"opsz", size)]),
+                    ..Default::default()
+                };
+                let large = format!("{name} {DISPLAY}");
+                fonts
+                    .font_data
+                    .insert(large.clone(), Arc::new(data.clone().tweak(cut(22.0))));
+                display.push(large);
+                for (family, faces) in &mut heavier {
+                    let weighted = egui::FontTweak {
+                        coords: egui::epaint::text::VariationCoords::new([
+                            (b"opsz", 17.0),
+                            (b"wght", weight_of(family)),
+                        ]),
+                        ..Default::default()
+                    };
+                    let face = format!("{name} {family}");
+                    fonts
+                        .font_data
+                        .insert(face.clone(), Arc::new(data.clone().tweak(weighted)));
+                    faces.push(face);
+                }
+                fonts
+                    .font_data
+                    .insert(name.clone(), Arc::new(data.tweak(cut(17.0))));
+            } else {
+                fonts.font_data.insert(name.clone(), Arc::new(data));
+                display.push(name.clone());
+            }
             names.push(name);
         }
     }
     if names.is_empty() {
         return false;
     }
+    if cfg!(windows) {
+        for ((family, faces), (_, file)) in heavier.iter_mut().zip(weight_files()) {
+            match std::fs::read(&file) {
+                Ok(bytes) if is_font(&bytes) => {
+                    let face = file.to_string_lossy().into_owned();
+                    fonts
+                        .font_data
+                        .insert(face.clone(), Arc::new(FontData::from_owned(bytes)));
+                    faces.push(face);
+                }
+                _ => crate::applog::log(&format!(
+                    "font: no {family} face at {}; drawn in the regular weight",
+                    file.display()
+                )),
+            }
+        }
+    }
+    for (family, faces) in heavier {
+        let mut list = faces;
+        list.extend(names.iter().cloned());
+        fonts.families.insert(FontFamily::Name(family.into()), list);
+    }
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.insert(family, names.clone());
     }
+    fonts
+        .families
+        .insert(FontFamily::Name(DISPLAY.into()), display);
+    super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {
         ctx.set_visuals_of(theme, visuals(&Look::of(theme == Theme::Dark)));
         ctx.style_mut_of(theme, |style| {
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            style.spacing.button_padding = egui::vec2(8.0, 3.0);
-            style.spacing.interact_size.y = 22.0;
+            style.spacing.button_padding = egui::vec2(12.0, 4.0);
+            style.spacing.interact_size.y = 24.0;
             style.interaction.selectable_labels = false;
             style.interaction.tooltip_delay = 0.6;
+            // AppKit's scroll views draw no fade over their edges: a row half out of view is
+            // drawn as it is.
+            style.spacing.scroll.fade.strength = 0.0;
             for font in style.text_styles.values_mut() {
                 font.size = 13.0;
             }
@@ -85,77 +190,126 @@ pub fn install(ctx: &egui::Context) -> bool {
     true
 }
 
-/// The colours the app's own drawing uses.
+/// The colours the app draws with: the macOS app's, which are AppKit's system colours in each
+/// appearance (read from AppKit in sRGB) and a few of its own. Colours AppKit gives with an alpha
+/// keep it, so they blend over what is under them as AppKit's do.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub dark: bool,
-    /// Behind everything.
+    /// Behind everything (`windowBackgroundColor`).
     pub window: Color32,
-    /// Cue list rows, and every other one.
+    /// Table rows, and every other one (`alternatingContentBackgroundColors`).
     pub row: Color32,
     pub row_alt: Color32,
-    /// Bars, headers and wells.
+    /// Bars and headers: the window's own colour, as AppKit draws a header on it.
     pub bar: Color32,
+    /// Inside a text box (`textBackgroundColor`).
     pub well: Color32,
+    /// Lines between parts (`separatorColor`).
     pub line: Color32,
+    /// Text (`labelColor`) and quieter text (`secondaryLabelColor`).
     pub text: Color32,
     pub dim: Color32,
+    /// Still quieter: placeholders and disabled text (`tertiaryLabelColor`).
+    pub faint: Color32,
+    /// A text label's words and a secondary label's. AppKit draws a label's text nearer opaque
+    /// than its colour (measured from `NSTextField` labels: `labelColor` peaks at 98% where a
+    /// fill of it is 85%, `secondaryLabelColor` at 80% dark and 75% light), while a control's
+    /// title and every fill keep the colour.
+    pub label: Color32,
+    pub label_dim: Color32,
+    /// A selection in the front window (`selectedContentBackgroundColor`), and in a window
+    /// behind (`unemphasizedSelectedContentBackgroundColor`).
     pub selection: Color32,
-    /// On a selected row.
+    pub selection_behind: Color32,
+    /// On a selected row (`alternateSelectedControlTextColor`).
     pub on_selection: Color32,
+    /// The accent (`controlAccentColor`) and the focus ring (`keyboardFocusIndicatorColor`).
+    pub accent: Color32,
+    pub focus: Color32,
+    /// The system's own colours (`systemGreen` and so on).
     pub green: Color32,
     pub yellow: Color32,
     pub red: Color32,
     pub orange: Color32,
     pub blue: Color32,
+    /// Paused, loaded and every warning: the system yellow on dark, a deeper gold on light.
+    pub caution: Color32,
+    /// The GO button's face and its words.
     pub go: Color32,
     pub on_go: Color32,
+}
+
+/// AppKit's white or black at an alpha, as it gives its label and separator colours.
+fn ink(dark: bool, alpha: f32) -> Color32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let a = (alpha * 255.0 + 0.5) as u8;
+    if dark {
+        Color32::from_white_alpha(a)
+    } else {
+        Color32::from_black_alpha(a)
+    }
 }
 
 impl Look {
     pub fn of(dark: bool) -> Self {
         let rgb = Color32::from_rgb;
+        let go = rgb(110, 110, 143);
         if dark {
             Self {
                 dark,
-                window: rgb(38, 40, 43),
-                row: rgb(30, 31, 34),
-                row_alt: rgb(37, 39, 42),
-                bar: rgb(52, 55, 59),
-                well: rgb(22, 23, 25),
-                line: rgb(74, 78, 83),
-                text: rgb(232, 234, 237),
-                dim: rgb(140, 146, 153),
-                selection: rgb(28, 92, 166),
+                window: rgb(30, 30, 30),
+                row: rgb(30, 30, 30),
+                row_alt: rgb(41, 41, 41),
+                bar: rgb(30, 30, 30),
+                well: rgb(30, 30, 30),
+                line: ink(true, 0.098),
+                text: ink(true, 0.847),
+                dim: ink(true, 0.549),
+                faint: ink(true, 0.247),
+                label: ink(true, 0.978),
+                label_dim: ink(true, 0.796),
+                selection: rgb(0, 89, 209),
+                selection_behind: rgb(70, 70, 70),
                 on_selection: Color32::WHITE,
-                green: rgb(64, 200, 96),
-                yellow: rgb(246, 200, 48),
-                red: rgb(240, 74, 66),
-                orange: rgb(255, 150, 40),
-                blue: rgb(88, 166, 255),
-                go: rgb(60, 92, 78),
+                accent: rgb(0, 122, 255),
+                focus: Color32::from_rgba_unmultiplied(26, 169, 255, 127),
+                green: rgb(48, 209, 88),
+                yellow: rgb(255, 214, 0),
+                red: rgb(255, 66, 69),
+                orange: rgb(255, 146, 48),
+                blue: rgb(0, 145, 255),
+                caution: rgb(255, 214, 0),
+                go,
                 on_go: Color32::WHITE,
             }
         } else {
             Self {
                 dark,
-                window: rgb(240, 241, 243),
+                window: Color32::WHITE,
                 row: Color32::WHITE,
-                row_alt: rgb(245, 246, 248),
-                bar: rgb(224, 227, 231),
+                row_alt: rgb(244, 245, 245),
+                bar: Color32::WHITE,
                 well: Color32::WHITE,
-                line: rgb(190, 195, 202),
-                text: rgb(28, 30, 34),
-                dim: rgb(104, 110, 118),
-                selection: rgb(0, 103, 192),
+                line: ink(false, 0.098),
+                text: ink(false, 0.847),
+                dim: ink(false, 0.498),
+                faint: ink(false, 0.259),
+                label: ink(false, 0.976),
+                label_dim: ink(false, 0.749),
+                selection: rgb(0, 100, 225),
+                selection_behind: rgb(220, 220, 220),
                 on_selection: Color32::WHITE,
-                green: rgb(22, 140, 54),
-                yellow: rgb(184, 134, 0),
-                red: rgb(204, 32, 32),
-                orange: rgb(208, 104, 0),
-                blue: rgb(0, 103, 192),
-                go: rgb(206, 228, 214),
-                on_go: rgb(16, 60, 34),
+                accent: rgb(0, 122, 255),
+                focus: Color32::from_rgba_unmultiplied(0, 103, 244, 127),
+                green: rgb(52, 199, 89),
+                yellow: rgb(255, 204, 0),
+                red: rgb(255, 56, 60),
+                orange: rgb(255, 141, 40),
+                blue: rgb(0, 136, 255),
+                caution: rgb(184, 135, 0),
+                go,
+                on_go: Color32::WHITE,
             }
         }
     }
@@ -165,39 +319,60 @@ impl Look {
     }
 }
 
+const LIGHT_TEXT_GAMMA: egui::epaint::FontColorTransferFunction =
+    egui::epaint::FontColorTransferFunction::Gamma(0.5);
+
 fn visuals(look: &Look) -> Visuals {
+    use super::controls::{State, face, tone};
     let mut v = if look.dark {
         Visuals::dark()
     } else {
         Visuals::light()
     };
-    let corner = CornerRadius::same(4);
+    // Dark text on a light ground drawn by its plain coverage comes out thinner than AppKit's;
+    // this gamma gave the ink of the Mac's labels, list rows and fields most nearly, measured at
+    // 1x and 2x. Light text on dark keeps egui's own, which already matches.
+    if !look.dark {
+        v.text_options.color_transfer_function = LIGHT_TEXT_GAMMA;
+    }
+    // egui's own widgets, until each is one of `controls`: AppKit's faces and corners.
+    let corner = CornerRadius::same(6);
     v.panel_fill = look.window;
     v.window_fill = look.window;
     v.extreme_bg_color = look.well;
+    v.text_edit_bg_color = Some(look.well);
     v.faint_bg_color = look.row_alt;
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_stroke = Stroke::new(1.0, look.line);
     v.selection.bg_fill = look.selection;
     v.selection.stroke = Stroke::new(1.0, look.on_selection);
-    v.hyperlink_color = look.blue;
-    v.warn_fg_color = look.yellow;
+    v.hyperlink_color = look.accent;
+    v.warn_fg_color = look.caution;
     v.error_fg_color = look.red;
-    for (widget, fill) in [
-        (&mut v.widgets.noninteractive, look.window),
-        (&mut v.widgets.inactive, look.bar),
-        (&mut v.widgets.hovered, mix(look.bar, look.text, 0.12)),
-        (&mut v.widgets.active, mix(look.bar, look.text, 0.22)),
-        (&mut v.widgets.open, mix(look.bar, look.text, 0.12)),
+    for (widget, state) in [
+        (&mut v.widgets.noninteractive, State::Normal),
+        (&mut v.widgets.inactive, State::Normal),
+        (&mut v.widgets.hovered, State::Hovered),
+        (&mut v.widgets.active, State::Pressed),
+        (&mut v.widgets.open, State::Pressed),
     ] {
-        widget.bg_fill = fill;
-        widget.weak_bg_fill = fill;
+        widget.bg_fill = face(look, state);
+        widget.weak_bg_fill = face(look, state);
+        widget.bg_stroke = Stroke::NONE;
         widget.corner_radius = corner;
         widget.fg_stroke = Stroke::new(1.0, look.text);
         widget.expansion = 0.0;
     }
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, look.label);
+    v.widgets.noninteractive.bg_fill = look.window;
+    v.widgets.noninteractive.weak_bg_fill = look.window;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, look.line);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, look.line);
+    // A text box's edge, as AppKit's field.
+    v.widgets.inactive.bg_stroke =
+        Stroke::new(1.0, tone(look, if look.dark { 0.04 } else { 0.09 }));
+    v.widgets.hovered.bg_stroke = v.widgets.inactive.bg_stroke;
+    v.widgets.active.bg_stroke = Stroke::new(2.0, look.focus);
     v
 }
 
@@ -232,4 +407,69 @@ pub fn cue_colour(colour: CueColor) -> Option<Color32> {
         CueColor::Pink => rgb(246, 148, 186),
         CueColor::Grey => rgb(142, 146, 152),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each heavier weight is a family text can be laid out in, and on a system with the
+    /// weight's face it is drawn wider than the regular one.
+    #[test]
+    fn semibold_and_bold_resolve() {
+        let ctx = egui::Context::default();
+        if !install(&ctx) {
+            // No system font to read here: nothing can be drawn, and that is said, not passed.
+            panic!("no system font could be read");
+        }
+        let mut widths = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for font in [FontId::proportional(13.0), semibold(13.0), bold(13.0)] {
+                let galley = ui.painter().layout_no_wrap(
+                    "Workspace Status".to_owned(),
+                    font,
+                    Color32::WHITE,
+                );
+                widths.push(galley.size().x);
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(widths.len(), 3);
+        assert!(widths.iter().all(|w| *w > 50.0), "{widths:?}");
+        assert!(
+            widths[1] > widths[0] && widths[2] > widths[1],
+            "semibold and bold are drawn heavier: {widths:?}"
+        );
+    }
+
+    /// Dark text on light is drawn heavier than its plain coverage, as AppKit draws it; light
+    /// text on dark keeps egui's own transfer.
+    #[test]
+    fn light_text_is_drawn_as_heavy_as_appkits() {
+        let ctx = egui::Context::default();
+        assert!(install(&ctx), "no system font could be read");
+        let of = |theme| {
+            ctx.style_of(theme)
+                .visuals
+                .text_options
+                .color_transfer_function
+        };
+        assert_eq!(of(Theme::Light), LIGHT_TEXT_GAMMA);
+        assert_eq!(
+            of(Theme::Dark),
+            egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT
+        );
+    }
+
+    /// No scroll area in either appearance lays a fade over a row at its edge (the list's first
+    /// row under the header, a settings list's last row).
+    #[test]
+    fn scroll_areas_draw_no_edge_fade() {
+        let ctx = egui::Context::default();
+        assert!(install(&ctx), "no system font could be read");
+        for theme in [Theme::Dark, Theme::Light] {
+            let fade = ctx.style_of(theme).spacing.scroll.fade;
+            assert!(fade.strength <= 0.0, "{theme:?}: {fade:?}");
+        }
+    }
 }

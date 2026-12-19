@@ -3,49 +3,60 @@
 //! Network Outputs: the destinations Network cues send to. A destination a cue uses is not
 //! removed; the engine says so.
 
-use eframe::egui::{ComboBox, Grid, Ui};
+use crate::ui::theme::semibold;
+use eframe::egui::{Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, NetworkPatch, NetworkPatchId, NetworkPatchProperty, NetworkProtocol};
 
-use super::{note, set};
+use super::{Form, set};
 use crate::strings::settings as words;
+use crate::ui::controls::{self, Button, Size};
+use crate::ui::icons::{self, Icon};
 use crate::ui::window::View;
 
+/// The page's measures: the gap between its parts, the list's inset and its rows' and
+/// columns' gaps, the fixed columns, the least and most of the ones that share the room,
+/// and the width the note wraps at.
+const STACK_GAP: f32 = 12.0;
+const LIST_INSET: f32 = 8.0;
+const ROW_GAP: f32 = 8.0;
+const COLUMN_GAP: f32 = 6.0;
+const GRIP: f32 = 14.0;
+const PROTOCOL: f32 = 64.0;
+const PORT: f32 = 52.0;
+const DELETE: f32 = 24.0;
+const NAME_LEAST: f32 = 70.0;
+const HOST_LEAST: f32 = 96.0;
+const INTERFACE_LEAST: f32 = 136.0;
+const INTERFACE_MOST: f32 = 164.0;
+const NOTE_WIDTH: f32 = 300.0;
+const HEADER_FONT: f32 = 12.0;
+const LIST_LEAST: f32 = 200.0;
+
+/// The widths of the name, interface and address columns in a list `inner` wide, beside a
+/// network column `protocol` wide.
+fn columns(inner: f32, protocol: f32) -> (f32, f32, f32) {
+    let room = inner - 2.0 * LIST_INSET - (GRIP + PORT + protocol + DELETE) - 6.0 * COLUMN_GAP;
+    let interface = (room - NAME_LEAST - HOST_LEAST)
+        .floor()
+        .clamp(INTERFACE_LEAST, INTERFACE_MOST);
+    let spare = room - interface;
+    let name = (spare * 0.4).floor().max(NAME_LEAST);
+    let host = (spare - name).floor().max(HOST_LEAST);
+    (name, interface, host)
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
-    note(ui, view, words::NETWORK_NOTE);
+    let look = view.look;
     let patches = view.doc.store.workspace().network_patches.clone();
-    let mut remove = None;
-    Grid::new("network patches")
-        .num_columns(6)
-        .striped(true)
-        .show(ui, |ui| {
-            for title in [
-                words::COL_NAME,
-                words::COL_HOST,
-                words::COL_PORT,
-                words::COL_PROTOCOL,
-                words::COL_INTERFACE,
-            ] {
-                ui.label(title);
-            }
-            ui.end_row();
-            for (at, patch) in patches.iter().enumerate() {
-                row(ui, view, at, patch);
-                if ui.button(words::REMOVE).clicked() {
-                    remove = Some(patch.id);
-                }
-                ui.end_row();
-            }
-        });
-    if let Some(id) = remove {
-        set(
-            view,
-            Command::RemoveNetworkPatch {
-                id,
-                even_if_used: false,
-            },
-        );
-    }
-    if ui.button(words::NEW_DESTINATION).clicked() {
+    let page = ui.max_rect();
+    let width = ui.available_width();
+    let mut form = Form::new(ui);
+
+    // New Destination and the note beside it.
+    let add = Button::new(words::NEW_DESTINATION);
+    let add_size = add.fitting(ui);
+    let mut cell = form.cell(ui, 0.0, add_size.x, add_size.y);
+    if add.show(&mut cell).clicked() {
         let names: Vec<&str> = patches.iter().map(|p| p.name.as_str()).collect();
         let patch = NetworkPatch {
             id: NetworkPatchId(uuid::Uuid::new_v4()),
@@ -58,31 +69,226 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         let index = patches.len();
         set(view, Command::AddNetworkPatch { index, patch });
     }
+    let small = controls::font(Size::Small);
+    let note_x = add_size.x + STACK_GAP;
+    let note_w = NOTE_WIDTH.min(width - note_x).max(0.0);
+    let note_h = super::text_height(ui, words::NETWORK_NOTE, note_w, small.clone());
+    form.y = (add_size.y - note_h) / 2.0;
+    form.words(
+        ui,
+        note_x,
+        note_w,
+        words::NETWORK_NOTE,
+        small,
+        look.label_dim,
+    );
+    form.y = add_size.y.max(note_h) + STACK_GAP;
+
+    // The bordered list down to the bottom of the page.
+    let top = page.top() + form.y;
+    let bottom = ui.clip_rect().bottom().max(top + LIST_LEAST);
+    let list = Rect::from_min_max(pos2(page.left(), top), pos2(page.left() + width, bottom));
+    super::list_border(ui, list);
+    let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
+    // The pop-up keeps a regular one's insets, which AppKit narrows in a narrow pop-up, so the
+    // column widens to fit the longest network rather than cut it short.
+    let longest = [NetworkProtocol::Udp, NetworkProtocol::Tcp]
+        .map(|p| controls::text_width(ui, words::protocol(p), Size::Regular).ceil())
+        .into_iter()
+        .fold(0.0, f32::max);
+    let (left, right) = (12.0, 36.0 - 8.0);
+    let protocol_w = PROTOCOL.max(longest + left + right);
+    let (name_w, interface_w, host_w) = columns(list.width() - 2.0, protocol_w);
+    let widths = [GRIP, name_w, protocol_w, interface_w, host_w, PORT, DELETE];
+    let mut remove = None;
+    let mut moved = None;
+    ScrollArea::both()
+        .id_salt("network destinations")
+        .auto_shrink(false)
+        .show(&mut inner, |ui| {
+            let room = ui.max_rect().shrink(LIST_INSET - 1.0);
+            let mut xs = [0.0; 7];
+            let mut x = room.left();
+            for (slot, w) in xs.iter_mut().zip(widths) {
+                *slot = x;
+                x += w + COLUMN_GAP;
+            }
+            let mut y = room.top();
+            let header = (HEADER_FONT * 1.19).ceil();
+            let titles = [
+                words::COL_NAME,
+                words::COL_PROTOCOL,
+                words::COL_INTERFACE,
+                words::COL_HOST,
+                words::COL_PORT,
+            ];
+            for ((cx, w), text) in xs.iter().zip(widths).skip(1).zip(titles) {
+                let rect = Rect::from_min_size(pos2(*cx, y), vec2(w, header));
+                let mut cell = super::part(ui, rect, ui.clip_rect());
+                controls::label(&mut cell, text, semibold(HEADER_FONT), look.label, None);
+            }
+            y += header + ROW_GAP;
+            let row_h = Size::Regular.field_height();
+            let rows: Vec<Rect> = (0..patches.len())
+                .map(|at| {
+                    let top = y + at as f32 * (row_h + ROW_GAP);
+                    Rect::from_min_max(pos2(room.left(), top), pos2(x, top + row_h))
+                })
+                .collect();
+            for (at, (patch, rect)) in patches.iter().zip(&rows).enumerate() {
+                let grip_rect = Rect::from_min_size(rect.min, vec2(GRIP, row_h));
+                let id = ui.make_persistent_id(("network grip", patch.id.0));
+                let grip = super::grip(ui, grip_rect, id, words::GRIP);
+                if let Some(to) = super::dropped_at(ui, &grip, &rows, at) {
+                    moved = Some((patch.id, to));
+                }
+                let cells: Vec<Rect> = xs
+                    .iter()
+                    .zip(widths)
+                    .skip(1)
+                    .map(|(cx, w)| Rect::from_min_size(pos2(*cx, rect.top()), vec2(w, row_h)))
+                    .collect();
+                row(ui, view, at, patch, &cells);
+                let Some(last) = cells.last() else {
+                    continue;
+                };
+                let x = Rect::from_center_size(last.center(), vec2(DELETE, DELETE));
+                let mut cell = super::part(ui, x, ui.clip_rect());
+                if icons::button(
+                    &mut cell,
+                    Icon::Close,
+                    vec2(DELETE, DELETE),
+                    words::REMOVE,
+                    false,
+                )
+                .clicked()
+                {
+                    remove = Some(patch.id);
+                }
+            }
+            let end = rows.last().map_or(y, |r| r.bottom());
+            ui.allocate_rect(Rect::from_min_max(room.min, pos2(x, end)), Sense::hover());
+        });
+    if patches.is_empty() {
+        let at = Rect::from_min_size(
+            pos2(list.left() + LIST_INSET, list.top() + 56.0),
+            vec2(list.width() - 2.0 * LIST_INSET, Size::Regular.line()),
+        );
+        let mut cell = super::part(ui, at, list);
+        cell.vertical_centered(|ui| {
+            controls::label(
+                ui,
+                words::NETWORK_EMPTY,
+                controls::font(Size::Regular),
+                look.label_dim,
+                None,
+            );
+        });
+    }
+    if let Some((id, index)) = moved {
+        set(view, Command::MoveNetworkPatch { id, index });
+    }
+    if let Some(id) = remove {
+        set(
+            view,
+            Command::RemoveNetworkPatch {
+                id,
+                even_if_used: false,
+            },
+        );
+    }
+    form.y = bottom - page.top();
+    form.right = width;
+    form.end(ui);
 }
 
-fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch) {
+/// A destination's cells: name, network, interface, address and port, each in its column.
+fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells: &[Rect]) {
     let id = patch.id;
     let put = |view: &mut View<'_>, property| {
         set(view, Command::SetNetworkPatchProperty { id, property });
     };
+    let [name_at, protocol_at, interface_at, host_at, port_at, ..] = cells else {
+        return;
+    };
+    let clip = ui.clip_rect();
+    let mut cell = super::part(ui, *name_at, clip);
+    let name = words::row_field(words::COL_NAME, at);
     let state = &mut view.win.settings;
-    if let Some(value) = super::text(
-        ui,
-        state,
-        &words::row_field(words::COL_NAME, at),
-        &patch.name,
-        120.0,
-    ) {
+    if let Some(value) = super::text(&mut cell, state, &name, &patch.name, name_at.width()) {
         put(view, NetworkPatchProperty::Name { value });
     }
+
+    let mut cell = super::part(ui, *protocol_at, clip);
+    let mut protocol = patch.protocol;
+    let shown = words::protocol(protocol);
+    let (response, _) = controls::popup(
+        &mut cell,
+        shown,
+        Some(protocol_at.width()),
+        Size::Regular,
+        false,
+        |ui| {
+            for value in [NetworkProtocol::Udp, NetworkProtocol::Tcp] {
+                if ui.button(words::protocol(value)).clicked() {
+                    protocol = value;
+                }
+            }
+        },
+    );
+    let said = words::row_field(words::COL_PROTOCOL, at);
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
+        info.current_text_value = Some(shown.to_owned());
+        info
+    });
+    if protocol != patch.protocol {
+        put(view, NetworkPatchProperty::Protocol { value: protocol });
+    }
+
+    // The interface is a pop-up, as the Mac's (WorkspaceSettingsWindowController+Network.swift
+    // and NetworkInterfaces.swift:48): the system's choice, then the one stored if this machine
+    // lacks it. Windows sends only by the system's choice, so it lists none of its own.
+    let mut cell = super::part(ui, *interface_at, clip);
+    let choices = interface_choices(patch.interface.as_deref());
+    let shown = choices
+        .iter()
+        .find(|(_, value)| *value == patch.interface)
+        .map_or_else(
+            || words::INTERFACE_AUTOMATIC.to_owned(),
+            |(title, _)| title.clone(),
+        );
+    let mut chosen = None;
+    let (response, _) = controls::popup(
+        &mut cell,
+        &shown,
+        Some(interface_at.width()),
+        Size::Regular,
+        false,
+        |ui| {
+            for (title, value) in &choices {
+                if ui.button(title).clicked() {
+                    chosen = Some(value.clone());
+                }
+            }
+        },
+    );
+    let said = words::row_field(words::COL_INTERFACE, at);
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
+        info.current_text_value = Some(shown.clone());
+        info
+    });
+    if let Some(value) = chosen
+        && value != patch.interface
+    {
+        put(view, NetworkPatchProperty::Interface { value });
+    }
+
+    let mut cell = super::part(ui, *host_at, clip);
+    let name = words::row_field(words::COL_HOST, at);
     let state = &mut view.win.settings;
-    if let Some(value) = super::text(
-        ui,
-        state,
-        &words::row_field(words::COL_HOST, at),
-        &patch.host,
-        140.0,
-    ) {
+    if let Some(value) = super::text(&mut cell, state, &name, &patch.host, host_at.width()) {
         put(
             view,
             NetworkPatchProperty::Host {
@@ -90,15 +296,12 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch) {
             },
         );
     }
+
+    let mut cell = super::part(ui, *port_at, clip);
+    let name = words::row_field(words::COL_PORT, at);
     let port = f64::from(patch.port);
-    if let Some(value) = super::number(
-        ui,
-        view,
-        &words::row_field(words::COL_PORT, at),
-        port,
-        1.0..=65535.0,
-        60.0,
-    ) {
+    if let Some(value) = super::number(&mut cell, view, &name, port, 1.0..=65535.0, port_at.width())
+    {
         put(
             view,
             NetworkPatchProperty::Port {
@@ -106,28 +309,49 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch) {
             },
         );
     }
-    let mut protocol = patch.protocol;
-    ComboBox::from_id_salt(("protocol", at))
-        .selected_text(words::protocol(protocol))
-        .width(70.0)
-        .show_ui(ui, |ui| {
-            for value in [NetworkProtocol::Udp, NetworkProtocol::Tcp] {
-                ui.selectable_value(&mut protocol, value, words::protocol(value));
-            }
-        });
-    if protocol != patch.protocol {
-        put(view, NetworkPatchProperty::Protocol { value: protocol });
+}
+
+/// The interface pop-up's entries, each with what it stores: the system's choice, then the
+/// stored interface, said to be missing, as this machine lists none of its own.
+fn interface_choices(stored: Option<&str>) -> Vec<(String, Option<String>)> {
+    let mut out = vec![(words::INTERFACE_AUTOMATIC.to_owned(), None)];
+    if let Some(name) = stored {
+        out.push((words::interface_missing(name), Some(name.to_owned())));
     }
-    let shown = patch.interface.clone().unwrap_or_default();
-    let state = &mut view.win.settings;
-    if let Some(value) = super::text(
-        ui,
-        state,
-        &words::row_field(words::COL_INTERFACE, at),
-        &shown,
-        90.0,
-    ) {
-        let value = Some(value.trim().to_owned()).filter(|v| !v.is_empty());
-        put(view, NetworkPatchProperty::Interface { value });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_columns_share_the_room_as_the_macs() {
+        // At the least width every shared column keeps its least.
+        assert_eq!(
+            columns(300.0, PROTOCOL),
+            (NAME_LEAST, INTERFACE_LEAST, HOST_LEAST)
+        );
+        // With room, the interface stops at its most; the name takes two fifths of the rest.
+        let (name, interface, host) = columns(800.0, PROTOCOL);
+        assert_eq!(interface, INTERFACE_MOST);
+        let room = 800.0 - 16.0 - (GRIP + PORT + PROTOCOL + DELETE) - 36.0 - INTERFACE_MOST;
+        assert_eq!(name, (room * 0.4).floor());
+        assert_eq!(host, (room - name).floor());
+    }
+
+    #[test]
+    fn the_interface_pop_up_offers_the_systems_choice_and_a_stored_one_as_missing() {
+        assert_eq!(
+            interface_choices(None),
+            vec![(words::INTERFACE_AUTOMATIC.to_owned(), None)]
+        );
+        assert_eq!(
+            interface_choices(Some("en7")),
+            vec![
+                (words::INTERFACE_AUTOMATIC.to_owned(), None),
+                (words::interface_missing("en7"), Some("en7".to_owned())),
+            ]
+        );
     }
 }

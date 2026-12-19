@@ -52,18 +52,6 @@ struct Font {
     descent: f64,
 }
 
-/// A name Windows does not have for a font it does: it draws its own Arial wherever a
-/// document asks for Helvetica (the same widths), which is also the font a new Text cue is in.
-fn stand_in(name: &str) -> &str {
-    match name {
-        "Helvetica" => "ArialMT",
-        "Helvetica-Bold" => "Arial-BoldMT",
-        "Helvetica-Oblique" => "Arial-ItalicMT",
-        "Helvetica-BoldOblique" => "Arial-BoldItalicMT",
-        other => other,
-    }
-}
-
 /// What text is drawn with.
 struct Kit {
     write: IDWriteFactory3,
@@ -88,7 +76,7 @@ impl Kit {
 
     /// The font `name` names (a PostScript name), or `None` where this machine has none.
     fn font_named(&self, name: &str) -> Option<Font> {
-        let wide = HSTRING::from(stand_in(name));
+        let wide = HSTRING::from(openlab_core::windows_font_stand_in(name));
         let wanted = DWRITE_FONT_PROPERTY {
             propertyId: DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,
             propertyValue: PCWSTR(wide.as_ptr()),

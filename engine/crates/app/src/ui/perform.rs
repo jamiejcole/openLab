@@ -2,7 +2,7 @@
 
 //! Carries out what the operator asked for.
 
-use eframe::egui::{Context, ViewportCommand};
+use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{HotkeyPhase, Request, TransportAction};
 use openlab_core::{Command, ContinueMode, CueId, CueProperty};
 
@@ -17,11 +17,32 @@ use super::{App, Purpose, sent, transport};
 use crate::client::{DocKey, Failure};
 use crate::{cues, paste, strings, times};
 
+/// What the window commands of the Window and View menus do to the system's window.
+fn window_command(ctx: &Context, id: ViewportId, action: Action) {
+    let (maximized, fullscreen) = ctx.input_for(id, |i| {
+        let v = i.viewport();
+        (v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false))
+    });
+    let command = match action {
+        Action::Minimize => ViewportCommand::Minimized(true),
+        Action::Zoom => ViewportCommand::Maximized(!maximized),
+        _ => ViewportCommand::Fullscreen(!fullscreen),
+    };
+    ctx.send_viewport_cmd_to(id, command);
+}
+
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
+                Do::ActIn(id, action) => self.in_list_window(ctx, key, id, |app, ctx, key| {
+                    app.act(ctx, Some(key), action);
+                }),
+                Do::PressIn(id, press) => self.in_list_window(ctx, key, id, |app, ctx, key| {
+                    app.press(ctx, key, press);
+                }),
+                Do::Press(press) => self.press(ctx, key, press),
                 Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
                 Do::Settings(command) => {
                     let held = sent::whole(&command).then(|| command.clone());
@@ -79,6 +100,60 @@ impl App {
     fn say(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
+        }
+    }
+
+    /// Carries out something a list window asked for, on its own selection and list: they stand
+    /// in for the workspace window's while it is done, so it is done by the same code.
+    fn in_list_window(
+        &mut self,
+        ctx: &Context,
+        key: DocKey,
+        id: u64,
+        then: impl FnOnce(&mut Self, &Context, DocKey),
+    ) {
+        let waiting = self
+            .window_mut(key)
+            .map(|w| std::mem::take(&mut w.select_when_made))
+            .unwrap_or_default();
+        self.trade_list_window(key, id);
+        let before = self.window_mut(key).and_then(|w| w.acting_in.replace(id));
+        then(self, ctx, key);
+        if let Some(window) = self.window_mut(key) {
+            window.acting_in = before;
+        }
+        self.trade_list_window(key, id);
+        if let Some(window) = self.window_mut(key) {
+            let made = std::mem::replace(&mut window.select_when_made, waiting);
+            if let Some(lw) = window.list_windows.iter_mut().find(|l| l.id == id)
+                && !made.is_empty()
+            {
+                lw.select_when_made = made;
+            }
+        }
+    }
+
+    fn trade_list_window(&mut self, key: DocKey, id: u64) {
+        if let Some(window) = self.window_mut(key) {
+            let mut all = std::mem::take(&mut window.list_windows);
+            if let Some(lw) = all.iter_mut().find(|l| l.id == id) {
+                lw.trade(window);
+            }
+            window.list_windows = all;
+        }
+    }
+
+    /// The window the clipboard is asked of: the list window a command came from, where it is a
+    /// window of its own, so the paste comes back there and lands on its selection.
+    fn paste_viewport(&self, ctx: &Context, key: DocKey) -> ViewportId {
+        let list = self
+            .windows
+            .iter()
+            .find(|w| w.key == key)
+            .and_then(|w| w.acting_in);
+        match list {
+            Some(id) if !ctx.embed_viewports() => super::list_window::viewport(key, id),
+            _ => ctx.viewport_id(),
         }
     }
 
@@ -141,7 +216,12 @@ impl App {
                     self.paste(key, &text);
                 }
             }
-            Press::PasteProperties(text) => self.paste_properties(key, &text),
+            Press::PasteProperties(text) => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_properties = false;
+                }
+                self.paste_properties(key, &text);
+            }
             Press::Record(hotkey) if self.capturing(key) => {
                 let edit = self.with(key, |_, window| {
                     let slot = window.settings.capture.take()?;
@@ -380,24 +460,30 @@ impl App {
         }
         let asked = self.with(key, |doc, window| {
             let source = paste::source(text)?;
-            let selected: Vec<_> = window
-                .selected(doc)
-                .iter()
-                .filter_map(|id| doc.store.cue(*id))
-                .collect();
+            let targets = window.selected(doc);
+            let selected: Vec<_> = targets.iter().filter_map(|id| doc.store.cue(*id)).collect();
             let offered = paste::offered(&doc.store, &source, &selected);
-            Some((source, selected.len(), offered))
+            Some((source, targets, offered))
         });
         match asked {
             None => self.say(key, strings::NOTHING_TO_PASTE),
-            Some((_, 0, _)) => self.say(key, strings::NOTHING_SELECTED),
+            Some((_, targets, _)) if targets.is_empty() => self.say(key, strings::NOTHING_SELECTED),
             Some((_, _, offered)) if offered.is_empty() => self.say(key, strings::NO_PROPERTIES),
-            Some((source, count, offered)) => {
+            Some((source, targets, offered)) => {
+                let default = self.prefs.paste_default();
+                let previous = self.prefs.paste_previous();
+                let visible: Vec<paste::Prop> = offered
+                    .iter()
+                    .flat_map(|(_, props)| props.iter().copied())
+                    .collect();
                 let kind = Kind::PasteProperties {
                     source: Box::new(source),
-                    count,
+                    targets,
+                    ticked: default.properties(&visible, &previous),
                     offered,
-                    ticked: Vec::new(),
+                    previous,
+                    default,
+                    highlighted: 0,
                 };
                 self.questions.push_back((Some(key), Question::new(kind)));
             }
@@ -510,9 +596,31 @@ impl App {
                 return;
             }
             Action::ClearRecent => return self.prefs.clear_recent(),
+            Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
             Action::NewFromQlab => return self.new_from_qlab(),
             Action::Panic => return self.client.panic(),
+            Action::Preferences => return self.preferences.open(ctx, key),
+            Action::Launcher => {
+                self.launcher_open = true;
+                return;
+            }
+            Action::Minimize | Action::Zoom | Action::FullScreen => {
+                let id = key.map_or(ViewportId::ROOT, |k| self.viewport_of(k));
+                return window_command(ctx, id, action);
+            }
+            Action::BringAllToFront => {
+                // The window the command came from last, so it is the front one.
+                for at in (0..self.windows.len()).rev() {
+                    let id = self.viewport(at);
+                    ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+                }
+                if let Some(key) = key {
+                    self.focus(ctx, key);
+                }
+                return;
+            }
             Action::Quit | Action::CloseAll => {
                 let keys: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
                 for key in keys {
@@ -539,8 +647,8 @@ impl App {
                 if self.locked(key) {
                     return;
                 }
-                let typing_here = ctx.memory(|m| m.has_focus(super::find::field_id()));
                 let open = self.with(key, |_, window| {
+                    let typing_here = window.find.typing;
                     let open = window.find.open;
                     if action == Action::Find || !open {
                         window.find.toggle(typing_here);
@@ -569,12 +677,20 @@ impl App {
                     self.delete(key);
                 }
             }
-            Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Action::Paste => {
+                ctx.send_viewport_cmd_to(
+                    self.paste_viewport(ctx, key),
+                    ViewportCommand::RequestPaste,
+                );
+            }
             Action::PasteProperties => {
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = true;
                 }
-                ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                ctx.send_viewport_cmd_to(
+                    self.paste_viewport(ctx, key),
+                    ViewportCommand::RequestPaste,
+                );
             }
             Action::Delete => self.delete(key),
             Action::Add(kind) => self.add(key, kind),
@@ -583,7 +699,7 @@ impl App {
                 self.finish_typing(ctx, key);
                 self.client.tell(key, Request::SetShowMode { on });
             }
-            Action::CopyMedia | Action::PreshowCheck => {
+            Action::CopyMedia => {
                 let mut out = Vec::new();
                 if let (Some(doc), Some(window)) = (
                     self.client.doc(key),
@@ -598,16 +714,15 @@ impl App {
                         recent: &[],
                         now: 0.0,
                     };
-                    if action == Action::CopyMedia {
-                        super::show_tools::start_copy(&mut view);
-                    } else {
-                        super::show_tools::check(&mut view);
-                    }
+                    super::show_tools::start_copy(&mut view);
                 }
                 self.carry_out(ctx, key, out);
             }
+            // The question keeps the cues it is about: a list window's selection is its own only
+            // while this runs, and the answer comes later.
             Action::Renumber => {
-                let mut question = Question::with(Kind::Renumber, "1".to_owned());
+                let cues = self.selected(key);
+                let mut question = Question::with(Kind::Renumber { cues }, "1".to_owned());
                 let step = self
                     .doc(key)
                     .map_or(1.0, |d| d.store.workspace().settings.auto_number_increment);
@@ -623,13 +738,16 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Action::LoadToTime | Action::SelectCue => {
+            Action::LoadToTime | Action::SelectCue | Action::MovePlayheadToCue => {
                 let kind = if action == Action::SelectCue {
-                    Kind::SelectCue
-                } else if self.selected(key).is_empty() {
-                    return;
+                    let playhead = self.with(key, |doc, window| doc.store.playhead(window.list));
+                    Kind::SelectCue { playhead }
+                } else if action == Action::MovePlayheadToCue {
+                    Kind::MovePlayhead
+                } else if let Some(cue) = self.selected(key).last().copied() {
+                    Kind::LoadToTime { cue }
                 } else {
-                    Kind::LoadToTime
+                    return;
                 };
                 self.questions.push_back((Some(key), Question::new(kind)));
             }
@@ -674,14 +792,21 @@ impl App {
             Action::SelectPrevious => self.arrow(key, false, false),
             Action::ToggleInspector => self.layout(key, |l| l.inspector = !l.inspector),
             Action::ToggleToolbar => self.layout(key, |l| l.toolbar = !l.toolbar),
+            // The GO area takes the cue toolbar with it; the toolbar keeps its own toggle.
+            Action::ToggleMasthead => self.layout(key, |l| {
+                l.masthead = !l.masthead;
+                l.toolbar = l.masthead;
+            }),
+            Action::ToggleToolbox => self.layout(key, |l| l.toolbox = !l.toolbox),
             Action::ToggleSidebar => self.layout(key, |l| l.sidebar = !l.sidebar),
-            Action::ShowLists | Action::ShowActive => {
+            Action::ShowLists | Action::ShowActive | Action::SwitchSidebar => {
                 self.layout(key, |l| l.sidebar = true);
                 if let Some(window) = self.window_mut(key) {
-                    window.sidebar_tab = if action == Action::ShowLists {
-                        SidebarTab::Lists
-                    } else {
-                        SidebarTab::Active
+                    window.sidebar_tab = match (action, window.sidebar_tab) {
+                        (Action::ShowLists, _) | (Action::SwitchSidebar, SidebarTab::Active) => {
+                            SidebarTab::Lists
+                        }
+                        _ => SidebarTab::Active,
                     };
                 }
             }
@@ -717,10 +842,15 @@ impl App {
                     let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
                     window.selection.set_all(&all);
                 }
-                Action::Warnings => window.warnings_open = !window.warnings_open,
-                Action::Log => window.log_open = !window.log_open,
-                Action::Settings => window.settings_open = !window.settings_open,
-                Action::Preferences => window.settings.preferences_open = true,
+                Action::Warnings | Action::Log => {
+                    super::status::open(window, super::status::Page::Warnings);
+                }
+                Action::About => window.about_open = true,
+                Action::Settings => window.settings.open_in_front(&mut window.settings_open),
+                Action::SettingsPage(page) => {
+                    window.settings_page = page;
+                    window.settings.open_in_front(&mut window.settings_open);
+                }
                 Action::Overrides => {
                     window.settings.overrides_open = !window.settings.overrides_open
                 }
@@ -777,6 +907,8 @@ impl App {
         let yes = reply == Reply::Yes;
         // Asks again with why it cannot be.
         let mut again = None;
+        // The sheet stays up after what it was asked for (Save Notes).
+        let mut stay = false;
         match &question.kind {
             Kind::Problem { .. } => {}
             Kind::QuitPlaying | Kind::ClosePlaying => self.leave_answer(doc, yes, None),
@@ -812,15 +944,42 @@ impl App {
                 }
                 _ => {}
             },
+            Kind::MissingFile(choice) => {
+                if let (Some(key), Reply::UseFile(at)) = (doc, &reply) {
+                    self.use_found_file(key, choice, *at);
+                }
+            }
+            Kind::QlabNotes(notes) if reply == Reply::SaveNotes => {
+                self.save_notes(notes);
+                stay = true;
+            }
+            Kind::SelectCue { playhead } if reply == Reply::Playhead => {
+                if let (Some(key), Some(cue)) = (doc, *playhead) {
+                    self.reveal(key, cue);
+                }
+            }
+            // What the pop-up chose stays for the next sheets, whether this one pastes or not.
+            Kind::PasteProperties { default, .. } if !yes => self.prefs.set_paste_default(*default),
             _ if !yes => {}
-            Kind::Renumber => {
+            Kind::OpenCue { cue, number, .. } => {
+                if let Some(key) = doc {
+                    self.start_open_cue(key, *cue, number.clone());
+                }
+            }
+            Kind::Renumber { cues } => {
                 let number = |text: &str| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
                 let (start, step) = (number(&question.text), number(&question.second));
                 match (doc, start, step) {
                     (Some(key), Some(start), Some(increment))
                         if start >= 0.0 && increment > 0.0 =>
                     {
-                        let ids = self.selected(key);
+                        let ids: Vec<CueId> = self
+                            .doc(key)
+                            .map(|d| {
+                                let alive = cues.iter().filter(|id| d.store.cue(**id).is_some());
+                                alive.copied().collect()
+                            })
+                            .unwrap_or_default();
                         if !ids.is_empty() {
                             let command = Command::Renumber {
                                 ids,
@@ -835,23 +994,29 @@ impl App {
                     _ => again = Some(strings::RENUMBER_BAD),
                 }
             }
-            Kind::LoadToTime => match (doc, times::parse(&question.text)) {
+            Kind::LoadToTime { cue } => match (doc, times::parse(&question.text)) {
                 (Some(key), Some(at)) => {
-                    if let Some(cue) = self.selected(key).last().copied() {
+                    if self.doc(key).is_some_and(|d| d.store.cue(*cue).is_some()) {
+                        let cue = *cue;
                         self.client
                             .transport(key, TransportAction::Load { cue, at });
                     }
                 }
                 _ => again = Some(strings::BAD_TIME),
             },
-            Kind::SelectCue => {
-                let found = doc.and_then(|key| {
-                    let store = &self.doc(key)?.store;
-                    Some((key, cues::find(store, question.text.trim())?))
-                });
-                match found {
-                    Some((key, cue)) => self.reveal(key, cue),
-                    None => again = Some(strings::NO_SUCH_CUE),
+            // The sheet closes and a notice says why nothing was chosen, as the Mac's does.
+            Kind::SelectCue { .. } | Kind::MovePlayhead => {
+                let text = question.text.trim();
+                if let Some(key) = doc {
+                    let found = self.doc(key).and_then(|d| cues::find(&d.store, text));
+                    match found {
+                        _ if text.is_empty() => self.say(key, strings::PROMPT_EMPTY),
+                        None => self.say(key, strings::no_cue_numbered(text)),
+                        Some(cue) if question.kind == Kind::MovePlayhead => {
+                            self.playhead(key, Some(cue));
+                        }
+                        Some(cue) => self.reveal(key, cue),
+                    }
                 }
             }
             Kind::RenameList { list } => {
@@ -867,12 +1032,19 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Kind::PasteProperties { source, ticked, .. } => {
+            Kind::QlabNotes(_) => {}
+            Kind::PasteProperties {
+                source,
+                targets,
+                ticked,
+                default,
+                ..
+            } => {
+                self.prefs.set_paste_default(*default);
+                self.prefs.set_paste_previous(ticked);
                 let command = doc.and_then(|key| {
                     let doc_ref = self.doc(key)?;
-                    let window = self.windows.iter().find(|w| w.key == key)?;
-                    let selected: Vec<_> = window
-                        .selected(doc_ref)
+                    let selected: Vec<_> = targets
                         .iter()
                         .filter_map(|id| doc_ref.store.cue(*id))
                         .collect();
@@ -886,8 +1058,8 @@ impl App {
                 }
             }
         }
-        if let Some(problem) = again {
-            question.problem = Some(problem);
+        if again.is_some() || stay {
+            question.problem = again;
             self.questions.push_front((doc, question));
             ctx.request_repaint();
         }

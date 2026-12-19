@@ -15,10 +15,12 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Screen, cue_id, wav};
-use eframe::egui::{Key, Modifiers, Role};
+use eframe::egui::{self, Key, Modifiers, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
+use openlab_app::ui::settings::Page;
+use openlab_app::ui::tool_window::{Tool, Which};
 use openlab_core::protocol::WireCueState;
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights};
 
@@ -34,17 +36,137 @@ const CTRL: Modifiers = Modifiers {
 fn settings(page: &str) -> Screen {
     let mut s = Screen::workspace();
     s.key(CTRL, Key::Comma);
-    if page != strings::PAGE_GENERAL {
-        s.click(page);
-    }
-    s.settle();
+    go_to(&mut s, page);
     s
+}
+
+/// Shows a settings page as the operator does: its category in the list down the left, then,
+/// where the category has several pages, the page in the bar over them.
+fn go_to(s: &mut Screen, name: &str) {
+    let page = Page::ALL
+        .into_iter()
+        .find(|p| p.name() == name)
+        .unwrap_or_else(|| panic!("no settings page {name}"));
+    let category = page.category();
+    let click = |s: &mut Screen, role: Role, label: &str| {
+        let at =
+            s.h.query_all_by_label(label)
+                .find(|n| n.accesskit_node().role() == role)
+                .unwrap_or_else(|| panic!("no {role:?} {label}"))
+                .rect()
+                .center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    click(s, Role::ListItem, category.name());
+    if category.pages().len() > 1 {
+        click(s, Role::Tab, page.name());
+    }
+    assert_eq!(s.window().settings_page, page);
+}
+
+/// The General page's backups row: nothing to show before the show is saved; once it is, the
+/// size of its backups folder beside the button that shows the folder, as the macOS app's.
+#[test]
+fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    let reveal = |s: &Screen| {
+        s.h.get_by_label(words::REVEAL_BACKUPS)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(reveal(&s), "nothing to show before the first save");
+    assert!(!s.shows(&words::backups_size(0)));
+
+    let folder = s.dir.path().join("show");
+    std::fs::create_dir(&folder).unwrap();
+    s.picks
+        .borrow_mut()
+        .push_back(folder.join("Hamlet.openlab"));
+    s.key(CTRL | Modifiers::SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+    let backups = folder.join("Hamlet backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(backups.join("by hand.openlab"), vec![0u8; 2_500]).unwrap();
+    let size = || {
+        std::fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().unwrap().len())
+            .sum::<u64>()
+    };
+
+    // The page is read again when it is shown again.
+    go_to(&mut s, words::PAGE_AUDIO);
+    go_to(&mut s, strings::PAGE_GENERAL);
+    s.until("the size", |s| s.shows(&words::backups_size(size())));
+    assert!(size() >= 2_500);
+    assert!(!reveal(&s));
+}
+
+/// The settings window closed and opened again comes back on the page it was left on, as the
+/// macOS app's, which is hidden and shown again rather than made anew.
+#[test]
+fn the_settings_window_closed_and_opened_again_is_on_the_page_it_was_left_on() {
+    let mut s = settings(words::PAGE_AUDIO);
+    assert!(s.shows(words::NEW_PATCH));
+    s.click(words::DONE);
+    s.settle();
+    assert!(!s.window().settings_open);
+    assert!(!s.shows(words::NEW_PATCH));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.shows(words::NEW_PATCH), "back on the Audio Outputs page");
+}
+
+/// Ctrl+, shows Workspace Settings and never hides it: pressed with the window open, it stays
+/// open and comes in front of the workspace's other windows.
+#[test]
+fn ctrl_comma_twice_leaves_settings_open_and_in_front() {
+    let mut s = Screen::workspace();
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.window().settings_open);
+    // Another window comes over it.
+    s.menu(strings::menu::VIEW, strings::action(Action::Warnings));
+    let settings_layer = egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings))),
+    );
+    let top = |s: &Screen| {
+        s.h.ctx
+            .memory(|m| m.areas().top_layer_id(egui::Order::Middle))
+    };
+    assert_ne!(top(&s), Some(settings_layer));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.window().settings_open);
+    assert_eq!(top(&s), Some(settings_layer));
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert!(s.window().settings_open, "a second press leaves it open");
+    assert_eq!(top(&s), Some(settings_layer));
 }
 
 /// Types into a field, replacing what it holds, and ends typing with Enter.
 fn typed(s: &mut Screen, field: &str, text: &str) {
     let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
     s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+    s.key(NONE, Key::Enter);
+    s.settle();
+}
+
+/// Types a level into a crosspoint's box: a double-click on the box opens its field.
+fn on_board(s: &mut Screen, field: &str, text: &str) {
+    let at =
+        s.h.get_by_role_and_label(Role::SpinButton, field)
+            .rect()
+            .center();
+    s.double_click_at(at);
+    s.settle();
+    s.h.get_by_role_and_label(Role::TextInput, field);
     s.key_down(CTRL, Key::A, false);
     s.type_text(text);
     s.key(NONE, Key::Enter);
@@ -119,23 +241,51 @@ fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
-    let at =
-        s.h.get_by_role_and_label(Role::TextInput, words::NEW_PASSCODE)
-            .rect();
-    s.click_at(at.center(), NONE);
-    s.type_text("24680");
-    s.click(words::ADD_PASSCODE);
+    // As the Mac's, the page's only ticks are OSC control and the passcodes' rights: what the
+    // log records is chosen on the Logs page.
+    let rights = [words::RIGHT_VIEW, words::RIGHT_EDIT, words::RIGHT_CONTROL];
+    for tick in s.h.query_all_by_role(Role::CheckBox) {
+        let label = tick.accesskit_node().label().unwrap_or_default();
+        assert!(
+            label == words::OSC_ENABLED || rights.iter().any(|r| label.starts_with(r)),
+            "{label}"
+        );
+    }
+    // New Passcode adds four digits no row has, with every right.
+    s.click(words::NEW_PASSCODE);
     s.settle();
     assert_eq!(access(&s).passcodes.len(), before + 1);
-    assert!(s.shows("24680"));
-    assert_eq!(access(&s).entry("24680").unwrap().rights, OscRights::ALL);
+    let added = access(&s).passcodes[before].clone();
+    assert!(added.passcode.len() == 4 && added.passcode.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(added.rights, OscRights::ALL);
+
+    // Its code typed over keeps its place and rights; anything but four digits is said and
+    // changes nothing.
+    let field = words::row_field(words::PASSCODE, before);
+    typed(&mut s, &field, "24680");
+    assert!(s.shows(words::PASSCODE_INVALID));
+    assert_eq!(access(&s).passcodes[before].passcode, added.passcode);
+    typed(&mut s, &field, "2468");
+    assert_eq!(access(&s).passcodes[before].passcode, "2468");
+    assert_eq!(access(&s).entry("2468").unwrap().rights, OscRights::ALL);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(access(&s).passcodes[before].passcode, added.passcode);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(access(&s).passcodes[before].passcode, "2468");
 
     // Without View there is neither Edit nor Control.
-    let view = format!("{} 24680", words::RIGHT_VIEW);
+    let view = format!("{} 2468", words::RIGHT_VIEW);
     let at = s.h.get_by_role_and_label(Role::CheckBox, &view).rect();
     s.click_at(at.center(), NONE);
     s.settle();
-    assert_eq!(access(&s).entry("24680").unwrap().rights, OscRights::NONE);
+    assert_eq!(access(&s).entry("2468").unwrap().rights, OscRights::NONE);
+
+    // Delete takes the row out.
+    s.click(&words::delete_passcode("2468"));
+    s.settle();
+    assert!(access(&s).entry("2468").is_none());
 
     // A port outside 1 to 65535 is said, and the old one stays.
     let port = s.store().workspace().settings.osc_port;
@@ -160,23 +310,40 @@ fn an_osc_address_is_typed_for_an_action_and_a_bad_one_is_refused() {
     typed(&mut s, "GO", "no slash");
     assert_eq!(go(&s).as_deref(), Some("/desk/go"));
     assert!(s.shows("starts with a slash"));
-    click_nth(&mut s, words::CLEAR, 0);
+    // An emptied field clears the address.
+    let at = s.h.get_by_role_and_label(Role::TextInput, "GO").rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.key(NONE, Key::Backspace);
+    s.key(NONE, Key::Enter);
+    s.settle();
     assert_eq!(go(&s), None);
 
-    // A wait for an address would swallow the next OSC message: it ends with the page, and Esc.
+    // A wait for an address would swallow the next OSC message: it ends with the window, and Esc.
     let waiting = |s: &Screen| s.store().document.osc_capture.is_some();
     click_nth(&mut s, words::CAPTURE, 0);
     s.until("the wait", |s| waiting(s));
-    assert!(s.shows(words::WAITING_OSC));
-    s.key(CTRL, Key::Comma);
+    assert!(s.shows(words::WAITING));
+    s.click(words::DONE);
     s.until("the wait ends", |s| !waiting(s));
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_OSC_CONTROLS);
+    go_to(&mut s, words::PAGE_OSC_CONTROLS);
     click_nth(&mut s, words::CAPTURE, 0);
     s.until("the wait", |s| waiting(s));
     s.key(NONE, Key::Escape);
     s.until("the wait ends", |s| !waiting(s));
-    assert!(!s.shows(words::WAITING_OSC));
+    assert!(!s.shows(words::WAITING));
+}
+
+/// The button beside the line about OSC Access shows that page.
+#[test]
+fn the_osc_controls_page_goes_to_osc_access() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    assert!(s.shows(&words::osc_access_line()));
+    s.click(words::TO_OSC_ACCESS);
+    s.settle();
+    assert_eq!(s.window().settings_page, Page::Osc);
+    assert!(s.shows(words::OSC_ENABLED));
 }
 
 #[test]
@@ -192,8 +359,28 @@ fn a_network_destination_is_added_and_edited() {
     typed(&mut s, &words::row_field(words::COL_PORT, row), "9000");
     let patch = patches(&s)[row].clone();
     assert_eq!((patch.host.as_str(), patch.port), ("10.0.0.7", 9000));
+    // Its interface is a pop-up showing the system's choice, which it offers.
+    let interface = words::row_field(words::COL_INTERFACE, row);
+    let popup = s.h.get_by_role_and_label(Role::ComboBox, &interface);
+    let shown = popup.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(shown.as_deref(), Some(words::INTERFACE_AUTOMATIC));
+    let at = popup.rect().center();
+    s.click_at(at, NONE);
+    s.click(words::INTERFACE_AUTOMATIC);
+    s.settle();
+    assert_eq!(patches(&s)[row].interface, None);
+    // A second destination's grip dragged above the first row puts it first.
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let second = patches(&s)[row + 1].id;
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[row + 1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[0].id, second);
+    let row = patches(&s).iter().position(|p| p.id == patch.id).unwrap();
     click_nth(&mut s, words::REMOVE, row);
-    assert_eq!(patches(&s).len(), count);
+    assert_eq!(patches(&s).len(), count + 1);
 }
 
 #[test]
@@ -207,27 +394,60 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     let patches = |s: &Screen| s.store().workspace().patches.clone();
     assert_eq!(patches(&s).len(), 2);
     let new = patches(&s)[1].id;
+    // Its grip dragged above the first row puts it first, and back.
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[0].id, new);
+    s.drag(grips[0], grips[1] + egui::vec2(0.0, 8.0));
+    assert_eq!(patches(&s)[1].id, new);
 
     // Editing opens the patch editor on it: a level typed into the matrix routes cue output 1 to
     // device output 2.
-    click_nth(&mut s, words::EDIT, 1);
-    assert!(s.shows(words::PATCH_EDITOR));
+    let name = patches(&s)[1].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    assert!(s.shows(&words::patch_editor_title(&name)));
     let cell = words::crosspoint(0, 1);
-    typed(&mut s, &cell, "-6");
+    on_board(&mut s, &cell, "-6");
     let patch = patches(&s)[1].clone();
     assert_eq!(patch.id, new);
     assert_eq!(patch.crosspoint(0, 1), Some(-6.0));
-    typed(&mut s, &cell, "-");
-    assert_eq!(
-        patches(&s)[1].crosspoint(0, 1),
-        Some(openlab_core::SILENCE_DB)
-    );
+    // No route where the mapping sends none takes the pair out of the list.
+    on_board(&mut s, &cell, "-");
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), None);
 
+    // Copy Routing: the defaults take the routing back to a new patch's, in one step.
+    on_board(&mut s, &cell, "-6");
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), Some(-6.0));
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(words::COPY_DEFAULTS);
+    s.until("the defaults", |s| patches(s)[1].crosspoints.is_empty());
     // A cue output's level outside the limits is said and not sent.
     typed(&mut s, &words::output_level(0), "40");
     assert_eq!(patches(&s)[1].outputs[0].level_db, 0.0);
     typed(&mut s, &words::output_level(0), "-3");
     assert_eq!(patches(&s)[1].outputs[0].level_db, -3.0);
+    // Another patch's routing comes over with this one's names kept.
+    let main = patches(&s)[0].name.clone();
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(&words::copy_from(&main));
+    s.until("the main patch's levels", |s| {
+        patches(s)[1].outputs[0].level_db == patches(s)[0].outputs[0].level_db
+    });
+
+    // Unmute All takes off every mute in one step.
+    let mute = format!("{} {}", words::MUTE, words::device_output(0));
+    let at = s.h.get_by_label(&mute).rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    assert!(patches(&s)[1].device_output(0).mute);
+    s.click(words::UNMUTE_ALL);
+    s.settle();
+    assert!(!patches(&s)[1].device_output(0).mute);
 
     // Its cue outputs: four, the third named.
     s.click(words::TAB_CUE_OUTPUTS);
@@ -245,9 +465,11 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
     s.drop_files(&[file]);
     s.until("the length", |s| s.store().durations.len() == 1);
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_AUDIO);
+    go_to(&mut s, words::PAGE_AUDIO);
     s.until("the mappings", |s| s.window().settings.mappings.is_some());
-    click_nth(&mut s, words::EDIT, 0);
+    let first = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&first));
+    s.settle();
     let patch = s.store().workspace().patches[0].id;
     let peak = |s: &Screen| {
         let meters = &s.store().meters.outputs;
@@ -262,37 +484,60 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
     s.until("a meter", |s| {
         peak(s).is_some_and(|p| p.iter().any(|v| *v > 0.0))
     });
-    assert!(s.shows(words::PATCH_EDITOR));
+    let name = s.store().workspace().patches[0].name.clone();
+    assert!(s.shows(&words::patch_editor_title(&name)));
 }
 
 #[test]
 fn a_cue_template_gives_new_cues_its_values() {
     let mut s = settings(words::PAGE_TEMPLATES);
-    choose(&mut s, strings::kind("wait"));
-    s.click(words::CUSTOMISE);
-    s.settle();
+    // Every type of the toolbox shows whole inside the list's border, which ends 8 points above
+    // Reset Template.
+    let reset = s.at(words::TEMPLATE_RESET);
+    for kind in ["group", "audio", "video", "text", "fade", "network"] {
+        // The list's row, right of the sidebar's categories of the same names.
+        let row =
+            s.h.query_all_by_role_and_label(Role::ListItem, strings::kind(kind))
+                .map(|n| n.rect())
+                .max_by(|a, b| a.left().total_cmp(&b.left()))
+                .unwrap();
+        assert!(
+            row.bottom() <= reset.top() - 8.0 - 1.0 + 0.01,
+            "{kind} {row:?} {reset:?}"
+        );
+    }
+    choose(&mut s, strings::kind("fade"));
+    // The type starts as openLab makes it; the first edit gives it a template of its own.
+    assert!(
+        !s.store()
+            .workspace()
+            .settings
+            .cue_templates
+            .contains_key("fade")
+    );
+    typed(&mut s, &words::template_field(strings::DURATION), "7");
     assert!(
         s.store()
             .workspace()
             .settings
             .cue_templates
-            .contains_key("wait")
+            .contains_key("fade")
     );
-    typed(&mut s, words::T_DURATION, "7");
-    typed(&mut s, words::T_PRE_WAIT, "1.5");
-    let template = s.store().workspace().settings.cue_templates["wait"].clone();
+    typed(&mut s, &words::template_field(strings::PRE_WAIT), "1.5");
+    let template = s.store().workspace().settings.cue_templates["fade"].clone();
     assert_eq!(template.pre_wait, 1.5);
-    assert!(matches!(template.kind, CueKind::Wait { duration } if duration == 7.0));
+    assert!(matches!(template.kind, CueKind::Fade { duration, .. } if duration == 7.0));
 
-    // A new Wait cue starts from it.
-    s.key(CTRL, Key::Comma);
-    s.menu(strings::MENU_CUES, strings::action(Action::Add("wait")));
+    // A new Fade cue starts from it.
+    s.click(words::DONE);
+    s.settle();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("fade"));
     s.until("the cue", |s| {
         s.store().workspace().cue_lists[0].cues.len() == 1
     });
     let cue = s.store().workspace().cue_lists[0].cues[0].clone();
     assert_eq!(cue.pre_wait, 1.5);
-    assert!(matches!(cue.kind, CueKind::Wait { duration } if duration == 7.0));
+    assert!(matches!(cue.kind, CueKind::Fade { duration, .. } if duration == 7.0));
 
     // Back to openLab's own.
     s.key(CTRL, Key::Comma);
@@ -303,7 +548,7 @@ fn a_cue_template_gives_new_cues_its_values() {
             .workspace()
             .settings
             .cue_templates
-            .contains_key("wait")
+            .contains_key("fade")
     );
 }
 
@@ -311,20 +556,45 @@ fn a_cue_template_gives_new_cues_its_values() {
 fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
     let routes = s.store().workspace().routes.len();
+    // A route on no display, its size set under its row once Edit is on.
     s.click(words::NEW_ROUTE);
     s.settle();
-    assert_eq!(s.store().workspace().routes.len(), routes + 1);
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| {
+        s.store().workspace().routes.len() == routes + 1
+    });
+    let field = words::row_field(words::COL_DISPLAY, routes);
+    let display = s.h.get_by_label(&field);
+    assert_eq!(
+        display.accesskit_node().value().as_deref(),
+        Some(words::NO_DISPLAY)
+    );
+    let route = s.store().workspace().routes[routes].name.clone();
+    s.click(&words::edit_named(&route));
+    s.settle();
     typed(&mut s, &words::row_field(words::COL_WIDTH, routes), "1280");
     assert_eq!(s.store().workspace().routes[routes].width, 1280);
+    assert!(s.shows(&words::pixel_size(1280, 1080)));
 
-    s.click(words::PAGE_VIDEO);
+    // An empty stage opens in the stage editor, which holds its size and layer.
+    go_to(&mut s, words::PAGE_VIDEO);
     s.settle();
     let stages = s.store().workspace().stages.len();
-    s.click(words::NEW_STAGE);
-    s.settle();
-    assert_eq!(s.store().workspace().stages.len(), stages + 1);
-    click_nth(&mut s, words::EDIT, stages);
-    assert!(s.shows(words::STAGE_EDITOR));
+    // The pull-down names its key, and Ctrl+N on the page opens it: no new workspace.
+    let add = s.h.get_by_role_and_label(Role::ComboBox, words::NEW_STAGE);
+    let title = add.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(title.as_deref(), Some(words::NEW_STAGE_KEY));
+    s.key(CTRL, Key::N);
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.click(words::ADD_EMPTY_STAGE);
+    s.until("the stage", |s| {
+        s.store().workspace().stages.len() == stages + 1
+    });
+    let name = s.store().workspace().stages[stages].name.clone();
+    assert!(s.shows(&words::pixel_size(1920, 1080)));
+    typed(&mut s, &words::stage_field(words::COL_LAYER), "3");
+    assert_eq!(s.store().workspace().stages[stages].layer, 3);
+    assert!(s.shows(&words::stage_editor_title(&name)));
     let stage = |s: &Screen| s.store().workspace().stages[stages].clone();
     let regions = stage(&s).regions.len();
     s.click(words::NEW_REGION);
@@ -377,11 +647,11 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     typed(&mut s, "GO", "/other");
     s.picks.borrow_mut().push_back(file);
     s.click(words::IMPORT);
-    s.until("the import sheet", |s| s.shows(words::IMPORT_TITLE));
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
     // Nothing is brought in until a group is ticked.
     s.click(words::IMPORT_GO);
     s.settle();
-    assert!(s.shows(words::IMPORT_TITLE));
+    assert!(s.shows(words::IMPORT_KEYS));
     s.click(words::group(
         openlab_app::ui::settings::transfer::Group::OscControls,
     ));
@@ -403,37 +673,384 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.picks.borrow_mut().push_back(bad);
     s.click(words::IMPORT);
     s.until("the refusal", |s| s.shows(words::FILE_DAMAGED));
-    assert!(!s.shows(words::IMPORT_TITLE));
+    assert!(!s.shows(words::IMPORT_KEYS));
 }
 
 #[test]
 fn preferences_show_what_the_engine_keeps_and_change_it() {
     let mut s = Screen::workspace();
-    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
     s.until("the values", |s| {
         s.shows(words::AUTOSAVE_AFTER) && !s.shows(words::ASKING)
     });
-    typed(&mut s, words::AUTOSAVE_AFTER, "45");
-    s.until("the new value", |s| {
-        s.window()
-            .settings
-            .machine
+    let autosave = |s: &Screen| {
+        (s.h.state().preferences.state.machine)
             .as_ref()
             .and_then(|m| m.values)
             .map(|v| v.0)
-            == Some(45)
-    });
+    };
+    typed(&mut s, words::AUTOSAVE_AFTER, "45");
+    s.until("the new value", |s| autosave(s) == Some(45));
     // Out of range: said, and not sent.
     typed(&mut s, words::AUTOSAVE_AFTER, "2");
     assert!(s.shows(&words::out_of_range(5.0, 600.0)));
-    let kept = s
-        .window()
-        .settings
-        .machine
-        .as_ref()
-        .and_then(|m| m.values)
-        .map(|v| v.0);
-    assert_eq!(kept, Some(45));
+    assert_eq!(autosave(&s), Some(45));
+
+    // The Audio tab: the clock device and each device's buffer size.
+    let tab =
+        s.h.query_all_by_label(words::PREFS_AUDIO)
+            .find(|n| n.accesskit_node().role() == Role::Tab)
+            .unwrap()
+            .rect()
+            .center();
+    s.click_at(tab, NONE);
+    s.until("the devices", |s| {
+        s.shows(words::OUTPUT_DEVICE) && s.shows(words::BUFFER_NOTE)
+    });
+    assert!(s.shows(words::CLOCK_DEVICE));
+}
+
+#[test]
+fn a_groups_template_takes_its_mode_and_triggers_from_their_tabs() {
+    use openlab_app::ui::inspector::Tab;
+    let mut s = settings(words::PAGE_TEMPLATES);
+    let tab = |s: &mut Screen, tab: Tab| {
+        let at =
+            s.h.query_all_by_role_and_label(Role::Tab, strings::tab(tab))
+                .map(|n| n.rect().center())
+                .next_back()
+                .unwrap();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    let template = |s: &Screen| {
+        s.store()
+            .workspace()
+            .settings
+            .cue_templates
+            .get("group")
+            .cloned()
+    };
+    // The Group's template has Basics, Triggers and Mode, as the inspector of a group.
+    tab(&mut s, Tab::Mode);
+    let enter = strings::group_mode(openlab_core::GroupMode::StartFirstAndEnter).0;
+    s.click(enter);
+    s.settle();
+    let made = template(&s).expect("its first edit stores the template");
+    assert!(matches!(
+        made.kind,
+        CueKind::Group {
+            mode: openlab_core::GroupMode::StartFirstAndEnter,
+            ..
+        }
+    ));
+
+    tab(&mut s, Tab::Triggers);
+    s.click(strings::FADE_OTHERS);
+    s.settle();
+    typed(&mut s, strings::FADE_OTHERS_TIME, "4");
+    let made = template(&s).unwrap();
+    assert!(made.fade_and_stop_others.enabled);
+    assert_eq!(made.fade_and_stop_others.duration, 4.0);
+
+    // A new Group starts from it.
+    s.click(words::DONE);
+    s.settle();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("group"));
+    s.until("the cue", |s| {
+        !s.store().workspace().cue_lists[0].cues.is_empty()
+    });
+    let cue = s.store().workspace().cue_lists[0].cues[0].clone();
+    assert_eq!(cue.fade_and_stop_others.duration, 4.0);
+    assert!(matches!(
+        cue.kind,
+        CueKind::Group {
+            mode: openlab_core::GroupMode::StartFirstAndEnter,
+            ..
+        }
+    ));
+}
+
+/// A type's template keeps no hotkey (a new cue starts without one): on its Triggers tab the
+/// hotkey's tick and field are off, and a press there waits for no key.
+#[test]
+fn a_templates_hotkey_cannot_be_set() {
+    use openlab_app::ui::inspector::Tab;
+    let mut s = settings(words::PAGE_TEMPLATES);
+    let at =
+        s.h.query_all_by_role_and_label(Role::Tab, strings::tab(Tab::Triggers))
+            .map(|n| n.rect().center())
+            .next_back()
+            .unwrap();
+    s.click_at(at, NONE);
+    s.settle();
+    let field = s.h.get_by_role_and_label(Role::Button, strings::HOTKEY_SET);
+    assert!(field.accesskit_node().is_disabled());
+    let at = field.rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    assert!(!s.shows(strings::HOTKEY_PRESS), "no key is waited for");
+    let tick =
+        s.h.get_by_role_and_label(Role::CheckBox, strings::HOTKEY_ON);
+    assert!(tick.accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_open_cue_box_is_ticked_first_then_takes_a_number_and_unticking_keeps_the_cue() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let open = |s: &Screen| {
+        let set = &s.store().workspace().settings;
+        (set.open_cue_on, set.open_cue)
+    };
+    let field_on = |s: &Screen| {
+        !s.h.get_by_role_and_label(Role::TextInput, words::OPEN_CUE_NUMBER)
+            .accesskit_node()
+            .is_disabled()
+    };
+    let tick = |s: &mut Screen| {
+        let at =
+            s.h.get_by_role_and_label(Role::CheckBox, words::OPEN_CUE_NUMBER)
+                .rect()
+                .center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    // Nothing named yet: the box can be ticked, the number field waits shut.
+    assert!(!field_on(&s));
+    tick(&mut s);
+    // The tick opens the field with the keys in it, and stores nothing yet.
+    assert!(field_on(&s));
+    assert_eq!(open(&s), (false, None));
+    s.type_text("1");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(open(&s), (true, Some(cue_id(1))));
+    // Unticked, the cue is kept and the field shut; ticked again, that cue runs again.
+    tick(&mut s);
+    assert_eq!(open(&s), (false, Some(cue_id(1))));
+    assert!(!field_on(&s));
+    tick(&mut s);
+    assert_eq!(open(&s), (true, Some(cue_id(1))));
+
+    // The close cue's box ticked and left with no number given: not kept, and said so.
+    let at =
+        s.h.get_by_role_and_label(Role::CheckBox, words::CLOSE_CUE_NUMBER)
+            .rect()
+            .center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(s.shows(words::START_CUE_EMPTY));
+    assert!(!s.store().workspace().settings.close_cue_on);
+}
+
+/// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.
+fn saved_with_open_cue(s: &mut Screen, file: &std::path::Path) {
+    s.add_waits(&[30.0]);
+    let key = s.window().key;
+    let setting = openlab_core::WorkspaceSetting::OpenCue {
+        on: true,
+        cue: Some(cue_id(1)),
+    };
+    let set = Command::SetWorkspaceSetting { setting };
+    s.h.state_mut().client.edit(key, set, None);
+    s.settle();
+    s.picks.borrow_mut().push_back(file.to_owned());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+}
+
+fn open_cue_state(s: &Screen) -> WireCueState {
+    s.store().state(cue_id(1)).state
+}
+
+/// Closes the workspace, stopping its cues if asked.
+fn close_playing(s: &mut Screen) {
+    s.key(CTRL, Key::W);
+    if s.shows(strings::STOP_AND_CLOSE) {
+        s.click(strings::STOP_AND_CLOSE);
+    }
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+}
+
+#[test]
+fn a_workspaces_open_cue_starts_as_it_opens_unless_ctrl_and_alt_are_held() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("open cue.openlab");
+    saved_with_open_cue(&mut s, &file);
+
+    s.open_recent("open cue");
+    s.until("the open cue plays", |s| {
+        !s.h.state().windows().is_empty() && open_cue_state(s) == WireCueState::Running
+    });
+    close_playing(&mut s);
+
+    // Ctrl and Alt held as it is opened: the cue stays, and the footer says why.
+    let held = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Modifiers::NONE
+    };
+    s.h.event(egui::Event::ModifiersChanged(held));
+    s.frame();
+    s.hand_over(vec![file]);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    s.h.event(egui::Event::ModifiersChanged(NONE));
+    s.until("the notice", |s| {
+        notices(s).contains(&strings::open_cue_skipped("1"))
+    });
+    s.settle();
+    assert_eq!(open_cue_state(&s), WireCueState::Idle);
+}
+
+#[test]
+fn asked_first_the_open_cue_runs_only_when_run_is_chosen() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(words::ASK_OPEN_CUE));
+    s.click(words::ASK_OPEN_CUE);
+    assert!(openlab_app::prefs::Prefs::load(s.dir.path()).ask_open_cue());
+    s.h.state_mut().preferences.open = false;
+    s.frame();
+    let file = s.dir.path().join("asked.openlab");
+    saved_with_open_cue(&mut s, &file);
+
+    s.open_recent("asked");
+    let title = strings::open_cue_title("1", "asked");
+    s.until("the question", |s| s.shows(&title));
+    // Don't Run is the default: Return starts nothing.
+    s.key(NONE, Key::Enter);
+    assert!(!s.shows(&title));
+    assert_eq!(open_cue_state(&s), WireCueState::Idle);
+    close_playing(&mut s);
+
+    s.open_recent("asked");
+    s.until("the question", |s| s.shows(&title));
+    s.click(strings::OPEN_CUE_RUN);
+    s.until("the open cue plays", |s| {
+        open_cue_state(s) == WireCueState::Running
+    });
+}
+
+#[test]
+fn a_disarmed_open_cue_is_not_started_and_the_footer_says_so() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("disarmed.openlab");
+    s.add_waits(&[30.0]);
+    let key = s.window().key;
+    let disarm = CueProperty::Armed { value: false };
+    let disarm = Command::SetCueProperty {
+        id: cue_id(1),
+        property: disarm,
+    };
+    s.h.state_mut().client.edit(key, disarm, None);
+    s.settle();
+    // Cue 1 now is the disarmed one; the second wait made by the helper is cue 2.
+    saved_with_open_cue(&mut s, &file);
+    s.open_recent("disarmed");
+    s.until("the notice", |s| {
+        !s.h.state().windows().is_empty() && notices(s).contains(&strings::open_cue_disarmed("1"))
+    });
+    assert_eq!(open_cue_state(&s), WireCueState::Idle);
+}
+
+#[test]
+fn at_launch_the_last_workspaces_reopen_or_a_new_blank_one_opens() {
+    let shows = tempfile::tempdir().unwrap();
+    let file = shows.path().join("last.openlab");
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    // Chosen in Preferences, kept on this computer with the workspaces open.
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(words::AT_LAUNCH));
+    let popup = s.h.get_by_role_and_label(Role::ComboBox, words::AT_LAUNCH);
+    let popup = popup.rect().center();
+    s.click_at(popup, NONE);
+    s.click(words::launch(openlab_app::prefs::Launch::Restore));
+    s.settle();
+    let shown = s.h.get_by_role_and_label(Role::ComboBox, words::AT_LAUNCH);
+    let shown = shown.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(
+        shown.as_deref(),
+        Some(words::launch(openlab_app::prefs::Launch::Restore))
+    );
+    let kept = openlab_app::prefs::Prefs::load(s.dir.path());
+    assert_eq!(kept.launch(), openlab_app::prefs::Launch::Restore);
+    assert_eq!(kept.open_files(), [file.to_str().unwrap()]);
+    s.menu(strings::menu::FILE, strings::menu::EXIT);
+    s.until("the app has ended", |s| s.h.state().has_ended());
+    drop(s);
+
+    // The next start reopens them; one that is gone is said in the footer, never a dialog.
+    let dir = tempfile::tempdir().unwrap();
+    let gone = shows.path().join("gone.openlab");
+    let mut prefs = openlab_app::prefs::Prefs::load(dir.path());
+    prefs.set_launch(openlab_app::prefs::Launch::Restore);
+    let files = [&gone, &file].map(|f| f.to_str().unwrap().to_owned());
+    prefs.set_open_files(files.to_vec());
+    let mut s = Screen::with(common::Look::default(), dir);
+    s.until("it is open again", |s| !s.h.state().windows().is_empty());
+    assert_eq!(s.store().document.path.as_deref(), file.to_str());
+    assert_eq!(s.row_names(), ["1 \u{b7} cue 1"]);
+    s.until("the footer says what was not", |s| {
+        notices(s)
+            .iter()
+            .any(|n| n.starts_with("gone was not reopened"))
+    });
+    assert!(s.h.state().question().is_none());
+    drop(s);
+
+    // A new blank workspace instead.
+    let dir = tempfile::tempdir().unwrap();
+    let mut prefs = openlab_app::prefs::Prefs::load(dir.path());
+    prefs.set_launch(openlab_app::prefs::Launch::NewBlank);
+    let mut s = Screen::with(common::Look::default(), dir);
+    s.until("a new workspace", |s| s.h.state().windows().len() == 1);
+    assert_eq!(s.store().document.path, None);
+    assert!(s.row_names().is_empty());
+}
+
+/// Preferences are the computer's, not a workspace's: asked for from a second workspace window,
+/// the one Preferences window comes to the front and no second one opens.
+#[test]
+fn preferences_opened_from_two_workspaces_is_one_window() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the values", |s| s.shows(words::AUTOSAVE_AFTER));
+    s.key(CTRL, Key::N);
+    s.until("the second workspace", |s| s.h.state().windows().len() == 2);
+    s.settle();
+    // The second window's File menu, then its Preferences.
+    let file =
+        s.h.query_all_by_label(strings::menu::FILE)
+            .nth(1)
+            .expect("the second window's menu")
+            .rect()
+            .center();
+    s.click_at(file, NONE);
+    let item =
+        s.h.query_all_by_label_contains(strings::menu::PREFERENCES)
+            .last()
+            .expect("its Preferences item")
+            .rect()
+            .center();
+    s.click_at(item, NONE);
+    s.settle();
+    assert!(s.h.state().preferences.open);
+    let windows =
+        s.h.query_all_by_label(words::PREFERENCES)
+            .filter(|n| n.accesskit_node().role() == Role::Window)
+            .count();
+    assert_eq!(windows, 1);
 }
 
 #[test]
@@ -462,13 +1079,11 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             .iter()
             .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
     });
-    s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
+    s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
     assert!(s.shows(&words::missing_count(1)));
     s.picks.borrow_mut().push_back(found.clone());
-    s.click(words::SEARCH_FOLDER);
-    s.until("the search", |s| {
-        s.shows(words::RELINK) && !s.shows(words::SEARCHING)
-    });
+    s.click(strings::MISSING_CHOOSE);
+    s.until("the search", |s| s.shows(&strings::missing_found(1, 1)));
     s.click(words::RELINK);
     s.settle();
     let media = s
@@ -482,28 +1097,82 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
         .to_owned();
     assert!(media.ends_with("found/gone.wav"), "{media}");
     s.until("the file found", |s| s.store().problems(id).is_empty());
+    // Close puts the window away, as the Mac's.
+    s.click(strings::MISSING_CLOSE);
+    assert!(!s.shows(strings::MISSING_CHOOSE));
 }
 
 #[test]
-fn the_pre_show_check_lists_what_is_wrong() {
+fn a_file_found_twice_asks_which_one_and_relinks_the_one_chosen() {
     let mut s = Screen::workspace();
-    s.menu(words::MENU_TOOLS, strings::action(Action::PreshowCheck));
-    s.until("the report", |s| {
-        s.window().settings.preshow.clone().flatten().is_some()
-    });
-    let report = s.window().settings.preshow.clone().flatten().unwrap();
-    if report.ok {
-        assert!(s.shows(words::PRESHOW_OK));
-    } else {
-        assert!(s.shows(&words::preshow_total(report.summary.total)));
+    let found = s.dir.path().join("found");
+    for sub in ["a", "b"] {
+        std::fs::create_dir_all(found.join(sub)).unwrap();
+        wav(&found.join(sub).join("gone.wav"), 2.0);
     }
+    let missing = s.dir.path().join("elsewhere").join("gone.wav");
+    let here = s.dir.path().join("here.wav");
+    wav(&here, 2.0);
+    s.drop_files(&[here]);
+    s.until("the cue", |s| s.store().durations.len() == 1);
+    let key = s.window().key;
+    let id = s.window().rows.all()[0].cue;
+    let set = Command::SetCueProperty {
+        id,
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(missing.to_str().unwrap())),
+        },
+    };
+    s.h.state_mut().client.edit(key, set, None);
+    s.until("the missing file", |s| {
+        s.store()
+            .problems(id)
+            .iter()
+            .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
+    });
+    s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
+    s.picks.borrow_mut().push_back(found.clone());
+    s.click(strings::MISSING_CHOOSE);
+    // The sheet comes up on its own, listing both from the searched folder down.
+    s.until("the sheet", |s| s.shows(words::FOUND_USE));
+    assert!(s.shows(&format!("a{}gone.wav", std::path::MAIN_SEPARATOR)));
+    assert!(s.shows(&format!("b{}gone.wav", std::path::MAIN_SEPARATOR)));
+    // Skip leaves the cue unticked, with its row saying how many were found.
+    s.click(words::FOUND_SKIP);
+    s.settle();
+    assert!(!s.shows(words::FOUND_USE));
+    assert!(s.shows(&words::found_several(2)));
+    // The cue's own inspector has a Choose button too: this one is the small one in the row.
+    let pick =
+        s.h.query_all_by_label(words::FOUND_PICK)
+            .map(|n| n.rect())
+            .min_by(|a, b| a.height().total_cmp(&b.height()))
+            .unwrap();
+    s.click_at(pick.center(), Modifiers::NONE);
+    s.until("the sheet again", |s| s.shows(words::FOUND_USE));
+    s.click(&format!("b{}gone.wav", std::path::MAIN_SEPARATOR));
+    s.click(words::FOUND_USE);
+    s.settle();
+    assert!(s.shows(words::FOUND_CHANGE));
+    s.click(words::RELINK);
+    s.settle();
+    let media = s
+        .store()
+        .cue(id)
+        .unwrap()
+        .kind
+        .media()
+        .unwrap()
+        .as_str()
+        .to_owned();
+    assert!(media.ends_with("found/b/gone.wav"), "{media}");
 }
 
 #[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
     for kind in ["network", "timecode"] {
-        s.menu(strings::MENU_CUES, strings::action(Action::Add(kind)));
+        s.menu(strings::menu::CUES, &strings::menu::new_cue(kind));
         s.settle();
     }
     let cues = &s.store().workspace().cue_lists[0].cues;
@@ -517,7 +1186,7 @@ fn output_overrides_stop_network_cues_sending_until_switched_back() {
     };
     assert_eq!(marked(&s), 0);
     assert!(!s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
-    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     let status = |s: &Screen| {
         s.store()
             .status
@@ -559,18 +1228,37 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
         .join("../../fixtures/qlab-synthetic/outputs-and-notes.qlab5");
     s.picks.borrow_mut().push_back(file);
     s.click(words::LAUNCH_QLAB);
-    s.until("the choices", |s| s.shows(words::QLAB_TITLE));
-    s.click(words::QLAB_OPEN);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    s.click(words::QLAB_CREATE);
     s.until("the workspace", |s| !s.h.state().windows().is_empty());
     assert!(s.store().document.path.is_none());
+    // The notes come with it: the counts and a row a note; Save Notes writes them as text and
+    // leaves the sheet up, Done puts it away.
+    s.until("the notes", |s| {
+        s.shows(&words::qlab_notes_title("outputs-and-notes.qlab5"))
+    });
+    assert!(s.shows(&words::qlab_notes_deleted(0)));
+    let saved = s.dir.path().join("notes.txt");
+    s.picks.borrow_mut().push_back(saved.clone());
+    s.click(words::QLAB_NOTES_SAVE);
+    s.until("the notes are written", |_| saved.exists());
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(text.starts_with("Converted from outputs-and-notes.qlab5\n\nConverted: "));
+    assert!(s.shows(words::QLAB_NOTES_DONE));
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+    assert!(!s.shows(words::QLAB_NOTES_DONE));
 }
 
 #[test]
 fn copy_media_says_why_a_never_saved_workspace_cannot() {
     let mut s = Screen::workspace();
-    s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
+    s.menu_path(&[
+        strings::menu::FILE,
+        strings::menu::SHOW_FILES,
+        strings::menu::COPY_MEDIA,
+    ]);
     s.until("the refusal", |s| s.window().settings.problem.is_some());
-    assert!(s.shows(words::COPY_TITLE));
 }
 
 #[test]
@@ -595,11 +1283,14 @@ fn copy_media_brings_a_file_from_outside_the_show_folder_in_and_points_the_cue_a
     s.key(CTRL | Modifiers::SHIFT, Key::S);
     s.until("the save", |s| s.store().document.path.is_some());
 
-    s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
+    s.menu_path(&[
+        strings::menu::FILE,
+        strings::menu::SHOW_FILES,
+        strings::menu::COPY_MEDIA,
+    ]);
     s.until("the report", |s| {
         s.store().copied.as_ref().is_some_and(|r| r.copied == 1)
     });
-    assert!(s.shows(&words::copy_report(1, 0, 0)));
     assert!(s.window().settings.problem.is_none());
     // The cue now names a file inside the folder, whose bytes are the original's.
     let now = media(&s);
@@ -656,7 +1347,7 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
 
     // Esc panics and closes the bar; Show Mode keeps it shut.
     let at =
-        s.h.get_by_role_and_label(Role::TextInput, strings::FIND_LABEL)
+        s.h.get_by_role_and_label(Role::SearchInput, strings::FIND_LABEL)
             .rect();
     s.click_at(at.center(), NONE);
     s.key(NONE, Key::Escape);
@@ -750,8 +1441,7 @@ fn settings_after_plug(devices: &[(&str, bool)], page: &str) -> Screen {
         s.plug(name, *output);
     }
     s.key(CTRL, Key::Comma);
-    s.click(page);
-    s.settle();
+    go_to(&mut s, page);
     s
 }
 
@@ -770,7 +1460,7 @@ fn midi_new_workspace_gets_patches() {
         ]
     );
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_MIDI_OUTPUTS);
+    go_to(&mut s, words::PAGE_MIDI_OUTPUTS);
     s.settle();
     assert_eq!(popup_text(&s, "Output device 2"), "Out B");
 }
@@ -788,7 +1478,20 @@ fn midi_patch_edits() {
     // Each takes an output no patch has.
     let names = |s: &Screen| midi_patches(s).into_iter().map(|p| p.0).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Out A", "Out B"]);
-    click_nth(&mut s, words::MOVE_UP, 1);
+    // The second row's grip, dragged over the first row, puts it first.
+    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    assert_eq!(names(&s), ["Out B", "Out A"]);
+    // Let go where it was, nothing moves.
+    let grip =
+        s.h.query_all_by_label(words::GRIP)
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+    s.drag(grip, grip + egui::vec2(0.0, 2.0));
     assert_eq!(names(&s), ["Out B", "Out A"]);
     // A patch a MIDI cue sends through stays, and the refusal names the cue.
     let first = s.store().workspace().midi_patches[0].id;
@@ -994,7 +1697,7 @@ fn midi_pages_are_locked_in_show_mode() {
     s.key(CTRL | Modifiers::SHIFT, Key::CloseBracket);
     assert!(s.h.state().client.docs()[0].show_mode());
     s.key(CTRL, Key::Comma);
-    s.click(words::PAGE_MIDI_CONTROLS);
+    go_to(&mut s, words::PAGE_MIDI_CONTROLS);
     s.settle();
     let before = midi_controls(&s);
     s.click(words::MIDI_MSC);
@@ -1004,10 +1707,10 @@ fn midi_pages_are_locked_in_show_mode() {
             .rect();
     s.click_at(at.center(), NONE);
     s.type_text("5");
-    s.key(NONE, Key::Enter);
+    s.key(NONE, Key::Tab);
     s.settle();
     assert_eq!(midi_controls(&s), before);
-    s.click(words::PAGE_MIDI_OUTPUTS);
+    go_to(&mut s, words::PAGE_MIDI_OUTPUTS);
     s.settle();
     let patches = midi_patches(&s);
     s.click(words::NEW_MIDI_PATCH);
@@ -1033,10 +1736,10 @@ fn midi_capture_a_control_row() {
     assert_eq!(row.byte1, openlab_core::ByteMatch::Is(64));
     assert_eq!(row.byte2, openlab_core::ByteMatch::Is(100));
     assert!(s.window().midi_wait.is_none());
-    // A second click on Capture cancels with no change.
+    // A second click on the button, which says it waits, cancels with no change.
     capture(&mut s);
     assert!(s.window().midi_wait.is_some());
-    capture(&mut s);
+    click_nth(&mut s, words::WAITING, 0);
     assert!(s.window().midi_wait.is_none());
     s.play(KEYS, &[0x92, 65, 90]);
     assert_eq!(midi_controls(&s).controls, [row]);
@@ -1046,7 +1749,8 @@ fn midi_capture_a_control_row() {
 fn midi_log_rows() {
     let mut s = Screen::workspace();
     s.plug(KEYS, false);
-    s.menu(strings::MENU_VIEW, strings::action(Action::Log));
+    s.menu(strings::menu::WINDOW, strings::menu::STATUS);
+    s.click(strings::STATUS_LOGS);
     // Nothing is logged while the box is off.
     s.play(KEYS, &[0x90, 60, 64]);
     quiet(&mut s);
@@ -1100,7 +1804,8 @@ fn midi_overrides() {
     s.click(words::NEW_MIDI_PATCH);
     s.settle();
     let patch = s.store().workspace().midi_patches[0].id;
-    s.key(CTRL, Key::Comma);
+    s.click(words::DONE);
+    s.settle();
     assert!(!s.window().settings_open);
     let note = CueKind::Midi {
         patch: Some(patch),
@@ -1130,7 +1835,7 @@ fn midi_overrides() {
     s.settle();
     let revision = s.store().revision();
 
-    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| {
         m.voice_output_disabled
     });
@@ -1180,4 +1885,152 @@ fn midi_overrides() {
 
 fn common_set(n: u128, property: CueProperty) -> Command {
     openlab_app::cues::set(cue_id(n), property)
+}
+
+const CTRL_SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..CTRL
+};
+
+/// The Warnings page's row whose words hold `words`, by its place.
+fn warning_row(s: &Screen, words: &str) -> Option<eframe::egui::Rect> {
+    s.h.query_all_by_label_contains(words)
+        .find(|n| n.accesskit_node().role() == Role::Row)
+        .map(|n| n.rect())
+}
+
+/// A cue with no file is listed on the status window's Warnings page, which Workspace Status
+/// opens; choosing the row selects the cue; Hide takes it off the list until Show hidden.
+#[test]
+fn workspace_status_lists_a_broken_cue_and_hides_it() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("audio"));
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
+    s.until("two cues", |s| {
+        s.store().workspace().cue_lists[0].cues.len() == 2
+    });
+    let audio = s.store().workspace().cue_lists[0].cues[0].clone();
+    let audio_title = openlab_app::cues::title(s.store(), &audio);
+    s.key(CTRL_SHIFT, Key::W);
+    s.until("the status window", |s| s.window().warnings_open);
+    assert!(s.shows("Workspace Status: "));
+    assert!(s.shows(strings::WARNINGS_ONE));
+    let no_file = "No file is chosen";
+    let row = warning_row(&s, no_file).expect("the broken cue's row");
+    assert_ne!(s.selected(), std::slice::from_ref(&audio_title));
+    s.click_at(row.center(), NONE);
+    s.settle();
+    assert_eq!(s.selected(), [audio_title]);
+    // View > Warnings with the window open keeps it open, on its Warnings page.
+    s.key(CTRL, Key::B);
+    s.settle();
+    assert!(s.window().warnings_open);
+
+    s.click(strings::WARNINGS_HIDE);
+    s.settle();
+    assert!(s.shows("1 warning (1 hidden)"));
+    assert!(warning_row(&s, no_file).is_none());
+    s.click(strings::WARNINGS_SHOW_HIDDEN);
+    s.settle();
+    assert!(warning_row(&s, no_file).is_some());
+}
+
+/// A GO on a broken cue is refused by the engine: the Warnings page tells it on that cue's own
+/// row, under the words of its problem, not as a row of its own.
+#[test]
+fn the_warnings_page_tells_a_refusal_on_the_broken_cues_row() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("audio"));
+    s.until("a cue", |s| {
+        s.store().workspace().cue_lists[0].cues.len() == 1
+    });
+    s.key(CTRL_SHIFT, Key::W);
+    s.until("the status window", |s| s.window().warnings_open);
+    s.key(NONE, Key::Space);
+    s.until("a refusal", |s| {
+        s.store()
+            .runtime_warnings
+            .iter()
+            .any(|w| matches!(w, openlab_core::protocol::WireWarning::CueBroken { .. }))
+    });
+    s.settle();
+    let rows = openlab_app::ui::warnings::rows(s.store());
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].broken);
+    assert!(rows[0].detail.starts_with("No file is chosen yet."));
+    assert!(rows[0].detail.ends_with(&strings::problems::refused(1)));
+    assert!(s.shows(strings::WARNINGS_ONE));
+    assert!(warning_row(&s, "It was asked to start while it had a problem").is_some());
+}
+
+/// The Logs page lists the engine's records; a search that matches none says so, and Empty
+/// Log empties the page.
+#[test]
+fn the_logs_page_searches_and_empties() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
+    s.key(CTRL_SHIFT, Key::W);
+    s.click(strings::STATUS_LOGS);
+    s.until("a record", |s| !s.store().log.is_empty());
+    s.settle();
+    assert!(!s.shows(strings::LOG_EMPTY));
+    assert!(!s.shows(strings::LOG_EMPTY_FILTERED));
+    s.click(strings::LOG_SEARCH);
+    s.type_text("no record says this");
+    s.settle();
+    assert!(s.shows(strings::LOG_EMPTY_FILTERED));
+    for _ in 0.."no record says this".len() {
+        s.key(NONE, Key::Backspace);
+    }
+    s.settle();
+    assert!(!s.shows(strings::LOG_EMPTY_FILTERED));
+    s.click(strings::LOG_CLEAR);
+    s.settle();
+    assert!(s.shows(strings::LOG_EMPTY));
+    // The engine's records are kept: only the page was emptied.
+    assert!(!s.store().log.is_empty());
+}
+
+/// The Info page names the workspace, its id with Copy, and says it has no file yet.
+#[test]
+fn the_info_page_shows_and_copies_the_workspace_id() {
+    let mut s = Screen::workspace();
+    s.key(CTRL_SHIFT, Key::W);
+    s.click(strings::STATUS_INFO);
+    s.settle();
+    let id = s.store().workspace().id.to_string().to_uppercase();
+    assert!(s.shows(&format!("{} {id}", strings::STATUS_ID)));
+    assert!(s.shows(&format!(
+        "{} {}",
+        strings::STATUS_FILE,
+        strings::STATUS_NOT_SAVED
+    )));
+    // One event a frame: the harness keeps only the last event's output, where the copy is.
+    let at = s.at(strings::STATUS_COPY).center();
+    s.h.event(eframe::egui::Event::PointerMoved(at));
+    s.frame();
+    for pressed in [true, false] {
+        s.h.event(eframe::egui::Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    assert_eq!(s.clipboard, id);
+}
+
+/// About openLab opens a window with the app's name, version and licence; Esc closes it.
+#[test]
+fn about_opens_from_the_tools_menu_and_esc_closes_it() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::HELP, strings::menu::ABOUT);
+    s.until("the About window", |s| s.window().about_open);
+    assert!(s.shows(strings::ABOUT_DESCRIPTION));
+    assert!(s.shows(&strings::about_version(env!("CARGO_PKG_VERSION"))));
+    assert!(s.shows(strings::ABOUT_LICENCE));
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert!(!s.window().about_open);
 }

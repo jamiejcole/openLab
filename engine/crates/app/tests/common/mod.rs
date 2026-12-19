@@ -203,6 +203,11 @@ pub struct Screen {
     handed: mpsc::Sender<Vec<PathBuf>>,
     /// The clipboard, as the system keeps it.
     pub clipboard: String,
+    /// The size the screen is kept at: the app asks the system for other sizes as its window
+    /// changes from the launcher to a workspace, which a picture of it must not follow.
+    size: egui::Vec2,
+    /// What the app asked the system's first window to do, in order.
+    pub commands: Vec<egui::ViewportCommand>,
     /// Frames of device time asked for by every advance so far: a stepped engine renders only
     /// those, so its show time must have reached them.
     asked: u64,
@@ -213,6 +218,8 @@ pub struct Look {
     pub theme: Theme,
     /// Draw with the graphics processor, for pictures of the window.
     pub pictures: bool,
+    /// Pixels per point, as a display's scale: 2 draws as a Retina or 200% screen does.
+    pub scale: f32,
 }
 
 impl Default for Look {
@@ -221,6 +228,7 @@ impl Default for Look {
             size: [1280.0, 800.0],
             theme: Theme::Dark,
             pictures: false,
+            scale: 1.0,
         }
     }
 }
@@ -253,11 +261,13 @@ impl Screen {
         let (handed, from_others) = mpsc::channel();
         let mut builder = Harness::builder()
             .with_size(look.size)
+            .with_pixels_per_point(look.scale)
             .with_theme(look.theme)
             .with_step_dt(1.0 / 60.0)
             .with_os(egui::os::OperatingSystem::Windows);
         if look.pictures {
-            builder = builder.wgpu();
+            // No pointer in a picture: the Mac's pictures of its window have none.
+            builder = builder.wgpu().with_render_cursor(false);
         }
         let prefs = Prefs::load(dir.path());
         let chosen = picks.clone();
@@ -281,6 +291,8 @@ impl Screen {
             woken,
             handed,
             clipboard: String::new(),
+            size: egui::vec2(look.size[0], look.size[1]),
+            commands: Vec::new(),
             asked: 0,
         };
         screen.until("the engine answers", |s| s.h.state().client.is_connected());
@@ -290,6 +302,20 @@ impl Screen {
     /// One frame, with what the system does for the app after it.
     pub fn frame(&mut self) {
         self.h.step();
+        let asked: Vec<egui::ViewportCommand> = self
+            .h
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|out| out.commands.clone())
+            .unwrap_or_default();
+        if asked
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::InnerSize(_)))
+        {
+            self.h.set_size(self.size);
+        }
+        self.commands.extend(asked);
         for command in &self.h.output().platform_output.commands {
             if let OutputCommand::CopyText(text) = command {
                 self.clipboard.clone_from(text);
@@ -564,19 +590,57 @@ impl Screen {
 
     pub fn click_at(&mut self, at: Pos2, modifiers: Modifiers) {
         self.h.event(Event::PointerMoved(at));
+        self.frame();
         for pressed in [true, false] {
-            self.h.event_modifiers(
-                Event::PointerButton {
-                    pos: at,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers,
-                },
+            let button = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
                 modifiers,
-            );
+            };
+            self.send(button, modifiers);
         }
         self.frame();
         self.frame();
+    }
+
+    /// An event with the modifiers held for it, one frame for each of the harness's steps (the
+    /// modifiers going down, the event, the modifiers going up), so that what the app asks of
+    /// the system in the frame of the event is taken.
+    fn send(&mut self, event: Event, modifiers: Modifiers) {
+        let held = modifiers != Modifiers::NONE;
+        if held {
+            self.h.event(Event::ModifiersChanged(modifiers));
+            self.frame();
+        }
+        self.h.event(event);
+        self.frame();
+        if held {
+            self.h.event(Event::ModifiersChanged(Modifiers::default()));
+            self.frame();
+        }
+    }
+
+    /// A press and release of the secondary button: a row's menu comes up.
+    pub fn right_click_at(&mut self, at: Pos2) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        for pressed in [true, false] {
+            self.h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.frame();
+        }
+        self.frame();
+    }
+
+    /// Opens a recent workspace in the launcher, by its name: a double click.
+    pub fn open_recent(&mut self, name: &str) {
+        let at = self.at(name).center();
+        self.double_click_at(at);
     }
 
     pub fn double_click_at(&mut self, at: Pos2) {
@@ -602,30 +666,39 @@ impl Screen {
     /// Presses and lets go of a key, with the text the system makes of it.
     pub fn key(&mut self, modifiers: Modifiers, key: Key) {
         self.key_down(modifiers, key, false);
-        self.h.key_up_modifiers(modifiers, key);
+        self.key_up(modifiers, key);
         self.frame();
         self.settle();
     }
 
     pub fn key_down(&mut self, modifiers: Modifiers, key: Key, repeat: bool) {
-        self.h.event_modifiers(
-            Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat,
-                modifiers,
-            },
+        let event = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
             modifiers,
-        );
+        };
+        self.send(event, modifiers);
         self.frame();
     }
 
     /// As [`Screen::key`], without waiting for the engine to answer what the key sent.
     pub fn key_unanswered(&mut self, modifiers: Modifiers, key: Key) {
         self.key_down(modifiers, key, false);
-        self.h.key_up_modifiers(modifiers, key);
+        self.key_up(modifiers, key);
         self.frame();
+    }
+
+    fn key_up(&mut self, modifiers: Modifiers, key: Key) {
+        let event = Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        self.send(event, modifiers);
     }
 
     /// Stops the engine's process until the guard goes, as an engine too busy to answer looks to
@@ -705,14 +778,23 @@ impl Screen {
 
     /// Chooses a menu's command with the pointer.
     pub fn menu(&mut self, menu: &str, item: &str) {
+        self.menu_path(&[menu, item]);
+    }
+
+    /// Chooses a command in a menu's submenus: each name is clicked in turn, the first being the
+    /// menu itself.
+    pub fn menu_path(&mut self, path: &[&str]) {
+        let (menu, items) = path.split_first().expect("a menu");
         self.click(menu);
-        let at = {
-            let mut found = self.h.query_all_by_label_contains(item);
-            let node = found.next();
-            node.unwrap_or_else(|| panic!("{menu} has no {item}"))
-                .rect()
-        };
-        self.click_at(at.center(), Modifiers::NONE);
+        for item in items {
+            let at = {
+                let mut found = self.h.query_all_by_label_contains(item);
+                let node = found.next();
+                node.unwrap_or_else(|| panic!("{menu} has no {item}"))
+                    .rect()
+            };
+            self.click_at(at.center(), Modifiers::NONE);
+        }
         self.settle();
     }
 

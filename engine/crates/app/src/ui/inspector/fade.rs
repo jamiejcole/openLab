@@ -4,16 +4,19 @@
 //! the left; the graphs of a level going up and of one going down on the right, with a lock
 //! between them that mirrors an edit of either onto the other.
 
-use eframe::egui::{self, RichText, Ui, vec2};
+use eframe::egui::{self, Ui, vec2};
 use openlab_core::{
     AudioDomain, CURVE_PARAMETER_RANGE, Command, Cue, CueKind, CurveShape, CurveType, FadeCueCurve,
 };
 
-use super::{Chosen, change, label, pick, short, tick, typed};
+use super::{Chosen, change, pick, popup_width, short, tick, typed};
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::strings;
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::curve::{self, Graph, Phase};
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::Look;
 use crate::ui::window::View;
 
 const SIDE: f32 = 170.0;
@@ -66,33 +69,29 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
     let height = ui.available_height();
     ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(vec2(SIDE, height), column, |ui| {
             ui.set_width(SIDE);
             ui.spacing_mut().item_spacing.y = 10.0;
-            ui.add_enabled_ui(free, |ui| side(ui, view, chosen, &now));
+            ui.add_enabled_ui(free, |ui| side(ui, view, chosen, &now, height));
         });
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         let room = ui.available_width();
         let gutter = 18.0;
         let width = ((room - gutter - 8.0) / 2.0).max(60.0);
-        let size = vec2(width, (height - 4.0).max(60.0));
+        let size = vec2(width, height.max(60.0));
         let duration = match chosen.first().kind {
             CueKind::Fade { duration, .. } => duration,
             _ => 0.0,
         };
         let mirrors = !view.win.inspector.curves_apart;
         let (rising_rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.add_space(4.0);
         let (gutter_rect, _) = ui.allocate_exact_size(vec2(gutter, size.y), egui::Sense::hover());
+        ui.add_space(4.0);
         let (falling_rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let lock = egui::Rect::from_center_size(gutter_rect.center(), vec2(gutter, gutter));
-        let response = ui.put(
-            lock,
-            egui::Button::selectable(mirrors, RichText::new(strings::LOCK_GLYPH).size(11.0)),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, free, mirrors, strings::CURVE_LOCK)
-        });
-        if response.on_hover_text(strings::CURVE_LOCK).clicked() {
+        if lock(ui, gutter_rect, free, mirrors).clicked() {
             view.win.inspector.curves_apart = mirrors;
         }
         for (rising, rect) in [(true, rising_rect), (false, falling_rect)] {
@@ -145,7 +144,43 @@ fn edited(
     });
 }
 
-fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve) {
+/// The lock between the graphs: a padlock with no bezel, shut while an edit of one graph is
+/// made to the other too.
+fn lock(ui: &mut Ui, gutter: egui::Rect, free: bool, mirrors: bool) -> egui::Response {
+    let at = egui::Rect::from_center_size(gutter.center(), vec2(18.0, 18.0));
+    let sense = if free {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = ui.interact(at, egui::Id::unique("fade curve lock"), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, free, mirrors, strings::CURVE_LOCK)
+    });
+    let look = Look::from(ui);
+    let icon = if mirrors {
+        Icon::Locked
+    } else {
+        Icon::Unlocked
+    };
+    let colour = if free { look.label_dim } else { look.faint };
+    icons::draw(
+        ui.painter(),
+        egui::Rect::from_center_size(at.center(), vec2(13.0, 13.0)),
+        icon,
+        colour,
+    );
+    response.on_hover_text(strings::CURVE_LOCK)
+}
+
+/// A row's words before its control: small, in the secondary colour, as wide as they are.
+fn lead(ui: &mut Ui, text: &str) {
+    let look = Look::from(ui);
+    ctl::label(ui, text, ctl::font(Size::Small), look.label_dim, None);
+}
+
+fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve, height: f32) {
+    let top = ui.min_rect().top();
     let kinds = [
         CurveType::SCurve,
         CurveType::Custom,
@@ -156,7 +191,7 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
     let kind = chosen
         .same(|c| curve_of(c).map(|c| c.rising.kind))
         .flatten();
-    if let Some(to) = pick(ui, strings::CURVE_SHAPE, SIDE - 8.0, kind.as_ref(), &kinds) {
+    if let Some(to) = pick(ui, strings::CURVE_SHAPE, SIDE, kind.as_ref(), &kinds) {
         edit_curve(view, chosen, None, |curve| {
             curve.rising.kind = to;
             curve.falling.kind = to;
@@ -164,7 +199,8 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
     }
     if kind == Some(CurveType::Parametric) {
         ui.horizontal(|ui| {
-            label(ui, 70.0, strings::CURVE_STRENGTH);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            lead(ui, strings::CURVE_STRENGTH);
             typed(
                 ui,
                 view,
@@ -176,12 +212,13 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
                         .unwrap_or_default()
                 },
                 set_strength,
-                |text| short(text).desired_width(70.0),
+                |text| short(text).desired_width(90.0),
             );
         });
     }
     ui.horizontal(|ui| {
-        label(ui, 70.0, strings::CURVE_DOMAIN);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        lead(ui, strings::CURVE_DOMAIN);
         let domains = [
             AudioDomain::Slider,
             AudioDomain::Decibel,
@@ -191,12 +228,14 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
         let now = chosen
             .same(|c| curve_of(c).map(|c| c.audio_domain))
             .flatten();
-        if let Some(to) = pick(ui, strings::CURVE_DOMAIN, 84.0, now.as_ref(), &domains) {
+        let width = popup_width(ui, domains.iter().map(|d| d.1.as_str()), Size::Small);
+        if let Some(to) = pick(ui, strings::CURVE_DOMAIN, width, now.as_ref(), &domains) {
             edit_curve(view, chosen, None, |curve| curve.audio_domain = to);
         }
     });
     ui.horizontal(|ui| {
-        label(ui, 70.0, strings::DURATION);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        lead(ui, strings::DURATION);
         let store = &view.doc.store;
         typed(
             ui,
@@ -205,16 +244,28 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
             strings::DURATION,
             |cue| Field::Duration.text(store, cue),
             |store, cue, text| Field::Duration.command(store, cue, text),
-            |text| short(text).desired_width(84.0),
+            |text| short(text).desired_width(90.0),
         );
     });
+    // Reset and the stop tick at the foot of the column.
     let points = |c: &CurveShape| curve::has_points(c.kind) && !c.points.is_empty();
-    if curve::has_points(now.rising.kind)
+    let resets = curve::has_points(now.rising.kind);
+    let below = Size::Small.line()
+        + if resets {
+            Size::Small.height() + 10.0
+        } else {
+            0.0
+        };
+    let used = ui.min_rect().bottom() - top;
+    ui.add_space((height - used - below - 10.0).max(0.0));
+    if resets
         && ui
-            .add_enabled(
-                points(&now.rising) || points(&now.falling),
-                egui::Button::new(RichText::new(strings::CURVE_RESET).size(11.5)),
-            )
+            .add_enabled_ui(points(&now.rising) || points(&now.falling), |ui| {
+                ctl::Button::new(strings::CURVE_RESET)
+                    .size(Size::Small)
+                    .show(ui)
+            })
+            .inner
             .clicked()
     {
         edit_curve(view, chosen, None, |curve| {

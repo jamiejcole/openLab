@@ -4,8 +4,11 @@
 //! the operator asks for is collected while drawing ([`window::Do`]) and carried out after it.
 //! Nothing is drawn before the engine says it is so.
 
+mod about;
 pub mod actions;
 mod alarm;
+pub mod controls;
+mod cue_fonts;
 pub mod cue_list;
 mod curve;
 pub mod files;
@@ -16,6 +19,7 @@ pub mod inspector;
 pub mod keys;
 mod launcher;
 mod leave;
+pub mod list_window;
 mod log;
 mod masthead;
 mod matrix;
@@ -24,7 +28,7 @@ mod midi;
 mod missing_files;
 mod open;
 mod perform;
-mod preferences;
+pub mod preferences;
 mod qlab_import;
 pub mod questions;
 pub mod self_check;
@@ -32,10 +36,14 @@ pub mod sent;
 pub mod settings;
 mod show_tools;
 mod sidebar;
+pub mod status;
+pub mod svg;
 pub mod theme;
+pub mod tool_window;
 mod toolbar;
+mod toolbox;
 pub mod transport;
-mod warnings;
+pub mod warnings;
 mod waveform;
 pub mod window;
 
@@ -111,6 +119,24 @@ pub struct App {
     /// The GO key is down.
     go_down: bool,
     started: Instant,
+    /// The launcher is shown beside the open workspaces (Window > Launcher Window).
+    launcher_open: bool,
+    /// The recent workspace the launcher has selected.
+    launcher_row: Option<usize>,
+    /// What the first window last was made for: the launcher (true) or a workspace.
+    root_launcher: bool,
+    /// The Preferences window, one for the app.
+    pub preferences: preferences::Shared,
+    /// The launch choice has been carried out, once an engine answered.
+    launched: bool,
+    /// Saved workspaces the launch is reopening, and why those that could not be were not.
+    restoring: Vec<String>,
+    not_restored: Vec<String>,
+    /// Workspaces just opened whose open cue waits for their show to arrive.
+    open_cues: Vec<open::OpenCueWait>,
+    /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
+    /// opening skip an open cue.
+    modifiers: egui::Modifiers,
 }
 
 /// What [`App::new`] is given.
@@ -126,6 +152,7 @@ pub struct Setup {
 
 impl App {
     pub fn new(setup: Setup) -> Self {
+        let launcher_first = setup.open.is_empty();
         Self {
             client: setup.client,
             prefs: setup.prefs,
@@ -146,6 +173,15 @@ impl App {
             held: keys::Held::default(),
             go_down: false,
             started: Instant::now(),
+            launcher_open: false,
+            launcher_row: None,
+            root_launcher: launcher_first,
+            preferences: preferences::Shared::default(),
+            launched: false,
+            restoring: Vec::new(),
+            not_restored: Vec::new(),
+            open_cues: Vec::new(),
+            modifiers: egui::Modifiers::default(),
         }
     }
 
@@ -254,6 +290,9 @@ impl App {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
         }
         if self.client.is_connected() && !self.client.is_reattaching() {
+            if !self.launched {
+                self.launch();
+            }
             for path in std::mem::take(&mut self.to_open) {
                 self.open(path, None);
             }
@@ -263,6 +302,8 @@ impl App {
             if !self.windows.iter().any(|w| w.key == doc.key) {
                 let layout = self.prefs.layout(doc.store.document.path.as_deref());
                 self.windows.push(Window::new(doc, layout));
+                // The workspace that was asked for is what the operator is after.
+                self.launcher_open = false;
             }
         }
         let client = &self.client;
@@ -272,7 +313,10 @@ impl App {
         if let Some(key) = self.bring_forward.take() {
             self.focus(ctx, key);
         }
+        self.open_cues_next();
+        self.restored();
         self.leave_next(ctx);
+        self.note_open_files();
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -294,7 +338,6 @@ impl App {
                 self.alarm = Some(alarm::Shown {
                     headline: headline.to_owned(),
                     text,
-                    lasting: true,
                 });
                 // Cue hotkeys held for the engine that is gone mean nothing to the next.
                 self.held.clear();
@@ -304,7 +347,6 @@ impl App {
                 self.alarm = Some(alarm::Shown {
                     headline: strings::RESTARTED.to_owned(),
                     text: strings::reattached(&found),
-                    lasting: false,
                 });
                 self.call_attention(ctx);
             }
@@ -324,6 +366,12 @@ impl App {
                 ViewportCommand::RequestUserAttention(UserAttentionType::Critical),
             );
         }
+    }
+
+    /// The system's window that shows this workspace.
+    pub(super) fn viewport_of(&self, key: DocKey) -> ViewportId {
+        let at = self.windows.iter().position(|w| w.key == key);
+        at.map_or(ViewportId::ROOT, |at| self.viewport(at))
     }
 
     /// The system's window that shows the workspace at this place.
@@ -347,7 +395,10 @@ impl App {
         }
     }
 
-    fn launcher(&mut self, ui: &mut egui::Ui) {
+    /// The launcher: the first window with no workspace open, or a window of its own beside the
+    /// workspaces (`beside`).
+    fn launcher(&mut self, ui: &mut egui::Ui, beside: bool) {
+        self.note_modifiers(ui.ctx());
         let presses = keys::take(
             ui.ctx(),
             None,
@@ -355,11 +406,14 @@ impl App {
                 typing: ui.ctx().text_edit_focused(),
                 list: false,
                 question: !self.questions.is_empty(),
+                sheet: self.question().is_some_and(Question::takes_keys),
                 recording: false,
+                page_takes_new: false,
             },
         );
         let look = Look::from(ui);
-        if let Some(alarm) = &self.alarm
+        if !beside
+            && let Some(alarm) = &self.alarm
             && alarm::draw(ui, alarm)
         {
             self.alarm = None;
@@ -367,11 +421,15 @@ impl App {
         let ready = self.client.is_connected();
         let busy = self.opening > 0;
         let recent = self.prefs.recent();
+        let mut row = self.launcher_row;
         let chosen = CentralPanel::default()
-            .frame(Frame::new().fill(look.window).inner_margin(16.0))
-            .show(ui, |ui| launcher::show(ui, recent, ready, busy))
+            .frame(Frame::new().fill(look.window))
+            .show(ui, |ui| launcher::show(ui, recent, ready, busy, &mut row))
             .inner;
-        self.ask(ui.ctx(), None);
+        self.launcher_row = row;
+        if !beside {
+            self.ask(ui.ctx(), None);
+        }
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             let files = i.raw.dropped_files.iter();
             files.map(|f| f.path().to_owned()).collect()
@@ -388,8 +446,48 @@ impl App {
             self.act(ui.ctx(), None, action);
         }
         if ui.input(|i| i.viewport().close_requested()) && !self.ended {
-            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
-            self.act(ui.ctx(), None, Action::Quit);
+            if beside {
+                self.launcher_open = false;
+            } else {
+                ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+                self.act(ui.ctx(), None, Action::Quit);
+            }
+        }
+    }
+
+    /// The size a workspace window opens at: its own, or the default fitted to the monitor.
+    fn size_for(&self, at: usize, monitor: Option<egui::Vec2>) -> (egui::Vec2, Option<egui::Pos2>) {
+        let own = self.windows.get(at).and_then(|w| w.layout.size);
+        match own {
+            Some(size) => (egui::Vec2::from(size), None),
+            None => window::fit(window::DEFAULT_SIZE, monitor)
+                .map_or((window::DEFAULT_SIZE, None), |(size, corner)| {
+                    (size, Some(corner))
+                }),
+        }
+    }
+
+    /// The first window is the launcher's, at the macOS launcher's size, while no workspace is
+    /// open, and a workspace's otherwise.
+    fn remake_first_window(&mut self, ctx: &Context, launcher: bool) {
+        let root = ViewportId::ROOT;
+        let monitor = ctx.input_for(root, |i| i.viewport().monitor_size);
+        ctx.send_viewport_cmd_to(root, ViewportCommand::Fullscreen(false));
+        ctx.send_viewport_cmd_to(root, ViewportCommand::Maximized(false));
+        if launcher {
+            ctx.send_viewport_cmd_to(root, ViewportCommand::MinInnerSize(window::LAUNCHER_LEAST));
+            ctx.send_viewport_cmd_to(root, ViewportCommand::InnerSize(window::LAUNCHER_SIZE));
+            if let Some(m) = monitor.filter(|m| m.is_finite() && m.x > 1.0 && m.y > 1.0) {
+                let corner = ((m - window::LAUNCHER_SIZE) * 0.5).max(egui::Vec2::ZERO);
+                ctx.send_viewport_cmd_to(root, ViewportCommand::OuterPosition(corner.to_pos2()));
+            }
+        } else {
+            let (size, corner) = self.size_for(0, monitor);
+            ctx.send_viewport_cmd_to(root, ViewportCommand::MinInnerSize(MIN_SIZE));
+            ctx.send_viewport_cmd_to(root, ViewportCommand::InnerSize(size));
+            if let Some(corner) = corner {
+                ctx.send_viewport_cmd_to(root, ViewportCommand::OuterPosition(corner));
+            }
         }
     }
 
@@ -424,6 +522,7 @@ impl App {
             .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0));
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
+        self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
         let presses = {
@@ -444,9 +543,24 @@ impl App {
                 typing,
                 list: !question && !window.inspector.has_keys(&ctx),
                 question,
+                sheet: self
+                    .questions
+                    .front()
+                    .is_some_and(|(d, q)| *d == Some(key) && q.takes_keys()),
                 recording,
+                page_takes_new: ctx.embed_viewports()
+                    && window.settings_open
+                    && matches!(
+                        window.settings_page,
+                        settings::Page::Video | settings::Page::VideoOutputs
+                    ),
             };
-            keys::take(&ctx, Some(doc), place)
+            // Windows drawn inside this one share its input: a list window clicked last has the keys.
+            if ctx.embed_viewports() && window.keys_in.is_some() {
+                Vec::new()
+            } else {
+                keys::take(&ctx, Some(doc), place)
+            }
         };
         self.carry_out(&ctx, key, out);
         for press in presses {
@@ -454,7 +568,14 @@ impl App {
         }
 
         let mut out = Vec::new();
+        let first = self.windows.first().map(|w| w.key);
+        let hosts_preferences = (self.preferences)
+            .host(|k| self.windows.iter().any(|w| w.key == k), first)
+            == Some(key);
+        let mut tool_has_keys = false;
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            window.asking = question;
+            window.tool_has_keys = false;
             let mut view = View {
                 doc,
                 win: window,
@@ -465,11 +586,27 @@ impl App {
                 now,
             };
             window::show(ui, &mut view, self.alarm.as_ref());
+            if hosts_preferences {
+                self.preferences.own = preferences::Own {
+                    launch: self.prefs.launch(),
+                    ask_open_cue: self.prefs.ask_open_cue(),
+                };
+                preferences::window(&ctx, &mut view, &mut self.preferences);
+            }
             take_dropped(&ctx, &mut view);
             let title = window::title(doc, view.win);
             if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
             }
+            tool_has_keys = view.win.tool_has_keys;
+        }
+        // A list window or the inspector's in front has this workspace's keys: a hotkey held
+        // there is let go when its key comes up there.
+        self.held.window(tool_has_keys);
+        if hosts_preferences {
+            let own = self.preferences.own;
+            self.prefs.set_launch(own.launch);
+            self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
         self.ask(&ctx, Some(key));
@@ -482,6 +619,16 @@ impl App {
                 Some(key),
                 if last { Action::Quit } else { Action::Close },
             );
+        }
+    }
+
+    /// Keeps the keys held in the window being drawn, when it is in front: each window has its own
+    /// input, and an open asked for from any of them reads the keys held there.
+    fn note_modifiers(&mut self, ctx: &Context) {
+        let (focused, modifiers) =
+            ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.modifiers));
+        if focused {
+            self.modifiers = modifiers;
         }
     }
 
@@ -529,6 +676,7 @@ fn take_dropped(ctx: &Context, view: &mut View<'_>) {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.note_modifiers(ctx);
         self.fit_first_window(ctx);
         self.take_in(ctx);
         if self.ended {
@@ -538,35 +686,46 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.held.begin_frame();
-        if self.windows.is_empty() {
+        let launcher = self.windows.is_empty();
+        if launcher != self.root_launcher {
+            self.root_launcher = launcher;
+            self.remake_first_window(ui.ctx(), launcher);
+        }
+        if launcher {
+            self.launcher_open = false;
             let title = strings::APP_NAME.to_owned();
             if ui.input(|i| i.viewport().title.as_ref() != Some(&title)) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
             }
-            self.launcher(ui);
+            self.launcher(ui, false);
             self.let_go();
             return;
         }
         self.workspace(ui, 0);
         for at in 1..self.windows.len() {
-            let Some(size) = self.windows.get(at).map(|w| w.layout.size) else {
+            if at >= self.windows.len() {
                 break;
-            };
+            }
             // A window of its own size keeps it; a new one fits on the first one's monitor.
-            let size = size.map_or_else(
-                || {
-                    let monitor = ui
-                        .ctx()
-                        .input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
-                    window::fit(window::DEFAULT_SIZE, monitor).map_or(window::DEFAULT_SIZE, |f| f.0)
-                },
-                egui::Vec2::from,
-            );
+            let monitor = ui
+                .ctx()
+                .input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
+            let size = self.size_for(at, monitor).0;
             let builder = ViewportBuilder::default()
                 .with_inner_size(size)
                 .with_min_inner_size(MIN_SIZE);
             let ctx = ui.ctx().clone();
             ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));
+        }
+        if self.launcher_open {
+            let builder = ViewportBuilder::default()
+                .with_title(strings::APP_NAME)
+                .with_inner_size(window::LAUNCHER_SIZE)
+                .with_min_inner_size(window::LAUNCHER_LEAST);
+            let ctx = ui.ctx().clone();
+            ctx.show_viewport_immediate(ViewportId::from_hash_of("launcher"), builder, |ui, _| {
+                self.launcher(ui, true);
+            });
         }
         self.let_go();
     }

@@ -4,6 +4,7 @@
 
 use eframe::egui::{Key, Modifiers};
 
+use super::settings::Page;
 use crate::cues::Field;
 use crate::strings;
 
@@ -13,6 +14,8 @@ pub enum Action {
     Open,
     OpenRecent(usize),
     ClearRecent,
+    /// One recent workspace, from the launcher's row menu.
+    ForgetRecent(usize),
     Recover,
     NewFromQlab,
     Find,
@@ -20,14 +23,16 @@ pub enum Action {
     FindPrevious,
     CopyMedia,
     FindMissing,
-    PreshowCheck,
     Preferences,
     Overrides,
+    About,
     Close,
     CloseAll,
     Save,
     SaveAs,
     Settings,
+    /// Workspace Settings, on this page.
+    SettingsPage(Page),
     Quit,
 
     Undo,
@@ -64,12 +69,17 @@ pub enum Action {
 
     ToggleInspector,
     ToggleToolbar,
+    ToggleMasthead,
+    ToggleToolbox,
     ToggleSidebar,
     ShowLists,
     ShowActive,
+    /// The sidebar's other tab.
+    SwitchSidebar,
     Warnings,
     Log,
     SelectCue,
+    MovePlayheadToCue,
     SelectNext,
     SelectPrevious,
     PlayheadNext,
@@ -82,6 +92,13 @@ pub enum Action {
     ShowMode,
     OpenGroups,
     CloseGroups,
+
+    /// The launcher, beside the workspaces.
+    Launcher,
+    Minimize,
+    Zoom,
+    FullScreen,
+    BringAllToFront,
 
     Edit(Field),
     EditNotes,
@@ -100,11 +117,14 @@ const CTRL_ALT: Modifiers = Modifiers {
     ..Modifiers::COMMAND
 };
 
-/// The menu commands' keys. Cut, copy and paste come from the system as events of their own.
+/// The menu commands' keys. Cut, copy and paste come from the system as events of their own;
+/// Ctrl+Shift+V comes as a key, and asks the system for the clipboard.
 const CHORDS: &[(Action, Modifiers, Key)] = &[
+    (Action::PasteProperties, CTRL_SHIFT, Key::V),
     (Action::New, CTRL, Key::N),
     (Action::Open, CTRL, Key::O),
     (Action::Close, CTRL, Key::W),
+    (Action::CloseAll, CTRL_ALT, Key::W),
     (Action::Save, CTRL, Key::S),
     (Action::SaveAs, CTRL_SHIFT, Key::S),
     (Action::Settings, CTRL, Key::Comma),
@@ -115,14 +135,20 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::Delete, CTRL, Key::Backspace),
     (Action::SelectAll, CTRL, Key::A),
     (Action::LoadToTime, CTRL, Key::T),
+    (Action::JumpToTargets, CTRL_ALT, Key::J),
+    (Action::Overrides, CTRL_SHIFT, Key::O),
+    (Action::Launcher, CTRL_SHIFT, Key::Num1),
+    (Action::SwitchSidebar, CTRL_SHIFT, Key::L),
+    (Action::FullScreen, CTRL_SHIFT, Key::F),
     (Action::Renumber, CTRL, Key::R),
     (Action::DeleteNumbers, CTRL, Key::D),
     (Action::ToggleInspector, CTRL, Key::I),
-    (Action::ToggleToolbar, CTRL, Key::K),
+    (Action::ToggleToolbox, CTRL, Key::K),
     (Action::ToggleSidebar, CTRL, Key::L),
     (Action::Warnings, CTRL, Key::B),
     (Action::SelectCue, CTRL, Key::J),
-    (Action::PreshowCheck, CTRL_SHIFT, Key::W),
+    (Action::MovePlayheadToCue, CTRL_SHIFT, Key::J),
+    (Action::Log, CTRL_SHIFT, Key::W),
     (Action::Find, CTRL, Key::F),
     (Action::FindNext, CTRL, Key::G),
     (Action::FindPrevious, CTRL_SHIFT, Key::G),
@@ -174,6 +200,7 @@ fn plain(key: Key) -> Key {
     match key {
         Key::OpenCurlyBracket => Key::OpenBracket,
         Key::CloseCurlyBracket => Key::CloseBracket,
+        Key::Exclamationmark => Key::Num1,
         key => key,
     }
 }
@@ -211,7 +238,6 @@ pub fn chord_text(action: Action, toolbox: &[&'static str]) -> String {
         Action::Cut => (CTRL, Key::X),
         Action::Copy => (CTRL, Key::C),
         Action::Paste => (CTRL, Key::V),
-        Action::PasteProperties => (CTRL_SHIFT, Key::V),
         Action::Panic => return "Esc".to_owned(),
         Action::Add(kind) => {
             let at = toolbox.iter().position(|k| *k == kind);

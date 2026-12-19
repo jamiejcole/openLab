@@ -101,6 +101,8 @@ pub struct Store {
     pub copying: Copying,
     /// The end of a copy, for the window to take and tell.
     pub copied: Option<MediaCopyReport>,
+    /// Copies that have ended, so each window tells of a new one once.
+    pub copies_ended: u64,
     /// The address a `set_osc_capture` wait took, for the settings page to take.
     pub osc_captured: Option<String>,
     /// The MIDI devices this machine lists, as the engine last said (`None` until it has).
@@ -109,6 +111,10 @@ pub struct Store {
     pub midi_captured: Option<VoiceMessage>,
     pub routes: Vec<RouteEntry>,
     pub stages: Vec<StageEntry>,
+    /// The displays the stage host lists, and whether this machine plays video at all (`None`:
+    /// not said), as the engine's last `video_outputs` said.
+    pub displays: Vec<openlab_core::stage_link::Display>,
+    pub video: Option<bool>,
 }
 
 /// The MIDI input and output devices by name.
@@ -168,11 +174,14 @@ impl Store {
             meters: Meters::default(),
             copying: Copying::default(),
             copied: None,
+            copies_ended: 0,
             osc_captured: None,
             midi_devices: None,
             midi_captured: None,
             routes: Vec::new(),
             stages: Vec::new(),
+            displays: Vec::new(),
+            video: None,
         };
         store.states = snapshot
             .cue_states
@@ -221,6 +230,7 @@ impl Store {
         new.meters.count = self.meters.count + 1;
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
+        new.copies_ended = self.copies_ended;
         new.osc_captured = self.osc_captured.take();
         new.midi_devices = self.midi_devices.take();
         new.midi_captured = self.midi_captured.take();
@@ -358,9 +368,16 @@ impl Store {
                     self.log.pop_front();
                 }
             }
-            ServerMessage::VideoOutputs { routes, stages, .. } => {
+            ServerMessage::VideoOutputs {
+                displays,
+                video,
+                routes,
+                stages,
+            } => {
                 self.routes = routes;
                 self.stages = stages;
+                self.displays = displays;
+                self.video = video;
             }
             ServerMessage::MediaCopyProgress {
                 cues, on_demand, ..
@@ -373,6 +390,7 @@ impl Store {
             ServerMessage::MediaCopied { report } => {
                 self.copying = Copying::default();
                 self.copied = Some(*report);
+                self.copies_ended += 1;
             }
             ServerMessage::OscCaptured { address } => self.osc_captured = Some(address),
             ServerMessage::MidiCaptured { message } => self.midi_captured = Some(message),

@@ -30,6 +30,10 @@ pub enum Wanted {
     Qlab,
     /// A folder.
     Folder,
+    /// A plain text file to write, with its name.
+    Text {
+        name: String,
+    },
 }
 
 /// Shows a dialog and sends what was chosen: nothing when it was cancelled.
@@ -99,6 +103,10 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
             .add_filter(strings::settings::FILES_QLAB, &["qlab5"])
             .pick_file(),
         Wanted::Folder => dialog.pick_folder(),
+        Wanted::Text { name } => dialog
+            .add_filter(strings::FILES_TEXT, &["txt"])
+            .set_file_name(name)
+            .save_file(),
     }
 }
 

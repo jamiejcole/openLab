@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Fade cue's Audio FX tab: the box that fades its target's playback rate, with the rate to fade
-//! to, and the stop tick. Only an Audio or a Video cue plays at a rate.
+//! A Fade cue's Audio FX tab: a column with the box that fades its target's playback rate and the
+//! rate to fade to, the stop tick and Preview at its foot; beside it, the outlined area where
+//! effects would be, saying there are none. Only an Audio or a Video cue plays at a rate.
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::{self, Align2, Sense, Stroke, StrokeKind, Ui, vec2};
 use openlab_core::{Command, Cue, CueKind, FadeRate};
 
+use super::levels::{self, SIDE};
 use super::{Chosen, change, short, tick, typed};
 use crate::store::Store;
+use crate::ui::controls::{self as ctl, Size};
 use crate::ui::window::View;
 use crate::{cues, slices, strings};
 
@@ -45,46 +48,59 @@ fn set_to(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static 
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
-    ui.add_enabled_ui(free, |ui| {
-        ui.spacing_mut().item_spacing.y = 10.0;
-        ui.horizontal(|ui| {
-            if let Some(on) = tick(ui, chosen, strings::FADE_RATE, |c| fade_rate(c).on) {
-                change(view, chosen, None, |kind| {
-                    if let CueKind::Fade { rate, .. } = kind {
-                        rate.on = on;
+    let height = ui.available_height();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(vec2(SIDE, height), column, |ui| {
+            ui.set_width(SIDE);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let top = ui.min_rect().top();
+            ui.add_enabled_ui(free, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(on) = tick(ui, chosen, strings::FADE_RATE, |c| fade_rate(c).on) {
+                        change(view, chosen, None, |kind| {
+                            if let CueKind::Fade { rate, .. } = kind {
+                                rate.on = on;
+                            }
+                        });
                     }
+                    typed(
+                        ui,
+                        view,
+                        chosen,
+                        strings::FADE_RATE_TO,
+                        |c| slices::rate_text(fade_rate(c).to),
+                        set_to,
+                        |text| short(text).desired_width(50.0).align(Align2::CENTER_CENTER),
+                    );
                 });
-            }
-            typed(
-                ui,
-                view,
-                chosen,
-                strings::FADE_RATE_TO,
-                |c| slices::rate_text(fade_rate(c).to),
-                set_to,
-                |text| short(text).desired_width(64.0),
-            );
-        });
-        let stops = |c: &Cue| {
-            matches!(
-                c.kind,
-                CueKind::Fade {
-                    stop_target_when_done: true,
-                    ..
-                }
-            )
-        };
-        if let Some(on) = tick(ui, chosen, strings::STOP_TARGET, stops) {
-            change(view, chosen, None, |kind| {
-                if let CueKind::Fade {
-                    stop_target_when_done,
-                    ..
-                } = kind
-                {
-                    *stop_target_when_done = on;
-                }
             });
-        }
+            // The stop tick and Preview at the foot of the column.
+            let below = Size::Small.line() + Size::Small.height() + 10.0;
+            let used = ui.min_rect().bottom() - top;
+            ui.add_space((height - used - below - 10.0).max(0.0));
+            levels::stop_tick(ui, view, chosen);
+            levels::preview(ui, view, chosen, SIDE);
+        });
+        // Where effects would be, saying there are none.
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let look = view.look;
+        ui.painter().rect_stroke(
+            area.shrink(0.5),
+            4,
+            Stroke::new(1.0, look.line),
+            StrokeKind::Middle,
+        );
+        let note = ctl::truncated(
+            ui,
+            strings::NO_EFFECTS,
+            Size::Regular,
+            (area.width() - 16.0).max(0.0),
+            look.label_dim,
+        );
+        let at = area.center() - note.size() / 2.0;
+        ui.painter().galley(at.round(), note, look.label_dim);
     });
-    ui.label(RichText::new(strings::NO_EFFECTS).color(view.look.dim));
 }

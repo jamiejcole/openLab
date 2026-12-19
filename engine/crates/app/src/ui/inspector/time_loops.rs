@@ -6,22 +6,37 @@
 
 use eframe::egui::{self, Rect, RichText, Ui, vec2};
 use openlab_core::protocol::{
-    MAX_WAVEFORM_BUCKETS, Request, ResultData, TransportAction, WaveformData,
+    MAX_WAVEFORM_BUCKETS, ProgressItem, Request, ResultData, TransportAction, WaveformData,
+    WireProblem,
 };
 use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, PlayCount};
 
-use super::{Chosen, change, label, pick, short, tick, typed};
+use super::{Chosen, Entry, change, entry, label, popup_width, tick_sized};
 use crate::slices::{self, Change, Seen};
 use crate::store::Store;
+use crate::ui::controls::{self as ctl, Size};
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::Look;
 use crate::ui::waveform::{self, Event, Marks, Wave};
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
 
+/// The left column, as the macOS app's: its labels, fields and radio buttons, and the gap to
+/// the timeline.
 const SIDE: f32 = 180.0;
-const LABELS: f32 = 70.0;
-const BAR: f32 = 30.0;
-/// The width the bar under the picture needs with the rate in it.
-const BAR_WITH_RATE: f32 = 780.0;
+const LABELS: f32 = 60.0;
+const TIME_FIELD: f32 = 100.0;
+const COUNT_FIELD: f32 = 50.0;
+const CHOICE: f32 = 105.0;
+const NOTE_WIDTH: f32 = 170.0;
+const GAP: f32 = 12.0;
+/// The rows' spacing under the timeline, the button row's height, the timeline's least.
+const SPACING: f32 = 4.0;
+const BUTTONS: f32 = 20.0;
+const LEAST_WAVE: f32 = 80.0;
+/// The icon buttons under the timeline and their drawings.
+const GLYPH_BUTTON: f32 = 24.0;
+const GLYPH: f32 = 15.0;
 
 /// The picture's peaks and marks, for the cue shown.
 #[derive(Default)]
@@ -35,6 +50,45 @@ pub struct WaveState {
     failed: bool,
     /// The slice whose count is being typed: the time of its marker, `None` for the last.
     count: Option<Option<f64>>,
+    /// The points clicked and sent to the engine that it has not yet reported, oldest first.
+    seeks: Vec<f64>,
+    /// The engine's last report of the cue's progress, and the position line it leaves drawn.
+    heard: Option<ProgressItem>,
+    shown: Option<f64>,
+}
+
+/// How near a reported position must be to a clicked one to be that click's.
+const SAME_POINT: f64 = 0.05;
+/// The most clicks remembered while the engine catches up.
+const MOST_SEEKS: usize = 16;
+
+/// The click's line is kept while the cue stands at it and goes once the engine reports the cue
+/// anywhere else (playing on, loaded elsewhere, a click it ignored); a report of an earlier
+/// click is late, not the cue moved on. Returns the position line to draw: none while a late
+/// report would draw it away from the click.
+fn follow_reports(
+    insertion: &mut Option<f64>,
+    seeks: &mut Vec<f64>,
+    at: Option<f64>,
+) -> Option<f64> {
+    let (Some(at), Some(clicked)) = (at, *insertion) else {
+        return at;
+    };
+    let reported = seeks.iter().rposition(|t| (t - at).abs() < SAME_POINT);
+    match reported {
+        Some(i) => {
+            seeks.drain(..=i);
+        }
+        None => seeks.clear(),
+    }
+    if (clicked - at).abs() < SAME_POINT {
+        return Some(at);
+    }
+    if reported.is_some() && !seeks.is_empty() {
+        return None;
+    }
+    *insertion = None;
+    Some(at)
 }
 
 fn seen(cue: &Cue) -> Option<Seen> {
@@ -104,9 +158,10 @@ fn count(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'stat
     commit(store, cue, Ok(Change::PlayCount(n)))
 }
 
+/// While it loops the count stands at one, greyed, ready for when it plays a set number again.
 fn count_field_text(count: PlayCount) -> String {
     match count {
-        PlayCount::Endless => String::new(),
+        PlayCount::Endless => "1".to_owned(),
         n => waveform::count_text(n),
     }
 }
@@ -117,58 +172,100 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         return;
     };
     let free = !view.doc.show_mode();
-    let height = ui.available_height();
     if view.win.inspector.wave.cue != Some(cue.id) {
         view.win.inspector.wave = WaveState {
             cue: Some(cue.id),
             ..WaveState::default()
         };
     }
-    // The rate sits in the bar under the picture when that has the room, else under the fields.
-    let in_bar = !chosen.many() && ui.available_width() - SIDE >= BAR_WITH_RATE;
-    ui.horizontal_top(|ui| {
+    if chosen.many() {
+        // Several cues: their shared choices alone, without a picture of any one file.
         ui.vertical(|ui| {
             ui.set_width(SIDE);
-            ui.add_enabled_ui(free, |ui| left(ui, view, chosen, &now, in_bar));
+            ui.add_enabled_ui(free, |ui| {
+                left(ui, view, chosen, &now);
+                ui.horizontal(|ui| rate(ui, view, chosen));
+            });
         });
-        if chosen.many() {
-            return;
-        }
+        return;
+    }
+    // A still has no timeline: its tab is the picture's note, then its fades, typed.
+    if still(&view.doc.store, cue) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let field = Size::Regular.field_height();
+        let height = (ui.available_height() - 2.0 * (field + SPACING)).max(LEAST_WAVE);
+        let size = vec2(ui.available_width(), height);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let mut events = picture(ui, view, chosen, &now, rect, free);
+        ui.add_space(SPACING);
+        ui.add_enabled_ui(free, |ui| {
+            line(ui, field, |ui| fades(ui, view, chosen, &now, &mut events));
+        });
+        ui.add_space(SPACING);
+        ui.add_enabled_ui(free, |ui| {
+            line(ui, field, |ui| still_fades(ui, view, chosen))
+        });
+        apply(view, chosen, events);
+        return;
+    }
+    // The timeline takes the height the two rows under it leave, at least its least.
+    let rows = BUTTONS + Size::Regular.field_height() + 2.0 * SPACING;
+    let height = (ui.available_height() - rows).max(LEAST_WAVE);
+    let mut events = Vec::new();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
         ui.vertical(|ui| {
-            let size = vec2(ui.available_width(), (height - BAR - 6.0).max(80.0));
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            let events = picture(ui, view, cue, &now, rect, free);
-            ui.add_enabled_ui(free, |ui| bar(ui, view, chosen, &now, events, in_bar));
+            ui.set_width(SIDE);
+            ui.set_height(height);
+            ui.add_enabled_ui(free, |ui| left(ui, view, chosen, &now));
+        });
+        let size = vec2(ui.available_width(), height);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        events = picture(ui, view, chosen, &now, rect, free);
+    });
+    ui.add_space(SPACING);
+    ui.add_enabled_ui(free, |ui| buttons(ui, view, chosen, &now, &mut events));
+    ui.add_space(SPACING);
+    ui.add_enabled_ui(free, |ui| {
+        line(ui, Size::Regular.field_height(), |ui| {
+            ui.add_space(SIDE + GAP);
+            fades(ui, view, chosen, &now, &mut events);
         });
     });
+    apply(view, chosen, events);
 }
 
-fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, in_bar: bool) {
-    let store = &view.doc.store;
+/// The trims, then how often the cue plays (or the note that each slice has its own count),
+/// then a Video cue's keep-last-frame box.
+fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
     ui.spacing_mut().item_spacing.y = 8.0;
     if !chosen.many() {
         ui.horizontal(|ui| {
-            label(ui, LABELS, strings::START_TIME);
-            typed(
+            ui.spacing_mut().item_spacing.x = 6.0;
+            label(ui, LABELS, strings::TRIM_START);
+            entry(
                 ui,
                 view,
                 chosen,
                 strings::START_TIME,
                 |c| seen(c).map(|s| times::precise(s.start)).unwrap_or_default(),
                 start,
-                short,
+                Entry::new(TIME_FIELD).right(),
             );
         });
         ui.horizontal(|ui| {
-            label(ui, LABELS, strings::END_TIME);
-            typed(
+            ui.spacing_mut().item_spacing.x = 6.0;
+            label(ui, LABELS, strings::TRIM_END);
+            let store = &view.doc.store;
+            entry(
                 ui,
                 view,
                 chosen,
                 strings::END_TIME,
                 |c| end_text(store, c),
                 end,
-                short,
+                Entry::new(TIME_FIELD).right(),
             );
         });
     }
@@ -176,29 +273,29 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, in_bar
         .iter()
         .any(|c| seen(c).is_some_and(|s| !s.slices.is_empty()));
     if sliced && !chosen.many() {
-        ui.label(
-            RichText::new(strings::slices(now.slices.len()))
-                .size(11.5)
-                .color(view.look.dim),
-        );
-        if let Some(which) = view.win.inspector.wave.count {
-            slice_count(ui, view, chosen, which);
-        }
+        let look = view.look;
+        ui.scope(|ui| {
+            ui.set_max_width(NOTE_WIDTH);
+            ui.label(
+                RichText::new(strings::SLICES_NOTE)
+                    .font(ctl::font(Size::Small))
+                    .color(look.label_dim),
+            );
+        });
     } else {
         let endless = chosen.same(|c| seen(c).map(|s| s.last == PlayCount::Endless));
         ui.horizontal(|ui| {
-            ui.add_space(LABELS - 60.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
             let on = endless == Some(Some(false));
-            if ui.radio(on, strings::PLAY_TIMES).clicked() && !on {
+            if choice(ui, on, strings::PLAY_TIMES).clicked() && !on {
                 edit(
                     view,
                     chosen,
                     Change::PlayCount(PlayCount::Times(std::num::NonZeroU32::MIN)),
                 );
             }
-            let enabled = endless != Some(Some(true));
-            ui.add_enabled_ui(enabled, |ui| {
-                typed(
+            ui.add_enabled_ui(endless != Some(Some(true)), |ui| {
+                entry(
                     ui,
                     view,
                     chosen,
@@ -209,39 +306,107 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, in_bar
                             .unwrap_or_default()
                     },
                     count,
-                    |text| short(text).desired_width(64.0),
+                    Entry::new(COUNT_FIELD).right(),
                 );
             });
         });
-        ui.horizontal(|ui| {
-            ui.add_space(LABELS - 60.0);
+        line(ui, Size::Regular.line(), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             let on = endless == Some(Some(true));
-            if ui.radio(on, strings::PLAY_ENDLESS).clicked() && !on {
+            if choice(ui, on, strings::PLAY_ENDLESS).clicked() && !on {
                 edit(view, chosen, Change::PlayCount(PlayCount::Endless));
             }
+            let look = view.look;
+            let colour = if ui.is_enabled() {
+                look.label_dim
+            } else {
+                look.faint
+            };
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(COUNT_FIELD, Size::Regular.line()),
+                egui::Sense::hover(),
+            );
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                strings::ENDLESS_MARK,
+                ctl::font(Size::Regular),
+                colour,
+            );
         });
-    }
-    // Where an Audio cue's built-in fades lie: at the trims, or at the file's ends.
-    if let Some(shape) = &now.shape {
-        let locked = shape.as_ref().is_none_or(|s| s.lock);
-        let mut on = locked;
-        let tick = egui::Checkbox::new(&mut on, RichText::new(strings::FADES_TO_TRIMS).size(11.5));
-        if ui
-            .add_enabled(now.has_fades() && !chosen.many(), tick)
-            .changed()
-        {
-            edit(view, chosen, Change::FadeLock(on));
-        }
-    }
-    if !in_bar {
-        rate(ui, view, chosen, false);
     }
     if now.hold.is_some() {
         let holds = |c: &Cue| seen(c).and_then(|s| s.hold) == Some(true);
-        if let Some(on) = tick(ui, chosen, strings::HOLD_AT_END, holds) {
+        if let Some(on) = tick_sized(ui, chosen, strings::HOLD_AT_END, Size::Regular, holds) {
             edit(view, chosen, Change::Hold(on));
         }
     }
+}
+
+/// A row of controls `height` high, centred on its line: egui's own rows are at least the
+/// theme's control height.
+fn line<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            add(ui)
+        },
+    )
+    .inner
+}
+
+/// A still's fade lengths, typed: it has no timeline to drag them on.
+fn still_fades(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let look = view.look;
+    for rising in [true, false] {
+        let (words, name) = if rising {
+            (strings::STILL_FADE_IN, strings::STILL_FADE_IN)
+        } else {
+            (strings::STILL_FADE_OUT, strings::STILL_FADE_OUT)
+        };
+        ctl::label(ui, words, ctl::font(Size::Small), look.label_dim, None);
+        entry(
+            ui,
+            view,
+            chosen,
+            name,
+            move |c| {
+                seen(c)
+                    .map(|s| {
+                        times::precise(if rising {
+                            s.fade_in.duration
+                        } else {
+                            s.fade_out.duration
+                        })
+                    })
+                    .unwrap_or_default()
+            },
+            move |store, cue, text| {
+                let length = times::parse(text).ok_or(strings::BAD_TIME)?;
+                let change = Change::Fades {
+                    fade_in: rising.then_some(length),
+                    fade_out: (!rising).then_some(length),
+                    curve: None,
+                };
+                commit(store, cue, Ok(change))
+            },
+            Entry::short().right(),
+        );
+    }
+}
+
+/// A radio button in the column of play choices, as wide as the macOS app's.
+fn choice(ui: &mut Ui, on: bool, text: &str) -> egui::Response {
+    let response = ctl::radio(ui, on, text);
+    let rest = CHOICE - response.rect.width();
+    if rest > 0.0 {
+        ui.add_space(rest);
+    }
+    response
 }
 
 /// A Video cue whose file is a still picture: it has no timeline to play at a rate.
@@ -263,46 +428,43 @@ fn set_rate(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'s
     commit(store, cue, Ok(Change::Rate(rate)))
 }
 
-/// The rate the file plays at, and whether it keeps its pitch there: in the bar under the
-/// picture, or in the left column when several cues are chosen and there is no picture.
-fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, in_bar: bool) {
+/// The rate the file plays at and whether it keeps its pitch there.
+fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let store = &view.doc.store;
     let stills = chosen.iter().any(|c| still(store, c));
     ui.add_enabled_ui(!stills, |ui| {
-        let row = |ui: &mut Ui, view: &mut View<'_>| {
-            if in_bar {
-                ui.label(RichText::new(strings::RATE).size(11.5));
-            } else {
-                label(ui, LABELS, strings::RATE);
-            }
-            typed(
-                ui,
-                view,
-                chosen,
-                strings::PLAYBACK_RATE,
-                |c| {
-                    seen(c)
-                        .map(|s| slices::rate_text(s.rate))
-                        .unwrap_or_default()
-                },
-                set_rate,
-                |text| short(text).desired_width(if in_bar { 48.0 } else { 64.0 }),
-            );
-        };
-        if in_bar {
-            row(ui, view);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let look = view.look;
+        let colour = if ui.is_enabled() {
+            look.label_dim
         } else {
-            ui.horizontal(|ui| row(ui, view));
-        }
+            look.faint
+        };
+        ctl::label(ui, strings::RATE, ctl::font(Size::Small), colour, None);
+        entry(
+            ui,
+            view,
+            chosen,
+            strings::PLAYBACK_RATE,
+            |c| {
+                seen(c)
+                    .map(|s| slices::rate_text(s.rate))
+                    .unwrap_or_default()
+            },
+            set_rate,
+            Entry::new(COUNT_FIELD).centred(),
+        );
+        ui.add_space(6.0 - 4.0);
         let keeps = |c: &Cue| seen(c).is_some_and(|s| s.keep_pitch);
-        if let Some(on) = tick(ui, chosen, strings::KEEP_PITCH, keeps) {
+        if let Some(on) = tick_sized(ui, chosen, strings::KEEP_PITCH, Size::Regular, keeps) {
             edit(view, chosen, Change::KeepPitch(on));
         }
     });
 }
 
-/// The field a slice's count is typed in.
-fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Option<f64>) {
+/// The field a slice's count is typed in, over the count in the picture (`at`), as the macOS
+/// app's: it goes when it loses the keys.
+fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Option<f64>, at: Rect) {
     let read = move |c: &Cue| {
         let s = seen(c)?;
         Some(match which {
@@ -315,50 +477,58 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
             None => s.last,
         })
     };
-    let index = seen(chosen.first()).map_or(0, |s| {
-        which.map_or(s.slices.len(), |t| {
-            s.slices.iter().filter(|m| m.time < t).count()
-        })
-    });
-    ui.horizontal(|ui| {
-        label(ui, LABELS, &strings::slice_plays(index + 1));
-        let response = typed(
-            ui,
-            view,
-            chosen,
-            strings::SLICE_COUNT,
-            move |c| read(c).map(waveform::count_text).unwrap_or_default(),
-            move |store, cue, text| {
-                let n = slices::play_count(&text.replace('\u{221e}', "inf"))?;
-                let change = match which {
-                    Some(t) => Change::SliceCount(t, n),
-                    None => Change::PlayCount(n),
-                };
-                commit(store, cue, Ok(change))
-            },
-            |text| short(text).desired_width(64.0),
-        );
-        let state = &mut view.win.inspector.wave;
-        if response.lost_focus() {
-            state.count = None;
-        } else if !response.has_focus() {
-            response.request_focus();
-        }
-    });
+    let field = Entry::new(waveform::COUNT_WIDTH).small().centred();
+    let place = Rect::from_center_size(
+        at.center(),
+        vec2(waveform::COUNT_WIDTH, Size::Small.field_height()),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    let response = entry(
+        &mut child,
+        view,
+        chosen,
+        strings::SLICE_COUNT,
+        move |c| read(c).map(waveform::count_text).unwrap_or_default(),
+        move |store, cue, text| {
+            let n = slices::play_count(&text.replace('\u{221e}', "inf"))?;
+            let change = match which {
+                Some(t) => Change::SliceCount(t, n),
+                None => Change::PlayCount(n),
+            };
+            commit(store, cue, Ok(change))
+        },
+        field,
+    );
+    let state = &mut view.win.inspector.wave;
+    if response.lost_focus() {
+        state.count = None;
+    } else if !response.has_focus() {
+        response.request_focus();
+    }
 }
 
 fn picture(
     ui: &mut Ui,
     view: &mut View<'_>,
-    cue: &Cue,
+    chosen: Chosen<'_>,
     now: &Seen,
     rect: Rect,
     free: bool,
 ) -> Vec<Event> {
+    let cue = chosen.first();
     let store = &view.doc.store;
     let file = file_length(store, cue);
     let audio = matches!(cue.kind, CueKind::Audio { .. });
-    let position = store.progress.get(&cue.id).and_then(|p| p.position);
+    // Each report is taken once, as it comes: the last one is still in the store while a click
+    // is on its way to the engine.
+    let report = store.progress.get(&cue.id).copied();
+    let state = &mut view.win.inspector.wave;
+    if report != state.heard {
+        state.heard = report;
+        let at = report.and_then(|p| p.position);
+        state.shown = follow_reports(&mut state.marks.insertion, &mut state.seeks, at);
+    }
+    let position = state.shown;
     let id = egui::Id::unique(("waveform", cue.id.0));
     view.win.inspector.take_keys(id);
     let peaks = view.win.inspector.wave.peaks.take();
@@ -371,11 +541,7 @@ fn picture(
         position,
         editable: free,
         dark: view.look.dark,
-        empty: if cue.kind.media().is_none() {
-            strings::NO_FILE
-        } else {
-            strings::WAVEFORM_WAITING
-        },
+        empty: empty_words(store, cue, view.win.inspector.wave.failed),
     };
     // The peaks for the stretch shown at this width.
     let state = &view.win.inspector.wave;
@@ -400,6 +566,14 @@ fn picture(
         }
     }
     let events = wave.show(ui, rect);
+    let typing = view.win.inspector.wave.count;
+    if free
+        && let Some((which, at)) = typing.and_then(|w| wave.count_rect(rect, w).map(|at| (w, at)))
+    {
+        slice_count(ui, view, chosen, which, at);
+    } else if typing.is_some() {
+        view.win.inspector.wave.count = None;
+    }
     if view.win.inspector.wave.peaks.is_none() {
         view.win.inspector.wave.peaks = peaks;
     }
@@ -408,6 +582,11 @@ fn picture(
         if let Event::Seek(t) = event
             && !broken
         {
+            let seeks = &mut view.win.inspector.wave.seeks;
+            seeks.push(t.max(0.0));
+            if seeks.len() > MOST_SEEKS {
+                seeks.remove(0);
+            }
             let seek = TransportAction::Seek {
                 cue: cue.id,
                 position: *t,
@@ -416,6 +595,28 @@ fn picture(
         }
     }
     events
+}
+
+/// What the picture says while it draws no waves: nothing while the file is being read, as the
+/// waves are drawn in when they come.
+fn empty_words(store: &Store, cue: &Cue, failed: bool) -> &'static str {
+    let missing = store.problems(cue.id).iter().any(|p| {
+        matches!(
+            p,
+            WireProblem::MediaMissing { .. } | WireProblem::MediaUnsupported { .. }
+        )
+    });
+    if cue.kind.media().is_none() {
+        strings::NO_FILE
+    } else if still(store, cue) {
+        strings::WAVEFORM_STILL
+    } else if missing {
+        strings::WAVEFORM_MISSING
+    } else if failed {
+        strings::WAVEFORM_FAILED
+    } else {
+        ""
+    }
 }
 
 fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) {
@@ -447,25 +648,18 @@ fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) 
     ));
 }
 
-fn bar(
+/// The row under the timeline: the slice buttons under the left column, the zoom, rewind and
+/// preview buttons at the right.
+fn buttons(
     ui: &mut Ui,
     view: &mut View<'_>,
     chosen: Chosen<'_>,
     now: &Seen,
-    mut events: Vec<Event>,
-    in_bar: bool,
+    events: &mut Vec<Event>,
 ) {
     let cue = chosen.first();
     let file = file_length(&view.doc.store, cue);
-    // The marks as the picture left them, its last word.
-    let marks = events
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            Event::Marks(m) => Some(*m),
-            _ => None,
-        })
-        .unwrap_or(view.win.inspector.wave.marks);
+    let marks = last_marks(events, view.win.inspector.wave.marks);
     let wave = Wave {
         id: egui::Id::NULL,
         seen: now,
@@ -477,54 +671,48 @@ fn bar(
         dark: true,
         empty: "",
     };
-    ui.horizontal(|ui| {
-        ui.set_min_height(BAR - 4.0);
-        let small = |text: &str| RichText::new(text).size(11.5);
-        if ui
-            .add_enabled(
-                !now.slices.is_empty(),
-                egui::Button::new(small(strings::DELETE_SLICES)),
-            )
+    line(ui, BUTTONS, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let half = (SIDE - 6.0) / 2.0;
+        let slice_button = |ui: &mut Ui, text: &str, enabled: bool| {
+            ui.add_enabled_ui(enabled, |ui| {
+                ctl::Button::new(text)
+                    .size(Size::Small)
+                    .bezel(ctl::Bezel::Textured)
+                    .width(half)
+                    .show(ui)
+            })
+            .inner
             .clicked()
-        {
+        };
+        if slice_button(ui, strings::DELETE_SLICES, !now.slices.is_empty()) {
             events.push(Event::Change(Change::ClearSlices));
             events.push(Event::Marks(Marks {
                 section: None,
                 ..marks
             }));
         }
-        if ui.button(small(strings::NEW_SLICE)).clicked()
+        // A section puts a marker at each of its edges: the button says so.
+        let new = if marks.section.is_some() {
+            strings::NEW_SLICES
+        } else {
+            strings::NEW_SLICE
+        };
+        let placed = marks.insertion.is_some() || marks.section.is_some();
+        if slice_button(ui, new, placed)
             && let Some(event) = wave.new_slice()
         {
             events.push(event);
         }
-        ui.separator();
-        if in_bar {
-            rate(ui, view, chosen, true);
-            ui.separator();
-        }
-        let has = now.has_fades();
-        let mut on = has;
-        if ui
-            .checkbox(&mut on, small(strings::BUILT_IN_FADES))
-            .changed()
-        {
-            let length = if on { now.fades_on(file) } else { 0.0 };
-            events.push(Event::Change(Change::Fades {
-                fade_in: Some(length),
-                fade_out: Some(length),
-                curve: None,
-            }));
-        }
-        ui.add_enabled_ui(has, |ui| fade_shape(ui, now, &mut events));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             let previewing = view.doc.store.previewing.contains(&cue.id);
-            let preview = if previewing {
-                strings::STOP_PREVIEW
+            let (icon, name) = if previewing {
+                (Icon::Stop, strings::STOP_PREVIEW)
             } else {
-                strings::PREVIEW
+                (Icon::Running, strings::PREVIEW)
             };
-            if ui.button(small(preview)).clicked() {
+            if glyph(ui, icon, name, true) {
                 let action = if previewing {
                     TransportAction::StopPreview { cue: Some(cue.id) }
                 } else {
@@ -532,25 +720,219 @@ fn bar(
                 };
                 view.out.push(Do::Transport(vec![action]));
             }
-            for (text, by) in [(strings::ZOOM_IN, 0.5), (strings::ZOOM_OUT, 2.0)] {
-                if ui
-                    .button(small(text))
-                    .on_hover_text(if by < 1.0 {
-                        strings::ZOOM_IN_ABOUT
-                    } else {
-                        strings::ZOOM_OUT_ABOUT
-                    })
-                    .clicked()
-                    && let Some(view_range) = wave.zoomed(by, 0.5)
+            if glyph(ui, Icon::ToStart, strings::RESET_PREVIEW, previewing) {
+                let action = TransportAction::StopPreview { cue: Some(cue.id) };
+                view.out.push(Do::Transport(vec![action]));
+            }
+            for (icon, name, by) in [
+                (Icon::ZoomIn, strings::ZOOM_IN_ABOUT, 0.5),
+                (Icon::ZoomOut, strings::ZOOM_OUT_ABOUT, 2.0),
+            ] {
+                if glyph(ui, icon, name, true)
+                    && let Some(range) = wave.zoomed(by, 0.5)
                 {
                     events.push(Event::Marks(Marks {
-                        view: Some(view_range),
+                        view: Some(range),
                         ..marks
                     }));
                 }
             }
         });
     });
+}
+
+/// One of the timeline's icon buttons: its drawing in the accent colour, as the macOS app's
+/// toolbar-style buttons draw theirs; a click, when it is on.
+fn glyph(ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let response = ctl::Button::new("")
+            .size(Size::Small)
+            .bezel(ctl::Bezel::Textured)
+            .width(GLYPH_BUTTON)
+            .show(ui);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+        let look = Look::from(&*ui);
+        let colour = if enabled {
+            look.accent
+        } else {
+            look.accent.gamma_multiply(0.35)
+        };
+        let side = GLYPH;
+        icons::draw(
+            ui.painter(),
+            Rect::from_center_size(response.rect.center(), vec2(side, side)),
+            icon,
+            colour,
+        );
+        response.on_hover_text(name).clicked()
+    })
+    .inner
+}
+
+/// The marks as the picture or a button last left them.
+fn last_marks(events: &[Event], now: Marks) -> Marks {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::Marks(m) => Some(*m),
+            _ => None,
+        })
+        .unwrap_or(now)
+}
+
+/// The row under the buttons: the rate and its pitch box, then the built-in fades and their
+/// curve.
+fn fades(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    now: &Seen,
+    events: &mut Vec<Event>,
+) {
+    let file = file_length(&view.doc.store, chosen.first());
+    rate(ui, view, chosen);
+    ui.add_space(14.0 - ui.spacing().item_spacing.x);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let has = now.has_fades();
+    let mark = if has { ctl::Tick::On } else { ctl::Tick::Off };
+    if ctl::check(ui, mark, strings::BUILT_IN_FADES, Size::Regular).clicked() {
+        let length = if has { 0.0 } else { now.fades_on(file) };
+        events.push(Event::Change(Change::Fades {
+            fade_in: Some(length),
+            fade_out: Some(length),
+            curve: None,
+        }));
+    }
+    ui.add_enabled_ui(has, |ui| fade_shape(ui, now, events));
+}
+
+/// The shape of both built-in fades: straight lines, a custom curve or the curve the show
+/// stores, and for an Audio cue whether they are kept at the trims. A Video cue's take the
+/// stored curve.
+fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
+    let shapes = now.shape.is_some();
+    let shape = now.shape.as_ref().and_then(|s| s.as_ref());
+    let stored =
+        (shape.is_none() && now.fade_in.curve != FadeCurve::Linear).then_some(now.fade_in.curve);
+    let linear = strings::fade_curve(FadeCurve::Linear);
+    let custom = strings::curve_type(CurveType::Custom);
+    let shown = match (shape, stored) {
+        (Some(s), _) if s.rising.kind == CurveType::Custom => custom,
+        (None, Some(curve)) => strings::fade_curve(curve),
+        _ => linear,
+    };
+    let mut items = vec![linear];
+    if shapes {
+        items.push(custom);
+    }
+    if let Some(curve) = stored {
+        items.push(strings::fade_curve(curve));
+    }
+    if shapes {
+        items.push(strings::FADES_TO_TRIMS);
+    }
+    let width = popup_width(ui, items.iter().copied(), Size::Regular);
+    let locked = shape.is_none_or(|s| s.lock);
+    let look = Look::from(&*ui);
+    let (response, picked) = ctl::popup(ui, shown, Some(width), Size::Regular, false, |ui| {
+        // The menu as wide as the button, inside its own margins.
+        let width = width - 12.0;
+        ui.set_min_width(width);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut picked = None;
+        if fade_item(ui, width, shown == linear, linear, &look) {
+            picked = Some(FadeItem::Linear);
+        }
+        if shapes && fade_item(ui, width, shown == custom, custom, &look) {
+            picked = Some(FadeItem::Custom);
+        }
+        if let Some(curve) = stored {
+            let name = strings::fade_curve(curve);
+            if fade_item(ui, width, shown == name, name, &look) {
+                picked = Some(FadeItem::Stored);
+            }
+        }
+        if shapes {
+            ui.separator();
+            if fade_item(ui, width, locked, strings::FADES_TO_TRIMS, &look) {
+                picked = Some(FadeItem::Lock);
+            }
+        }
+        picked
+    });
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::FADE_SHAPE);
+        info.current_text_value = Some(shown.to_owned());
+        info
+    });
+    match picked.flatten() {
+        Some(FadeItem::Linear) if shape.is_none() && stored.is_some() => {
+            events.push(Event::Change(Change::Fades {
+                fade_in: None,
+                fade_out: None,
+                curve: Some(FadeCurve::Linear),
+            }));
+        }
+        Some(FadeItem::Linear) if shape.is_some_and(|s| s.rising.kind != CurveType::Linear) => {
+            events.push(Event::Change(Change::FadeKind(CurveType::Linear)));
+        }
+        Some(FadeItem::Custom) if shown != custom => {
+            events.push(Event::Change(Change::FadeKind(CurveType::Custom)));
+        }
+        Some(FadeItem::Lock) => events.push(Event::Change(Change::FadeLock(!locked))),
+        _ => {}
+    }
+}
+
+/// What the built-in fades' pop-up offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FadeItem {
+    Linear,
+    Custom,
+    Stored,
+    Lock,
+}
+
+/// A menu item with a tick while it is the one shown (or, for the lock, while it is on).
+fn fade_item(ui: &mut Ui, width: f32, on: bool, text: &str, look: &Look) -> bool {
+    let width = width.max(ctl::text_width(ui, text, Size::Regular) + 30.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, look.accent);
+    }
+    let ink = if response.hovered() {
+        egui::Color32::WHITE
+    } else {
+        look.text
+    };
+    if on {
+        ui.painter().text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            "\u{2713}",
+            ctl::font(Size::Regular),
+            ink,
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        ctl::font(Size::Regular),
+        ink,
+    );
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, on, text));
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
+}
+
+/// What the picture and the buttons asked for, done.
+fn apply(view: &mut View<'_>, chosen: Chosen<'_>, events: Vec<Event>) {
     for event in events {
         match event {
             Event::Change(change) => edit(view, chosen, change),
@@ -562,46 +944,37 @@ fn bar(
     }
 }
 
-/// The shape of both built-in fades: straight lines or a custom curve, and whether they are kept
-/// to the trims. A Video cue's take the standard curve.
-fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
-    let Some(shape) = &now.shape else {
-        return;
-    };
-    let kind = shape.as_ref().map(|s| s.rising.kind);
-    let stored = shape
-        .is_none()
-        .then_some(now.fade_in.curve)
-        .filter(|c| *c != FadeCurve::Linear);
-    let mut items = vec![
-        (
-            Some(CurveType::Linear),
-            strings::curve_type(CurveType::Linear).to_owned(),
-        ),
-        (
-            Some(CurveType::Custom),
-            strings::curve_type(CurveType::Custom).to_owned(),
-        ),
-    ];
-    if stored.is_some() {
-        items.push((None, strings::STORED_CURVE.to_owned()));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clicks_line_stays_until_the_cue_is_reported_somewhere_else() {
+        let mut line = Some(9.0);
+        let mut seeks = vec![9.0];
+        // Idle: nothing reported, the line stays.
+        assert_eq!(follow_reports(&mut line, &mut seeks, None), None);
+        assert_eq!(line, Some(9.0));
+        // Reported at the click: kept, and the click is heard.
+        assert_eq!(
+            follow_reports(&mut line, &mut seeks, Some(9.01)),
+            Some(9.01)
+        );
+        assert_eq!((line, seeks.len()), (Some(9.0), 0));
+        // Played on past it: the line goes.
+        assert_eq!(
+            follow_reports(&mut line, &mut seeks, Some(10.5)),
+            Some(10.5)
+        );
+        assert_eq!(line, None);
     }
-    let shown = match (kind, stored) {
-        (Some(k), _) => Some(k),
-        (None, Some(_)) => None,
-        (None, None) => Some(CurveType::Linear),
-    };
-    if let Some(to) = pick(ui, strings::FADE_SHAPE, 110.0, Some(&shown), &items) {
-        match to {
-            Some(CurveType::Linear) if shape.is_none() => {
-                events.push(Event::Change(Change::Fades {
-                    fade_in: None,
-                    fade_out: None,
-                    curve: Some(FadeCurve::Linear),
-                }));
-            }
-            Some(k) => events.push(Event::Change(Change::FadeKind(k))),
-            None => {}
-        }
+
+    #[test]
+    fn a_late_report_of_an_earlier_click_keeps_the_newer_line() {
+        let mut line = Some(20.0);
+        let mut seeks = vec![5.0, 20.0];
+        // The engine reports the first click while the second is on its way: no line drawn.
+        assert_eq!(follow_reports(&mut line, &mut seeks, Some(5.0)), None);
+        assert_eq!((line, seeks.clone()), (Some(20.0), vec![20.0]));
     }
 }

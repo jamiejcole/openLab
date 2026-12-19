@@ -3,11 +3,14 @@
 //! The small tabs: a Group's mode, a Load cue's time, a Target cue's new target and a Devamp
 //! cue's settings.
 
-use eframe::egui::{self, RichText, Ui, vec2};
+use crate::ui::theme::bold;
+use eframe::egui::{self, RichText, Ui};
 use openlab_core::{Command, Cue, CueKind, CueProperty, DevampMode, GroupMode};
 
-use super::{Chosen, change, label, pick, set, short, tick, typed};
+use super::{Chosen, change, pick_sized, popup_width, set, short, tick_sized, typed};
 use crate::store::Store;
+use crate::ui::controls::{self as ctl, Size};
+use crate::ui::theme::Look;
 use crate::ui::window::View;
 use crate::{cues, strings, times};
 
@@ -24,9 +27,18 @@ pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         loop_: false,
         shuffle: false,
     };
-    ui.label(RichText::new(strings::MODE_ABOUT).color(view.look.dim));
-    ui.add_space(6.0);
+    let look = view.look;
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.add(
+        egui::Label::new(
+            RichText::new(strings::MODE_ABOUT)
+                .font(ctl::font(Size::Small))
+                .color(look.text),
+        )
+        .wrap(),
+    );
     ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 24.0;
         let modes = [
             GroupMode::Timeline,
             playlist,
@@ -38,24 +50,35 @@ pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             .into_iter()
             .find(|item| chosen.iter().all(|c| is(mode(c), *item)));
         ui.vertical(|ui| {
-            ui.set_width(190.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
             for item in modes {
                 let on = now == Some(item);
-                if ui.radio(on, strings::group_mode(item).0).clicked() && !on {
+                if ctl::radio(ui, on, strings::group_mode(item).0).clicked() && !on {
                     set(view, chosen, |_| CueProperty::GroupMode { value: item });
                 }
             }
         });
-        ui.separator();
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.set_max_width(320.0);
             let Some(now) = now else { return };
             let (name, about) = strings::group_mode(now);
-            ui.label(RichText::new(name).strong());
-            ui.add(egui::Label::new(RichText::new(about).color(view.look.dim)).wrap());
+            ui.label(
+                RichText::new(name)
+                    .font(bold(Size::Small.font()))
+                    .color(look.text),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(about)
+                        .font(ctl::font(Size::Small))
+                        .color(look.label_dim),
+                )
+                .wrap(),
+            );
             if now != playlist {
                 return;
             }
-            ui.add_space(6.0);
             let playlist = |cue: &Cue| match cue.kind {
                 CueKind::Group {
                     mode: GroupMode::Playlist { loop_, shuffle },
@@ -63,7 +86,10 @@ pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 } => (loop_, shuffle),
                 _ => (false, false),
             };
-            if let Some(loop_) = tick(ui, chosen, strings::PLAYLIST_LOOP, |c| playlist(c).0) {
+            let looped = |c: &Cue| playlist(c).0;
+            if let Some(loop_) =
+                tick_sized(ui, chosen, strings::PLAYLIST_LOOP, Size::Regular, looped)
+            {
                 set(view, chosen, |cue| CueProperty::GroupMode {
                     value: GroupMode::Playlist {
                         loop_,
@@ -71,7 +97,14 @@ pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     },
                 });
             }
-            let shuffle = tick(ui, chosen, strings::PLAYLIST_SHUFFLE, |c| playlist(c).1);
+            let shuffled = |c: &Cue| playlist(c).1;
+            let shuffle = tick_sized(
+                ui,
+                chosen,
+                strings::PLAYLIST_SHUFFLE,
+                Size::Regular,
+                shuffled,
+            );
             if let Some(shuffle) = shuffle {
                 set(view, chosen, |cue| CueProperty::GroupMode {
                     value: GroupMode::Playlist {
@@ -84,29 +117,35 @@ pub fn mode(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     });
 }
 
+/// A row's words over its control, small and in the secondary colour, as the macOS app stacks
+/// its simple tabs.
+fn above(ui: &mut Ui, text: &str) {
+    let look = Look::from(ui);
+    ctl::label(ui, text, ctl::font(Size::Small), look.label_dim, None);
+    ui.add_space(2.0 - ui.spacing().item_spacing.y);
+}
+
 pub fn load_time(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    ui.horizontal(|ui| {
-        ui.label(strings::LOAD_TO);
-        typed(
-            ui,
-            view,
-            chosen,
-            strings::LOAD_TO,
-            |cue| match cue.kind {
-                CueKind::Load { load_to_time, .. } if load_to_time < 0.0 => {
-                    format!("-{}", times::precise(-load_to_time))
-                }
-                CueKind::Load { load_to_time, .. } => times::precise(load_to_time),
-                _ => String::new(),
-            },
-            |_, cue, text| {
-                let value = times::parse_signed(text).ok_or(strings::BAD_TIME)?;
-                Ok(Some(cues::set(cue.id, CueProperty::LoadToTime { value })))
-            },
-            short,
-        );
-    });
-    ui.label(RichText::new(strings::LOAD_TO_ABOUT).color(view.look.dim));
+    ui.spacing_mut().item_spacing.y = 8.0;
+    above(ui, strings::LOAD_TO);
+    typed(
+        ui,
+        view,
+        chosen,
+        strings::LOAD_TO,
+        |cue| match cue.kind {
+            CueKind::Load { load_to_time, .. } if load_to_time < 0.0 => {
+                format!("-{}", times::precise(-load_to_time))
+            }
+            CueKind::Load { load_to_time, .. } => times::precise(load_to_time),
+            _ => String::new(),
+        },
+        |_, cue, text| {
+            let value = times::parse_signed(text).ok_or(strings::BAD_TIME)?;
+            Ok(Some(cues::set(cue.id, CueProperty::LoadToTime { value })))
+        },
+        |text| short(text).desired_width(130.0),
+    );
 }
 
 fn new_target(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
@@ -141,8 +180,10 @@ pub fn new_target_tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         CueKind::Target { new_target, .. } => new_target,
         _ => None,
     };
+    ui.spacing_mut().item_spacing.y = 8.0;
+    above(ui, strings::NEW_TARGET);
     ui.horizontal(|ui| {
-        ui.label(strings::NEW_TARGET);
+        ui.spacing_mut().item_spacing.x = 12.0;
         typed(
             ui,
             view,
@@ -154,13 +195,18 @@ pub fn new_target_tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     .unwrap_or_default()
             },
             new_target,
-            short,
+            |text| short(text).desired_width(80.0),
         );
-        if let Some(cue) = chosen.same(read).flatten().and_then(|id| store.cue(id)) {
-            ui.label(cues::label(store, cue).as_ref());
-        }
+        let look = view.look;
+        let about = ctl::truncated(
+            ui,
+            strings::NEW_TARGET_ABOUT,
+            Size::Regular,
+            ui.available_width(),
+            look.label_dim,
+        );
+        ui.label(about);
     });
-    ui.label(RichText::new(strings::NEW_TARGET_ABOUT).color(view.look.dim));
 }
 
 pub fn devamp(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
@@ -173,28 +219,39 @@ pub fn devamp(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         } => (devamp_mode, start_next_cue, stop_target_when_slice_ends),
         _ => (DevampMode::CurrentSlice, false, false),
     };
-    ui.horizontal(|ui| {
-        label(ui, 60.0, strings::DEVAMP_LEAVES);
-        let modes = [DevampMode::CurrentSlice, DevampMode::LoopingCue]
-            .map(|m| (m, strings::devamp_mode(m).to_owned()));
-        let now = chosen.same(|c| read(c).0);
-        if let Some(to) = pick(ui, strings::DEVAMP_LEAVES, 220.0, now.as_ref(), &modes) {
-            change(view, chosen, None, |kind| {
-                if let CueKind::Devamp { devamp_mode, .. } = kind {
-                    *devamp_mode = to;
-                }
-            });
-        }
-    });
-    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-    if let Some(on) = tick(ui, chosen, strings::DEVAMP_START_NEXT, |c| read(c).1) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+    above(ui, strings::DEVAMP_LEAVES);
+    let modes = [DevampMode::CurrentSlice, DevampMode::LoopingCue]
+        .map(|m| (m, strings::devamp_mode(m).to_owned()));
+    let now = chosen.same(|c| read(c).0);
+    let width = popup_width(ui, modes.iter().map(|m| m.1.as_str()), Size::Regular);
+    let picked = pick_sized(
+        ui,
+        strings::DEVAMP_LEAVES,
+        width,
+        Size::Regular,
+        now.as_ref(),
+        &modes,
+    );
+    if let Some(to) = picked {
+        change(view, chosen, None, |kind| {
+            if let CueKind::Devamp { devamp_mode, .. } = kind {
+                *devamp_mode = to;
+            }
+        });
+    }
+    if let Some(on) = tick_sized(ui, chosen, strings::DEVAMP_START_NEXT, Size::Regular, |c| {
+        read(c).1
+    }) {
         change(view, chosen, None, |kind| {
             if let CueKind::Devamp { start_next_cue, .. } = kind {
                 *start_next_cue = on;
             }
         });
     }
-    if let Some(on) = tick(ui, chosen, strings::DEVAMP_STOP, |c| read(c).2) {
+    if let Some(on) = tick_sized(ui, chosen, strings::DEVAMP_STOP, Size::Regular, |c| {
+        read(c).2
+    }) {
         change(view, chosen, None, |kind| {
             if let CueKind::Devamp {
                 stop_target_when_slice_ends,
@@ -205,4 +262,20 @@ pub fn devamp(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             }
         });
     }
+}
+
+/// A Text cue's Video FX tab: there are none yet, and it says so.
+pub fn video_fx(ui: &mut Ui) {
+    let look = crate::ui::theme::Look::from(ui);
+    ui.add_space(4.0);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(strings::VIDEO_FX_NOTE)
+                .font(crate::ui::controls::font(
+                    crate::ui::controls::Size::Regular,
+                ))
+                .color(look.label_dim),
+        )
+        .wrap(),
+    );
 }

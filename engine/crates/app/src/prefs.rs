@@ -21,7 +21,11 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 pub struct Layout {
     pub inspector: bool,
     pub toolbar: bool,
+    /// The GO area: the GO button, the cue standing by and its notes.
+    pub masthead: bool,
     pub sidebar: bool,
+    /// The Toolbox: every cue type in a column beside the list.
+    pub toolbox: bool,
     /// The window's inner size in points.
     pub size: Option<[f32; 2]>,
     /// When it was last used, in the order of use.
@@ -33,18 +37,48 @@ impl Default for Layout {
         Self {
             inspector: true,
             toolbar: true,
-            sidebar: true,
+            masthead: true,
+            // Hidden until asked for, as on the Mac.
+            sidebar: false,
+            toolbox: false,
             size: None,
             used: 0,
         }
     }
 }
 
+/// What the app does each time it starts, once its engine is up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Launch {
+    /// The launcher.
+    #[default]
+    Launcher,
+    /// The workspaces open at the last quit.
+    Restore,
+    /// A new workspace.
+    NewBlank,
+    /// Nothing: Windows has no app without a window, so the launcher shows.
+    Nothing,
+}
+
+impl Launch {
+    pub const ALL: [Self; 4] = [Self::Launcher, Self::Restore, Self::NewBlank, Self::Nothing];
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
     recent: Vec<String>,
+    launch: Launch,
+    /// Ask before a workspace's open cue runs.
+    ask_open_cue: bool,
+    /// The saved workspaces open, in open order, for the next launch.
+    open_files: Vec<String>,
     layouts: BTreeMap<String, Layout>,
+    /// The paste sheet's quick set it opens with, and the properties last pasted.
+    paste_default: Option<String>,
+    paste_previous: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -77,9 +111,84 @@ impl Prefs {
         self.save();
     }
 
+    /// Forgets one recent file, the rest stay.
+    pub fn forget(&mut self, at: usize) {
+        if at < self.stored.recent.len() {
+            self.stored.recent.remove(at);
+            self.save();
+        }
+    }
+
     pub fn clear_recent(&mut self) {
         self.stored.recent.clear();
         self.save();
+    }
+
+    pub fn launch(&self) -> Launch {
+        self.stored.launch
+    }
+
+    pub fn set_launch(&mut self, launch: Launch) {
+        if self.stored.launch != launch {
+            self.stored.launch = launch;
+            self.save();
+        }
+    }
+
+    pub fn ask_open_cue(&self) -> bool {
+        self.stored.ask_open_cue
+    }
+
+    pub fn set_ask_open_cue(&mut self, ask: bool) {
+        if self.stored.ask_open_cue != ask {
+            self.stored.ask_open_cue = ask;
+            self.save();
+        }
+    }
+
+    /// The saved workspaces that were open when the app last knew, in open order.
+    pub fn open_files(&self) -> &[String] {
+        &self.stored.open_files
+    }
+
+    pub fn set_open_files(&mut self, files: Vec<String>) {
+        if self.stored.open_files != files {
+            self.stored.open_files = files;
+            self.save();
+        }
+    }
+
+    /// The quick set the paste sheet opens with: untick all until another is chosen.
+    pub fn paste_default(&self) -> crate::paste::Preset {
+        self.stored
+            .paste_default
+            .as_deref()
+            .and_then(crate::paste::Preset::from_name)
+            .unwrap_or(crate::paste::Preset::Clear)
+    }
+
+    pub fn set_paste_default(&mut self, preset: crate::paste::Preset) {
+        if self.paste_default() != preset {
+            self.stored.paste_default = Some(preset.name());
+            self.save();
+        }
+    }
+
+    /// The properties the paste sheet last pasted.
+    pub fn paste_previous(&self) -> Vec<crate::paste::Prop> {
+        self.stored
+            .paste_previous
+            .iter()
+            .filter_map(|n| crate::paste::Prop::from_name(n))
+            .collect()
+    }
+
+    pub fn set_paste_previous(&mut self, ticked: &[crate::paste::Prop]) {
+        let names: Vec<String> = ticked.iter().map(|p| p.name()).collect();
+        if self.stored.paste_previous != names {
+            self.stored.paste_previous = names;
+            self.save();
+        }
     }
 
     pub fn layout(&self, path: Option<&str>) -> Layout {
@@ -130,15 +239,24 @@ mod tests {
         }
         prefs.opened("C:\\Shows\\5.openlab");
         let layout = Layout {
-            sidebar: false,
+            sidebar: true,
             ..Layout::default()
         };
         prefs.set_layout("C:\\Shows\\5.openlab", layout);
         let again = Prefs::load(dir.path());
         assert_eq!(again.recent().len(), MAX_RECENT);
         assert_eq!(again.recent().first().unwrap(), "C:\\Shows\\5.openlab");
-        assert!(!again.layout(Some("C:\\Shows\\5.openlab")).sidebar);
-        assert!(again.layout(None).sidebar);
+        assert!(again.layout(Some("C:\\Shows\\5.openlab")).sidebar);
+        // A workspace with no layout of its own has the sidebar hidden, as on the Mac.
+        assert!(!again.layout(None).sidebar);
+
+        prefs.set_launch(Launch::Restore);
+        prefs.set_ask_open_cue(true);
+        prefs.set_open_files(vec!["C:\\Shows\\5.openlab".to_owned()]);
+        let again = Prefs::load(dir.path());
+        assert_eq!(again.launch(), Launch::Restore);
+        assert!(again.ask_open_cue());
+        assert_eq!(again.open_files(), ["C:\\Shows\\5.openlab"]);
 
         std::fs::write(dir.path().join("openLab/windows-app.json"), b"{\"rec").unwrap();
         assert!(Prefs::load(dir.path()).recent().is_empty());

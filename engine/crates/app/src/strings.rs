@@ -2,14 +2,10 @@
 
 //! Every word the app shows, in one place. Our own words: names are like the macOS app's.
 
-use openlab_core::protocol::{
-    ErrorCode, WireBrokenReason, WireCueState, WireGoIgnored, WirePreviewIgnored, WireProblem,
-    WireResolution, WireWarning,
-};
+use openlab_core::protocol::{ErrorCode, WireCueState};
 use openlab_core::{
-    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeMode, GroupMode,
-    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem, TimecodeRate,
-    Weekday,
+    AudioDomain, ContinueMode, CueColor, CurveType, DevampMode, FadeCurve, FadeMode, GroupMode,
+    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -19,7 +15,11 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod menu;
+pub mod problems;
 pub mod settings;
+
+pub use problems::{Item, Label, named_detail, problem, reason, warning, warning_detail};
 
 pub const APP_NAME: &str = "openLab";
 
@@ -167,7 +167,8 @@ pub const CONTINUE: &str = "Continue";
 pub const NO_TARGET: &str = "?";
 pub const SHOW_LEFT: &str = "Show the time left";
 pub const SHOW_GONE: &str = "Show the time gone";
-pub const LIST_EMPTY: &str = "No cues yet. Drop audio files here, or choose a cue type above.";
+pub const LIST_EMPTY: &str =
+    "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
 pub const CUE_GONE: &str = "a deleted cue";
 pub const BROKEN_INSIDE: &str = "A cue in this group has a problem.";
 pub const EDIT_CUES: &str = "Set";
@@ -261,19 +262,14 @@ pub fn row_size(size: RowSize) -> &'static str {
 }
 
 // Menus
-pub const MENU_FILE: &str = "File";
-pub const MENU_EDIT: &str = "Edit";
-pub const MENU_CUES: &str = "Cues";
-pub const MENU_TRANSPORT: &str = "Transport";
-pub const MENU_VIEW: &str = "View";
-pub const OPEN_RECENT: &str = "Open Recent";
 
 pub fn action(action: Action) -> &'static str {
     match action {
         Action::New => "New Workspace",
         Action::Open => "Open...",
-        Action::OpenRecent(_) => OPEN_RECENT,
-        Action::ClearRecent => "Clear List",
+        Action::OpenRecent(_) => menu::OPEN_RECENT,
+        Action::ClearRecent => menu::CLEAR_RECENT,
+        Action::ForgetRecent(_) => LAUNCHER_FORGET,
         Action::Recover => "Recover Autosaves...",
         Action::Find => "Find...",
         Action::FindNext => "Find Next",
@@ -281,14 +277,15 @@ pub fn action(action: Action) -> &'static str {
         Action::NewFromQlab => "New from QLab Workspace...",
         Action::CopyMedia => "Copy Media into Show Folder",
         Action::FindMissing => "Find Missing Files...",
-        Action::PreshowCheck => "Pre-Show Check...",
         Action::Preferences => "Preferences...",
         Action::Overrides => "Output Overrides",
+        Action::About => "About openLab",
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",
         Action::Save => "Save",
         Action::SaveAs => "Save As...",
         Action::Settings => "Workspace Settings...",
+        Action::SettingsPage(page) => page.name(),
         Action::Quit => "Exit",
         Action::Undo => "Undo",
         Action::Redo => "Redo",
@@ -318,12 +315,16 @@ pub fn action(action: Action) -> &'static str {
         Action::JumpToTargets => "Go to Target",
         Action::ToggleInspector => "Inspector",
         Action::ToggleToolbar => "Cue Types",
+        Action::ToggleMasthead => "GO Area",
+        Action::ToggleToolbox => "Toolbox",
         Action::ToggleSidebar => "Lists and Active Cues",
         Action::ShowLists => "Cue Lists",
         Action::ShowActive => "Active Cues",
+        Action::SwitchSidebar => menu::SIDEBAR_TAB,
         Action::Warnings => "Warnings",
-        Action::Log => "Log",
+        Action::Log => "Workspace Status",
         Action::SelectCue => "Select Cue...",
+        Action::MovePlayheadToCue => "Move Playhead to Cue...",
         Action::SelectNext => "Select Next",
         Action::SelectPrevious => "Select Previous",
         Action::PlayheadNext => "Playhead Down",
@@ -336,6 +337,11 @@ pub fn action(action: Action) -> &'static str {
         Action::ShowMode => "Show Mode",
         Action::OpenGroups => "Open All Groups",
         Action::CloseGroups => "Close All Groups",
+        Action::Launcher => menu::LAUNCHER,
+        Action::Minimize => menu::MINIMIZE,
+        Action::Zoom => menu::ZOOM,
+        Action::FullScreen => menu::ENTER_FULL_SCREEN,
+        Action::BringAllToFront => menu::BRING_ALL,
         Action::Edit(field) => self::field(field),
         Action::EditNotes => NOTES,
         Action::CycleContinue => CONTINUE,
@@ -376,11 +382,9 @@ pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
 }
 
 // The window
-pub const NOTHING_STANDING_BY: &str = "Nothing standing by";
+pub const NOTHING_STANDING_BY: &str = "No cue standing by";
 pub const MODE_EDIT: &str = "Edit";
 pub const MODE_SHOW: &str = "Show";
-pub const OUTPUT_LEVEL: &str = "Output level";
-pub const SKIPPED_GO: &str = "Too soon after the last GO";
 
 pub fn window_title(name: &str, list: &str, dirty: bool, show: bool) -> String {
     let mark = if dirty { "*" } else { "" };
@@ -430,21 +434,12 @@ pub fn copied(copied: u64, failed: u64) -> String {
 pub const NEW_LIST: &str = "New List";
 pub const RENAME: &str = "Rename...";
 pub const DELETE_LIST: &str = "Delete List...";
-pub const NO_ACTIVE: &str = "No cue is playing.";
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const PANIC_CUE: &str = "Fade out and stop";
 
 pub fn list_name(number: usize) -> String {
     format!("Cue List {number}")
-}
-
-pub fn active_tab(count: usize) -> String {
-    if count == 0 {
-        "Active Cues".to_owned()
-    } else {
-        format!("Active Cues ({count})")
-    }
 }
 
 pub fn elapsed(elapsed: &str, remaining: Option<&str>) -> String {
@@ -459,15 +454,14 @@ pub const INSPECT_NONE: &str = "Select a cue to see its settings.";
 pub const MIXED: &str = "Mixed";
 pub const NOTES: &str = "Notes";
 pub const COLOUR: &str = "Colour";
-pub const SECOND_COLOUR: &str = "Colour once played";
+pub const SECOND_COLOUR: &str = "Second color once started";
 pub const FLAGGED: &str = "Flagged";
-pub const AUTO_LOAD: &str = "Load with the cue before";
+pub const AUTO_LOAD: &str = "Load ahead";
 pub const ARMED: &str = "Armed";
-pub const SKIP_DISARMED: &str = "Pass over when disarmed";
+pub const SKIP_DISARMED: &str = "Skip disarmed";
 pub const FILE: &str = "File";
 pub const NO_FILE: &str = "No file";
-pub const CHOOSE: &str = "Choose...";
-pub const CLEAR_FILE: &str = "Remove the file";
+pub const CHOOSE: &str = "Choose\u{2026}";
 pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
 pub const OUTPUT_PATCH: &str = "Output patch";
@@ -475,16 +469,14 @@ pub const PATCH_GONE: &str = "(deleted)";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
-pub const PLAY_ENDLESS: &str = "Loop until stopped";
-pub const SLICES: &str = "Slices";
+pub const PLAY_ENDLESS: &str = "Infinite loop";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
 pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
-pub const HOTKEY: &str = "Hotkey";
 pub const HOTKEY_ON: &str = "Hotkey on";
 pub const HOTKEY_SET: &str = "Set hotkey";
 pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
-pub const HOTKEY_PRESS: &str = "Press a key";
+pub const HOTKEY_PRESS: &str = "Press a key\u{2026}";
 pub const HOTKEY_NONE: &str = "Click to set";
 pub const HOTKEY_RESERVED: &str = "Esc and the arrow keys cannot be hotkeys.";
 pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace.";
@@ -495,22 +487,99 @@ pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
 pub const CLOCK_FACE: &str = "Clock face";
 pub const CLOCK_24: &str = "24-hour";
-pub const CLOCK_AM: &str = "am";
-pub const CLOCK_PM: &str = "pm";
-pub const WHEN_STARTS: &str = "When this cue starts:";
+pub const CLOCK_AM: &str = "AM";
+pub const CLOCK_PM: &str = "PM";
+pub const WHEN_STARTS: &str = "As this cue's action starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
 pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
-pub const DUCK_OTHERS: &str = "Change the level of the list's other audio cues while it runs";
+pub const DUCK_OTHERS: &str = "Duck the list's other audio cues while it runs";
+pub const BOOST_OTHERS: &str = "Boost the list's other audio cues while it runs";
 pub const DUCK_BY: &str = "by";
 pub const DUCK_LEVEL: &str = "Change in dB";
 pub const DUCK_TIME: &str = "Time to change it";
-pub const SECOND: &str = "Triggered again while playing:";
-pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
+pub const SECOND: &str = "When triggered a second time while playing";
+pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
 
-pub fn cues_selected(count: usize) -> String {
-    format!("{count} cues selected")
+// The inspector's frame and its window (the macOS app's words)
+pub const POP_OUT: &str = "Pop Out Inspector Window";
+pub const POP_IN: &str = "Pop In Inspector Window";
+pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
+
+pub const INSPECTOR_COLOUR: &str = "Color";
+pub const TAKES_NO_TARGET: &str = "(takes no target)";
+pub const TARGET_NONE: &str = "(no target)";
+pub const TARGET_GONE: &str = "Its target no longer exists. Choose a new target.";
+pub const NO_FILE_YET: &str = "No file yet: double-click here or use the folder button";
+pub const FILE_MISSING: &str = "The file cannot be found. Choose it again.";
+pub const FILE_UNSUPPORTED: &str = "This file cannot be played. Choose another.";
+pub const CLEAR_TARGET: &str = "Clear target";
+pub const REVEAL_FILE: &str = "Show in Explorer";
+pub const PATCH_MISSING: &str = "Its patch no longer exists. Choose another.";
+
+pub const VIDEO_FORMAT: &str = "Video format";
+pub const OUTPUT_FORMAT: &str = "Output format";
+pub const OUTPUT_FORMAT_NOT_CONNECTED: &str = "Device not connected";
+pub const OUTPUT_FORMAT_NO_DEVICE: &str = "No device on this computer";
+
+/// The output-format line: the outputs of the device a patch plays on and the rate it runs at,
+/// either alone while the other is not known.
+pub fn output_format(outputs: Option<u32>, sample_rate: Option<u32>) -> String {
+    let count = outputs.map(|n| patch_outputs(n as usize));
+    match (count, sample_rate) {
+        (Some(count), Some(rate)) => format!("{count}, {} kHz", f64::from(rate) / 1000.0),
+        (None, Some(rate)) => format!("{} kHz", f64::from(rate) / 1000.0),
+        (Some(count), None) => count,
+        (None, None) => String::new(),
+    }
+}
+pub const NOT_READ: &str = "Not read";
+pub const EDIT_PATCH: &str = "Edit\u{2026}";
+
+// The Triggers tab's words (the macOS app's)
+pub const TRIGGERS_HOTKEY: &str = "Hotkey:";
+pub const TRIGGERS_MIDI: &str = "MIDI:";
+pub const TRIGGERS_CLOCK: &str = "Time of day:";
+pub const HOTKEY_CLEAR_BUTTON: &str = "Clear";
+pub const DUCK_DB_OVER: &str = "dB over";
+pub const CLOCK_DAYS: &str = "Days";
+pub const CLOCK_EVERY_DAY: &str = "Every day";
+pub const CLOCK_WEEKDAYS: &str = "Weekdays";
+pub const CLOCK_WEEKENDS: &str = "Weekends";
+pub const CLOCK_LAST_DAY: &str = "A time-of-day trigger needs at least one day.";
+pub const MIDI_WAITING_MARK: &str = "\u{2026}";
+
+pub fn weekday_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Sunday => "Sunday",
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+    }
+}
+
+pub fn midi_channel(n: u8) -> String {
+    format!("Channel {n}")
+}
+
+pub fn inspector_window_title(workspace: &str, cue: &str) -> String {
+    format!("{workspace} \u{2014} {cue}")
+}
+
+pub fn inspector_window_cues(workspace: &str, count: usize) -> String {
+    format!("{workspace} \u{2014} {count} cues")
+}
+
+pub fn inspector_window_count(count: usize) -> String {
+    match count {
+        0 => "No selected cues".to_owned(),
+        1 => "1 selected cue".to_owned(),
+        n => format!("{n} selected cues"),
+    }
 }
 
 // Targets
@@ -521,50 +590,49 @@ pub const TARGET_PATCH: &str = "Target patch";
 pub const PATCH_NONE: &str = "(no patch)";
 
 // A Group's mode
-pub const MODE_ABOUT: &str = "What the group does when it is started:";
-pub const PLAYLIST_LOOP: &str = "Start again after the last cue";
-pub const PLAYLIST_SHUFFLE: &str = "Play in a random order";
+pub const MODE_ABOUT: &str = "How starting this group starts the cues inside it.";
+pub const PLAYLIST_LOOP: &str = "Loop playlist";
+pub const PLAYLIST_SHUFFLE: &str = "Shuffle playlist";
 
 pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
     match mode {
         GroupMode::Timeline => (
             "Timeline",
-            "Starts every cue in it at once, each after its own pre-wait.",
+            "Every child cue starts together, each after its own pre-wait, so the group plays as a timeline.",
         ),
         GroupMode::Playlist { .. } => (
             "Playlist",
-            "Plays the cues in it one after another, and the playhead goes past the group.",
+            "One child cue plays at a time, in order. Loop and shuffle decide what happens after the last one.",
         ),
         GroupMode::StartFirstAndEnter => (
             "Start first and enter",
-            "Starts the first cue in it, and the playhead goes to the second.",
+            "Starts the first child cue and moves the playhead inside the group, so the next GO runs the second child.",
         ),
         GroupMode::StartFirstAndGoToNext => (
             "Start first",
-            "Starts the first cue in it, and the playhead goes past the group.",
+            "Starts the first child cue and puts the playhead on the cue after the group.",
         ),
         GroupMode::StartRandom => (
             "Start random",
-            "Starts one of the cues in it, chosen by chance.",
+            "Starts one child cue picked at random, then puts the playhead on the cue after the group.",
         ),
     }
 }
 
 // Load, Target and Devamp cues
-pub const LOAD_TO: &str = "Load the target to";
-pub const LOAD_TO_ABOUT: &str = "With a minus in front, that long before the target's end.";
-pub const NEW_TARGET: &str = "New target";
+pub const LOAD_TO: &str = "Load target to time";
+pub const NEW_TARGET: &str = "New target cue number";
 pub const NEW_TARGET_ABOUT: &str =
     "When this cue runs, its target acts on that cue instead, until it is reset.";
 pub const NEW_TARGET_IS_TARGET: &str =
     "The new target cannot be the cue whose target this cue changes.";
 pub const DEVAMP_LEAVES: &str = "Leaves";
-pub const DEVAMP_START_NEXT: &str = "Start the next cue when the target reaches the slice's end";
-pub const DEVAMP_STOP: &str = "Stop the target when it reaches the slice's end";
+pub const DEVAMP_START_NEXT: &str = "Start next cue";
+pub const DEVAMP_STOP: &str = "Stop target when its slice ends";
 
 pub fn devamp_mode(mode: DevampMode) -> &'static str {
     match mode {
-        DevampMode::CurrentSlice => "The slice now looping",
+        DevampMode::CurrentSlice => "The loop now playing",
         DevampMode::LoopingCue => "The cue's own loop",
     }
 }
@@ -577,22 +645,24 @@ pub fn meter_name(output: u32) -> String {
 }
 pub const LEVEL_MAIN_NAME: &str = "Main level";
 pub const LEVEL_INPUTS: &str = "inputs";
-pub const LEVEL_ROUTES: &str = "routing";
+pub const LEVEL_ROUTES: &str = "crosspoints";
 pub const MUTE: &str = "Mute";
 pub const LEVEL_DEFAULTS: &str = "Set Default Levels";
 pub const LEVEL_SILENT: &str = "Set All Silent";
 pub const LEVEL_GANGS: &str = "Gangs";
 pub const LEVEL_FADE_GANGS: &str = "Set Gangs";
 pub const LEVEL_CLEAR_MUTES: &str = "Clear Mutes";
-pub const LEVEL_FROM_TARGET: &str = "Take Levels from Target";
+pub const LEVEL_FROM_TARGET: &str = "Set Levels from Target";
+pub const LEVEL_EDIT_PATCH: &str = "Edit Patch";
+/// A level that differs between the cues shown.
+pub const MIXED_LEVEL: &str = "\u{2013}";
 pub const LEVEL_ACTIVE: &str = "Fade this level";
-pub const TRIM_ABOUT: &str = "A trim raises or lowers the whole cue after its levels, to suit the room. No Fade cue moves it.";
-pub const LEVELS_NO_SOUND: &str = "This cue's file has no sound.";
+pub const TRIM_ABOUT: &str = "The trim turns the whole cue up or down after its levels, to suit the room. No Fade cue changes it.";
 
 pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
-pub const STOP_TARGET: &str = "Stop the target when done";
+pub const STOP_TARGET: &str = "Stop target when done";
 pub const PREVIEW: &str = "Preview";
-pub const FADE_MODE: &str = "Levels are";
+pub const FADE_MODE: &str = "Fade mode";
 
 pub fn fade_mode(mode: FadeMode) -> &'static str {
     match mode {
@@ -606,7 +676,6 @@ pub const CURVE_STRENGTH: &str = "Strength";
 pub const CURVE_DOMAIN: &str = "Level scale";
 pub const CURVE_RESET: &str = "Reset Curve";
 pub const CURVE_LOCK: &str = "Mirror the two curves";
-pub const LOCK_GLYPH: &str = "\u{21c4}";
 pub const CURVE_RISING: &str = "Curve of a level going up";
 pub const CURVE_FALLING: &str = "Curve of a level going down";
 pub const BAD_STRENGTH: &str = "Type a strength from 0.01 to 100.";
@@ -639,26 +708,32 @@ pub const SLICE_PLACE: &str = "A slice needs at least 0.05 s on each side, insid
 pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
 
 pub const WAVEFORM: &str = "Waveform";
-pub const WAVEFORM_WAITING: &str = "Reading the file\u{2026}";
-pub const HOLD_AT_END: &str = "Hold the last frame";
-pub const RATE: &str = "Rate";
+pub const WAVEFORM_MISSING: &str = "The file cannot be found or cannot be read";
+pub const WAVEFORM_FAILED: &str = "The waveform could not be read";
+pub const WAVEFORM_STILL: &str = "A still picture has no timeline";
+pub const HOLD_AT_END: &str = "Keep last frame";
+pub const RATE: &str = "Rate:";
 pub const PLAYBACK_RATE: &str = "Playback rate";
 pub const KEEP_PITCH: &str = "Keep pitch";
 pub const BAD_RATE: &str =
     "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
-pub const FADE_RATE: &str = "Change rate to";
+pub const FADE_RATE: &str = "Change rate to:";
 pub const FADE_RATE_TO: &str = "Rate to fade to";
 pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
-pub const BUILT_IN_FADES: &str = "Fade in and out";
+pub const BUILT_IN_FADES: &str = "Built-in fades";
 pub const FADE_SHAPE: &str = "Fade shape";
-pub const STORED_CURVE: &str = "As stored";
-pub const FADES_TO_TRIMS: &str = "Fades keep to the trims";
-pub const STOP_PREVIEW: &str = "Stop";
-pub const ZOOM_IN: &str = "+";
-pub const ZOOM_OUT: &str = "\u{2212}";
+pub const FADES_TO_TRIMS: &str = "Keep Fades at Start and End";
+pub const STOP_PREVIEW: &str = "Stop preview";
+pub const RESET_PREVIEW: &str = "Stop the preview and go back to the start";
+pub const NEW_SLICES: &str = "New Slices";
+pub const TRIM_START: &str = "Start";
+pub const TRIM_END: &str = "End";
+pub const ENDLESS_MARK: &str = "\u{221e}";
+pub const STILL_FADE_IN: &str = "Fade in";
+pub const STILL_FADE_OUT: &str = "Fade out";
 pub const ZOOM_IN_ABOUT: &str = "Zoom in";
 pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
 
@@ -689,7 +764,6 @@ pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
 pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
 pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
 pub const NO_STAGE: &str = "No stage";
-pub const NO_PICTURE: &str = "No picture to show";
 pub const RESET: &str = "Reset";
 
 pub fn fill_style(style: openlab_core::FillStyle) -> &'static str {
@@ -736,24 +810,35 @@ pub fn reset_what(what: crate::geometry::Reset) -> String {
 }
 
 // Text
-pub const TEXT_TAB: &str = "Text Style";
+pub const TEXT_TAB: &str = "Text";
 pub const TEXT_FIELD: &str = "Text cue's text";
 pub const FONT: &str = "Font";
 pub const FONT_SIZE: &str = "Font size";
-pub const TEXT_COLOUR: &str = "Colour";
-pub const BACKGROUND: &str = "Background";
-pub const TEXT_WIDTH: &str = "Width";
+/// The button that opens the font chooser, and what it is called.
+pub const FONT_BUTTON: &str = "Aa";
+pub const FONT_CHOOSER: &str = "Font, size and style";
+pub const TEXT_COLOUR: &str = "Text colour";
+pub const BACKGROUND: &str = "Background colour";
+pub const NO_BACKGROUND: &str = "No background colour";
+pub const TEXT_WIDTH: &str = "Width:";
 pub const AUTO_WIDTH: &str = "auto";
-pub const LINE_SPACING: &str = "Line spacing";
+pub const PICTURE_SIZE_INVALID: &str = "invalid size";
+pub const LINE_SPACING: &str = "Line Spacing:";
+pub const TEXT_PREVIEW: &str = "Preview:";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
 pub const RANGE_TEXT_WIDTH: &str = "Type a width in pixels, or auto for as wide as the text.";
 pub const RANGE_LINE_SPACING: &str = "Line spacing is from 0.1 to 10.";
 
+/// A Text cue picture's size, as wide by high.
+pub fn picture_size(width: u32, height: u32) -> String {
+    format!("{width}\u{d7}{height}")
+}
+
 pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
     match align {
-        openlab_core::TextAlign::Left => "Left",
+        openlab_core::TextAlign::Left => "Align left",
         openlab_core::TextAlign::Justified => "Justify",
-        openlab_core::TextAlign::Right => "Right",
+        openlab_core::TextAlign::Right => "Align right",
         openlab_core::TextAlign::Centre | openlab_core::TextAlign::Invalid => "Centre",
     }
 }
@@ -761,8 +846,24 @@ pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
 // I/O of Video and Text cues
 pub const STAGE: &str = "Stage";
 pub const VIDEO_CLOCK: &str = "Clock";
-pub const CLOCK_VIDEO: &str = "Display (smoothest picture)";
-pub const CLOCK_AUDIO: &str = "Audio device (in step with sound)";
+pub const CLOCK_VIDEO: &str = "Video clock";
+pub const CLOCK_AUDIO: &str = "Audio clock";
+pub const STAGE_MONITOR: &str = "Monitor";
+pub const STAGE_MONITOR_TIP: &str = "Open a monitor window: a live copy of this cue's stage picture, whether or not a display shows it";
+pub const EDIT_STAGE: &str = "Edit\u{2026}";
+pub const EDIT_STAGE_NAME: &str = "Open the stage's editor";
+/// A stage as the stage pop-up names it: its name, then where it goes.
+pub fn stage_title(name: &str, goes: &[String]) -> String {
+    if goes.is_empty() {
+        format!("{name} (not routed)")
+    } else {
+        format!("{name} ({})", goes.join(", "))
+    }
+}
+/// A route that has no display, where a stage goes.
+pub fn route_no_display(route: &str) -> String {
+    format!("{route}: no display")
+}
 pub const SOUND_FORMAT: &str = "Sound";
 pub const FIRST_TRACK_PLAYS: &str = "The first track plays.";
 
@@ -775,7 +876,7 @@ pub fn track_missing(n: usize) -> String {
 }
 
 pub fn pixel_size(width: u32, height: u32) -> String {
-    format!("{width}\u{d7}{height}")
+    format!("{width} \u{d7} {height}")
 }
 
 /// A picture file as its probe read it.
@@ -841,8 +942,35 @@ pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
 pub const NOTHING_SELECTED: &str = "Select the cues to paste the properties onto.";
 pub const NO_PROPERTIES: &str = "The selected cues can take none of the copied cue's properties.";
 pub const PASTE_APPLY: &str = "Paste";
-pub const TICK_ALL: &str = "Tick All";
-pub const TICK_NONE: &str = "Untick All";
+pub const PASTE_HINT: &str = "Space ticks the highlighted row";
+pub const PASTE_QUICK: &str = "Quick sets:";
+pub const PASTE_OPEN_WITH: &str = "Open with:";
+
+/// A quick set's words in the list: a flip of its boxes, but for the two that tick or clear all.
+pub fn paste_quick_set(preset: crate::paste::Preset) -> String {
+    use crate::paste::Preset;
+    match preset {
+        Preset::All => "Tick all, or clear all".to_owned(),
+        Preset::Clear => "Untick all".to_owned(),
+        other => format!("Flip {}", paste_default_name(other)),
+    }
+}
+
+/// A quick set's name, as the pop-up of the set the sheet opens with lists it.
+pub fn paste_default_name(preset: crate::paste::Preset) -> String {
+    use crate::paste::Preset;
+    match preset {
+        Preset::All => "every box",
+        Preset::Clear => "untick all",
+        Preset::Previous => "last applied set",
+        Preset::AudioLevelsAndPatch => "audio levels with patch",
+        Preset::VideoGeometry => "video placement",
+        Preset::FadeCurve => "fade shape",
+        Preset::AudioLevels => "audio volumes",
+        Preset::AudioPatch => "audio output",
+    }
+    .to_owned()
+}
 
 pub fn paste_title(name: &str, count: usize) -> String {
     let name = if name.is_empty() {
@@ -883,8 +1011,8 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::PostWait => "Post-wait",
         Prop::Duration => "Duration",
         Prop::ContinueMode => "Continue mode",
-        Prop::Colour => "Colour",
-        Prop::SecondColour => "Second colour",
+        Prop::Colour => "Color",
+        Prop::SecondColour => "Second color",
         Prop::Flagged => "Flagged",
         Prop::AutoLoad => "Load ahead",
         Prop::Armed => "Armed",
@@ -916,10 +1044,6 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
     }
 }
 
-pub fn slice_plays(slice: usize) -> String {
-    format!("Slice {slice} plays")
-}
-
 pub fn level_output(output: u32) -> String {
     format!("Output {output} level")
 }
@@ -934,10 +1058,6 @@ pub fn level_route(input: u32, output: u32) -> String {
 
 pub fn fader(level: &str) -> String {
     format!("{level} fader")
-}
-
-pub fn trim_range(max: f64) -> String {
-    format!("A trim goes from -inf to {max:+.0} dB.")
 }
 
 // Network cues
@@ -968,14 +1088,18 @@ pub fn per_second(rate: u32) -> String {
 }
 
 // Timecode cues
-pub const TIMECODE_TYPE: &str = "Type";
+pub const TIMECODE_TYPE: &str = "Type:";
 pub const TIMECODE_LTC: &str = "Linear timecode (LTC)";
-pub const CHANNEL: &str = "Channel";
-pub const FRAME_RATE: &str = "Frame rate";
+pub const TIMECODE_MTC: &str = "MIDI timecode (MTC)";
+pub const TIMECODE_NO_MTC: &str = "openLab sends linear timecode only.";
+pub const TIMECODE_PATCH: &str = "Audio patch:";
+pub const CHANNEL: &str = "Channel:";
+pub const FRAME_RATE: &str = "Frame rate:";
+pub const TIMECODE_START: &str = "Start time:";
+pub const TIMECODE_END: &str = "End time:";
 pub const BAD_CHANNEL: &str = "Type a whole number; 0 is no channel.";
 pub const BAD_TIMECODE: &str = "Type hours, minutes, seconds and frames, as 1:00:00:00.";
 pub const TIMECODE_ORDER: &str = "The end cannot come before the start.";
-pub const TIMECODE_ENDLESS: &str = "It runs until it is stopped.";
 
 pub fn frame_rate(rate: TimecodeRate) -> &'static str {
     match rate {
@@ -995,7 +1119,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Basics => "Basics",
         Tab::Triggers => "Triggers",
         Tab::Io => "I/O",
-        Tab::TimeLoops => "Time & Loops",
+        Tab::TimeLoops => "Timing & Loops",
         Tab::Mode => "Mode",
         Tab::LoadTime => "Load Time",
         Tab::NewTarget => "New Target",
@@ -1006,7 +1130,9 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Geometry => GEOMETRY,
         Tab::Text => TEXT_TAB,
         Tab::FadeGeometry => GEOMETRY,
-        Tab::Devamp | Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
+        Tab::Devamp => "Devamp",
+        Tab::VideoFx => "Video FX",
+        Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
     }
 }
 
@@ -1021,13 +1147,13 @@ pub fn others(scope: OthersScope) -> &'static str {
 pub fn second_trigger(second: SecondTrigger) -> &'static str {
     match second {
         SecondTrigger::Nothing => "Do nothing",
-        SecondTrigger::Panic => "Fade out and stop",
+        SecondTrigger::Panic => "Panic (fade out)",
         SecondTrigger::Stop => "Stop",
-        SecondTrigger::HardStop => "Stop at once",
-        SecondTrigger::HardStopAndRestart => "Start again from the top",
-        SecondTrigger::Devamp => "Leave the loop (devamp)",
-        SecondTrigger::PlayNext => "Play the next in the playlist",
-        SecondTrigger::PlayPrevious => "Play the previous in the playlist",
+        SecondTrigger::HardStop => "Hard stop",
+        SecondTrigger::HardStopAndRestart => "Hard stop and restart",
+        SecondTrigger::Devamp => "Devamp",
+        SecondTrigger::PlayNext => "Play next (playlist)",
+        SecondTrigger::PlayPrevious => "Play previous (playlist)",
     }
 }
 
@@ -1045,9 +1171,17 @@ pub fn weekday(day: Weekday) -> &'static str {
 
 pub fn sound_format(codec: &str, channels: u16, sample_rate: u32) -> String {
     let codec = match codec {
-        "mp4a" => "AAC",
+        "mp4a" | "aac" => "AAC",
         "alac" => "Apple Lossless",
-        "lpcm" | "sowt" | "twos" => "PCM",
+        "lpcm" | "sowt" | "twos" | "in24" | "in32" | "fl32" | "fl64" | "pcm" => "PCM",
+        "pcm_float" => "PCM (float)",
+        "flac" => "FLAC",
+        "mp1" => "MP1",
+        "mp2" => "MP2",
+        "mp3" => "MP3",
+        "vorbis" => "Vorbis",
+        "opus" => "Opus",
+        "other" => "Other codec",
         other => other,
     };
     let channel = if channels == 1 { "channel" } else { "channels" };
@@ -1063,18 +1197,22 @@ pub fn patch_outputs(count: usize) -> String {
     }
 }
 
-pub fn slices(count: usize) -> String {
-    let n = count + 1;
-    format!(
-        "{n} slices. Each one's play count is over it in the picture: double-click it to change it."
-    )
+pub const SLICES_NOTE: &str = "This media is sliced. Each slice has its own play count: type it \
+     below the slice (a number, a letter for endless, 0 to skip).";
+
+/// A built-in fade's stored curve, by the macOS app's names.
+pub fn fade_curve(curve: FadeCurve) -> &'static str {
+    match curve {
+        FadeCurve::Linear => "Linear",
+        FadeCurve::EqualPower => "Equal power",
+        FadeCurve::SCurve => "S-curve",
+        FadeCurve::Logarithmic => "Logarithmic",
+        FadeCurve::Exponential => "Exponential",
+    }
 }
 
 // The launcher
 pub const LAUNCH_NEW: &str = "New Workspace";
-pub const LAUNCH_OPEN: &str = "Open Workspace...";
-pub const RECENT: &str = "Recent";
-pub const NO_RECENT: &str = "Workspaces you open or save are listed here.";
 pub const STARTING: &str = "Starting the engine...";
 pub const OPENING: &str = "Opening...";
 
@@ -1090,6 +1228,7 @@ pub const NOT_A_PATH: &str = "That file's name cannot be used.";
 
 // Questions
 pub const OK: &str = "OK";
+pub const FILES_TEXT: &str = "Text";
 pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don't Save";
@@ -1100,6 +1239,31 @@ pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
 pub const STOP_AND_CLOSE: &str = "Stop and Close";
 pub const UNSAVED_TEXT: &str = "Your changes are lost if you don't save them.";
 pub const RECOVERY_TITLE: &str = "Open the autosave?";
+
+// A workspace's open cue.
+pub fn open_cue_title(cue: &str, workspace: &str) -> String {
+    format!("Do you want to run cue {cue}, the open cue of \u{201c}{workspace}\u{201d}?")
+}
+pub const OPEN_CUE_TEXT: &str = "The workspace is set to start this cue when it opens.";
+pub const OPEN_CUE_RUN: &str = "Run Cue";
+pub const OPEN_CUE_SKIP: &str = "Don\u{2019}t Run";
+pub fn open_cue_skipped(cue: &str) -> String {
+    format!("Open cue {cue} was not started because Ctrl and Alt were held.")
+}
+pub const OPEN_CUE_NO_MODEL: &str = "The workspace\u{2019}s settings did not arrive from the engine in time, so no open cue was started.";
+pub const OPEN_CUE_GONE: &str = "The open cue is no longer in the workspace, so nothing was started. Choose another in the settings.";
+pub fn open_cue_disarmed(cue: &str) -> String {
+    format!("Open cue {cue} is disarmed, so it was not started.")
+}
+pub fn open_cue_broken(cue: &str) -> String {
+    format!("Open cue {cue} is broken, so it was not started.")
+}
+pub fn open_cue_failed(cue: &str, why: &str) -> String {
+    format!("Open cue {cue} could not be started: {why}")
+}
+pub fn not_reopened(name: &str, why: &str) -> String {
+    format!("{name} was not reopened: {why}")
+}
 pub const RECOVERY_RESTORE: &str = "Open the Autosave";
 pub const RECOVERY_IGNORE: &str = "Open as Last Saved";
 pub const RECOVER_TITLE: &str = "Autosaved workspaces";
@@ -1119,11 +1283,18 @@ pub const RENUMBER_STEP: &str = "Step";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
 pub const LOAD_TITLE: &str = "Load the selected cue to a time";
 pub const LOAD_TIME: &str = "Time from its start";
-pub const SELECT_TITLE: &str = "Select a cue";
-pub const SELECT_PROMPT: &str = "Number or name";
+pub const SELECT_TITLE: &str = "Choose a Cue";
+pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";
+pub const SELECT_PROMPT: &str = "Number of the cue:";
+pub const PROMPT_PLAYHEAD: &str = "Use the Playhead's Cue";
+pub const PROMPT_OR: &str = "or";
+pub const PROMPT_EMPTY: &str = "Type a cue number first.";
+
+pub fn no_cue_numbered(number: &str) -> String {
+    format!("No cue is numbered {number}.")
+}
 pub const RENAME_TITLE: &str = "Rename the cue list";
 pub const LIST_NAME: &str = "List name";
-pub const LAST_LIST: &str = "A workspace keeps at least one cue list.";
 
 pub fn unsaved_title(name: &str) -> String {
     format!("Save the changes to \u{201c}{name}\u{201d}?")
@@ -1184,292 +1355,10 @@ pub fn reattached(found: &Reattached) -> String {
     out
 }
 
-// Warnings
-pub const WARNINGS_NONE: &str = "Nothing is wrong.";
-pub const WARNINGS_CUES: &str = "Cues with a problem";
-pub const WARNINGS_WORKSPACE: &str = "Workspace and computer";
-pub const WARNINGS_RUNNING: &str = "While running";
 pub const CLEAR: &str = "Clear";
-pub const LOG_EMPTY: &str = "Nothing has been logged yet.";
-pub const LOG_ERRORS: &str = "Only problems";
-pub const LOG_MIDI_IN: &str = "MIDI received";
-pub const LOG_MIDI_OUT: &str = "MIDI sent";
-
-/// Why a cue broke while it played, or was made silent while paused.
-pub fn reason(reason: WireBrokenReason, state: WireCueState) -> &'static str {
-    match reason {
-        WireBrokenReason::VoiceRejected => {
-            "openLab could not start its sound. Try the cue again; if it keeps failing, check the output device."
-        }
-        WireBrokenReason::StreamFailed => {
-            "The sound stopped because its file could not be read. Check that the drive is connected, then GO again."
-        }
-        WireBrokenReason::DeviceLost if state == WireCueState::Paused => {
-            "Its audio device was unplugged while it was paused, so it cannot go on from there. With the device connected, GO plays it from the beginning."
-        }
-        WireBrokenReason::DeviceLost => {
-            "Its audio device was unplugged while it played. With the device connected, GO plays it again."
-        }
-        WireBrokenReason::DecodeFailed => {
-            "The picture stopped because its file could not be read. Try a different copy of the file."
-        }
-    }
-}
-
-/// What is wrong with a cue and what to do. `name`: a cue, as the operator knows it.
-pub fn problem(problem: &WireProblem, name: &dyn Fn(CueId) -> String) -> String {
-    let words = match problem {
-        WireProblem::NoTarget => "No target is set. Choose one on the Basics tab.",
-        WireProblem::TargetMissing { .. } => {
-            "Its target was deleted. Choose another on the Basics tab."
-        }
-        WireProblem::TargetSelf => "It targets itself. Choose another cue on the Basics tab.",
-        WireProblem::TargetWrongKind { target } => {
-            return format!(
-                "It cannot act on {}. Choose another target on the Basics tab.",
-                name(*target)
-            );
-        }
-        WireProblem::NothingToFade => "It fades nothing. Tick a level or a picture setting.",
-        WireProblem::PathTooShort => "Its path has fewer than two points.",
-        WireProblem::NoMedia => "No file is chosen. Choose one on the Basics tab.",
-        WireProblem::MediaMissing { media } => {
-            return format!(
-                "The file \u{201c}{}\u{201d} cannot be found. Put it back, or choose it again on the Basics tab.",
-                file_name(media.as_str())
-            );
-        }
-        WireProblem::MediaUnsupported { media, .. } => {
-            return format!(
-                "openLab cannot play \u{201c}{}\u{201d}. Choose another file, or convert it first.",
-                file_name(media.as_str())
-            );
-        }
-        WireProblem::PatchMissing { .. } => "Its audio patch was deleted. Choose another.",
-        WireProblem::DeviceUnavailable { resolution, .. } => return device(resolution),
-        WireProblem::NetworkPatchMissing { .. } => {
-            "It has no network destination. Choose one for it."
-        }
-        WireProblem::NetworkHostInvalid { .. } => {
-            "The address of its network destination cannot be used. Correct it in Workspace Settings > Network."
-        }
-        WireProblem::NetworkMessageInvalid { .. } => {
-            "Its message cannot be sent as written. Check the address and the values."
-        }
-        WireProblem::MidiPatchUnset => "No MIDI patch is chosen. Choose one for it.",
-        WireProblem::MidiPatchMissing { .. } => {
-            "Its MIDI patch was deleted. Choose another patch for it."
-        }
-        WireProblem::MidiDeviceMissing { device: None, .. } => {
-            "Its MIDI patch has no output device. Choose one in Workspace Settings > MIDI."
-        }
-        WireProblem::MidiDeviceMissing {
-            device: Some(device),
-            ..
-        } => {
-            return format!(
-                "Its MIDI device, {device}, is not connected. It sends again once the device is back."
-            );
-        }
-        WireProblem::MidiSysexInvalid { problem } => match problem {
-            SysExProblem::Empty => "Its SysEx message is empty. Type its bytes.",
-            SysExProblem::InvalidCharacters => {
-                "Its SysEx message holds characters that are not hex digits."
-            }
-            SysExProblem::OddDigits => {
-                "Its SysEx message has a byte with one digit or split by a space. Each byte is two hex digits."
-            }
-            SysExProblem::StatusByte => {
-                "Its SysEx message holds a byte of 80 or above, which a SysEx body cannot carry (leave out F0 and F7)."
-            }
-            SysExProblem::TooLong => "Its SysEx message is longer than 1024 bytes.",
-        },
-        WireProblem::SlicesUnplayable { .. } => {
-            "Its slices cannot be played with this file. Check them on the Time & Loops tab."
-        }
-        WireProblem::NothingPlays => {
-            "Every slice is skipped, so nothing plays. Give a slice a play count of 1 or more."
-        }
-        WireProblem::StartedBroken => {
-            "It was started while broken and has been put right since. It plays normally next time."
-        }
-        WireProblem::MissingFont { font } => {
-            return format!("Its font, {font}, is not installed on this computer.");
-        }
-        WireProblem::InvalidSize => {
-            "The picture its text makes is too large. Make the font smaller."
-        }
-        WireProblem::NoStage => "No stage is chosen. Choose one on the I/O tab.",
-        WireProblem::StageMissing { .. } => "Its stage was deleted. Choose another.",
-        WireProblem::NoPatch => "Its file has sound but no output patch is chosen.",
-        WireProblem::NoChannel => "No output channel is chosen.",
-        WireProblem::ChannelMissing { channel, .. } => {
-            return format!("Its patch has no output {channel}. Choose another.");
-        }
-        WireProblem::NoNewTarget => "No new target is set.",
-        WireProblem::NewTargetMissing { .. } => "Its new target was deleted. Choose another.",
-        WireProblem::NewTargetWrongKind { target } => {
-            return format!("Its target cannot act on {}.", name(*target));
-        }
-        WireProblem::NewTargetUnnumbered { target } => {
-            return format!(
-                "Its new target, {}, has no number. Give it one.",
-                name(*target)
-            );
-        }
-    };
-    words.to_owned()
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
-fn device(resolution: &WireResolution) -> String {
-    match resolution {
-        WireResolution::Mapped { device, .. } => format!(
-            "Its patch is still being set up on \u{201c}{device}\u{201d}. If this stays, check Workspace Settings > Audio."
-        ),
-        WireResolution::Unmapped => {
-            "Its patch has no audio device. Choose one in Workspace Settings > Audio.".to_owned()
-        }
-        WireResolution::DeviceMissing { device, .. } => format!(
-            "\u{201c}{device}\u{201d} is not connected. Connect it, or choose another device in Workspace Settings > Audio."
-        ),
-        WireResolution::ChannelsMissing {
-            device,
-            needed,
-            available,
-        } => format!(
-            "\u{201c}{device}\u{201d} has {available} outputs and its patch needs {needed}. Choose another device in Workspace Settings > Audio."
-        ),
-        WireResolution::OutputCountMismatch { mapped, outputs } => format!(
-            "Its patch has {outputs} outputs but its device setting covers {mapped}. Choose the device again in Workspace Settings > Audio."
-        ),
-    }
-}
-
-/// A warning and the cue it is about. `name`: a cue, as the operator knows it.
-pub fn warning(warning: &WireWarning, name: &dyn Fn(CueId) -> String) -> (String, Option<CueId>) {
-    let (cue, words) = match warning {
-        WireWarning::UnknownList { .. } => {
-            return (
-                "A message named a cue list that is not in this workspace.".to_owned(),
-                None,
-            );
-        }
-        WireWarning::UnknownCue { .. } => {
-            return (
-                "A message named a cue that is not in this workspace.".to_owned(),
-                None,
-            );
-        }
-        WireWarning::NumberNotFound { number, .. } => {
-            return (format!("No cue in the list is numbered {number}."), None);
-        }
-        WireWarning::GoIgnored { reason, .. } => {
-            let words = match reason {
-                WireGoIgnored::DoubleGo => "A GO was ignored: too soon after the last one.",
-                WireGoIgnored::NoCue => "A GO was ignored: no cue was standing by.",
-                WireGoIgnored::UnknownList => {
-                    "A GO was ignored: its list is not in this workspace."
-                }
-                WireGoIgnored::ChainLimit => "A GO was ignored: its chain of cues was too long.",
-            };
-            return (words.to_owned(), None);
-        }
-        WireWarning::NotInList { cue, .. } => {
-            (cue, "It is not in that cue list, so it was not started.")
-        }
-        WireWarning::CueBroken { cue, .. } => (cue, "It has a problem, so it was not started."),
-        WireWarning::TriggerIgnored { cue, state } => {
-            return (
-                format!(
-                    "A trigger did nothing: it was already {}.",
-                    self::state(*state)
-                ),
-                Some(*cue),
-            );
-        }
-        WireWarning::LoadIgnored { cue, .. } => (cue, "It could not be loaded."),
-        WireWarning::LateStart { cue, late_ms } => {
-            return (format!("It started {late_ms} ms late."), Some(*cue));
-        }
-        WireWarning::ChainLimit { cue, limit } => {
-            return (
-                format!(
-                    "A chain of cues was stopped here after {limit} steps. Check whether cues start each other in a loop."
-                ),
-                Some(*cue),
-            );
-        }
-        WireWarning::NoTarget { cue, .. } => (cue, "It has no target."),
-        WireWarning::TargetMissing { cue, .. } => (cue, "Its target was deleted."),
-        WireWarning::TargetWrongKind { cue, target } => {
-            return (format!("It cannot act on {}.", name(*target)), Some(*cue));
-        }
-        WireWarning::TargetNotRunning { cue, target } => {
-            return (format!("{} was not playing.", name(*target)), Some(*cue));
-        }
-        WireWarning::PreviewIgnored { cue, reason } => (
-            cue,
-            match reason {
-                WirePreviewIgnored::NotAudio => "This kind of cue cannot be previewed.",
-                WirePreviewIgnored::AlreadyPreviewing => "It is already being previewed.",
-                WirePreviewIgnored::Disarmed => "It is disarmed, so it cannot be previewed.",
-                WirePreviewIgnored::NothingToPreview => "It has no armed cue to preview.",
-            },
-        ),
-        WireWarning::PreviewFailed { cue, .. } => (cue, "Its preview failed."),
-        WireWarning::DevampIgnored { cue, .. } => (cue, "A Devamp had nothing to do on it."),
-        WireWarning::Notice {
-            code, message, cue, ..
-        } => return (notice(code, message), *cue),
-    };
-    (words.to_owned(), Some(*cue))
-}
-
-fn notice(code: &str, message: &str) -> String {
-    let words = match code {
-        "underrun" => "The disk could not keep up: it went silent for a moment and goes on late.",
-        "disk_behind" => "Disk reads are falling behind: cues may drop out or play late.",
-        "damaged_media" => {
-            "A file is damaged: it plays with gaps or ends early. Replace it with a good copy."
-        }
-        "network_send_failed" => {
-            "Its message was not sent. Check the network and Workspace Settings > Network."
-        }
-        "patch_no_device" => {
-            "A patch has no audio device, so its cues cannot play. Choose one in Workspace Settings > Audio."
-        }
-        "wall_clock_missed" => {
-            "Its time of day passed while the computer slept or its clock was set, so it was not started."
-        }
-        "media_volume_not_responding" => {
-            "A drive with media files is not answering. Check its connection."
-        }
-        "recovery_untitled" => {
-            "It was opened from an autosave as a new workspace. Save it to keep it."
-        }
-        "recovery_other_copies" => {
-            "Other copies of this workspace have autosaves. File > Recover Autosaves lists them."
-        }
-        "recovery_unusable" => {
-            "An autosave could not be used. The workspace was opened as last saved."
-        }
-        // The engine's own words say more than a general line would.
-        _ => return message.to_owned(),
-    };
-    words.to_owned()
-}
 
 // Workspace Settings
 pub const PAGE_GENERAL: &str = "General";
-pub const SET_MIN_GO: &str = "Shortest time between two GOs";
-pub const SET_PANIC: &str = "Panic fade";
-pub const SET_ROWS: &str = "Cue list rows";
-pub const SET_LOCK: &str = "The playhead follows the selected cue";
-pub const SET_KEY_UP: &str = "The GO key must be let go before the next GO";
 
 // Starting
 pub const NO_HOME: &str = "openLab cannot find the folder for its own files on this computer.";
@@ -1480,10 +1369,10 @@ pub fn cannot_run(error: &dyn std::fmt::Display) -> String {
 
 // Find
 pub const FIND_LABEL: &str = "Find:";
-pub const FIND_HINT: &str = "Number, name, notes, file or message";
+pub const FIND_HINT: &str = "Name, number, notes, file or message";
 pub const FIND_PREVIOUS: &str = "Go to the found cue before";
 pub const FIND_NEXT: &str = "Go to the next found cue";
-pub const FIND_SELECT_FOUND: &str = "Select All Found";
+pub const FIND_SELECT_FOUND: &str = "Select Found";
 pub const FIND_DONE: &str = "Done";
 
 pub fn find_of(at: usize, of: usize) -> String {
@@ -1523,8 +1412,6 @@ pub const MIDI_SYSEX_HINT: &str = "For example: 43 10 3E 0D";
 pub const MIDI_SYSEX_NOTE: &str =
     "Hex bytes, spaces between them optional. Leave out F0 and F7: they are added.";
 pub const MIDI_SEND: &str = "Send Now";
-pub const MIDI_REFUSED: &str = "The MIDI cue was not changed";
-pub const MIDI_TRIGGER: &str = "MIDI";
 pub const MIDI_TRIGGER_ON: &str = "Start this cue by a MIDI message";
 pub const MIDI_TRIGGER_MESSAGE: &str = "MIDI trigger message";
 pub const MIDI_TRIGGER_BYTE_1: &str = "MIDI trigger first byte";
@@ -1532,7 +1419,6 @@ pub const MIDI_TRIGGER_BYTE_2: &str = "MIDI trigger second byte";
 pub const MIDI_TRIGGER_CHANNEL: &str = "MIDI trigger channel";
 pub const MIDI_CAPTURE: &str = "Capture";
 pub const MIDI_WAITING: &str = "Waiting\u{2026}";
-pub const MIDI_ANY: &str = "any";
 pub const MIDI_ANY_CHANNEL: &str = "Any channel";
 pub const MIDI_BYTE_REFUSED: &str =
     "Type a number from 0 to 127, the same after > or <, or leave it empty for any.";
@@ -1624,12 +1510,228 @@ pub fn midi_msc_command(command: openlab_core::MscCommand) -> &'static str {
     }
 }
 
-/// What a MIDI cue is named when it has no name of its own.
+/// What a MIDI cue is named when it has no name of its own: the command as its pop-up reads it,
+/// as the Mac's (MidiSpec.swift:275).
 pub fn midi_cue_name(message: &openlab_core::MidiCue) -> String {
     use openlab_core::MidiMessageType as T;
     match message.message_type {
-        T::Voice => format!("MIDI {}", midi_command(message.command).to_lowercase()),
+        T::Voice => format!("MIDI {}", midi_command(message.command)),
         T::Msc => format!("MSC {}", midi_msc_command(message.msc_command)),
         T::Sysex => "MIDI SysEx".to_owned(),
+    }
+}
+
+// The main window: footer, toolbox, sidebar, cue list, list window and launcher
+pub const FOOTER_SETTINGS_TIP: &str = "Workspace Settings";
+pub const FOOTER_WARNINGS_TIP: &str = "Show the Warnings list";
+pub const FOOTER_ALARM: &str = "ALARM:";
+pub const FOOTER_DEVICE_LOST: &str = "Audio device lost";
+pub const FOOTER_DEVICE_FAILED: &str = "Audio device failed";
+pub const COPY_NOTICE_STOPPED: &str =
+    "Copying media into the show folder was stopped; no cue was changed.";
+pub const COPY_NOTICE_CUE_GONE: &str = "(deleted cue)";
+
+pub fn footer_output_lost(device: &str) -> String {
+    format!("Audio device lost: {device}")
+}
+
+pub fn footer_output_failed(device: &str) -> String {
+    format!("Audio device failed: {device}")
+}
+
+/// What a footer toggle's tooltip says.
+pub fn footer_toggle_tip(action: Action) -> &'static str {
+    match action {
+        Action::ToggleToolbox => "Show or hide the toolbox",
+        Action::ToggleMasthead => "Show or hide the GO button, standby line and cue toolbar",
+        Action::ToggleInspector => "Show or hide the inspector",
+        Action::ToggleSidebar => "Show or hide the sidebar",
+        other => self::action(other),
+    }
+}
+
+pub fn warnings_count(count: usize) -> String {
+    if count == 1 {
+        "1 warning".to_owned()
+    } else {
+        format!("{count} warnings")
+    }
+}
+
+pub fn copy_notice(copied: u64, already: u64, failed: u64) -> String {
+    let mut text =
+        format!("Media copied into the show folder: {copied} new, {already} already there.");
+    if failed > 0 {
+        text.push_str(&format!(" {failed} could not be copied."));
+    }
+    text
+}
+
+pub fn copy_failure(
+    cue: &str,
+    file: &str,
+    reason: openlab_core::protocol::MediaCopyReason,
+) -> String {
+    use openlab_core::protocol::MediaCopyReason as R;
+    let why = match reason {
+        R::Missing => "the file is missing",
+        R::Unreadable => "the file cannot be read",
+        R::DiskFull => "the disk is full",
+        R::ReadOnly => "the show folder cannot be written",
+        R::NotResponding => "a disk stopped responding",
+        R::BadName => "the file's name cannot be used",
+        R::Other => "it could not be copied",
+    };
+    format!("Cue {cue}, {file}: {why}")
+}
+
+pub fn copy_more(count: u64) -> String {
+    format!("and {count} more (see the log)")
+}
+
+pub fn active_count_tab(count: usize) -> String {
+    if count == 1 {
+        "1 Active Cue".to_owned()
+    } else {
+        format!("{count} Active Cues")
+    }
+}
+
+/// An active cue's times: gone, and left where the end is known.
+pub fn active_times(gone: &str, left: Option<&str>) -> String {
+    match left {
+        Some(left) => format!("{gone}  -{left}"),
+        None => gone.to_owned(),
+    }
+}
+
+pub const NO_ACTIVE_CUES: &str = "No cues are running. Press GO to start one.";
+
+pub fn lists_tab(count: usize) -> String {
+    if count == 1 {
+        "1 Cue List".to_owned()
+    } else {
+        format!("{count} Cue Lists")
+    }
+}
+
+pub const PANIC_ALL: &str = "Panic All";
+pub const OPEN_IN_WINDOW: &str = "Open in New Window";
+
+pub fn sidebar_open_list(list: &str) -> String {
+    format!("Show the cues of {list}")
+}
+
+/// The words a list window's footer shows while the workspace is in Show Mode.
+pub const LIST_WINDOW_SHOW_MODE: &str = "SHOW MODE";
+pub const LIST_WINDOW_PICKER: &str = "Cue list shown in this window";
+pub const LIST_WINDOW_EMPTY: &str =
+    "This cue list is empty. Add cues in the workspace window, or drop audio or video files here.";
+
+pub fn list_window_title(workspace: &str, list: &str, show_mode: bool) -> String {
+    let mode = if show_mode { " (Show Mode)" } else { "" };
+    format!("{workspace} \u{2014} {list}{mode}")
+}
+
+// The launcher, as the macOS app's: its two actions with a line each, the recent workspaces.
+pub const LAUNCHER_NEW_DETAIL: &str = "Start with an empty cue list";
+pub const LAUNCHER_OPEN: &str = "Open Workspace";
+pub const LAUNCHER_OPEN_DETAIL: &str = "Choose a saved file";
+pub const LAUNCHER_QLAB_DETAIL: &str = "Bring in a QLab 5 workspace";
+pub const LAUNCHER_RECENT: &str = "Recent Workspaces";
+pub const LAUNCHER_FORGET: &str = "Clear Recent Show";
+pub const LAUNCHER_NO_RECENT: &str = "No recent workspaces";
+pub const LAUNCHER_NO_RECENT_DETAIL: &str = "Workspaces you open or save will be listed here.";
+pub const LAUNCHER_STARTING_DETAIL: &str =
+    "New, Open and the recent workspaces are ready in a moment.";
+
+pub fn launcher_version(version: &str) -> String {
+    format!("Version {version}")
+}
+
+// The status window (Warnings, Logs, Info) and the About window
+pub const STATUS_WARNINGS: &str = "Warnings";
+pub const STATUS_LOGS: &str = "Logs";
+pub const STATUS_INFO: &str = "Info";
+pub const STATUS_NAME: &str = "Workspace:";
+pub const STATUS_ID: &str = "Workspace ID:";
+pub const STATUS_FILE: &str = "File:";
+pub const STATUS_COPY: &str = "Copy";
+pub const STATUS_NOT_SAVED: &str = "Not saved yet";
+pub const STATUS_ID_NOTE: &str =
+    "The workspace ID can be used in OSC addresses that act on this workspace.";
+
+pub fn status_title(workspace: &str) -> String {
+    format!("Workspace Status: {workspace}")
+}
+
+pub const WARNINGS_NONE: &str =
+    "No warnings. Problems with cues, devices and files are listed here.";
+pub const WARNINGS_ONE: &str = "1 warning";
+pub const WARNINGS_INSPECT: &str = "Inspect Cue";
+pub const WARNINGS_HIDE: &str = "Hide";
+pub const WARNINGS_UNHIDE: &str = "Unhide";
+pub const WARNINGS_SHOW_HIDDEN: &str = "Show hidden";
+pub const WARNINGS_RELINK: &str = "Find Missing Files\u{2026}";
+
+pub const LOG_CUE_STARTS: &str = "Cue starts";
+pub const LOG_OSC_IN: &str = "OSC received";
+pub const LOG_OSC_OUT: &str = "OSC sent";
+pub const LOG_MIDI_IN: &str = "MIDI received";
+pub const LOG_MIDI_OUT: &str = "MIDI sent";
+pub const LOG_CUE_STARTS_TIP: &str = "List the records of cues being started, stopped or triggered";
+pub const LOG_OSC_IN_TIP: &str = "List the records of OSC messages received";
+pub const LOG_OSC_OUT_TIP: &str = "List the records of OSC messages sent by Network cues";
+pub const LOG_MIDI_IN_TIP: &str = "List the records of MIDI messages received";
+pub const LOG_MIDI_OUT_TIP: &str = "List the records of MIDI messages sent by MIDI cues";
+pub const LOG_SEARCH: &str = "Search";
+pub const LOG_CLEAR: &str = "Empty Log";
+pub const LOG_SHOW: &str = "Show";
+pub const LOG_REFRESH: &str = "Refresh";
+pub const LOG_LEVELS: [&str; 4] = [
+    "All records",
+    "Info and above",
+    "Warnings and errors",
+    "Errors only",
+];
+pub const LOG_COLUMNS: [&str; 4] = ["Time", "Level", "Kind", "Message"];
+pub const LOG_EMPTY: &str = "No log records yet.";
+pub const LOG_EMPTY_FILTERED: &str =
+    "No records match. Change the ticks, the search or Show to see more.";
+
+pub fn log_level(level: openlab_core::protocol::LogLevel) -> &'static str {
+    use openlab_core::protocol::LogLevel as L;
+    match level {
+        L::Error => "ERROR",
+        L::Warn => "WARN",
+        L::Info => "INFO",
+        L::Debug => "DEBUG",
+    }
+}
+
+pub const ABOUT_NAME: &str = "openLab";
+pub const ABOUT_DESCRIPTION: &str = "Show playback for live theatre";
+pub const ABOUT_LICENCE: &str = "Licensed under the GNU General Public License (GPLv3).";
+
+pub fn about_version(version: &str) -> String {
+    format!("Version {version}")
+}
+
+// The cue number sheet
+pub const PROMPT_SELECT: &str = "Select It";
+pub const PROMPT_MOVE: &str = "Move It Here";
+pub const PROMPT_CLOSE: &str = "Close";
+
+// The Find Missing Files window
+pub const MISSING_INTRO: &str = "Choose a folder to search, sub-folders included, for the files your cues cannot find. Tick the files to use, then Relink.";
+pub const MISSING_CHOOSE: &str = "Choose Folder\u{2026}";
+pub const MISSING_CLOSE: &str = "Close";
+pub const MISSING_COLUMNS: [&str; 3] = ["Use", "Used by", "File found"];
+
+pub fn missing_found(found: usize, missing: usize) -> String {
+    if missing == 1 {
+        format!("Found {found} of 1 missing file.")
+    } else {
+        format!("Found {found} of {missing} missing files.")
     }
 }

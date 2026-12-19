@@ -1,40 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menu bar.
+//! The menu bar: the macOS app's menus, in its order, with its separators, its enabled states and
+//! its keys (Ctrl for Command). What the Mac keeps in its app menu goes where Windows keeps it:
+//! Exit ends File, Preferences sits above it, About ends Help.
 
 use eframe::egui::{self, Ui};
 
 use super::actions::{self, Action};
+use super::settings::Category;
 use super::window::View;
-use crate::cues::Field;
 use crate::strings;
+use crate::strings::menu as words;
 
+/// What the items need to know: whether the workspace can be edited and whether cues are chosen.
 struct Items<'m, 'v> {
     view: &'m mut View<'v>,
     toolbox: Vec<&'static str>,
+    /// Show Mode locks the editing items.
+    edit: bool,
+    chosen: bool,
 }
 
 impl Items<'_, '_> {
-    fn item(&mut self, ui: &mut Ui, action: Action) {
-        self.named(ui, action, strings::action(action), true);
-    }
-
-    fn named(&mut self, ui: &mut Ui, action: Action, name: &str, on: bool) {
-        let on = on && !(self.view.doc.show_mode() && actions::is_edit(action));
+    fn item(&mut self, ui: &mut Ui, action: Action, title: &str, on: bool) {
         let keys = actions::chord_text(action, &self.toolbox);
-        let button = egui::Button::new(name).shortcut_text(keys);
+        let button = egui::Button::new(title).shortcut_text(keys);
         if ui.add_enabled(on, button).clicked() {
             self.view.act(action);
             ui.close();
         }
     }
 
-    /// An item for something that is shown or not, or in force or not.
-    fn ticked(&mut self, ui: &mut Ui, action: Action, ticked: bool) {
+    /// An item for something that is shown or not.
+    fn ticked(&mut self, ui: &mut Ui, action: Action, title: &str, ticked: bool, on: bool) {
         let keys = actions::chord_text(action, &self.toolbox);
-        let name = strings::action(action);
-        let button = egui::Button::selectable(ticked, name).shortcut_text(keys);
-        if ui.add(button).clicked() {
+        let button = egui::Button::selectable(ticked, title).shortcut_text(keys);
+        if ui.add_enabled(on, button).clicked() {
             self.view.act(action);
             ui.close();
         }
@@ -43,148 +44,246 @@ impl Items<'_, '_> {
 
 pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     let toolbox = actions::toolbox(&view.doc.store.workspace().settings.toolbox_order);
-    let mut items = Items { view, toolbox };
+    let edit = !view.doc.show_mode();
+    let chosen = view.win.selection.lead().is_some();
+    let mut items = Items {
+        view,
+        toolbox,
+        edit,
+        chosen,
+    };
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button(strings::MENU_FILE, |ui| file(ui, &mut items));
-        ui.menu_button(strings::MENU_EDIT, |ui| edit(ui, &mut items));
-        ui.menu_button(strings::MENU_CUES, |ui| cue_types(ui, &mut items));
-        ui.menu_button(strings::MENU_TRANSPORT, |ui| transport(ui, &mut items));
-        ui.menu_button(strings::MENU_VIEW, |ui| shown(ui, &mut items));
-        ui.menu_button(strings::settings::MENU_TOOLS, |ui| tools(ui, &mut items));
+        ui.menu_button(words::FILE, |ui| file(ui, &mut items));
+        ui.menu_button(words::EDIT, |ui| edit_menu(ui, &mut items));
+        ui.menu_button(words::CUES, |ui| cues(ui, &mut items));
+        ui.menu_button(words::TOOLS, |ui| tools(ui, &mut items));
+        ui.menu_button(words::VIEW, |ui| shown(ui, &mut items));
+        ui.menu_button(words::WINDOW, |ui| window(ui, &mut items));
+        ui.menu_button(words::HELP, |ui| help(ui, &mut items));
     });
 }
 
 fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
-    items.item(ui, Action::New);
-    items.item(ui, Action::NewFromQlab);
-    items.item(ui, Action::Open);
+    let (saved, dirty) = {
+        let document = &items.view.doc.store.document;
+        (document.path.is_some(), document.dirty)
+    };
+    let (bound, edit) = (items.view.bound, items.edit);
+    items.item(ui, Action::New, words::NEW, true);
+    items.item(ui, Action::NewFromQlab, words::NEW_FROM_QLAB, edit);
+    items.item(ui, Action::Open, words::OPEN, true);
     let recent = items.view.recent;
-    ui.add_enabled_ui(!recent.is_empty(), |ui| {
-        ui.menu_button(strings::OPEN_RECENT, |ui| {
-            for (i, path) in recent.iter().enumerate() {
-                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                if ui.button(name).on_hover_text(path).clicked() {
-                    items.view.act(Action::OpenRecent(i));
-                    ui.close();
-                }
+    ui.menu_button(words::OPEN_RECENT, |ui| {
+        for (i, path) in recent.iter().enumerate() {
+            let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+            if ui.button(name).on_hover_text(path).clicked() {
+                items.view.act(Action::OpenRecent(i));
+                ui.close();
             }
-            ui.separator();
-            items.item(ui, Action::ClearRecent);
-        });
+        }
+        if recent.is_empty() {
+            ui.add_enabled(false, egui::Button::new(words::NO_RECENT));
+        }
+        ui.separator();
+        items.item(
+            ui,
+            Action::ClearRecent,
+            words::CLEAR_RECENT,
+            !recent.is_empty(),
+        );
     });
-    items.item(ui, Action::Recover);
+    items.item(ui, Action::Recover, words::RECOVER, bound);
     ui.separator();
-    items.item(ui, Action::Save);
-    items.item(ui, Action::SaveAs);
+    items.item(ui, Action::Close, words::CLOSE, true);
+    items.item(ui, Action::CloseAll, words::CLOSE_ALL, true);
+    items.item(ui, Action::Save, words::SAVE, dirty || !saved);
+    items.item(ui, Action::SaveAs, words::SAVE_AS, true);
     ui.separator();
-    items.item(ui, Action::Settings);
-    items.item(ui, Action::Preferences);
+    ui.menu_button(words::SHOW_FILES, |ui| {
+        items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit);
+    });
+    ui.menu_button(words::WORKSPACE_SETTINGS, |ui| {
+        items.item(ui, Action::Settings, words::SETTINGS_WINDOW, true);
+        ui.separator();
+        for category in Category::ALL {
+            ui.menu_button(category.name(), |ui| {
+                for page in category.pages() {
+                    items.item(ui, Action::SettingsPage(page), page.name(), true);
+                }
+            });
+        }
+    });
     ui.separator();
-    items.item(ui, Action::Close);
-    items.item(ui, Action::Quit);
+    items.item(ui, Action::Preferences, words::PREFERENCES, true);
+    ui.separator();
+    items.item(ui, Action::Quit, words::EXIT, true);
 }
 
-fn edit(ui: &mut Ui, items: &mut Items<'_, '_>) {
+fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     let document = &items.view.doc.store.document;
     let (undo, redo) = (
         strings::undo(Action::Undo, document.undo_name),
         strings::undo(Action::Redo, document.redo_name),
     );
     let (can_undo, can_redo) = (document.can_undo, document.can_redo);
-    items.named(ui, Action::Undo, &undo, can_undo);
-    items.named(ui, Action::Redo, &redo, can_redo);
+    let (edit, chosen) = (items.edit, items.chosen);
+    items.item(ui, Action::Undo, &undo, edit && can_undo);
+    items.item(ui, Action::Redo, &redo, edit && can_redo);
     ui.separator();
-    for action in [
-        Action::Cut,
-        Action::Copy,
-        Action::Paste,
+    items.item(ui, Action::Cut, words::CUT, edit && chosen);
+    items.item(ui, Action::Copy, words::COPY, edit && chosen);
+    items.item(ui, Action::Paste, words::PASTE, edit);
+    items.item(
+        ui,
         Action::PasteProperties,
-        Action::Delete,
-    ] {
-        items.item(ui, action);
-    }
+        words::PASTE_PROPERTIES,
+        edit && chosen,
+    );
+    items.item(ui, Action::Delete, words::DELETE, edit && chosen);
+    items.item(ui, Action::SelectAll, words::SELECT_ALL, true);
     ui.separator();
-    items.item(ui, Action::SelectAll);
-    items.item(ui, Action::SelectCue);
-    ui.separator();
-    items.item(ui, Action::Find);
-    items.item(ui, Action::FindNext);
-    items.item(ui, Action::FindPrevious);
-    ui.separator();
-    items.item(ui, Action::MoveUp);
-    items.item(ui, Action::MoveDown);
-    items.item(ui, Action::Renumber);
-    items.item(ui, Action::DeleteNumbers);
+    ui.menu_button(words::FIND, |ui| {
+        items.item(ui, Action::Find, words::FIND_FIND, edit);
+        items.item(ui, Action::FindNext, words::FIND_NEXT, edit);
+        items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, edit);
+    });
 }
 
-fn cue_types(ui: &mut Ui, items: &mut Items<'_, '_>) {
+/// The cue types in the workspace's toolbox order, a separator where the default groups change.
+fn cues(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    const GROUPS: [&[&str]; 4] = [
+        &["group", "audio", "video", "text"],
+        &["fade"],
+        &[
+            "network", "midi", "timecode", "start", "stop", "pause", "load", "reset", "devamp",
+            "go_to", "target", "arm", "disarm",
+        ],
+        &["wait", "memo"],
+    ];
+    let group = |kind: &str| GROUPS.iter().position(|g| g.contains(&kind)).unwrap_or(0);
+    let edit = items.edit;
+    let mut before = None;
     for kind in items.toolbox.clone() {
-        items.item(ui, Action::Add(kind));
+        if before.is_some_and(|b| group(b) != group(kind)) {
+            ui.separator();
+        }
+        before = Some(kind);
+        items.item(ui, Action::Add(kind), &words::new_cue(kind), edit);
     }
-    ui.separator();
-    for field in [Field::Number, Field::Name, Field::Target] {
-        let name = format!("{} {}", strings::MENU_EDIT, strings::field(field));
-        items.named(ui, Action::Edit(field), &name, true);
-    }
-}
-
-fn transport(ui: &mut Ui, items: &mut Items<'_, '_>) {
-    items.item(ui, Action::Go);
-    items.item(ui, Action::Panic);
-    ui.separator();
-    for action in [
-        Action::PauseAll,
-        Action::ResumeAll,
-        Action::StopAll,
-        Action::ResetAll,
-    ] {
-        items.item(ui, action);
-    }
-    ui.separator();
-    for action in [
-        Action::StartSelected,
-        Action::PreviewSelected,
-        Action::PauseResumeSelected,
-        Action::PanicSelected,
-        Action::StopSelected,
-        Action::LoadSelected,
-        Action::LoadToTime,
-        Action::ResetSelected,
-    ] {
-        items.item(ui, action);
-    }
-    ui.separator();
-    items.item(ui, Action::PlayheadNext);
-    items.item(ui, Action::PlayheadPrevious);
-    items.item(ui, Action::JumpToTargets);
 }
 
 fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
-    items.item(ui, Action::FindMissing);
-    items.item(ui, Action::CopyMedia);
+    let (edit, chosen) = (items.edit, items.chosen);
+    let targeted = items
+        .view
+        .win
+        .selection
+        .lead()
+        .and_then(|cue| items.view.doc.store.cue(cue))
+        .is_some_and(|cue| cue.kind.cue_target().is_some());
+    items.item(ui, Action::LoadToTime, words::LOAD_TO_TIME, edit);
+    items.item(ui, Action::Renumber, words::RENUMBER, edit && chosen);
+    items.item(
+        ui,
+        Action::DeleteNumbers,
+        words::DELETE_NUMBERS,
+        edit && chosen,
+    );
+    items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
     ui.separator();
-    items.item(ui, Action::PreshowCheck);
-    let overrides = items.view.win.settings.overrides_open;
-    items.ticked(ui, Action::Overrides, overrides);
+    items.item(ui, Action::FindMissing, words::FIND_MISSING, edit);
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     let layout = items.view.win.layout.clone();
-    let show_mode = items.view.doc.show_mode();
-    items.ticked(ui, Action::ToggleInspector, layout.inspector);
-    items.ticked(ui, Action::ToggleToolbar, layout.toolbar);
-    items.ticked(ui, Action::ToggleSidebar, layout.sidebar);
+    let (edit, chosen) = (items.edit, items.chosen);
+    let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let screen = if full {
+        words::EXIT_FULL_SCREEN
+    } else {
+        words::ENTER_FULL_SCREEN
+    };
+    items.item(ui, Action::FullScreen, screen, true);
     ui.separator();
-    items.item(ui, Action::ShowLists);
-    items.item(ui, Action::ShowActive);
-    items.item(ui, Action::Warnings);
-    items.item(ui, Action::Log);
+    // Show Mode has taken the toolbar, the inspector and the toolbox away: their items wait.
+    items.ticked(
+        ui,
+        Action::ToggleInspector,
+        words::INSPECTOR,
+        layout.inspector,
+        edit,
+    );
+    items.ticked(
+        ui,
+        Action::ToggleToolbar,
+        words::CUE_TOOLBAR,
+        layout.toolbar,
+        edit,
+    );
+    items.ticked(
+        ui,
+        Action::ToggleMasthead,
+        words::GO_AREA,
+        layout.masthead,
+        true,
+    );
+    items.ticked(
+        ui,
+        Action::ToggleToolbox,
+        words::TOOLBOX,
+        layout.toolbox,
+        edit,
+    );
+    items.ticked(
+        ui,
+        Action::ToggleSidebar,
+        words::SIDEBAR,
+        layout.sidebar,
+        true,
+    );
+    items.item(ui, Action::SwitchSidebar, words::SIDEBAR_TAB, true);
+    items.item(ui, Action::Warnings, words::WARNINGS, true);
     ui.separator();
-    items.item(ui, Action::OpenGroups);
-    items.item(ui, Action::CloseGroups);
-    items.item(ui, Action::NextTab);
-    items.item(ui, Action::PreviousTab);
+    items.item(ui, Action::SelectCue, words::SELECT_CUE, true);
+    items.item(ui, Action::SelectNext, words::SELECT_NEXT, true);
+    items.item(ui, Action::SelectPrevious, words::SELECT_PREVIOUS, true);
+    items.item(ui, Action::NextTab, words::NEXT_TAB, layout.inspector);
+    items.item(
+        ui,
+        Action::PreviousTab,
+        words::PREVIOUS_TAB,
+        layout.inspector,
+    );
     ui.separator();
-    items.ticked(ui, Action::EditMode, !show_mode);
-    items.ticked(ui, Action::ShowMode, show_mode);
+    items.item(
+        ui,
+        Action::MovePlayheadToCue,
+        words::MOVE_PLAYHEAD_TO_CUE,
+        true,
+    );
+    items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, true);
+    items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, true);
+    ui.separator();
+    items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
+    items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);
+    ui.separator();
+    items.item(ui, Action::EditMode, words::EDIT_MODE, !edit);
+    items.item(ui, Action::ShowMode, words::SHOW_MODE, edit);
+}
+
+fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    let overrides = items.view.win.settings.overrides_open;
+    items.item(ui, Action::Minimize, words::MINIMIZE, true);
+    items.item(ui, Action::Zoom, words::ZOOM, true);
+    ui.separator();
+    items.item(ui, Action::Launcher, words::LAUNCHER, true);
+    ui.separator();
+    items.item(ui, Action::Log, words::STATUS, true);
+    items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, true);
+    items.item(ui, Action::BringAllToFront, words::BRING_ALL, true);
+}
+
+fn help(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    items.item(ui, Action::About, words::ABOUT, true);
 }

@@ -1,30 +1,92 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The cue list: one drawn row per cue, only those in view, so its cost does not grow with the
-//! show.
+//! The cue list, drawn as the macOS app's outline: one row per cue, only those in view, so its
+//! cost does not grow with the show.
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect,
-    Response, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    self, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, Role,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
-use openlab_core::protocol::{ProgressItem, TransportAction, WireCueState, WireProblem};
+use openlab_core::protocol::{
+    CueMediaDuration, ProgressItem, TransportAction, WireCueState, WireProblem,
+};
+use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
-    Command, ContinueMode, Cue, CueColor, CueId, CueKind, CueProperty, Position, RowSize,
+    Command, ContinueMode, Cue, CueColor, CueContainer, CueId, CueKind, CueProperty, GroupMode,
+    Position, RowSize,
 };
 
 use super::actions::Action;
 use super::icons::{self, Icon};
-use super::theme::{self, Look, mix};
+use super::theme::{self, Look};
 use super::window::{Do, View};
 use crate::cues::{self, Field};
 use crate::rows::Row;
 use crate::store::{Store, is_active};
 use crate::{strings, times};
 
-const HEADER: f32 = 22.0;
-const INDENT: f32 = 16.0;
+/// The header's height, and how far in each level of a group's cues is.
+const HEADER: f32 = 28.0;
+const INDENT: f32 = 8.0;
+/// The room between columns, the list's own room at its left and what it leaves at its right for
+/// the scroll bar.
+const BETWEEN: f32 = 3.0;
+const LEAD: f32 = 4.0;
+const TRAIL: f32 = 18.0;
+/// The columns' widths at the medium row size; the status and time columns scale with the rows.
+const STATUS: f32 = 64.0;
+const NUMBER: f32 = 46.0;
+const TARGET: f32 = 42.0;
+const TARGET_MOST: f32 = 160.0;
+const PRE: f32 = 72.0;
+const DURATION: f32 = 84.0;
+const POST: f32 = 72.0;
+const CONTINUE: f32 = 30.0;
+/// The least the Name column keeps, and what the time columns give up so it keeps this much.
+const NAME_LEAST: f32 = 60.0;
+const NAME_COMFORT: f32 = 160.0;
+/// The text's inset in its cell.
+const TEXT_IN: f32 = 3.0;
+/// A time's inset in its cell.
+const TIME_IN: f32 = 2.0;
+/// A level-0 name's inset in its cell: room for a group's disclosure mark.
+const NAME_IN: f32 = 16.5;
+/// The least width of the field a name is typed in.
+const NAME_EDITOR_LEAST: f32 = 180.0;
+/// Empty rows always left under the last cue, to click on.
+const SPARE_ROWS: usize = 3;
+/// The playhead's pointer width, and the patterns' line pitch.
+const POINTER: f32 = 10.0;
+const PITCH: f32 = 8.0;
 
-/// The columns' left and right edges.
+/// A row size's height, text size and the scale of its marks and its status and time columns.
+fn row_height(size: RowSize) -> f32 {
+    match size {
+        RowSize::Small => 20.0,
+        RowSize::Medium => 24.0,
+        RowSize::Large => 34.0,
+    }
+}
+
+fn font_size(size: RowSize) -> f32 {
+    match size {
+        RowSize::Small => 11.0,
+        RowSize::Medium => 13.0,
+        RowSize::Large => 18.0,
+    }
+}
+
+fn scale(size: RowSize) -> f32 {
+    match size {
+        RowSize::Small => 0.875,
+        RowSize::Medium => 1.0,
+        RowSize::Large => 1.5,
+    }
+}
+
+/// The columns' spans, each its width and the room after it; a cell is its span less half that
+/// room each side.
+#[derive(Clone, Copy, Debug)]
 struct Columns {
     status: (f32, f32),
     number: (f32, f32),
@@ -34,28 +96,68 @@ struct Columns {
     duration: (f32, f32),
     post: (f32, f32),
     mode: (f32, f32),
+    size: RowSize,
 }
 
 impl Columns {
-    fn new(rect: Rect) -> Self {
-        let time = 78.0;
-        let mode = (rect.right() - 34.0, rect.right());
-        let post = (mode.0 - time, mode.0);
-        let duration = (post.0 - time, post.0);
-        let pre = (duration.0 - time, duration.0);
-        let target = (pre.0 - 92.0, pre.0);
-        let status = (rect.left(), rect.left() + 66.0);
-        let number = (status.1, status.1 + 62.0);
+    /// The columns across `rect` for rows of `size`; `target` is the Target column's width and
+    /// `time_least` the least a time column keeps (its widest time and a margin).
+    fn new(rect: Rect, size: RowSize, target: f32, time_least: f32) -> Self {
+        let s = scale(size);
+        let status = (STATUS * s).round();
+        let times = [PRE, DURATION, POST].map(|w| (w * s).round().max(time_least));
+        let fixed = status + NUMBER + target + CONTINUE;
+        let spans = 8.0 * BETWEEN;
+        let room = rect.width() - LEAD - TRAIL - spans - fixed;
+        // The time columns give up their slack, down to their least, so the name keeps room.
+        let wanted: f32 = times.iter().sum();
+        let slack: f32 = times.iter().map(|w| (w - time_least).max(0.0)).sum();
+        let deficit = (NAME_COMFORT - (room - wanted)).max(0.0);
+        let take = if slack > 0.0 {
+            (deficit / slack).min(1.0)
+        } else {
+            0.0
+        };
+        let times = times.map(|w| (w - (w - time_least).max(0.0) * take).ceil());
+        let name = (room - times.iter().sum::<f32>()).floor().max(NAME_LEAST);
+        let mut x = rect.left() + LEAD;
+        let mut next = |w: f32| {
+            let span = (x, x + w + BETWEEN);
+            x = span.1;
+            span
+        };
         Self {
-            status,
-            number,
-            name: (number.1, target.0.max(number.1 + 60.0)),
-            target,
-            pre,
-            duration,
-            post,
-            mode,
+            status: next(status),
+            number: next(NUMBER),
+            name: next(name),
+            target: next(target),
+            pre: next(times[0]),
+            duration: next(times[1]),
+            post: next(times[2]),
+            mode: next(CONTINUE),
+            size,
         }
+    }
+
+    /// A column's cell: its span less the room between columns.
+    fn cell(span: (f32, f32), row: Rect) -> Rect {
+        Rect::from_x_y_ranges(
+            (span.0 + BETWEEN / 2.0)..=(span.1 - BETWEEN / 2.0),
+            row.y_range(),
+        )
+    }
+
+    fn all(&self) -> [(f32, f32); 8] {
+        [
+            self.status,
+            self.number,
+            self.name,
+            self.target,
+            self.pre,
+            self.duration,
+            self.post,
+            self.mode,
+        ]
     }
 
     fn field(&self, x: f32) -> Option<Field> {
@@ -85,28 +187,77 @@ impl Columns {
     }
 }
 
-/// Where a column's cell is in a row.
-pub fn column(row: Rect, field: Field) -> Rect {
-    let (left, right) = Columns::new(row).of(field);
-    Rect::from_x_y_ranges(left..=right, row.y_range())
+/// The least a time column keeps at a text size: "00:00.00" and a margin.
+fn time_least(size: RowSize) -> f32 {
+    // The system font's figures are 0.6 of its size wide, its colon and point a quarter.
+    let f = font_size(size);
+    (6.0 * f * 0.6 + 2.0 * f * 0.27 + 5.0).ceil()
 }
 
-fn row_height(size: RowSize) -> f32 {
-    match size {
-        RowSize::Small => 20.0,
-        RowSize::Medium => 25.0,
-        RowSize::Large => 34.0,
+/// The Target column's width: wide enough for the patch names it shows, within bounds.
+fn target_width(ui: &Ui, store: &Store, list: openlab_core::CueListId, size: RowSize) -> f32 {
+    let font = FontId::proportional(font_size(size));
+    let patches = &store.workspace().patches;
+    let Some(cues) = store.list(list).map(|l| l.cues.as_slice()) else {
+        return TARGET;
+    };
+    let mut widest: f32 = 0.0;
+    let mut stack: Vec<&Cue> = cues.iter().collect();
+    while let Some(cue) = stack.pop() {
+        stack.extend(cue.children());
+        if cue.kind.target_type().is_cue() {
+            continue;
+        }
+        if let Some(patch) = cue
+            .kind
+            .target_patch()
+            .and_then(|id| patches.iter().find(|p| p.id == id))
+        {
+            let w = ui
+                .painter()
+                .layout_no_wrap(patch.name.clone(), font.clone(), Color32::WHITE)
+                .size()
+                .x;
+            widest = widest.max(w);
+        }
     }
+    TARGET.max(TARGET_MOST.min((widest + 12.0).ceil()))
+}
+
+/// [`target_width`], worked out again only when the show has changed: it lays out every patch
+/// name the list's cues use.
+fn cached_target_width(ui: &Ui, view: &mut View<'_>, size: RowSize) -> f32 {
+    let store = &view.doc.store;
+    let list = view.win.list;
+    let edits = store.edits();
+    match view.win.target_widths.get(&list) {
+        Some((at, was, width)) if *at == edits && *was == size => *width,
+        _ => {
+            let width = target_width(ui, store, list, size);
+            view.win.target_widths.insert(list, (edits, size, width));
+            width
+        }
+    }
+}
+
+/// Where a column's cell is in a row, at the medium size with no patch names: how a test finds a
+/// cell to press.
+pub fn column(row: Rect, field: Field) -> Rect {
+    let columns = Columns::new(row, RowSize::Medium, TARGET, time_least(RowSize::Medium));
+    Columns::cell(columns.of(field), row)
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let look = view.look;
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
-    let (header, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
-    draw_header(ui, view, header);
-
     let size = view.doc.store.workspace().settings.cue_list_row_size;
+    let target = cached_target_width(ui, view, size);
+    let least = time_least(size);
+    let (header, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
+    let columns = Columns::new(header, size, target, least);
+    draw_header(ui, view, header, &columns);
+
     let height = row_height(size);
     let count = view.win.rows.all().len();
     let area = ui.available_rect_before_wrap();
@@ -131,28 +282,47 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             scroll = scroll.vertical_scroll_offset(top + 2.0 * height - room);
         }
     }
+    if let Some(offset) = keep_selection_in_view(view, area.height(), height) {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     let mut drop_at: Option<Drop> = None;
-    let shown = scroll.show_rows(ui, height, count, |ui, range| {
+    // The keys are the list's unless a field has them or another window is in front: only then
+    // is the selection the accent.
+    let front = ui.input(|i| i.viewport().focused).unwrap_or(true);
+    let emphasised = front && !ui.ctx().text_edit_focused();
+    let rows_shown = if count == 0 { 0 } else { count + SPARE_ROWS };
+    let shown = scroll.show_rows(ui, height, rows_shown, |ui, range| {
+        // The bands run on to the bottom of the view, under the spare rows and any room left.
+        let view_rect = ui.clip_rect();
+        let first = ui.cursor().top();
+        bands(
+            ui.painter(),
+            Rect::from_x_y_ranges(view_rect.x_range(), first..=view_rect.bottom().max(first)),
+            height,
+            range.start,
+            &look,
+        );
         for at in range {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
             };
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
-            if let Some(found) = draw_row(ui, view, &row, at, rect, &response) {
+            let parts = Parts {
+                columns: Columns::new(rect, size, target, least),
+                at,
+                emphasised,
+            };
+            if let Some(found) = draw_row(ui, view, &row, &parts, rect, &response) {
                 drop_at = Some(found);
             }
         }
-        if count == 0 {
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(strings::LIST_EMPTY).color(look.dim));
-            });
-        }
-        // Below the last row: a click there selects nothing, a drop there goes to the end.
-        let rest = ui.available_rect_before_wrap();
-        if rest.height() > 1.0 {
-            let response = ui.allocate_rect(rest, Sense::click());
+        // Below the last row a click selects nothing and a drop goes to the end.
+        let top = ui.cursor().top();
+        let bottom = view_rect.bottom().max(area.bottom());
+        if bottom - top > 1.0 {
+            let rest = Rect::from_x_y_ranges(view_rect.x_range(), top..=bottom);
+            let response = ui.interact(rest, ui.scope_id().with("below-rows"), Sense::click());
             if response.clicked() {
                 view.win.selection.clear();
             }
@@ -167,11 +337,78 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 });
             }
         }
+        if count == 0 {
+            // A list window has no toolbar to add from, so it says where to add instead.
+            let empty = if view.win.in_list_window {
+                strings::LIST_WINDOW_EMPTY
+            } else {
+                strings::LIST_EMPTY
+            };
+            // The Mac's message sits in the second band, across the list.
+            let band = Rect::from_x_y_ranges(
+                view_rect.x_range(),
+                (first + height)..=(first + 2.0 * height),
+            );
+            ui.put(
+                band,
+                egui::Label::new(
+                    egui::RichText::new(empty)
+                        .size(font_size(size))
+                        .color(look.text),
+                )
+                .truncate(),
+            );
+        }
         scroll_while_dragging(ui, view, area);
     });
     view.win.scrolled = shown.state.unclamped_offset().y;
     drag(ui, view, area, drop_at);
     view.win.rows.update(&view.doc.store, view.win.list);
+}
+
+/// A list made shorter (the window or the inspector resized, a divider moved) keeps its selected
+/// row in view, as a selection change does: the scroll place stays, so the row would slide out
+/// below. Only a shrink that cut off a selected row that was in view moves the list: a list
+/// scrolled away from the selection, or one that grows, is left where it is.
+fn keep_selection_in_view(view: &mut View<'_>, room: f32, height: f32) -> Option<f32> {
+    let was = view.win.list_room.replace(room)?;
+    if room >= was || view.win.scroll_to.is_some() {
+        return None;
+    }
+    let cue = view
+        .win
+        .selection
+        .lead()
+        .or_else(|| view.win.selection.one())?;
+    let row = view.win.rows.index(cue)?;
+    let offset = view.win.scrolled;
+    #[allow(clippy::cast_precision_loss)]
+    let top = row as f32 * height;
+    let was_in_view = top >= offset - 0.5 && top + height <= offset + was + 0.5;
+    (was_in_view && top + height > offset + room).then_some(top + height - room)
+}
+
+/// The rows' alternating bands over `rect`, the first of them the band of row `first`.
+fn bands(painter: &Painter, rect: Rect, height: f32, first: usize, look: &Look) {
+    let mut y = rect.top();
+    let mut at = first;
+    while y < rect.bottom() {
+        let band = Rect::from_min_max(
+            pos2(rect.left(), y),
+            pos2(rect.right(), (y + height).min(rect.bottom())),
+        );
+        painter.rect_filled(band, 0.0, band_colour(at, look));
+        y += height;
+        at += 1;
+    }
+}
+
+fn band_colour(at: usize, look: &Look) -> Color32 {
+    if at.is_multiple_of(2) {
+        look.row
+    } else {
+        look.row_alt
+    }
 }
 
 fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
@@ -221,9 +458,13 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
         line: Some((x, y)), ..
     }) = &drop
     {
-        ui.painter_at(area).line_segment(
-            [pos2(*x, *y), pos2(area.right(), *y)],
-            Stroke::new(2.0, view.look.blue),
+        // AppKit's drop line: the accent colour, a ring at its start.
+        let painter = ui.painter_at(area);
+        let accent = view.look.accent;
+        painter.circle_stroke(pos2(*x + 3.0, *y), 3.0, Stroke::new(2.0, accent));
+        painter.line_segment(
+            [pos2(*x + 6.0, *y), pos2(area.right(), *y)],
+            Stroke::new(2.0, accent),
         );
     }
     if released {
@@ -240,20 +481,34 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
     }
 }
 
-fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect) {
+/// The header: each column's title in its own cell, a short line between columns, a mark after
+/// each time column's title saying which way it counts, and the continue column's mark.
+fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect, columns: &Columns) {
     let look = view.look;
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, look.bar);
-    let columns = Columns::new(rect);
-    let font = FontId::proportional(11.5);
-    let y = rect.center().y;
-    let text = |x: f32, align: Align2, s: &str| {
-        painter.text(pos2(x, y), align, s, font.clone(), look.text);
+    painter.rect_filled(rect, 0.0, look.window);
+    // AppKit's header cell, 11 points in the label colour as a cell draws it, as the rows'
+    // (TimeHeaderCell.swift:70). Its titles carry the ink of the regular weight on a light list
+    // and of the semibold on a dark one, measured against the Mac's.
+    let font = if look.dark {
+        crate::ui::theme::semibold(11.0)
+    } else {
+        egui::FontId::proportional(11.0)
     };
-    text(columns.number.0 + 6.0, Align2::LEFT_CENTER, strings::NUMBER);
-    text(columns.name.0 + 8.0, Align2::LEFT_CENTER, strings::NAME);
-    text(columns.target.0 + 6.0, Align2::LEFT_CENTER, strings::TARGET);
-    for (i, (column, name)) in [
+    // The text sits a point above the middle: the line under the header is part of it.
+    let y = rect.center().y - 1.0;
+    let title = |span: (f32, f32), s: &str, inset: f32| -> f32 {
+        let galley = painter.layout_no_wrap(s.to_owned(), font.clone(), look.text);
+        let width = galley.size().x;
+        let room = Rect::from_x_y_ranges(span.0..=(span.1 - BETWEEN / 2.0), (y - 8.0)..=(y + 8.0));
+        clipped(&painter, room, inset, s, &font, look.text);
+        span.0 + inset + width
+    };
+    title(columns.number, strings::NUMBER, HEADER_IN);
+    // The Name title lines up with the names.
+    title(columns.name, strings::NAME, BETWEEN / 2.0 + NAME_IN);
+    title(columns.target, strings::TARGET, HEADER_IN);
+    for (i, (span, name)) in [
         (columns.pre, strings::PRE_WAIT),
         (columns.duration, strings::DURATION),
         (columns.post, strings::POST_WAIT),
@@ -261,14 +516,19 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect) {
     .into_iter()
     .enumerate()
     {
-        text(column.1 - 14.0, Align2::RIGHT_CENTER, name);
-        let cell = Rect::from_x_y_ranges(column.0..=column.1, rect.y_range());
+        let end = title(span, name, HEADER_IN);
+        let cell = Rect::from_x_y_ranges(span.0..=span.1, rect.y_range());
         let response = ui.interact(cell, ui.scope_id().with(("time-header", i)), Sense::click());
         let gone = view.win.elapsed.get(i).copied().unwrap_or(false);
-        // A mark pointing the way the shown time goes.
-        let mark = Rect::from_center_size(pos2(column.1 - 7.0, y), vec2(7.0, 7.0));
-        let icon = if gone { Icon::Closed } else { Icon::Open };
-        icons::draw(&painter, mark, icon, look.dim);
+        // Right after the title, never past the cell's end.
+        let x = (end + 1.0).min(span.1 - CHEVRON + 1.0);
+        let mark = Rect::from_min_size(pos2(x, y - 5.5), vec2(11.0, 11.0));
+        let drawing = if gone {
+            "time-toggle"
+        } else {
+            "time-toggle-up"
+        };
+        icons::draw(&painter, mark, Icon::Drawing(drawing), look.label);
         if response.clicked()
             && let Some(shown) = view.win.elapsed.get_mut(i)
         {
@@ -282,15 +542,24 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect) {
     }
     let mode = Rect::from_center_size(
         pos2((columns.mode.0 + columns.mode.1) / 2.0, y),
-        vec2(12.0, 12.0),
+        vec2(11.0, 11.0),
     );
-    icons::draw(&painter, mode, Icon::Continue, look.dim);
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0, look.line),
-    );
+    icons::draw(&painter, mode, Icon::Continue, look.label);
+    let (edge, under) = if look.dark {
+        (Color32::from_gray(66), Color32::from_gray(56))
+    } else {
+        (Color32::from_gray(235), Color32::from_gray(229))
+    };
+    for span in columns.all() {
+        painter.vline(span.1 + 0.5, (y - 7.0)..=(y + 9.0), Stroke::new(1.0, edge));
+    }
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, under));
 }
+
+/// A title's inset from its column's start.
+const HEADER_IN: f32 = 4.0;
+/// The room a time column's title keeps for its mark.
+const CHEVRON: f32 = 14.0;
 
 /// Whether an output override holds back what the cue sends.
 pub fn held_back(store: &Store, cue: &Cue) -> bool {
@@ -330,9 +599,10 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     }
     let problems = store.problems(cue);
     if !problems.is_empty() {
+        let kind = store.cue(cue).map_or("", |c| c.kind.type_name());
         let words: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, &|id| label_of(store, id)))
+            .map(|p| strings::problem(p, kind, &super::warnings::labeler(store)))
             .collect();
         return Some(words.join("\n"));
     }
@@ -341,13 +611,21 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
         .then(|| strings::BROKEN_INSIDE.to_owned())
 }
 
-fn label_of(store: &Store, id: CueId) -> String {
-    store
-        .cue(id)
-        .map_or_else(|| strings::CUE_GONE.to_owned(), |c| cues::title(store, c))
+/// The time a Duration cell shows, and how much of the cue is gone.
+/// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
+/// Text cue, a Timecode cue, a Video cue showing a still), as the Mac's
+/// (CueListViewController.swift:2524); none for a file not yet read.
+fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
+    let still = match cue.kind {
+        CueKind::Text { .. } | CueKind::Timecode { .. } => true,
+        CueKind::Video { .. } => media
+            .and_then(|m| m.picture.as_ref())
+            .is_some_and(|p| matches!(p, ProbeReport::Still { .. })),
+        _ => false,
+    };
+    cues::duration(cue, media).or(still.then_some(0.0))
 }
 
-/// The time a Duration cell shows, and how much of the cue is gone.
 fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
     let store = &view.doc.store;
     let resting = cues::duration(cue, store.durations.get(&cue.id));
@@ -358,9 +636,7 @@ fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
     let Some(p) = store.progress.get(&cue.id) else {
-        let still = matches!(cue.kind, CueKind::Text { .. } | CueKind::Video { .. })
-            && !store.durations.is_empty();
-        return (resting.or(still.then_some(0.0)), None);
+        return (resting_shown(cue, store.durations.get(&cue.id)), None);
     };
     if state == WireCueState::Loaded {
         // Loaded to a time, it stands there.
@@ -425,12 +701,39 @@ pub fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64
     })
 }
 
+/// What a row is drawn with besides its cue: the columns, its place in the list and whether the
+/// selection is the accent colour (the list has the keys).
+struct Parts {
+    columns: Columns,
+    at: usize,
+    emphasised: bool,
+}
+
+/// The colours a row's text and marks are drawn in.
+#[derive(Clone, Copy)]
+struct Ink {
+    text: Color32,
+    dim: Color32,
+    /// A mark's own colour, or white on the accent selection.
+    on_accent: bool,
+}
+
+impl Ink {
+    fn mark(&self, colour: Color32) -> Color32 {
+        if self.on_accent {
+            Color32::WHITE
+        } else {
+            colour
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn draw_row(
     ui: &mut Ui,
     view: &mut View<'_>,
     row: &Row,
-    at: usize,
+    parts: &Parts,
     rect: Rect,
     response: &Response,
 ) -> Option<Drop> {
@@ -438,7 +741,8 @@ fn draw_row(
     let store = &doc.store;
     let look = view.look;
     let cue = store.cue(row.cue)?;
-    let columns = Columns::new(rect);
+    let columns = &parts.columns;
+    let size = columns.size;
     let selected = view.win.selection.contains(cue.id);
     let run = store.state(cue.id);
     let playhead = store.playhead(view.win.list) == Some(cue.id);
@@ -449,181 +753,184 @@ fn draw_row(
     let said = strings::row(&title, run.state, playhead, held_back);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
-    // Background: the cue's colour over the stripe, the selection over both.
-    let stripe = if at.is_multiple_of(2) {
-        look.row
-    } else {
-        look.row_alt
-    };
+    // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, band_colour(parts.at, &look));
     let colour = if store.played.contains(&cue.id) && cue.second_color != CueColor::None {
         cue.second_color
     } else {
         cue.color
     };
-    let tint = theme::cue_colour(colour);
-    let painter = ui.painter_at(rect);
-    let back = match tint {
-        Some(tint) => mix(stripe, tint, if look.dark { 0.42 } else { 0.5 }),
-        None => stripe,
-    };
-    let back = if view.win.find.found(cue.id) {
-        mix(back, look.yellow, 0.35)
-    } else {
-        back
-    };
-    painter.rect_filled(rect, 0.0, if selected { look.selection } else { back });
-    if selected && let Some(tint) = tint {
-        painter.rect_filled(
-            Rect::from_min_size(rect.min, vec2(5.0, rect.height())),
-            0.0,
-            tint,
-        );
+    if let Some(tint) = theme::cue_colour(colour) {
+        painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.22));
     }
-    let text = if selected {
-        look.on_selection
+    let on_accent = selected && parts.emphasised;
+    if selected {
+        let fill = if parts.emphasised {
+            look.selection
+        } else {
+            look.selection_behind
+        };
+        painter.rect_filled(rect, 0.0, fill);
+    } else if view.win.find.found(cue.id) {
+        painter.rect_filled(rect, 0.0, look.yellow.gamma_multiply(0.45));
+    }
+    let ink = if on_accent {
+        Ink {
+            text: look.on_selection,
+            dim: look.on_selection.gamma_multiply(0.7),
+            on_accent,
+        }
     } else {
-        look.text
+        Ink {
+            text: look.text,
+            dim: look.dim,
+            on_accent,
+        }
     };
-    let text = if cue.armed {
-        text
+    // A disarmed cue's words are half as strong; its marks are not.
+    let words = if cue.armed {
+        ink.text
     } else {
-        text.gamma_multiply(0.5)
+        ink.text.gamma_multiply(0.5)
     };
-    let dim = if selected {
-        look.on_selection.gamma_multiply(0.7)
+    let words_dim = if cue.armed {
+        ink.dim
     } else {
-        look.dim
+        ink.dim.gamma_multiply(0.5)
     };
     if !cue.armed {
-        stripes(
-            &painter,
-            rect,
-            dim.gamma_multiply(0.35),
-            cue.skipped(cue.armed),
-        );
+        let line = if on_accent {
+            Color32::WHITE.gamma_multiply(0.3)
+        } else {
+            look.text.gamma_multiply(0.16 / 0.847)
+        };
+        pattern(&painter, rect, line, cue.skipped(cue.armed));
     }
-
-    let y = rect.center().y;
-    let side = (rect.height() * 0.6).min(17.0);
-    let icon_at = |x: f32| Rect::from_center_size(pos2(x, y), vec2(side, side));
-
     if playhead {
-        let h = (rect.height() * 0.38).min(9.0);
-        let points = vec![
-            pos2(rect.left(), y - h),
-            pos2(rect.left() + h * 1.1, y),
-            pos2(rect.left(), y + h),
-        ];
-        let white = if selected {
-            look.on_selection
+        let colour = if on_accent || look.dark {
+            Color32::WHITE
         } else {
-            look.text
+            Color32::from_gray(38)
         };
-        painter.add(egui::Shape::convex_polygon(points, white, Stroke::NONE));
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(rect.left(), rect.top()),
+                pos2(rect.left() + POINTER, rect.center().y),
+                pos2(rect.left(), rect.bottom()),
+            ],
+            colour,
+            Stroke::NONE,
+        ));
     }
-    let mark_at = icon_at(columns.status.0 + 22.0);
+    let boxes = boxes(store, view.win.rows.all(), parts.at, row);
+    let name_cell = Columns::cell(columns.name, rect);
+    draw_boxes(&painter, &boxes, rect, name_cell, &look);
+
+    // The status column's marks, each in its own place so they line up down the list.
+    let s = scale(size);
+    let side = (16.0 * s).round();
+    let status = Columns::cell(columns.status, rect);
+    let slot = |x: f32, w: f32| {
+        let left = status.left() + (x * s).round();
+        let w = (w * s).round();
+        Rect::from_center_size(
+            pos2(left + w / 2.0, rect.center().y),
+            vec2(side.min(w), side),
+        )
+    };
     if let Some((icon, colour)) = state_mark(run.state, &look) {
-        let colour = if selected && run.state == WireCueState::Broken {
-            look.on_selection
-        } else {
-            colour
-        };
-        icons::draw(&painter, mark_at, icon, colour);
-    } else if store.previewing.contains(&cue.id) {
-        icons::draw(&painter, mark_at, Icon::Preview, look.blue);
+        icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
     } else if store.has_broken_child(cue.id) {
-        icons::draw(&painter, mark_at, Icon::Warning, look.yellow);
-    } else if cue.flagged {
-        icons::draw(&painter, mark_at, Icon::Flag, look.orange);
+        icons::draw(
+            &painter,
+            slot(10.0, 16.0),
+            Icon::Warning,
+            ink.mark(look.caution),
+        );
     }
-    icons::draw(
+    icons::draw(&painter, slot(28.0, 16.0), kind_icon(cue), ink.dim);
+    let flag = flag_mark(cue, row);
+    if store.previewing.contains(&cue.id) {
+        icons::draw(
+            &painter,
+            slot(46.0, 16.0),
+            Icon::Preview,
+            ink.mark(look.blue),
+        );
+    } else if held_back {
+        icons::draw(
+            &painter,
+            slot(46.0, 16.0),
+            Icon::Drawing("output-overridden"),
+            ink.mark(look.red),
+        );
+    } else if let Some(drawing) = flag {
+        icons::draw(
+            &painter,
+            slot(46.0, 16.0),
+            Icon::Drawing(drawing),
+            ink.mark(look.orange),
+        );
+    }
+
+    let font = FontId::proportional(font_size(size));
+    let number = Columns::cell(columns.number, rect);
+    clipped(
         &painter,
-        icon_at(columns.status.0 + 48.0),
-        Icon::Kind(cue.kind.type_name()),
-        text,
-    );
-    if cue.flagged && run.state != WireCueState::Idle {
-        // The state has the flag's place: the flag goes small on the type's corner.
-        let small = Rect::from_center_size(
-            pos2(columns.status.0 + 59.0, rect.top() + 6.0),
-            vec2(8.0, 8.0),
-        );
-        icons::draw(&painter, small, Icon::Flag, look.orange);
-    }
-
-    if held_back {
-        // A red dot on the corner of the type's icon: the cue runs and sends nothing.
-        painter.circle_filled(
-            pos2(columns.status.0 + 59.0, rect.bottom() - 6.0),
-            3.5,
-            look.red,
-        );
-    }
-
-    let big = FontId::proportional(13.5);
-    let cell = |column: (f32, f32)| {
-        Rect::from_x_y_ranges((column.0 + 4.0)..=(column.1 - 4.0), rect.y_range())
-    };
-    let put = |column: (f32, f32), left: f32, s: &str, colour: Color32| {
-        let cell = cell(column);
-        clipped(&painter, cell, left, s, &big, colour);
-    };
-    put(
-        columns.number,
-        2.0,
+        number,
+        TEXT_IN,
         cue.number.as_deref().unwrap_or(""),
-        text,
+        &font,
+        words,
     );
 
     let indent = f32::from(row.depth) * INDENT;
-    let mut x = columns.name.0 + 4.0;
-    for level in 0..row.depth {
-        let gx = x + f32::from(level) * INDENT + 5.0;
-        painter.vline(gx, rect.y_range(), Stroke::new(1.0, look.line));
-    }
-    x += indent;
-    let disclosure = Rect::from_center_size(pos2(x + 7.0, y), vec2(11.0, 11.0));
+    let disclosure = Rect::from_center_size(
+        pos2(name_cell.left() + indent + 10.0, rect.center().y),
+        vec2(12.0, 12.0),
+    );
     if row.is_group {
-        let icon = if row.open { Icon::Open } else { Icon::Closed };
-        icons::draw(&painter, disclosure, icon, text);
+        chevron(&painter, disclosure, row.open, ink.dim);
     }
-    let inset = indent + if row.is_group { 16.0 } else { 2.0 };
-    put(columns.name, inset, &name, text);
+    let inset = text_inset(&boxes);
+    let text_cell = Rect::from_x_y_ranges(
+        name_cell.left()..=(name_cell.right() - inset),
+        rect.y_range(),
+    );
+    clipped(&painter, text_cell, indent + NAME_IN, &name, &font, words);
 
-    draw_target(&painter, view, cue, cell(columns.target), text, dim);
+    draw_target(
+        &painter,
+        view,
+        cue,
+        Columns::cell(columns.target, rect),
+        &font,
+        words,
+        ink,
+    );
 
-    // The times: one that counts is in the text's colour, one that is nothing is dim.
-    let time_font = FontId::proportional(13.0);
-    let time = |column: (f32, f32), seconds: f64, bright: bool| {
-        painter.text(
-            pos2(column.1 - 14.0, y),
-            Align2::RIGHT_CENTER,
-            times::running(seconds),
-            time_font.clone(),
-            if bright { text } else { dim },
+    // The times: what counts is in the text's colour, a nothing is dim.
+    let time = |span: (f32, f32), seconds: f64, bright: bool| {
+        clipped(
+            &painter,
+            Columns::cell(span, rect),
+            TIME_IN,
+            &times::running(seconds),
+            &font,
+            if bright { words } else { words_dim },
         );
     };
     let waits = store.waits.get(&cue.id).copied().unwrap_or_default();
     let count = |w: openlab_core::protocol::WaitProgress, gone: bool| {
         if gone { w.elapsed } else { w.remaining }
     };
-    let wait_bar = |column: (f32, f32), elapsed: f64, remaining: f64| {
-        #[allow(clippy::cast_possible_truncation)]
-        let part = (elapsed / (elapsed + remaining).max(1e-9)).clamp(0.0, 1.0) as f32;
-        progress(&painter, column, rect, part, look.green);
-    };
     match waits.pre {
-        Some(w) => {
-            wait_bar(columns.pre, w.elapsed, w.remaining);
-            time(columns.pre, count(w, view.win.elapsed[0]), true);
-        }
+        Some(w) => time(columns.pre, count(w, view.win.elapsed[0]), true),
         None => time(columns.pre, cue.pre_wait, cue.pre_wait > 0.0),
     }
     match waits.post {
-        Some(w) => {
-            wait_bar(columns.post, w.elapsed, w.remaining);
-            time(columns.post, count(w, view.win.elapsed[2]), true);
-        }
+        Some(w) => time(columns.post, count(w, view.win.elapsed[2]), true),
         None => {
             let wait = cues::post_wait(store, cue);
             let own = cue.continue_mode != ContinueMode::AutoFollow;
@@ -633,13 +940,20 @@ fn draw_row(
     let (shown, part) = duration_shown(view, cue);
     if let Some(part) = part {
         let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.yellow,
+            WireCueState::Paused | WireCueState::Loaded => look.caution,
             _ => look.green,
         };
-        progress(&painter, columns.duration, rect, part, colour);
+        progress(
+            &painter,
+            Columns::cell(columns.duration, rect),
+            part,
+            ink.mark(colour),
+        );
     }
+    // The Duration is never dimmed, zero too, as the Mac's (CueListViewController.swift:2468);
+    // only the waits' zeros are.
     if let Some(seconds) = shown {
-        time(columns.duration, seconds, seconds > 0.0);
+        time(columns.duration, seconds, true);
     }
     let mode = match cue.continue_mode {
         ContinueMode::DoNotContinue => None,
@@ -647,11 +961,12 @@ fn draw_row(
         ContinueMode::AutoFollow => Some(Icon::Follow),
     };
     if let Some(icon) = mode {
+        let cell = Columns::cell(columns.mode, rect);
         icons::draw(
             &painter,
-            icon_at((columns.mode.0 + columns.mode.1) / 2.0),
+            Rect::from_center_size(cell.center(), vec2(side, side)),
             icon,
-            text,
+            ink.dim,
         );
     }
 
@@ -664,9 +979,230 @@ fn draw_row(
         response.clone().on_hover_text_at_pointer(detail);
     }
 
-    edit_cell(ui, view, cue, &columns, rect);
-    press(ui, view, cue, row, &columns, disclosure, response);
-    drop_on(ui, view, cue, row, rect, &columns)
+    edit_cell(ui, view, cue, columns, rect);
+    press(ui, view, cue, row, columns, disclosure, response);
+    drop_on(ui, view, cue, row, rect, columns)
+}
+
+/// The type's picture: a group's says its mode.
+fn kind_icon(cue: &Cue) -> Icon {
+    match &cue.kind {
+        CueKind::Group { mode, .. } => match mode {
+            GroupMode::Timeline => Icon::Kind("group"),
+            GroupMode::Playlist { .. } => Icon::Drawing("kind-group-playlist"),
+            GroupMode::StartFirstAndEnter => Icon::Drawing("kind-group-enter"),
+            GroupMode::StartFirstAndGoToNext => Icon::Drawing("kind-group-next"),
+            GroupMode::StartRandom => Icon::Drawing("kind-group-random"),
+        },
+        kind => Icon::Kind(kind.type_name()),
+    }
+}
+
+/// The flag a row shows: its own, or a hollow one on a closed group with a flagged cue inside.
+fn flag_mark(cue: &Cue, row: &Row) -> Option<&'static str> {
+    if cue.flagged {
+        return Some("flagged");
+    }
+    if row.is_group && !row.open {
+        let mut stack: Vec<&Cue> = cue.children().iter().collect();
+        while let Some(c) = stack.pop() {
+            if c.flagged {
+                return Some("flagged-inside");
+            }
+            stack.extend(c.children());
+        }
+    }
+    None
+}
+
+/// A group's disclosure mark: a chevron pointing down while it is open, right while closed.
+fn chevron(painter: &Painter, rect: Rect, open: bool, colour: Color32) {
+    let c = rect.center();
+    let (a, b, d) = if open {
+        (
+            pos2(c.x - 4.0, c.y - 2.0),
+            pos2(c.x, c.y + 2.0),
+            pos2(c.x + 4.0, c.y - 2.0),
+        )
+    } else {
+        (
+            pos2(c.x - 2.0, c.y - 4.0),
+            pos2(c.x + 2.0, c.y),
+            pos2(c.x - 2.0, c.y + 4.0),
+        )
+    };
+    painter.add(Shape::line(vec![a, b, d], Stroke::new(1.5, colour)));
+}
+
+/// The part of one group's box that crosses a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BoxPart {
+    level: u16,
+    colour: Mode,
+    top: bool,
+    bottom: bool,
+    /// Of the boxes ending on this row, how many are round this one.
+    bottom_rank: u16,
+    /// A playlist's next cue: a pointer on the box's left edge.
+    marked: bool,
+}
+
+/// A group's mode, as its box is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Timeline,
+    Playlist,
+    Random,
+    Enter,
+    Next,
+}
+
+fn mode_of(cue: &Cue) -> Mode {
+    match &cue.kind {
+        CueKind::Group { mode, .. } => match mode {
+            GroupMode::Timeline => Mode::Timeline,
+            GroupMode::Playlist { .. } => Mode::Playlist,
+            GroupMode::StartRandom => Mode::Random,
+            GroupMode::StartFirstAndEnter => Mode::Enter,
+            GroupMode::StartFirstAndGoToNext => Mode::Next,
+        },
+        _ => Mode::Timeline,
+    }
+}
+
+/// The boxes row `at` draws: one for each group it is inside, and its own when it is an open or
+/// empty group. A box ends on the last row shown inside it.
+fn boxes(store: &Store, rows: &[Row], at: usize, row: &Row) -> Vec<BoxPart> {
+    let next_depth = rows.get(at + 1).map(|r| r.depth);
+    let ends = |level: u16| next_depth.is_none_or(|d| d <= level);
+    let mut groups = Vec::new();
+    let mut up = store.index().parent(row.cue);
+    while let Some(g) = up {
+        groups.push(g);
+        up = store.index().parent(g);
+    }
+    groups.reverse();
+    let mut parts: Vec<BoxPart> = Vec::with_capacity(groups.len() + 1);
+    for (level, group) in groups.iter().enumerate() {
+        let Some(g) = store.cue(*group) else {
+            continue;
+        };
+        let level = u16::try_from(level).unwrap_or(u16::MAX);
+        parts.push(BoxPart {
+            level,
+            colour: mode_of(g),
+            top: false,
+            bottom: ends(level),
+            bottom_rank: 0,
+            marked: store.playlist_next.get(group) == Some(&row.cue),
+        });
+    }
+    if let Some(cue) = store.cue(row.cue)
+        && row.is_group
+    {
+        let empty = store.index().kids(CueContainer::Group(row.cue)).is_empty();
+        if row.open || empty {
+            parts.push(BoxPart {
+                level: row.depth,
+                colour: mode_of(cue),
+                top: true,
+                bottom: empty || ends(row.depth),
+                bottom_rank: 0,
+                marked: false,
+            });
+        }
+    }
+    // Outermost first, so the outermost bottom edge is the lowest.
+    for (rank, part) in parts.iter_mut().filter(|p| p.bottom).enumerate() {
+        part.bottom_rank = u16::try_from(rank).unwrap_or(u16::MAX);
+    }
+    parts
+}
+
+/// The boxes' inset from the Name cell's sides and a row's edges, and each level's step in from
+/// the right.
+const BOX_EDGE: f32 = 1.5;
+const BOX_STEP: f32 = 3.0;
+
+/// How far in from the Name cell's right its text ends, so no box crosses it.
+fn text_inset(parts: &[BoxPart]) -> f32 {
+    parts.iter().map(|p| p.level).max().map_or(0.0, |deepest| {
+        BOX_EDGE + f32::from(deepest) * BOX_STEP + 2.0
+    }) + 2.0
+}
+
+fn draw_boxes(painter: &Painter, parts: &[BoxPart], row: Rect, name: Rect, look: &Look) {
+    let column = Rect::from_x_y_ranges(
+        (name.left() - BETWEEN / 2.0)..=(name.right() + BETWEEN / 2.0),
+        row.y_range(),
+    );
+    for part in parts {
+        let colour = match part.colour {
+            Mode::Timeline => look.green,
+            Mode::Playlist => look.orange,
+            Mode::Random => purple(look),
+            Mode::Enter | Mode::Next => look.blue,
+        };
+        let left = (column.left() + f32::from(part.level) * INDENT + BOX_EDGE).floor() + 0.5;
+        let right = (column.right() - BOX_EDGE - f32::from(part.level) * BOX_STEP).floor() - 0.5;
+        if right - left <= 2.0 {
+            continue;
+        }
+        let stroke = Stroke::new(1.0, colour);
+        let top = part.top.then(|| row.top() + BOX_EDGE.floor() + 0.5);
+        let bottom = part
+            .bottom
+            .then(|| row.bottom() - (BOX_EDGE.floor() + 0.5 + f32::from(part.bottom_rank.min(2))));
+        let upper = top.unwrap_or(row.top());
+        let lower = bottom.unwrap_or(row.bottom());
+        let rounded = part.colour == Mode::Enter && (top.is_some() || bottom.is_some());
+        if rounded && let (Some(t), Some(b)) = (top, bottom) {
+            painter.rect_stroke(
+                Rect::from_min_max(pos2(left, t), pos2(right, b)),
+                4.0,
+                stroke,
+                StrokeKind::Middle,
+            );
+        } else {
+            painter.vline(left, upper..=lower, stroke);
+            painter.vline(right, upper..=lower, stroke);
+            if let Some(t) = top {
+                painter.hline(left..=right, t, stroke);
+            }
+            if let Some(b) = bottom {
+                painter.hline(left..=right, b, stroke);
+            }
+        }
+        if part.marked {
+            let y = row.center().y.round();
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(left, y - 4.5),
+                    pos2(left + 6.0, y),
+                    pos2(left, y + 4.5),
+                ],
+                colour,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// AppKit's purple, for a random group's box.
+fn purple(look: &Look) -> Color32 {
+    if look.dark {
+        Color32::from_rgb(191, 90, 242)
+    } else {
+        Color32::from_rgb(175, 82, 222)
+    }
+}
+
+/// Whether a cue's Target cell shows its file as gone: only when the file named is missing, as
+/// the Mac's (CueListViewController.swift:2490); a cue with no file shows the file glyph.
+fn file_missing(problems: &[WireProblem]) -> bool {
+    problems
+        .iter()
+        .any(|p| matches!(p, WireProblem::MediaMissing { .. }))
 }
 
 fn draw_target(
@@ -674,30 +1210,33 @@ fn draw_target(
     view: &View<'_>,
     cue: &Cue,
     cell: Rect,
-    text: Color32,
-    dim: Color32,
+    font: &FontId,
+    words: Color32,
+    ink: Ink,
 ) {
     let store = &view.doc.store;
     let look = &view.look;
     if cue.kind.has_media() {
-        let missing = store
-            .problems(cue.id)
-            .iter()
-            .any(|p| matches!(p, WireProblem::MediaMissing { .. } | WireProblem::NoMedia));
-        let at = Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+        let missing = file_missing(store.problems(cue.id));
+        let side = (16.0 * scale(view.doc.store.workspace().settings.cue_list_row_size)).round();
+        let at = Rect::from_center_size(cell.center(), vec2(side, side));
         if store.copying.cues.contains(&cue.id) {
-            icons::draw(painter, at, Icon::Stopping, text);
+            icons::draw(
+                painter,
+                at,
+                Icon::Drawing("target-file-copying"),
+                ink.mark(look.caution),
+            );
         } else if missing {
-            icons::draw(painter, at, Icon::FileMissing, look.yellow);
+            icons::draw(painter, at, Icon::FileMissing, ink.dim);
         } else {
-            icons::draw(painter, at, Icon::File, dim);
+            icons::draw(painter, at, Icon::File, ink.dim);
         }
         return;
     }
     if !cue.kind.has_target() {
         return;
     }
-    let font = FontId::proportional(13.0);
     let shown = if cue.kind.target_type().is_cue() {
         cue.kind
             .cue_target()
@@ -712,10 +1251,24 @@ fn draw_target(
             patches.iter().find(|p| p.id == id).map(|p| p.name.clone())
         })
     };
-    match shown {
-        Some(shown) => clipped(painter, cell, 2.0, &shown, &font, text),
-        None => clipped(painter, cell, 2.0, strings::NO_TARGET, &font, look.yellow),
+    let (text, colour) = match &shown {
+        Some(shown) => (shown.as_str(), words),
+        None => (strings::NO_TARGET, ink.mark(look.yellow)),
+    };
+    centred(painter, cell, text, font, colour);
+}
+
+/// Text in the middle of a cell, cut short with an ellipsis where it does not fit.
+fn centred(painter: &Painter, cell: Rect, s: &str, font: &FontId, colour: Color32) {
+    let room = cell.width() - 2.0 * TEXT_IN;
+    if s.is_empty() || room < 8.0 {
+        return;
     }
+    let mut job = egui::text::LayoutJob::simple_singleline(s.to_owned(), font.clone(), colour);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let galley = painter.layout_job(job);
+    let at = cell.center() - galley.size() / 2.0;
+    painter.galley(at, galley, colour);
 }
 
 /// Text in a cell, cut short with an ellipsis where it does not fit.
@@ -734,31 +1287,51 @@ pub fn clipped(painter: &Painter, cell: Rect, left: f32, s: &str, font: &FontId,
     painter.galley(pos2(cell.left() + left, y), galley, colour);
 }
 
-fn progress(painter: &Painter, column: (f32, f32), row: Rect, part: f32, colour: Color32) {
-    let cell = Rect::from_x_y_ranges(
-        (column.0 + 3.0)..=(column.1 - 6.0),
-        (row.top() + 2.0)..=(row.bottom() - 2.0),
+/// How far a running cue is, behind its Duration: the cell outlined in the colour and filled to
+/// the part gone.
+fn progress(painter: &Painter, cell: Rect, part: f32, colour: Color32) {
+    let frame = cell.shrink2(vec2(1.0, 3.0));
+    painter.rect_stroke(frame, 3.0, Stroke::new(1.0, colour), StrokeKind::Inside);
+    let done = Rect::from_min_size(
+        frame.min,
+        vec2(frame.width() * part.clamp(0.0, 1.0), frame.height()),
     );
-    painter.rect_stroke(
-        cell,
-        2.0,
-        Stroke::new(1.0, colour.gamma_multiply(0.6)),
-        egui::StrokeKind::Inside,
-    );
-    let done = Rect::from_min_size(cell.min, vec2(cell.width() * part, cell.height()));
-    painter.rect_filled(done, 2.0, colour.gamma_multiply(0.45));
+    if done.width() >= 1.0 {
+        painter.rect_filled(done, 3.0, colour.gamma_multiply(0.25));
+    }
 }
 
-/// A disarmed cue's row: slanted lines, closer together for one that is skipped as well.
-fn stripes(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
-    let step = if skipped { 7.0 } else { 14.0 };
-    let mut x = rect.left() - rect.height();
-    while x < rect.right() {
-        painter.line_segment(
-            [pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())],
-            Stroke::new(1.0, colour),
-        );
-        x += step;
+/// A disarmed cue's row: lines rising to the right; one that is skipped as well: upright lines
+/// that swing a little to each side.
+fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
+    if skipped {
+        let mut x = rect.left() + PITCH / 2.0;
+        while x < rect.right() {
+            let mut points = Vec::with_capacity(32);
+            let mut y = rect.top();
+            let mut side = 1.0;
+            while y < rect.bottom() {
+                // A half swing: out and back over half a pitch of height.
+                for step in 0..=4 {
+                    let t = step as f32 / 4.0;
+                    let bulge = 2.0 * 2.5 * 0.75 * t * (1.0 - t) * 2.0;
+                    points.push(pos2(x + side * bulge, y + t * PITCH / 2.0));
+                }
+                y += PITCH / 2.0;
+                side = -side;
+            }
+            painter.add(Shape::line(points, Stroke::new(1.0, colour)));
+            x += PITCH;
+        }
+    } else {
+        let mut x = rect.left() - rect.height();
+        while x < rect.right() {
+            painter.line_segment(
+                [pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())],
+                Stroke::new(1.5, colour),
+            );
+            x += PITCH;
+        }
     }
 }
 
@@ -766,16 +1339,21 @@ fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row
     let Some(mut editing) = view.win.editing.take_if(|e| e.cue == cue.id) else {
         return;
     };
-    let column = columns.of(editing.field);
-    let rect = Rect::from_x_y_ranges(
-        (column.0 + 1.0)..=(column.1 - 2.0),
-        (row.top() + 1.0)..=(row.bottom() - 1.0),
-    );
+    let mut cell = Columns::cell(columns.of(editing.field), row);
+    if editing.field == Field::Name {
+        // The name's field is at least wide enough to type in, whatever the column's width.
+        cell.set_right(cell.right().max(cell.left() + NAME_EDITOR_LEAST));
+    }
+    let rect = cell.shrink2(vec2(0.0, 1.0));
+    let size = columns.size;
     let id = Id::unique(("cell-edit", cue.id.0, editing.field));
     let edit = TextEdit::singleline(&mut editing.text)
         .id(id)
-        .font(FontId::proportional(13.0))
-        .margin(vec2(4.0, (rect.height() - 17.0).max(0.0) / 2.0))
+        .font(FontId::proportional(font_size(size)))
+        .margin(vec2(
+            TEXT_IN - 1.0,
+            (rect.height() - font_size(size) * 1.3).max(0.0) / 2.0,
+        ))
         .desired_width(rect.width());
     let response = ui.put(rect, edit);
     response
@@ -873,7 +1451,11 @@ fn press(
         && response.clicked()
         && !modifiers.any()
     {
-        view.act(Action::CycleContinue);
+        if view.win.in_list_window {
+            super::list_window::cycle_continue(view, cue.id);
+        } else {
+            view.act(Action::CycleContinue);
+        }
     }
     response.context_menu(|ui| row_menu(ui, view, editable));
 }
@@ -967,22 +1549,21 @@ fn drop_on(
         return None;
     }
     let store = &view.doc.store;
-    let outline = || {
-        ui.painter_at(rect).rect_stroke(
-            rect.shrink(1.0),
-            2.0,
-            Stroke::new(2.0, view.look.blue),
-            egui::StrokeKind::Inside,
-        );
+    let accent = view.look.accent;
+    let outline = |area: Rect| {
+        let painter = ui.painter_at(rect);
+        let frame = area.shrink(1.5);
+        painter.rect_filled(frame, 5.0, accent.gamma_multiply(0.25));
+        painter.rect_stroke(frame, 5.0, Stroke::new(2.0, accent), StrokeKind::Middle);
     };
     if p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
         let command = target_drop(store, dragged, cue)?;
-        outline();
+        outline(Columns::cell(columns.target, rect));
         return Some(Drop::Target(Box::new(command)));
     }
     let part = (p.y - rect.top()) / rect.height();
     let at = cues::place(store, cue.id)?;
-    let x = columns.name.0 + f32::from(row.depth) * INDENT;
+    let x = columns.name.0 + f32::from(row.depth) * INDENT + NAME_IN;
     let drop = if row.is_group && (0.28..0.72).contains(&part) {
         Drop::Place {
             to: Position {
@@ -1023,7 +1604,7 @@ fn drop_on(
         return None;
     }
     if line.is_none() {
-        outline();
+        outline(rect);
     }
     Some(drop)
 }
@@ -1074,4 +1655,149 @@ pub fn pause_resume(store: &Store, ids: &[CueId]) -> Vec<TransportAction> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Target column's width is worked out once per change of the show, not each frame: a
+    /// width kept for the store's edit count is used as it is; one kept for an older count is
+    /// worked out again.
+    #[test]
+    fn the_target_width_is_worked_out_once_per_change() {
+        use crate::ui::tool_window::tests::drawn;
+        let size = RowSize::Medium;
+        let (_, win) = drawn(
+            Vec::new(),
+            |_| {},
+            |ui, view| {
+                let edits = view.doc.store.edits();
+                let list = view.win.list;
+                view.win.target_widths.insert(list, (edits, size, 999.0));
+                assert_eq!(cached_target_width(ui, view, size), 999.0, "kept");
+                view.win
+                    .target_widths
+                    .insert(list, (edits.wrapping_sub(1), size, 999.0));
+                assert_eq!(cached_target_width(ui, view, size), TARGET, "worked out");
+                view.win
+                    .target_widths
+                    .insert(list, (edits, RowSize::Large, 999.0));
+                assert_eq!(cached_target_width(ui, view, size), TARGET, "another size");
+            },
+        );
+        assert_eq!(win.target_widths.len(), 1);
+    }
+
+    fn ends(c: &Columns) -> Vec<f32> {
+        c.all().iter().map(|s| s.1).collect()
+    }
+
+    #[test]
+    fn a_1200_point_list_has_the_macs_columns() {
+        let row = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 24.0));
+        let c = Columns::new(row, RowSize::Medium, TARGET, time_least(RowSize::Medium));
+        assert_eq!(
+            ends(&c),
+            [71.0, 120.0, 867.0, 912.0, 987.0, 1074.0, 1149.0, 1182.0]
+        );
+        // The name's cell, where a name is typed and drawn.
+        let name = Columns::cell(c.name, row);
+        assert_eq!((name.left(), name.right()), (121.5, 865.5));
+    }
+
+    #[test]
+    fn a_narrow_list_shrinks_its_time_columns_before_its_name() {
+        let least = time_least(RowSize::Medium);
+        let row = Rect::from_min_size(Pos2::ZERO, vec2(620.0, 24.0));
+        let c = Columns::new(row, RowSize::Medium, TARGET, least);
+        let width = |s: (f32, f32)| s.1 - s.0 - BETWEEN;
+        assert!(width(c.name) >= NAME_LEAST);
+        for span in [c.pre, c.duration, c.post] {
+            assert!(width(span) >= least, "{span:?}");
+            assert!(width(span) <= DURATION, "{span:?}");
+        }
+        // Nothing runs past the list's right side.
+        assert!(c.mode.1 <= row.right());
+    }
+
+    #[test]
+    fn large_rows_widen_the_status_and_time_columns() {
+        let row = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 34.0));
+        let c = Columns::new(row, RowSize::Large, TARGET, time_least(RowSize::Large));
+        assert_eq!(c.status.1 - c.status.0, STATUS * 1.5 + BETWEEN);
+        assert_eq!(c.duration.1 - c.duration.0, DURATION * 1.5 + BETWEEN);
+    }
+
+    #[test]
+    fn a_box_inset_keeps_text_clear_of_the_deepest_box() {
+        let part = |level| BoxPart {
+            level,
+            colour: Mode::Timeline,
+            top: false,
+            bottom: false,
+            bottom_rank: 0,
+            marked: false,
+        };
+        assert!(text_inset(&[]) < text_inset(&[part(0)]));
+        assert_eq!(
+            text_inset(&[part(0), part(2)]) - text_inset(&[part(0)]),
+            2.0 * BOX_STEP
+        );
+    }
+
+    #[test]
+    fn only_a_missing_file_shows_the_target_as_gone() {
+        let gone = WireProblem::MediaMissing {
+            media: openlab_core::MediaRef::new("media/a.wav"),
+        };
+        assert!(file_missing(&[gone]));
+        assert!(!file_missing(&[WireProblem::NoMedia]));
+        assert!(!file_missing(&[]));
+    }
+
+    /// A cue that stays up until stopped reads zero at rest, as the Mac's list; a movie or
+    /// sound not yet read reads nothing.
+    #[test]
+    fn a_still_text_or_timecode_cue_reads_zero_at_rest() {
+        use openlab_core::{CueListId, NetworkPatchId, PatchId, Workspace, WorkspaceId};
+        let id = uuid::Uuid::from_u128;
+        let workspace = Workspace::new_empty(
+            WorkspaceId(id(1)),
+            CueListId(id(2)),
+            PatchId(id(3)),
+            NetworkPatchId(id(4)),
+        );
+        let made = |kind: &str| crate::cues::new_cue(kind, &workspace, None).unwrap();
+        assert_eq!(resting_shown(&made("text"), None), Some(0.0));
+        let mut timecode = made("timecode");
+        if let CueKind::Timecode { end_frame, .. } = &mut timecode.kind {
+            *end_frame = None;
+        }
+        assert_eq!(resting_shown(&timecode, None), Some(0.0));
+        let video = made("video");
+        assert_eq!(resting_shown(&video, None), None);
+        let read = |picture| CueMediaDuration {
+            cue: video.id,
+            file: None,
+            trimmed: None,
+            duration: None,
+            channels: None,
+            picture: Some(picture),
+            audio_file: None,
+            audio_tracks: Vec::new(),
+            audio_track: None,
+        };
+        let still = read(ProbeReport::Still {
+            format: openlab_core::video_probe::StillFormat::Png,
+            width: 4,
+            height: 4,
+        });
+        assert_eq!(resting_shown(&video, Some(&still)), Some(0.0));
+        assert_eq!(
+            resting_shown(&video, Some(&read(ProbeReport::Missing))),
+            None
+        );
+        assert_eq!(resting_shown(&made("audio"), None), None);
+    }
 }

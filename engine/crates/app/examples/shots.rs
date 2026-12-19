@@ -44,11 +44,11 @@ fn main() {
 /// Workspace Settings' pages, the patch and stage editors, Preferences and the Tools windows.
 fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     use openlab_app::strings::{self, settings as words};
-    use openlab_app::ui::actions::Action;
     let look = Look {
         size: [1280.0, 800.0],
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     let shot = |s: &mut Screen, scene: &str| {
@@ -120,21 +120,12 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.click(words::EDIT);
     shot(&mut s, "stage-editor");
     s.key(Modifiers::COMMAND, Key::Comma);
-    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
     s.until("the preferences", |s| !s.shows(words::ASKING));
     shot(&mut s, "preferences");
-    s.menu(words::MENU_TOOLS, strings::action(Action::PreshowCheck));
-    s.until("the report", |s| {
-        s.window()
-            .settings
-            .preshow
-            .as_ref()
-            .is_some_and(Option::is_some)
-    });
-    shot(&mut s, "preshow");
-    s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
+    s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
     shot(&mut s, "missing");
-    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     shot(&mut s, "overrides");
     s.key(Modifiers::COMMAND, Key::F);
     s.type_text("over");
@@ -147,6 +138,7 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         size,
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     let shot = |s: &mut Screen, scene: &str| {
@@ -179,7 +171,7 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     shot(&mut s, "triggers");
     s.click("I/O");
     shot(&mut s, "io");
-    s.click("Time & Loops");
+    s.click("Timing & Loops");
     shot(&mut s, "time-loops");
     s.key(Modifiers::NONE, Key::Space);
     s.advance(0.8);
@@ -210,6 +202,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         size,
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     let shot = |s: &mut Screen, scene: &str| {
@@ -231,7 +224,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             "",
             &[
                 ("I/O", "audio-io"),
-                ("Time & Loops", "audio-time-loops"),
+                ("Timing & Loops", "audio-time-loops"),
                 ("Levels", "audio-levels"),
                 ("Trim", "audio-trim"),
             ],
@@ -255,7 +248,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             &[
                 ("I/O", "video-io"),
                 ("Geometry", "video-geometry"),
-                ("Time & Loops", "video-time-loops"),
+                ("Timing & Loops", "video-time-loops"),
             ],
         ),
         (
@@ -263,7 +256,7 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             &[
                 ("I/O", "text-io"),
                 ("Geometry", "text-geometry"),
-                ("Text Style", "text-style"),
+                (openlab_app::strings::TEXT_TAB, "text-style"),
             ],
         ),
         ("Fade", &[("Geometry", "fade-geometry")]),
@@ -274,7 +267,12 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             s.settle();
         }
         for (tab, scene) in *tabs {
-            s.click(tab);
+            // The inspector's tab, not a toolbar button of the same name.
+            let at =
+                s.h.get_by_role_and_label(eframe::egui::Role::Tab, tab)
+                    .rect()
+                    .center();
+            s.click_at(at, Modifiers::NONE);
             shot(&mut s, scene);
         }
     }
@@ -311,6 +309,7 @@ fn levels_playing(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         size,
         theme,
         pictures: true,
+        scale: 1.0,
     };
     let mut s = Screen::with(look, tempfile::tempdir().unwrap());
     s.click("New Workspace");
