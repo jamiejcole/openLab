@@ -2041,8 +2041,14 @@ impl DocCx<'_> {
             respelled |= now_respelled;
             if let Some(command) = command {
                 // The engine is told of the whole workspace (the guard's drop): this clears
-                // history and resends every client the model anyway.
-                let result = self.doc.model.edit().apply(command);
+                // history and resends every client the model anyway. An edit made while the
+                // copy was written can leave no room for the longer spellings: then they are
+                // refused, as an edit would be, and the cues show their files missing.
+                let result = openlab_core::apply_within(
+                    &mut self.doc.model.edit(),
+                    command,
+                    &mut self.doc.weight,
+                );
                 self.doc.weight.measure(self.doc.model.ws());
                 // A failed rollback leaves some relinks applied: the model did change.
                 changed = match &result {

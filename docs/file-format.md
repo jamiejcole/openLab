@@ -31,7 +31,7 @@ An openLab workspace is one UTF-8 JSON text file with the extension **`.openlab`
 - A leading UTF-8 byte-order mark and `\r\n` line endings are accepted (files edited on Windows).
 - Windows absolute media paths are converted to forward slashes (see §4.3).
 - Files larger than `MAX_SHOW_FILE_BYTES` (64 MiB), or nested deeper than the JSON parser's limit of 128 levels, are refused. Loading never panics or hangs on any input.
-- A file whose workspace weighs more than `MAX_WORKSPACE_WEIGHT` (its compact JSON plus room for what a snapshot says about each cue, patch and list; `docs/protocol.md` §1) is refused: no snapshot of it would reach the app. A save never refuses a workspace for its weight.
+- A file whose workspace weighs more than `MAX_WORKSPACE_WEIGHT` (its compact JSON plus room for what a snapshot says about each cue, patch and list; `docs/protocol.md` §1) is refused: no snapshot of it would reach the app. A save checks the file it writes as an open does, the weight too: a save of a workspace over it fails and writes nothing (the engine keeps every workspace within it, so this is only reached when a Save As into another folder re-spells relative media references to longer ones).
 
 ## 2. Versioning and migration
 

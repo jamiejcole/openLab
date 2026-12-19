@@ -20,7 +20,7 @@ use std::io;
 use serde::Serialize;
 
 use crate::changes::{Footprint, Touched};
-use crate::command::CommandError;
+use crate::command::{Command, CommandError, Inverse};
 use crate::cue::{Cue, CueKind};
 use crate::model::{CueId, CueList, Workspace};
 use crate::protocol::{MAX_NOTICE_TEXT, MAX_PROBLEM_TEXT, MAX_SERVER_FRAME_BYTES};
@@ -251,6 +251,31 @@ impl Weight {
     /// The workspace was changed some other way: counted again.
     pub fn measure(&mut self, ws: &Workspace) {
         *self = Self::of(ws);
+    }
+}
+
+/// Applies `command` to `ws` outside any history (a change the engine makes, such as media
+/// references re-spelled for a new folder), refused as [`crate::History::execute_within`]
+/// refuses an edit that would take the workspace past [`MAX_WORKSPACE_WEIGHT`]: then the
+/// workspace is as it was and `weight` unchanged.
+pub fn apply_within(
+    ws: &mut Workspace,
+    command: Command,
+    weight: &mut Weight,
+) -> Result<Inverse, CommandError> {
+    let footprint = command.footprint();
+    let before = Weight::before(ws, &footprint);
+    let inverse = ws.apply(command)?;
+    match weight.after(ws, &footprint, &before) {
+        Ok(()) => Ok(inverse),
+        Err(refused) => Err(match ws.apply_restoring(inverse) {
+            Ok(_) => refused,
+            Err(rollback) => CommandError::RollbackFailed {
+                index: 0,
+                source: Box::new(refused),
+                rollback: Box::new(rollback),
+            },
+        }),
     }
 }
 

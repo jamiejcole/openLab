@@ -131,8 +131,7 @@ pub fn load_show(text: &str) -> Result<LoadedShow, LoadError> {
     Ok(loaded)
 }
 
-/// [`load_show`] but for the weight: what a save checks its file with, so a workspace is never
-/// left unsaved for being too large to send.
+/// [`load_show`] but for the weight.
 fn read_show(text: &str) -> Result<LoadedShow, LoadError> {
     if text.len() > MAX_SHOW_FILE_BYTES {
         return Err(LoadError::TooLarge {
@@ -278,7 +277,9 @@ fn show_text(workspace: &Workspace, show_path: Option<&str>) -> Result<String, S
     };
     let mut text = serde_json::to_string_pretty(&file).map_err(SaveError::Serialize)?;
     text.push('\n');
-    read_show(&text).map_err(SaveError::WouldNotLoad)?;
+    // Checked as its open checks it, the weight too: a save never writes a file that will not
+    // open.
+    load_show(&text).map_err(SaveError::WouldNotLoad)?;
     Ok(text)
 }
 

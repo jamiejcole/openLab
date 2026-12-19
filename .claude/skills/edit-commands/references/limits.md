@@ -27,8 +27,8 @@ A snapshot carries the whole workspace in one frame (`MAX_SERVER_FRAME_BYTES`, 3
 - Each doc keeps an upper bound (`Weight`), counted at install (on the document worker for an open). `execute_within` / `step_within` read the weights of what the footprint touches before and after.
   The bound rises by what each touched cue grew (cues nest, so shrinking is not subtracted) and by the change of the lists' heads, patches, stages, routes and settings, plus 64 bytes an item.
   Only when the bound passes the limit is the whole workspace counted (cost stops at the limit), and only if that is over too is the edit refused: `WorkspaceTooLarge`, rolled back with `apply_restoring`, nothing recorded (an undo or redo stays on its stack).
-- An edit that grows nothing (a delete, a move, a shorter value) is never refused, so a workspace that is over can be made smaller. A moved show folder or a re-spelled media path re-counts the whole workspace.
-- Load: `load_show` refuses a file over it (`LoadError::TooLargeForApp`, `bad_show_file`), so every open path (open, restore, open-recovery) is covered; QLab import checks it too. A save's load-back check skips it, so a workspace is never left unsaved for its weight.
+- An edit that grows nothing (a delete, a move, a shorter value) is never refused, so a workspace that is over can be made smaller. The re-spelling after a Save As into another folder, worked out again on the control thread when an edit came between, goes through `apply_within` (refused as an edit is: the references stay, an error log says why) and re-counts the whole workspace.
+- Load: `load_show` refuses a file over it (`LoadError::TooLargeForApp`, `bad_show_file`), so every open path (open, restore, open-recovery) is covered; QLab import checks it too. A save's load-back check is `load_show`, the weight too, so no save writes a file its open refuses: a Save As whose re-spelled references would pass the limit fails and writes nothing.
 - A property test checks that the bound never falls below the exact weight over random commands, undos and redos.
 
 Why:

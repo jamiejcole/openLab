@@ -4771,6 +4771,7 @@ fn a_save_as_that_would_pass_the_limit_fails_and_leaves_the_show_where_it_was() 
 #[test]
 fn a_re_spelling_that_would_pass_the_limit_after_an_edit_during_a_save_as_is_refused() {
     let (a, mut ws, grows) = relative_audio_cues();
+    ws.cue_lists[0].cues.push(cue(900_001, CueKind::Memo));
     fill_to_within(&mut ws, grows + 3000);
     let a_show = a.path().join("show.openlab");
     write_show(&a_show, &ws);
@@ -4780,7 +4781,7 @@ fn a_re_spelling_that_would_pass_the_limit_after_an_edit_during_a_save_as_is_ref
     let b = tempfile::tempdir().unwrap();
     let b_show = b.path().join("copy.openlab");
     let mut replies = start_save_as(&mut r.s, &b_show);
-    command_result(&mut r.s, set_notes(900_000, "e".repeat(grows + 1000)), None).unwrap();
+    command_result(&mut r.s, set_notes(900_001, "e".repeat(grows + 1000)), None).unwrap();
     r.s.settle_docs();
     let answers: Vec<ServerMessage> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
     ok_result(&answers);
