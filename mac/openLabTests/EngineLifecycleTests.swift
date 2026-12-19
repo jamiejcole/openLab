@@ -168,23 +168,27 @@ final class EngineSupervisorTests: XCTestCase {
         XCTAssertTrue(processes.signals.isEmpty)
     }
 
-    func testLiveSilentEngineAtLaunchIsTerminatedThenReplaced() async throws {
-        let silent: Int32 = 777
-        // The engine named in the file does not answer.
-        processes.info = .success(EngineConnectionInfo(port: deadPort, token: engine.token, pid: silent))
-        processes.alive = [silent]
-        processes.onSpawn = { [unowned self] in
-            processes.alive.insert(enginePid)
-            processes.info = .success(engineInfo)
-            return enginePid
-        }
+    /// A live engine at launch whose connections are refused, reset or closed (the engine itself
+    /// closes those over its handshake limit, which any local program can fill) may be playing a
+    /// show: it is never signalled and no second engine is started. The operator is told once and
+    /// the app goes on trying until it answers.
+    func testALiveEngineAtLaunchThatRefusesItsConnectionsIsNeverEnded() async throws {
+        let refusing: Int32 = 777
+        processes.info = .success(EngineConnectionInfo(port: deadPort, token: engine.token, pid: refusing))
+        processes.alive = [refusing]
+        spawnsTheFake()
         supervisor.start()
+        let told = await pump { self.alarms == [.notResponding] }
+        XCTAssertTrue(told)
+        await spin(supervisor.probeAttempts * 3)
+        XCTAssertTrue(processes.signals.isEmpty, "an engine that may be playing is never ended")
+        XCTAssertEqual(processes.spawns, 0)
+        XCTAssertEqual(alarms, [.notResponding], "the operator is told once")
+        // Its port answers again: attached.
+        processes.info = .success(EngineConnectionInfo(port: engine.port, token: engine.token, pid: refusing))
         let ok = await pump { self.session.connectionState == .connected }
         XCTAssertTrue(ok)
-        XCTAssertEqual(processes.signals.map(\.pid), [silent])
-        XCTAssertEqual(processes.signals.map(\.signal), [.terminate])
-        XCTAssertEqual(processes.spawns, 1)
-        XCTAssertTrue(alarms.isEmpty, "nothing was bound: no alarm")
+        XCTAssertTrue(processes.signals.isEmpty)
     }
 
     /// An engine this app spawned that stays alive but never writes engine.json is given
@@ -679,21 +683,26 @@ final class EngineSupervisorTests: XCTestCase {
         XCTAssertTrue(supervisor.recoveryPending)
     }
 
-    func testASilentEngineThatIgnoresSigtermGetsSigkill() async throws {
-        let silent: Int32 = 778
-        processes.info = .success(EngineConnectionInfo(port: deadPort, token: "t", pid: silent))
-        processes.alive = [silent]
+    func testASpawnedEngineThatMissedItsDeadlineAndIgnoresSigtermGetsSigkill() async throws {
+        let wedged: Int32 = 778
+        var spawnCount = 0
         processes.diesOn = ["kill"]
         // The replacement is up (its file not written yet), so no further attempt spawns another.
         processes.onSpawn = { [unowned self] in
+            spawnCount += 1
+            if spawnCount == 1 {
+                processes.alive.insert(wedged)  // alive, no engine.json
+                return wedged
+            }
             processes.alive.insert(enginePid)
             return enginePid
         }
         supervisor.start()
-        let spawned = await pump { self.processes.spawns == 1 }
+        clock += supervisor.startDeadline
+        let spawned = await pump { self.processes.spawns == 2 }
         XCTAssertTrue(spawned)
         XCTAssertEqual(processes.signals.map(\.signal), [.terminate, .kill])
-        XCTAssertEqual(processes.spawns, 1)
+        XCTAssertEqual(processes.signals.map(\.pid), [wedged, wedged])
     }
 
     func testAnEngineThatAnswersWithAnErrorAtLaunchIsNotEnded() async throws {
