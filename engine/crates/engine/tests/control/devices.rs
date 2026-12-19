@@ -7593,3 +7593,85 @@ fn a_device_found_after_a_start_with_none_that_will_not_open_is_retried_with_the
     assert!(!s.control().device_down());
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
 }
+
+/// A device plugged in during a memo's pre-wait after a start with none: the show's clock goes
+/// on from where the wall clock had it, with no jump at the device's first open, so the Wait the
+/// memo continues into starts once, when the pre-wait ends, and ends a second later.
+#[test]
+fn a_device_plugged_in_during_a_pre_wait_after_a_start_with_none_keeps_the_waits_on_time() {
+    let mut memo = cue(2, CueKind::Memo);
+    memo.pre_wait = 3.0;
+    memo.continue_mode = ContinueMode::AutoContinue;
+    let mut s = no_device_show(vec![memo, cue(3, CueKind::Wait { duration: 1.0 })]);
+    let rate = u64::from(RATE);
+    start(&mut s, 2);
+    // Block by block, the wall clock and the device (once it plays) moving together; `at` is
+    // the time since GO.
+    let (mut opened, mut starts, mut ends) = (None, Vec::new(), Vec::new());
+    let mut was = CueState::Idle;
+    for block in 1..=6 * rate / BLOCK {
+        if block == rate / BLOCK {
+            s.fake.plug(listed(DEV, DEV_NAME, 2));
+        }
+        s.play(BLOCK);
+        s.wait_list();
+        s.settle_devices();
+        let at = block * BLOCK;
+        if opened.is_none() && !s.control().device_down() {
+            opened = Some(at);
+        }
+        let state = s.control().engine().state(id(3));
+        if state != was {
+            match state {
+                CueState::Running => starts.push(at),
+                CueState::Idle => ends.push(at),
+                _ => {}
+            }
+            was = state;
+        }
+    }
+    let opened = opened.expect("the device never opened");
+    assert!(opened < 2 * rate, "opened at {opened}, not mid pre-wait");
+    assert_eq!(starts.len(), 1, "the Wait started at {starts:?}");
+    assert!(
+        starts[0].abs_diff(3 * rate) <= 4 * BLOCK,
+        "the Wait started at {}, not at the pre-wait's end {}",
+        starts[0],
+        3 * rate
+    );
+    assert_eq!(ends.len(), 1, "the Wait ended at {ends:?}");
+    assert!(
+        (ends[0] - starts[0]).abs_diff(rate) <= 4 * BLOCK,
+        "the Wait ran from {} to {}",
+        starts[0],
+        ends[0]
+    );
+}
+
+/// A device listed before its formats could be read is not said to be at another rate after a
+/// start with none: no warning, and once its formats are read it opens as the main output.
+#[test]
+fn a_device_whose_formats_are_not_read_yet_is_not_warned_about_after_a_start_with_none() {
+    let path = wav(&dc(400, 0.5));
+    let ws = workspace(vec![audio(1, &path, 0)]);
+    let c = device_config(&ws);
+    let unread = devices::ListedDevice {
+        configs: vec![],
+        ..listed(DEV, DEV_NAME, 2)
+    };
+    let mut s = DeviceShow::without_device(ws, vec![unread], c, DEV);
+    s.wait_wall(Duration::from_secs(2), 2);
+    assert!(s.control().device_down());
+    assert_eq!(s.fake.opens_asked(), 0);
+    let said = logs(&s.take_outbound(), LogLevel::Warn);
+    assert!(
+        !said.iter().any(|l| l.contains("cannot be the main output")),
+        "{said:?}"
+    );
+
+    s.fake.unplug(DEV, false);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(!s.control().device_down(), "the device was not opened");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}

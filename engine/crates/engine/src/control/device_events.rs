@@ -298,7 +298,8 @@ impl Control {
         }
         let wrong_rate: Vec<String> = listed
             .iter()
-            .filter(|l| !at_rate(l))
+            // A device whose formats could not be read yet is not known to be at another rate.
+            .filter(|l| !l.configs.is_empty() && !at_rate(l))
             .map(|l| l.name.clone())
             .collect();
         let pick = chosen
