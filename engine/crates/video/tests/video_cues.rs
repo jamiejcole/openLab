@@ -5638,6 +5638,15 @@ fn a_crash_while_a_cue_is_tried_alone_and_another_opens_is_not_blamed_on_the_cue
     let bomb = faulty(dir.path(), &good, "openlab-test-crash-open");
     let ws = workspace(vec![video_cue(1, Some(&good)), video_cue(2, Some(&bomb))]);
     let mut s = video_show_config(ws, &[], |_| {}, |c| c.prime_cues = 1);
+    // The GO plays cue 1 at once only if its open ahead has answered. Otherwise its start
+    // waits for the open, and a crash the stage host reports with that open (before the tick
+    // that plays it) finds cue 1 open and not yet played, with no decoder running: not a
+    // suspect, so the bad file, alone at both crashes, is barred and nothing is tried.
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "{}",
+        seen(&s)
+    );
     let at = go(&mut s);
     // Opened ahead once the playhead is on it, the bad file crashes the stage host twice
     // beside the playing cue: both are suspects, and the playing cue is tried alone.
