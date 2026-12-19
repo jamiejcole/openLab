@@ -1389,8 +1389,47 @@ fn path_icon(painter: &egui::Painter, r: Rect, icon: PathIcon, look: &Look) {
 
 /// AppKit's stepper: two arrows on one face, 20 by 26 points. Returns +1, -1 or 0.
 pub fn stepper(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, name: &str) -> i32 {
+    stepper_sized(ui, salt, name, Size::Regular)
+}
+
+/// Where a stepper's chevrons are drawn, measured from AppKit's at 2x: the face's size, the up
+/// chevron's tip and arm ends below the top, the down one's above the bottom, and how far out
+/// the arms reach.
+struct StepperChevrons {
+    face: Vec2,
+    up: (f32, f32),
+    down: (f32, f32),
+    reach: f32,
+}
+
+fn stepper_chevrons(size: Size) -> StepperChevrons {
+    match size {
+        Size::Regular => StepperChevrons {
+            face: vec2(20.0, 26.0),
+            up: (4.25, 8.75),
+            down: (4.25, 8.75),
+            reach: 4.5,
+        },
+        // The small one's down chevron sits nearer its edge than the up one does.
+        Size::Small | Size::Mini => StepperChevrons {
+            face: vec2(17.0, 22.0),
+            up: (4.5, 8.25),
+            down: (3.25, 7.0),
+            reach: 3.75,
+        },
+    }
+}
+
+/// [`stepper`] at a control size: the small one is 17 by 22 points.
+pub fn stepper_sized(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
+    size: Size,
+) -> i32 {
     let id = ui.make_persistent_id(salt);
-    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 26.0), Sense::hover());
+    let shape = stepper_chevrons(size);
+    let (rect, _) = ui.allocate_exact_size(shape.face, Sense::hover());
     let look = Look::from(ui);
     let enabled = ui.is_enabled();
     let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y));
@@ -1405,12 +1444,14 @@ pub fn stepper(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, name: 
     } else {
         State::Disabled
     };
-    painter.rect_filled(rect, rounded(6.0), face(&look, base));
+    let radius = size.radius();
+    painter.rect_filled(rect, rounded(radius), face(&look, base));
     for (half, response, up_arrow) in [(top, &up, true), (bottom, &down, false)] {
+        let r = corner(radius);
         let corners = if up_arrow {
             CornerRadius {
-                nw: 6,
-                ne: 6,
+                nw: r,
+                ne: r,
                 sw: 0,
                 se: 0,
             }
@@ -1418,30 +1459,30 @@ pub fn stepper(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, name: 
             CornerRadius {
                 nw: 0,
                 ne: 0,
-                sw: 6,
-                se: 6,
+                sw: r,
+                se: r,
             }
         };
         if enabled && response.is_pointer_button_down_on() {
             painter.rect_filled(half, corners, tone(&look, 0.09));
         }
-        let c = half.center();
-        let (w, h) = (5.5, 3.0);
-        let tip = if up_arrow {
-            c.y - h / 2.0 + 1.0
+        let w = shape.reach;
+        let (tip, ends) = if up_arrow {
+            (rect.top() + shape.up.0, rect.top() + shape.up.1)
         } else {
-            c.y + h / 2.0 - 1.0
+            (rect.bottom() - shape.down.0, rect.bottom() - shape.down.1)
         };
-        let ends = if up_arrow { tip + h } else { tip - h };
+        let x = rect.center().x - 0.25;
         painter.add(Shape::line(
-            vec![pos2(c.x - w, ends), pos2(c.x, tip), pos2(c.x + w, ends)],
-            Stroke::new(1.5, ink(&look, enabled)),
+            vec![pos2(x - w, ends), pos2(x, tip), pos2(x + w, ends)],
+            Stroke::new(1.75, stepper_ink(&look, enabled)),
         ));
     }
+    // The rule between the halves is a point thick just under the middle.
     painter.line_segment(
         [
-            pos2(rect.left() + 3.0, rect.center().y),
-            pos2(rect.right() - 3.0, rect.center().y),
+            pos2(rect.left() + 3.0, rect.center().y + 0.5),
+            pos2(rect.right() - 3.0, rect.center().y + 0.5),
         ],
         Stroke::new(1.0, tone(&look, 0.09)),
     );
@@ -1451,6 +1492,16 @@ pub fn stepper(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, name: 
         -1
     } else {
         0
+    }
+}
+
+/// A stepper's chevrons: greys that come out as AppKit's measured 136 on light and 177 on dark
+/// (`--example controls` beside `appkit-twins.swift`), not the text's black or white.
+fn stepper_ink(look: &Look, enabled: bool) -> Color32 {
+    match (enabled, look.dark) {
+        (false, _) => look.faint,
+        (true, true) => Color32::from_gray(164),
+        (true, false) => Color32::from_gray(117),
     }
 }
 

@@ -340,6 +340,12 @@ func samples() -> [Sample] {
     }
     // Stepper, slider, progress, colour well, path control, separator.
     add("stepper", 40, 40, NSRect(x: 10, y: 6, width: 19, height: 28)) { NSStepper() }
+    // The Geometry tab's Layer stepper.
+    add("stepper-small", 40, 40, NSRect(x: 11, y: 9, width: 17, height: 22)) {
+        let s = NSStepper()
+        s.controlSize = .small
+        return s
+    }
     add("slider", 180, 40, NSRect(x: 10, y: 10, width: 160, height: 21)) {
         let s = NSSlider(value: 0.4, minValue: 0, maxValue: 1, target: nil, action: nil)
         return s

@@ -21,7 +21,7 @@ use eframe::egui::{
 use egui_kittest::Harness;
 use openlab_app::ui::controls::{
     self, Bezel, Button, Segment, Size, Tick, colour_well, disclosure, popup, radio, radio_sized,
-    segments, separator, slider, stepper,
+    segments, separator, slider, stepper, stepper_sized,
 };
 use openlab_app::ui::theme::{self, Look};
 
@@ -267,6 +267,10 @@ fn radio_small_title(ui: &mut Ui, _: Rect) -> Response {
 }
 fn the_stepper(ui: &mut Ui, _: Rect) -> Response {
     stepper(ui, "stepper", "Layer");
+    ui.response()
+}
+fn the_small_stepper(ui: &mut Ui, _: Rect) -> Response {
+    stepper_sized(ui, "stepper-small", "Layer", Size::Small);
     ui.response()
 }
 fn the_slider(ui: &mut Ui, f: Rect) -> Response {
@@ -528,6 +532,12 @@ fn samples() -> Vec<Sample> {
             [40.0, 40.0],
             at(9.5, 7.0, 20.0, 26.0),
             the_stepper,
+        ),
+        sample(
+            "stepper-small",
+            [40.0, 40.0],
+            at(11.0, 9.0, 17.0, 22.0),
+            the_small_stepper,
         ),
         sample(
             "slider",

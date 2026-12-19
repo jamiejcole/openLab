@@ -1,0 +1,56 @@
+{
+ "about": "The Text tab's first line where the stage puts it, at spacing 1 and 1.25, and its line spacing stepper; default size and 1440 x 900.",
+ "show": "text-cues.openlab",
+ "appearance": "dark",
+ "window": {
+  "width": 1200,
+  "height": 800
+ },
+ "steps": [
+  {
+   "advance": 0.3
+  },
+  {
+   "select": "1"
+  },
+  {
+   "tab": "text"
+  },
+  {
+   "advance": 0.2
+  },
+  {
+   "shot": "default-text-1"
+  },
+  {
+   "select": "2"
+  },
+  {
+   "tab": "text"
+  },
+  {
+   "advance": 0.2
+  },
+  {
+   "shot": "default-text-2"
+  },
+  {
+   "resize": [
+    1440,
+    900
+   ]
+  },
+  {
+   "select": "1"
+  },
+  {
+   "tab": "text"
+  },
+  {
+   "advance": 0.2
+  },
+  {
+   "shot": "hd1440-text-1"
+  }
+ ]
+}
