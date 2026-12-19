@@ -318,6 +318,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_engine_runs_while_its_marker_is_locked() {
+        let _starts = no_starts();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("running-1.json");
         assert_eq!(marker_lock(&path), Some(false));
