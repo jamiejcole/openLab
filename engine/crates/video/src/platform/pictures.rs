@@ -236,6 +236,9 @@ struct Mail {
     reopened: Option<String>,
     /// The main thread let the picture go: the decode thread ends.
     closed: bool,
+    /// Test support: the hand-moved media clock when it was let go.
+    #[cfg(feature = "test-support")]
+    closed_at: Option<Instant>,
 }
 
 struct Shared {
@@ -627,6 +630,10 @@ impl<G: Graphics> Drop for Picture<G> {
     fn drop(&mut self) {
         let mut mail = self.shared.lock();
         mail.closed = true;
+        #[cfg(feature = "test-support")]
+        {
+            mail.closed_at = fault::hand_now();
+        }
         mail.frame = None;
         self.shared.wake.notify_all();
     }
@@ -1413,15 +1420,15 @@ pub mod fault {
         CALLS.enter()
     }
 
-    /// As `hang_if`, then the `CRASH_AFTER_HANG` crash: once let go, it waits until the hand
-    /// clock moves on from where it was then (at once without a hand clock), so a test can
-    /// see the failure reported before the crash.
+    /// As `hang_if`, then the `CRASH_AFTER_HANG` crash: it waits until the hand clock moves on
+    /// from where the main thread let the picture go (at once without a hand clock), so a test
+    /// can see the picture gone before the crash, however late this thread wakes.
     pub(super) fn crash_after_hang_if(shared: &Shared, file: &str) {
         if !file.contains(CRASH_AFTER_HANG) {
             return;
         }
         hang_if(shared, file, CRASH_AFTER_HANG);
-        let let_go = hand_now();
+        let let_go = shared.lock().closed_at;
         while let_go.is_some_and(|t| hand_now().is_some_and(|now| now <= t)) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
