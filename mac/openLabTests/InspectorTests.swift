@@ -358,6 +358,44 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(vc.tabBar.buttons.filter(\.isChosen).map(\.tabID), ["timeLoops"], "the bar agrees")
     }
 
+    /// Moving between cue kinds keeps each tab's button: the bar shows the new kind's tabs in order with
+    /// their titles, the others hidden and out of `buttons`, one chosen, all enabled, a click still
+    /// choosing its tab. The Fade's Curve button turned off for a path comes back on for the next Fade.
+    func testTabButtonsAreKeptAcrossCueKinds() throws {
+        func titles() -> [String] { vc.tabBar.buttons.map(\.title) }
+        func items() -> [String] { vc.tabView.tabViewItems.map(\.label) }
+        vc.setSelection([Self.intro])
+        let audio = vc.tabBar.buttons
+        XCTAssertEqual(titles(), items())
+        let basics = try XCTUnwrap(audio.first { $0.tabID == "basics" })
+        let timeLoops = try XCTUnwrap(audio.first { $0.tabID == "timeLoops" })
+        vc.setSelection([Self.fade])
+        XCTAssertEqual(vc.tabBar.buttons.map(\.tabID), vc.tabView.tabViewItems.compactMap { $0.identifier as? String })
+        XCTAssertEqual(titles(), items(), "the Fade's titles, in order")
+        XCTAssertTrue(vc.tabBar.buttons.first === basics, "Basics is the same button")
+        XCTAssertTrue(timeLoops.isHidden, "a tab the Fade lacks is hidden")
+        XCTAssertFalse(timeLoops.isChosen)
+        XCTAssertEqual(timeLoops.accessibilityValue() as? Int, 0)
+        XCTAssertFalse(vc.tabBar.buttons.contains { $0.isHidden })
+        XCTAssertEqual(vc.tabBar.buttons.filter(\.isChosen).map(\.tabID), ["basics"])
+        let curve = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "curve" })
+        try clickTab("curve")
+        XCTAssertTrue(curve.isChosen)
+        curve.isEnabled = false
+        vc.setSelection([Self.group])
+        XCTAssertTrue(curve.isHidden)
+        vc.setSelection([Self.intro])
+        XCTAssertEqual(titles(), items())
+        XCTAssertTrue(vc.tabBar.buttons.contains { $0 === timeLoops }, "Time & Loops is back, the same button")
+        XCTAssertFalse(timeLoops.isHidden)
+        XCTAssertTrue(curve.isHidden)
+        try clickTab("timeLoops")
+        XCTAssertEqual(vc.tabBar.buttons.filter(\.isChosen).map(\.tabID), ["timeLoops"])
+        vc.setSelection([Self.fade])
+        XCTAssertTrue(curve.isEnabled, "on again for the next Fade, as a new button was")
+        XCTAssertEqual(vc.tabBar.buttons.filter(\.isChosen).map(\.tabID), ["curve"], "the Fade's choice")
+    }
+
     /// A fallback is not a choice: after a cue without the tab, nothing the user did changes it, and a
     /// tab clicked on that cue (a Fade's Curve) is remembered for Fades.
     func testAFallbackDoesNotChangeTheChosenTab() throws {
