@@ -1816,6 +1816,40 @@ fn a_bad_rate_is_refused_and_one_out_of_range_is_held() {
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn the_fade_rate_box_ticked_then_a_rate_typed_before_a_slow_engine_answers_keeps_both() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Tab, "Audio FX");
+    let paused = s.pause_engine();
+    // The rate is sent with the box's setting beside it: it is built on the tick sent, not on
+    // the box as stored, or it would send the box off again.
+    let at = widget(&s, Role::CheckBox, strings::FADE_RATE).center();
+    s.click_at(at, PLAIN);
+    let at = widget(&s, Role::TextInput, "Rate to fade to").center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::A);
+    s.type_text("2");
+    s.key_unanswered(PLAIN, Key::Enter);
+    drop(paused);
+    s.settle();
+    match &cue(&s).kind {
+        CueKind::Fade { rate, .. } => assert_eq!((rate.on, rate.to), (true, 2.0)),
+        _ => panic!("not a fade"),
+    }
+    assert!(s.window().sent.is_empty());
+    // Back at the rate and the box a new Fade has, the two are stored so.
+    fill(&mut s, "Rate to fade to", "1");
+    press(&mut s, Role::CheckBox, strings::FADE_RATE);
+    match &cue(&s).kind {
+        CueKind::Fade { rate, .. } => assert_eq!((rate.on, rate.to), (false, 1.0)),
+        _ => panic!("not a fade"),
+    }
+}
+
+#[test]
 fn a_fade_cue_fades_the_rate_of_its_target() {
     let mut s = Screen::workspace();
     audio_cue(&mut s);

@@ -281,8 +281,9 @@ fn blank_cue(id: CueId) -> Cue {
     }
 }
 
-/// Kind fields whose value is an object a `KindFields` edit may give only some parts of.
-const PARTIAL_FIELDS: [&str; 7] = [
+/// Kind fields whose value is an object a `KindFields` edit may give only some parts of, so that
+/// two edits of different parts sent before either is answered both hold.
+pub const PARTIAL_KIND_FIELDS: [&str; 7] = [
     "translation",
     "scale",
     "anchor",
@@ -304,6 +305,17 @@ const OMITTED_FIELDS: [(&str, &str); 7] = [
     ("text", "runs"),
 ];
 
+/// What a kind field a file leaves out at its default stands for, for a kind of `kind_type`
+/// (its `type` tag); `None` when the field is not one left out.
+pub fn omitted_kind_field(kind_type: &str, key: &str) -> Option<serde_json::Value> {
+    OMITTED_FIELDS
+        .contains(&(kind_type, key))
+        .then(|| match key {
+            "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
+            _ => serde_json::Value::Null,
+        })
+}
+
 /// The cue's kind with `fields` set, every other field as it is now.
 fn merge_kind_fields(
     id: CueId,
@@ -323,11 +335,9 @@ fn merge_kind_fields(
             .get("type")
             .and_then(|t| t.as_str())
             .unwrap_or_default();
-        if !merged.contains_key(key) && OMITTED_FIELDS.contains(&(kind_type, key.as_str())) {
-            let unset = match key.as_str() {
-                "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
-                _ => serde_json::Value::Null,
-            };
+        if !merged.contains_key(key)
+            && let Some(unset) = omitted_kind_field(kind_type, key)
+        {
             merged.insert(key.clone(), unset);
         }
         let Some(slot) = merged.get_mut(key) else {
@@ -336,7 +346,7 @@ fn merge_kind_fields(
         // A Video cue's pair or crop, or a Fade cue's picture values (a pair in them too), may
         // name only the parts that change, so two edits of different parts sent before either is
         // answered (an OSC peer's cropTop then cropLeft) both hold.
-        if PARTIAL_FIELDS.contains(&key.as_str())
+        if PARTIAL_KIND_FIELDS.contains(&key.as_str())
             && let (serde_json::Value::Object(now), serde_json::Value::Object(parts)) =
                 (&mut *slot, value)
         {

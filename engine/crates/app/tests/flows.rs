@@ -1012,9 +1012,26 @@ fn a_fade_cue_takes_a_playing_cues_rate_up_and_the_list_counts_in_seconds_as_the
     s.settle();
     s.click("Audio FX");
     s.click(strings::FADE_RATE);
+    s.settle();
     type_in(&mut s, "Rate to fade to", "2");
     s.click("Curve");
     type_in(&mut s, strings::DURATION, "1");
+    // GO is pressed on the Fade as the engine holds it: aimed at the tone, the box ticked, the
+    // rate and the time typed.
+    let fade = s.window().selection.one().unwrap();
+    match &s.store().cue(fade).unwrap().kind {
+        openlab_core::CueKind::Fade {
+            target,
+            rate,
+            duration,
+            ..
+        } => assert_eq!(
+            (*target, rate.on, rate.to, *duration),
+            (Some(tone), true, 2.0, 1.0)
+        ),
+        _ => panic!("not a fade"),
+    }
+    assert_eq!(s.standby().as_deref(), Some(s.row_names()[1].as_str()));
     s.click("GO");
     s.advance(1.5);
     s.advance(1.0);
