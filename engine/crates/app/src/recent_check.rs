@@ -152,11 +152,8 @@ mod tests {
         let count = Arc::clone(&begun);
         let exists: Exists = Arc::new(move |_: &Path| {
             count.fetch_add(1, Ordering::SeqCst);
-            released
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap_or(false)
+            // Let go when the test sends, or ends and drops the sender.
+            released.lock().unwrap().recv().unwrap_or(false)
         });
         (exists, release, begun)
     }

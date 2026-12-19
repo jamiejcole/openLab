@@ -1880,16 +1880,14 @@ fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holdin
     s.h.state_mut()
         .set_recent_exists(std::sync::Arc::new(move |path: &std::path::Path| {
             if path == stalled {
-                let _ = released
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(std::time::Duration::from_secs(60));
+                // Let go when the test sends, or ends and drops the sender.
+                let _ = released.lock().unwrap().recv();
             }
             path.exists()
         }));
     s.frame();
     let start = s.h.ctx.input(|i| i.time);
-    let mut at = |s: &mut Screen, seconds: f64| {
+    let at = |s: &mut Screen, seconds: f64| {
         s.h.input_mut().time = Some(start + seconds);
         s.frame();
         s.settle();
