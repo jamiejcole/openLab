@@ -7549,3 +7549,32 @@ fn a_device_found_after_a_start_with_none_is_lost_and_reopened_like_any_primary(
     replug(&mut s);
     assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
 }
+
+/// A device found after a start with none that refuses to open (in use by another program) is
+/// tried again with the reopen backoff, not on every tick; its patch says why it cannot play,
+/// and once it can be opened it plays.
+#[test]
+fn a_device_found_after_a_start_with_none_that_will_not_open_is_retried_with_the_backoff() {
+    let path = wav(&dc(400, 0.5));
+    let mut s = no_device_show(vec![audio(1, &path, 0)]);
+    s.fake.refuse_opens(Some(DEV));
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 1);
+    let asked = s.fake.opens_asked();
+    assert_eq!(asked, 1);
+    // 200 ms of ticks: within the first backoff step, nothing is tried again.
+    for _ in 0..20 {
+        s.advance(Duration::from_millis(10));
+        s.settle_devices();
+    }
+    assert_eq!(s.fake.opens_asked(), asked);
+    assert!(s.control().device_down());
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    let warned = workspace_warnings(&s.take_outbound()).unwrap_or_default();
+    assert!(warned.contains(&"patch_device_unusable".to_owned()), "{warned:?}");
+
+    s.fake.refuse_opens(None);
+    s.wait_wall(Duration::from_secs(5), 10);
+    assert!(!s.control().device_down());
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}

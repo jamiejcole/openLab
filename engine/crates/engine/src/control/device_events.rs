@@ -268,6 +268,10 @@ impl Control {
     /// that can run at the show's rate and are not open as another output. A target still
     /// listed is kept; one gone from the list is replaced when another can be used.
     pub(super) fn aim_primary(&mut self) {
+        // Every tick: nothing is looked at, or allocated, once the primary has opened.
+        if !self.eng.no_device_yet() {
+            return;
+        }
         let rate = self.eng.rate.get();
         let others: Vec<String> = self
             .eng
@@ -280,9 +284,6 @@ impl Control {
         let Some(Backend::Device(d)) = self.eng.outputs.get(0).map(|o| &o.backend) else {
             return;
         };
-        if d.has_opened() {
-            return;
-        }
         let listed = d.listed();
         let at_rate = |l: &&ListedDevice| {
             l.configs
