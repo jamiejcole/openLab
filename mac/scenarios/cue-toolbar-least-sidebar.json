@@ -1,0 +1,11 @@
+{
+  "about": "The window at its least width with the sidebar open: every cue-type button is inside the toolbar row, none drawn over the sidebar.",
+  "show": "Demo",
+  "window": {"width": 800, "height": 500},
+  "steps": [
+    {"advance": 0.1},
+    {"click": "toggle-sidebar"},
+    {"advance": 0.1},
+    {"shot": "toolbar-least-sidebar"}
+  ]
+}

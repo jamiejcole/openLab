@@ -1016,6 +1016,58 @@ final class MainWindowTests: XCTestCase {
         }
     }
 
+    /// Regular buttons that keep a floor wider than the least width (as on macOS 27, where the toolbar ran
+    /// past its row beside the sidebar): the row takes the largest size whose buttons fit, and the mini
+    /// ones at the least width when none does.
+    func testTheCueToolbarTakesSmallerButtonsWhereTheRegularOnesKeepAWiderFloor() {
+        let groups = CueToolbarView.groups.map(\.count)
+        func sized(bezel: CGFloat, floor: CGFloat) -> [CueToolbarView.Measure] {
+            groups.map { CueToolbarView.Measure(segments: $0, bezel: bezel, floor: floor) }
+        }
+        let sizes: [(NSControl.ControlSize, [CueToolbarView.Measure])] = [
+            (.regular, sized(bezel: 0, floor: 24)), (.small, sized(bezel: 0, floor: 18)),
+            (.mini, sized(bezel: 0, floor: 16)),
+        ]
+        let segments = CGFloat(groups.reduce(0, +))
+        let gaps = 10 * CGFloat(groups.count - 1)
+        let wide = CueToolbarView.fit(room: 34 * segments + gaps, spacing: 10, sizes: sizes)
+        XCTAssertEqual(wide.size, .regular)
+        XCTAssertEqual(wide.segment, 34)
+        let regular = CueToolbarView.fit(room: 24 * segments + gaps, spacing: 10, sizes: sizes)
+        XCTAssertEqual(regular.size, .regular, "the regular buttons at their floor still fit")
+        let small = CueToolbarView.fit(room: 24 * segments + gaps - 1, spacing: 10, sizes: sizes)
+        XCTAssertEqual(small.size, .small)
+        XCTAssertEqual(small.segment, 23, "the small buttons as wide as fit")
+        let mini = CueToolbarView.fit(room: 17 * segments + gaps, spacing: 10, sizes: sizes)
+        XCTAssertEqual(mini.size, .mini)
+        XCTAssertEqual(mini.segment, 17)
+        let none = CueToolbarView.fit(room: 100, spacing: 10, sizes: sizes)
+        XCTAssertEqual(none.size, .mini)
+        XCTAssertEqual(none.segment, CueToolbarView.leastSegmentWidth)
+    }
+
+    /// A row too narrow for the regular buttons at the least width (a sidebar dragged wide): the buttons
+    /// get smaller where that fits, and nothing of the row is drawn past its edge.
+    func testACueToolbarRowNarrowerThanTheRegularButtonsKeepsEveryGroupInsideIt() throws {
+        let toolbar = CueToolbarView(frame: NSRect(x: 0, y: 0, width: 2000, height: 40))
+        let window = NSWindow(
+            contentRect: toolbar.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = toolbar
+        toolbar.layoutSubtreeIfNeeded()
+        let controls = toolbar.segmentedControls
+        let least = controls.reduce(CGFloat(0)) { $0 + $1.fittingSize.width - CGFloat($1.segmentCount) * 18 }
+        let row = 24 + 10 * CGFloat(controls.count - 1) + least - 1
+        window.setContentSize(NSSize(width: row, height: 40))
+        toolbar.layoutSubtreeIfNeeded()
+        XCTAssertTrue(toolbar.clipsToBounds, "an overflow is cut at the row, never drawn over the sidebar")
+        for control in controls {
+            XCTAssertNotEqual(control.controlSize, .regular, "the regular buttons do not fit")
+            XCTAssertLessThanOrEqual(control.frame.maxX, row - 12 + 0.5, "the group ends inside the row")
+        }
+    }
+
     func testStandbyIsOneLineNumberDotName() async throws {
         let (wc, rig) = try await demoController()
         XCTAssertEqual(wc.masthead.standbyField.maximumNumberOfLines, 1)
