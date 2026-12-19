@@ -463,6 +463,11 @@ impl App {
         self.recent_check.state(path)
     }
 
+    /// Whether the launcher is still looking at a recent workspace's file.
+    pub fn recent_looking(&self, path: &str) -> bool {
+        self.recent_check.looking(path)
+    }
+
     fn launcher(&mut self, ui: &mut egui::Ui, beside: bool) {
         self.note_modifiers(ui.ctx());
         let presses = keys::take(
