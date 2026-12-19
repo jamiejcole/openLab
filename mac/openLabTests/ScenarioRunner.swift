@@ -2780,8 +2780,15 @@ final class ScenarioShotTests: XCTestCase {
 
     /// Runs the scenario and returns its `steps.log`.
     private func runLog(of json: String) async throws -> String {
-        try await ScenarioRunner(scenario: try scenario(json), out: out).run()
-        return try String(contentsOf: out.appendingPathComponent("steps.log"), encoding: .utf8)
+        let logFile = out.appendingPathComponent("steps.log")
+        do { try await ScenarioRunner(scenario: try scenario(json), out: out).run() } catch let skip as XCTSkip {
+            throw skip
+        } catch {
+            // XCTest can name an async test's thrown error by something else entirely; the log names the step.
+            XCTFail((try? String(contentsOf: logFile, encoding: .utf8)) ?? "\(error)")
+            throw error
+        }
+        return try String(contentsOf: logFile, encoding: .utf8)
     }
 
     func testHoverReadsTheTooltipOfTheHeaderAndTheSegmentUnderThePointer() async throws {
@@ -2789,7 +2796,7 @@ final class ScenarioShotTests: XCTestCase {
             of: """
                 {"show": "Demo", "steps": [
                   {"hover": "cue-list", "header": "Duration"},
-                  {"hover": "cue-toolbar", "at": [0.06, 0.5]},
+                  {"hover": "cue-toolbar", "segment": "Audio"},
                   {"hover": "cue-toolbar", "segment": "Wait"},
                   {"hover": "cue-toolbar", "segment": "Wait", "at": [0.97, 0.5]},
                   {"hover": "cue-toolbar", "segment": "Memo", "at": [0.03, 0.5]}]}
