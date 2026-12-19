@@ -1510,6 +1510,32 @@ proptest! {
     }
 
 
+    /// The weight a document keeps never falls below the workspace's own, whatever commands,
+    /// undos and redos are applied, refused or not: an edit is only refused for its weight
+    /// when the workspace really is too large to send.
+    #[test]
+    fn the_kept_weight_is_never_below_the_workspace_weight(sequence in picks(60)) {
+        let (mut ws, mut g) = (base(), Gen { next: 1000 });
+        let mut history = History::new();
+        let mut weight = Weight::of(&ws);
+        for p in &sequence {
+            let before = ws.clone();
+            let result = match p.b % 5 {
+                0 => history.step_within(&mut ws, true, &mut weight),
+                1 => history.step_within(&mut ws, false, &mut weight),
+                _ => match build(&ws, &mut g, p.op, p) {
+                    Some(command) => history.execute_within(&mut ws, command, None, &mut weight),
+                    None => continue,
+                },
+            };
+            if result.is_err() {
+                prop_assert_eq!(bytes(&ws), bytes(&before));
+            }
+            let exact = workspace_weight(&ws, usize::MAX).unwrap();
+            prop_assert!(weight.bound() >= exact, "bound {} under {}", weight.bound(), exact);
+        }
+    }
+
     /// Whatever happens, every step keeps the invariants; undoing everything gives back the
     /// empty workspace step by step, and redoing everything the final one.
     #[test]

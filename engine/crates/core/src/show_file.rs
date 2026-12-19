@@ -26,6 +26,13 @@ pub struct LoadedShow {
 pub enum LoadError {
     #[error("show file is {size} bytes; the limit is {limit}")]
     TooLarge { size: usize, limit: usize },
+    /// The workspace is too large for a snapshot of it to reach the app
+    /// ([`crate::MAX_WORKSPACE_WEIGHT`]).
+    #[error(
+        "the show is too large to send to the app (its weight passes {limit} bytes); \
+         its cues, notes and names hold too much"
+    )]
+    TooLargeForApp { limit: usize },
     #[error("not a valid show file: {0}")]
     Syntax(serde_json::Error),
     #[error("show file has no format_version")]
@@ -111,6 +118,22 @@ struct ShowPathProbe {
 
 /// Parses, migrates to [`FORMAT_VERSION`] and validates a show file. Never panics.
 pub fn load_show(text: &str) -> Result<LoadedShow, LoadError> {
+    let loaded = read_show(text)?;
+    // A file can hold more than one frame can carry to the app (it is pretty and its limit is
+    // larger): an app could open it but never connect to it.
+    if crate::weight::workspace_weight(&loaded.workspace, crate::weight::MAX_WORKSPACE_WEIGHT)
+        .is_none()
+    {
+        return Err(LoadError::TooLargeForApp {
+            limit: crate::weight::MAX_WORKSPACE_WEIGHT,
+        });
+    }
+    Ok(loaded)
+}
+
+/// [`load_show`] but for the weight: what a save checks its file with, so a workspace is never
+/// left unsaved for being too large to send.
+fn read_show(text: &str) -> Result<LoadedShow, LoadError> {
     if text.len() > MAX_SHOW_FILE_BYTES {
         return Err(LoadError::TooLarge {
             size: text.len(),
@@ -255,7 +278,7 @@ fn show_text(workspace: &Workspace, show_path: Option<&str>) -> Result<String, S
     };
     let mut text = serde_json::to_string_pretty(&file).map_err(SaveError::Serialize)?;
     text.push('\n');
-    load_show(&text).map_err(SaveError::WouldNotLoad)?;
+    read_show(&text).map_err(SaveError::WouldNotLoad)?;
     Ok(text)
 }
 

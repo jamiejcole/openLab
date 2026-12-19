@@ -15,7 +15,6 @@ mod plist;
 mod report;
 
 use std::collections::HashSet;
-use std::io;
 
 use uuid::Uuid;
 
@@ -114,13 +113,13 @@ pub fn read_qlab(
     if !fits(&import.report, false, frame) {
         return Err(QlabError::TooLarge("report"));
     }
-    // The workspace is saved (pretty) and sent to the app in a snapshot (compact): it must fit
-    // both.
+    // The workspace is saved (pretty) and sent to the app in a snapshot: it must fit both.
     if !fits(
         &import.workspace,
         true,
         crate::show_file::MAX_SHOW_FILE_BYTES - ENVELOPE,
-    ) || !fits(&import.workspace, false, frame)
+    ) || crate::weight::workspace_weight(&import.workspace, crate::weight::MAX_WORKSPACE_WEIGHT)
+        .is_none()
     {
         return Err(QlabError::TooLarge("workspace"));
     }
@@ -130,42 +129,9 @@ pub fn read_qlab(
 /// Room left for what surrounds a workspace in its show file, or a report in its message.
 const ENVELOPE: usize = 4096;
 
-/// Whether `value` as JSON is at most `limit` bytes: pretty, as a show file holds a workspace
-/// (one level in, so two more bytes a line), or compact, as a message does. Stops counting at
-/// the limit, so a value far over it costs no more than one at it.
+/// Whether `value` as JSON is at most `limit` bytes, pretty or compact.
 fn fits(value: &impl serde::Serialize, pretty: bool, limit: usize) -> bool {
-    struct Count {
-        bytes: usize,
-        limit: usize,
-        indent: usize,
-    }
-    impl io::Write for Count {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let lines = buf.iter().filter(|b| **b == b'\n').count();
-            self.bytes = self
-                .bytes
-                .saturating_add(buf.len())
-                .saturating_add(lines.saturating_mul(self.indent));
-            if self.bytes > self.limit {
-                return Err(io::Error::other("over the limit"));
-            }
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count {
-        bytes: 0,
-        limit,
-        indent: if pretty { 2 } else { 0 },
-    };
-    let written = if pretty {
-        serde_json::to_writer_pretty(&mut count, value)
-    } else {
-        serde_json::to_writer(&mut count, value)
-    };
-    written.is_ok()
+    crate::weight::json_len(value, pretty, limit).is_some()
 }
 
 impl QlabImport {

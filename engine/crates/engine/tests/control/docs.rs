@@ -4551,7 +4551,11 @@ fn a_show_too_large_to_send_to_the_app_is_refused_on_open() {
     match outcome {
         Some(Outcome::Error(e)) => {
             assert_eq!(e.code, ErrorCode::BadShowFile);
-            assert!(e.message.contains("too large to send to the app"), "{}", e.message);
+            assert!(
+                e.message.contains("too large to send to the app"),
+                "{}",
+                e.message
+            );
         }
         other => panic!("opened: {other:?}"),
     }
@@ -4579,7 +4583,10 @@ fn an_edit_that_would_make_the_snapshot_too_large_is_refused() {
             .map(|e| (n, e))
     });
     let (n, message) = refused.expect("every edit was taken");
-    assert!(message.contains("too large to send to the app"), "{message}");
+    assert!(
+        message.contains("too large to send to the app"),
+        "{message}"
+    );
     assert_eq!(r.s.control().workspace().find_cue(id(n)).unwrap().notes, "");
     assert!(snapshot_sendable(&r.s));
     // A shorter value still fits where the long one did not.
@@ -4618,7 +4625,10 @@ fn a_paste_that_would_make_the_snapshot_too_large_is_refused_whole() {
         }
     }
     let message = refused.expect("every paste was taken");
-    assert!(message.contains("too large to send to the app"), "{message}");
+    assert!(
+        message.contains("too large to send to the app"),
+        "{message}"
+    );
     assert!(snapshot_sendable(&r.s));
 }
 
@@ -4646,7 +4656,11 @@ fn a_refused_keystroke_keeps_the_gesture_and_undo_and_redo_stay_within_the_limit
     assert!(snapshot_sendable(&r.s));
     undo_redo(&mut r.s, true);
     assert_eq!(notes(&r.s, full), 0);
-    assert_eq!(notes(&r.s, full - 1), 60 * 1024, "one undo took only the gesture");
+    assert_eq!(
+        notes(&r.s, full - 1),
+        60 * 1024,
+        "one undo took only the gesture"
+    );
     // A delete frees room an edit then uses; undoing both and redoing both fits throughout.
     command_result(&mut r.s, Command::RemoveCue { id: id(1) }, None).unwrap();
     command_result(&mut r.s, set_notes(full, "d".repeat(60 * 1024)), None).unwrap();

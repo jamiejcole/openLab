@@ -192,6 +192,8 @@ pub struct DocParts {
     /// The workspace and a cue engine that has followed it once (its static problems and
     /// playheads worked out) ...
     model: DocModel,
+    /// The workspace's weight, counted here rather than on the control thread.
+    weight: openlab_core::Weight,
     /// The show file it came from or is bound to; `None` for an autosave restored as untitled.
     path: Option<PathBuf>,
     /// Has changes the show file lacks (restored from an autosave).
@@ -242,6 +244,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
     let mut checks = PlanChecks::default();
     checks.check_all(model.ws(), &NoProbes, config.sample_rate());
     DocParts {
+        weight: openlab_core::Weight::of(model.ws()),
         model,
         path,
         dirty,
@@ -1557,7 +1560,10 @@ impl DocCx<'_> {
         let command = Command::Transaction { commands };
         let footprint = command.footprint();
         let mut edit = self.doc.model.edit();
-        let result = self.doc.history.execute(&mut edit, command);
+        let result =
+            self.doc
+                .history
+                .execute_within(&mut edit, command, None, &mut self.doc.weight);
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => {
@@ -1629,7 +1635,10 @@ impl DocCx<'_> {
             }
             let footprint = command.footprint();
             let mut edit = self.doc.model.edit();
-            let result = self.doc.history.execute(&mut edit, command);
+            let result =
+                self.doc
+                    .history
+                    .execute_within(&mut edit, command, None, &mut self.doc.weight);
             edit.ended(&footprint, &result);
             match result {
                 Ok(true) => {
@@ -2003,6 +2012,8 @@ impl DocCx<'_> {
             ws.show_mode = edit.show_mode;
             let old = std::mem::replace(&mut *edit, ws);
             drop(edit);
+            // Its media references were spelled again: counted again (the move is rare).
+            self.doc.weight.measure(self.doc.model.ws());
             self.eng.docs.discard(Box::new(old));
             // The snapshot's copy is the same workspace, show mode included.
             snapshot_ws.show_mode = self.doc.model.ws().show_mode;
@@ -2032,6 +2043,7 @@ impl DocCx<'_> {
                 // The engine is told of the whole workspace (the guard's drop): this clears
                 // history and resends every client the model anyway.
                 let result = self.doc.model.edit().apply(command);
+                self.doc.weight.measure(self.doc.model.ws());
                 // A failed rollback leaves some relinks applied: the model did change.
                 changed = match &result {
                     Ok(_) => true,
@@ -2882,6 +2894,7 @@ impl Control {
         };
         let DocParts {
             mut model,
+            weight,
             path,
             mut dirty,
             notices,
@@ -2922,7 +2935,7 @@ impl Control {
         // The checks walked the workspace already, and no file has answered since: what the
         // catalog noted for them is in them.
         let _ = media.take_plan_changes();
-        let mut doc = Doc::new(&self.eng, doc_id, model, path, media);
+        let mut doc = Doc::new(&self.eng, doc_id, model, weight, path, media);
         doc.checks = checks;
         doc.show_mode = show_mode;
         doc.file.notices = notices;

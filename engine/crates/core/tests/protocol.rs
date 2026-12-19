@@ -6230,3 +6230,107 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
         assert!(decode_client(&one).is_err(), "{removed} as a single key");
     }
 }
+
+/// A snapshot of a workspace at its worst for its weight: every cue running, previewed, played
+/// and broken at once, each audio cue's long media reference copied into a problem, a playlist
+/// group with a next cue and a broken child. It is no longer than the workspace's weight, so a
+/// workspace the engine accepts ([`MAX_WORKSPACE_WEIGHT`]) always has a snapshot that fits
+/// one frame.
+#[test]
+fn a_snapshot_with_every_cue_in_every_runtime_table_is_within_the_workspace_weight() {
+    let long = format!("media/{}.wav", "long name ".repeat(20));
+    let memos: Vec<Cue> = (100..1100).map(|n| cue(n, CueKind::Memo)).collect();
+    let audio: Vec<Cue> = (2000..3000)
+        .map(|n| {
+            let mut c = cue(n, audio());
+            if let CueKind::Audio { media, .. } = &mut c.kind {
+                *media = Some(MediaRef::new(&long));
+            }
+            c
+        })
+        .collect();
+    let playlist = Cue {
+        kind: CueKind::Group {
+            mode: GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            children: memos,
+        },
+        ..cue(1, CueKind::Memo)
+    };
+    let mut cues = vec![playlist];
+    cues.extend(audio);
+    let ws = workspace(cues);
+    let ids: Vec<CueId> = ws.cues().map(|c| c.id).collect();
+    let problems = ws
+        .cues()
+        .map(|c| CueProblems {
+            cue: c.id,
+            problems: match c.kind.media() {
+                Some(media) => vec![
+                    WireProblem::MediaUnsupported {
+                        media: media.clone(),
+                        reason: "unsupported codec".into(),
+                    },
+                    WireProblem::DeviceUnavailable {
+                        patch: patch_id(1),
+                        resolution: WireResolution::DeviceMissing {
+                            device: "Interface".into(),
+                            reason: None,
+                        },
+                    },
+                ],
+                None => vec![WireProblem::NoTarget],
+            },
+        })
+        .collect();
+    let snapshot = Snapshot {
+        cue_states: ids
+            .iter()
+            .map(|&cue| CueStateEntry {
+                cue,
+                state: WireCueState::Broken,
+                reason: Some(WireBrokenReason::DecodeFailed),
+            })
+            .collect(),
+        problems,
+        group_warnings: vec![cue_id(1)],
+        playheads: vec![PlayheadEntry {
+            list: list(),
+            cue: Some(cue_id(2000)),
+        }],
+        previewing: ids.clone(),
+        played: ids.clone(),
+        playlist_next: vec![PlaylistNextEntry {
+            group: cue_id(1),
+            cue: cue_id(100),
+        }],
+        media_durations: (2000..3000)
+            .map(|n| CueMediaDuration {
+                cue: cue_id(n),
+                file: Some(123.456_789),
+                trimmed: Some(120.5),
+                duration: Some(241.0),
+                channels: Some(2),
+                picture: None,
+                audio_file: Some(AudioFileFormat {
+                    codec: "pcm_float".into(),
+                    channels: 2,
+                    sample_rate: 48_000,
+                }),
+                audio_tracks: Vec::new(),
+                audio_track: None,
+            })
+            .collect(),
+        workspace: ws.clone(),
+        ..snapshot()
+    };
+    let sent = encode_server(&ServerMessage::Snapshot {
+        snapshot: Box::new(snapshot),
+    })
+    .unwrap()
+    .len();
+    let weight = workspace_weight(&ws, usize::MAX).unwrap();
+    assert!(sent <= weight, "snapshot {sent} bytes, weight {weight}");
+}

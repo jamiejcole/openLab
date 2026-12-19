@@ -24,6 +24,7 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 - **An undo or redo is never refused because a cue is playing**, and is never refused for a value problem (`apply_restoring`).
 - **A no-op is not an edit**: no undo step, no revision, no `model_changed`, document stays clean.
 - **A hostile client cannot overflow the stack or fill memory through one command**: depth is checked before recursing; memory bounds are refused.
+- **No edit makes a workspace too large to send.** The engine applies commands, undo and redo through `History::execute_within` / `step_within` with the doc's `Weight`: one that would take the workspace past `MAX_WORKSPACE_WEIGHT` is refused (`WorkspaceTooLarge`) and rolled back, history untouched (`references/limits.md`).
 - **A volume limit can never be exceeded by any command**, fader or peer (see `references/settings-hotkeys-volume.md`).
 
 ## Guarantees

@@ -247,6 +247,7 @@ impl DocCx<'_> {
                     edit.touched(&Footprint::edited([*cue]));
                     if applied {
                         armed.push(*cue);
+                        self.doc.weight.armed(1);
                     }
                 }
                 Action::SendOsc {

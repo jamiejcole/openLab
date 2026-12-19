@@ -599,6 +599,9 @@ struct Doc {
     /// The workspace and its cue engine: an edit of the workspace always reaches the engine.
     model: DocModel,
     history: History,
+    /// An upper bound on how much of a snapshot frame the workspace takes: an edit that would
+    /// take it past what one frame carries is refused (`History::execute_within`).
+    weight: openlab_core::Weight,
     media: MediaCatalog,
     /// Network cues' output and the look-ups of their hosts (CT-30, PB-10, NFR-07).
     net: NetOut,
@@ -727,10 +730,12 @@ impl Control {
             control.eng.config.preload_budget,
         );
         let engine = CueEngine::new(control.eng.engine_config(id)?);
+        let weight = openlab_core::Weight::of(&ws);
         let doc = Doc::new(
             &control.eng,
             id,
             DocModel::new(ws, engine),
+            weight,
             show_path,
             media,
         );
@@ -1352,6 +1357,7 @@ impl Doc {
         eng: &Engine,
         id: DocId,
         model: DocModel,
+        weight: openlab_core::Weight,
         show_path: Option<PathBuf>,
         media: MediaCatalog,
     ) -> Self {
@@ -1367,6 +1373,7 @@ impl Doc {
             id,
             model,
             history: History::new(),
+            weight,
             media,
             net,
             events: Vec::new(),
