@@ -2941,3 +2941,14 @@ fn a_workspace_too_large_for_a_pretty_file_is_saved_compact() {
     assert!(pretty.lines().count() > 1000, "pretty");
     assert_eq!(load_show(&pretty).unwrap().workspace, small);
 }
+
+/// Show Mode is kept by the engine and written by a save (and in a snapshot's copy), not
+/// edited: a workspace weighs the same either way, so a workspace at the limit saved in Show
+/// Mode still opens.
+#[test]
+fn show_mode_leaves_a_workspace_weight_as_it_is() {
+    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
+    let off = workspace_weight(&ws, usize::MAX).unwrap();
+    ws.show_mode = true;
+    assert_eq!(workspace_weight(&ws, usize::MAX).unwrap(), off);
+}
