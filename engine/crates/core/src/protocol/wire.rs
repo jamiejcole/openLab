@@ -39,11 +39,16 @@ fn escaped_len(c: char) -> usize {
 /// `text` as sent: whole when it takes at most `limit` bytes as JSON (escapes counted, quotes
 /// not), else its longest start that does with an ellipsis after it.
 pub fn cut_text(text: &str, limit: usize) -> String {
+    cut_string(text.to_owned(), limit)
+}
+
+/// [`cut_text`] of text already owned (kept as it is when it fits).
+fn cut_string(mut text: String, limit: usize) -> String {
     let whole = text
         .chars()
         .fold(0usize, |n, c| n.saturating_add(escaped_len(c)));
     if whole <= limit {
-        return text.to_owned();
+        return text;
     }
     const MORE: char = '\u{2026}';
     let room = limit.saturating_sub(MORE.len_utf8());
@@ -56,9 +61,12 @@ pub fn cut_text(text: &str, limit: usize) -> String {
         }
         end = at + c.len_utf8();
     }
-    let mut cut = text.get(..end).unwrap_or_default().to_owned();
-    cut.push(MORE);
-    cut
+    // `end` follows a character, so this always cuts.
+    if text.is_char_boundary(end) {
+        text.truncate(end);
+    }
+    text.push(MORE);
+    text
 }
 
 fn problem_text(text: &str) -> String {
@@ -499,10 +507,10 @@ pub enum WireWarning {
 impl WireWarning {
     /// A notice from the binary, about `cue` when given; its message is cut to
     /// [`MAX_NOTICE_TEXT`], so the notices a snapshot lists are bounded.
-    pub fn notice(code: &str, message: &str, cue: Option<CueId>) -> Self {
+    pub fn notice(code: &str, message: String, cue: Option<CueId>) -> Self {
         Self::Notice {
             code: code.to_owned(),
-            message: cut_text(message, MAX_NOTICE_TEXT),
+            message: cut_string(message, MAX_NOTICE_TEXT),
             cue,
             device: None,
             patch: None,
@@ -511,7 +519,7 @@ impl WireWarning {
     }
 
     /// A notice about the audio device named `device`, its name cut as the message is.
-    pub fn device_notice(code: &str, message: &str, device: &str) -> Self {
+    pub fn device_notice(code: &str, message: String, device: &str) -> Self {
         let mut notice = Self::notice(code, message, None);
         if let Self::Notice { device: d, .. } = &mut notice {
             *d = Some(cut_text(device, MAX_NOTICE_TEXT));

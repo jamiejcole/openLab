@@ -4542,7 +4542,13 @@ fn set_notes(n: u128, notes: String) -> Command {
 fn a_show_too_large_to_send_to_the_app_is_refused_on_open() {
     let mut r = rig(memo_ws("open", &[1]));
     let big = r.env.show_dir().join("big.openlab");
-    write_show(&big, &heavy_ws("big", 560, 60));
+    // As a hand or another program could write it: a save refuses it.
+    let text = format!(
+        r#"{{"format_version":{},"workspace":{}}}"#,
+        openlab_core::FORMAT_VERSION,
+        serde_json::to_string(&heavy_ws("big", 560, 60)).unwrap()
+    );
+    fs::write(&big, text).unwrap();
     let replies = request(&mut r.s, open(&big));
     let outcome = replies.iter().find_map(|m| match m {
         ServerMessage::Result { outcome, .. } => Some(outcome),

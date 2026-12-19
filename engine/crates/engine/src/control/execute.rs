@@ -22,7 +22,7 @@ fn notice_change(
     cue: Option<CueId>,
     count: Option<u64>,
 ) -> RuntimeChange {
-    let mut warning = WireWarning::notice(code, &message, cue);
+    let mut warning = WireWarning::notice(code, message, cue);
     if let WireWarning::Notice { count: c, .. } = &mut warning {
         *c = count;
     }

@@ -6602,9 +6602,9 @@ fn a_snapshot_with_every_cue_in_every_runtime_table_is_within_the_workspace_weig
 fn worst_notice(code: &str, patch: Option<PatchId>, device: bool) -> WireWarning {
     let long = worst_text(8192);
     let mut notice = if device {
-        WireWarning::device_notice(code, &long, &long)
+        WireWarning::device_notice(code, long.clone(), &long)
     } else {
-        WireWarning::notice(code, &long, Some(cue_id(u128::MAX)))
+        WireWarning::notice(code, long, Some(cue_id(u128::MAX)))
     };
     if let WireWarning::Notice {
         patch: p, count, ..
