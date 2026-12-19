@@ -1572,8 +1572,11 @@ fn midi_capture_a_trigger() {
     s.add_waits(&[30.0, 30.0]);
     s.plug(KEYS, false);
     show_triggers(&mut s, "2 \u{b7} cue 2");
+    let idle = widget(&s, Role::Button, strings::MIDI_CAPTURE);
     press(&mut s, Role::Button, strings::MIDI_CAPTURE);
     assert!(s.window().midi_wait.is_some());
+    // The button keeps its place and size as it waits, as the Mac's holds the wider title.
+    assert_eq!(widget(&s, Role::Button, strings::MIDI_CAPTURE), idle);
     s.play(KEYS, &[0x91, 64, 100]);
     s.until("the trigger is taken", |s| {
         s.advance(0.05);

@@ -468,10 +468,7 @@ fn capture_button<'a>(waiting: bool) -> ctl::Button<'a> {
 fn midi_widths(ui: &Ui, view: &View<'_>, _chosen: Chosen<'_>) -> (f32, f32) {
     let commands = popup_width(ui, TRIGGER_COMMANDS.map(strings::midi_command), Size::Small);
     let head = commands + GAP + 44.0 + GAP + 44.0;
-    let capture = capture_button(false)
-        .fitting(ui)
-        .x
-        .max(capture_button(true).fitting(ui).x);
+    let capture = capture_width(ui);
     let channels = channel_items(view);
     let channel = popup_width(ui, channels.iter().map(|(_, t)| t.as_str()), Size::Small);
     (head, capture + GAP + channel)
@@ -524,8 +521,11 @@ fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             }
         },
         |ui, view| {
-            let response = cell(ui, capture_width(ui), Size::Small.height(), |ui| {
-                capture_button(waiting).show(ui)
+            // Held at the wider of its two titles, as the Mac's (InspectorMidi.swift:71), so
+            // it does not change size as it waits.
+            let width = capture_width(ui);
+            let response = cell(ui, width, Size::Small.height(), |ui| {
+                capture_button(waiting).width(width).show(ui)
             });
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MIDI_CAPTURE)
@@ -599,6 +599,8 @@ fn byte(
     );
     ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
         if waiting {
+            // Taken as the field would be, so what follows in the row stays where it was.
+            ui.allocate_rect(field, Sense::hover());
             ctl::field_bezel(ui.painter(), field, Size::Small, false, &look);
             ui.painter().text(
                 field.center(),
