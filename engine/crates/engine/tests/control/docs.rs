@@ -4488,3 +4488,185 @@ fn back_up_before_saving_one_per_minute() {
     assert_eq!(left.len(), 1, "one backup for the minute: {left:?}");
     assert_eq!(held(&left[0]), "12:05", "the last one made in it");
 }
+
+/// Notes of `kib` KiB: a show of `cues` memos holding them weighs about `cues * kib` KiB.
+fn heavy_ws(name: &str, cues: u128, kib: usize) -> Workspace {
+    let mut ws = memo_ws(name, &(1..=cues).collect::<Vec<_>>());
+    for cue in &mut ws.cue_lists[0].cues {
+        cue.notes = "n".repeat(kib * 1024);
+    }
+    ws
+}
+
+/// Whether the doc's snapshot can be sent to the app (one frame).
+fn snapshot_sendable(s: &OfflineShow) -> bool {
+    let snapshot = Box::new(s.control().snapshot());
+    openlab_core::protocol::encode_server(&ServerMessage::Snapshot { snapshot }).is_ok()
+}
+
+fn command_result(
+    s: &mut OfflineShow,
+    command: Command,
+    coalesce: Option<&str>,
+) -> Result<(), String> {
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id,
+        command: Box::new(command),
+        coalesce: coalesce.map(str::to_owned),
+    });
+    match replies.iter().find_map(|m| match m {
+        ServerMessage::Result { outcome, .. } => Some(outcome),
+        _ => None,
+    }) {
+        Some(Outcome::Ok(_)) => Ok(()),
+        Some(Outcome::Error(e)) if e.code == ErrorCode::CommandRefused => Err(e.message.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn set_notes(n: u128, notes: String) -> Command {
+    Command::SetCueProperty {
+        id: show::id(n),
+        property: CueProperty::Notes {
+            value: notes,
+            runs: Vec::new(),
+        },
+    }
+}
+
+/// A show file the app could open but whose snapshot no frame can carry (560 memos with 60 KiB
+/// of notes each, 34 MiB) is refused on open with a clear error, and the open workspace stays;
+/// one well under the limit opens and its snapshot can be sent.
+#[test]
+fn a_show_too_large_to_send_to_the_app_is_refused_on_open() {
+    let mut r = rig(memo_ws("open", &[1]));
+    let big = r.env.show_dir().join("big.openlab");
+    write_show(&big, &heavy_ws("big", 560, 60));
+    let replies = request(&mut r.s, open(&big));
+    let outcome = replies.iter().find_map(|m| match m {
+        ServerMessage::Result { outcome, .. } => Some(outcome),
+        _ => None,
+    });
+    match outcome {
+        Some(Outcome::Error(e)) => {
+            assert_eq!(e.code, ErrorCode::BadShowFile);
+            assert!(e.message.contains("too large to send to the app"), "{}", e.message);
+        }
+        other => panic!("opened: {other:?}"),
+    }
+    assert_eq!(r.s.control().workspace().name, "open");
+    let fits = r.env.show_dir().join("fits.openlab");
+    write_show(&fits, &heavy_ws("fits", 400, 60));
+    ok_result(&request(&mut r.s, open(&fits)));
+    assert_eq!(r.s.control().workspace().name, "fits");
+    assert!(snapshot_sendable(&r.s));
+}
+
+/// Typing long notes into cue after cue of a show near the limit: the edit that would make the
+/// snapshot too large to send is refused and changes nothing; the show stays one the app can
+/// connect to.
+#[test]
+fn an_edit_that_would_make_the_snapshot_too_large_is_refused() {
+    let mut ws = heavy_ws("edit", 490, 60);
+    ws.cue_lists[0]
+        .cues
+        .extend((1001..=1060).map(|n| cue(n, CueKind::Memo)));
+    let mut r = rig(ws);
+    let refused = (1001..=1060).find_map(|n| {
+        command_result(&mut r.s, set_notes(n, "m".repeat(60 * 1024)), None)
+            .err()
+            .map(|e| (n, e))
+    });
+    let (n, message) = refused.expect("every edit was taken");
+    assert!(message.contains("too large to send to the app"), "{message}");
+    assert_eq!(r.s.control().workspace().find_cue(id(n)).unwrap().notes, "");
+    assert!(snapshot_sendable(&r.s));
+    // A shorter value still fits where the long one did not.
+    command_result(&mut r.s, set_notes(n, "short".into()), None).unwrap();
+}
+
+/// Pasting cues into a show near the limit: the paste that would make the snapshot too large
+/// is refused whole (no cue of it is added).
+#[test]
+fn a_paste_that_would_make_the_snapshot_too_large_is_refused_whole() {
+    let mut r = rig(heavy_ws("paste", 470, 60));
+    let list = r.s.control().workspace().cue_lists[0].id;
+    let clipboard: Vec<_> = (0..15)
+        .map(|k| {
+            let mut c = cue(2000 + k, CueKind::Memo);
+            c.notes = "p".repeat(60 * 1024);
+            c
+        })
+        .collect();
+    let mut refused = None;
+    for _ in 0..8 {
+        let before = r.s.control().workspace().cues().count();
+        let paste = Command::PasteClipboard {
+            at: openlab_core::Position {
+                list,
+                parent: None,
+                index: 0,
+            },
+            cues: clipboard.clone(),
+            source_dir: None,
+        };
+        if let Err(e) = command_result(&mut r.s, paste, None) {
+            assert_eq!(r.s.control().workspace().cues().count(), before);
+            refused = Some(e);
+            break;
+        }
+    }
+    let message = refused.expect("every paste was taken");
+    assert!(message.contains("too large to send to the app"), "{message}");
+    assert!(snapshot_sendable(&r.s));
+}
+
+/// One typing gesture (one coalesce key) into a show filled to the limit: the keystroke that
+/// would make the snapshot too large is refused, the gesture's earlier text stays and one undo
+/// takes it back; undo and redo of a large delete and the edit it made room for stay within the
+/// limit.
+#[test]
+fn a_refused_keystroke_keeps_the_gesture_and_undo_and_redo_stay_within_the_limit() {
+    let mut ws = heavy_ws("undo", 490, 60);
+    ws.cue_lists[0]
+        .cues
+        .extend((1001..=1060).map(|n| cue(n, CueKind::Memo)));
+    let mut r = rig(ws);
+    let full = (1001..=1060)
+        .find(|&n| command_result(&mut r.s, set_notes(n, "m".repeat(60 * 1024)), None).is_err())
+        .expect("every edit was taken");
+    let keystroke = |k: usize| set_notes(full, "k".repeat(k * 8 * 1024));
+    let refused = (1..=8)
+        .find(|&k| command_result(&mut r.s, keystroke(k), Some("typing")).is_err())
+        .expect("every keystroke was taken");
+    assert!(refused > 1, "the first keystroke already did not fit");
+    let notes = |s: &OfflineShow, n| s.control().workspace().find_cue(id(n)).unwrap().notes.len();
+    assert_eq!(notes(&r.s, full), (refused - 1) * 8 * 1024);
+    assert!(snapshot_sendable(&r.s));
+    undo_redo(&mut r.s, true);
+    assert_eq!(notes(&r.s, full), 0);
+    assert_eq!(notes(&r.s, full - 1), 60 * 1024, "one undo took only the gesture");
+    // A delete frees room an edit then uses; undoing both and redoing both fits throughout.
+    command_result(&mut r.s, Command::RemoveCue { id: id(1) }, None).unwrap();
+    command_result(&mut r.s, set_notes(full, "d".repeat(60 * 1024)), None).unwrap();
+    undo_redo(&mut r.s, true);
+    undo_redo(&mut r.s, true);
+    assert_eq!(notes(&r.s, 1), 60 * 1024);
+    assert_eq!(notes(&r.s, full), 0);
+    undo_redo(&mut r.s, false);
+    undo_redo(&mut r.s, false);
+    assert!(r.s.control().workspace().find_cue(id(1)).is_none());
+    assert_eq!(notes(&r.s, full), 60 * 1024);
+    assert!(snapshot_sendable(&r.s));
+}
+
+fn undo_redo(s: &mut OfflineShow, undo: bool) {
+    let id = s.request_id();
+    let message = if undo {
+        ClientMessage::Undo { id }
+    } else {
+        ClientMessage::Redo { id }
+    };
+    ok_result(&s.send(message));
+}
