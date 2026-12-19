@@ -128,6 +128,12 @@ impl SystemProcesses {
     fn engine_lock(&self) -> PathBuf {
         self.launch.app_support.join("openLab").join("engine.lock")
     }
+
+    fn child_alive(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
 }
 
 impl Processes for SystemProcesses {
@@ -152,6 +158,9 @@ impl Processes for SystemProcesses {
         }
         match marker_lock(&self.marker(pid)) {
             Some(locked) => locked,
+            // While this run's own engine lives the instance lock is its, so the engine the
+            // marker names is gone; and trying the lock could refuse that engine as it starts.
+            None if self.child_alive() => false,
             None => is_held(&self.engine_lock()),
         }
     }
@@ -240,7 +249,7 @@ fn marker_lock(path: &Path) -> Option<bool> {
 /// Free (or missing: an engine makes it before anything else) is no engine, so a marker left
 /// unopenable by an unclean end never keeps the show from starting. A lock that cannot be opened
 /// or tried is taken for held: one taken for free is an alarm that the show stopped while it may
-/// play on. Held by any engine is taken for this one; there is only ever one.
+/// play on. Held by an engine other than this run's own is taken for this one; there is only ever one.
 ///
 /// An engine starting in the instant this holds the lock is refused and exits; the supervisor
 /// starts another.
@@ -385,6 +394,28 @@ mod tests {
             );
             assert!(!supervisor.processes().is_engine(4242));
         }
+    }
+
+    /// While the engine this run started holds the instance lock, an engine named by a marker
+    /// that cannot be opened is gone, not live: the restart after an unclean end raises no
+    /// alarm, and the replacement's own start deadline still holds.
+    #[test]
+    #[cfg_attr(
+        not(unix),
+        ignore = "making a file unopenable here needs Unix permissions"
+    )]
+    fn a_marker_that_cannot_be_opened_is_gone_while_this_runs_own_engine_holds_the_lock() {
+        let (dir, mut processes) = unopenable_marker(4242);
+        let lock = dir.path().join("openLab").join("engine.lock");
+        let held = fs::File::create(&lock).unwrap();
+        held.lock().unwrap();
+        processes.child = Some(Command::new("sleep").arg("30").spawn().unwrap());
+        assert!(!processes.is_engine(4242));
+        if let Some(mut child) = processes.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(processes.is_engine(4242));
     }
 
     #[cfg(unix)]
