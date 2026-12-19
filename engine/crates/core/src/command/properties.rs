@@ -3,7 +3,10 @@
 //! Cue property commands (`SetCueProperty`, `BatchSet`; ED-04): reading, checking and
 //! writing one [`CueProperty`] of a cue. Same rules as every command (see `command.rs`).
 
-use crate::cue::{ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, SecondTrigger, Triggers};
+use crate::cue::{
+    ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, PatchFadeLevels, SecondTrigger,
+    TargetType, Triggers,
+};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
 use crate::playback_rate::{FadeRate, hold_rate};
@@ -306,13 +309,18 @@ const OMITTED_FIELDS: [(&str, &str); 7] = [
 ];
 
 /// What a kind field a file leaves out at its default stands for, for a kind of `kind_type`
-/// (its `type` tag); `None` when the field is not one left out.
+/// (its `type` tag): the value the kind is read with when the field is absent. `None` when the
+/// field is not one left out.
 pub fn omitted_kind_field(kind_type: &str, key: &str) -> Option<serde_json::Value> {
+    use serde_json::Value;
     OMITTED_FIELDS
         .contains(&(kind_type, key))
         .then(|| match key {
             "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
-            _ => serde_json::Value::Null,
+            "target_type" => serde_json::to_value(TargetType::default()).unwrap_or_default(),
+            "patch_levels" => serde_json::to_value(PatchFadeLevels::default()).unwrap_or_default(),
+            "runs" => Value::Array(Vec::new()),
+            _ => Value::Null,
         })
 }
 

@@ -1850,6 +1850,33 @@ fn the_fade_rate_box_ticked_then_a_rate_typed_before_a_slow_engine_answers_keeps
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_fade_rate_typed_then_its_box_unticked_before_a_slow_engine_answers_keeps_the_rate() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Tab, "Audio FX");
+    press(&mut s, Role::CheckBox, strings::FADE_RATE);
+    let paused = s.pause_engine();
+    // The untick is built on the rate as stored, which takes it back to the default: it must
+    // send the box alone, not the stored rate over the one just typed.
+    let at = widget(&s, Role::TextInput, "Rate to fade to").center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::A);
+    s.type_text("3");
+    s.key_unanswered(PLAIN, Key::Enter);
+    let at = widget(&s, Role::CheckBox, strings::FADE_RATE).center();
+    s.click_at(at, PLAIN);
+    drop(paused);
+    s.settle();
+    match &cue(&s).kind {
+        CueKind::Fade { rate, .. } => assert_eq!((rate.on, rate.to), (false, 3.0)),
+        _ => panic!("not a fade"),
+    }
+}
+
+#[test]
 fn a_fade_cue_fades_the_rate_of_its_target() {
     let mut s = Screen::workspace();
     audio_cue(&mut s);

@@ -1741,6 +1741,41 @@ fn fields(json: serde_json::Value) -> CueProperty {
     CueProperty::KindFields { value }
 }
 
+/// A kind field a file leaves out stands for the value the kind is read with when it is absent,
+/// so a client that sends that value back (a Fade's rate box unticked) leaves the kind as it is.
+#[test]
+fn an_omitted_kind_field_stands_for_the_value_the_kind_is_read_with() {
+    let reset = CueKind::Reset {
+        target: None,
+        target_type: TargetType::Cue,
+        target_patch: None,
+    };
+    let cases = [
+        (
+            fade(1),
+            &["rate", "target_type", "target_patch", "patch_levels"][..],
+        ),
+        (reset, &["target_type", "target_patch"][..]),
+        (text(), &["runs"][..]),
+    ];
+    for (kind, keys) in cases {
+        let serde_json::Value::Object(absent) = serde_json::to_value(&kind).unwrap() else {
+            panic!("not an object");
+        };
+        let kind_type = absent["type"].as_str().unwrap().to_owned();
+        for key in keys {
+            assert!(!absent.contains_key(*key), "{kind_type} {key}");
+            let unset = omitted_kind_field(&kind_type, key).expect(key);
+            let mut named = absent.clone();
+            named.insert((*key).to_owned(), unset);
+            let read: CueKind = serde_json::from_value(serde_json::Value::Object(named)).unwrap();
+            assert_eq!(read, kind, "{kind_type} {key}");
+        }
+    }
+    assert_eq!(omitted_kind_field("fade", "curve"), None);
+    assert_eq!(omitted_kind_field("audio", "rate"), None);
+}
+
 #[test]
 fn kind_fields_keep_the_kind_fields_not_named() {
     let mut ws = workspace(vec![cue(1, audio())]);

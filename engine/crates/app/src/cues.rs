@@ -579,13 +579,14 @@ fn changed_fields(old: &CueKind, new: &CueKind) -> Option<serde_json::Map<String
         };
         fields.insert(key.clone(), sent);
     }
-    // A field left out of the new kind is at its default again, which has to be said.
-    for key in old.keys().filter(|k| !new.contains_key(*k)) {
-        let value = match key.as_str() {
-            "target_type" => "cue".into(),
-            "patch_levels" => Value::Object(serde_json::Map::new()),
-            "runs" => Value::Array(Vec::new()),
-            _ => openlab_core::omitted_kind_field(kind_type, key).unwrap_or(Value::Null),
+    // A field left out of the new kind is at its default again, which has to be said; of a
+    // partial one only the parts that change, or a part typed just before would be sent back.
+    for (key, before) in old.iter().filter(|(k, _)| !new.contains_key(*k)) {
+        let unset = openlab_core::omitted_kind_field(kind_type, key).unwrap_or(Value::Null);
+        let value = if openlab_core::PARTIAL_KIND_FIELDS.contains(&key.as_str()) {
+            changed_parts(before, &unset)
+        } else {
+            unset
         };
         fields.insert(key.clone(), value);
     }
