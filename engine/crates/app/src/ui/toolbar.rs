@@ -22,30 +22,41 @@ const GROUPS: [&[&str]; 6] = [
         "wait", "memo",
     ],
 ];
-/// A button's widest and least width; between them the buttons share the row.
-const MOST: f32 = 34.0;
-const LEAST: f32 = 20.0;
-/// What the Mac counts for each group's own bezel when it shares out the row.
-const BEZEL: f32 = 8.0;
-/// The room at the row's ends and between groups.
+/// A button's least width: narrower rows than the buttons need at it are cut at their edge.
+const LEAST: f32 = 16.0;
+/// The room at the row's ends (the GO area's, so the row runs from GO's left edge to the notes
+/// field's right) and between groups: QLab's toolbar measured.
 const END: f32 = 12.0;
-const GAP: f32 = 10.0;
+const GAP: f32 = 14.0;
 
-/// The buttons' width for a row `width` wide: as wide as they may be, narrower when the row is
-/// too narrow for them all, never under the least.
-pub fn button_width(width: f32) -> f32 {
+/// Each group's button width for a row `width` wide, as the macOS app's `CueToolbarView.fit`:
+/// the buttons share the row alike, each group's edge on a whole point so the row ends at its
+/// edge; where the row is too narrow, the least width, and the row is cut.
+pub fn button_widths(width: f32) -> [f32; GROUPS.len()] {
     let buttons: usize = GROUPS.iter().map(|g| g.len()).sum();
-    // The macOS app's sum: a bezel for each group and the gaps between them.
+    // Each group draws a one-point line between its buttons.
+    let lines = |g: &[&str]| g.len().saturating_sub(1) as f32;
+    let all_lines: f32 = GROUPS.iter().map(|g| lines(g)).sum();
     #[allow(clippy::cast_precision_loss)]
-    let chrome = BEZEL * GROUPS.len() as f32 + GAP * (GROUPS.len() - 1) as f32;
+    let content = (width - 2.0 * END).floor() - GAP * (GROUPS.len() - 1) as f32;
     #[allow(clippy::cast_precision_loss)]
-    let fit = ((width - 2.0 * END - chrome) / buttons as f32).floor();
-    fit.clamp(LEAST, MOST)
+    let common = ((content - all_lines) / buttons as f32).max(LEAST);
+    let mut widths = [LEAST; GROUPS.len()];
+    let (mut edge, mut placed) = (0.0_f32, 0.0_f32);
+    for (w, group) in widths.iter_mut().zip(GROUPS) {
+        #[allow(clippy::cast_precision_loss)]
+        let n = group.len().max(1) as f32;
+        edge += lines(group) + n * common;
+        let whole = edge.round() - placed;
+        placed += whole;
+        *w = ((whole - lines(group)) / n).max(LEAST);
+    }
+    widths
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let whole = ui.max_rect();
-    let width = button_width(whole.width());
+    let widths = button_widths(whole.width());
     let kinds = actions::toolbox(&view.doc.store.workspace().settings.toolbox_order);
     let row = Rect::from_min_max(
         pos2(whole.left() + END, whole.top()),
@@ -56,8 +67,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             .max_rect(row)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    // Where even the least widths do not fit (a sidebar dragged wide), the last buttons are cut at
+    // the row's edge rather than drawn over the sidebar.
+    child.set_clip_rect(whole.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing.x = GAP;
-    for (g, group) in GROUPS.iter().enumerate() {
+    for ((g, group), width) in GROUPS.iter().enumerate().zip(widths) {
         let names: Vec<&str> = group.iter().map(|k| strings::kind(k)).collect();
         let parts: Vec<Segment<'_>> = group
             .iter()
@@ -106,18 +120,45 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 mod tests {
     use super::*;
 
+    /// The row's drawn width for `widths`: each group's buttons and the lines between them, the
+    /// gaps and the ends.
+    #[allow(clippy::cast_precision_loss)]
+    fn drawn(widths: &[f32]) -> f32 {
+        let groups: f32 = GROUPS
+            .iter()
+            .zip(widths)
+            .map(|(g, w)| g.len() as f32 * w + (g.len() - 1) as f32)
+            .sum();
+        groups + GAP * (GROUPS.len() - 1) as f32 + 2.0 * END
+    }
+
     #[test]
-    fn the_buttons_shrink_to_fit_the_row_and_no_further() {
-        // A wide row: the buttons at their widest.
-        assert_eq!(button_width(1200.0), MOST);
-        // The Mac's least window beside the sidebar: its row shares out to the least width.
-        assert_eq!(button_width(530.0), LEAST);
-        // An 800-point window without the sidebar: one point under the widest, as the Mac's.
-        assert_eq!(button_width(800.0), 33.0);
-        let total = 20.0 * LEAST + 14.0 + 50.0 + 24.0;
-        assert!(total <= 530.0, "{total}");
-        // Narrower still: the least, and the row overflows rather than lose a button.
-        assert_eq!(button_width(200.0), LEAST);
+    fn the_buttons_share_the_row_however_wide_and_shrink_to_the_least() {
+        // QLab's window, the Mac's default and its least, and widths of no whole button size:
+        // the row ends at the GO area's edge, every button within a point of the others.
+        for width in [1880.0, 1600.5, 1200.0, 1040.0, 800.0, 761.0, 520.0] {
+            let widths = button_widths(width);
+            let used = drawn(&widths);
+            assert!((used - width.floor()).abs() < 0.01, "{width}: {used}");
+            let (most, least) = widths
+                .iter()
+                .fold((0.0_f32, f32::MAX), |(a, b), w| (a.max(*w), b.min(*w)));
+            assert!(most - least <= 1.0, "{width}: {widths:?}");
+            // Each group's edge is on a whole point.
+            let mut edge = END;
+            for (g, w) in GROUPS.iter().zip(widths) {
+                #[allow(clippy::cast_precision_loss)]
+                let n = g.len() as f32;
+                edge += n * w + (n - 1.0);
+                assert!((edge - edge.round()).abs() < 0.01, "{width}: {edge}");
+                edge += GAP;
+            }
+        }
+        // A wide row: the buttons grow well past the old 34 points.
+        assert!(button_widths(1880.0).iter().all(|w| *w > 80.0));
+        // Narrower than the least widths: the least, and the row is cut rather than lose a button.
+        assert_eq!(button_widths(200.0), [LEAST; GROUPS.len()]);
+        assert!(drawn(&button_widths(200.0)) > 200.0);
     }
 
     #[test]

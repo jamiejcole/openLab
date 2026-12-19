@@ -1316,6 +1316,45 @@ fn a_window_made_shorter_keeps_the_selected_row_in_view() {
     assert!((s.window().scrolled - before).abs() < 0.5 || s.window().scrolled < before);
 }
 
+/// The cue toolbar runs from the GO button's left edge to the GO area's right edge, so beside an
+/// open sidebar it ends where the GO area does, and its buttons grow to share the row, as QLab's
+/// and the Mac's do: at the least, a middle and a wide window, the sidebar closed and open.
+#[test]
+fn the_cue_toolbar_fills_its_row_from_go_to_the_notes_field() {
+    use openlab_app::ui::actions::Action;
+    use openlab_app::ui::window::{DEFAULT_SIZE, MENU_BAR};
+    let mut s = workspace_at(DEFAULT_SIZE);
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+    let (first, last) = (strings::kind("group"), strings::kind("memo"));
+    for sidebar in [false, true] {
+        if sidebar {
+            s.click(strings::action(Action::ToggleSidebar));
+            assert!(s.shows(strings::NEW_LIST), "the sidebar is open");
+        }
+        for width in [800.0, 1040.0, 1880.0] {
+            resize(&mut s, eframe::egui::vec2(width, 800.0 + MENU_BAR));
+            let what = format!("{width}, sidebar {sidebar}");
+            let go = s.at(strings::action(Action::Go));
+            // The standing-by box is as wide as the notes box under it.
+            let field = s.at(strings::NOTHING_STANDING_BY);
+            let (group, memo) = (all_at(&s, first)[0], all_at(&s, last)[0]);
+            assert!((group.left() - go.left()).abs() < 0.5, "{what}: {group:?}");
+            assert!(
+                (memo.right() - field.right()).abs() < 0.5,
+                "{what}: {memo:?} {field:?}"
+            );
+            if sidebar {
+                let side = s.at(strings::NEW_LIST);
+                assert!(memo.right() < side.left(), "{what}: beside the sidebar");
+            }
+            if width > 1800.0 {
+                assert!(memo.width() > 60.0, "{what}: the buttons grow {memo:?}");
+                assert!(group.width() > 60.0, "{what}: the buttons grow {group:?}");
+            }
+        }
+    }
+}
+
 fn key_of(s: &Screen) -> openlab_app::client::DocKey {
     s.window().key
 }
