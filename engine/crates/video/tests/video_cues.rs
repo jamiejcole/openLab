@@ -12064,7 +12064,7 @@ fn add_cue_on_first_stage(s: &mut OfflineShow, file: &Path) {
         s,
         openlab_core::Command::AddCue {
             at: openlab_core::Position {
-                list: ws.cue_lists[0].id,
+                list: ws.cue_lists.first().expect("a cue list").id,
                 parent: None,
                 index: 0,
             },

@@ -2300,8 +2300,8 @@ fn a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops() {
         .arguments
         .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
     let mut s = Screen::starting(launch, Look::default(), dir);
-    // A new workspace's output goes on the displays the stage host has listed by then, on none
-    // before it has: on a loaded machine it starts after the engine answers.
+    // The flow reads V1 back, which needs the stage host up: on a loaded machine it starts
+    // after the engine answers.
     s.until("the stage host lists V1", |s| {
         let body = s
             .request(openlab_core::protocol::Request::ListDisplays)
