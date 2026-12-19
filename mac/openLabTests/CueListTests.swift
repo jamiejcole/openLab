@@ -744,7 +744,8 @@ final class CueListTests: XCTestCase {
         XCTAssertEqual(introStatus.images[0].accessibilityLabel(), loc("cue.playhead"))
         XCTAssertFalse(introStatus.images[0].isHidden)
         XCTAssertEqual(try XCTUnwrap(h.cell("name", H.intro)).label.stringValue, introName, "the other cells unchanged")
-        let introRow = try XCTUnwrap(h.spy.rowView(atRow: h.spy.row(forItem: h.vc.node(H.intro)), makeIfNecessary: true))
+        let introRowIndex = h.spy.row(forItem: h.vc.node(H.intro))
+        let introRow = try XCTUnwrap(h.spy.rowView(atRow: introRowIndex, makeIfNecessary: true))
         XCTAssertTrue(try XCTUnwrap(introRow as? CueRowView).isPlayhead)
     }
 
