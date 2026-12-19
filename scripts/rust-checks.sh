@@ -16,7 +16,8 @@
 #                    variable it fails instead) and what the machine reported, passing or not
 #   test-no-video    test without the openlab-video crate: what CI's Windows `rust` job runs
 #   test-video       the openlab-video crate's tests (builds the engine with test-support first: its stage
-#                    tests start it). CI runs it on Windows in a job of its own, `video-windows`
+#                    tests start it), then the app's flow that plays a movie on the stage host. CI runs it
+#                    on Windows in a job of its own, `video-windows`
 #   test-release     the same, optimised (debug-only checks off)
 #   test-release-no-video  test-release without the openlab-video crate: what CI's `rust` job runs
 #   test-release-video  the openlab-video crate's tests, optimised (builds the engine with test-support first:
@@ -80,6 +81,8 @@ case "${1:-}" in
   test-video)
     cargo build --locked -p openlab-engine --features test-support
     tests -p openlab-video
+    # The Windows app's flow that runs a movie on the stage host built just above, beside the engine.
+    OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test flows a_video_cue
     ;;
   fuzz-lint)
     # The fuzz crate is outside the workspace, so the modes above never see it.

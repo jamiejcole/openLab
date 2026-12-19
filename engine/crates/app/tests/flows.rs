@@ -2188,3 +2188,57 @@ fn paste_properties_from_a_list_window_pastes_onto_its_own_cues() {
     });
     assert!(s.row_names().iter().any(|r| r == "2 \u{b7} cue 2"));
 }
+
+/// A Video cue with a movie runs on the real stage host: it is added by dropping the movie, GO
+/// starts it and the list shows it playing with the time the engine reports (the time itself is painted, not
+/// text a test can read), and Esc stops it. Runs where the
+/// stage host is built beside the test engine (the video job); elsewhere it records a skip.
+#[test]
+fn a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let movie = dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, 100, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    let mut launch = common::launch(dir.path());
+    launch
+        .arguments
+        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+
+    s.drop_files(&[movie]);
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    let id = s.window().rows.all()[0].cue;
+    assert!(matches!(
+        s.store().cue(id).unwrap().kind,
+        CueKind::Video { .. }
+    ));
+    assert_eq!(s.row_names(), ["1 \u{b7} clip.mov"]);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+
+    s.click("GO");
+    s.advance(1.0);
+    assert_eq!(s.store().state(id).state, WireCueState::Running);
+    assert!(s.store().is_playing());
+    assert!(s.shows("1 \u{b7} clip.mov, playing"));
+    let left = s.store().progress[&id]
+        .remaining
+        .expect("a movie has an end");
+    assert!(
+        s.store().progress[&id].elapsed > 0.5 && left < 3.5,
+        "{left}"
+    );
+
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+    assert!(!s.store().is_playing());
+    assert!(!s.shows("1 \u{b7} clip.mov, playing"));
+}
