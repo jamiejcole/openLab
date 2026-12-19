@@ -5928,7 +5928,10 @@ fn a_file_crashing_every_stage_host_after_a_failure_there_breaks_at_its_trial_al
         "openlab-test-slow-open-openlab-test-crash-open",
     );
     let hung = faulty(dir.path(), &good, "openlab-test-hang-open");
-    let ws = workspace(vec![video_cue(1, Some(&bomb)), video_cue(2, Some(&hung))]);
+    // Cue 2 is given its file once the bomb is not opened ahead any more: given it now, its
+    // probe could answer first and its open ahead, never failed by a clock moved short of its
+    // limit, would hold the one open ahead there is.
+    let ws = workspace(vec![video_cue(1, Some(&bomb)), video_cue(2, None)]);
     let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |_| {});
     s.wait_for_pictures(false);
     // The bomb's open, sent before the clock moves, goes on inside the open limit and crashes.
@@ -5952,6 +5955,8 @@ fn a_file_crashing_every_stage_host_after_a_failure_there_breaks_at_its_trial_al
         crash(&mut s, crashes);
     }
     // The hung file is opened ahead now, and fails past the open limit on this stage host.
+    set_media(&mut s, 2, &hung);
+    s.settle_media();
     assert!(
         s.wait_for(|c| c.pictures_primed() == (1, 0)),
         "the hung file is opened ahead\n{}",
