@@ -143,19 +143,23 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// A look that holds until the test lets it go, counting the looks begun; and a way to wait
-    /// for an answer to arrive (a message, not a clock).
-    fn held() -> (Exists, Sender<bool>, Arc<AtomicUsize>) {
+    /// A look that holds until the test lets it go, counting the looks begun and saying when
+    /// each begins (its thread may start late on a slow machine); and a way to wait for an
+    /// answer to arrive (a message, not a clock).
+    fn held() -> (Exists, Sender<bool>, Arc<AtomicUsize>, Receiver<()>) {
         let (release, released) = mpsc::channel::<bool>();
         let released = Arc::new(Mutex::new(released));
+        let (started_tx, started) = mpsc::channel::<()>();
+        let started_tx = Arc::new(Mutex::new(started_tx));
         let begun = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&begun);
         let exists: Exists = Arc::new(move |_: &Path| {
             count.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.lock().unwrap().send(());
             // Let go when the test sends, or ends and drops the sender.
             released.lock().unwrap().recv().unwrap_or(false)
         });
-        (exists, release, begun)
+        (exists, release, begun, started)
     }
 
     fn woken() -> (Waker, Receiver<()>) {
@@ -168,7 +172,7 @@ mod tests {
 
     #[test]
     fn a_look_that_does_not_answer_marks_the_file_not_reachable_and_a_late_answer_replaces_it() {
-        let (exists, release, begun) = held();
+        let (exists, release, begun, started) = held();
         let (wake, answered) = woken();
         let mut check = RecentCheck::with(exists, wake);
         let path = "/Volumes/Backup/Old Season.openlab".to_owned();
@@ -180,6 +184,7 @@ mod tests {
         assert_eq!(check.poll(14.0), None);
         assert_eq!(check.state(&path), Reach::Unreachable);
         // Asked again while the first look still hangs: no second look, still not reachable.
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
         check.refresh(std::slice::from_ref(&path), 20.0);
         check.poll(30.0);
         assert_eq!(check.state(&path), Reach::Unreachable);
