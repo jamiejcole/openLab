@@ -528,6 +528,8 @@ pub struct Entry<'h> {
     pub tall: Option<f32>,
     /// The text drawn faint, as a value that is kept but off.
     pub faint: bool,
+    /// One line, this high rather than the control size's.
+    pub high: Option<f32>,
 }
 
 impl<'h> Entry<'h> {
@@ -540,6 +542,7 @@ impl<'h> Entry<'h> {
             hint: "",
             tall: None,
             faint: false,
+            high: None,
         }
     }
     /// A time or number field, 80 points wide as the macOS app's.
@@ -570,8 +573,14 @@ impl<'h> Entry<'h> {
         self.tall = Some(height);
         self
     }
+    pub const fn high(mut self, height: f32) -> Self {
+        self.high = Some(height);
+        self
+    }
     fn height(&self) -> f32 {
-        self.tall.unwrap_or_else(|| self.size.field_height())
+        self.tall
+            .or(self.high)
+            .unwrap_or_else(|| self.size.field_height())
     }
 }
 

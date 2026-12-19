@@ -125,6 +125,7 @@ impl<'a> Run<'a> {
                 "device",
                 "cue_prompt",
                 "delete_list",
+                "confirm",
                 "paste_properties",
                 "open_menu",
                 "choose",
@@ -906,7 +907,32 @@ impl<'a> Run<'a> {
                     scale,
                 };
                 self.s = Screen::with(look, dir);
+                // As the Mac's runner: a show under /Volumes is on a disk that does not
+                // answer, so its look never returns and runs out of time; the others are there.
+                self.s.h.state_mut().set_recent_exists(std::sync::Arc::new(
+                    |path: &std::path::Path| {
+                        if path.starts_with("/Volumes") {
+                            loop {
+                                std::thread::park();
+                            }
+                        }
+                        true
+                    },
+                ));
+                self.s.frame();
+                let now = self.s.h.ctx.input(|i| i.time);
+                self.s.h.input_mut().time = Some(now + openlab_app::recent_check::WAIT + 0.1);
                 self.s.settle();
+                // "notice": the first show on a disk that does not answer is opened, as a
+                // double click does, for the notice that says so.
+                if step.get("notice").and_then(Value::as_bool) == Some(true)
+                    && let Some(gone) = recent.iter().find(|p| p.starts_with("/Volumes"))
+                {
+                    let name = gone.rsplit('/').next().unwrap_or(gone);
+                    let name = name.trim_end_matches(".openlab").to_owned();
+                    self.s.open_recent(&name);
+                    self.s.settle();
+                }
                 self.focus = "launcher".into();
                 self.note("focus launcher (the app started again)".into());
             }
@@ -1010,6 +1036,20 @@ impl Run<'_> {
                     self.s.click_at(at, Modifiers::NONE);
                     self.s.settle();
                 }
+            }
+            // The confirmation before a workspace in Show Mode closes, or the app quits: asked
+            // here by Close or Quit itself.
+            ("confirm", which) => {
+                let key = match which {
+                    "close_show_mode" => Key::W,
+                    "quit_show_mode" => Key::Q,
+                    _ => return false,
+                };
+                // One shown before is put away first, as the Mac's runner shows one at a time.
+                if self.s.h.state().question().is_some() {
+                    self.s.key(Modifiers::NONE, Key::Escape);
+                }
+                self.s.key(Modifiers::COMMAND, key);
             }
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.

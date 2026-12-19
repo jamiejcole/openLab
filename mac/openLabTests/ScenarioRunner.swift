@@ -78,6 +78,10 @@ final class ScenarioRunner {
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
         /// the question answered so.
         case deleteList(name: String, answer: String)
+        /// `{"confirm": "close_show_mode"}`: the confirmation asked before a workspace in Show Mode with
+        /// nothing else to ask is closed (`quit_show_mode`: before the app quits), drawn over the window
+        /// in the next shots; nothing is closed.
+        case confirm(String)
         /// `{"remove_stage": "Stage 1", "answer": "show"}`: the Video Outputs page's remove button of that
         /// stage (the settings window focused). `show`: the confirmation a stage cues use asks for, drawn
         /// over the window in the next shots and nothing removed; `delete` or `cancel`: answered so.
@@ -200,7 +204,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage", "midi",
+        "remove_stage", "midi", "confirm",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -421,6 +425,12 @@ final class ScenarioRunner {
         case "list_menu", "row_menu":
             let path = o["path"] as? [String] ?? []
             return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
+        case "confirm":
+            let name = try string("confirm")
+            guard ["close_show_mode", "quit_show_mode"].contains(name) else {
+                throw Failure("unknown confirmation \"\(name)\"; known: close_show_mode, quit_show_mode")
+            }
+            return .confirm(name)
         case "delete_list":
             let answer = o["answer"] as? String ?? "show"
             guard ["show", "delete", "cancel"].contains(answer) else {
@@ -873,7 +883,7 @@ final class ScenarioRunner {
         default: (openMenu, openSubmenu, tip) = (nil, nil, nil)
         }
         switch step {
-        case .shot, .advance, .inside, .contextMenu, .deleteList: break
+        case .shot, .advance, .inside, .contextMenu, .deleteList, .confirm: break
         default: (contextLevels, alertWindow) = ([], nil)
         }
         switch step {
@@ -1046,6 +1056,13 @@ final class ScenarioRunner {
                 current = sub
             }
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
+        case .confirm(let name):
+            contextLevels = []
+            let spec = name == "close_show_mode" ? AlertSpec.closeShowMode(workspace: wc.workspaceName) : .quitShowMode
+            let alert = AppKitAlerts.alert(spec)
+            alert.layout()
+            alertWindow = alert.window
+            note("confirm \(name): \"\(alert.messageText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]")
         case .deleteList(let name, let answer):
             contextLevels = []
             await catchUp()
@@ -2266,6 +2283,7 @@ final class ScenarioRunner {
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
+        case .confirm(let name): return "confirm \(name)"
         case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"
         case .type(let id, _, _): return "type \(id)"
         case .key(let k, let m): return "key \(modifierText(m))\(k)"

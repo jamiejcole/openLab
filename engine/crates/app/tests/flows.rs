@@ -824,8 +824,9 @@ fn closing_the_app_asks_while_cues_play_and_about_unsaved_changes() {
     s.until("the app has ended", |s| s.h.state().has_ended());
 }
 
-/// The quit question's default is Cancel, as on the macOS app, so a stray Return during a show
-/// leaves the cues playing; Esc puts the question away without quitting.
+/// The quit question puts Cancel first and so has no default, as NSAlert's on the macOS app: a
+/// stray Return during a show leaves the question up and the cues playing; Esc puts it away
+/// without quitting.
 #[test]
 fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     let mut s = Screen::workspace();
@@ -834,10 +835,10 @@ fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     s.key(CTRL, Key::Q);
     assert!(s.shows(strings::QUIT_PLAYING));
     s.key(NONE, Key::Enter);
-    assert!(!s.shows(strings::QUIT_PLAYING));
+    s.settle();
+    assert!(s.shows(strings::QUIT_PLAYING));
     assert!(s.store().is_playing());
     assert!(!s.h.state().has_ended());
-    s.key(CTRL, Key::Q);
     s.key(NONE, Key::Escape);
     assert!(!s.shows(strings::QUIT_PLAYING));
     assert!(!s.h.state().has_ended());
@@ -1011,9 +1012,26 @@ fn a_fade_cue_takes_a_playing_cues_rate_up_and_the_list_counts_in_seconds_as_the
     s.settle();
     s.click("Audio FX");
     s.click(strings::FADE_RATE);
+    s.settle();
     type_in(&mut s, "Rate to fade to", "2");
     s.click("Curve");
     type_in(&mut s, strings::DURATION, "1");
+    // GO is pressed on the Fade as the engine holds it: aimed at the tone, the box ticked, the
+    // rate and the time typed.
+    let fade = s.window().selection.one().unwrap();
+    match &s.store().cue(fade).unwrap().kind {
+        openlab_core::CueKind::Fade {
+            target,
+            rate,
+            duration,
+            ..
+        } => assert_eq!(
+            (*target, rate.on, rate.to, *duration),
+            (Some(tone), true, 2.0, 1.0)
+        ),
+        _ => panic!("not a fade"),
+    }
+    assert_eq!(s.standby().as_deref(), Some(s.row_names()[1].as_str()));
     s.click("GO");
     s.advance(1.5);
     s.advance(1.0);
@@ -1851,6 +1869,147 @@ fn the_launchers_recent_selection_opens_with_return_and_a_double_click_and_one_i
         s.store().document.path.as_deref().map(std::path::Path::new),
         Some(files[0].as_path())
     );
+}
+
+/// A recent workspace on a disk that has stopped answering: the launcher keeps drawing while the
+/// look at its file hangs, says the file is not reachable once the look runs out of time, and
+/// shows it as before when the disk answers after all.
+#[test]
+fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holding_the_launcher() {
+    let mut s = Screen::new();
+    let files = saved_recents(&mut s, &["alpha", "beta"]);
+    let folder = files[1].parent().unwrap().to_str().unwrap().to_owned();
+    let said = strings::launcher_unreachable(&folder);
+    let (release, start) = stalled(&mut s, files[1].clone());
+    let at = |s: &mut Screen, seconds: f64| {
+        s.h.input_mut().time = Some(start + seconds);
+        s.frame();
+        s.settle();
+    };
+    at(&mut s, openlab_app::recent_check::WAIT - 0.1);
+    assert!(!s.shows(&said), "said before the look ran out");
+    assert!(s.shows("beta") && s.shows("alpha"));
+    at(&mut s, openlab_app::recent_check::WAIT + 0.1);
+    assert!(s.shows(&said));
+    assert!(s.shows("beta"), "the row stays listed");
+    // Opened, it is said under the list and the launcher stays (AppController.swift:278-284).
+    let notice = strings::launcher_unreachable_notice("beta");
+    s.open_recent("beta");
+    s.settle();
+    assert!(s.shows(&notice));
+    assert!(s.h.state().windows().is_empty());
+    // The launcher is still drawn and still opens what is there.
+    assert!(s.shows("alpha"));
+    // The disk answers: the row is as it was, and the notice about the list as it was goes.
+    release.send(()).unwrap();
+    s.until("the late answer", |s| !s.shows(&said));
+    assert!(s.shows("beta"));
+    assert!(!s.shows(&notice));
+    s.click("alpha");
+    s.key(NONE, Key::Enter);
+    s.until("it opens", |s| !s.h.state().windows().is_empty());
+}
+
+/// Saves a new workspace under each name in the test's folder and closes it, so the launcher
+/// lists them; their files.
+fn saved_recents(s: &mut Screen, names: &[&str]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for name in names {
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        let file = s.dir.path().join(format!("{name}.openlab"));
+        s.picks.borrow_mut().push_back(file.clone());
+        s.key(CTRL, Key::S);
+        s.until("it is saved", |s| s.store().document.path.is_some());
+        s.key(CTRL, Key::W);
+        s.until("the launcher", |s| s.h.state().windows().is_empty());
+        files.push(file);
+    }
+    files
+}
+
+/// The disk under `file` hangs every look at it until the sender returned is sent to (or
+/// dropped); the others are looked at as they are. Returns that sender and the app's clock when
+/// the looks were asked for. The others have answered by then: one answering only after the
+/// test moves the clock past the wait would be marked not reachable, and its late answer would
+/// change the list and take a notice away under the test's next click (a thread's start and a
+/// file's look are slow on Windows).
+fn stalled(s: &mut Screen, file: PathBuf) -> (std::sync::mpsc::Sender<()>, f64) {
+    let others: Vec<String> = openlab_app::prefs::Prefs::load(s.dir.path())
+        .recent()
+        .iter()
+        .filter(|p| std::path::Path::new(p) != file)
+        .cloned()
+        .collect();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    s.h.state_mut()
+        .set_recent_exists(std::sync::Arc::new(move |path: &std::path::Path| {
+            if path == file {
+                let _ = released.lock().unwrap().recv();
+            }
+            path.exists()
+        }));
+    s.frame();
+    let asked = s.h.ctx.input(|i| i.time);
+    s.until("the other files' looks answer", |s| {
+        let app = s.h.state();
+        let found = |p: &String| app.recent_reach(p) == openlab_app::recent_check::Reach::Found;
+        others.iter().all(found)
+    });
+    (release, asked)
+}
+
+/// The notice about a recent whose disk does not answer offers to forget it: Clear Recent Show
+/// takes it off the list, and the notice with it.
+#[test]
+fn a_recent_whose_disk_does_not_answer_is_cleared_from_its_notice() {
+    let mut s = Screen::new();
+    let files = saved_recents(&mut s, &["alpha", "beta"]);
+    let (_release, start) = stalled(&mut s, files[1].clone());
+    s.h.input_mut().time = Some(start + openlab_app::recent_check::WAIT + 0.1);
+    s.frame();
+    s.settle();
+    s.open_recent("beta");
+    s.settle();
+    let notice = strings::launcher_unreachable_notice("beta");
+    assert!(s.shows(&notice));
+    s.click(strings::LAUNCHER_FORGET);
+    s.settle();
+    assert!(!s.shows(&notice));
+    assert!(!s.shows("beta"));
+    assert!(s.shows("alpha"));
+    assert_eq!(
+        openlab_app::prefs::Prefs::load(s.dir.path()).recent().len(),
+        1
+    );
+}
+
+/// A recent whose file is gone is not listed; it is kept, and listed again once the file is back
+/// (AppController+Lifecycle.swift:425-444).
+#[test]
+fn a_recent_whose_file_is_gone_is_not_listed_until_it_is_back() {
+    let mut s = Screen::new();
+    let files = saved_recents(&mut s, &["alpha", "beta"]);
+    let kept = std::fs::read(&files[1]).unwrap();
+    std::fs::remove_file(&files[1]).unwrap();
+    let again = |s: &mut Screen| {
+        s.open_recent("alpha");
+        s.until("it opens", |s| !s.h.state().windows().is_empty());
+        s.key(CTRL, Key::W);
+        s.until("the launcher", |s| s.h.state().windows().is_empty());
+        s.settle();
+    };
+    again(&mut s);
+    s.until("the gone one is not listed", |s| !s.shows("beta"));
+    assert!(s.shows("alpha"));
+    assert_eq!(
+        openlab_app::prefs::Prefs::load(s.dir.path()).recent().len(),
+        2
+    );
+    std::fs::write(&files[1], kept).unwrap();
+    again(&mut s);
+    s.until("it is listed again", |s| s.shows("beta"));
 }
 
 /// What the list window's row menu and keys do is about its own selection, as the workspace

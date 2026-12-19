@@ -694,6 +694,25 @@ fn picture(s: &Screen) -> openlab_core::VideoGeometry {
 }
 
 #[test]
+fn the_layer_stepper_moves_the_picture_down_and_up_a_layer() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    assert_eq!(picture(&s).layer, openlab_core::MAX_CUE_LAYER);
+    assert_eq!(field(&s, "Layer"), strings::LAYER_TOP);
+    // At the top, up does nothing; down takes it one below, and the field says so.
+    press(&mut s, Role::Button, "Layer +");
+    s.settle();
+    assert_eq!(picture(&s).layer, openlab_core::MAX_CUE_LAYER);
+    press(&mut s, Role::Button, "Layer \u{2212}");
+    s.until("a layer down", |s| picture(s).layer == 999);
+    assert_eq!(field(&s, "Layer"), "999");
+    press(&mut s, Role::Button, "Layer +");
+    s.until("back on top", |s| picture(s).layer == 1000);
+    undo(&mut s);
+    assert_eq!(picture(&s).layer, 999);
+}
+
+#[test]
 fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Text", "I/O");
@@ -1572,8 +1591,11 @@ fn midi_capture_a_trigger() {
     s.add_waits(&[30.0, 30.0]);
     s.plug(KEYS, false);
     show_triggers(&mut s, "2 \u{b7} cue 2");
+    let idle = widget(&s, Role::Button, strings::MIDI_CAPTURE);
     press(&mut s, Role::Button, strings::MIDI_CAPTURE);
     assert!(s.window().midi_wait.is_some());
+    // The button keeps its place and size as it waits, as the Mac's holds the wider title.
+    assert_eq!(widget(&s, Role::Button, strings::MIDI_CAPTURE), idle);
     s.play(KEYS, &[0x91, 64, 100]);
     s.until("the trigger is taken", |s| {
         s.advance(0.05);
@@ -1791,6 +1813,67 @@ fn a_bad_rate_is_refused_and_one_out_of_range_is_held() {
     fill(&mut s, "Playback rate", "40");
     assert_eq!(rate_of(&s).0, 33.0);
     assert_eq!(field(&s, "Playback rate"), "33");
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn the_fade_rate_box_ticked_then_a_rate_typed_before_a_slow_engine_answers_keeps_both() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Tab, "Audio FX");
+    let paused = s.pause_engine();
+    // The rate is sent with the box's setting beside it: it is built on the tick sent, not on
+    // the box as stored, or it would send the box off again.
+    let at = widget(&s, Role::CheckBox, strings::FADE_RATE).center();
+    s.click_at(at, PLAIN);
+    let at = widget(&s, Role::TextInput, "Rate to fade to").center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::A);
+    s.type_text("2");
+    s.key_unanswered(PLAIN, Key::Enter);
+    drop(paused);
+    s.settle();
+    match &cue(&s).kind {
+        CueKind::Fade { rate, .. } => assert_eq!((rate.on, rate.to), (true, 2.0)),
+        _ => panic!("not a fade"),
+    }
+    assert!(s.window().sent.is_empty());
+    // Back at the rate and the box a new Fade has, the two are stored so.
+    fill(&mut s, "Rate to fade to", "1");
+    press(&mut s, Role::CheckBox, strings::FADE_RATE);
+    match &cue(&s).kind {
+        CueKind::Fade { rate, .. } => assert_eq!((rate.on, rate.to), (false, 1.0)),
+        _ => panic!("not a fade"),
+    }
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_fade_rate_typed_then_its_box_unticked_before_a_slow_engine_answers_keeps_the_rate() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Tab, "Audio FX");
+    press(&mut s, Role::CheckBox, strings::FADE_RATE);
+    let paused = s.pause_engine();
+    // The untick is built on the rate as stored, which takes it back to the default: it must
+    // send the box alone, not the stored rate over the one just typed.
+    let at = widget(&s, Role::TextInput, "Rate to fade to").center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::A);
+    s.type_text("3");
+    s.key_unanswered(PLAIN, Key::Enter);
+    let at = widget(&s, Role::CheckBox, strings::FADE_RATE).center();
+    s.click_at(at, PLAIN);
+    drop(paused);
+    s.settle();
+    match &cue(&s).kind {
+        CueKind::Fade { rate, .. } => assert_eq!((rate.on, rate.to), (false, 3.0)),
+        _ => panic!("not a fade"),
+    }
 }
 
 #[test]

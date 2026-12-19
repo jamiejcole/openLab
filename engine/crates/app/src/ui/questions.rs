@@ -20,6 +20,12 @@ pub enum Kind {
     },
     QuitPlaying,
     ClosePlaying,
+    /// Close a workspace in Show Mode that plays nothing and has no close cue to offer.
+    CloseShowMode {
+        name: String,
+    },
+    /// Quit while a workspace is in Show Mode, none of those asking anything else plays.
+    QuitShowMode,
     Unsaved {
         name: String,
     },
@@ -61,6 +67,15 @@ pub enum Kind {
         cue: CueId,
         number: String,
         workspace: String,
+    },
+    /// Whether to run the close cue of the workspace about to close; `playing` and `show_mode`
+    /// say so in the question, which stands in for the playing confirmation.
+    CloseCue {
+        cue: CueId,
+        number: String,
+        workspace: String,
+        playing: bool,
+        show_mode: bool,
     },
     /// What becomes of a QLab workspace's parts in the new workspace.
     QlabImport(Box<super::qlab_import::Choices>),
@@ -213,8 +228,9 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     })
 }
 
-/// An alert's words and buttons: the first button is the default, answered by Return; the
-/// questions that stop or close something put Cancel first, so a stray Return does nothing.
+/// An alert's words and buttons: the first button is the default, answered by Return, unless it
+/// is Cancel: the questions that stop or close something put Cancel first, which leaves no
+/// default (as NSAlert gives a first Cancel Escape, not Return), so a stray Return does nothing.
 struct AlertSpec {
     message: String,
     buttons: Vec<(&'static str, Reply)>,
@@ -237,6 +253,17 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             }
             .to_owned(),
             buttons: vec![cancel, (strings::STOP_AND_CLOSE, Reply::Yes)],
+            escape: Some(Reply::No),
+        },
+        // As while playing: Cancel first, so a stray Return keeps the show up.
+        Kind::CloseShowMode { .. } => AlertSpec {
+            message: strings::CLOSE_SHOW_MODE.to_owned(),
+            buttons: vec![cancel, (strings::CLOSE_WORKSPACE, Reply::Yes)],
+            escape: Some(Reply::No),
+        },
+        Kind::QuitShowMode => AlertSpec {
+            message: strings::QUIT_SHOW_MODE.to_owned(),
+            buttons: vec![cancel, (strings::QUIT, Reply::Yes)],
             escape: Some(Reply::No),
         },
         Kind::Unsaved { .. } => AlertSpec {
@@ -271,6 +298,30 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: Some(Reply::No),
         },
+        // As the save question: the action first, the way out without it, Cancel.
+        Kind::CloseCue {
+            playing, show_mode, ..
+        } => {
+            let mut message = strings::CLOSE_CUE_TEXT.to_owned();
+            for (on, words) in [
+                (*playing, strings::CLOSE_CUE_PLAYING),
+                (*show_mode, strings::CLOSE_CUE_SHOW_MODE),
+            ] {
+                if on {
+                    message.push(' ');
+                    message.push_str(words);
+                }
+            }
+            AlertSpec {
+                message,
+                buttons: vec![
+                    (strings::CLOSE_CUE_RUN, Reply::Yes),
+                    (strings::CLOSE_CUE_SKIP, Reply::Discard),
+                    cancel,
+                ],
+                escape: Some(Reply::No),
+            }
+        }
         // Don't Run is the default: a stray Return starts nothing.
         Kind::OpenCue { .. } => AlertSpec {
             message: strings::OPEN_CUE_TEXT.to_owned(),
@@ -285,8 +336,7 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
 }
 
 /// The alert as AppKit lays it out: the app's icon, the title in bold, the words, then the
-/// buttons: side by side with the default at the right when there are two, else one under the
-/// other with the default at the top.
+/// buttons in NSAlert's order and places.
 fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
     let look = Look::from(ui);
     let width = ui.available_width();
@@ -320,37 +370,49 @@ fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
     text(ui, &spec.message, egui::FontId::proportional(13.0));
     ui.add_space(16.0);
     let mut reply = None;
+    let has_default = spec
+        .buttons
+        .first()
+        .is_some_and(|(name, _)| *name != strings::CANCEL);
     let button = |ui: &mut Ui, i: usize, name: &str, w: f32| {
         Button::new(name)
-            .default_button(i == 0)
+            .default_button(i == 0 && has_default)
             .width(w)
             .height(ALERT_BUTTON)
             .show(ui)
             .clicked()
     };
-    if spec.buttons.len() == 2 {
-        let w = ((width - 8.0) / 2.0).floor();
+    // NSAlert's order (measured): the buttons in turn, a Cancel last; two whose titles fit half
+    // the width stand side by side from the right, else one under the other from the top.
+    let (cancels, others): (Vec<_>, Vec<_>) = spec
+        .buttons
+        .iter()
+        .enumerate()
+        .partition(|(_, (name, _))| *name == strings::CANCEL);
+    let order: Vec<_> = others.into_iter().chain(cancels).collect();
+    let half = ((width - 8.0) / 2.0).floor();
+    let fits = |name: &str| Button::new(name).height(ALERT_BUTTON).fitting(ui).x <= half;
+    if order.len() == 2 && order.iter().all(|(_, (name, _))| fits(name)) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = width - 2.0 * w;
-            for i in [1, 0] {
-                if let Some((name, answer)) = spec.buttons.get(i)
-                    && button(ui, i, name, w)
-                {
+            ui.spacing_mut().item_spacing.x = width - 2.0 * half;
+            for (i, (name, answer)) in order.iter().rev() {
+                if button(ui, *i, name, half) {
                     reply = Some(answer.clone());
                 }
             }
         });
     } else {
-        for (i, (name, answer)) in spec.buttons.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(8.0);
+        for (n, (i, (name, answer))) in order.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(6.0);
             }
-            if button(ui, i, name, width) {
+            if button(ui, *i, name, width) {
                 reply = Some(answer.clone());
             }
         }
     }
-    if ui.input(|i| i.key_pressed(Key::Enter))
+    if has_default
+        && ui.input(|i| i.key_pressed(Key::Enter))
         && let Some((_, answer)) = spec.buttons.first()
     {
         reply = Some(answer.clone());
@@ -366,6 +428,8 @@ fn title(kind: &Kind) -> String {
     match kind {
         Kind::Problem { title, .. } => (*title).to_owned(),
         Kind::QuitPlaying | Kind::ClosePlaying => strings::PLAYING_TITLE.to_owned(),
+        Kind::CloseShowMode { name } => strings::close_show_mode_title(name),
+        Kind::QuitShowMode => strings::QUIT_SHOW_MODE_TITLE.to_owned(),
         Kind::Unsaved { name } => strings::unsaved_title(name),
         Kind::Recovery { .. } => strings::RECOVERY_TITLE.to_owned(),
         Kind::Recover { .. } => strings::RECOVER_TITLE.to_owned(),
@@ -378,6 +442,9 @@ fn title(kind: &Kind) -> String {
         Kind::OpenCue {
             number, workspace, ..
         } => strings::open_cue_title(number, workspace),
+        Kind::CloseCue {
+            number, workspace, ..
+        } => strings::close_cue_title(number, workspace),
         Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
         Kind::QlabNotes(_) => strings::settings::QLAB_NOTES_TITLE.to_owned(),
         Kind::MissingFile(_) => strings::settings::MISSING_TITLE.to_owned(),
@@ -433,10 +500,13 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         Kind::Problem { .. }
         | Kind::QuitPlaying
         | Kind::ClosePlaying
+        | Kind::CloseShowMode { .. }
+        | Kind::QuitShowMode
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
         | Kind::OpenCue { .. }
+        | Kind::CloseCue { .. }
         | Kind::SelectCue { .. }
         | Kind::MovePlayhead => {}
         Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}

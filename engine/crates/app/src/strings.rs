@@ -1237,6 +1237,16 @@ pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
 pub const STOP_AND_CLOSE: &str = "Stop and Close";
+pub fn close_show_mode_title(workspace: &str) -> String {
+    format!("Close \u{201c}{workspace}\u{201d} while it is in Show Mode?")
+}
+pub const CLOSE_SHOW_MODE: &str =
+    "Show Mode protects a live show from stray changes. Closing the workspace ends it.";
+pub const CLOSE_WORKSPACE: &str = "Close Workspace";
+pub const QUIT_SHOW_MODE_TITLE: &str = "Quit openLab while a workspace is in Show Mode?";
+pub const QUIT_SHOW_MODE: &str =
+    "Show Mode protects a live show from stray changes. Quitting closes every workspace.";
+pub const QUIT: &str = "Quit";
 pub const UNSAVED_TEXT: &str = "Your changes are lost if you don't save them.";
 pub const RECOVERY_TITLE: &str = "Open the autosave?";
 
@@ -1260,6 +1270,26 @@ pub fn open_cue_broken(cue: &str) -> String {
 }
 pub fn open_cue_failed(cue: &str, why: &str) -> String {
     format!("Open cue {cue} could not be started: {why}")
+}
+pub fn close_cue_title(cue: &str, workspace: &str) -> String {
+    format!("Do you want to run cue {cue} before closing \u{201c}{workspace}\u{201d}?")
+}
+pub const CLOSE_CUE_TEXT: &str =
+    "Don\u{2019}t Run closes the workspace without it. Cancel keeps the workspace open.";
+pub const CLOSE_CUE_PLAYING: &str = "Cues are still playing in it, and closing stops them.";
+pub const CLOSE_CUE_SHOW_MODE: &str = "It is in Show Mode.";
+pub const CLOSE_CUE_RUN: &str = "Run Cue";
+pub const CLOSE_CUE_SKIP: &str = "Don\u{2019}t Run";
+pub const CLOSE_CUE_GONE: &str =
+    "The close cue is no longer in the workspace, so it was not offered.";
+pub fn close_cue_disarmed(cue: &str) -> String {
+    format!("Close cue {cue} is disarmed, so it was not offered.")
+}
+pub fn close_cue_broken(cue: &str) -> String {
+    format!("Close cue {cue} is broken, so it was not offered.")
+}
+pub fn close_cue_failed(cue: &str, why: &str) -> String {
+    format!("Close cue {cue} could not be started: {why}")
 }
 pub fn not_reopened(name: &str, why: &str) -> String {
     format!("{name} was not reopened: {why}")
@@ -1640,6 +1670,15 @@ pub const LAUNCHER_OPEN_DETAIL: &str = "Choose a saved file";
 pub const LAUNCHER_QLAB_DETAIL: &str = "Bring in a QLab 5 workspace";
 pub const LAUNCHER_RECENT: &str = "Recent Workspaces";
 pub const LAUNCHER_FORGET: &str = "Clear Recent Show";
+pub fn launcher_unreachable_notice(name: &str) -> String {
+    format!(
+        "\u{201c}{name}\u{201d} is on a disk that is not answering. It may open when the disk comes back."
+    )
+}
+/// A recent workspace's folder, on a disk that did not answer.
+pub fn launcher_unreachable(folder: &str) -> String {
+    format!("Not reachable: {folder}")
+}
 pub const LAUNCHER_NO_RECENT: &str = "No recent workspaces";
 pub const LAUNCHER_NO_RECENT_DETAIL: &str = "Workspaces you open or save will be listed here.";
 pub const LAUNCHER_STARTING_DETAIL: &str =

@@ -31,6 +31,11 @@ const GAP: f32 = 8.0;
 const MOST_SHOWN: f32 = 288.0;
 /// The preview zooms, in percent.
 const ZOOMS: [u32; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
+/// The editing area's text inset and, with no width set, its line padding each side
+/// (InspectorText.swift:304-308), and the legacy scroller always at its right.
+const INSET: f32 = 4.0;
+const PADDING: f32 = 5.0;
+const SCROLLER: f32 = 17.0;
 /// An alignment segment's width.
 const ALIGN_WIDTH: f32 = 28.0;
 const ALIGNS: [TextAlign; 4] = [
@@ -125,16 +130,23 @@ fn editor(
     let ink = colour(&now.text_colour);
     let behind = now.background.as_deref().map(colour);
     let (font, lines) = crate::ui::cue_fonts::face_and_lines(ui.ctx(), &now.font, size);
-    // A line as tall as the stage makes it, the glyphs at its foot (egui's default), so the
-    // first baseline falls where the stage's does.
+    // A line as tall as the stage makes it, its first baseline where the stage puts it.
     let natural = lines.map(|l| l.height * size);
-    let room = (area.width() - 2.0 * 4.0 - ui.spacing().scroll.bar_width).max(20.0);
     #[allow(clippy::cast_possible_truncation)]
-    let wrap = now
-        .width
-        .filter(|w| *w >= 1.0)
-        .map_or(room, |w| ((w.round() as f32) * zoom).min(room));
-    let inset = ((room - wrap) / 2.0).floor().max(0.0) + 4.0;
+    let available = (area.width() - SCROLLER).max(20.0);
+    // As the Mac's text view: a width set is the picture's, centred; else the area's less its
+    // insets and line padding.
+    #[allow(clippy::cast_possible_truncation)]
+    let (left, wrap) = match now.width.filter(|w| *w >= 1.0) {
+        Some(w) => {
+            let picture = ((w.round() as f32) * zoom).min(available - 2.0 * INSET);
+            (((available - picture) / 2.0).floor().max(INSET), picture)
+        }
+        None => (
+            INSET + PADDING,
+            (available - 2.0 * (INSET + PADDING)).max(20.0),
+        ),
+    };
     let (halign, justify) = match now.align {
         TextAlign::Left | TextAlign::Invalid => (Align::LEFT, false),
         TextAlign::Justified => (Align::LEFT, true),
@@ -142,6 +154,13 @@ fn editor(
         TextAlign::Right => (Align::RIGHT, false),
     };
     let line_spacing = now.line_spacing as f32;
+    let own = ui.fonts_mut(|f| f.row_height(&font));
+    let lead = first_line_drop(
+        own,
+        natural,
+        lines.map_or(0.0, |l| l.drop * size),
+        line_spacing,
+    );
     let mut layouter = move |ui: &Ui, text: &dyn TextBuffer, wrap_width: f32| -> Arc<Galley> {
         let mut job = LayoutJob::single_section(
             text.as_str().to_owned(),
@@ -161,9 +180,9 @@ fn editor(
         job.justify = justify;
         ui.painter().layout_job(job)
     };
-    ui.add_space(4.0);
+    ui.add_space(INSET + lead);
     ui.horizontal_top(|ui| {
-        ui.add_space(inset);
+        ui.add_space(left);
         typed_in(
             ui,
             view,
@@ -187,6 +206,22 @@ fn editor(
             },
         );
     });
+}
+
+/// How far below the top of its first row egui must start the text for its first baseline to
+/// fall where the stage's does. egui centres the glyphs of a row taller or shorter than its font's
+/// own; the stage puts what the spacing adds or takes above them, and its baseline is the face's
+/// Windows ascent below that, `drop` below egui's. A spacing under 1 makes the picture taller by
+/// what it takes off, so the first line starts lower by as much.
+fn first_line_drop(own: f32, natural: Option<f32>, drop: f32, spacing: f32) -> f32 {
+    let natural = natural.unwrap_or(own);
+    let line = natural * spacing;
+    let pad = if spacing < 1.0 {
+        (1.0 - spacing) * natural
+    } else {
+        0.0
+    };
+    (pad + line - natural + drop - (line - own) / 2.0).max(0.0)
 }
 
 /// The text typed: its styled parts kept where they were not typed over.
@@ -511,5 +546,32 @@ fn glyph(ui: &Ui, cell: Rect, align: TextAlign, ink: Color32) {
         };
         let yy = (centre.y + y).round() + 0.5;
         painter.line_segment([pos2(x0, yy), pos2(x0 + len, yy)], Stroke::new(1.0, ink));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_line_drop;
+
+    /// Where the stage's first baseline falls below the editor's top, and where egui's does once
+    /// the text starts `lead` lower: egui centres its glyphs in a row `line` tall.
+    fn baselines(own: f32, natural: f32, drop: f32, spacing: f32) -> (f32, f32) {
+        let ascent = 0.77 * own / 1.2;
+        let line = natural * spacing;
+        let pad = (1.0 - spacing).max(0.0) * natural;
+        let stage = pad + line - natural + ascent + drop;
+        let lead = first_line_drop(own, Some(natural), drop, spacing);
+        (stage, lead + (line - own) / 2.0 + ascent)
+    }
+
+    #[test]
+    fn the_first_line_sits_where_the_stage_puts_it_at_any_spacing() {
+        // Helvetica Bold at 72: egui's row 86.4, the stage's line 86, its baseline 13.5 lower.
+        for spacing in [0.5, 1.0, 1.25, 3.0] {
+            let (stage, drawn) = baselines(86.4, 86.0, 13.5, spacing);
+            assert!((stage - drawn).abs() < 0.01, "{spacing}: {stage} {drawn}");
+        }
+        // A face whose lines are not known is drawn as egui lays it out.
+        assert_eq!(first_line_drop(40.0, None, 0.0, 1.0), 0.0);
     }
 }

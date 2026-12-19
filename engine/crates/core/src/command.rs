@@ -43,6 +43,7 @@ use crate::tree::{find_path, height, walk_mut};
 use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
 pub use numbers::next_auto_number;
+pub use properties::{PARTIAL_KIND_FIELDS, omitted_kind_field};
 
 use numbers::{next_number_between, renumber, set_numbers};
 use properties::{batch_set, set_property};

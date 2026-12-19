@@ -14,7 +14,7 @@ use openlab_core::{
     quad,
 };
 
-use super::{Chosen, change, pick, short, typed};
+use super::{Chosen, Entry, change, entry, pick, short};
 use crate::geometry::{self, Field, Reset};
 use crate::store::Store;
 use crate::strings;
@@ -30,7 +30,8 @@ pub const MIDDLE_W: f32 = 300.0;
 const INSET: f32 = 12.0;
 /// A value's box, and a turn's; a Video cue's boxes are taller than a Fade's.
 pub const BOX: f32 = 56.0;
-const BOX_H: f32 = 23.0;
+/// A value field's height: the Mac's small fields stand 24 points high in its grid (measured).
+const FIELD_H: f32 = 24.0;
 pub const FADE_BOX_H: f32 = 14.0;
 pub const TURN_BOX: f32 = 50.0;
 /// The words before the left column's rows and the middle's.
@@ -40,6 +41,7 @@ const LABELS: f32 = 78.0;
 /// baselines), between a row's words and its controls, and between the controls.
 pub const ROW_GAP: f32 = 10.0;
 const LABEL_GAP: f32 = 8.0;
+const CROP_GAP: f32 = 4.0;
 pub const LINE_GAP: f32 = 4.0;
 /// The preview's colours: round the stage, the stage, its edge, the picture's edge and its
 /// anchor.
@@ -112,27 +114,26 @@ fn edit(
 
 fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: f32) -> Response {
     let name = strings::geometry_field(f);
-    flat(ui, None, BOX_H, true, |ui| {
-        typed(
-            ui,
-            view,
-            chosen,
-            &name,
-            move |c| f.text(&shape(c)),
-            move |_, cue, text| {
-                let g = shape(cue);
-                match f.typed(&g, text)? {
-                    None => Ok(None),
-                    Some(new) => Ok(crate::cues::change(cue, |kind| {
-                        if let Some(g) = geometry::geometry_mut(kind) {
-                            *g = new;
-                        }
-                    })),
-                }
-            },
-            |text| value_box(text, width, BOX_H),
-        )
-    })
+    // A small text field, its number at the right (InspectorGeometry.swift:217-221).
+    entry(
+        ui,
+        view,
+        chosen,
+        &name,
+        move |c| f.text(&shape(c)),
+        move |_, cue, text| {
+            let g = shape(cue);
+            match f.typed(&g, text)? {
+                None => Ok(None),
+                Some(new) => Ok(crate::cues::change(cue, |kind| {
+                    if let Some(g) = geometry::geometry_mut(kind) {
+                        *g = new;
+                    }
+                })),
+            }
+        },
+        Entry::new(width).small().right().high(FIELD_H),
+    )
 }
 
 /// A value's text box `height` high: flat, its number at the right in the small font.
@@ -319,7 +320,17 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = LABEL_GAP;
         row_label(ui, LEFT_LABELS, strings::LAYER);
-        field(ui, view, chosen, Field::Layer, 70.0);
+        // The field and its small stepper, 4 apart (InspectorGeometry.swift:580, :775).
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            field(ui, view, chosen, Field::Layer, 70.0);
+            let step = ctl::stepper_sized(ui, "geometry-layer", strings::LAYER, Size::Small);
+            let now = shape(chosen.first()).layer;
+            let to = geometry::stepped_layer(now, step);
+            if to != now {
+                edit(view, chosen, None, |g| g.layer = to);
+            }
+        });
     });
     if !custom {
         return;
@@ -329,8 +340,10 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
     // The crop's four edges as a cross: top and bottom over and under the gap between left and
     // right, the reset beside the bottom box; its words at its left, half way down.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = LABEL_GAP;
-        let line = Size::Small.field_height();
+        // The Mac's cross stands 6 points after the word's ink (measured), closer than its rows'
+        // label gap.
+        ui.spacing_mut().item_spacing.x = CROP_GAP;
+        let line = FIELD_H;
         let tall = 3.0 * line + 2.0 * 3.0;
         let (words, _) = ui.allocate_exact_size(
             vec2(

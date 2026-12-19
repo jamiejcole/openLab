@@ -15,6 +15,7 @@ use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, sent, transport};
 use crate::client::{DocKey, Failure};
+use crate::recent_check::Reach;
 use crate::{cues, paste, strings, times};
 
 /// What the window commands of the Window and View menus do to the system's window.
@@ -588,12 +589,21 @@ impl App {
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
         match action {
             Action::New => return self.new_workspace(),
-            Action::Open => return self.pick(Wanted::Workspace, Purpose::Open),
-            Action::OpenRecent(at) => {
-                if let Some(path) = self.prefs.recent().get(at).cloned() {
-                    self.open(path.into(), None);
-                }
+            Action::Open => {
+                self.pick(Wanted::Workspace, Purpose::Open);
                 return;
+            }
+            Action::OpenRecent(at) => {
+                let Some(path) = self.prefs.recent().get(at).cloned() else {
+                    return;
+                };
+                // The disk may have stopped answering since the list was drawn: said under the
+                // list, and the launcher stays (AppController.swift:278-284).
+                if key.is_none() && self.recent_check.state(&path) == Reach::Unreachable {
+                    self.launcher_notice = Some(path);
+                    return;
+                }
+                return self.open(path.into(), None);
             }
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
@@ -626,7 +636,11 @@ impl App {
                 for key in keys {
                     self.finish_typing(ctx, key);
                 }
-                return self.leave(None);
+                return if action == Action::Quit {
+                    self.leave(None)
+                } else {
+                    self.close_all()
+                };
             }
             _ => {}
         }
@@ -911,10 +925,16 @@ impl App {
         let mut stay = false;
         match &question.kind {
             Kind::Problem { .. } => {}
-            Kind::QuitPlaying | Kind::ClosePlaying => self.leave_answer(doc, yes, None),
+            Kind::QuitPlaying
+            | Kind::ClosePlaying
+            | Kind::CloseShowMode { .. }
+            | Kind::QuitShowMode => self.leave_answer(doc, yes, None),
             Kind::Unsaved { .. } => {
                 let discard = reply == Reply::Discard;
                 self.leave_answer(doc, reply != Reply::No, Some(discard));
+            }
+            Kind::CloseCue { cue, number, .. } => {
+                self.close_cue_answer(doc, *cue, number, reply.clone());
             }
             Kind::Recovery { path, .. } => {
                 use openlab_core::protocol::RecoveryChoice;

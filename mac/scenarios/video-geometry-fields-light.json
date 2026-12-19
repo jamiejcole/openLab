@@ -1,0 +1,61 @@
+{
+ "about": "A Video cue's Geometry tab: its small value fields and the Layer field's stepper, in custom placement and full stage; default size and the least.",
+ "show": "Geometry",
+ "displays": "V1:1920x1080",
+ "media": {
+  "media/clip.mov": 4,
+  "media/still.png": 1
+ },
+ "appearance": "light",
+ "window": {
+  "width": 1200,
+  "height": 800
+ },
+ "steps": [
+  {
+   "advance": 0.3
+  },
+  {
+   "select": "6"
+  },
+  {
+   "tab": "geometry"
+  },
+  {
+   "advance": 0.2
+  },
+  {
+   "shot": "default-custom"
+  },
+  {
+   "select": "1"
+  },
+  {
+   "tab": "geometry"
+  },
+  {
+   "advance": 0.2
+  },
+  {
+   "shot": "default-full"
+  },
+  {
+   "resize": [
+    800,
+    521
+   ]
+  },
+  {
+   "select": "6"
+  },
+  {
+   "tab": "geometry"
+  },
+  {
+   "advance": 0.2
+  },
+  {
+   "shot": "least-custom"
+  }
+ ]
+}

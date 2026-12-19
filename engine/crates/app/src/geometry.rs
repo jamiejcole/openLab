@@ -443,10 +443,26 @@ pub const ROTATION_TYPES: [RotationType; 4] = [
     RotationType::Z,
 ];
 
+/// The layer one step of the Layer stepper up (`step` 1) or down (-1) from `layer`, held
+/// within the bottom and the top as the Mac's stepper (it does not wrap).
+pub fn stepped_layer(layer: u16, step: i32) -> u16 {
+    let to = i32::from(layer).saturating_add(step.signum());
+    u16::try_from(to.clamp(0, i32::from(MAX_CUE_LAYER))).unwrap_or(layer)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn the_layer_stepper_stops_at_the_bottom_and_the_top() {
+        assert_eq!(stepped_layer(5, 1), 6);
+        assert_eq!(stepped_layer(5, -1), 4);
+        assert_eq!(stepped_layer(0, -1), 0);
+        assert_eq!(stepped_layer(MAX_CUE_LAYER, 1), MAX_CUE_LAYER);
+        assert_eq!(stepped_layer(7, 0), 7);
+    }
 
     #[test]
     fn typed_values_are_kept_in_the_engines_ranges_and_turns_read_back_as_typed() {

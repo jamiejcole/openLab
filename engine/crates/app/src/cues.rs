@@ -539,10 +539,6 @@ pub fn set(id: CueId, property: CueProperty) -> Command {
     Command::SetCueProperty { id, property }
 }
 
-/// Kind fields of which an edit may send only the parts that change, so that two edits of
-/// different parts, sent before either is answered, both hold.
-const IN_PARTS: [&str; 6] = ["translation", "scale", "anchor", "crop", "geometry", "path"];
-
 /// The edit that makes a cue's own settings what `edit` makes of them, sending only the fields
 /// that change. `None` when nothing does. Not for a Group, whose mode has a property of its own.
 pub fn change(cue: &Cue, edit: impl FnOnce(&mut CueKind)) -> Option<Command> {
@@ -562,25 +558,35 @@ fn changed_fields(old: &CueKind, new: &CueKind) -> Option<serde_json::Map<String
     ) else {
         return None;
     };
+    let kind_type = old.get("type").and_then(Value::as_str).unwrap_or_default();
     let mut fields = serde_json::Map::new();
     for (key, value) in &new {
         let before = old.get(key);
         if before == Some(value) {
             continue;
         }
-        let sent = match before.filter(|_| IN_PARTS.contains(&key.as_str())) {
-            Some(before) => changed_parts(before, value),
+        // Only the parts that change are sent, so two edits of different parts (a Fade's rate
+        // box ticked, then its rate typed) both hold when the second is sent before the first
+        // is answered. A field the kind leaves out at its default changes from that default.
+        let unset = || openlab_core::omitted_kind_field(kind_type, key);
+        let sent = match before
+            .cloned()
+            .or_else(unset)
+            .filter(|_| openlab_core::PARTIAL_KIND_FIELDS.contains(&key.as_str()))
+        {
+            Some(before) => changed_parts(&before, value),
             None => value.clone(),
         };
         fields.insert(key.clone(), sent);
     }
-    // A field left out of the new kind is at its default again, which has to be said.
-    for key in old.keys().filter(|k| !new.contains_key(*k)) {
-        let value = match key.as_str() {
-            "target_type" => "cue".into(),
-            "patch_levels" => Value::Object(serde_json::Map::new()),
-            "runs" => Value::Array(Vec::new()),
-            _ => Value::Null,
+    // A field left out of the new kind is at its default again, which has to be said; of a
+    // partial one only the parts that change, or a part typed just before would be sent back.
+    for (key, before) in old.iter().filter(|(k, _)| !new.contains_key(*k)) {
+        let unset = openlab_core::omitted_kind_field(kind_type, key).unwrap_or(Value::Null);
+        let value = if openlab_core::PARTIAL_KIND_FIELDS.contains(&key.as_str()) {
+            changed_parts(before, &unset)
+        } else {
+            unset
         };
         fields.insert(key.clone(), value);
     }

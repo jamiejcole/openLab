@@ -17,12 +17,15 @@ use std::path::PathBuf;
 use common::{Screen, cue_id, wav};
 use eframe::egui::{self, Key, Modifiers, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use openlab_app::client::DocKey;
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
 use openlab_app::ui::settings::Page;
 use openlab_app::ui::tool_window::{Tool, Which};
-use openlab_core::protocol::WireCueState;
-use openlab_core::{Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights};
+use openlab_core::protocol::{Request, TransportAction, WireCueState};
+use openlab_core::{
+    Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights, Position,
+};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -958,6 +961,535 @@ fn a_disarmed_open_cue_is_not_started_and_the_footer_says_so() {
         !s.h.state().windows().is_empty() && notices(s).contains(&strings::open_cue_disarmed("1"))
     });
     assert_eq!(open_cue_state(&s), WireCueState::Idle);
+}
+
+/// A workspace whose close cue is cue 2, a wait `close` seconds long after a 30-second one;
+/// returns its name.
+fn with_close_cue(s: &mut Screen, close: f64) -> String {
+    s.add_waits(&[30.0, close]);
+    let key = s.window().key;
+    let setting = openlab_core::WorkspaceSetting::CloseCue {
+        on: true,
+        cue: Some(cue_id(2)),
+    };
+    let set = Command::SetWorkspaceSetting { setting };
+    s.h.state_mut().client.edit(key, set, None);
+    s.settle();
+    s.h.state().client.doc(key).unwrap().name().to_owned()
+}
+
+#[test]
+fn closing_a_workspace_with_a_close_cue_asks_first_and_runs_it_only_once_nothing_can_cancel() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 1.0);
+    let state = |s: &Screen, n| s.store().state(cue_id(n)).state;
+    s.key(NONE, Key::Space);
+    s.until("cue 1 plays", |s| state(s, 1) == WireCueState::Running);
+    let title = strings::close_cue_title("2", &name);
+    // The question says cues play, and stands in for the playing confirmation.
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    let said = format!("{} {}", strings::CLOSE_CUE_TEXT, strings::CLOSE_CUE_PLAYING);
+    assert!(s.shows(&said));
+    assert!(!s.shows(strings::STOP_AND_CLOSE));
+    // Cancel keeps the workspace and starts nothing.
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(!s.shows(&title));
+    assert_eq!(s.h.state().windows().len(), 1);
+    assert_eq!(state(&s, 2), WireCueState::Idle);
+    assert_eq!(state(&s, 1), WireCueState::Running);
+    // Don't Run, then Cancel at the save question: still open, the cue never started.
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::CANCEL);
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1);
+    assert_eq!(state(&s, 2), WireCueState::Idle);
+    // Run Cue: not before the save question is answered, then it plays and the workspace
+    // stays until it has ended.
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    s.click(strings::CLOSE_CUE_RUN);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(state(&s, 2), WireCueState::Idle);
+    s.click(strings::DONT_SAVE);
+    s.until("the close cue plays", |s| {
+        state(s, 2) == WireCueState::Running
+    });
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.advance(1.5);
+    s.until("the workspace closes", |s| s.h.state().windows().is_empty());
+}
+
+/// A close cue that runs on is waited for a while, not for ever.
+#[test]
+fn a_close_cue_that_runs_on_does_not_hold_the_close_up() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 60.0);
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| {
+        s.shows(&strings::close_cue_title("2", &name))
+    });
+    // Nothing plays: the question does not say so.
+    assert!(s.shows(strings::CLOSE_CUE_TEXT));
+    s.key(NONE, Key::Enter);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::DONT_SAVE);
+    s.until("the close cue plays", |s| {
+        s.store().state(cue_id(2)).state == WireCueState::Running
+    });
+    let now = s.h.ctx.input(|i| i.time);
+    s.h.input_mut().time = Some(now + 4.0);
+    s.frame();
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.h.input_mut().time = Some(now + 5.5);
+    s.until("the workspace closes", |s| s.h.state().windows().is_empty());
+}
+
+/// Where the second workspace's cue ids start: the harness draws both windows in one, where
+/// the same cue in both would give two inspector fields one id.
+const B: u128 = 100;
+
+/// A second workspace (Ctrl+N) holding Wait cues `lengths` seconds long (ids from [`B`]), its
+/// close cue the last; its key and name.
+fn second_with_close_cue(s: &mut Screen, lengths: &[f64]) -> (DocKey, String) {
+    s.key(CTRL, Key::N);
+    s.until("the second workspace", |s| s.h.state().windows().len() == 2);
+    let (key, list) = {
+        let window = &s.h.state().windows()[1];
+        (window.key, window.list)
+    };
+    let mut commands: Vec<Command> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, length)| Command::AddCue {
+            at: Position {
+                list,
+                parent: None,
+                index: i,
+            },
+            cue: common::cue(B + i as u128 + 1, CueKind::Wait { duration: *length }),
+            auto_number: true,
+        })
+        .collect();
+    let setting = openlab_core::WorkspaceSetting::CloseCue {
+        on: true,
+        cue: Some(cue_id(B + lengths.len() as u128)),
+    };
+    commands.push(Command::SetWorkspaceSetting { setting });
+    let client = &mut s.h.state_mut().client;
+    client.edit(key, Command::Transaction { commands }, None);
+    s.settle();
+    (key, s.h.state().client.doc(key).unwrap().name().to_owned())
+}
+
+/// Saves workspace `key` as `<name>.openlab` in the test's folder: named, and nothing unsaved.
+fn saved_as(s: &mut Screen, key: DocKey, name: &str) {
+    let path = s.dir.path().join(format!("{name}.openlab"));
+    let path = path.to_str().unwrap().to_owned();
+    let call =
+        s.h.state_mut()
+            .client
+            .request(key, Request::SaveAs { path });
+    let mut answered = None;
+    s.until("it is saved", |_| {
+        answered = answered.take().or_else(|| call.take());
+        answered.is_some()
+    });
+    assert!(answered.unwrap().is_ok());
+    s.until("it is named", |s| {
+        s.h.state().client.doc(key).unwrap().name() == name
+    });
+}
+
+fn state_in(s: &Screen, key: DocKey, n: u128) -> WireCueState {
+    let store = &s.h.state().client.doc(key).unwrap().store;
+    store.state(cue_id(n)).state
+}
+
+fn notices_of(s: &Screen, key: DocKey) -> Vec<String> {
+    let doc = s.h.state().client.doc(key).unwrap();
+    doc.notices.iter().cloned().collect()
+}
+
+/// The engine closes a workspace while the operator is being asked about closing it (an engine
+/// that restarted and could not take it up again): its question goes with its window, and Close
+/// and Quit work as before for the workspaces after it.
+#[test]
+fn a_workspace_the_engine_closes_while_its_close_question_is_up_leaves_close_and_quit_working() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 1.0);
+    let key = s.window().key;
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| {
+        s.shows(&strings::close_cue_title("2", &name))
+    });
+    let _closed = s.h.state_mut().client.close(key, true);
+    s.until("the engine has closed it", |s| {
+        s.h.state().windows().is_empty()
+    });
+    s.click(strings::LAUNCH_NEW);
+    s.until("a new workspace", |s| s.h.state().windows().len() == 1);
+    s.key(CTRL, Key::W);
+    s.until("it closes", |s| s.h.state().windows().is_empty());
+
+    // The same while it is asked whether its playing cues may be stopped.
+    s.click(strings::LAUNCH_NEW);
+    s.until("a new workspace", |s| s.h.state().windows().len() == 1);
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.until("it plays", |s| s.store().is_playing());
+    s.key(CTRL, Key::W);
+    assert!(s.shows(strings::CLOSE_PLAYING));
+    let key = s.window().key;
+    let _closed = s.h.state_mut().client.close(key, true);
+    s.until("the engine has closed it", |s| {
+        s.h.state().windows().is_empty()
+    });
+    s.click(strings::LAUNCH_NEW);
+    s.until("a new workspace", |s| s.h.state().windows().len() == 1);
+    s.key(CTRL, Key::Q);
+    s.until("the app has ended", |s| s.h.state().has_ended());
+}
+
+/// A save asked for at the close while another file dialog is still up cannot ask where: the
+/// close ends rather than waiting for a dialog that never comes, and the next Close asks again.
+#[test]
+fn a_close_whose_save_cannot_ask_where_ends_and_the_next_close_asks_again() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    // An Open dialog the operator has not answered.
+    s.picks.borrow_mut().push_back(PathBuf::new());
+    s.key(CTRL, Key::O);
+    s.key(CTRL, Key::W);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::SAVE);
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.key(CTRL, Key::W);
+    s.until("asked again", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::DONT_SAVE);
+    s.until("it closes", |s| s.h.state().windows().is_empty());
+}
+
+/// Quit asks about each workspace's close cue in turn; Cancel on the second keeps both and
+/// starts nothing. Asked again, only the cue chosen runs.
+#[test]
+fn quitting_asks_about_each_close_cue_in_turn_and_cancel_on_the_second_starts_nothing() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let a = s.window().key;
+    saved_as(&mut s, a, "alpha");
+    let (b, _) = second_with_close_cue(&mut s, &[30.0, 1.0]);
+    saved_as(&mut s, b, "beta");
+    let (a_title, b_title) = (
+        strings::close_cue_title("2", "alpha"),
+        strings::close_cue_title("2", "beta"),
+    );
+    s.key(CTRL, Key::Q);
+    s.until("the first question", |s| s.shows(&a_title));
+    assert!(!s.shows(&b_title));
+    s.click(strings::CLOSE_CUE_RUN);
+    s.until("the second question", |s| s.shows(&b_title));
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(!s.h.state().has_ended());
+    assert_eq!(s.h.state().windows().len(), 2);
+    assert_eq!(state_in(&s, a, 2), WireCueState::Idle);
+    assert_eq!(state_in(&s, b, B + 2), WireCueState::Idle);
+
+    s.key(CTRL, Key::Q);
+    s.until("the first question", |s| s.shows(&a_title));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("the second question", |s| s.shows(&b_title));
+    s.click(strings::CLOSE_CUE_RUN);
+    s.until("the chosen close cue plays", |s| {
+        state_in(s, b, B + 2) == WireCueState::Running
+    });
+    assert_eq!(state_in(&s, a, 2), WireCueState::Idle);
+    assert!(!s.h.state().has_ended());
+    // Waited for a while, then the app goes.
+    let now = s.h.ctx.input(|i| i.time);
+    s.h.input_mut().time = Some(now + 5.5);
+    s.until("the app has ended", |s| s.h.state().has_ended());
+}
+
+/// Close All closes one workspace after another, as Close closes each: the first is asked about
+/// and closed, and only then the second; Cancel there keeps it and starts nothing.
+#[test]
+fn close_all_closes_each_workspace_in_turn_and_cancel_keeps_the_rest() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let a = s.window().key;
+    saved_as(&mut s, a, "alpha");
+    let (b, _) = second_with_close_cue(&mut s, &[30.0, 1.0]);
+    saved_as(&mut s, b, "beta");
+    let b_title = strings::close_cue_title("2", "beta");
+    let ctrl_alt = Modifiers { alt: true, ..CTRL };
+    s.key(ctrl_alt, Key::W);
+    s.until("the first question", |s| {
+        s.shows(&strings::close_cue_title("2", "alpha"))
+    });
+    assert!(!s.shows(&b_title));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("the second question", |s| s.shows(&b_title));
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.click(strings::CANCEL);
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1);
+    assert_eq!(s.window().key, b);
+    assert_eq!(state_in(&s, b, B + 2), WireCueState::Idle);
+    assert!(!s.h.state().has_ended());
+}
+
+/// Close All asked for while a Close of one workspace asks about its close cue closes the other
+/// too once that close is done, each asked about in turn.
+#[test]
+fn close_all_while_a_close_is_asked_about_closes_the_others_after_it() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let a = s.window().key;
+    saved_as(&mut s, a, "alpha");
+    let (b, _) = second_with_close_cue(&mut s, &[30.0, 1.0]);
+    saved_as(&mut s, b, "beta");
+    let a_title = strings::close_cue_title("2", "alpha");
+    let b_title = strings::close_cue_title("2", "beta");
+    s.key(CTRL, Key::W);
+    s.until("a question", |s| s.shows(&a_title) || s.shows(&b_title));
+    let (first, then, other) = if s.shows(&a_title) {
+        (a_title, b_title, b)
+    } else {
+        (b_title, a_title, a)
+    };
+    s.key(Modifiers { alt: true, ..CTRL }, Key::W);
+    s.settle();
+    assert!(s.shows(&first));
+    assert!(!s.shows(&then));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("the other's question", |s| s.shows(&then));
+    assert_eq!(s.window().key, other);
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("both closed", |s| s.h.state().windows().is_empty());
+    assert!(!s.h.state().has_ended());
+}
+
+/// With one workspace asking about its close cue and another playing with none, Quit still asks
+/// whether the playing cues may be stopped, Cancel first, and only then about the close cue.
+#[test]
+fn quitting_with_a_playing_workspace_that_has_no_close_cue_still_asks_to_stop_its_cues() {
+    let mut s = Screen::workspace();
+    let a_name = with_close_cue(&mut s, 1.0);
+    s.key(CTRL, Key::N);
+    s.until("the second workspace", |s| s.h.state().windows().len() == 2);
+    let b = s.h.state().windows()[1].key;
+    let list = s.h.state().windows()[1].list;
+    let add = Command::AddCue {
+        at: Position {
+            list,
+            parent: None,
+            index: 0,
+        },
+        cue: common::cue(B + 1, CueKind::Wait { duration: 30.0 }),
+        auto_number: true,
+    };
+    s.h.state_mut().client.edit(b, add, None);
+    s.settle();
+    let start = TransportAction::Start { cue: cue_id(B + 1) };
+    let _playing = s.h.state_mut().client.transport(b, start);
+    s.until("it plays", |s| {
+        state_in(s, b, B + 1) == WireCueState::Running
+    });
+    let a_title = strings::close_cue_title("2", &a_name);
+    s.key(CTRL, Key::Q);
+    s.until("the playing question", |s| s.shows(strings::QUIT_PLAYING));
+    assert!(!s.shows(&a_title));
+    // Cancel comes first, so Return answers nothing.
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(s.shows(strings::QUIT_PLAYING));
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(!s.shows(strings::QUIT_PLAYING));
+    assert_eq!(state_in(&s, b, B + 1), WireCueState::Running);
+    s.key(CTRL, Key::Q);
+    s.until("the playing question", |s| s.shows(strings::QUIT_PLAYING));
+    s.click(strings::STOP_AND_CLOSE);
+    s.until("the close cue question", |s| s.shows(&a_title));
+    // The workspace asked about plays nothing: its question does not say so.
+    assert!(!s.shows(strings::CLOSE_CUE_PLAYING));
+}
+
+/// A close cue that is gone, disarmed or broken is not offered; the footer says why, and the
+/// close goes on to the save question.
+#[test]
+fn a_close_cue_that_is_gone_disarmed_or_broken_is_not_offered_and_the_footer_says_so() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 1.0);
+    let key = s.window().key;
+    let title = strings::close_cue_title("2", &name);
+    let asked = |s: &mut Screen, said: &str| {
+        s.key(CTRL, Key::W);
+        s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+        assert!(!s.shows(&title));
+        assert!(notices(s).iter().any(|n| n == said), "{:?}", notices(s));
+        s.click(strings::CANCEL);
+        s.settle();
+    };
+    let disarm = Command::SetCueProperty {
+        id: cue_id(2),
+        property: CueProperty::Armed { value: false },
+    };
+    s.h.state_mut().client.edit(key, disarm, None);
+    s.settle();
+    asked(&mut s, &strings::close_cue_disarmed("2"));
+
+    let bad = s.dir.path().join("bad.wav");
+    std::fs::write(&bad, b"this is no sound").unwrap();
+    s.drop_files(&[bad]);
+    s.until("it is broken", |s| s.shows("bad.wav, broken"));
+    let broken = s.window().rows.all().iter().map(|r| r.cue);
+    let broken = broken
+        .clone()
+        .find(|c| s.store().state(*c).state == WireCueState::Broken)
+        .unwrap();
+    let number = s.store().cue(broken).unwrap().number.clone().unwrap();
+    let setting = openlab_core::WorkspaceSetting::CloseCue {
+        on: true,
+        cue: Some(broken),
+    };
+    let set = Command::SetWorkspaceSetting { setting };
+    s.h.state_mut().client.edit(key, set, None);
+    s.settle();
+    asked(&mut s, &strings::close_cue_broken(&number));
+
+    let remove = Command::RemoveCue { id: broken };
+    s.h.state_mut().client.edit(key, remove, None);
+    s.settle();
+    asked(&mut s, strings::CLOSE_CUE_GONE);
+}
+
+/// A close cue whose start fails (the engine went before it answered) is said in the footer,
+/// and the close does not wait for it: once a new engine has the workspace, Close asks again.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_close_cue_whose_start_fails_is_said_and_close_still_works() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let key = s.window().key;
+    saved_as(&mut s, key, "alpha");
+    let title = strings::close_cue_title("2", "alpha");
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(&title));
+    // Held, so the start waits there; then ended before it answers.
+    let paused = s.pause_engine();
+    s.click(strings::CLOSE_CUE_RUN);
+    s.frame();
+    use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    drop(paused);
+    s.until("the failure is said", |s| {
+        notices_of(s, key)
+            .iter()
+            .any(|n| n.starts_with("Close cue 2 could not be started"))
+    });
+    s.until("a new engine has it", |s| {
+        let client = &s.h.state().client;
+        client.is_connected() && !client.is_reattaching() && client.is_bound(key)
+    });
+    if s.shows(strings::OK) {
+        s.click(strings::OK);
+    }
+    s.key(CTRL, Key::W);
+    s.until("asked again", |s| s.shows(&title));
+    s.click(strings::CLOSE_CUE_SKIP);
+    s.until("it closes", |s| s.h.state().windows().is_empty());
+}
+
+/// Show Mode: a workspace with a close cue says so in that question, which stands in for the Show
+/// Mode one; without one, closing and quitting ask first, Cancel the default (as the Mac's
+/// AppController+Lifecycle.swift:99-110, :160-166).
+#[test]
+fn closing_or_quitting_in_show_mode_asks_first_and_return_keeps_the_show() {
+    let mut s = Screen::workspace();
+    let name = with_close_cue(&mut s, 1.0);
+    let key = s.window().key;
+    s.click(strings::action(Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.key(CTRL, Key::W);
+    s.until("the close cue question", |s| {
+        s.shows(&strings::close_cue_title("2", &name))
+    });
+    let said = format!(
+        "{} {}",
+        strings::CLOSE_CUE_TEXT,
+        strings::CLOSE_CUE_SHOW_MODE
+    );
+    assert!(s.shows(&said));
+    assert!(!s.shows(&strings::close_show_mode_title(&name)));
+    s.click(strings::CANCEL);
+    s.settle();
+
+    // Show Mode locks the edit: out of it, the close cue off, and in again.
+    s.click(strings::action(Action::EditMode));
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
+    let setting = openlab_core::WorkspaceSetting::CloseCue {
+        on: false,
+        cue: Some(cue_id(2)),
+    };
+    let set = Command::SetWorkspaceSetting { setting };
+    s.h.state_mut().client.edit(key, set, None);
+    s.settle();
+    s.click(strings::action(Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    let title = strings::close_show_mode_title(&name);
+    s.key(CTRL, Key::W);
+    s.until("the Show Mode question", |s| s.shows(&title));
+    assert!(s.shows(strings::CLOSE_SHOW_MODE));
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(s.shows(&title), "Return answers nothing");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert!(!s.shows(&title));
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.key(CTRL, Key::W);
+    s.until("the Show Mode question", |s| s.shows(&title));
+    s.click(strings::CLOSE_WORKSPACE);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::DONT_SAVE);
+    s.until("it closes", |s| s.h.state().windows().is_empty());
+
+    s.click(strings::LAUNCH_NEW);
+    s.until("a new workspace", |s| s.h.state().windows().len() == 1);
+    s.click(strings::action(Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.key(CTRL, Key::Q);
+    s.until("the Show Mode question", |s| {
+        s.shows(strings::QUIT_SHOW_MODE_TITLE)
+    });
+    assert!(s.shows(strings::QUIT_SHOW_MODE));
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(
+        s.shows(strings::QUIT_SHOW_MODE_TITLE),
+        "Return answers nothing"
+    );
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert!(!s.shows(strings::QUIT_SHOW_MODE_TITLE));
+    assert!(!s.h.state().has_ended());
+    s.key(CTRL, Key::Q);
+    s.until("the Show Mode question", |s| {
+        s.shows(strings::QUIT_SHOW_MODE_TITLE)
+    });
+    s.click(strings::QUIT);
+    s.until("the app has ended", |s| s.h.state().has_ended());
 }
 
 #[test]
