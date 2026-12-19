@@ -15,6 +15,10 @@ pub const FORMAT_VERSION: u32 = 9;
 /// Larger inputs are refused before parsing.
 pub const MAX_SHOW_FILE_BYTES: usize = 64 * 1024 * 1024;
 
+// A workspace within its weight has a compact show file within the limit, with room for its
+// envelope and the longest show path an autosave names.
+const _: () = assert!(crate::weight::MAX_WORKSPACE_WEIGHT + 1024 * 1024 < MAX_SHOW_FILE_BYTES);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedShow {
     pub workspace: Workspace,
@@ -250,8 +254,9 @@ fn group_fades_now_relative(workspace: &Workspace) -> Vec<ValidationIssue> {
     out
 }
 
-/// Serialises a workspace: pretty-printed, fields in a fixed order, trailing newline, so equal
-/// workspaces give byte-identical files. Refuses a workspace whose file would not load back.
+/// Serialises a workspace: pretty-printed (compact when that would pass [`MAX_SHOW_FILE_BYTES`]),
+/// fields in a fixed order, trailing newline, so equal workspaces give byte-identical files.
+/// Refuses a workspace whose file would not load back.
 pub fn save_show(workspace: &Workspace) -> Result<String, SaveError> {
     show_text(workspace, None)
 }
@@ -275,7 +280,18 @@ fn show_text(workspace: &Workspace, show_path: Option<&str>) -> Result<String, S
         show_path,
         workspace,
     };
-    let mut text = serde_json::to_string_pretty(&file).map_err(SaveError::Serialize)?;
+    // Pretty, unless that would pass the file limit: deep groups and long arrays indent every
+    // line. The compact text is never longer than the workspace's weight and a little, which
+    // every workspace the engine keeps is within, so a save, autosave and backup can always be
+    // written. Counted without building it (the counter's two more bytes a line only make it
+    // choose compact sooner).
+    let pretty = crate::weight::json_len(&file, true, MAX_SHOW_FILE_BYTES - 1).is_some();
+    let mut text = if pretty {
+        serde_json::to_string_pretty(&file)
+    } else {
+        serde_json::to_string(&file)
+    }
+    .map_err(SaveError::Serialize)?;
     text.push('\n');
     // Checked as its open checks it, the weight too: a save never writes a file that will not
     // open.

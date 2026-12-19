@@ -110,15 +110,12 @@ pub fn read_qlab(
     // Every placeholder is still in the workspace: whatever the operator deletes only makes it
     // smaller.
     let frame = crate::protocol::MAX_SERVER_FRAME_BYTES - ENVELOPE;
-    if !fits(&import.report, false, frame) {
+    if !fits(&import.report, frame) {
         return Err(QlabError::TooLarge("report"));
     }
-    // The workspace is saved (pretty) and sent to the app in a snapshot: it must fit both.
-    if !fits(
-        &import.workspace,
-        true,
-        crate::show_file::MAX_SHOW_FILE_BYTES - ENVELOPE,
-    ) || crate::weight::workspace_weight(&import.workspace, crate::weight::MAX_WORKSPACE_WEIGHT)
+    // The workspace is sent to the app in a snapshot: it must fit one (its show file then fits
+    // too, compact if not pretty).
+    if crate::weight::workspace_weight(&import.workspace, crate::weight::MAX_WORKSPACE_WEIGHT)
         .is_none()
     {
         return Err(QlabError::TooLarge("workspace"));
@@ -126,12 +123,12 @@ pub fn read_qlab(
     Ok(import)
 }
 
-/// Room left for what surrounds a workspace in its show file, or a report in its message.
+/// Room left for what surrounds a report in its message.
 const ENVELOPE: usize = 4096;
 
-/// Whether `value` as JSON is at most `limit` bytes, pretty or compact.
-fn fits(value: &impl serde::Serialize, pretty: bool, limit: usize) -> bool {
-    crate::weight::json_len(value, pretty, limit).is_some()
+/// Whether `value` as compact JSON is at most `limit` bytes.
+fn fits(value: &impl serde::Serialize, limit: usize) -> bool {
+    crate::weight::json_len(value, false, limit).is_some()
 }
 
 impl QlabImport {

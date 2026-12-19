@@ -8,7 +8,9 @@ An openLab workspace is one UTF-8 JSON text file with the extension **`.openlab`
 
 - **Layout.** openLab writes pretty-printed JSON with two-space indentation, `\n` line endings and a
   trailing newline. Fields are always written, always in the order listed below, so saving the same
-  workspace twice produces identical bytes and diffs stay small.
+  workspace twice produces identical bytes and diffs stay small. A workspace whose pretty text would
+  pass `MAX_SHOW_FILE_BYTES` (deep groups indent every line) is written compact, on one line: that is
+  never longer than its weight, so every workspace the engine keeps can be saved.
 - **Names.** All keys and string enum values are `snake_case`.
 - **Enums.** An enum with no data is a plain string (`"color": "red"`). An enum whose variants carry
   data is an object with a `"type"` key naming the variant, plus that variant's fields
