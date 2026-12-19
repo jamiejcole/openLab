@@ -933,6 +933,11 @@ const SKIPS_ENV: &str = "OPENLAB_TEST_SKIPS";
 /// Set where a missing stage host or movie must fail the test and not skip it (the video job).
 const REQUIRE_ENV: &str = "OPENLAB_REQUIRE_STAGE";
 
+/// Whether the run requires the stage host's tests to run, never skip.
+pub fn stage_required() -> bool {
+    std::env::var_os(REQUIRE_ENV).is_some()
+}
+
 /// Ends a test that cannot run here: recorded as a skip where the run reports skips, and a
 /// failure where the stage host is required or skips are not reported.
 pub fn skip(why: &str) {
@@ -955,14 +960,55 @@ pub fn skip(why: &str) {
 /// A movie of `frames` frames at `fps` made at `path` by the stage host (`--make-test-media`,
 /// the system's H.264 encoder), or why this machine cannot make it. A hung tool is killed.
 pub fn make_movie(host: &Path, path: &Path, frames: u16, fps: u16) -> Result<(), String> {
-    let child = std::process::Command::new(host)
-        .arg("--make-test-media")
+    let mut tool = std::process::Command::new(host);
+    tool.arg("--make-test-media")
         .arg("h264")
         .arg(path)
         .arg(frames.to_string())
-        .arg(fps.to_string())
+        .arg(fps.to_string());
+    let out = run_tool(tool)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// Whether `movie` is decoded reliably here, so a test may count on its frames being drawn:
+/// by a software decoder (as the stage host's `--test-decoder` finds the system picks for
+/// it), or by the video hardware of a machine that is not virtual. A Mac's paravirtual
+/// video decoder under a hypervisor has failed and stalled good movies on CI. Windows has
+/// no such virtual decoder.
+pub fn decodes_reliably(host: &Path, movie: &Path) -> Result<bool, String> {
+    let mut tool = std::process::Command::new(host);
+    tool.arg("--test-decoder").arg(movie);
+    let out = run_tool(tool)?;
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if !out.status.success() || (said != "software" && said != "hardware") {
+        return Err(format!(
+            "{said} {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(said == "software" || !virtual_machine())
+}
+
+/// Whether this is a Mac running under a hypervisor.
+fn virtual_machine() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    std::process::Command::new("sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "1")
+}
+
+/// Runs a media tool with its output taken; a hung one is killed after 180 s.
+fn run_tool(mut tool: std::process::Command) -> Result<std::process::Output, String> {
+    let child = tool
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -972,9 +1018,7 @@ pub fn make_movie(host: &Path, path: &Path, frames: u16, fps: u16) -> Result<(),
         let _ = done.send(child.wait_with_output());
     });
     match answer.recv_timeout(Duration::from_secs(180)) {
-        Ok(Ok(out)) if out.status.success() => Ok(()),
-        Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
-        Ok(Err(e)) => Err(e.to_string()),
+        Ok(out) => out.map_err(|e| e.to_string()),
         Err(_) => {
             // The tool hung: the thread above ends with it.
             #[cfg(windows)]
@@ -985,7 +1029,7 @@ pub fn make_movie(host: &Path, path: &Path, frames: u16, fps: u16) -> Result<(),
             let _ = std::process::Command::new("kill")
                 .args(["-9", &id.to_string()])
                 .output();
-            Err("the movie tool hung".into())
+            Err("the media tool hung".into())
         }
     }
 }
