@@ -326,12 +326,19 @@ pub fn workspace_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press
     presses
 }
 
-/// Only the cue hotkeys of the workspace's keys, for a window that takes no others. Any other
-/// key stays in the input for the window's own widgets.
+/// Only the cue hotkeys of the workspace's keys, and the GO key's key-up, for a window that
+/// takes no others: this window has the keys, so a GO key held into it is let go of here or
+/// never, and with GO waiting for its key-up the next GO would do nothing. Any other key stays
+/// in the input for the window's own widgets.
 fn hotkey_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
     let before = ctx.input(|i| i.events.clone());
     let presses = workspace_keys(ctx, doc, place);
-    let wanted = |p: &Press| matches!(p, Press::HotkeyDown(_) | Press::HotkeyUp(_));
+    let wanted = |p: &Press| {
+        matches!(
+            p,
+            Press::HotkeyDown(_) | Press::HotkeyUp(_) | Press::GoKeyUp
+        )
+    };
     if presses.iter().all(wanted) {
         return presses;
     }
@@ -715,6 +722,18 @@ pub(crate) mod tests {
             !out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))),
             "pressed"
         );
+    }
+
+    /// The GO key pressed in the workspace window and let go with the settings window in front
+    /// is let go of there: with GO waiting for its key-up, the next GO would otherwise do nothing.
+    #[test]
+    fn a_go_key_let_go_in_the_settings_window_is_let_go() {
+        let (out, win) = settings_in_front(vec![release(Key::Space)]);
+        assert!(
+            win.tool_has_keys,
+            "the window has the keys, so nothing else lets go"
+        );
+        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKeyUp))));
     }
 
     /// A hotkey typed into a field of the settings window is the field's.
