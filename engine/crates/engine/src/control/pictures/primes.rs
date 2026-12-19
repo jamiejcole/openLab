@@ -208,8 +208,9 @@ impl Engine {
     /// `file` crashed the stage host twice while opened ahead, alone the second time: it is
     /// not opened ahead again. Its crash count stays for its cue's next run to take over, so a
     /// GO that crashes the stage host once more within the window breaks the cue: a bad file
-    /// costs three crashes in all, not four (which with the relaunches would near the stage
-    /// host's restart limit, blacking out every stage each time).
+    /// costs three crashes in all, or four if that stage host had a picture fail first, not
+    /// more (which with the relaunches would near the stage host's restart limit, blacking out
+    /// every stage each time).
     pub(super) fn bar_prime_file(&mut self, file: &str) {
         let primes = &mut self.pictures.primes;
         primes

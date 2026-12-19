@@ -5827,8 +5827,9 @@ fn a_crash_of_a_decoder_let_go_after_its_open_limit_is_never_blamed_on_the_movie
 }
 
 /// As above, with the hung opens dropped by the engine before the stage host answers them: a
-/// stop during the open, then the engine's own open-wait limit. Each decoder so let go crashes
-/// the stage host; the movie playing beside them plays on unbroken and in step.
+/// stop during the open, the engine's own open-wait limit, then a stop again while the playing
+/// movie is tried alone after those two crashes. Each decoder so let go crashes the stage host;
+/// the movie playing beside them plays on unbroken and in step.
 #[test]
 fn a_crash_of_a_decoder_the_engine_let_go_before_its_open_answered_is_never_blamed_on_the_movie_playing()
  {
@@ -5863,32 +5864,128 @@ fn a_crash_of_a_decoder_the_engine_let_go_before_its_open_answered_is_never_blam
         );
     };
     // Stopped while its open hangs: let go, then it crashes the stage host.
-    start(&mut s, 2);
-    s.run(BLOCK);
-    s.transport(TransportAction::Stop {
-        cue: id(2),
-        fade_out: None,
-    });
-    s.run(BLOCK);
-    assert!(s.wait_for(|c| c.pictures_live() == 1), "{}", seen(&s));
+    let stopped_while_open = |s: &mut OfflineShow| {
+        start(s, 2);
+        s.run(BLOCK);
+        s.transport(TransportAction::Stop {
+            cue: id(2),
+            fade_out: None,
+        });
+        s.run(BLOCK);
+        assert!(s.wait_for(|c| c.pictures_live() == 1), "{}", seen(s));
+    };
+    let tried_alone = |s: &mut OfflineShow| {
+        assert!(
+            s.wait_for(|c| c.picture_trials() == 1),
+            "the playing movie is tried alone\n{}",
+            seen(s)
+        );
+    };
+    stopped_while_open(&mut s);
     crash(&mut s, 1);
     // Given up by the engine at its open-wait limit (the stage host's own limit never passes).
     start(&mut s, 3);
     s.run(samples(15.1));
     assert!(wait_broken(&mut s, 3), "{}", seen(&s));
     crash(&mut s, 2);
-    assert!(
-        s.wait_for(|c| c.picture_trials() == 1),
-        "the playing movie is tried alone\n{}",
-        seen(&s)
-    );
+    tried_alone(&mut s);
+    // Stopped while its open hangs during that trial: the crash is counted, not blamed on the
+    // movie tried alone, which is tried alone again.
+    stopped_while_open(&mut s);
+    crash(&mut s, 3);
+    tried_alone(&mut s);
     stays_up(&mut s, 6.0);
     assert_eq!(s.control().picture_trials(), 0, "its trial passed");
     let played = (s.now() - at) as f64 / f64::from(RATE);
     let now = on_stage(&mut s, "the playing movie is back");
     assert!(now.abs_diff(frame_at(played)) <= 1, "{now} at {played}");
     expect_state(&s, 1, CueState::Running, "");
-    assert_eq!(stage_host_stops(s.control()), 2, "{}", seen(&s));
+    assert_eq!(stage_host_stops(s.control()), 3, "{}", seen(&s));
+}
+
+/// A file that crashes every stage host, opened ahead until it is not opened ahead again (two
+/// crashes), then started on a stage host that has had another file's open fail first: that
+/// let-go decoder may be the crash's cause, so the GO's crash holds the file back instead of
+/// breaking it, and its trial alone on the next stage host breaks its cue. Four crashes in
+/// all, the video output never paused, and none after.
+#[test]
+fn a_file_crashing_every_stage_host_after_a_failure_there_breaks_at_its_trial_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = movie!(dir.path(), "good.mov", (500, 25));
+    // Its open goes on as the hand-moved media clock moves, then crashes the stage host.
+    let bomb = faulty(
+        dir.path(),
+        &good,
+        "openlab-test-slow-open-openlab-test-crash-open",
+    );
+    let hung = faulty(dir.path(), &good, "openlab-test-hang-open");
+    let ws = workspace(vec![video_cue(1, Some(&bomb)), video_cue(2, Some(&hung))]);
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |_| {});
+    s.wait_for_pictures(false);
+    // The bomb's open, sent before the clock moves, goes on inside the open limit and crashes.
+    let crash = |s: &mut OfflineShow, crashes: usize| {
+        let pid = s.control().stage_host_pid();
+        s.control().advance_stage_media_clock(300);
+        assert!(
+            s.wait_for(|c| stage_host_stops(c) == crashes
+                && c.stage_host_pid().is_some_and(|p| Some(p) != pid)),
+            "crash {crashes}\n{}",
+            seen(s)
+        );
+        s.settle_stages();
+    };
+    for crashes in [1, 2] {
+        assert!(
+            s.wait_for(|c| c.pictures_primed() == (1, 0)),
+            "the bomb is opened ahead\n{}",
+            seen(&s)
+        );
+        crash(&mut s, crashes);
+    }
+    // The hung file is opened ahead now, and fails past the open limit on this stage host.
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 0)),
+        "the hung file is opened ahead\n{}",
+        seen(&s)
+    );
+    s.control().advance_stage_media_clock(500);
+    assert!(
+        s.wait_for(|c| (c.show_log().tail(200).iter())
+            .any(|e| e.message.contains("could not be opened ahead"))
+            && c.pictures_primed() == (0, 0)),
+        "{}",
+        seen(&s)
+    );
+    start(&mut s, 1);
+    s.run(BLOCK);
+    crash(&mut s, 3);
+    expect_state(
+        &s,
+        1,
+        CueState::Running,
+        "held back at the crash after a failure",
+    );
+    assert!(
+        s.wait_for(|c| c.picture_trials() == 1),
+        "the bomb is tried alone\n{}",
+        seen(&s)
+    );
+    crash(&mut s, 4);
+    assert!(
+        s.wait_for(|c| c.engine().state(id(1)) == CueState::Broken || c.picture_trials() == 1),
+        "{}",
+        seen(&s)
+    );
+    expect_state(&s, 1, CueState::Broken, "broken at its trial's crash");
+    assert_eq!(
+        s.control().engine().broken_reason(id(1)),
+        Some(openlab_core::BrokenReason::DecodeFailed)
+    );
+    stays_up(&mut s, 6.0);
+    assert_eq!(stage_host_stops(s.control()), 4, "{}", seen(&s));
+    let paused = (s.control().show_log().tail(200).iter())
+        .any(|e| e.message.contains("stages are not shown"));
+    assert!(!paused, "{}", seen(&s));
 }
 
 /// A Video cue standing by in a second open workspace, made while the first workspace's cue
