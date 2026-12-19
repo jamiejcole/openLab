@@ -16,12 +16,18 @@ Rule for all limits: they apply to the **value being set only**. Load keeps an o
 | Patch outputs / `channel_count` | 1 to 128 (`MAX_CUE_OUTPUTS`) | `channel_count` edit: `InvalidValue`; `AddPatch` or outputs edit with 0 or over 128: `InvalidModel` carrying `PatchChannelCount`; a bad output index: `PatchOutputOutOfRange` | per `docs/file-format.md` |
 
 ## Workspace weight (core `weight.rs`)
-A snapshot carries the whole workspace in one frame (`MAX_SERVER_FRAME_BYTES`, 32 MiB), so the engine keeps every workspace within `MAX_WORKSPACE_WEIGHT` (the frame less a 2 MiB reserve for the document state, warnings and problem reasons).
-- Weight: the workspace's compact JSON, plus `WEIGHT_PER_CUE` (512) a cue and `WEIGHT_PER_LIST` (128) a list for their runtime entries, plus each cue's media reference again (a problem copies it). A core test fills every runtime table for every cue and checks the snapshot is no longer than the weight.
+A snapshot carries the whole workspace in one frame (`MAX_SERVER_FRAME_BYTES`, 32 MiB), so the engine keeps every workspace within `MAX_WORKSPACE_WEIGHT` (the frame less `SNAPSHOT_RESERVE`, 2 MiB, for the document state and the notices about the workspace as a whole).
+- Weight: the workspace's compact JSON, plus room for each cue's, patch's and list's runtime entries at their longest.
+  A cue's room (`cue_room`) is `WEIGHT_PER_CUE` (512: state, preview, played, playlist mark, group warning, its kind's problems without their text, an Audio cue's lengths), and 2048 more for a Video cue (its lengths with 16 sound tracks, `MAX_AUDIO_TRACKS`, its picture report, its missing-track notice).
+  Then `MAX_PROBLEM_TEXT` (256) for each reason or name its kind's problems carry at once (Audio, Video, Network 2; Fade, Timecode, MIDI, Text 1), its media reference again (a problem copies it), and a byte while armed (so arm/disarm, done without an edit, leave the weight as it is).
+  A patch has `WEIGHT_PER_PATCH` for its three notices; a list `WEIGHT_PER_LIST` (128).
+- The room is a bound because text is cut at its source, as JSON with escapes counted (`cut_text`): `WireProblem::from` cuts every reason, device and font name to `MAX_PROBLEM_TEXT`; `WireWarning::notice` / `device_notice` (every notice the engine lists) cut message and device to `MAX_NOTICE_TEXT` (1024).
+  Notices about media files and load repairs are at most `MAX_NOTICES_OF_A_KIND` (50) each, then one counting the rest; a movie lists at most 16 tracks. The reserve assumes a machine of up to 16 output devices.
+- Core tests (`protocol.rs`) prove it: for each kind of cue in the current fixture, every runtime table at its longest with each problem set the kind can have (every variant, text far past its cut) adds no more to the snapshot than to the weight; a patch's notices likewise; the workspace-wide notices at their count, longest, fit the reserve.
 - Each doc keeps an upper bound (`Weight`), counted at install (on the document worker for an open). `execute_within` / `step_within` read the weights of what the footprint touches before and after.
   The bound rises by what each touched cue grew (cues nest, so shrinking is not subtracted) and by the change of the lists' heads, patches, stages, routes and settings, plus 64 bytes an item.
   Only when the bound passes the limit is the whole workspace counted (cost stops at the limit), and only if that is over too is the edit refused: `WorkspaceTooLarge`, rolled back with `apply_restoring`, nothing recorded (an undo or redo stays on its stack).
-- An edit that grows nothing (a delete, a move, a shorter value) is never refused, so a workspace that is over can be made smaller. Arm/disarm adds a byte a cue; a moved show folder or a re-spelled media path re-counts the whole workspace.
+- An edit that grows nothing (a delete, a move, a shorter value) is never refused, so a workspace that is over can be made smaller. A moved show folder or a re-spelled media path re-counts the whole workspace.
 - Load: `load_show` refuses a file over it (`LoadError::TooLargeForApp`, `bad_show_file`), so every open path (open, restore, open-recovery) is covered; QLab import checks it too. A save's load-back check skips it, so a workspace is never left unsaved for its weight.
 - A property test checks that the bound never falls below the exact weight over random commands, undos and redos.
 

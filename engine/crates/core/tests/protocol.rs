@@ -6596,3 +6596,120 @@ fn a_snapshot_with_every_cue_in_every_runtime_table_is_within_the_workspace_weig
     }
     assert!(over.is_empty(), "{over:#?}");
 }
+
+/// A notice built as the engine builds it, at its longest: message and device name far longer
+/// than sent, about a patch and with a count.
+fn worst_notice(code: &str, patch: Option<PatchId>, device: bool) -> WireWarning {
+    let long = worst_text(8192);
+    let mut notice = if device {
+        WireWarning::device_notice(code, &long, &long)
+    } else {
+        WireWarning::notice(code, &long, Some(cue_id(u128::MAX)))
+    };
+    if let WireWarning::Notice {
+        patch: p, count, ..
+    } = &mut notice
+    {
+        *p = patch;
+        *count = Some(u64::MAX);
+    }
+    notice
+}
+
+/// An output patch's notices at their longest (its device unusable, its routing past the
+/// device, no mixer patch left) add no more to a snapshot than the patch adds to the weight.
+/// The notices about the workspace as a whole, as many as there can be (every kind about media
+/// files and repairs at its limit and one more, a machine of 16 output devices each with every
+/// device notice and fault, 16 stalled volumes) at their longest, with a 32 KiB document path,
+/// fit the snapshot's reserve.
+#[test]
+fn notices_at_their_longest_are_within_the_weight_and_its_reserve() {
+    let base = workspace(Vec::new());
+    let mut full = base.clone();
+    full.patches.extend((0..24).map(|n| patch(5000 + n, 1)));
+    let with_notices = |ws: &Workspace| Snapshot {
+        warnings: ws
+            .patches
+            .iter()
+            .flat_map(|p| {
+                [
+                    "patch_device_unusable",
+                    "patch_routing_beyond_device",
+                    "mixer_patches_exhausted",
+                ]
+                .map(|code| worst_notice(code, Some(p.id), true))
+            })
+            .collect(),
+        workspace: ws.clone(),
+        ..snapshot()
+    };
+    let sent = snapshot_len(with_notices(&full)) - snapshot_len(with_notices(&base));
+    let weight =
+        workspace_weight(&full, usize::MAX).unwrap() - workspace_weight(&base, usize::MAX).unwrap();
+    assert!(
+        sent <= weight,
+        "patches' notices {sent} bytes, weight {weight}"
+    );
+
+    let listed = MAX_NOTICES_OF_A_KIND + 1;
+    let mut warnings = Vec::new();
+    for code in [
+        "load_repair",
+        "damaged_media",
+        "preload_over_budget",
+        "preload_failed",
+    ] {
+        warnings.extend((0..listed).map(|_| worst_notice(code, None, false)));
+    }
+    for _ in 0..16 {
+        for code in [
+            "device_unrecoverable",
+            "device_lost",
+            "device_stalled",
+            "audio_dropouts",
+            "outputs_dropped",
+        ] {
+            warnings.push(worst_notice(code, None, true));
+        }
+        warnings
+            .extend((0..MAX_DEVICE_OUTPUTS + 2).map(|_| worst_notice("audio_fault", None, false)));
+        warnings.push(worst_notice("media_volume_not_responding", None, false));
+    }
+    for code in [
+        "device_list_stuck",
+        "media_watch_stopped",
+        "disk_behind",
+        "realtime_allocation",
+        "recovery_untitled",
+    ] {
+        warnings.push(worst_notice(code, None, false));
+    }
+    let mut empty = snapshot();
+    empty.workspace = workspace(Vec::new());
+    empty.document.path = Some("p".repeat(32 * 1024));
+    empty.warnings = warnings;
+    let sent = snapshot_len(empty);
+    assert!(
+        sent <= SNAPSHOT_RESERVE,
+        "the workspace's notices {sent} bytes, the reserve {SNAPSHOT_RESERVE}"
+    );
+}
+
+/// Text sent within its limit is whole; longer, it is cut at a character, ends with an
+/// ellipsis and, written as JSON, still takes at most the limit (escapes counted).
+#[test]
+fn text_past_its_limit_is_cut_to_it_as_json() {
+    assert_eq!(cut_text("Interface", 9), "Interface");
+    for text in [
+        "a".repeat(300),
+        "é".repeat(300),
+        "\"".repeat(300),
+        worst_text(300),
+    ] {
+        let cut = cut_text(&text, 100);
+        assert!(cut.ends_with('\u{2026}'), "{cut:?}");
+        let json = serde_json::to_string(&cut).unwrap().len() - 2;
+        assert!((95..=100).contains(&json), "{json} bytes: {cut:?}");
+        assert!(text.starts_with(cut.trim_end_matches('\u{2026}')));
+    }
+}

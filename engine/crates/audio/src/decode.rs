@@ -359,7 +359,7 @@ pub struct MovieSound {
 }
 
 /// Most sound tracks of one movie that are probed; a real file has one or a few.
-pub const MAX_MOVIE_SOUND_TRACKS: usize = 16;
+pub const MAX_MOVIE_SOUND_TRACKS: usize = openlab_core::protocol::MAX_AUDIO_TRACKS;
 
 /// Probes every sound track of the movie at `path` (at most [`MAX_MOVIE_SOUND_TRACKS`]), in
 /// file order; empty for a movie without sound. Blocking: call from an I/O thread. Fails only

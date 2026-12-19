@@ -64,7 +64,7 @@ use crate::persist::{
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
-const MAX_LOAD_NOTICES: usize = 50;
+const MAX_LOAD_NOTICES: usize = openlab_core::MAX_NOTICES_OF_A_KIND;
 /// Document workers abandoned while stuck in a read, at most; beyond this, requests that need
 /// to read a file are refused until one of them comes back (each stuck thread is a leaked
 /// thread, like a stuck probe worker).

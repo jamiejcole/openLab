@@ -1620,26 +1620,12 @@ fn refused(id: openlab_core::protocol::RequestId, e: &CommandError) -> ServerMes
 }
 
 fn notice(code: &str, message: String, cue: Option<CueId>) -> WireWarning {
-    WireWarning::Notice {
-        patch: None,
-        code: code.to_owned(),
-        message,
-        cue,
-        device: None,
-        count: None,
-    }
+    WireWarning::notice(code, &message, cue)
 }
 
 /// A notice about the audio device named `device`.
 fn device_notice(code: &str, message: String, device: &str) -> WireWarning {
-    WireWarning::Notice {
-        patch: None,
-        code: code.to_owned(),
-        message,
-        cue: None,
-        device: Some(device.to_owned()),
-        count: None,
-    }
+    WireWarning::device_notice(code, &message, device)
 }
 
 fn request_name(r: &Request) -> &'static str {

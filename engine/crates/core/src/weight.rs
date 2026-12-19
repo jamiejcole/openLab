@@ -7,8 +7,10 @@
 //! over it is refused and changes nothing ([`crate::History::execute_within`]).
 //!
 //! The weight is the workspace as compact JSON, plus room for what a snapshot says about each
-//! cue and list beside it ([`WEIGHT_PER_CUE`], [`WEIGHT_PER_LIST`]). A problem naming a cue's
-//! media carries a copy of its reference, so each reference is counted twice. A [`Weight`]
+//! cue, patch and list beside it, at its longest ([`cue_room`], [`WEIGHT_PER_PATCH`],
+//! [`WEIGHT_PER_LIST`]): the text it says is cut at its source ([`MAX_PROBLEM_TEXT`],
+//! [`MAX_NOTICE_TEXT`]) so that room is a bound, and a core test fills every runtime table at
+//! its longest for every kind of cue to prove it. A [`Weight`]
 //! keeps an upper bound per document, raised by what each edit adds, so an edit costs what it
 //! touches; the whole workspace is counted again only when the bound passes the limit.
 
@@ -19,22 +21,41 @@ use serde::Serialize;
 
 use crate::changes::{Footprint, Touched};
 use crate::command::CommandError;
-use crate::cue::Cue;
+use crate::cue::{Cue, CueKind};
 use crate::model::{CueId, CueList, Workspace};
-use crate::protocol::MAX_SERVER_FRAME_BYTES;
+use crate::protocol::{MAX_NOTICE_TEXT, MAX_PROBLEM_TEXT, MAX_SERVER_FRAME_BYTES};
 use crate::tree::descendants;
 
-/// Room a snapshot gives what does not grow with the cues: the document state, the warnings,
-/// problem reasons and the envelope.
-const SNAPSHOT_RESERVE: usize = 2 * 1024 * 1024;
+/// Room a snapshot gives what does not grow with the cues and patches: the document state, the
+/// envelope and the notices about the workspace as a whole. Their count is bounded (at most
+/// [`MAX_NOTICES_OF_A_KIND`] about media files and about the show file's repairs, one about
+/// each stage, volume and output device of the machine and its faults), and each is at most
+/// [`MAX_NOTICE_TEXT`] of message and device name.
+pub const SNAPSHOT_RESERVE: usize = 2 * 1024 * 1024;
 
 /// The most a workspace may weigh: the snapshot carrying it fits in one server frame.
 pub const MAX_WORKSPACE_WEIGHT: usize = MAX_SERVER_FRAME_BYTES - SNAPSHOT_RESERVE;
 
-/// Room for one cue's entries in a snapshot beside the workspace: its state and broken reason,
-/// its problems (but their copy of its media reference, counted apart, and their reasons),
-/// preview, played, playlist mark, group warning and media length, all at once.
+/// Most notices of one kind about media files (damaged, too large to preload, failed to
+/// preload) or about the show file's repairs that a workspace lists; one more says how many
+/// others there are.
+pub const MAX_NOTICES_OF_A_KIND: usize = 50;
+
+/// Room for any cue's entries in a snapshot beside the workspace: its state and broken reason,
+/// preview, played, playlist mark and group warning, every problem it can have at once but for
+/// their text and media reference (counted apart, [`cue_room`]), and an Audio cue's media
+/// lengths and format.
 pub const WEIGHT_PER_CUE: usize = 512;
+
+/// More room for a Video cue: its media lengths with all of its movie's sound tracks
+/// ([`crate::protocol::MAX_AUDIO_TRACKS`]), its picture's probe report and its missing-track
+/// notice.
+const WEIGHT_PER_VIDEO: usize = 2048;
+
+/// Room for an output patch's notices (its device missing, unusable or short of channels, its
+/// routing past the device, no mixer patch left for it), each with a message and a device name
+/// at most [`MAX_NOTICE_TEXT`].
+pub const WEIGHT_PER_PATCH: usize = 3 * (2 * MAX_NOTICE_TEXT + 256);
 
 /// Room for a cue list's playhead entry in a snapshot.
 pub const WEIGHT_PER_LIST: usize = 128;
@@ -85,12 +106,48 @@ fn compact(value: &impl Serialize) -> usize {
     json_len(value, false, usize::MAX).unwrap_or(usize::MAX)
 }
 
+/// What the snapshot adds for `cue` beside its JSON: [`WEIGHT_PER_CUE`], the more its kind
+/// needs, [`MAX_PROBLEM_TEXT`] for each reason or name its problems can carry at once, and the
+/// copy of its media reference its media problem carries. A disarmed cue's JSON is one byte
+/// longer (`false`), so an armed cue has that byte here: arming and disarming, which a show
+/// does without an edit, leave the weight as it is.
+fn cue_room(cue: &Cue) -> usize {
+    use CueKind as K;
+    let (more, texts) = match &cue.kind {
+        // A file's reason (unplayable, or its slices) and its patch's device.
+        K::Audio { .. } => (0, 2),
+        K::Video { .. } => (WEIGHT_PER_VIDEO, 2),
+        // Its destination's host and its message.
+        K::Network { .. } => (0, 2),
+        // A patch's device (a Fade aimed at a patch, a Timecode cue's patch), a MIDI device, a
+        // font.
+        K::Fade { .. } | K::Timecode { .. } | K::Midi { .. } | K::Text { .. } => (0, 1),
+        K::Group { .. }
+        | K::Start { .. }
+        | K::Stop { .. }
+        | K::Pause { .. }
+        | K::Load { .. }
+        | K::Reset { .. }
+        | K::Devamp { .. }
+        | K::GoTo { .. }
+        | K::Arm { .. }
+        | K::Disarm { .. }
+        | K::Target { .. }
+        | K::Wait { .. }
+        | K::Memo => (0, 0),
+    };
+    let media = cue.kind.media().map_or(0, compact);
+    WEIGHT_PER_CUE
+        .saturating_add(more)
+        .saturating_add(texts * MAX_PROBLEM_TEXT)
+        .saturating_add(media)
+        .saturating_add(usize::from(cue.armed))
+}
+
 /// What the snapshot adds for `cues` and their descendants beside their JSON.
 fn runtime_weight<'a>(cues: impl IntoIterator<Item = &'a Cue>) -> usize {
-    cues.into_iter().fold(0, |sum: usize, cue| {
-        let media = cue.kind.media().map_or(0, compact);
-        sum.saturating_add(WEIGHT_PER_CUE).saturating_add(media)
-    })
+    cues.into_iter()
+        .fold(0, |sum: usize, cue| sum.saturating_add(cue_room(cue)))
 }
 
 /// A cue with its descendants.
@@ -106,6 +163,7 @@ fn list_head_weight(list: &CueList) -> usize {
 /// The weight of `ws`, or `None` past `limit` (counting stops there).
 pub fn workspace_weight(ws: &Workspace, limit: usize) -> Option<usize> {
     let mut weight = json_len(ws, false, limit)?;
+    weight = weight.saturating_add(ws.patches.len().saturating_mul(WEIGHT_PER_PATCH));
     for list in &ws.cue_lists {
         weight = weight.saturating_add(WEIGHT_PER_LIST);
         weight = weight.saturating_add(runtime_weight(descendants(&list.cues)));
@@ -194,11 +252,6 @@ impl Weight {
     pub fn measure(&mut self, ws: &Workspace) {
         *self = Self::of(ws);
     }
-
-    /// A change of `n` cues' armed flags (not an undo step): `false` is one byte longer.
-    pub fn armed(&mut self, n: usize) {
-        self.bound = self.bound.saturating_add(n);
-    }
 }
 
 /// What the cues in `new` grew by from `old` (a cue absent from `old` is new).
@@ -245,7 +298,13 @@ fn touch(ws: &Workspace, fp: &Footprint) -> Touch {
         .iter()
         .filter(|l| fp.lists.changed.contains(&l.id))
         .fold(0usize, |sum, l| sum.saturating_add(list_head_weight(l)));
+    let patches = ws
+        .patches
+        .iter()
+        .filter(|p| fp.patches.changed.contains(&p.id))
+        .count();
     let items = items_of(&ws.patches, &fp.patches, |p| p.id)
+        .saturating_add(patches.saturating_mul(WEIGHT_PER_PATCH))
         .saturating_add(items_of(&ws.network_patches, &fp.network_patches, |p| p.id))
         .saturating_add(items_of(&ws.midi_patches, &fp.midi_patches, |p| p.id))
         .saturating_add(items_of(&ws.stages, &fp.stages, |s| s.id))
