@@ -98,14 +98,19 @@ final class CueToolbarView: NSView {
 
     private(set) var segmentedControls: [CueToolbarButtons] = []
     private let stack = NSStackView()
-    private var segmentWidth: CGFloat = 34
+    /// Each group's segment width as last set.
+    private var segmentWidths: [CGFloat] = []
 
-    /// The buttons shrink (down to `leastSegmentWidth`) when the row is narrower than they need, as it is
-    /// beside the sidebar at the least window width, so every button stays reachable. Where the regular
-    /// buttons cannot be that narrow (some macOS versions keep a wider floor of their own), the small and
-    /// then the mini buttons are used, whichever is the largest that fits.
-    static let mostSegmentWidth: CGFloat = 34
+    /// The buttons share the row as QLab's do, however wide it is: from the GO button's left edge to the
+    /// notes field's right (`inset` in from each end, as the GO area's row), `gap` between groups. Where it is narrower than they need, as beside the sidebar at the
+    /// least window width, they shrink down to `leastSegmentWidth` so every button stays reachable. Where
+    /// the regular buttons cannot be that narrow (some macOS versions keep a wider floor of their own), the
+    /// small and then the mini buttons are used, whichever is the largest that fits.
+    static let inset: CGFloat = 12
+    static let gap: CGFloat = 14
     static let leastSegmentWidth: CGFloat = 16
+    /// The width each segment is built and measured at, before the row is laid out.
+    static let builtSegmentWidth: CGFloat = 34
     /// The sizes tried in turn, largest first.
     static let sizes: [NSControl.ControlSize] = [.regular, .small, .mini]
 
@@ -120,28 +125,67 @@ final class CueToolbarView: NSView {
         func width(_ segment: CGFloat) -> CGFloat { bezel + CGFloat(segments) * max(segment, floor) }
     }
 
-    /// The size and segment width the groups take in `room` (the row less its insets), `spacing` apart:
-    /// the first size of `sizes` whose least widths fit, its segments as wide as fit up to
-    /// `mostSegmentWidth`; the last size at the least width when none fits.
+    /// The groups' width, `spacing` apart, with every segment as narrow as it draws.
+    static func leastTotal(_ groups: [Measure], spacing: CGFloat) -> CGFloat {
+        groups.reduce(spacing * CGFloat(max(0, groups.count - 1))) { $0 + $1.width(0) }
+    }
+
+    /// The size and each group's segment width in `room` (the row less its insets), `spacing` apart: the
+    /// first size of `sizes` whose least widths fit, its segments sharing the room. Where none fits, the
+    /// size whose least widths are narrowest (the larger of two alike, so the buttons never get smaller
+    /// for no room gained), at the least width (drawn at the floor); the row then clips what is left over.
     static func fit(room: CGFloat, spacing: CGFloat, sizes: [(NSControl.ControlSize, [Measure])])
-        -> (size: NSControl.ControlSize, segment: CGFloat)
+        -> (size: NSControl.ControlSize, segments: [CGFloat])
     {
-        for (size, groups) in sizes {
-            let total = { (w: CGFloat) in
-                groups.reduce(spacing * CGFloat(max(0, groups.count - 1))) { $0 + $1.width(w) }
-            }
-            var w = mostSegmentWidth
-            while w >= leastSegmentWidth {
-                if total(w) <= room { return (size, w) }
-                w -= 1
-            }
+        if let (size, groups) = sizes.first(where: { leastTotal($0.1, spacing: spacing) <= room }) {
+            return (size, share(room: room, spacing: spacing, groups: groups))
         }
-        return (sizes.last?.0 ?? .regular, leastSegmentWidth)
+        var best: (NSControl.ControlSize, [Measure])?
+        for entry in sizes {
+            if let b = best, leastTotal(entry.1, spacing: spacing) >= leastTotal(b.1, spacing: spacing) { continue }
+            best = entry
+        }
+        guard let (size, groups) = best else { return (.regular, []) }
+        return (size, groups.map { _ in leastSegmentWidth })
+    }
+
+    /// Each group's segment width when the groups, which fit at their least widths, fill `room`: every
+    /// segment alike where its floor allows, the groups' edges on whole points so the row ends at the room's
+    /// edge (AppKit rounds a control's width up to a whole point).
+    static func share(room: CGFloat, spacing: CGFloat, groups: [Measure]) -> [CGFloat] {
+        let content = room.rounded(.down) - spacing * CGFloat(max(0, groups.count - 1))
+        // The common segment width: groups whose floor is wider are held at it and the rest share what is left.
+        var held = Set<Int>()
+        var common = leastSegmentWidth
+        while true {
+            let free = groups.indices.filter { !held.contains($0) }
+            let used = groups.indices.reduce(CGFloat(0)) {
+                $0 + (held.contains($1) ? groups[$1].width(0) : groups[$1].bezel)
+            }
+            let count = free.reduce(0) { $0 + groups[$1].segments }
+            guard count > 0 else { break }
+            common = max(leastSegmentWidth, (content - used) / CGFloat(count))
+            let floored = free.filter { groups[$0].floor > common }
+            if floored.isEmpty { break }
+            held.formUnion(floored)
+        }
+        var edge: CGFloat = 0
+        var placed: CGFloat = 0
+        return groups.map { group in
+            edge += group.width(common)
+            let whole = edge.rounded() - placed
+            placed += whole
+            // A hair under the whole width, so a sum of thirds that lands a rounding error over it is not
+            // rounded up to the next point.
+            // A width asked under the floor is drawn at the floor, which the share has counted.
+            let segment = (whole - group.bezel - 0.001) / CGFloat(max(1, group.segments))
+            return max(segment, leastSegmentWidth)
+        }
     }
 
     /// Each size's measures, taken once from controls built as the row's are but kept out of it, so a
     /// measure never changes the row (which would lay it out again).
-    private lazy var measures: [(NSControl.ControlSize, [Measure])] = Self.sizes.map { size in
+    private(set) lazy var measures: [(NSControl.ControlSize, [Measure])] = Self.sizes.map { size in
         (
             size,
             Self.groups.map { group in
@@ -151,7 +195,7 @@ final class CueToolbarView: NSView {
                 let wide = probe.fittingSize.width
                 for i in 0..<group.count { probe.setWidth(Self.leastSegmentWidth, forSegment: i) }
                 let narrow = probe.fittingSize.width
-                let bezel = max(0, wide - n * Self.mostSegmentWidth)
+                let bezel = max(0, wide - n * Self.builtSegmentWidth)
                 return Measure(
                     segments: group.count, bezel: bezel,
                     floor: max(Self.leastSegmentWidth, (narrow - bezel) / n))
@@ -161,12 +205,13 @@ final class CueToolbarView: NSView {
 
     override func layout() {
         if !segmentedControls.isEmpty {
-            let (size, fit) = Self.fit(room: bounds.width - 24, spacing: stack.spacing, sizes: measures)
+            let (size, widths) = Self.fit(
+                room: bounds.width - 2 * Self.inset, spacing: stack.spacing, sizes: measures)
             for control in segmentedControls where control.controlSize != size { control.controlSize = size }
-            if fit != segmentWidth {
-                segmentWidth = fit
-                for control in segmentedControls {
-                    for i in 0..<control.segmentCount { control.setWidth(fit, forSegment: i) }
+            if widths != segmentWidths {
+                segmentWidths = widths
+                for (control, width) in zip(segmentedControls, widths) {
+                    for i in 0..<control.segmentCount { control.setWidth(width, forSegment: i) }
                 }
             }
         }
@@ -174,7 +219,7 @@ final class CueToolbarView: NSView {
     }
 
     /// Gives `control` the row's look for `group` at `size`: rounded segments, the group's icons, each
-    /// segment `mostSegmentWidth` wide.
+    /// segment `builtSegmentWidth` wide.
     private static func style(
         _ control: NSSegmentedControl, group: [(icon: Icon, key: String)], size: NSControl.ControlSize
     ) {
@@ -183,7 +228,7 @@ final class CueToolbarView: NSView {
         control.segmentCount = group.count
         for (i, entry) in group.enumerated() {
             control.setImage(entry.icon.image(loc(entry.key), compact: true), forSegment: i)
-            control.setWidth(mostSegmentWidth, forSegment: i)
+            control.setWidth(builtSegmentWidth, forSegment: i)
         }
     }
     var onAdd: ((NewCueKind) -> Void)?
@@ -214,7 +259,7 @@ final class CueToolbarView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         setAX(AX.cueToolbar)
-        stack.spacing = 10
+        stack.spacing = Self.gap
         for group in Self.groups {
             let control = CueToolbarButtons()
             let groupIndex = segmentedControls.count
@@ -243,7 +288,7 @@ final class CueToolbarView: NSView {
         clipsToBounds = true
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])

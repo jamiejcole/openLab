@@ -970,23 +970,54 @@ final class MainWindowTests: XCTestCase {
         XCTAssertTrue(barShown((1...12).map { "Line \($0)" }.joined(separator: "\n")), "long notes overflow")
     }
 
-    /// Flow: the cue toolbar's buttons stand in clusters (one control per group) with a gap between clusters, at
-    /// the default and the least window width.
+    /// Flow: the cue toolbar's buttons stand in clusters (one control per group) with a gap between clusters, and
+    /// the row runs from the GO button's left edge to the notes field's right edge (so beside an open sidebar it
+    /// ends before the sidebar), its buttons growing to share it, at the least, the default and a wide width.
     func testTheCueToolbarButtonsStandInClustersWithGapsBetween() async throws {
         let (wc, _) = try await demoController()
         let window = try XCTUnwrap(wc.window)
         window.orderFront(nil)
         defer { window.close() }
         let bar = wc.cueToolbar
-        XCTAssertEqual(bar.segmentedControls.count, CueToolbarView.groups.count)
-        XCTAssertGreaterThan(bar.segmentedControls.count, 3)
-        for width in [window.minSize.width, 1200] as [CGFloat] {
-            window.setContentSize(NSSize(width: width, height: 800))
-            window.contentView?.layoutSubtreeIfNeeded()
-            for (left, right) in zip(bar.segmentedControls, bar.segmentedControls.dropFirst()) {
-                let gap = right.frame.minX - left.frame.maxX
-                XCTAssertGreaterThanOrEqual(gap, 8, "\(width) pt: a gap between clusters")
+        let controls = bar.segmentedControls
+        XCTAssertEqual(controls.count, CueToolbarView.groups.count)
+        XCTAssertGreaterThan(controls.count, 3)
+        func inWindow(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        func segments() -> [CGFloat] {
+            controls.flatMap { c in (0..<c.segmentCount).map { c.width(forSegment: $0) } }
+        }
+        for sidebar in [false, true] {
+            wc.setVisible(.sidebar, sidebar)
+            var wide: [CGFloat] = []
+            for width in [window.minSize.width, 1200, 1880] as [CGFloat] {
+                let what = "\(width) pt, sidebar \(sidebar ? "open" : "closed")"
+                window.setContentSize(NSSize(width: width, height: 800))
+                for _ in 0..<3 { window.layoutIfNeeded() }
+                for (left, right) in zip(controls, controls.dropFirst()) {
+                    XCTAssertEqual(
+                        right.frame.minX - left.frame.maxX, CueToolbarView.gap, accuracy: 0.01, "\(what): the gap")
+                }
+                let first = inWindow(try XCTUnwrap(controls.first))
+                let last = inWindow(try XCTUnwrap(controls.last))
+                XCTAssertEqual(
+                    first.minX, inWindow(wc.masthead.goButton).minX, accuracy: 0.5, "\(what): from GO's left edge")
+                XCTAssertEqual(
+                    last.maxX, inWindow(wc.masthead.notesScroll).maxX, accuracy: 0.5,
+                    "\(what): to the notes field's right edge")
+                if sidebar {
+                    XCTAssertLessThanOrEqual(
+                        last.maxX, inWindow(wc.sidebar.view).minX - CueToolbarView.inset + 0.5,
+                        "\(what): the row ends before the sidebar")
+                }
+                let shown = segments()
+                XCTAssertLessThanOrEqual(
+                    (shown.max() ?? 0) - (shown.min() ?? 0), 1, "\(what): the buttons share the row alike \(shown)")
+                XCTAssertGreaterThanOrEqual(shown.min() ?? 0, CueToolbarView.leastSegmentWidth, what)
+                wide = shown
             }
+            XCTAssertGreaterThan(
+                wide.min() ?? 0, CueToolbarView.builtSegmentWidth + 20,
+                "a wide row: the buttons grow to fill it \(wide)")
         }
     }
 
@@ -1001,15 +1032,18 @@ final class MainWindowTests: XCTestCase {
         window.contentView = toolbar
         toolbar.layoutSubtreeIfNeeded()
         let controls = toolbar.segmentedControls
-        let bezels = controls.reduce(CGFloat(0)) { $0 + $1.fittingSize.width - CGFloat($1.segmentCount) * 34 }
+        // In the toolbar's own coordinates: a control's frame is in the stack's, inset from the row's edge.
+        let right = { (control: NSView) in toolbar.convert(control.bounds, from: control).maxX }
+        let regular = try XCTUnwrap(toolbar.measures.first?.1)
+        let bezels = regular.reduce(CGFloat(0)) { $0 + $1.bezel }
         let segments = controls.reduce(0) { $0 + $1.segmentCount }
-        let insets: CGFloat = 24  // 12 pt before the first group and as much after the last
-        let gaps: CGFloat = 10 * CGFloat(controls.count - 1)
-        let row = insets + bezels + gaps + CGFloat(segments) * 17
+        let gaps = CueToolbarView.gap * CGFloat(controls.count - 1)
+        let row = 2 * CueToolbarView.inset + bezels + gaps + CGFloat(segments) * 17
         window.setContentSize(NSSize(width: row, height: 40))
         toolbar.layoutSubtreeIfNeeded()
         for control in controls {
-            XCTAssertLessThanOrEqual(control.frame.maxX, row, "the group ends inside the row")
+            XCTAssertLessThanOrEqual(
+                right(control), row - CueToolbarView.inset + 0.01, "the group ends inside the row")
             for i in 0..<control.segmentCount {
                 XCTAssertGreaterThanOrEqual(control.width(forSegment: i), CueToolbarView.leastSegmentWidth)
             }
@@ -1017,8 +1051,8 @@ final class MainWindowTests: XCTestCase {
     }
 
     /// Regular buttons that keep a floor wider than the least width (as on macOS 27, where the toolbar ran
-    /// past its row beside the sidebar): the row takes the largest size whose buttons fit, and the mini
-    /// ones at the least width when none does.
+    /// past its row beside the sidebar): the row takes the largest size whose buttons fit, sharing the room;
+    /// when none does, the size whose least widths are narrowest, the larger of two alike.
     func testTheCueToolbarTakesSmallerButtonsWhereTheRegularOnesKeepAWiderFloor() {
         let groups = CueToolbarView.groups.map(\.count)
         func sized(bezel: CGFloat, floor: CGFloat) -> [CueToolbarView.Measure] {
@@ -1029,25 +1063,61 @@ final class MainWindowTests: XCTestCase {
             (.mini, sized(bezel: 0, floor: 16)),
         ]
         let segments = CGFloat(groups.reduce(0, +))
-        let gaps = 10 * CGFloat(groups.count - 1)
-        let wide = CueToolbarView.fit(room: 34 * segments + gaps, spacing: 10, sizes: sizes)
+        let gaps = 14 * CGFloat(groups.count - 1)
+        func fit(_ room: CGFloat, _ sizes: [(NSControl.ControlSize, [CueToolbarView.Measure])] = sizes) -> (
+            size: NSControl.ControlSize, segments: [CGFloat]
+        ) { CueToolbarView.fit(room: room, spacing: 14, sizes: sizes) }
+        /// The width the groups draw at: each control rounds its width up to a whole point.
+        func drawn(_ fit: (size: NSControl.ControlSize, segments: [CGFloat]), _ measures: [CueToolbarView.Measure])
+            -> CGFloat
+        {
+            zip(measures, fit.segments).reduce(gaps) { $0 + $1.0.width($1.1).rounded(.up) }
+        }
+        let wide = fit(60 * segments + gaps)
         XCTAssertEqual(wide.size, .regular)
-        XCTAssertEqual(wide.segment, 34)
-        let regular = CueToolbarView.fit(room: 24 * segments + gaps, spacing: 10, sizes: sizes)
+        for w in wide.segments { XCTAssertEqual(w, 60, accuracy: 0.01, "a wide row: the buttons grow to share it") }
+        let regular = fit(24 * segments + gaps)
         XCTAssertEqual(regular.size, .regular, "the regular buttons at their floor still fit")
-        let small = CueToolbarView.fit(room: 24 * segments + gaps - 1, spacing: 10, sizes: sizes)
+        let small = fit(24 * segments + gaps - 1)
         XCTAssertEqual(small.size, .small)
-        XCTAssertEqual(small.segment, 23, "the small buttons as wide as fit")
-        let mini = CueToolbarView.fit(room: 17 * segments + gaps, spacing: 10, sizes: sizes)
+        XCTAssertEqual(drawn(small, sizes[1].1), 24 * segments + gaps - 1, "the small buttons fill the row")
+        let mini = fit(17 * segments + gaps)
         XCTAssertEqual(mini.size, .mini)
-        XCTAssertEqual(mini.segment, 17)
-        let none = CueToolbarView.fit(room: 100, spacing: 10, sizes: sizes)
-        XCTAssertEqual(none.size, .mini)
-        XCTAssertEqual(none.segment, CueToolbarView.leastSegmentWidth)
+        for w in mini.segments { XCTAssertEqual(w, 17, accuracy: 0.01) }
+        let none = fit(100)
+        XCTAssertEqual(none.size, .mini, "nothing fits: the narrowest")
+        XCTAssertEqual(none.segments, groups.map { _ in CueToolbarView.leastSegmentWidth })
+        // Every size as narrow as the others (macOS 26): too narrow a row keeps the regular buttons, never
+        // smaller ones for no room gained; of two alike and narrower, the larger.
+        let alike: [(NSControl.ControlSize, [CueToolbarView.Measure])] = [
+            (.regular, sized(bezel: 0, floor: 16)), (.small, sized(bezel: 0, floor: 16)),
+            (.mini, sized(bezel: 0, floor: 16)),
+        ]
+        XCTAssertEqual(fit(100, alike).size, .regular)
+        let two: [(NSControl.ControlSize, [CueToolbarView.Measure])] = [
+            (.regular, sized(bezel: 0, floor: 20)), (.small, sized(bezel: 0, floor: 16)),
+            (.mini, sized(bezel: 0, floor: 16)),
+        ]
+        XCTAssertEqual(fit(100, two).size, .small)
+        // macOS 26's bezels (a point between segments) and a row of no whole width of buttons: the groups end
+        // on whole points, the last at the row's edge, every button within a point of the others.
+        let bezelled = groups.map { CueToolbarView.Measure(segments: $0, bezel: CGFloat($0 - 1), floor: 16) }
+        for room in [1000.5, 1003, 1601, 1844] as [CGFloat] {
+            let shared = fit(room, [(.regular, bezelled)])
+            XCTAssertEqual(drawn(shared, bezelled), room.rounded(.down), "\(room): the row filled")
+            XCTAssertLessThanOrEqual((shared.segments.max() ?? 0) - (shared.segments.min() ?? 0), 1, "\(room)")
+        }
+        // A group whose floor is wider than the share keeps it; the others share what is left.
+        var floored = bezelled
+        floored[0].floor = 40
+        let held = fit(20 * segments + gaps + 30, [(.regular, floored)])
+        XCTAssertEqual(drawn(held, floored), 20 * segments + gaps + 30, "the row filled with one held")
+        XCTAssertEqual(held.segments.first ?? 0, 40, accuracy: 0.01, "the held group at its floor")
     }
 
-    /// A row too narrow for the regular buttons at the least width (a sidebar dragged wide): the buttons
-    /// get smaller where that fits, and nothing of the row is drawn past its edge.
+    /// A row too narrow for the buttons at the least width (a sidebar dragged wide): at exactly their least
+    /// width every group ends inside it; a point narrower, the buttons keep the size whose least widths are
+    /// narrowest (the larger of two alike) and the overflow is cut at the row's edge.
     func testACueToolbarRowNarrowerThanTheRegularButtonsKeepsEveryGroupInsideIt() throws {
         let toolbar = CueToolbarView(frame: NSRect(x: 0, y: 0, width: 2000, height: 40))
         let window = NSWindow(
@@ -1057,15 +1127,28 @@ final class MainWindowTests: XCTestCase {
         window.contentView = toolbar
         toolbar.layoutSubtreeIfNeeded()
         let controls = toolbar.segmentedControls
-        let least = controls.reduce(CGFloat(0)) { $0 + $1.fittingSize.width - CGFloat($1.segmentCount) * 18 }
-        let row = 24 + 10 * CGFloat(controls.count - 1) + least - 1
+        // In the toolbar's own coordinates: a control's frame is in the stack's, inset from the row's edge.
+        let right = { (control: NSView) in toolbar.convert(control.bounds, from: control).maxX }
+        let leasts = toolbar.measures.map { CueToolbarView.leastTotal($0.1, spacing: CueToolbarView.gap) }
+        let least = try XCTUnwrap(leasts.min())
+        let narrowest = toolbar.measures[try XCTUnwrap(leasts.firstIndex(of: least))].0
+        let edge = { (row: CGFloat) in row - CueToolbarView.inset }
+        let row = 2 * CueToolbarView.inset + least
         window.setContentSize(NSSize(width: row, height: 40))
+        toolbar.layoutSubtreeIfNeeded()
+        for control in controls {
+            XCTAssertEqual(control.controlSize, narrowest, "the largest size that fits")
+            XCTAssertLessThanOrEqual(right(control), edge(row) + 0.01, "the group ends inside the row")
+        }
+        XCTAssertEqual(controls.last.map(right) ?? 0, edge(row), accuracy: 0.01, "the last group ends at its edge")
+        window.setContentSize(NSSize(width: row - 1, height: 40))
         toolbar.layoutSubtreeIfNeeded()
         XCTAssertTrue(toolbar.clipsToBounds, "an overflow is cut at the row, never drawn over the sidebar")
         for control in controls {
-            XCTAssertNotEqual(control.controlSize, .regular, "the regular buttons do not fit")
-            XCTAssertLessThanOrEqual(control.frame.maxX, row - 12 + 0.5, "the group ends inside the row")
+            XCTAssertEqual(control.controlSize, narrowest, "no size fits: the narrowest, never smaller for nothing")
         }
+        XCTAssertEqual(
+            controls.last.map(right) ?? 0, edge(row - 1) + 1, accuracy: 0.01, "only the point missing is cut")
     }
 
     func testStandbyIsOneLineNumberDotName() async throws {
