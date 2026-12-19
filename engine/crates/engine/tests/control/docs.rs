@@ -4675,6 +4675,128 @@ fn a_refused_keystroke_keeps_the_gesture_and_undo_and_redo_stay_within_the_limit
     assert!(snapshot_sendable(&r.s));
 }
 
+fn weight_of(ws: &Workspace) -> usize {
+    openlab_core::workspace_weight(ws, usize::MAX).unwrap()
+}
+
+/// Memos of notes added to `ws` until it weighs `MAX_WORKSPACE_WEIGHT - room` to the byte, the
+/// last of them (id 900_000) with notes to spare.
+fn fill_to_within(ws: &mut Workspace, room: usize) {
+    let target = openlab_core::MAX_WORKSPACE_WEIGHT - room;
+    let memo = |n: u128, kib: usize| {
+        let mut c = cue(n, CueKind::Memo);
+        c.notes = "n".repeat(kib * 1024);
+        c
+    };
+    let empty = weight_of(ws);
+    ws.cue_lists[0].cues.push(memo(800_000, 60));
+    let each = weight_of(ws) - empty;
+    let more = (target - weight_of(ws)).saturating_sub(64 * 1024) / each;
+    ws.cue_lists[0]
+        .cues
+        .extend((1..=more as u128).map(|n| memo(800_000 + n, 60)));
+    ws.cue_lists[0].cues.push(memo(900_000, 0));
+    let short = target - weight_of(ws);
+    ws.cue_lists[0].cues.last_mut().unwrap().notes = "n".repeat(short);
+    assert_eq!(weight_of(ws), target);
+}
+
+/// 200 Audio cues on `sfx/hit.wav` in a fresh folder A, and how much the workspace grows when a
+/// Save As into another folder re-spells their references (to the file's whole path).
+fn relative_audio_cues() -> (tempfile::TempDir, Workspace, usize) {
+    let a = tempfile::tempdir().unwrap();
+    fs::create_dir_all(a.path().join("sfx")).unwrap();
+    let sound = a.path().join("sfx").join("hit.wav");
+    fs::copy(wav(&dc(800, 0.5)), &sound).unwrap();
+    let mut ws = workspace((1..=200).map(|n| audio(n, &sound, 0)).collect());
+    ws.settings.copy_media_on_add = false;
+    let mut respelled = ws.clone();
+    let whole = sound.to_string_lossy().replace('\\', "/");
+    for (relative, whole_path) in [(&mut ws, "sfx/hit.wav"), (&mut respelled, whole.as_str())] {
+        for c in &mut relative.cue_lists[0].cues {
+            if let CueKind::Audio { media, .. } = &mut c.kind {
+                *media = Some(MediaRef::new(whole_path));
+            }
+        }
+    }
+    let grows = weight_of(&respelled) - weight_of(&ws);
+    (a, ws, grows)
+}
+
+/// A show near the limit whose relative media references, re-spelled for a Save As into another
+/// folder, would take it past: the Save As fails with the reason and writes nothing there; the
+/// show stays where it was, its file and its references as they were, and its snapshot reaches
+/// the app.
+#[test]
+fn a_save_as_that_would_pass_the_limit_fails_and_leaves_the_show_where_it_was() {
+    let (a, mut ws, grows) = relative_audio_cues();
+    fill_to_within(&mut ws, grows / 2);
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let before = fs::read(&a_show).unwrap();
+    let mut r = rig_with(ws, Some(a_show.clone()), None);
+    r.s.settle_media();
+    let b = tempfile::tempdir().unwrap();
+    let b_show = b.path().join("copy.openlab");
+    let replies = request(
+        &mut r.s,
+        Request::SaveAs {
+            path: b_show.to_string_lossy().into_owned(),
+        },
+    );
+    match outcome(&replies) {
+        Outcome::Error(e) => assert!(
+            e.message.contains("too large to send to the app"),
+            "{}",
+            e.message
+        ),
+        Outcome::Ok(_) => panic!(
+            "saved: {:?}",
+            load_show(&fs::read_to_string(&b_show).unwrap()).err()
+        ),
+    }
+    assert!(!b_show.exists(), "a file was written in the new folder");
+    assert_eq!(fs::read(&a_show).unwrap(), before, "the show's own file");
+    let doc = r.s.control().doc_ids()[0];
+    let view = r.s.control().doc(doc).unwrap();
+    assert_eq!(view.show_path(), Some(a_show.as_path()));
+    assert_eq!(media_of(view.workspace(), 1), "sfx/hit.wav");
+    assert!(snapshot_sendable(&r.s));
+}
+
+/// The same Save As fits as it began, but an edit made while it is written leaves no room for
+/// the re-spelling: the file is saved, the live references are not re-spelled (an error says
+/// why, and the cues show their files missing from the new folder), and the show stays one the
+/// app can connect to.
+#[test]
+fn a_re_spelling_that_would_pass_the_limit_after_an_edit_during_a_save_as_is_refused() {
+    let (a, mut ws, grows) = relative_audio_cues();
+    fill_to_within(&mut ws, grows + 3000);
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let mut r = rig_with(ws, Some(a_show), None);
+    r.s.settle_media();
+    r.s.take_outbound();
+    let b = tempfile::tempdir().unwrap();
+    let b_show = b.path().join("copy.openlab");
+    let mut replies = start_save_as(&mut r.s, &b_show);
+    command_result(&mut r.s, set_notes(900_000, "e".repeat(grows + 1000)), None).unwrap();
+    r.s.settle_docs();
+    let answers: Vec<ServerMessage> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+    ok_result(&answers);
+    assert!(load_show(&fs::read_to_string(&b_show).unwrap()).is_ok());
+    let out = r.s.take_outbound();
+    assert!(
+        error_logs(&out).iter().any(|l| l.contains("too large")),
+        "{:?}",
+        error_logs(&out)
+    );
+    let ws = r.s.control().workspace();
+    assert_eq!(media_of(ws, 1), "sfx/hit.wav");
+    assert!(openlab_core::workspace_weight(ws, openlab_core::MAX_WORKSPACE_WEIGHT).is_some());
+    assert!(snapshot_sendable(&r.s));
+}
+
 fn undo_redo(s: &mut OfflineShow, undo: bool) {
     let id = s.request_id();
     let message = if undo {

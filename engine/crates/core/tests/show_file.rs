@@ -2841,3 +2841,31 @@ fn a_show_mode_nested_too_deep_is_refused_without_a_crash() {
         assert!(!loaded.workspace.show_mode);
     }
 }
+
+/// A workspace too large for its snapshot to reach the app (560 memos of 60 KiB of notes,
+/// about 34 MiB, within the file limit) is refused by a save and an autosave as its open
+/// refuses it: no file is written that would then not open.
+#[test]
+fn a_save_never_writes_a_file_its_open_would_refuse() {
+    let mut ws = workspace((1..=560).map(|n| cue(n, CueKind::Memo)).collect());
+    for c in &mut ws.cue_lists[0].cues {
+        c.notes = "n".repeat(60 * 1024);
+    }
+    assert!(workspace_weight(&ws, MAX_WORKSPACE_WEIGHT).is_none());
+    for saved in [
+        save_show(&ws),
+        save_recovery(&ws, Some("/shows/Big.openlab")),
+    ] {
+        match saved {
+            Err(SaveError::WouldNotLoad(LoadError::TooLargeForApp { .. })) => {}
+            Err(other) => panic!("refused for {other}"),
+            Ok(text) => panic!(
+                "saved {} bytes; its open: {:?}",
+                text.len(),
+                load_show(&text).err()
+            ),
+        }
+    }
+    ws.cue_lists[0].cues.truncate(400);
+    assert!(load_show(&save_show(&ws).unwrap()).is_ok());
+}
