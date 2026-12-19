@@ -694,6 +694,25 @@ fn picture(s: &Screen) -> openlab_core::VideoGeometry {
 }
 
 #[test]
+fn the_layer_stepper_moves_the_picture_down_and_up_a_layer() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    assert_eq!(picture(&s).layer, openlab_core::MAX_CUE_LAYER);
+    assert_eq!(field(&s, "Layer"), strings::LAYER_TOP);
+    // At the top, up does nothing; down takes it one below, and the field says so.
+    press(&mut s, Role::Button, "Layer +");
+    s.settle();
+    assert_eq!(picture(&s).layer, openlab_core::MAX_CUE_LAYER);
+    press(&mut s, Role::Button, "Layer \u{2212}");
+    s.until("a layer down", |s| picture(s).layer == 999);
+    assert_eq!(field(&s, "Layer"), "999");
+    press(&mut s, Role::Button, "Layer +");
+    s.until("back on top", |s| picture(s).layer == 1000);
+    undo(&mut s);
+    assert_eq!(picture(&s).layer, 999);
+}
+
+#[test]
 fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Text", "I/O");
