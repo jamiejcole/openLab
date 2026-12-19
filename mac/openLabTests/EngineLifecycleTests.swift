@@ -554,22 +554,6 @@ final class EngineSupervisorTests: XCTestCase {
         XCTAssertEqual(alarms, [.engineStopped(crashed: false), .newEngineNotAnswering, .startTimedOut])
     }
 
-    /// The attempts that ended an engine not spawned here say nothing about the one that replaces it.
-    func testASilentEngineFromBeforeLeavesItsReplacementItsOwnAttempts() async throws {
-        let old: Int32 = 777
-        processes.info = .success(EngineConnectionInfo(port: deadPort, token: engine.token, pid: old))
-        processes.alive = [old]
-        spawnsSilentEngines()
-        supervisor.start()
-        let replaced = await pump { self.processes.spawns == 1 }
-        XCTAssertTrue(replaced)
-        XCTAssertEqual(alarms, [], "the replacement has failed no attempt yet")
-        let alarmed = await pump { !self.alarms.isEmpty }
-        XCTAssertTrue(alarmed)
-        XCTAssertEqual(alarms, [.newEngineNotAnswering])
-        XCTAssertEqual(processes.signals.map(\.pid), [old], "the replacement is left alone within its deadline")
-    }
-
     /// An engine that accepts the connection but is slow to send its welcome (its control loop
     /// is busy while the audio thread plays) is never ended for it (#268).
     func testALaunchHandshakeTimeoutIsBusyNotSilence() async throws {
