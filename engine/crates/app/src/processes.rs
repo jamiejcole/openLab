@@ -324,7 +324,13 @@ mod tests {
         let marker = running.join(format!("running-{pid}.json"));
         fs::write(&marker, "{}").unwrap();
         unopenable(&marker);
-        assert!(OpenOptions::new().read(true).write(true).open(&marker).is_err());
+        assert!(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&marker)
+                .is_err()
+        );
         let processes = SystemProcesses::new(EngineLaunch {
             program: dir.path().join("no-engine"),
             app_support: dir.path().to_path_buf(),
