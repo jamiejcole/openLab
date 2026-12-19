@@ -798,7 +798,7 @@ pub struct Device {
 }
 
 impl Device {
-    /// A primary (output 0) that has never opened and reads no list, with no outage due and no
+    /// A device (any output) that has never opened and reads no list, with no outage due and no
     /// spare layer: each start fills in what differs.
     fn down(
         jobs: Sender<Job>,
