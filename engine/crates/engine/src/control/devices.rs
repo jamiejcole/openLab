@@ -336,10 +336,9 @@ pub fn start_with_timeout(
     timeout: Duration,
 ) -> Result<Device, StartError> {
     let (jobs_tx, jobs) = crossbeam_channel::unbounded();
-    let (lists_tx, lists) = crossbeam_channel::unbounded::<()>();
     let (first_tx, first) = crossbeam_channel::bounded(1);
     let first_request = request.clone();
-    let mut lister = layer.lister();
+    let lister = layer.lister();
     let spare = layer.another();
     let list_inbox = inbox.clone();
     thread::Builder::new()
@@ -376,56 +375,24 @@ pub fn start_with_timeout(
             }));
         }
     };
-    thread::Builder::new()
-        .name("openlab-device-list".into())
-        .spawn(move || {
-            while lists.recv().is_ok() {
-                let listed = catch_unwind(AssertUnwindSafe(|| lister.list()))
-                    .unwrap_or_else(|_| Err(panicked("list")));
-                if list_inbox
-                    .send(Inbox::Device(0, DeviceAnswer::Listed(listed)))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .map_err(StartError::Thread)?;
+    let lists = spawn_lister(lister, list_inbox)?;
     let now = wall();
-    let sleep_clock = system_sleep_clock();
     // The stream is bound to the concrete device it opened (never the system default).
     let request = OpenRequest {
         device_id: Some(info.device_id.clone()),
         ..request
     };
+    let callbacks_at_list = info.monitor.callbacks();
+    let (sleep_clock, stream) = (system_sleep_clock(), Stream::Up);
+    let down = Device::down(jobs_tx, wall, sleep_clock, listed, request, stream, info);
     Ok(Device {
-        key: 0,
-        jobs: jobs_tx,
-        lists: Some(lists_tx),
+        lists: Some(lists),
         opened: true,
-        wide: false,
-        reconfiguring: false,
-        parked: false,
-        resuming: false,
-        wall,
-        in_flight: VecDeque::new(),
-        listing: None,
-        list_stuck: false,
-        listed,
         next_list: now + DEVICE_POLL,
-        missing_reads: 0,
-        callbacks_at_list: info.monitor.callbacks(),
-        stall: Stall::new(&info, now, sleep_clock()),
-        sleep_clock,
-        request,
-        stream: Stream::Up,
-        info,
+        callbacks_at_list,
         outage: None,
-        attempts: 0,
-        up_since: now,
-        stuck: None,
-        alloc_base: 0,
         spare: Some(spare),
+        ..down
     })
 }
 
@@ -443,31 +410,12 @@ pub fn start_waiting(
     wall: WallClock,
 ) -> Result<Device, StartError> {
     let (jobs_tx, jobs) = crossbeam_channel::unbounded();
-    let (lists_tx, lists) = crossbeam_channel::unbounded::<()>();
-    let mut lister = layer.lister();
+    let lists = spawn_lister(layer.lister(), inbox.clone())?;
     let spare = layer.another();
-    let list_inbox = inbox.clone();
     thread::Builder::new()
         .name("openlab-device".into())
         .spawn(move || worker(layer, &jobs, &inbox, None, 0))
         .map_err(StartError::Thread)?;
-    thread::Builder::new()
-        .name("openlab-device-list".into())
-        .spawn(move || {
-            while lists.recv().is_ok() {
-                let listed = catch_unwind(AssertUnwindSafe(|| lister.list()))
-                    .unwrap_or_else(|_| Err(panicked("list")));
-                if list_inbox
-                    .send(Inbox::Device(0, DeviceAnswer::Listed(listed)))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .map_err(StartError::Thread)?;
-    let now = wall();
-    let sleep_clock = system_sleep_clock();
     let info = StreamInfo {
         device_id: String::new(),
         name: String::new(),
@@ -477,37 +425,18 @@ pub fn start_waiting(
         sample_rate: 0,
         monitor: DeviceMonitor::idle(),
     };
+    let request = OpenRequest {
+        device_id: None,
+        buffer_frames,
+    };
+    let stream = Stream::Down(Box::new(mixer));
+    let sleep_clock = system_sleep_clock();
+    let down = Device::down(jobs_tx, wall, sleep_clock, listed, request, stream, info);
     Ok(Device {
-        key: 0,
-        jobs: jobs_tx,
-        lists: Some(lists_tx),
-        opened: false,
+        lists: Some(lists),
         wide: true,
-        reconfiguring: false,
-        parked: false,
-        resuming: false,
-        wall,
-        in_flight: VecDeque::new(),
-        listing: None,
-        list_stuck: false,
-        listed,
-        next_list: now,
-        missing_reads: 0,
-        callbacks_at_list: 0,
-        stall: Stall::new(&info, now, sleep_clock()),
-        sleep_clock,
-        request: OpenRequest {
-            device_id: None,
-            buffer_frames,
-        },
-        stream: Stream::Down(Box::new(mixer)),
-        info,
-        outage: Some(Outage { next_try: now }),
-        attempts: 0,
-        up_since: now,
-        stuck: None,
-        alloc_base: 0,
         spare: Some(spare),
+        ..down
     })
 }
 
@@ -536,7 +465,6 @@ fn spawn(
         .name("openlab-device".into())
         .spawn(move || worker(layer, &jobs, &inbox, None, key))
         .map_err(StartError::Thread)?;
-    let now = wall();
     let info = StreamInfo {
         device_id,
         name,
@@ -546,37 +474,36 @@ fn spawn(
         sample_rate: 0,
         monitor: DeviceMonitor::idle(),
     };
-    let mut device = Device {
-        key,
-        jobs: jobs_tx,
-        lists: None,
-        opened: false,
-        wide: false,
-        reconfiguring: false,
-        parked: false,
-        resuming: false,
-        wall,
-        in_flight: VecDeque::new(),
-        listing: None,
-        list_stuck: false,
-        listed,
-        next_list: now,
-        missing_reads: 0,
-        callbacks_at_list: 0,
-        stall: Stall::new(&info, now, sleep_clock()),
-        sleep_clock,
-        request,
-        stream: Stream::Down(Box::new(mixer)),
-        info,
-        outage: Some(Outage { next_try: now }),
-        attempts: 0,
-        up_since: now,
-        stuck: None,
-        alloc_base: 0,
-        spare: None,
-    };
+    let stream = Stream::Down(Box::new(mixer));
+    let down = Device::down(jobs_tx, wall, sleep_clock, listed, request, stream, info);
+    let mut device = Device { key, ..down };
     device.reopen();
     Ok(device)
+}
+
+/// The thread that reads the device list each time `lists` is sent to, answering for the
+/// primary (output 0); a panic in the lister is answered as a failed read.
+fn spawn_lister(
+    mut lister: Box<dyn DeviceLister>,
+    inbox: Sender<Inbox>,
+) -> Result<Sender<()>, StartError> {
+    let (lists_tx, lists) = crossbeam_channel::unbounded::<()>();
+    thread::Builder::new()
+        .name("openlab-device-list".into())
+        .spawn(move || {
+            while lists.recv().is_ok() {
+                let listed = catch_unwind(AssertUnwindSafe(|| lister.list()))
+                    .unwrap_or_else(|_| Err(panicked("list")));
+                if inbox
+                    .send(Inbox::Device(0, DeviceAnswer::Listed(listed)))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .map_err(StartError::Thread)?;
+    Ok(lists_tx)
 }
 
 fn panicked(what: &str) -> DeviceError {
@@ -871,6 +798,49 @@ pub struct Device {
 }
 
 impl Device {
+    /// A primary (output 0) that has never opened and reads no list, with no outage due and no
+    /// spare layer: each start fills in what differs.
+    fn down(
+        jobs: Sender<Job>,
+        wall: WallClock,
+        sleep_clock: SleepClock,
+        listed: Vec<ListedDevice>,
+        request: OpenRequest,
+        stream: Stream,
+        info: StreamInfo,
+    ) -> Device {
+        let now = wall();
+        Device {
+            key: 0,
+            jobs,
+            lists: None,
+            opened: false,
+            wide: false,
+            reconfiguring: false,
+            parked: false,
+            resuming: false,
+            wall,
+            in_flight: VecDeque::new(),
+            listing: None,
+            list_stuck: false,
+            listed,
+            next_list: now,
+            missing_reads: 0,
+            callbacks_at_list: 0,
+            stall: Stall::new(&info, now, sleep_clock()),
+            sleep_clock,
+            request,
+            stream,
+            info,
+            outage: Some(Outage { next_try: now }),
+            attempts: 0,
+            up_since: now,
+            stuck: None,
+            alloc_base: 0,
+            spare: None,
+        }
+    }
+
     /// The stream (or the last one, while down).
     pub fn info(&self) -> &StreamInfo {
         &self.info
