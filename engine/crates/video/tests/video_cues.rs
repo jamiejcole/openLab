@@ -12023,6 +12023,197 @@ fn a_new_workspace_with_no_display_routes_to_none_and_its_video_cue_plays_unseen
     assert!(problems(&s, 1).is_empty(), "not broken");
 }
 
+/// What a client is told route `route` is shown on: its display's id, if any.
+fn route_display_told(s: &mut OfflineShow, route: RouteId) -> Option<String> {
+    match ask(s, Request::ListRouteDisplays) {
+        Outcome::Ok(body) => match body.data {
+            Some(ResultData::RouteDisplays { routes, .. }) => routes
+                .into_iter()
+                .find(|e| e.route == route)
+                .and_then(|e| e.mapping)
+                .map(|m| m.display),
+            other => panic!("{other:?}"),
+        },
+        Outcome::Error(e) => panic!("{e:?}"),
+    }
+}
+
+/// An offline show with no workspace whose stage host on `displays` has not been sent `hello`
+/// (its link's writer held by `gate`), so it has listed no display yet: the first seconds after
+/// launch on a slow machine.
+fn show_before_displays(displays: &str, gate: &WriterGate) -> OfflineShow {
+    let mut c: ControlConfig = config_at(&workspace(vec![]), RATE, BLOCK);
+    slow_media_ok(&mut c);
+    gate.pause();
+    let mut host = test_stage_host_on(displays, &[]);
+    host.writer_gate = Some(gate.clone());
+    c.stage_host = Some(host);
+    let mut s = OfflineShow::empty(mixer_config_at(RATE, BLOCK), c).unwrap();
+    s.set_settle_timeout(SETTLE);
+    s
+}
+
+/// A Video cue of `file` on the first stage of the open workspace, added as cue 1.
+fn add_cue_on_first_stage(s: &mut OfflineShow, file: &Path) {
+    let ws = s.control().workspace().clone();
+    let mut cue = still_cue(1, file, None);
+    if let CueKind::Video { stage: on, .. } = &mut cue.kind {
+        *on = ws.stages.first().map(|st| st.id);
+    }
+    let added = edit(
+        s,
+        openlab_core::Command::AddCue {
+            at: openlab_core::Position {
+                list: ws.cue_lists[0].id,
+                parent: None,
+                index: 0,
+            },
+            cue,
+            auto_number: false,
+        },
+    );
+    assert!(matches!(added, Outcome::Ok(_)), "{added:?}");
+}
+
+/// A new workspace made before the stage host has listed its displays (seconds after launch on
+/// a slow machine) → once the list comes, Output 1 is on the main display, as a workspace made
+/// then would have it, with no undo step and the workspace unchanged; a Video cue on Stage 1
+/// shows there.
+#[test]
+fn a_new_workspace_made_before_the_displays_are_listed_shows_output_1_on_the_main_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let gate = WriterGate::default();
+    // V1 has the menu bar: the main display, though listed second.
+    let mut s = show_before_displays("V2:1280x720,V1:1920x1080*", &gate);
+    s.open_doc(openlab_engine::control::DocSource::New).unwrap();
+    assert!(s.control().displays().is_empty(), "made before the list");
+    let made = s.control().workspace().clone();
+    let [route] = made.routes.as_slice() else {
+        panic!("one route with no display listed: {:?}", made.routes)
+    };
+    assert_eq!(
+        s.control()
+            .machine_settings()
+            .route_display(made.id, route.id),
+        None
+    );
+    gate.resume();
+    assert!(s.wait_for(|c| c.displays().len() == 2));
+    s.settle_stages();
+    assert_eq!(route_display_told(&mut s, route.id).as_deref(), Some("V1"));
+    let kept = s
+        .control()
+        .machine_settings()
+        .route_display(made.id, route.id)
+        .cloned()
+        .expect("kept in this machine's settings");
+    assert_eq!((kept.width, kept.height), (1920, 1080));
+    assert_eq!(s.control().workspace(), &made, "the workspace is as made");
+    let document = s.control().snapshot().document;
+    assert!(!document.dirty && !document.can_undo, "{document:?}");
+    add_cue_on_first_stage(&mut s, &png);
+    s.settle_media();
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.3));
+    assert_eq!(display_shows(&mut s, "V1", &[RED_AT]), (Some(0), vec![RED]));
+    assert_eq!(
+        s.control().route_state(route.id),
+        Some(&RouteState::Shown {
+            display: "V1".into()
+        })
+    );
+    expect_state(&s, 1, CueState::Running, "plays on");
+}
+
+/// As above, the operator choosing no display for Output 1 before the list comes → it stays on
+/// no display. A second new workspace closed before the list is left alone too.
+#[test]
+fn a_route_set_to_no_display_before_the_displays_are_listed_stays_on_none() {
+    let gate = WriterGate::default();
+    let mut s = show_before_displays("V1:1920x1080", &gate);
+    s.open_doc(openlab_engine::control::DocSource::New).unwrap();
+    let made = s.control().workspace().clone();
+    let route = made.routes[0].id;
+    let id = s.request_id();
+    let answer = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetRouteDisplay {
+            route,
+            display: None,
+            partial: None,
+        },
+    });
+    assert!(
+        answer.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result { id: got, outcome: Outcome::Ok(_) } if *got == id
+        )),
+        "{answer:?}"
+    );
+    let closed = s.open_doc(openlab_engine::control::DocSource::New).unwrap();
+    let (closed_ws, closed_route) = {
+        let ws = s.control().doc(closed).unwrap().workspace();
+        (ws.id, ws.routes[0].id)
+    };
+    s.close_doc(closed, true).unwrap();
+    gate.resume();
+    assert!(s.wait_for(|c| c.displays().len() == 1));
+    s.settle_stages();
+    assert_eq!(route_display_told(&mut s, route), None);
+    assert_eq!(s.control().route_state(route), Some(&RouteState::NoDisplay));
+    assert_eq!(
+        s.control()
+            .machine_settings()
+            .route_display(closed_ws, closed_route),
+        None,
+        "the closed workspace's route"
+    );
+}
+
+/// A workspace whose Output 1 is on V1 → GO on a Video cue before the stage host has answered
+/// `hello` (the cue runs, video output not up yet) → once it is up the cue's picture is on V1,
+/// where its time has got to.
+#[test]
+fn a_video_cue_started_before_the_stage_host_is_up_shows_once_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut ws = workspace(vec![still_cue(1, &png, None)]);
+    let mut stage = Stage::new(stage_id(), "Stage 1", 1920, 1080);
+    stage.keep_black = true;
+    set_stages(&mut ws, vec![stage]);
+    let mut c: ControlConfig = config_at(&ws, RATE, BLOCK);
+    slow_media_ok(&mut c);
+    let choice = DisplayChoice {
+        display: "V1".into(),
+        name: "Virtual V1".into(),
+        width: 1920,
+        height: 1080,
+        partial: None,
+    };
+    c.machine
+        .set_route_display(ws.id, route_of(stage_id()), Some(choice))
+        .unwrap();
+    let gate = WriterGate::default();
+    gate.pause();
+    let mut host = test_stage_host(&[]);
+    host.writer_gate = Some(gate.clone());
+    c.stage_host = Some(host);
+    let mut s = OfflineShow::new(ws, mixer_config_at(RATE, BLOCK), c).unwrap();
+    s.set_settle_timeout(SETTLE);
+    s.settle_media();
+    assert!(problems(&s, 1).is_empty(), "{:?}", problems(&s, 1));
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.3));
+    expect_state(&s, 1, CueState::Running, "runs before video output is up");
+    assert!(s.control().stage_host_pid().is_none(), "not up yet");
+    gate.resume();
+    s.settle_stages();
+    run_to(&mut s, at + samples(0.6));
+    assert_eq!(display_shows(&mut s, "V1", &[RED_AT]), (Some(0), vec![RED]));
+    expect_state(&s, 1, CueState::Running, "plays on");
+}
+
 /// #813 R5: Output 1 at 1920 x 1080 on a 1280 x 1024 display, the card playing → each scaling in
 /// turn. Centre: one route pixel per display pixel, cut off at every edge. Fit: as wide as the
 /// display, black above and below. Stretch: the whole card squeezed to the display. Fill: the

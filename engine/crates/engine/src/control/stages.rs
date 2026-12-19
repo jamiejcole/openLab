@@ -97,6 +97,10 @@ impl Grids {
     }
 }
 
+/// At most this many routes wait for the first display list ([`Stages::unplaced`]): more than
+/// the workspaces that can be open, so only builds that never opened are dropped.
+const MAX_UNPLACED: usize = 4 * super::MAX_DOCS;
+
 /// The stage host as the control thread knows it.
 #[derive(Default)]
 pub(super) struct Stages {
@@ -108,6 +112,12 @@ pub(super) struct Stages {
     /// What its `hello` said; `None` before the first.
     pub(super) video: Option<bool>,
     pub(super) displays: Vec<Display>,
+    /// A stage host has listed its displays (an empty list too) since the engine started.
+    listed: bool,
+    /// Routes of new workspaces made before that list came, on no display only for want of it
+    /// (workspace, route), oldest first, at most [`MAX_UNPLACED`]: the list puts each on a
+    /// display ([`Control::place_unplaced`]).
+    unplaced: Vec<(openlab_core::WorkspaceId, RouteId)>,
     /// Where each route is, as the stage host last said.
     states: HashMap<RouteId, RouteState>,
     /// The stage set last handed to the supervisor.
@@ -195,8 +205,8 @@ impl Engine {
     /// the main one, then "Output 2" and on for the others in the order they are listed), each
     /// sized as its display and shown on it on this machine, and one stage, "Stage 1", of the
     /// main display's size with one region covering it sent to Output 1. With no display listed
-    /// (none on this machine, or the stage host has not listed them yet) one route,
-    /// 1920 x 1080 on no display.
+    /// one route, 1920 x 1080 on no display: for good when this machine has none, until the
+    /// first list when the stage host has not listed them yet ([`Control::place_unplaced`]).
     pub(super) fn add_default_outputs(&mut self, ws: &mut openlab_core::Workspace) {
         let mut displays: Vec<_> = self.stages.displays.clone();
         // The main display first; the sort is stable, so the others keep their listed order.
@@ -258,6 +268,17 @@ impl Engine {
         if !displays.is_empty() {
             self.stages.mappings = self.stages.mappings.wrapping_add(1);
             self.save_machine();
+        } else if !self.stages.listed
+            && self.config.stage_host.is_some()
+            && let Some(route) = first
+        {
+            // Seconds after launch on a slow machine the stage host may not have listed its
+            // displays yet: Output 1 gets the main one when the list comes, or its Video cues
+            // would run unseen until the operator chose a display by hand.
+            if self.stages.unplaced.len() >= MAX_UNPLACED {
+                self.stages.unplaced.remove(0);
+            }
+            self.stages.unplaced.push((ws.id, route));
         }
         ws.stages.push(stage);
     }
@@ -304,6 +325,12 @@ impl Engine {
         if changed {
             self.stages.arms = self.stages.arms.wrapping_add(1);
         }
+    }
+
+    /// Workspace `workspace` closed: a display list coming later leaves its routes alone (a
+    /// saved copy opened again is a workspace opened from a file).
+    pub(super) fn forget_unplaced(&mut self, workspace: openlab_core::WorkspaceId) {
+        self.stages.unplaced.retain(|&(w, _)| w != workspace);
     }
 
     /// A picture plays on `stage`: its black (if it keeps black) stays up between cues from now.
@@ -843,23 +870,13 @@ impl Control {
                 self.reprime();
             }
             StageEvent::Displays(displays) => {
-                if displays == self.eng.stages.displays {
-                    return;
-                }
-                let names: Vec<String> = displays
-                    .iter()
-                    .map(|d| format!("{} ({}x{})", d.name, d.width, d.height))
-                    .collect();
-                let text = if names.is_empty() {
-                    "none".to_owned()
+                let unplaced = if std::mem::replace(&mut self.eng.stages.listed, true) {
+                    Vec::new()
                 } else {
-                    names.join(", ")
+                    std::mem::take(&mut self.eng.stages.unplaced)
                 };
-                self.eng.stages.displays = displays;
-                // A guide names its display: the stage set is made again with the new names.
-                self.eng.stages.mappings = self.eng.stages.mappings.wrapping_add(1);
-                self.eng
-                    .report_line(LogLevel::Info, format!("displays: {text}"));
+                self.displays_listed(displays);
+                self.place_unplaced(unplaced);
             }
             StageEvent::Status { route, state } => {
                 // Only routes the stage host was given are kept, so the map stays bounded by
@@ -1007,6 +1024,86 @@ impl Control {
                     );
                 }
             }
+        }
+    }
+
+    /// The stage host's display list (`displays`): kept, and logged when it changed.
+    fn displays_listed(&mut self, displays: Vec<Display>) {
+        if displays == self.eng.stages.displays {
+            return;
+        }
+        let names: Vec<String> = displays
+            .iter()
+            .map(|d| format!("{} ({}x{})", d.name, d.width, d.height))
+            .collect();
+        let text = if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(", ")
+        };
+        self.eng.stages.displays = displays;
+        // A guide names its display: the stage set is made again with the new names.
+        self.eng.stages.mappings = self.eng.stages.mappings.wrapping_add(1);
+        self.eng
+            .report_line(LogLevel::Info, format!("displays: {text}"));
+    }
+
+    /// The first display list came: each route a new workspace left on no display for want of
+    /// it goes on the main display (else the first listed), the display a workspace made now
+    /// would give its Output 1. A route whose display was chosen meanwhile (no display too: the
+    /// choice drops it from `unplaced`), or that its open workspace no longer has, is left as it
+    /// is. Only this machine's choice changes, as at the workspace's making: no undo step, and
+    /// the show file is unchanged. With no display listed every route stays on none.
+    fn place_unplaced(&mut self, unplaced: Vec<(openlab_core::WorkspaceId, RouteId)>) {
+        let displays = &self.eng.stages.displays;
+        let Some(main) = displays
+            .iter()
+            .find(|d| d.main)
+            .or_else(|| displays.first())
+            .cloned()
+        else {
+            return;
+        };
+        let mut placed = false;
+        for (workspace, route) in unplaced {
+            let open = self.docs.iter().find(|d| d.model.ws().id == workspace);
+            let name = match open.map(|d| d.model.ws().routes.iter().find(|r| r.id == route)) {
+                Some(None) => continue,
+                Some(Some(r)) => r.name.clone(),
+                // Its doc is still being built: the choice is there when it opens.
+                None => "Output 1".to_owned(),
+            };
+            let machine = &mut self.eng.config.machine;
+            if machine.route_display(workspace, route).is_some() {
+                continue;
+            }
+            let choice = openlab_core::DisplayChoice {
+                display: main.id.clone(),
+                name: main.name.clone(),
+                width: main.width,
+                height: main.height,
+                partial: None,
+            };
+            match machine.set_route_display(workspace, route, Some(choice)) {
+                Ok(()) => {
+                    placed = true;
+                    self.eng.log(
+                        LogLevel::Info,
+                        format!(
+                            "output route '{name}' shown on {} on this machine",
+                            main.name
+                        ),
+                    );
+                }
+                Err(why) => self.eng.log(
+                    LogLevel::Warn,
+                    format!("output route '{name}' was not put on {}: {why}", main.name),
+                ),
+            }
+        }
+        if placed {
+            self.eng.stages.mappings = self.eng.stages.mappings.wrapping_add(1);
+            self.eng.save_machine();
         }
     }
 
@@ -1562,6 +1659,11 @@ impl Control {
             .machine
             .set_route_display(workspace, route, choice)
             .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))?;
+        // The operator's choice stands when the first display list comes.
+        self.eng
+            .stages
+            .unplaced
+            .retain(|&entry| entry != (workspace, route));
         self.eng.stages.mappings = self.eng.stages.mappings.wrapping_add(1);
         self.eng.save_machine();
         self.eng.log(LogLevel::Info, message);
