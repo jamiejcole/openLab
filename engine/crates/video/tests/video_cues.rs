@@ -5739,6 +5739,93 @@ fn a_cue_whose_file_crashed_twice_opened_ahead_breaks_at_its_gos_first_crash() {
     );
 }
 
+/// A file whose open hangs past the stage host's open limit, its decoder let go and then
+/// crashing the stage host: the crash is that decoder's, never the movie playing beside it.
+/// Opened ahead and then started twice (the second time while the playing movie is tried alone
+/// after the crashes), it fails and crashes the stage host each time; the playing movie plays
+/// on unbroken and in step, and only the hung file's cues break.
+#[test]
+fn a_crash_of_a_decoder_let_go_after_its_open_limit_is_never_blamed_on_the_movie_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = movie!(dir.path(), "good.mov", (1500, 25));
+    let bad = faulty(dir.path(), &good, "openlab-test-crash-after-hang");
+    let ws = workspace(vec![
+        video_cue(1, Some(&good)),
+        video_cue(2, Some(&bad)),
+        video_cue(3, Some(&bad)),
+    ]);
+    // Only the cue standing by is opened ahead: cue 2 once the GO moves the playhead onto it.
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 1);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "{}",
+        seen(&s)
+    );
+    let first = s.control().stage_host_pid().unwrap();
+    let at = go(&mut s);
+    // The hung opens' starts never stop waiting: the clock moves on meanwhile, as live.
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 0)),
+        "the hung file is opened ahead\n{}",
+        seen(&s)
+    );
+    // Past the open's limit the open ahead fails; then its decoder crashes the stage host.
+    s.control().advance_stage_media_clock(500);
+    assert!(
+        s.wait_for(|c| (c.show_log().tail(200).iter())
+            .any(|e| e.message.contains("could not be opened ahead"))),
+        "{}",
+        seen(&s)
+    );
+    s.control().advance_stage_media_clock(10);
+    assert!(
+        s.wait_for(|c| stage_host_stops(c) == 1 && c.stage_host_pid().is_some_and(|p| p != first)),
+        "{}",
+        seen(&s)
+    );
+    s.settle_stages();
+    expect_state(&s, 1, CueState::Running, "after the first crash");
+    // Its own GO, and again while the playing movie is tried alone after the second crash.
+    for (n, crashes) in [(2u128, 2usize), (3, 3)] {
+        go(&mut s);
+        s.run(BLOCK);
+        s.control().advance_stage_media_clock(500);
+        assert!(wait_broken(&mut s, n), "cue {n}\n{}", seen(&s));
+        assert_eq!(
+            s.control().engine().broken_reason(id(n)),
+            Some(openlab_core::BrokenReason::DecodeFailed)
+        );
+        let pid = s.control().stage_host_pid();
+        s.control().advance_stage_media_clock(10);
+        assert!(
+            s.wait_for(|c| stage_host_stops(c) == crashes
+                && c.stage_host_pid().is_some_and(|p| Some(p) != pid)),
+            "crash {crashes}\n{}",
+            seen(&s)
+        );
+        s.settle_stages();
+        expect_state(
+            &s,
+            1,
+            CueState::Running,
+            &format!("the playing movie is never blamed for crash {crashes}"),
+        );
+        assert!(
+            s.wait_for(|c| c.picture_trials() == 1),
+            "the playing movie is tried alone\n{}",
+            seen(&s)
+        );
+    }
+    stays_up(&mut s, 6.0);
+    assert_eq!(s.control().picture_trials(), 0, "its trial passed");
+    let played = (s.now() - at) as f64 / f64::from(RATE);
+    let now = on_stage(&mut s, "the playing movie is back");
+    assert!(now.abs_diff(frame_at(played)) <= 1, "{now} at {played}");
+    expect_state(&s, 1, CueState::Running, "");
+    assert_eq!(stage_host_stops(s.control()), 3, "{}", seen(&s));
+}
+
 /// A Video cue standing by in a second open workspace, made while the first workspace's cue
 /// was being opened ahead (one open ahead at a time), is opened ahead once that open answers.
 #[test]

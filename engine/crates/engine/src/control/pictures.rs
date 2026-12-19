@@ -421,6 +421,10 @@ pub(super) struct Pictures {
     /// Pictures the stage host reported failed, for their doc's next tick, and whether their
     /// start was still waiting for the open (nothing seen or heard: the cue was only skipped).
     failed: Vec<(DocId, CueId, RunId, String, bool)>,
+    /// This stage host reported a picture or prime failed: a decoder stuck past its limit is
+    /// let go, never stopped, and may bring the process down later, so a crash of this stage
+    /// host may be that decoder's (`pictures_host_stopped`).
+    let_go: bool,
 }
 
 impl Pictures {
@@ -801,8 +805,13 @@ impl Engine {
     ///   run's picture of that file later takes the count over). A file opened ahead that is
     ///   the only repeat suspect is not opened ahead again; with others, the running ones are
     ///   tried alone and nothing is opened ahead meanwhile, so it ends up alone too.
+    /// - A picture or prime this stage host reported failed (`let_go`) is gone from the engine,
+    ///   but its decoder may still be running there, stuck past its limit. After one, no
+    ///   running picture is the culprit of a crash, alone or on trial: those suspected twice
+    ///   are tried alone on the next stage host, which has no such decoder.
     pub(super) fn pictures_host_stopped(&mut self, crashed: bool) {
         let ahead = self.primes_host_stopped(crashed);
+        let let_go = std::mem::take(&mut self.pictures.let_go);
         for l in self.pictures.live.values_mut() {
             l.trial = l.trial.filter(|_| crashed);
         }
@@ -822,6 +831,7 @@ impl Engine {
         // The pictures on trial are the culprit only if nothing else was opening or decoding
         // (a GO meanwhile, or a picture opened ahead): else they are suspects with the rest.
         let others = ahead.is_some()
+            || let_go
             || (self.pictures.live.iter())
                 .any(|(id, l)| !on_trial.contains(id) && !l.held_back && decoding(l));
         if !on_trial.is_empty() && !others {
@@ -854,7 +864,7 @@ impl Engine {
         match (repeat.as_slice(), ahead) {
             ([], None) => {}
             ([], Some(file)) => self.bar_prime_file(&file),
-            ([culprit], None) => self.picture_failed(
+            ([culprit], None) if !let_go => self.picture_failed(
                 *culprit,
                 "the video output crashed twice while it played this file".to_owned(),
             ),
@@ -972,6 +982,12 @@ impl Engine {
             PaceNews::At { from, at, into }
         };
         self.picture_paced(id, news);
+    }
+
+    /// The stage host reported a picture or prime failed: a crash of it from now on may be that
+    /// picture's decoder, let go there (`pictures_host_stopped`).
+    pub(super) fn picture_let_go(&mut self) {
+        self.pictures.let_go = true;
     }
 
     /// The stage host could not decode or draw `picture`: its cue breaks at its doc's next

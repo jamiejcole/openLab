@@ -363,6 +363,7 @@ impl<G: Graphics> Picture<G> {
             fault::HANG_OPEN,
             fault::HANG_FIRST_FRAME,
             fault::HANG_DECODE,
+            fault::CRASH_AFTER_HANG,
         ]
         .iter()
         .any(|f| file.contains(f));
@@ -647,6 +648,7 @@ fn decode<S: Source>(
     #[cfg(feature = "test-support")]
     {
         fault::hang_if(shared, file, fault::HANG_OPEN);
+        fault::crash_after_hang_if(shared, file);
         fault::slow_open_if(shared, file, started);
     }
     if still {
@@ -1206,6 +1208,10 @@ pub mod fault {
     pub const CRASH_OPEN: &str = "openlab-test-crash-open";
     /// Crashes at the first frame asked for after the open.
     pub const CRASH_DECODE: &str = "openlab-test-crash-decode";
+    /// Hangs the open until the picture is let go (its open limit passed), then crashes the
+    /// stage host once the hand-moved media clock moves on again: a decoder stuck past its
+    /// limit that brings the process down later, after the failure was reported.
+    pub const CRASH_AFTER_HANG: &str = "openlab-test-crash-after-hang";
     /// Reads every frame slowly: each moves the hand-moved media clock on by `SLOW_FRAME`, a
     /// decoder slower than real time that keeps going, whatever the machine's speed.
     pub const SLOW_DECODE: &str = "openlab-test-slow-decode";
@@ -1405,6 +1411,21 @@ pub mod fault {
 
     pub(super) fn media_call() -> Call<'static> {
         CALLS.enter()
+    }
+
+    /// As `hang_if`, then the `CRASH_AFTER_HANG` crash: once let go, it waits until the hand
+    /// clock moves on from where it was then (at once without a hand clock), so a test can
+    /// see the failure reported before the crash.
+    pub(super) fn crash_after_hang_if(shared: &Shared, file: &str) {
+        if !file.contains(CRASH_AFTER_HANG) {
+            return;
+        }
+        hang_if(shared, file, CRASH_AFTER_HANG);
+        let let_go = hand_now();
+        while let_go.is_some_and(|t| hand_now().is_some_and(|now| now <= t)) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crash_if(file, CRASH_AFTER_HANG);
     }
 
     /// Crashes the stage host as a decoder crash would (SIGABRT), but only once no decode
