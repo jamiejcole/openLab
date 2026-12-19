@@ -25,7 +25,8 @@ const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 #[cfg(feature = "test-support")]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 [--app-support DIR] [--watch-stdin] [--relaunch-app APP] \
-[--virtual-device stepped|realtime] [--virtual-displays ID:WxH,...] [--virtual-osc]";
+[--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
+[--virtual-osc]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
 /// failed run).
@@ -76,6 +77,8 @@ fn mode(args: &[String]) -> Mode {
             }
             #[cfg(feature = "test-support")]
             "--virtual-osc" => options.virtual_osc = true,
+            #[cfg(feature = "test-support")]
+            "--virtual-unplugged" => options.virtual_unplugged = true,
             #[cfg(feature = "test-support")]
             "--virtual-displays" => match rest.next() {
                 Some(list) if !list.is_empty() && !list.starts_with('-') => {
@@ -191,6 +194,10 @@ mod tests {
             panic!("--virtual-displays: not run")
         };
         assert_eq!(o.virtual_displays.as_deref(), Some("V1:1920x1080"));
+        let Mode::Run(o) = mode_of(&["--virtual-device", "stepped", "--virtual-unplugged"]) else {
+            panic!("--virtual-unplugged: not run")
+        };
+        assert!(o.virtual_unplugged);
         for bad in [
             &["--virtual-device"][..],
             &["--virtual-device", "fast"],
@@ -199,7 +206,9 @@ mod tests {
         ] {
             assert!(matches!(mode_of(bad), Mode::Usage), "{bad:?}");
         }
-        assert!(matches!(mode_of(&[]), Mode::Run(o) if o.virtual_device.is_none()));
+        assert!(
+            matches!(mode_of(&[]), Mode::Run(o) if o.virtual_device.is_none() && !o.virtual_unplugged)
+        );
     }
 
     #[cfg(feature = "test-support")]

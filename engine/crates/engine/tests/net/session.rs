@@ -1169,10 +1169,16 @@ async fn websocket_and_osc_clients_see_one_consistent_show() {
 /// A virtual-device engine (`openlab-engine --virtual-device <mode>`) with a fresh
 /// application-support folder, once it listens: the process, the folder, its port and token.
 fn spawn_virtual(mode: &str) -> (Engine, tempfile::TempDir, u16, String) {
+    spawn_virtual_with(mode, &[])
+}
+
+/// [`spawn_virtual`] with more options.
+fn spawn_virtual_with(mode: &str, more: &[&str]) -> (Engine, tempfile::TempDir, u16, String) {
     let support = tempfile::tempdir().unwrap();
     let mut engine = Engine::spawn(
         std::process::Command::new(ENGINE)
             .args(["--virtual-device", mode, "--watch-stdin"])
+            .args(more)
             .args(["--app-support".as_ref(), support.path().as_os_str()]),
     );
     assert!(engine.wait_for("listening on"), "{:?}", engine.seen);
@@ -1416,6 +1422,50 @@ async fn a_stepped_engine_loses_and_gets_back_its_virtual_device_on_request() {
     let listed = device_names(ws.call(|id| request(id, Request::ListDevices)).await);
     assert_eq!(listed, virtual_output);
     // Playing again: GO starts the next cue and it runs.
+    ws.transport(go()).await;
+    ok_call(&mut ws, advance_by(VRATE / 10)).await;
+    ws.wait("cue 2 running", |c| {
+        c.state(2) == Some(WireCueState::Running)
+    })
+    .await;
+    end(engine);
+}
+
+/// The engine starts with no output device (its virtual device unplugged): it listens, opens a
+/// show, and the show's audio cues are broken (their patch has no device) so GO plays none of
+/// them. Plugged in, the device opens as the main output without a restart and GO plays.
+#[tokio::test]
+async fn an_engine_with_no_output_device_starts_and_plays_once_one_is_plugged_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let show = three_cue_show(dir.path());
+    let (engine, _support, port, token) = spawn_virtual_with("stepped", &["--virtual-unplugged"]);
+    assert!(
+        engine.seen.iter().any(|l| l.contains("no audio output device")),
+        "{:?}",
+        engine.seen
+    );
+    let (mut app, _) = App::connect_to(port, &token).await;
+    let doc = open_show(&mut app, 1, &show).await;
+    let (mut ws, _) = Ws::connect_to(port, &token, doc).await;
+    ws.next_id = 100;
+    assert!(device_names(ws.call(|id| request(id, Request::ListDevices)).await).is_empty());
+    ws.wait("cue 1 broken", |c| c.state(1) == Some(WireCueState::Broken))
+        .await;
+    ws.transport(go()).await;
+    ok_call(&mut ws, advance_by(VRATE / 10)).await;
+    assert_eq!(ws.state(1), Some(WireCueState::Broken));
+    // GO on a broken cue plays nothing and moves the playhead on.
+    assert_eq!(ws.playhead, Some(id(2)));
+
+    ok_call(&mut ws, |id| {
+        request(id, Request::RestoreDevice { device: None })
+    })
+    .await;
+    ok_call(&mut ws, advance_by(VRATE * 2)).await;
+    let listed = device_names(ws.call(|id| request(id, Request::ListDevices)).await);
+    assert_eq!(listed, [("openLab Virtual Output".to_owned(), 2)]);
+    // Idle: no state of its own any more.
+    ws.wait("cue 1 playable", |c| c.state(1).is_none()).await;
     ws.transport(go()).await;
     ok_call(&mut ws, advance_by(VRATE / 10)).await;
     ws.wait("cue 2 running", |c| {

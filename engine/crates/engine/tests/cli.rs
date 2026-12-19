@@ -63,8 +63,7 @@ fn a_bad_command_line_is_a_usage_error_on_stderr_with_exit_2() {
 /// `engine.json` is written at start (private, this pid) and removed on a graceful
 /// shutdown (SIGTERM on macOS; stdin closing with `--watch-stdin` elsewhere), as is the run
 /// marker; `--open` goes through `open` and a file that cannot be opened leaves the engine
-/// running. Needs an audio output device: without one the engine refuses to start, and the
-/// test says so and stops there.
+/// running. It starts with or without an audio output device.
 #[test]
 fn engine_json_lives_as_long_as_the_engine_and_a_signal_ends_it_cleanly() {
     let root = tempfile::tempdir().unwrap();
@@ -79,10 +78,7 @@ fn engine_json_lives_as_long_as_the_engine_and_a_signal_ends_it_cleanly() {
                 &["--watch-stdin"][..]
             }),
     );
-    if !engine.wait_for("listening on") {
-        skip_without_audio(&mut engine);
-        return;
-    }
+    assert!(engine.wait_for("listening on"), "{:?}", engine.seen);
     let file = root.path().join("openLab").join("engine.json");
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -108,22 +104,8 @@ fn engine_json_lives_as_long_as_the_engine_and_a_signal_ends_it_cleanly() {
     assert!(running.is_empty(), "run marker removed: {running:?}");
 }
 
-/// An engine whose stderr ended before it was listening: it must have refused to start for
-/// want of an audio device (not panicked), and the test that needed one stops there.
-fn skip_without_audio(engine: &mut Engine) {
-    let status = engine.exit_status();
-    let seen = &engine.seen;
-    assert_ne!(status.code(), Some(101), "engine panicked: {seen:?}");
-    assert!(
-        seen.iter().any(|l| l.contains("audio")),
-        "the engine did not start: {seen:?}"
-    );
-    eprintln!("no audio device here, skipped: {seen:?}");
-}
-
 /// #164: `--open` keeps the recovery offer. A show with an autosave newer than the file
 /// is not opened (the operator decides in the app) and the engine says so and keeps running.
-/// Needs an audio output device, like the test above; without one it says so and stops.
 #[test]
 fn open_of_a_show_with_a_newer_autosave_says_not_opened_and_keeps_running() {
     let root = tempfile::tempdir().unwrap();
@@ -146,10 +128,7 @@ fn open_of_a_show_with_a_newer_autosave_says_not_opened_and_keeps_running() {
                 &["--watch-stdin"][..]
             }),
     );
-    if !engine.wait_for("listening on") {
-        skip_without_audio(&mut engine);
-        return;
-    }
+    assert!(engine.wait_for("listening on"), "{:?}", engine.seen);
     assert!(engine.wait_for("not opened"), "{:?}", engine.seen);
     let said = engine.seen.last().unwrap();
     assert!(

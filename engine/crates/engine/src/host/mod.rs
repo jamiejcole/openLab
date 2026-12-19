@@ -113,6 +113,10 @@ pub struct Options {
     /// loopback and a port the system picks, so engines of tests side by side do not meet.
     #[cfg(feature = "test-support")]
     pub virtual_osc: bool,
+    /// The virtual device starts unplugged (`--virtual-unplugged`; test-support builds only):
+    /// the engine starts with no output device, and `restore_device` plugs it in.
+    #[cfg(feature = "test-support")]
+    pub virtual_unplugged: bool,
 }
 
 /// This run's `engine.json` once written: shared by the run, the thread that marks it stopping
@@ -378,6 +382,9 @@ fn audio(options: &Options) -> Result<Audio, HostError> {
     #[cfg(feature = "test-support")]
     if let Some(mode) = options.virtual_device {
         let vd = VirtualDevice::new(mode);
+        if options.virtual_unplugged {
+            vd.unplug_first();
+        }
         return Ok(Audio {
             layer: vd.layer(),
             devices: vd.listed(),
