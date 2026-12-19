@@ -57,6 +57,9 @@ const WEIGHT_PER_VIDEO: usize = 2048;
 /// at most [`MAX_NOTICE_TEXT`].
 pub const WEIGHT_PER_PATCH: usize = 3 * (2 * MAX_NOTICE_TEXT + 256);
 
+/// What a workspace in Show Mode has that one out of it has not.
+const SHOW_MODE_KEY: &str = r#","show_mode":true"#;
+
 /// Room for a cue list's playhead entry in a snapshot.
 pub const WEIGHT_PER_LIST: usize = 128;
 
@@ -163,6 +166,11 @@ fn list_head_weight(list: &CueList) -> usize {
 /// The weight of `ws`, or `None` past `limit` (counting stops there).
 pub fn workspace_weight(ws: &Workspace, limit: usize) -> Option<usize> {
     let mut weight = json_len(ws, false, limit)?;
+    // Show Mode is the engine's, not an edit, and a save and a snapshot write it in: a
+    // workspace out of it has room for its key, so it weighs the same in it.
+    if !ws.show_mode {
+        weight = weight.saturating_add(SHOW_MODE_KEY.len());
+    }
     weight = weight.saturating_add(ws.patches.len().saturating_mul(WEIGHT_PER_PATCH));
     for list in &ws.cue_lists {
         weight = weight.saturating_add(WEIGHT_PER_LIST);
