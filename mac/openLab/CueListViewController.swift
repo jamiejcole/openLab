@@ -1432,7 +1432,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             onModelApplied?()
         case .runtime(let cues, let heads):
             refresh(cues)
-            refillInPlace(heads.subtracting(cues))
+            refillPlayheadRows(heads.subtracting(cues))
             if !heads.isEmpty { playheadChanged() }
         case .progress(let ids):
             // A Wait cue's post-wait counts with its action.
@@ -1700,22 +1700,22 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         outlineView.reloadData(forRowIndexes: rows, columnIndexes: wanted ?? IndexSet(all.indices))
     }
 
-    /// Draws the rows of `ids` again by filling the cells they already have, as a selection's playhead move
-    /// does for the two rows it touches. A row reload would rebuild the window's key-view loop and lay the
-    /// row out again for each row, which took about a third of a Down's time on a long list; a row with no
-    /// cells made yet is filled when the table asks for them. A playhead move changes no time, so the
-    /// columns' hour width is left alone.
-    private func refillInPlace(_ ids: Set<ModelID>) {
+    /// Draws the playhead's mark again on the rows of `ids` (the row it left and the row it reached): the
+    /// row view's pointer and the status cell, the only cell that shows the playhead, filled where it
+    /// stands. A row reload would rebuild the window's key-view loop and lay the row out again for each
+    /// row, about a third of a Down's time on a long list. A row with no cells made yet is filled when the
+    /// table asks for them; a playhead move changes no time, so the columns' hour width is left alone.
+    private func refillPlayheadRows(_ ids: Set<ModelID>) {
+        let status = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier("status"))
         for id in ids {
             guard let node = nodes[id] else { continue }
             let row = outlineView.row(forItem: node)
             guard row >= 0 else { continue }
             configureRow(node, row: row)
-            for (index, column) in outlineView.tableColumns.enumerated() {
-                guard let cell = outlineView.view(atColumn: index, row: row, makeIfNecessary: false) as? CueCell
-                else { continue }
-                fill(cell, column: column.identifier.rawValue, node: node)
-            }
+            guard status >= 0,
+                let cell = outlineView.view(atColumn: status, row: row, makeIfNecessary: false) as? CueCell
+            else { continue }
+            fill(cell, column: "status", node: node)
         }
     }
 
