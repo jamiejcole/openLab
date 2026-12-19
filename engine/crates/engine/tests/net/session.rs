@@ -1440,7 +1440,10 @@ async fn an_engine_with_no_output_device_starts_and_plays_once_one_is_plugged_in
     let show = three_cue_show(dir.path());
     let (engine, _support, port, token) = spawn_virtual_with("stepped", &["--virtual-unplugged"]);
     assert!(
-        engine.seen.iter().any(|l| l.contains("no audio output device")),
+        engine
+            .seen
+            .iter()
+            .any(|l| l.contains("no audio output device")),
         "{:?}",
         engine.seen
     );

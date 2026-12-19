@@ -7405,9 +7405,15 @@ fn with_no_output_device_the_show_runs_every_cue_but_sound_and_audio_cues_are_br
     s.wait_wall(Duration::from_secs(1), 1);
     let msgs = s.take_outbound();
     let warned = workspace_warnings(&msgs).unwrap_or_default();
-    assert!(warned.contains(&"patch_device_missing".to_owned()), "{warned:?}");
+    assert!(
+        warned.contains(&"patch_device_missing".to_owned()),
+        "{warned:?}"
+    );
     assert!(!warned.contains(&"device_lost".to_owned()), "{warned:?}");
-    assert!(!warned.contains(&"outputs_dropped".to_owned()), "{warned:?}");
+    assert!(
+        !warned.contains(&"outputs_dropped".to_owned()),
+        "{warned:?}"
+    );
     assert!(list_devices(&mut s).is_empty());
 
     // GO on the audio cue is refused as broken.
@@ -7514,7 +7520,9 @@ fn a_start_with_no_device_opens_the_chosen_device_and_never_one_at_another_rate(
     let msgs = s.take_outbound();
     let said = logs(&msgs, LogLevel::Warn);
     assert_eq!(
-        said.iter().filter(|l| l.contains("\"Odd\" cannot be the main output")).count(),
+        said.iter()
+            .filter(|l| l.contains("\"Odd\" cannot be the main output"))
+            .count(),
         1,
         "{said:?}"
     );
@@ -7545,7 +7553,11 @@ fn a_device_found_after_a_start_with_none_is_lost_and_reopened_like_any_primary(
     assert_eq!(notices(&msgs), vec!["device_lost".to_owned()]);
     let at = s.control().rendered();
     s.play(BLOCK * 20);
-    assert_eq!(s.control().rendered(), at, "the clock stands while no device plays");
+    assert_eq!(
+        s.control().rendered(),
+        at,
+        "the clock stands while no device plays"
+    );
     replug(&mut s);
     assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
 }
@@ -7571,7 +7583,10 @@ fn a_device_found_after_a_start_with_none_that_will_not_open_is_retried_with_the
     assert!(s.control().device_down());
     assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
     let warned = workspace_warnings(&s.take_outbound()).unwrap_or_default();
-    assert!(warned.contains(&"patch_device_unusable".to_owned()), "{warned:?}");
+    assert!(
+        warned.contains(&"patch_device_unusable".to_owned()),
+        "{warned:?}"
+    );
 
     s.fake.refuse_opens(None);
     s.wait_wall(Duration::from_secs(5), 10);
