@@ -282,15 +282,12 @@ final class SidebarTests: XCTestCase {
     }
 
     /// CL-01: New List asks the engine for an empty list after the last one and shows it once the
-    /// engine has accepted; there is no New Cart button.
+    /// engine has accepted.
     func testNewListAddsAnEmptyListAtTheEndAndShowsIt() async throws {
         let wired = try await Rig.open()
         side = SidebarViewController(store: wired.store, activeTable: spy)
         side.view.frame = NSRect(x: 0, y: 0, width: 280, height: 600)
         XCTAssertTrue(side.newListButton.isEnabled)
-        func buttons(_ v: NSView) -> [NSButton] { (v as? NSButton).map { [$0] } ?? v.subviews.flatMap(buttons) }
-        let carts = buttons(side.view).map(\.title).filter { $0.contains("Cart") }
-        XCTAssertEqual(carts, [], "no New Cart button: carts are not built")
         var picked: ModelID?
         side.onSelectList = { picked = $0 }
         side.newListButton.performClick(nil)

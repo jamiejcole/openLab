@@ -442,12 +442,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         openInWindowButton.bezelStyle = .rounded
         openInWindowButton.target = self
         openInWindowButton.action = #selector(openInWindowClicked)
-        // Small buttons, as QLab draws its sidebar's: at regular size the two titles need more than the
-        // column has at the sidebar's least width and would hold it wider.
+        // Mini buttons: QLab's sidebar draws these three small; at any larger size the three titles need more
+        // than the column has at the sidebar's least width and would hold it wider.
         for button in [newListButton, newCartButton, openInWindowButton] {
-            button.controlSize = .small
-            button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+            button.controlSize = .mini
+            button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .mini))
         }
+        bottom.spacing = 3
         bottom.setViews([newListButton, newCartButton], in: .leading)
         bottom.setViews([openInWindowButton], in: .trailing)
         bottom.distribution = .gravityAreas
@@ -911,8 +912,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
         settingSelection = true
         defer { settingSelection = false }
-        // The cue list falls back to the first list when the shown one is gone; so does the highlight.
-        let shown = lists.firstIndex(where: { $0.id == shownList }) ?? (lists.isEmpty ? nil : 0)
+        // The cue list falls back to the first cue list (not a cart) when the shown one is gone; so does the
+        // highlight.
+        let shown =
+            lists.firstIndex(where: { $0.id == shownList }) ?? lists.firstIndex { !$0.isCart }
+            ?? (lists.isEmpty ? nil : 0)
         // One cue selected in the shown list, which is open here: its row is the highlighted one.
         let chosen = selectedProvider()
         if let shown, chosen.count == 1,

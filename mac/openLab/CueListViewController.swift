@@ -1078,10 +1078,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         rowClicked(outlineView.row(forItem: node))
     }
 
-    /// The list to show: the chosen one while it exists, else the first.
+    /// The list to show: the chosen one while it exists, else the first cue list (a workspace never opens on
+    /// a cart, nor falls back to one, even when a cart comes first: GO is for a cue list).
     private func shownList() -> CueList? {
         let lists = store.model?.cueLists ?? []
-        return lists.first { $0.id == chosenList } ?? lists.first
+        return lists.first { $0.id == chosenList } ?? lists.first { !$0.isCart } ?? lists.first
     }
 
     /// Shows another cue list (the sidebar's selection). Unknown ids are ignored.

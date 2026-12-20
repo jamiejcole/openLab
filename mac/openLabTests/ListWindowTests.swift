@@ -23,6 +23,9 @@ class ListWindowHarness: XCTestCase {
     /// The bundled test show the workspace opens on.
     var showName: String { "Demo" }
 
+    /// Changes the copy of the test show (its folder) before it is opened; nothing by default.
+    func editShow(_ folder: URL) throws {}
+
     let list: ModelID = "00000000-0000-0000-0000-000000000001"
     let intro: ModelID = "00000000-0000-0000-0000-00000000000a"
     let fade: ModelID = "00000000-0000-0000-0000-00000000000b"
@@ -35,7 +38,7 @@ class ListWindowHarness: XCTestCase {
         NotesKeeper.folder = real.folder.appendingPathComponent("kept-notes", isDirectory: true)
         let scratch = try await real.open("Second")
         _ = await real.app.send({ .close(id: $0, doc: scratch, discardChanges: true) })
-        _ = try await real.open(showName)
+        _ = try await real.open(showName, edit: { [unowned self] in try editShow($0) })
         let session = EngineSession(
             transport: WireTap(),
             infoProvider: { [unowned self] in EngineConnectionInfo.load(from: infoURL) }, scheduler: sessionScheduler)
@@ -445,6 +448,16 @@ final class CartTests: ListWindowHarness {
 
     override var showName: String { name.contains("CreateACart") ? "Demo" : "Cart" }
 
+    /// The cart moved ahead of the cue list in the file, for the test that needs it.
+    override func editShow(_ folder: URL) throws {
+        guard name.contains("CartFirst") else { return }
+        let url = folder.appendingPathComponent("Cart.openlab")
+        var show = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+        let lists = show["workspace"]?["cue_lists"]?.arrayValue ?? []
+        show["workspace"]?.set("cue_lists", .array(Array(lists.reversed())))
+        try show.text().write(to: url, atomically: true, encoding: .utf8)
+    }
+
     private var grid: CartGridView { wc.cueList.cartGrid }
 
     private func at(_ row: Int, _ column: Int) -> CartPosition { CartPosition(row: row, column: column) }
@@ -501,6 +514,31 @@ final class CartTests: ListWindowHarness {
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 40))
+    }
+
+    /// A cart first in the list order: the workspace opens on the cue list, and GO and Space fire the list's
+    /// cue, never a tile.
+    func testWithACartFirstTheWorkspaceOpensOnTheCueListAndGoFiresIt() async throws {
+        XCTAssertEqual(store.model?.cueLists.first?.id, cart, "the cart comes first")
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        await assertEventually { self.wc.cueList.listID == self.list }
+        XCTAssertFalse(wc.cueList.showsCart)
+        XCTAssertTrue(wc.cueList.cartScroll.isHidden)
+        XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.go"))
+        wc.sidebar.syncSelection()
+        XCTAssertEqual(wc.sidebar.listTable.selectedRow, try sidebarRow(list))
+        await app.perform(.go)
+        try await advance(0.1)
+        await assertEventually { self.state(self.one) == .running }
+        let space = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+        XCTAssertNil(app.handleKeyDown(space), "Space is GO")
+        try await advance(0.1)
+        let second: ModelID = "00000000-0000-0000-0000-000000000102"
+        await assertEventually { self.state(second) == .running }
+        XCTAssertTrue(cartCues.allSatisfy { state($0.id) != .running }, "no tile fired")
     }
 
     func testCreateACartFromTheSidebar() async throws {

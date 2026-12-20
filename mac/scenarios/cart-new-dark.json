@@ -4,10 +4,11 @@
   "media": {"media/a.wav": 5},
   "window": {"width": 1200, "height": 800},
   "steps": [
+    {"click": "toggle-sidebar"},
     {"click": "new-cart-button"},
     {"shot": "cart-new"},
     {"click": "cart-tile-2-3"},
-    {"click": "toolbar-memo"},
+    {"click": "cue-toolbar", "at": [0.978, 0.5]},
     {"shot": "cart-new-memo-on-tile"}
   ]
 }

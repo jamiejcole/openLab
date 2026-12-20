@@ -2240,8 +2240,10 @@
 "sidebar.newCart.numbered" = "Cue Cart %d";
 "sidebar.cart" = "Cart";
 "sidebar.tab.listsAndCarts" = "%1$@ and %2$@";
+"sidebar.tab.lists" = "Lists";
 "sidebar.tab.lists.one" = "1 List";
 "sidebar.tab.lists.count" = "%d Lists";
+"sidebar.tab.carts" = "Carts";
 "sidebar.tab.carts.one" = "1 Cart";
 "sidebar.tab.carts.count" = "%d Carts";
 "footer.count.cart.one" = "1 cart";

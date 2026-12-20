@@ -2542,7 +2542,7 @@ final class ScenarioShotTests: XCTestCase {
     }
 
     /// A resize below a window's least size stops at it, as a drag of the window's corner does: the
-    /// settings window asked for 808x552 is drawn at its least, 808x710.
+    /// settings window asked for 808x552 is drawn at its least, 808x736.
     func testAResizeBelowTheWindowsLeastSizeStopsThere() async throws {
         let runner = ScenarioRunner(
             scenario: try scenario(
@@ -2552,10 +2552,10 @@ final class ScenarioShotTests: XCTestCase {
         try await runner.run()
         let rep = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: try XCTUnwrap(runner.written.first))))
         let frame = NSWindow.frameRect(
-            forContentRect: NSRect(x: 0, y: 0, width: 808, height: 710), styleMask: [.titled, .closable, .resizable])
+            forContentRect: NSRect(x: 0, y: 0, width: 808, height: 736), styleMask: [.titled, .closable, .resizable])
         XCTAssertEqual(rep.pixelsHigh, Int(frame.height * 2), "drawn at the least height")
         let log = try String(contentsOf: out.appendingPathComponent("steps.log"), encoding: .utf8)
-        XCTAssertTrue(log.contains("resize 808x710 (asked 808x552; the window's least)"), log)
+        XCTAssertTrue(log.contains("resize 808x736 (asked 808x552; the window's least)"), log)
     }
 
     /// Reproduce (the scenario window's off-screen layout): 1000x700, cue 1 (30 s) played, the

@@ -228,7 +228,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 710),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 736),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = loc("settings.title")
         window.identifier = NSUserInterfaceItemIdentifier(AX.settingsWindow)
@@ -278,7 +278,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // column is then 199 pt with overlay scroll bars and 182 pt with an always-shown (legacy
         // 17 pt) one; a display name wider than that is cut with an ellipsis, its whole name in the
         // tooltip (with its size, "Built-in Retina Display (3024 × 1964)" needs 235 pt).
-        window.contentMinSize = NSSize(width: 808, height: 710)
+        window.contentMinSize = NSSize(width: 808, height: 736)
         window.delegate = self
         tabs.delegate = self
         // The table takes its width only once its tab is laid out, after the lines were wrapped:
