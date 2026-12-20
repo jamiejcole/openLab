@@ -378,7 +378,7 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     // Its words start at the fields' edge, with no label inset.
     let galley = ui.painter().layout_no_wrap(
         strings::GRID_SIZE.to_owned(),
-        crate::ui::theme::semibold(Size::Small.font()),
+        ctl::font(Size::Small),
         look.label,
     );
     let (title, response) = ui.allocate_exact_size(galley.size(), Sense::hover());

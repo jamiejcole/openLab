@@ -1241,18 +1241,19 @@ impl<'a> Run<'a> {
                     "medium" => openlab_core::RowSize::Medium,
                     _ => openlab_core::RowSize::Large,
                 };
-                // The row size's buttons come first, the cart tile size's after them.
-                let at = (self.s.h)
+                // The row size's buttons come first, the cart tile size's after them. Pressed
+                // as a screen reader does: the row may be scrolled out of a short window.
+                let found = (self.s.h)
                     .query_all_by_role_and_label(Role::RadioButton, strings::row_size(value))
                     .last()
-                    .map(|n| n.rect().center());
-                match at {
-                    Some(at) => {
-                        self.s.click_at(at, Modifiers::NONE);
-                        self.s.settle();
-                        self.note(format!("click {size}"));
-                    }
-                    None => self.skip(step, "the General page is not shown"),
+                    .map(|n| n.click_accesskit())
+                    .is_some();
+                if found {
+                    self.s.frame();
+                    self.s.settle();
+                    self.note(format!("click {size}"));
+                } else {
+                    self.skip(step, "the General page is not shown");
                 }
             }
             "inspector-pop-in" | "inspector-pop-out" => {
@@ -1319,8 +1320,9 @@ impl<'a> Run<'a> {
                 self.focus = "settings".into();
             }
             "workspace" => {
+                // The Settings command only brings the window to the front: Done closes it.
                 if self.focus == "settings" {
-                    self.act(Action::Settings);
+                    self.click_first(words::DONE);
                 }
                 // The Mac's other windows are windows of their own, out of the workspace
                 // window's picture; here they are drawn over it, so they are closed.
