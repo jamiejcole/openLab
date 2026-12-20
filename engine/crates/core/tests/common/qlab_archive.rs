@@ -258,13 +258,16 @@ pub fn qlab_file(
     qlab_file_with(name, top, settings, cues, lists)
 }
 
+/// A cue list of [`qlab_file_with`]: its name, its own fields and its cues.
+pub type ListSpec<'a> = (&'a str, Vec<(&'a str, V)>, Vec<V>);
+
 /// As [`qlab_file`], each list with its own fields (`groupMode` 5 and a grid for a cart).
 pub fn qlab_file_with(
     name: &str,
     mut top: Archive,
     settings: Option<V>,
     mut cues: Archive,
-    lists: Vec<(&str, Vec<(&str, V)>, Vec<V>)>,
+    lists: Vec<ListSpec<'_>>,
 ) -> Vec<u8> {
     let mut list_objects = Vec::new();
     for (i, (list, fields, members)) in lists.into_iter().enumerate() {

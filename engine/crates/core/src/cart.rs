@@ -53,7 +53,7 @@ impl CartGrid {
     }
 
     /// How many tiles it has.
-    pub fn len(self) -> usize {
+    pub fn tile_count(self) -> usize {
         usize::from(self.rows).saturating_mul(usize::from(self.columns))
     }
 

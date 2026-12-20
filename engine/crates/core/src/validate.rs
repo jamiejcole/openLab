@@ -1768,7 +1768,7 @@ impl Checker {
         let size = |n: u16| n.clamp(MIN_CART_SIZE, MAX_CART_SIZE);
         let (rows, columns) = (size(grid.rows), size(grid.columns));
         grid = CartGrid { rows, columns };
-        while grid.len() < list.cues.len() {
+        while grid.tile_count() < list.cues.len() {
             if grid.rows < MAX_CART_SIZE {
                 grid.rows += 1;
             } else {

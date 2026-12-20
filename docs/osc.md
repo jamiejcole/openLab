@@ -272,7 +272,8 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/rate` | number above 0 | An Audio or Video cue's playback rate. Below 0.03 is held at 0.03, above 33 at 33; 0, a negative or no number is an `error`. Takes effect from the cue's next GO. Audio and Video cues only |
 | `/cue/{number}/preservePitch` | 1 or 0, or true or false | Whether a rate other than 1 keeps the pitch. Audio and Video cues only |
 | `/cue/{number}/cartPosition` | read only | A cart's cue's tile as `[row, column]`, counted from 1; `[0, 0]` for a cue not in a cart. The `/row` and `/column` selectors are not built |
-| `/cue_id/{cart}/cartRows`, `/cartColumns` | read only | A cart's rows and columns. A cue or a cue list that is not a cart has none (`error`). Change the grid in the app |
+| `/cue/{number}/cartRows` | read only | A cart's rows. Only a cart answers: name it by its id (`/cue_id/{id}/cartRows`; a cart has no number here) or reach it with a pattern. A cue, or a cue list that is not a cart, has none (`error`). Change the grid in the app |
+| `/cue/{number}/cartColumns` | read only | A cart's columns, as `cartRows` |
 
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A
