@@ -185,9 +185,7 @@ impl LtcIn {
             self.clear();
             return None;
         }
-        let Some(since) = self.sound_since.or((taken > 0).then(|| self.fed - taken as u64)) else {
-            return None;
-        };
+        let since = (self.sound_since).or((taken > 0).then(|| self.fed - taken as u64))?;
         self.sound_since = Some(since);
         let reversed = self.backwards_at.is_some_and(|at| self.fed - at < window);
         match (reversed, self.fed - since >= window) {
