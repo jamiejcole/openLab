@@ -2477,6 +2477,61 @@ fn paste_copies_nested_groups_with_fresh_ids() {
     assert_clean(&ws);
 }
 
+/// Set a timecode trigger on a cue (CUE-09): a pasted copy, a group's children too, has the
+/// trigger off with a start of 0:00:00:00; the cue copied keeps its own.
+#[test]
+fn a_pasted_copy_has_its_timecode_trigger_off_at_zero() {
+    let mut ws = sample();
+    let set = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::RealTime,
+        hours: 1,
+        minutes: 2,
+        seconds: 3,
+        fraction: 4,
+    };
+    fn set_all(cues: &mut [Cue], set: TimecodeTrigger) {
+        for c in cues {
+            c.triggers.timecode = set;
+            if let CueKind::Group { children, .. } = &mut c.kind {
+                set_all(children, set);
+            }
+        }
+    }
+    set_all(&mut ws.cue_lists[0].cues, set);
+    let clipboard = vec![
+        ws.cue_lists[0].cues[0].clone(),
+        ws.cue_lists[0].cues[1].clone(),
+    ];
+    assert_eq!(descendants(&clipboard).count(), 5);
+    let copy = prepare_paste(&ws, &clipboard, fresh_ids(1000)).unwrap();
+    for c in descendants(&copy) {
+        assert_eq!(
+            c.triggers.timecode,
+            TimecodeTrigger::default(),
+            "{:?}",
+            c.id
+        );
+    }
+    assert!(!TimecodeTrigger::default().enabled);
+    assert_eq!(
+        TimecodeTrigger::default().format,
+        TriggerTimeFormat::Timecode
+    );
+    round_trip(
+        &mut ws,
+        Command::Paste {
+            at: pos(None, 3),
+            cues: copy,
+        },
+    );
+    assert_eq!(ws.find_cue(cue_id(1)).unwrap().triggers.timecode, set);
+    assert_eq!(
+        ws.find_cue(cue_id(1001)).unwrap().triggers.timecode,
+        TimecodeTrigger::default()
+    );
+}
+
 #[test]
 fn paste_several_cues_into_a_group_is_one_undo_step() {
     let mut ws = sample();
