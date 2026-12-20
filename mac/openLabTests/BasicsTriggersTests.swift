@@ -761,8 +761,8 @@ extension PlayheadFlowTests {
         XCTAssertEqual(Double(again / full), 1, accuracy: 0.05, "no duck left behind")
     }
 
-    /// The Triggers tab holds the hotkey, its box, the time-of-day trigger's time and the others'
-    /// controls: no OSC address field.
+    /// The Triggers tab holds the hotkey, its box, the time-of-day and timecode triggers' times and
+    /// the others' controls: no OSC address field.
     func testThePerCueOscAddressFieldIsGoneFromTheTriggersTab() async throws {
         let cues = try await memos(1)
         await select(cues)
@@ -776,7 +776,7 @@ extension PlayheadFlowTests {
             [
                 AX.inspectorHotkey, AX.inspectorWallClockTime, "inspector-fade-others-time",
                 "inspector-midi-trigger-byte1", "inspector-midi-trigger-byte2",
-                "inspector-duck-others-db", "inspector-duck-others-time",
+                "inspector-duck-others-db", "inspector-duck-others-time", "inspector-timecode-trigger-time",
             ])
     }
 
