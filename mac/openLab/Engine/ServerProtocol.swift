@@ -540,7 +540,7 @@ struct InputDeviceEntry: Hashable, Sendable, Decodable {
 }
 
 /// CT-02: whether the engine may use the microphone and other audio inputs.
-enum MicrophoneAccess: String, Hashable, Sendable, Decodable {
+enum MicrophoneAccess: String, Hashable, Sendable, Codable {
     case granted, undetermined, denied
 }
 

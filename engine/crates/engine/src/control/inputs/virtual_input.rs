@@ -30,6 +30,11 @@ struct State {
     opens: u64,
     /// Added to the start instant: the clock the supervisor reads.
     elapsed: Duration,
+    /// Devices whose open stream [`VirtualInputs::feed`] fills with a steady level (plugged
+    /// through the protocol's `input_plug`).
+    fed: BTreeMap<String, f32>,
+    /// A block [`VirtualInputs::feed`] reuses.
+    scratch: Vec<f32>,
 }
 
 /// Virtual input devices, shared by the test and the engine's input thread.
@@ -113,6 +118,50 @@ impl VirtualInputs {
                 s.fail.remove(name);
             }
         });
+    }
+
+    /// Plugs in device `name` as [`Self::plug`] does, and has [`Self::feed`] give each of its
+    /// inputs `level` while it is open.
+    pub fn plug_fed(&self, name: &str, channels: u16, level: f32) {
+        self.plug(name, channels);
+        self.with(|s| {
+            s.fed.insert(name.to_owned(), level);
+        });
+    }
+
+    /// Unplugs `name` as [`Self::unplug`] does and stops feeding it.
+    pub fn unplug_fed(&self, name: &str) {
+        self.unplug(name);
+        self.with(|s| {
+            s.fed.remove(name);
+        });
+    }
+
+    /// Runs the input callback of every open device plugged by [`Self::plug_fed`] once with
+    /// `frames` frames of its level, as such a device would deliver them during that much
+    /// device time.
+    pub fn feed(&self, frames: usize) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = &mut *guard;
+        let fed: Vec<(String, f32)> = s.fed.iter().map(|(n, l)| (n.clone(), *l)).collect();
+        for (name, level) in fed {
+            let Some(channels) = s.devices.iter().find(|(n, _)| *n == name).map(|(_, c)| *c) else {
+                continue;
+            };
+            let Some((host, _)) = s.open.get_mut(&name) else {
+                continue;
+            };
+            s.scratch.clear();
+            s.scratch
+                .resize(frames.saturating_mul(usize::from(channels)), level);
+            host.write(&s.scratch);
+        }
+    }
+
+    /// The devices listed now, by name.
+    pub fn listed(&self) -> Vec<String> {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.devices.iter().map(|(n, _)| n.clone()).collect()
     }
 
     /// Moves the supervisor's clock on.

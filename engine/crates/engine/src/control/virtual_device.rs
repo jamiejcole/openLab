@@ -764,6 +764,105 @@ impl Control {
         self.stepped_outcome(id, result, to)
     }
 
+    /// The virtual audio inputs, on an engine started with `--virtual-device`.
+    fn virtual_inputs(&self) -> Option<super::inputs::virtual_input::VirtualInputs> {
+        match &self.eng.config.inputs {
+            super::inputs::InputConfig::Virtual(v) if self.virtual_device().is_some() => {
+                Some(v.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// `input_plug`: a virtual audio input is listed, fed a steady level on each `advance`;
+    /// answered once the engine's input list has it (`input_devices` told to every
+    /// connection, the Mic cues' problems updated).
+    pub(super) fn input_plug(
+        &mut self,
+        id: RequestId,
+        name: &str,
+        channels: u16,
+        to: &ReplyTx,
+    ) -> Flow {
+        let Some(inputs) = self.virtual_inputs() else {
+            return not_virtual(id, "input_plug", to);
+        };
+        inputs.plug_fed(name, channels, openlab_core::protocol::VIRTUAL_INPUT_LEVEL);
+        let result = self.wait_inputs(|c| {
+            let (listed, _) = c.eng.inputs.listed_entries();
+            listed
+                .iter()
+                .any(|d| d.name == name && d.channels == channels)
+        });
+        self.stepped_outcome(id, result, to)
+    }
+
+    /// `input_unplug`: the virtual audio input leaves the list (an open stream reports it
+    /// lost); answered once the engine's input list has lost it.
+    pub(super) fn input_unplug(&mut self, id: RequestId, name: &str, to: &ReplyTx) -> Flow {
+        let Some(inputs) = self.virtual_inputs() else {
+            return not_virtual(id, "input_unplug", to);
+        };
+        inputs.unplug_fed(name);
+        let result = self.wait_inputs(|c| {
+            let (listed, _) = c.eng.inputs.listed_entries();
+            !listed.iter().any(|d| d.name == name)
+        });
+        self.stepped_outcome(id, result, to)
+    }
+
+    /// `input_access`: the microphone access the virtual inputs report from now on; answered
+    /// once the engine has read it.
+    pub(super) fn input_access(
+        &mut self,
+        id: RequestId,
+        access: openlab_core::MicrophoneAccess,
+        to: &ReplyTx,
+    ) -> Flow {
+        let Some(inputs) = self.virtual_inputs() else {
+            return not_virtual(id, "input_access", to);
+        };
+        inputs.set_access(match access {
+            openlab_core::MicrophoneAccess::Granted => openlab_audio::MicAccess::Granted,
+            openlab_core::MicrophoneAccess::Undetermined => openlab_audio::MicAccess::Undetermined,
+            openlab_core::MicrophoneAccess::Denied => openlab_audio::MicAccess::Denied,
+        });
+        let result = self.wait_inputs(|c| c.eng.inputs.listed_entries().1 == access);
+        self.stepped_outcome(id, result, to)
+    }
+
+    /// Ticks until `done` holds and the input thread has answered everything asked of it.
+    fn wait_inputs(&mut self, done: impl Fn(&Self) -> bool) -> Result<(), Stop> {
+        let Some(inbox) = self.virtual_device().and_then(|vd| vd.inbox.clone()) else {
+            return Err(Stop::Failed("the virtual device has no inbox".to_owned()));
+        };
+        let deadline = Instant::now() + SETTLE_TIMEOUT;
+        loop {
+            if self.pump(&inbox) == Flow::Shutdown {
+                return Err(Stop::Shutdown);
+            }
+            self.tick();
+            if done(self) && self.inputs_settled() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Stop::Failed(format!(
+                    "the input thread did not answer within {} s",
+                    SETTLE_TIMEOUT.as_secs()
+                )));
+            }
+            match inbox.recv_timeout(SETTLE_POLL) {
+                Ok(msg) => {
+                    if self.handle(msg) == Flow::Shutdown {
+                        return Err(Stop::Shutdown);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::Shutdown),
+            }
+        }
+    }
+
     /// `midi_play`: one packet from the virtual input `device`, acted on before the answer.
     pub(super) fn midi_play(
         &mut self,
@@ -888,7 +987,16 @@ impl Control {
                 }
                 vd.render(n).map_err(Stop::Failed)?;
             }
-            vd.shared.elapsed.fetch_add(n, Ordering::AcqRel);
+            let before = vd.shared.elapsed.fetch_add(n, Ordering::AcqRel);
+            if let Some(inputs) = self.virtual_inputs() {
+                // The inputs' own clock keeps device time too, so a reopen's backoff passes;
+                // stepped from the whole count so blocks add no rounding.
+                inputs.feed(usize::try_from(n).unwrap_or(usize::MAX));
+                inputs.advance(
+                    frames_to_duration(before.saturating_add(n))
+                        .saturating_sub(frames_to_duration(before)),
+                );
+            }
             if self.pump(inbox) == Flow::Shutdown {
                 return Err(Stop::Shutdown);
             }
@@ -995,6 +1103,7 @@ impl Control {
             || self.device_jobs_pending() > 0
             || self.net_busy() > 0
             || self.pictures_waiting() > 0
+            || self.eng.inputs.busy() > 0
     }
 
     /// Work the control loop collects in a tick (document reads and saves) or that answers a
@@ -1057,6 +1166,14 @@ mod tests {
     }
 
     fn rig_with(mode: VirtualMode, midi: crate::control::midi::MidiConfig) -> Rig {
+        rig_full(mode, midi, crate::control::inputs::InputConfig::Off)
+    }
+
+    fn rig_full(
+        mode: VirtualMode,
+        midi: crate::control::midi::MidiConfig,
+        inputs: crate::control::inputs::InputConfig,
+    ) -> Rig {
         let vd = VirtualDevice::new(mode);
         let (ctl, mixer) = Mixer::new(MixerConfig {
             sample_rate: VIRTUAL_RATE,
@@ -1083,6 +1200,7 @@ mod tests {
         config.clock = vd.epoch_clock();
         config.virtual_device = Some(vd.clone().with_inbox(rx));
         config.midi = midi;
+        config.inputs = inputs;
         let (out, outbound) = outbound_channel(4096);
         let control = Control::empty(
             ctl,
@@ -1211,6 +1329,69 @@ mod tests {
                 bytes: vec![0xF8],
             },
             Request::MidiSent,
+        ] {
+            let (_, o) = ask(&mut off, request);
+            assert_eq!(code(&o), Some(ErrorCode::Unsupported), "{o:?}");
+        }
+    }
+
+    /// The virtual audio input requests an app test drives: each answers once the engine's input
+    /// list or access has the change, and an engine without virtual inputs refuses them all.
+    #[test]
+    fn input_requests_plug_set_access_and_unplug_the_virtual_inputs() {
+        use crate::control::inputs::{InputConfig, virtual_input::VirtualInputs};
+        use openlab_core::{InputDeviceEntry, MicrophoneAccess};
+        let inputs = VirtualInputs::default();
+        let mut r = rig_full(
+            VirtualMode::Stepped,
+            crate::control::midi::MidiConfig::Off,
+            InputConfig::Virtual(inputs.clone()),
+        );
+        let plug = Request::InputPlug {
+            name: "USB".into(),
+            channels: 2,
+        };
+        let (_, o) = ask(&mut r, plug.clone());
+        assert_eq!(code(&o), None, "{o:?}");
+        assert_eq!(
+            r.control.eng.inputs.listed_entries(),
+            (
+                vec![InputDeviceEntry {
+                    name: "USB".into(),
+                    channels: 2,
+                    is_default: true,
+                }],
+                MicrophoneAccess::Granted
+            )
+        );
+        let (_, o) = ask(
+            &mut r,
+            Request::InputAccess {
+                access: MicrophoneAccess::Denied,
+            },
+        );
+        assert_eq!(code(&o), None, "{o:?}");
+        assert_eq!(
+            r.control.eng.inputs.listed_entries().1,
+            MicrophoneAccess::Denied
+        );
+        // Device time moves the inputs' clock too.
+        let before = (inputs.clock())();
+        let (_, o) = ask(&mut r, Request::Advance { frames: 4_800 });
+        assert_eq!(code(&o), None, "{o:?}");
+        assert_eq!((inputs.clock())() - before, frames_to_duration(4_800));
+        let (_, o) = ask(&mut r, Request::InputUnplug { name: "USB".into() });
+        assert_eq!(code(&o), None, "{o:?}");
+        assert!(r.control.eng.inputs.listed_entries().0.is_empty());
+        assert!(inputs.listed().is_empty());
+
+        let mut off = rig(VirtualMode::Stepped);
+        for request in [
+            plug,
+            Request::InputUnplug { name: "USB".into() },
+            Request::InputAccess {
+                access: MicrophoneAccess::Granted,
+            },
         ] {
             let (_, o) = ask(&mut off, request);
             assert_eq!(code(&o), Some(ErrorCode::Unsupported), "{o:?}");

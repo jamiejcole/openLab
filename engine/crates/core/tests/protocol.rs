@@ -524,6 +524,25 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         ("midi_sent", Request::MidiSent),
         ("list_input_devices", Request::ListInputDevices),
+        (
+            "input_plug",
+            Request::InputPlug {
+                name: "USB Interface".into(),
+                channels: 2,
+            },
+        ),
+        (
+            "input_unplug",
+            Request::InputUnplug {
+                name: "USB Interface".into(),
+            },
+        ),
+        (
+            "input_access",
+            Request::InputAccess {
+                access: openlab_core::MicrophoneAccess::Denied,
+            },
+        ),
     ]
 }
 
@@ -2962,7 +2981,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 50);
+    assert_eq!(all_requests().len(), 53);
 }
 
 #[test]
@@ -3352,6 +3371,39 @@ fn a_virtual_midi_request_out_of_range_is_bad_request() {
         })
         .is_ok()
     );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_virtual_input_needs_a_name_and_one_to_sixty_four_channels() {
+    let decode = |request: Request| {
+        let text = serde_json::to_string(&ClientMessage::Request {
+            id: rid(1),
+            request,
+        })
+        .unwrap();
+        decode_client(&text)
+    };
+    let plug = |name: &str, channels: u16| {
+        decode(Request::InputPlug {
+            name: name.into(),
+            channels,
+        })
+    };
+    let name = Err(ProtocolError::OutOfRange {
+        field: "request.name",
+    });
+    for bad in [String::new(), "x".repeat(256), "a\nb".into()] {
+        assert_eq!(plug(&bad, 2), name);
+        assert_eq!(decode(Request::InputUnplug { name: bad }), name);
+    }
+    let channels = Err(ProtocolError::OutOfRange {
+        field: "request.channels",
+    });
+    assert_eq!(plug("Mic", 0), channels);
+    assert_eq!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL + 1), channels);
+    assert!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL).is_ok());
+    assert!(plug(&"x".repeat(255), 1).is_ok());
 }
 
 #[test]

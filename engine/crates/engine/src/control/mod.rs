@@ -1716,6 +1716,12 @@ fn request_name(r: &Request) -> &'static str {
         Request::MidiPlay { .. } => "midi_play",
         #[cfg(feature = "test-support")]
         Request::MidiSent => "midi_sent",
+        #[cfg(feature = "test-support")]
+        Request::InputPlug { .. } => "input_plug",
+        #[cfg(feature = "test-support")]
+        Request::InputUnplug { .. } => "input_unplug",
+        #[cfg(feature = "test-support")]
+        Request::InputAccess { .. } => "input_access",
     }
 }
 

@@ -340,6 +340,12 @@ enum Request: Hashable, Sendable, Codable {
         case midiUnplug(name: String)
         case midiPlay(device: String, bytes: [UInt8])
         case midiSent
+        /// Test support only: the engine's virtual audio inputs. `inputPlug` lists one with `channels`
+        /// inputs (fed a steady level while a Mic cue has it open), `inputUnplug` takes it away,
+        /// `inputAccess` sets the microphone access they report; each answered once the engine has it.
+        case inputPlug(name: String, channels: Int)
+        case inputUnplug(name: String)
+        case inputAccess(MicrophoneAccess)
     #endif
 
     /// Replies with a `snapshot` (the `workspaces` list on the app connection), so the engine
@@ -465,6 +471,9 @@ enum Request: Hashable, Sendable, Codable {
             case .midiUnplug(let name): return ("midi_unplug", [("name", name)])
             case .midiPlay(let device, let bytes): return ("midi_play", [("device", device), ("bytes", bytes)])
             case .midiSent: return ("midi_sent", [])
+            case .inputPlug(let name, let channels): return ("input_plug", [("name", name), ("channels", channels)])
+            case .inputUnplug(let name): return ("input_unplug", [("name", name)])
+            case .inputAccess(let access): return ("input_access", [("access", access.rawValue)])
         #endif
         }
     }
@@ -608,6 +617,11 @@ enum Request: Hashable, Sendable, Codable {
                     device: try c.decode(String.self, forKey: "device"),
                     bytes: try c.decode([UInt8].self, forKey: "bytes"))
             case "midi_sent": self = .midiSent
+            case "input_plug":
+                self = .inputPlug(
+                    name: try c.decode(String.self, forKey: "name"), channels: try c.decode(Int.self, forKey: "channels"))
+            case "input_unplug": self = .inputUnplug(name: try c.decode(String.self, forKey: "name"))
+            case "input_access": self = .inputAccess(try c.decode(MicrophoneAccess.self, forKey: "access"))
             case "monitor_probe":
                 self = .monitorProbe(
                     stage: try c.decode(ModelID.self, forKey: "stage"),

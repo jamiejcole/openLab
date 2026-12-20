@@ -509,6 +509,8 @@ extension ClientMessage {
                 case .stageProbe, .displayProbe, .monitorProbe: return false
                 // Answered once the engine's MIDI thread has the change (it works in real time).
                 case .midiPlug, .midiUnplug, .midiPlay, .midiSent: return false
+                // Answered once the engine's input thread has the change.
+                case .inputPlug, .inputUnplug, .inputAccess: return false
             #endif
             }
         }

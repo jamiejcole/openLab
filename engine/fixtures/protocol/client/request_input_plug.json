@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 90,
+  "request": {
+    "type": "input_plug",
+    "name": "USB Interface",
+    "channels": 2
+  }
+}

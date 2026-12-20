@@ -589,6 +589,14 @@ impl Control {
                 #[cfg(feature = "test-support")]
                 Request::MidiSent => return Ok(self.midi_sent(id, to)),
                 #[cfg(feature = "test-support")]
+                Request::InputPlug { name, channels } => {
+                    return Ok(self.input_plug(id, &name, channels, to));
+                }
+                #[cfg(feature = "test-support")]
+                Request::InputUnplug { name } => return Ok(self.input_unplug(id, &name, to)),
+                #[cfg(feature = "test-support")]
+                Request::InputAccess { access } => return Ok(self.input_access(id, access, to)),
+                #[cfg(feature = "test-support")]
                 Request::DisplayProbe { display, points } => {
                     self.display_probe(id, display, points, to);
                 }
