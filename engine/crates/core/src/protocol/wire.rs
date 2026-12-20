@@ -274,6 +274,23 @@ pub enum WireProblem {
         patch: PatchId,
         channel: u16,
     },
+    /// A Mic cue with no audio input patch.
+    NoInputPatch,
+    /// A Mic cue's input patch is not in the workspace.
+    InputPatchMissing {
+        patch: crate::model::InputPatchId,
+    },
+    /// A Mic cue's input patch cannot be read now (`resolution` is never `available`).
+    InputUnavailable {
+        patch: crate::model::InputPatchId,
+        resolution: crate::mic::InputResolution,
+    },
+    /// A Mic cue takes input channels its input patch's device does not have.
+    InputChannelsMissing {
+        patch: crate::model::InputPatchId,
+        needed: u16,
+        available: u16,
+    },
     /// A Target cue with no new target set.
     NoNewTarget,
     /// A Target cue's new target is not in the workspace.
@@ -356,12 +373,49 @@ impl From<&CueProblem> for WireProblem {
             CueProblem::InvalidSize => Self::InvalidSize,
             CueProblem::NoStage => Self::NoStage,
             CueProblem::StageMissing { stage } => Self::StageMissing { stage: *stage },
+            CueProblem::NoInputPatch => Self::NoInputPatch,
+            CueProblem::InputPatchMissing { patch } => Self::InputPatchMissing { patch: *patch },
+            CueProblem::InputUnavailable { patch, resolution } => Self::InputUnavailable {
+                patch: *patch,
+                resolution: input_resolution(resolution),
+            },
+            CueProblem::InputChannelsMissing {
+                patch,
+                needed,
+                available,
+            } => Self::InputChannelsMissing {
+                patch: *patch,
+                needed: *needed,
+                available: *available,
+            },
         }
     }
 }
 
 /// A patch's resolution as a cue's problem says it: its device name cut ([`MAX_PROBLEM_TEXT`]).
 /// A patch that plays (`mapped`) is never a problem, so its channel list is never sent here.
+/// An input patch's resolution as sent, its device name and reason cut to the problem length.
+fn input_resolution(resolution: &crate::mic::InputResolution) -> crate::mic::InputResolution {
+    use crate::mic::InputResolution as R;
+    match resolution {
+        R::Available { device, channels } => R::Available {
+            device: problem_text(device),
+            channels: *channels,
+        },
+        R::NoDevice => R::NoDevice,
+        R::DeviceMissing { device } => R::DeviceMissing {
+            device: problem_text(device),
+        },
+        R::PermissionDenied { device } => R::PermissionDenied {
+            device: problem_text(device),
+        },
+        R::Unusable { device, reason } => R::Unusable {
+            device: problem_text(device),
+            reason: problem_text(reason),
+        },
+    }
+}
+
 fn problem_resolution(resolution: &PatchResolution) -> WireResolution {
     let mut wire = WireResolution::from(resolution);
     if let WireResolution::Mapped { device, .. }

@@ -12,7 +12,7 @@ enum Icon: CaseIterable {
     // Cue kinds (the toolbar and the cue list's type column).
     case kindAudio, kindGroup, kindMemo, kindWait, kindFade, kindStart, kindStop, kindPause, kindLoad
     case kindReset, kindDevamp, kindGoTo, kindTarget, kindArm, kindDisarm, kindNetwork, kindVideo, kindText,
-        kindTimecode, kindMidi
+        kindTimecode, kindMidi, kindMic
     // The Text tab's alignment buttons.
     case alignLeft, alignCentre, alignJustified, alignRight
     // A Group cue's icon follows its mode (the timeline mode uses `kindGroup`).
@@ -66,6 +66,7 @@ enum Icon: CaseIterable {
         case .kindText: return "kind-text"
         case .kindTimecode: return "kind-timecode"
         case .kindMidi: return "kind-midi"
+        case .kindMic: return "kind-mic"
         case .kindGroupPlaylist: return "kind-group-playlist"
         case .kindGroupEnter: return "kind-group-enter"
         case .kindGroupNext: return "kind-group-next"

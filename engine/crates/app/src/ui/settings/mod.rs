@@ -9,6 +9,7 @@
 
 mod audio;
 mod general;
+mod inputs;
 mod keys;
 mod midi;
 mod midi_controls;
@@ -50,6 +51,7 @@ pub enum Page {
     MidiControls,
     Templates,
     Audio,
+    AudioInputs,
     Video,
     VideoOutputs,
     VideoDevices,
@@ -60,13 +62,14 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
         Self::MidiControls,
         Self::Templates,
         Self::Audio,
+        Self::AudioInputs,
         Self::Video,
         Self::VideoOutputs,
         Self::VideoDevices,
@@ -82,6 +85,7 @@ impl Page {
             Self::OscControls => words::PAGE_OSC_CONTROLS,
             Self::Templates => words::PAGE_TEMPLATES,
             Self::Audio => words::PAGE_AUDIO,
+            Self::AudioInputs => words::PAGE_AUDIO_INPUTS,
             Self::Video => words::PAGE_VIDEO,
             Self::VideoOutputs => words::PAGE_VIDEO_OUTPUTS,
             Self::VideoDevices => words::PAGE_VIDEO_DEVICES,
@@ -98,7 +102,7 @@ impl Page {
             Self::General => Category::General,
             Self::Keys | Self::OscControls | Self::MidiControls => Category::Controls,
             Self::Templates => Category::Templates,
-            Self::Audio => Category::Audio,
+            Self::Audio | Self::AudioInputs => Category::Audio,
             Self::Video | Self::VideoOutputs | Self::VideoDevices => Category::Video,
             Self::MidiOutputs => Category::Midi,
             Self::Network | Self::Osc => Category::Network,
@@ -494,6 +498,9 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::OscControls => osc_controls::show(ui, view),
         Page::Templates => templates::show(ui, view),
         Page::Audio => audio::show(ui, view),
+        // Show Mode locks the input patches, as the Mac does (the page does it: its privacy
+        // button stays on).
+        Page::AudioInputs => inputs::show(ui, view),
         Page::Video => video::stages(ui, view),
         Page::VideoOutputs => video::outputs(ui, view),
         Page::VideoDevices => video::devices(ui, view),

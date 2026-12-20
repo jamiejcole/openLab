@@ -23,7 +23,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 ## Threads and queues
 - `Mixer::new(config)` returns `MixerController` (control thread) and `Mixer` (audio thread). They share only preallocated `rtrb` SPSC queues and atomics. `openlab-audio` does not depend on `openlab-core`; the engine translates core `Action`s into mixer commands.
 - The controller schedules time-stamped `Command`s, polls `Event`s, frees what the mixer returns, and reads the clock (`samples_rendered`), counters and meters.
-- Counters: faults, faulted voices and stages, `underrun_frames`, `dropped_events`, `leaked_returns`, `pending_full_blocks`, xruns.
+- Counters: faults, faulted voices and stages, `underrun_frames` (disk-fed voices), `live_underrun_frames` (live voices, `VoiceStart::live`: a Mic cue's input running short is not the disk's), `dropped_events`, `leaked_returns`, `pending_full_blocks`, xruns.
 - `Mixer::process(out, frames)` fills an interleaved `f32` buffer. Device callback and offline renderer both call `process_guarded`.
 
 | Queue | Direction | Capacity | Contents |
@@ -40,7 +40,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | `cue_outputs` | 128 | 1 to 128 (`MAX_CUE_OUTPUTS`): the rows of every patch matrix, the most a voice can use |
 | `max_block_frames` | 1024 | 1 to 8192; internal chunk size, any device block size is accepted and split |
 | `max_voices` | 128 | 1 to 4096 |
-| `max_voice_channels` | 8 | 1 to 64 |
+| `max_voice_channels` | 8 | 1 to 64; a device's mixer (`host::device_mixer_config`, also the base of every other output device's) raises it to the widest cue, `MAX_MIC_CHANNELS` (24), so the mixer never refuses a Mic cue the model accepts (`a_mic_cue_of_the_most_channels_plays`) |
 | `patches` | 8 | 1 to 64 |
 | `lookahead_ms` | 500 | 10 to 60000 |
 
@@ -119,7 +119,8 @@ The mixer renders voices into the device buffer on the audio thread. The control
     - Truncating the table keeps its memory (nothing freed on the audio thread). The built-in fade-out follows the new end by file position, gliding there over the de-zipper length so the gain never steps (reference `signal-and-curves`, integrated fades).
 - `Stopped`: `StopVoice` with `fade.frames == 0` cuts on sample `at`. With a fade the stop gain ramps to 0, finishing at `at + fade.frames`, the first sample where it is exactly 0. Nothing after that is read or counted as underrun.
 
-**Underrun** (source short and not ended): missing frames are silence, counted in `underrun_frames`; one `Event::Underrun { at }` per episode, at the first missing frame. Missing frames are not skipped: the voice resumes where it left off, so fades stay aligned with the audio. The first block read in full after an episode sends `Event::UnderrunEnded { at, frames }`: from `at` the voice plays on `frames` later than planned (a Video cue's picture follows it).
+**Underrun** (source short and not ended): missing frames are silence, counted in `underrun_frames` (`live_underrun_frames` for a live voice); one `Event::Underrun { at }` per episode, at the first missing frame.
+- Missing frames are not skipped: the voice resumes where it left off, so fades stay aligned with the audio. The first block read in full after an episode sends `Event::UnderrunEnded { at, frames }`: from `at` the voice plays on `frames` later than planned (a Video cue's picture follows it).
 
 If the event queue is full, `UnderrunEnded` is sent again each block until taken (`Outbox::try_emit`, one drop counted), with what the voice missed since added; one never taken before the voice ends is lost.
 
@@ -137,6 +138,7 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - The resume fades in over D (linear 0 to 1, exactly 1 on R+D) from frame P. Outside [P, P+D) and [R, R+D) the output equals the unpaused render shifted by R - P.
 - The tail's length is measured once, on P. A devamp accepted while the tail sounds does not shorten it: the tail plays on into the frames the ring held on P (the next pass of the loop), past the end of the play the voice will now leave at.
 - **Frozen while paused.** Silence after the tail (and any kept tails, see the edge cases), reads nothing, no underrun, no events. Gain ramps, the stop fade and integrated fades freeze; the tail uses the gains the voice had on P. After the resume each ramp completes its remaining frames and a running stop fade ends R - P later.
+  - A live voice is the exception: its input does not wait, so past its tails it takes (and drops) the frames its tail peeked, then a block's worth each block (`Voice::drain_live`), and resumes on the input as it is then rather than from its pause point.
 - **Edge cases.**
   - A voice paused on its start sample (nothing heard) gets no tail and no fade-in; it plays as if started on R.
   - A resume during the tail (R < P+D) crossfades: the rest of the tail keeps playing while frame P fades in, so for a few ms two nearby stretches overlap.

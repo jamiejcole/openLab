@@ -121,9 +121,10 @@ impl CueEngine {
         let picture_curve = RampCurve::of_fade(curve, AudioDomain::Linear, limits.min_db);
         let candidates: Vec<&Cue> = match &target_model.kind {
             // A Video cue's sound fades as an Audio cue's.
-            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
-                vec![target_model]
-            }
+            CueKind::Audio { .. }
+            | CueKind::Mic { .. }
+            | CueKind::Video { .. }
+            | CueKind::Text { .. } => vec![target_model],
             // A group fades the cues with sound inside it (any depth) that are playing now.
             CueKind::Group { .. } => group::descendants(target_model)
                 .into_iter()

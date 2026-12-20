@@ -147,6 +147,8 @@ pub struct Window {
     pub midi_wait: Option<super::midi::Waiting>,
     /// The MIDI devices were asked for.
     pub midi_asked: bool,
+    /// The audio input devices were asked for.
+    pub inputs_asked: bool,
     pub find: super::find::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
@@ -215,6 +217,7 @@ impl Window {
             settings: settings::State::default(),
             midi_wait: None,
             midi_asked: false,
+            inputs_asked: false,
             find: super::find::State::default(),
             show_list_when_made: None,
             select_when_made: Vec::new(),

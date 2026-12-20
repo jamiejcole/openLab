@@ -471,6 +471,9 @@ pub enum Request {
     /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
     /// `midi_devices`. App-scope.
     ListMidiDevices,
+    /// The audio input devices this machine lists and the microphone access (CT-02): answers
+    /// `input_devices`. App-scope.
+    ListInputDevices,
     /// Copies every file the connection's workspace's cues target that is not inside its show
     /// folder into the folder's `audio` or `video` folder, and points those cues at the copies
     /// as one undo step when every file is done (WS-04; QLab 5's on-demand copy). Runs off the
@@ -700,6 +703,28 @@ pub enum Request {
         device: String,
         bytes: Vec<u8>,
     },
+    /// Test support only: a virtual audio input device named `name` with `channels` inputs (1
+    /// to [`crate::MAX_INPUT_CHANNEL`]) is plugged in (again); while it is open each `advance`
+    /// feeds every one of its inputs a steady signal at [`VIRTUAL_INPUT_LEVEL`]. Answers `ok`
+    /// once the engine's input list has it. An engine started with `--virtual-device` only.
+    /// App-scope.
+    #[cfg(feature = "test-support")]
+    InputPlug {
+        name: String,
+        channels: u16,
+    },
+    /// Test support only: the virtual audio input `name` is unplugged (an open stream reports
+    /// it lost). Answers `ok` once the engine's input list has lost it. App-scope.
+    #[cfg(feature = "test-support")]
+    InputUnplug {
+        name: String,
+    },
+    /// Test support only: the microphone access the virtual inputs report from now on.
+    /// Answers `ok` once the engine has read it. App-scope.
+    #[cfg(feature = "test-support")]
+    InputAccess {
+        access: crate::MicrophoneAccess,
+    },
     /// Test support only: what the virtual MIDI outputs were sent since the last `midi_sent`,
     /// once every send handed to the MIDI thread is done: answers `midi_sent`. App-scope.
     #[cfg(feature = "test-support")]
@@ -742,6 +767,11 @@ pub enum Request {
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.
 #[cfg(feature = "test-support")]
 pub const MAX_ADVANCE_FRAMES: u64 = 192_000 * 600;
+
+/// The steady sample value a virtual input plugged by `input_plug` delivers on every channel
+/// (about -12 dBFS).
+#[cfg(feature = "test-support")]
+pub const VIRTUAL_INPUT_LEVEL: f32 = 0.25;
 
 /// Most dropouts one `drop_out` may report.
 #[cfg(feature = "test-support")]
@@ -886,6 +916,24 @@ impl ClientMessage {
             } if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) => {
                 Err(ProtocolError::OutOfRange {
                     field: "request.name",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::InputPlug { name, .. } | Request::InputUnplug { name },
+                ..
+            } if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.name",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::InputPlug { channels, .. },
+                ..
+            } if *channels == 0 || *channels > crate::MAX_INPUT_CHANNEL => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.channels",
                 })
             }
             #[cfg(feature = "test-support")]

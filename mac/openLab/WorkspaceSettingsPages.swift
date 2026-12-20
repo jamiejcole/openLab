@@ -6,7 +6,8 @@ import Foundation
 /// they are listed under, as in QLab 5's settings window: a list of categories on the left and the
 /// pages of the chosen one on the right (UI map `settings.*`).
 enum SettingsPage: String, CaseIterable {
-    case general, keys, oscControls, midiControls, cueTemplates, audio, video, videoRouting, videoDevices, midi, network
+    case general, keys, oscControls, midiControls, cueTemplates, audio, audioInputs, video, videoRouting, videoDevices
+    case midi, network
     case osc
 
     var titleKey: String {
@@ -18,6 +19,7 @@ enum SettingsPage: String, CaseIterable {
         case .midi: return "settings.page.midi"
         case .cueTemplates: return "settings.page.cueTemplates"
         case .audio: return "settings.page.audio"
+        case .audioInputs: return "settings.page.audioInputs"
         case .video: return "settings.page.video"
         case .videoRouting: return "settings.page.videoRouting"
         case .videoDevices: return "settings.page.videoDevices"
@@ -32,7 +34,7 @@ enum SettingsPage: String, CaseIterable {
         case .keys, .midiControls, .oscControls: return .controls
         case .midi: return .midi
         case .cueTemplates: return .templates
-        case .audio: return .audio
+        case .audio, .audioInputs: return .audio
         case .video, .videoRouting, .videoDevices: return .video
         case .network, .osc: return .network
         }

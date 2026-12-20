@@ -38,6 +38,8 @@ enum ProblemText {
         if p.type == "midi_device_missing", (p.json["device"] ?? .null) == .null { specific = "none" }
         // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
         if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }
+        // A Mic cue has no file: its missing output patch has words of its own.
+        if p.type == "no_patch", kind == "mic" { specific = "mic" }
         // A Fade or Reset cue's patch is its target, chosen on the Basics tab.
         if p.type == "patch_missing", kind == "fade" || kind == "reset" { specific = "target" }
         return render("problem", p.type, specific: specific, fields: fields, label: label)
@@ -500,7 +502,9 @@ enum WarningRows {
     static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
         { id in
             if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
-            let patches = (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
+            let patches =
+                (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
+                + (model?.inputPatches ?? [])
             if let name = patches.first(where: { $0.id == id })?.raw["name"]?.stringValue { return name }
             if let list = model?.cueLists.first(where: { $0.id == id }) { return list.name }
             if let stage = model?.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue { return stage }

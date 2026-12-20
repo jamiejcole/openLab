@@ -162,7 +162,7 @@ fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         if ui.button(strings::MIDI_EDIT_PATCHES).clicked() {
             chose = Chose::Settings;
         }
-        ui.menu_button(strings::MIDI_NEW_PATCH, |ui| {
+        ctl::submenu(ui, strings::MIDI_NEW_PATCH, |ui| {
             if free.is_empty() {
                 ui.label(RichText::new(strings::MIDI_NO_OUTPUTS).color(dim));
             }

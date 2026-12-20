@@ -206,7 +206,9 @@ final class WorkspaceSettingsModel: ObservableObject {
     /// The first Audio or Video cue, in list order, that names `patch` as its output patch.
     private static func firstCue(in cues: [Cue], on patch: ModelID) -> Cue? {
         for cue in cues {
-            if cue.takesFile, cue.raw["kind"]?["patch"]?.stringValue == patch.raw { return cue }
+            if cue.takesFile || cue.kindType == "mic", cue.raw["kind"]?["patch"]?.stringValue == patch.raw {
+                return cue
+            }
             if let hit = firstCue(in: cue.children, on: patch) { return hit }
         }
         return nil

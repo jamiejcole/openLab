@@ -30,6 +30,7 @@ mod execute;
 mod faults;
 mod fonts;
 mod inbox;
+pub mod inputs;
 mod inspect;
 mod mapping;
 mod media;
@@ -317,6 +318,8 @@ pub struct ControlConfig {
     pub virtual_device: Option<virtual_device::VirtualDevice>,
     /// Which MIDI devices the loop uses: none unless set.
     pub midi: midi::MidiConfig,
+    /// Which audio inputs Mic cues read: none unless set.
+    pub inputs: inputs::InputConfig,
 }
 
 impl ControlConfig {
@@ -373,6 +376,7 @@ impl ControlConfig {
             #[cfg(feature = "test-support")]
             virtual_device: None,
             midi: midi::MidiConfig::Off,
+            inputs: inputs::InputConfig::Off,
         }
     }
 }
@@ -530,6 +534,8 @@ struct Engine {
     timecode_disabled: AtomicBool,
     /// MIDI devices, input and output, and the MIDI overrides.
     midi: midi::Midi,
+    /// Audio input devices (Mic cues).
+    inputs: inputs::Inputs,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
@@ -782,6 +788,7 @@ impl Control {
     ) -> Result<Self, ControlError> {
         let block = config.block_frames.max(1);
         let midi_config = config.midi.clone();
+        let input_config = config.inputs.clone();
         let engine_config = EngineConfig::new(config.sample_rate, block, config.seed)?;
         let rate = engine_config.sample_rate();
         // Stream opens are told apart by the probe gate's volumes, so opens hung on one volume
@@ -905,6 +912,7 @@ impl Control {
             net_disabled: Arc::new(AtomicBool::new(false)),
             timecode_disabled: AtomicBool::new(false),
             midi: midi::Midi::start(&midi_config, inbox.clone()),
+            inputs: inputs::Inputs::start(&input_config, inbox.clone(), block),
             lookups: LookupThreads::default(),
             inbox,
             stages: stages::Stages::default(),
@@ -1666,6 +1674,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetOscCapture { .. } => "set_osc_capture",
         Request::SetMidiCapture { .. } => "set_midi_capture",
         Request::ListMidiDevices => "list_midi_devices",
+        Request::ListInputDevices => "list_input_devices",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
         Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",
@@ -1707,6 +1716,12 @@ fn request_name(r: &Request) -> &'static str {
         Request::MidiPlay { .. } => "midi_play",
         #[cfg(feature = "test-support")]
         Request::MidiSent => "midi_sent",
+        #[cfg(feature = "test-support")]
+        Request::InputPlug { .. } => "input_plug",
+        #[cfg(feature = "test-support")]
+        Request::InputUnplug { .. } => "input_unplug",
+        #[cfg(feature = "test-support")]
+        Request::InputAccess { .. } => "input_access",
     }
 }
 
@@ -1882,6 +1897,7 @@ mod tests {
     pub(super) fn memo_workspace(pre_wait: f64) -> Workspace {
         Workspace {
             midi_patches: Vec::new(),
+            input_patches: Vec::new(),
             id: openlab_core::WorkspaceId(uuid_zero()),
             name: String::new(),
             settings: openlab_core::WorkspaceSettings {

@@ -13,6 +13,7 @@ mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
+mod mic;
 mod midi;
 mod network;
 mod text;
@@ -142,6 +143,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels]);
         }
         CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels, Tab::Trim]),
+        // As an Audio cue's, less QLab's Objects and Audio FX, which openLab's Audio cue lacks
+        // too; several show the common tabs only, as the Mac's.
+        CueKind::Mic { .. } if !chosen.many() => tabs.extend([Tab::Io, Tab::Levels, Tab::Trim]),
         CueKind::Fade { .. } => {
             let sides = chosen.same(levels::fade_side);
             let sounds = |c: &Cue| match c.kind {
@@ -803,15 +807,17 @@ pub fn tick_sized(
         .then_some(now != Some(true))
 }
 
-/// Whether an Audio or Video cue's levels send any channel to an output: a crosspoint unmuted
-/// above silence.
+/// Whether an Audio, Mic or Video cue's levels send any channel to an output: a crosspoint
+/// unmuted above silence.
 fn routed(cue: &Cue) -> bool {
-    matches!(cue.kind, CueKind::Audio { .. } | CueKind::Video { .. })
-        && cue.kind.levels().is_some_and(|l| {
-            l.crosspoints
-                .iter()
-                .any(|c| !c.mute && c.db > openlab_core::SILENCE_DB)
-        })
+    matches!(
+        cue.kind,
+        CueKind::Audio { .. } | CueKind::Mic { .. } | CueKind::Video { .. }
+    ) && cue.kind.levels().is_some_and(|l| {
+        l.crosspoints
+            .iter()
+            .any(|c| !c.mute && c.db > openlab_core::SILENCE_DB)
+    })
 }
 
 /// The width a pop-up needs for the widest of its items, as AppKit sizes one.

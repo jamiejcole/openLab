@@ -427,7 +427,7 @@ mod tests {
         let keys = [
             (Key::Num0, Some("group")),
             (Key::Num1, Some("audio")),
-            (Key::Num2, None),
+            (Key::Num2, Some("mic")),
             (Key::Num3, Some("video")),
             (Key::Num4, None),
             (Key::Num5, Some("text")),

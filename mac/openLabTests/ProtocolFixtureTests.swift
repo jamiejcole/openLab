@@ -31,6 +31,7 @@ final class ProtocolFixtureTests: XCTestCase {
         case .oscCaptured: return "osc_captured"
         case .midiCaptured: return "midi_captured"
         case .midiDevices: return "midi_devices"
+        case .inputDevices: return "input_devices"
         case .waveformPartial: return "waveform_partial"
         case .unknown(_): return "?"
         }

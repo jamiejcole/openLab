@@ -15,6 +15,10 @@ extension InspectorViewController {
     /// The matrix rows of an Audio cue: one per channel of its file as the engine probed it (AUD-06;
     /// for a Video cue, of the audio track it plays), else the unknown-file rows above.
     static func inputRows(of cue: Cue, durations: [ModelID: CueMediaDuration]) -> Int {
+        // A Mic cue's rows are the input channels it takes (QLab 5 manual p. 187).
+        if cue.kindType == "mic" {
+            return min(max(Int(cue.raw["kind"]?["channels"]?.doubleValue ?? 1), 1), LevelSet.maxInputs)
+        }
         if let n = durations[cue.id]?.fileChannels { return n }
         return max(defaultInputs, LevelSet(kind: cue.raw["kind"] ?? .null)?.inputExtent ?? 0)
     }

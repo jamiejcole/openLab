@@ -115,8 +115,9 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     /// The levels Set Default Levels gives (the workspace's Audio cue template's, CUE-10); nil: the built-in ones.
     var templateLevels: (() -> LevelSet?)?
     static let sideWidth: CGFloat = 170
-    /// The least height a fader has; a shorter tab scrolls.
-    static let minFaderHeight: CGFloat = 70
+    /// The least height a fader has, room for its knob to travel; a shorter tab scrolls. Low enough that
+    /// two input rows stay whole under the faders at the least window.
+    static let minFaderHeight: CGFloat = 48
     static let faderWidth: CGFloat = 22
     /// A cue output's meter bar beside its fader, and how far its ends sit inside the fader's.
     static let meterWidth: CGFloat = 4
@@ -243,6 +244,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         scroll.borderType = .noBorder
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         scroll.onLayout = { [weak self] in self?.layoutBoard() }
+        scroll.setAccessibilityIdentifier(isFade ? "fade-levels-board" : isTrim ? "trim-board" : AX.levelsBoard)
 
         // An Audio cue's column is buttons only, as QLab's is: its meters are beside the faders, a
         // level's mute is in the box's menu, its gang is typed in gang mode. A Fade keeps the chosen

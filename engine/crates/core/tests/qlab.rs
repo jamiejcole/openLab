@@ -826,7 +826,7 @@ fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {
     );
     assert_eq!(by_number(ws, "17").children().len(), 1);
 
-    // Light, MIDI, MIDI File, Timecode, Script, Camera, Mic, Text and an unnamed Mic.
+    // Light, MIDI, MIDI File, Timecode, Script, Camera and Text; the Mic cues convert.
     let unsupported: Vec<&str> = r.unsupported.iter().map(|u| u.qlab_type.as_str()).collect();
     assert_eq!(
         unsupported,
@@ -837,9 +837,7 @@ fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {
             "Timecode",
             "Script",
             "Camera",
-            "Microphone",
-            "Text",
-            "Microphone"
+            "Text"
         ]
     );
     assert!(
@@ -851,9 +849,26 @@ fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {
     assert!(matches!(light.kind, CueKind::Memo));
     assert_eq!(light.color, CueColor::Red);
     assert_eq!(light.name, "Unsupported light");
-    assert_eq!(
-        by_number(ws, "30").name,
-        "QLab Microphone cue (not converted)"
+    // The Mic cue on the fixture's input patch (the system input) reads it; one with none
+    // is unpatched.
+    assert_eq!(ws.input_patches.len(), 1);
+    assert_eq!(ws.input_patches[0].name, "Patch 1");
+    assert_eq!(ws.input_patches[0].device, InputDevice::System);
+    let mics: Vec<_> = ws
+        .cues()
+        .filter_map(|c| match &c.kind {
+            CueKind::Mic {
+                input_patch,
+                channels,
+                first_channel,
+                ..
+            } => Some((*input_patch, *channels, *first_channel)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        mics.contains(&(Some(ws.input_patches[0].id), 1, 1)),
+        "{mics:?}"
     );
 
     // Two audio patches (the second on a device this Mac lacks) and two network patches.
@@ -1403,6 +1418,186 @@ fn an_audio_cues_trims_and_input_levels_import_as_its_own() {
         .workspace;
     assert_eq!(ws, import.workspace, "saves and loads back unchanged");
 }
+
+/// A QLab Mic cue (manual pp. 186-187) becomes a Mic cue: on the input patch made from QLab's
+/// (the system's input, or a device by name), its input channels from QLab's offset (counted
+/// from 0), its output patch, duration and levels and crosspoints as an Audio cue's. Channels
+/// past openLab's are put within them with a note; an input patch QLab does not list is none.
+#[test]
+fn a_mic_cue_imports_with_its_input_patch_channels_and_levels() {
+    let mut top = Archive::new();
+    let device = top.dict_str(&[("outputChannels", V::Int(2))]);
+    let pid = top.string("P");
+    let out = top.object(
+        "AudioOutputPatch",
+        &[
+            ("uniqueID", pid),
+            ("cueOutputChannels", V::Int(2)),
+            ("deviceDescription", device),
+        ],
+    );
+    let outs = top.array(&[out]);
+    let input = |top: &mut Archive, id: &str, name: &str, device: &str, system: bool| {
+        let device_name = top.string(device);
+        let device = top.dict_str(&[("name", device_name), ("inputChannels", V::Int(8))]);
+        let (id, name) = (top.string(id), top.string(name));
+        top.object(
+            "AudioInputPatch",
+            &[
+                ("uniqueID", id),
+                ("name", name),
+                ("useSystemDevice", V::Bool(system)),
+                ("deviceDescription", device),
+            ],
+        )
+    };
+    let desk = input(&mut top, "I1", "Desk", "Desk Interface", false);
+    let system = input(&mut top, "I2", "Built in", "Some Mic", true);
+    let inputs = top.array(&[desk, system]);
+    let audio = top.dict_str(&[("audioOutputPatches", outs)]);
+    let mic = top.dict_str(&[("audioInputPatches", inputs)]);
+    let settings = top.dict_str(&[("Audio", audio), ("Mic", mic)]);
+    let mut a = Archive::new();
+    let knob = |a: &mut Archive, row: i64, column: i64, level: f64| {
+        a.object(
+            "AudioLevelKnobs",
+            &[
+                ("row", V::Int(row)),
+                ("column", V::Int(column)),
+                ("initialLevel", V::Real(level)),
+            ],
+        )
+    };
+    let knobs = [
+        knob(&mut a, 0, 0, 0.5),
+        knob(&mut a, 0, 1, 1.0),
+        knob(&mut a, 0, 2, 1.0),
+        knob(&mut a, 1, 0, 1.0),
+        knob(&mut a, 2, 0, 0.5),
+        knob(&mut a, 1, 1, 1.0),
+        knob(&mut a, 2, 2, 0.5),
+    ];
+    let keys: Vec<(V, V)> = knobs
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (a.string(&format!("{i}")), *k))
+        .collect();
+    let entries = a.dict(&keys);
+    let matrix = a.object("AudioLevelMatrix", &[("entries", entries)]);
+    let mic = |a: &mut Archive, n: &str, input: &str, channels: i64, offset: i64, levels: V| {
+        let (number, input, patch) = (a.string(n), a.string(input), a.string("P"));
+        qcue(
+            a,
+            "MicCue",
+            &format!("mic-{n}"),
+            &[
+                ("number", number),
+                ("audioInputPatchID", input),
+                ("audioOutputPatchID", patch),
+                ("channels", V::Int(channels)),
+                ("channelOffset", V::Int(offset)),
+                ("duration", V::Real(5.0)),
+                ("levels", levels),
+            ],
+        )
+    };
+    let one = mic(&mut a, "1", "I1", 2, 2, matrix);
+    let two = mic(&mut a, "2", "I2", 30, 70, Archive::null());
+    let three = mic(&mut a, "3", "gone", 1, 0, Archive::null());
+    let file = qlab_file(
+        "mic",
+        top,
+        Some(settings),
+        a,
+        vec![("Main", vec![one, two, three])],
+    );
+    assert_eq!(
+        file, MIC_SEED,
+        "the qlab fuzz seed mic-cues.bin is this file"
+    );
+    let import = read(&file).unwrap();
+    let ws = &import.workspace;
+    assert!(
+        import.report.unsupported.is_empty(),
+        "{:?}",
+        import.report.unsupported
+    );
+    let names: Vec<(&str, &InputDevice)> = ws
+        .input_patches
+        .iter()
+        .map(|p| (p.name.as_str(), &p.device))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (
+                "Desk",
+                &InputDevice::Named {
+                    name: "Desk Interface".into()
+                }
+            ),
+            ("Built in", &InputDevice::System)
+        ]
+    );
+    let CueKind::Mic {
+        input_patch,
+        channels,
+        first_channel,
+        patch,
+        duration,
+        levels,
+    } = &by_number(ws, "1").kind
+    else {
+        panic!("{:?}", by_number(ws, "1").kind)
+    };
+    assert_eq!(*input_patch, Some(ws.input_patches[0].id));
+    assert_eq!((*channels, *first_channel), (2, 3));
+    assert_eq!(*patch, Some(ws.patches[0].id));
+    assert_eq!(*duration, 5.0);
+    let db = |g: f64| (20.0 * g.log10() * 1000.0).round() / 1000.0;
+    assert_eq!(levels.master_db, db(0.5));
+    assert_eq!(levels.input_db, vec![0.0, db(0.5)]);
+    let xp: Vec<(u32, u32, f64)> = levels
+        .crosspoints
+        .iter()
+        .map(|c| (c.input, c.output, c.db))
+        .collect();
+    assert_eq!(xp, vec![(0, 0, 0.0), (1, 1, db(0.5))]);
+    // Past openLab's channels: put within them, with a note.
+    let CueKind::Mic {
+        input_patch,
+        channels,
+        first_channel,
+        ..
+    } = &by_number(ws, "2").kind
+    else {
+        panic!()
+    };
+    assert_eq!(*input_patch, Some(ws.input_patches[1].id));
+    assert_eq!(
+        (*channels, *first_channel),
+        (MAX_MIC_CHANNELS, MAX_INPUT_CHANNEL)
+    );
+    assert!(
+        import
+            .report
+            .notes
+            .iter()
+            .any(|n| n.number == "2" && n.detail.contains("input channels")),
+        "{:?}",
+        import.report.notes
+    );
+    let CueKind::Mic { input_patch, .. } = &by_number(ws, "3").kind else {
+        panic!()
+    };
+    assert_eq!(*input_patch, None, "QLab lists no such input patch");
+    let back = load_show(&save_show(ws).unwrap()).unwrap().workspace;
+    assert_eq!(&back, ws, "saves and loads back unchanged");
+}
+
+/// The qlab fuzz target's seed with Mic cues and input patches: the file the Mic cue test
+/// builds.
+const MIC_SEED: &[u8] = include_bytes!("../../../fuzz/qlab-seeds/mic-cues.bin");
 
 #[test]
 fn a_play_count_of_minus_one_imports_as_the_endless_loop() {

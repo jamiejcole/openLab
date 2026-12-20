@@ -101,7 +101,8 @@ extension WorkspaceStore {
 /// Symbols and labels for the cue kinds, colours and continue modes (cell content).
 enum CueKindStyle {
     static let kinds: [String: (icon: Icon, labelKey: String)] = [
-        "audio": (.kindAudio, "cue.type.audio"), "group": (.kindGroup, "cue.type.group"),
+        "audio": (.kindAudio, "cue.type.audio"), "mic": (.kindMic, "cue.type.mic"),
+        "group": (.kindGroup, "cue.type.group"),
         "memo": (.kindMemo, "cue.type.memo"), "wait": (.kindWait, "cue.type.wait"),
         "fade": (.kindFade, "cue.type.fade"), "start": (.kindStart, "cue.type.start"),
         "stop": (.kindStop, "cue.type.stop"), "pause": (.kindPause, "cue.type.pause"),

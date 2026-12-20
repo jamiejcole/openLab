@@ -652,6 +652,7 @@ impl Control {
                     format!("audio devices: scheduling {b} frames ahead (was {old})"),
                 );
                 self.eng.block = b;
+                self.eng.inputs.table.set_block(b);
             }
             Some(e) => {
                 for doc in &mut self.docs {
@@ -846,6 +847,7 @@ impl DocCx<'_> {
         if !lost.is_empty() {
             self.fail_on_unplayable(lost, now);
         }
+        moved.extend(self.follow_inputs(now));
         moved
     }
 
@@ -858,37 +860,15 @@ impl DocCx<'_> {
         lost: Vec<(CueId, RunId, String, Option<String>)>,
         now: SampleTime,
     ) {
-        let stood = self.doc.voices.progress(self.eng.rendered());
-        let engine = self.doc.model.engine();
-        self.doc
-            .lost_progress
-            .retain(|(cue, ..)| engine.is_lost(*cue));
+        let runs: Vec<(CueId, RunId)> = lost.iter().map(|(cue, run, ..)| (*cue, *run)).collect();
+        self.fail_as_lost(&runs, now);
         let mut devices: Vec<(String, Option<String>, usize)> = Vec::new();
-        for (cue, run, device, why) in lost {
-            self.feed(
-                Input::ActionFailed {
-                    cue,
-                    run,
-                    reason: BrokenReason::DeviceLost,
-                },
-                now,
-            );
-            // The engine ends an action whose length it knows up to a block ahead: a cue in
-            // its post-wait can still have the end of its sound playing, on a device that is
-            // still there, which the engine has no voice left to stop for.
-            self.silence_orphans(Scope::Cue(cue), now);
+        for (_, _, device, why) in lost {
             match devices.iter_mut().find(|(d, ..)| *d == device) {
                 Some((.., n)) => *n += 1,
                 None => devices.push((device, why, 1)),
             }
         }
-        for item in stood {
-            if self.doc.model.engine().is_lost(item.0) {
-                self.doc.lost_progress.retain(|(cue, ..)| *cue != item.0);
-                self.doc.lost_progress.push(item);
-            }
-        }
-        self.doc.last_progress = None;
         for (device, why, n) in devices {
             let state = match why {
                 Some(why) => format!("cannot be used ({why})"),
@@ -909,6 +889,38 @@ impl DocCx<'_> {
             }]);
         }
         self.doc.warnings_dirty = true;
+    }
+
+    /// Runs `runs` stop as on a lost device (`ActionFailed { device_lost }`: a hard stop, the
+    /// cue shows paused with its time frozen, and any voice of its the engine no longer owns is
+    /// stopped too).
+    pub(super) fn fail_as_lost(&mut self, runs: &[(CueId, RunId)], now: SampleTime) {
+        let stood = self.doc.voices.progress(self.eng.rendered());
+        let engine = self.doc.model.engine();
+        self.doc
+            .lost_progress
+            .retain(|(cue, ..)| engine.is_lost(*cue));
+        for &(cue, run) in runs {
+            self.feed(
+                Input::ActionFailed {
+                    cue,
+                    run,
+                    reason: BrokenReason::DeviceLost,
+                },
+                now,
+            );
+            // The engine ends an action whose length it knows up to a block ahead: a cue in
+            // its post-wait can still have the end of its sound playing, on a device that is
+            // still there, which the engine has no voice left to stop for.
+            self.silence_orphans(Scope::Cue(cue), now);
+        }
+        for item in stood {
+            if self.doc.model.engine().is_lost(item.0) {
+                self.doc.lost_progress.retain(|(cue, ..)| *cue != item.0);
+                self.doc.lost_progress.push(item);
+            }
+        }
+        self.doc.last_progress = None;
     }
 
     /// Whether audio cue `cue`'s patch is mapped to device `name` on this machine (by name, or

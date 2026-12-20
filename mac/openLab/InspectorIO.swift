@@ -280,8 +280,9 @@ extension InspectorViewController {
             label("inspector.io.file"), label("inspector.io.format"), v.soundTitle, label("inspector.io.stage"),
             label("inspector.io.patch"), label("inspector.io.outputFormat"),
         ]
+        let mic = micRows(label: label, line: line)
         // Both grids share one label column width, so the labels and the controls line up across the rule.
-        let labelWidth = labels.map { ceil($0.fittingSize.width) }.max() ?? 0
+        let labelWidth = (labels + mic.map { $0[0] }).map { ceil($0.fittingSize.width) }.max() ?? 0
         func grid(_ rows: [[NSView]]) -> NSGridView {
             let g = NSGridView(views: rows)
             g.rowSpacing = 8
@@ -296,12 +297,14 @@ extension InspectorViewController {
             return g
         }
         // The file, then its format: the Basics tab's path field with its clear and show-in-Finder buttons.
-        let fileGrid = grid([
-            [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
-            [labels[1], line([v.formatLabel, v.clockPopup])],
-            [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
-            [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
-        ])
+        let fileGrid = grid(
+            [
+                [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
+                [labels[1], line([v.formatLabel, v.clockPopup])],
+                [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
+                [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
+            ] + mic)
+        micIO.rows = (0..<mic.count).map { fileGrid.row(at: 4 + $0) }
         v.fileRow = fileGrid.row(at: 0)
         v.videoRows = [fileGrid.row(at: 1), fileGrid.row(at: 3)]
         v.soundRow = fileGrid.row(at: 2)
@@ -356,6 +359,18 @@ extension InspectorViewController {
     /// always has a patch). Rebuilt only when the list changes, so an open menu is not disturbed. A
     /// cue whose patch is gone shows no choice.
     func renderIO(_ cue: Cue, model: WorkspaceModel) {
+        let mic = cue.kindType == "mic"
+        for row in micIO.rows { row.isHidden = !mic }
+        // A Mic cue has no file: its input patch and channels, then its output patch (QLab 5 manual p. 186).
+        if mic {
+            videoIO.fileRow?.isHidden = true
+            for row in videoIO.videoRows { row.isHidden = true }
+            videoIO.soundRow?.isHidden = true
+            videoIO.showOutputSection(true)
+            renderMicIO(cue, model: model)
+            renderOutputPatch(cue, model: model, offersNone: true)
+            return
+        }
         // A Text cue has no file and no sound: its I/O tab is the stage row alone (QLab 5 manual p. 222).
         if cue.kindType == "text" {
             videoIO.fileRow?.isHidden = true
@@ -378,6 +393,14 @@ extension InspectorViewController {
         videoIO.soundRow?.isHidden = video ? !sounds : !hasFile
         videoIO.soundTitle.stringValue = loc(video ? "inspector.io.soundFormat" : "inspector.io.fileFormat")
         videoIO.showOutputSection(sounds)
+        renderFile(cue, model: model)
+        if video { renderVideoIO(cue, model: model) } else { renderAudioFormat(cue) }
+        renderOutputPatch(cue, model: model, offersNone: video)
+    }
+
+    /// The output patch pop-up and its format line; `offersNone`: the cue may have no patch (a Video or
+    /// Mic cue's).
+    private func renderOutputPatch(_ cue: Cue, model: WorkspaceModel, offersNone video: Bool) {
         let patches = model.patches
         let names = patches.map { p -> String in
             let name = p.raw["name"]?.stringValue ?? ""
@@ -411,8 +434,6 @@ extension InspectorViewController {
                     NSMenuItem(title: loc("inspector.io.patchGone"), action: nil, keyEquivalent: ""))
             }
         }
-        renderFile(cue, model: model)
-        if video { renderVideoIO(cue, model: model) } else { renderAudioFormat(cue) }
         let chosen = outputPatchChoices.firstIndex(of: current ?? "") ?? (gone ? outputPatchChoices.count - 1 : -1)
         if outputPatchPopup.indexOfSelectedItem != chosen { outputPatchPopup.selectItem(at: chosen) }
         outputPatchPopup.isEnabled = !isLocked
@@ -710,7 +731,7 @@ extension InspectorViewController {
         onEditPatch?(id)
     }
 
-    /// A patch (or, for Video cues, none) chosen for the shown cues. A Video cue that had no patch
+    /// A patch (or, for Video and Mic cues, none) chosen for the shown cues. A Video or Mic cue that had no patch
     /// and no levels of its own yet (made while the workspace had no patch) takes the patch's
     /// default levels with it, as a new cue would have: without them it would play silent.
     @objc func outputPatchChosen() {
@@ -722,14 +743,18 @@ extension InspectorViewController {
         // A refusal (the engine's own check of the patch) shows the cues' patches again.
         sendEach(key: "patch") { cue in
             let kind = cue.raw["kind"]
-            let video = cue.kindType == "video"
-            guard cue.takesFile, patch != nil || video, patch?.raw != kind?["patch"]?.stringValue else { return nil }
+            let mic = cue.kindType == "mic"
+            let video = cue.kindType == "video" || mic
+            guard cue.takesFile || mic, patch != nil || video, patch?.raw != kind?["patch"]?.stringValue else {
+                return nil
+            }
             var fields: [String: JSONValue] = ["patch": patch.map { .string($0.raw) } ?? .null]
             if video, kind?["patch"]?.stringValue == nil, let object,
                 let levels = kind.flatMap({ LevelSet(kind: $0) }), levels.outputs.isEmpty,
                 levels.crosspoints.isEmpty, levels.unread.isEmpty
             {
-                fields["levels"] = NewCueKind.defaultLevels(patch: object)
+                let inputs = mic ? Int(kind?["channels"]?.doubleValue ?? 1) : LevelSet.maxInputs
+                fields["levels"] = NewCueKind.defaultLevels(patch: object, inputs: inputs)
             }
             return .setProperty(cue.id, .kindFields(fields))
         }

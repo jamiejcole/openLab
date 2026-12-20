@@ -108,6 +108,8 @@ pub fn duration(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     match &cue.kind {
         CueKind::Fade { duration, .. } | CueKind::Wait { duration } => Some(*duration),
         CueKind::Network { send, .. } => Some(send.duration),
+        // None plays until it is stopped.
+        CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
         // A message sent once has no length; a fade has its own.
         CueKind::Midi { message, .. } => fades(message).then_some(message.duration),
         // One pass, for a cue that loops until it is devamped.
@@ -150,6 +152,7 @@ pub fn duration_is_typed(cue: &Cue, media: Option<&CueMediaDuration>) -> bool {
         CueKind::Wait { .. }
         | CueKind::Fade { .. }
         | CueKind::Network { .. }
+        | CueKind::Mic { .. }
         | CueKind::Timecode { .. } => true,
         CueKind::Video { .. } => !is_movie(media),
         _ => false,
@@ -167,11 +170,19 @@ fn fade(duration: f64) -> FadeSpec {
 
 /// Each file channel to the cue output of its own number, at 0 dB.
 fn levels(outputs: usize) -> CueLevels {
+    levels_from(outputs, MAX_CHANNELS)
+}
+
+/// [`levels`] for the first `inputs` channels only.
+pub fn levels_from(outputs: usize, inputs: u32) -> CueLevels {
     let unity = CueOutput {
         db: 0.0,
         mute: false,
     };
-    let n = u32::try_from(outputs).unwrap_or(0).min(MAX_CHANNELS);
+    let n = u32::try_from(outputs)
+        .unwrap_or(0)
+        .min(MAX_CHANNELS)
+        .min(inputs);
     CueLevels {
         master_db: 0.0,
         outputs: vec![unity; outputs],
@@ -212,6 +223,17 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             preload: false,
             rate: 1.0,
             preserve_pitch: false,
+        },
+        // The first input and output patches, one input from the first, until stopped (QLab 5
+        // manual pp. 186-187), its input to cue output 1; with either patch missing it shows
+        // broken until one is chosen.
+        "mic" => CueKind::Mic {
+            input_patch: workspace.input_patches.first().map(|p| p.id),
+            channels: 1,
+            first_channel: 1,
+            patch: patch.map(|p| p.id),
+            duration: 0.0,
+            levels: Box::new(levels_from(outputs, 1)),
         },
         "video" => CueKind::Video {
             media: None,
@@ -365,6 +387,16 @@ fn mend(kind: &mut CueKind, workspace: &Workspace, network: Option<NetworkPatchI
             }
         }
         CueKind::Text { stage, .. } if stage_gone(stage) => *stage = first_stage,
+        CueKind::Mic {
+            input_patch, patch, ..
+        } => {
+            if patch.as_ref().is_some_and(|p| !has(p)) {
+                *patch = first;
+            }
+            if input_patch.is_some_and(|p| !workspace.input_patches.iter().any(|i| i.id == p)) {
+                *input_patch = workspace.input_patches.first().map(|p| p.id);
+            }
+        }
         CueKind::Midi { patch, .. }
             if patch.is_some_and(|p| !workspace.midi_patches.iter().any(|m| m.id == p)) =>
         {
@@ -882,10 +914,10 @@ pub fn clipboard_cues(text: &str) -> Option<Vec<Cue>> {
         .then_some(clipboard.cues)
 }
 
-/// Whether a cue makes sound: an Audio cue, or a Video cue whose movie has some.
+/// Whether a cue makes sound: an Audio or Mic cue, or a Video cue whose movie has some.
 pub fn sounds(store: &Store, cue: &Cue) -> bool {
     match cue.kind {
-        CueKind::Audio { .. } => true,
+        CueKind::Audio { .. } | CueKind::Mic { .. } => true,
         CueKind::Video { .. } => store
             .durations
             .get(&cue.id)
@@ -947,7 +979,7 @@ pub fn target_problem(cue: &Cue, target: &Cue) -> Option<&'static str> {
     let kind = &target.kind;
     let sound_or_picture = matches!(
         kind,
-        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. }
+        CueKind::Audio { .. } | CueKind::Mic { .. } | CueKind::Video { .. } | CueKind::Text { .. }
     );
     let ok = match cue.kind {
         _ if !cue.kind.has_target() => return Some(strings::NO_TARGET_KIND),
@@ -1068,6 +1100,10 @@ impl Field {
                 CueProperty::KindFields {
                     value: serde_json::Map::from_iter([("duration".to_owned(), value)]),
                 }
+            }
+            // A Mic cue with none plays until it is stopped.
+            Self::Duration if matches!(cue.kind, CueKind::Mic { .. }) && trimmed.is_empty() => {
+                CueProperty::Duration { value: 0.0 }
             }
             Self::Duration => CueProperty::Duration { value: seconds()? },
         };

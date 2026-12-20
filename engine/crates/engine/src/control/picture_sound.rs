@@ -80,6 +80,7 @@ impl DocCx<'_> {
         let kind = &self.doc.model.ws().find_cue(cue)?.kind;
         match kind {
             CueKind::Audio { patch, .. } => Some(*patch),
+            CueKind::Mic { patch, .. } => *patch,
             CueKind::Video { sound, .. } => sound.patch.filter(|_| self.sound_info(cue).is_some()),
             _ => None,
         }
@@ -178,6 +179,7 @@ impl DocCx<'_> {
             media: &self.doc.media,
             streamer: &mut self.eng.streamer,
             patches: &self.eng.patches,
+            inputs: &self.eng.inputs.table,
             ids: &mut self.eng.voice_ids,
             rate: self.eng.rate,
             rates: self.eng.outputs.rates(),

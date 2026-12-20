@@ -24,6 +24,7 @@ impl Control {
         self.eng.last_tick_stalled = rendered == self.eng.last_tick_rendered;
         self.eng.last_tick_rendered = rendered;
         self.poll_device();
+        self.inputs_tick();
         // MIDI left over from a busy turn (or with its wake still on the way).
         if self.midi_waiting() {
             self.midi_input();
@@ -326,7 +327,8 @@ impl Control {
             .outputs
             .iter()
             .map(|(_, o)| o.backend.alloc_violations())
-            .sum();
+            .sum::<u64>()
+            .saturating_add(eng.inputs.alloc_violations());
         if allocs > eng.seen.alloc_violations {
             eng.seen.alloc_violations = allocs;
             eng.log(

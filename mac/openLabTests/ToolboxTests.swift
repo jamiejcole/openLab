@@ -143,12 +143,12 @@ final class ToolboxTests: XCTestCase {
         XCTAssertGreaterThan(try accentPixels(button), 10, "open: the picture is drawn in the accent colour")
 
         // Every cue type is a row, in the Cues menu's order, with its icon and name, and the first rows
-        // with their keys (QLab's: Group 0, Audio 1, Video 3, Text 5, Fade 7, Network 8, MIDI 9).
+        // with their keys (QLab's: Group 0, Audio 1, Mic 2, Video 3, Text 5, Fade 7, Network 8, MIDI 9).
         let table = wc.toolbox.table
         XCTAssertEqual(table.numberOfRows, NewCueKind.allCases.count)
         XCTAssertEqual(Set(wc.toolbox.kinds), Set(NewCueKind.allCases))
-        XCTAssertEqual(Array(wc.toolbox.kinds.prefix(3)), [.group, .audio, .video])
-        let keys = ["0", "1", "3", "5", "7", "8", "9"]
+        XCTAssertEqual(Array(wc.toolbox.kinds.prefix(4)), [.group, .audio, .mic, .video])
+        let keys = ["0", "1", "2", "3", "5", "7", "8", "9"]
         for (i, kind) in wc.toolbox.kinds.enumerated() {
             let row = try cell(i)
             XCTAssertEqual(row.name.stringValue, loc(kind.titleKey))
@@ -216,10 +216,10 @@ final class ToolboxTests: XCTestCase {
                 && self.wc.cueList.selectedIDs() == [self.wc.cueList.roots[1].id]
         }
         XCTAssertEqual(wc.cueList.roots.map(\.id).filter { memos.contains($0) }, memos, "the others stay")
-        // The same cue the toolbar's button makes (Audio is its second group's one button).
+        // The same cue the toolbar's button makes (Audio is its second group's first button).
         let fromToolbox = try XCTUnwrap(store.model?.cue(wc.cueList.roots[1].id))
         wc.cueList.selectAsUser([memos[2]])
-        let audioGroup = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.audio] })
+        let audioGroup = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.audio, .mic] })
         wc.cueToolbar.add(group: audioGroup, segment: 0)
         await assertEventually("the toolbar's Audio cue after the third memo") {
             self.wc.cueList.roots.count == 5 && self.wc.cueList.roots[4].cue.kindType == "audio"
@@ -260,7 +260,7 @@ final class ToolboxTests: XCTestCase {
         XCTAssertEqual(Array(wc.toolbox.kinds.prefix(3)), [.group, .video, .audio], "the rows moved at once")
         XCTAssertEqual(try cell(1).name.stringValue, loc("cue.type.video"))
         XCTAssertEqual(try cell(1).key.stringValue, "\u{2318}1", "the key stays with the second row")
-        XCTAssertEqual(try cell(2).key.stringValue, "\u{2318}3")
+        XCTAssertEqual(try cell(2).key.stringValue, "\u{2318}2")
         await assertEventually("the workspace holds the order") {
             self.store.toolboxOrder == self.wc.toolbox.kinds
         }
@@ -290,7 +290,7 @@ final class ToolboxTests: XCTestCase {
         await assertEventually("the default order is back") {
             self.store.toolboxOrder == ToolboxOrder.defaultOrder && self.wc.toolbox.kinds == ToolboxOrder.defaultOrder
         }
-        XCTAssertEqual(Array(cuesMenuKinds().prefix(3)), ["group", "audio", "video"])
+        XCTAssertEqual(Array(cuesMenuKinds().prefix(4)), ["group", "audio", "mic", "video"])
     }
 
     /// A drop that moves nothing, an unknown row and a drag from outside change nothing and send nothing.

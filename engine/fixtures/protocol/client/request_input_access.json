@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 92,
+  "request": {
+    "type": "input_access",
+    "access": "denied"
+  }
+}

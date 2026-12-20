@@ -263,6 +263,8 @@ enum Request: Hashable, Sendable, Codable {
         networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
     /// TRG-02: the MIDI input and output devices this machine has. App-scope.
     case listMidiDevices
+    /// CT-02: the audio input devices this machine has and the microphone access. App-scope.
+    case listInputDevices
     /// Starts or ends a wait for the next MIDI voice message on the workspace's MIDI channel
     /// (Controls, MIDI, Capture); refused in Show Mode.
     case setMidiCapture(on: Bool)
@@ -338,6 +340,12 @@ enum Request: Hashable, Sendable, Codable {
         case midiUnplug(name: String)
         case midiPlay(device: String, bytes: [UInt8])
         case midiSent
+        /// Test support only: the engine's virtual audio inputs. `inputPlug` lists one with `channels`
+        /// inputs (fed a steady level while a Mic cue has it open), `inputUnplug` takes it away,
+        /// `inputAccess` sets the microphone access they report; each answered once the engine has it.
+        case inputPlug(name: String, channels: Int)
+        case inputUnplug(name: String)
+        case inputAccess(MicrophoneAccess)
     #endif
 
     /// Replies with a `snapshot` (the `workspaces` list on the app connection), so the engine
@@ -408,6 +416,7 @@ enum Request: Hashable, Sendable, Codable {
             if !midi.isOff { f.append(("midi", midi)) }
             return ("set_output_overrides", f)
         case .listMidiDevices: return ("list_midi_devices", [])
+        case .listInputDevices: return ("list_input_devices", [])
         case .setMidiCapture(let on): return ("set_midi_capture", [("on", on)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
@@ -462,6 +471,9 @@ enum Request: Hashable, Sendable, Codable {
             case .midiUnplug(let name): return ("midi_unplug", [("name", name)])
             case .midiPlay(let device, let bytes): return ("midi_play", [("device", device), ("bytes", bytes)])
             case .midiSent: return ("midi_sent", [])
+            case .inputPlug(let name, let channels): return ("input_plug", [("name", name), ("channels", channels)])
+            case .inputUnplug(let name): return ("input_unplug", [("name", name)])
+            case .inputAccess(let access): return ("input_access", [("access", access.rawValue)])
         #endif
         }
     }
@@ -526,6 +538,7 @@ enum Request: Hashable, Sendable, Codable {
                 timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false,
                 midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
         case "list_midi_devices": self = .listMidiDevices
+        case "list_input_devices": self = .listInputDevices
         case "set_midi_capture": self = .setMidiCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
@@ -604,6 +617,12 @@ enum Request: Hashable, Sendable, Codable {
                     device: try c.decode(String.self, forKey: "device"),
                     bytes: try c.decode([UInt8].self, forKey: "bytes"))
             case "midi_sent": self = .midiSent
+            case "input_plug":
+                self = .inputPlug(
+                    name: try c.decode(String.self, forKey: "name"),
+                    channels: try c.decode(Int.self, forKey: "channels"))
+            case "input_unplug": self = .inputUnplug(name: try c.decode(String.self, forKey: "name"))
+            case "input_access": self = .inputAccess(try c.decode(MicrophoneAccess.self, forKey: "access"))
             case "monitor_probe":
                 self = .monitorProbe(
                     stage: try c.decode(ModelID.self, forKey: "stage"),

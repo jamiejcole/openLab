@@ -121,7 +121,8 @@ final class MainMenuTests: XCTestCase {
         XCTAssertEqual(
             kinds,
             [
-                "group", "audio", "video", "text", "fade", "network", "midi", "timecode", "start", "stop", "pause",
+                "group", "audio", "mic", "video", "text", "fade", "network", "midi", "timecode", "start", "stop",
+                "pause",
                 "load",
                 "reset",
             ]
@@ -129,7 +130,7 @@ final class MainMenuTests: XCTestCase {
         let toolbar = CueToolbarView.kinds.flatMap { $0 }.compactMap { $0 }
         XCTAssertEqual(Set(kinds), Set(toolbar.map(\.rawValue)), "every toolbar button has a menu item")
         let separators = MainMenu.make().cues.items.enumerated().filter { $0.element.isSeparatorItem }.map(\.offset)
-        XCTAssertEqual(separators, [4, 6, 20])
+        XCTAssertEqual(separators, [5, 7, 21])
     }
 
     func testRenumberAndDeleteNumbersAreInTheToolsMenu() {

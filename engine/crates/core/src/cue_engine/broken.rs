@@ -26,8 +26,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::changes::Footprint;
 use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
+use crate::mic::InputResolution;
 use crate::midi::MidiPatch;
-use crate::model::{CueId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace};
+use crate::model::{
+    CueId, InputPatchId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace,
+};
 use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
 use crate::validate::{Retarget, can_target, retarget_problem};
@@ -59,6 +62,8 @@ struct Facts {
     text: Option<TextFacts>,
     /// Timecode cues: the patch, whether it exists, and what is wrong with the channel.
     timecode: Option<TimecodeFacts>,
+    /// Mic cues: the input patch and output patch, and what the model alone shows.
+    mic: Option<MicFacts>,
     /// Fade and Reset cues aimed at an output patch: the patch, whether it exists, and whether
     /// the cue needs it to play (a Fade does; a Reset only puts back saved levels).
     patch_target: Option<PatchTargetFacts>,
@@ -109,6 +114,17 @@ struct TimecodeFacts {
     patch_exists: bool,
     /// No output chosen, or one the patch does not have.
     channel: Option<CueProblem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MicFacts {
+    /// Problems the model alone shows: no input patch or one not in the workspace, no output
+    /// patch or one not in the workspace.
+    fixed: Vec<CueProblem>,
+    /// Its input patch, while it exists, with the highest input channel it takes (1-based).
+    input: Option<(InputPatchId, u16)>,
+    /// Its output patch, while it exists.
+    patch: Option<PatchId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,6 +224,8 @@ struct ModelFacts {
     midi_patches: Vec<MidiPatch>,
     /// The stage ids `facts` were computed against (a change rebuilds everything).
     stage_ids: Vec<StageId>,
+    /// The input patch ids `facts` were computed against (a change rebuilds everything).
+    input_patch_ids: Vec<InputPatchId>,
 }
 
 /// What the model changed since the problems were last brought up to date.
@@ -242,6 +260,9 @@ pub(super) struct Problems {
     /// The MIDI output devices present (`Input::MidiOutputs`); `None` until the first report,
     /// while every device is taken as there.
     midi_outputs: Option<BTreeSet<String>>,
+    /// What each audio input patch reads now (`Input::InputStatus`); a patch not reported is
+    /// taken as readable.
+    inputs: BTreeMap<InputPatchId, InputResolution>,
     /// Audio and Video cues whose slices the binary reported unplayable, with why (`Input::SliceProblems`),
     /// and the plan inputs the cue had when it was reported ([`PlanKey`]): the report counts
     /// only while the cue still has them. Kept by cue id as reported, like `media`: the binary
@@ -275,6 +296,7 @@ impl Default for Problems {
             sound: BTreeSet::new(),
             missing_fonts: BTreeSet::new(),
             midi_outputs: None,
+            inputs: BTreeMap::new(),
             slices: BTreeMap::new(),
             current: BTreeMap::new(),
             started_broken: BTreeSet::new(),
@@ -435,11 +457,27 @@ impl CueEngine {
             let timecode = (f.timecode.as_ref())
                 .filter(|t| t.patch_exists)
                 .map(|t| t.patch);
-            audio.or(video.and_then(|v| v.patch)).or(timecode)
+            let mic = f.mic.as_ref().and_then(|m| m.patch);
+            audio.or(video.and_then(|v| v.patch)).or(timecode).or(mic)
         });
-        patch.is_some_and(|patch| {
-            matches!(p.patches.get(&patch), Some(PatchResolution::Mapped { .. }))
-        })
+        // A Mic cue needs its input back too: reported readable again.
+        let input = p
+            .model
+            .facts
+            .get(&cue)
+            .and_then(|f| f.mic.as_ref())
+            .is_none_or(|m| {
+                m.input.is_some_and(|(input, _)| {
+                    matches!(
+                        p.inputs.get(&input),
+                        Some(InputResolution::Available { .. })
+                    )
+                })
+            });
+        input
+            && patch.is_some_and(|patch| {
+                matches!(p.patches.get(&patch), Some(PatchResolution::Mapped { .. }))
+            })
     }
 
     /// The device outputs `patch`'s cue outputs are mapped to, as last reported (`None`: not
@@ -468,7 +506,7 @@ impl CueEngine {
             .model
             .facts
             .get(&cue)
-            .is_some_and(|f| f.audio.is_some());
+            .is_some_and(|f| f.audio.is_some() || f.mic.is_some());
         !(audio || self.video_sounds(cue)) || self.device_back(cue)
     }
 
@@ -501,6 +539,7 @@ impl CueEngine {
                     },
                     |n| ws.network_patches.iter().find(|x| x.id == n),
                     |m| ws.midi_patches.iter().find(|x| x.id == m),
+                    |i| ws.input_patches.iter().any(|x| x.id == i),
                     |s| ws.stages.iter().any(|x| x.id == s),
                 )
             })
@@ -576,6 +615,11 @@ impl CueEngine {
             && ws.network_patches == model.network_patches
             && ws.midi_patches == model.midi_patches
             && ws
+                .input_patches
+                .iter()
+                .map(|p| p.id)
+                .eq(model.input_patch_ids.iter().copied())
+            && ws
                 .stages
                 .iter()
                 .map(|s| s.id)
@@ -616,6 +660,7 @@ impl CueEngine {
                 },
                 |n| ws.network_patches.iter().find(|x| x.id == n),
                 |m| ws.midi_patches.iter().find(|x| x.id == m),
+                |i| ws.input_patches.iter().any(|x| x.id == i),
                 |s| ws.stages.iter().any(|x| x.id == s),
             );
             computed.push((*id, facts, own_refs(cue)));
@@ -808,6 +853,10 @@ impl CueEngine {
                 fresh.network_patches == m.network_patches,
             ),
             ("midi_patches", fresh.midi_patches == m.midi_patches),
+            (
+                "input_patch_ids",
+                fresh.input_patch_ids == m.input_patch_ids,
+            ),
         ]
         .into_iter()
         .find(|(_, same)| !same);
@@ -948,6 +997,30 @@ impl CueEngine {
                     .is_some_and(|(_, name)| {
                         heard(name, before.as_ref()) != heard(name, Some(&now))
                     })
+            })
+            .map(|(cue, _)| *cue)
+            .collect();
+        self.refresh(cues, cx);
+    }
+
+    /// Records what an audio input patch reads now, and recomputes the problems of the Mic cues
+    /// on it only, when that changed.
+    pub(super) fn input_status(
+        &mut self,
+        patch: InputPatchId,
+        resolution: InputResolution,
+        cx: &mut Ctx,
+    ) {
+        let p = &mut self.problems;
+        if p.inputs.insert(patch, resolution.clone()) == Some(resolution) {
+            return;
+        }
+        let cues: BTreeSet<CueId> = p
+            .model
+            .facts
+            .iter()
+            .filter(|(_, f)| {
+                (f.mic.as_ref()).is_some_and(|m| m.input.is_some_and(|(i, _)| i == patch))
             })
             .map(|(cue, _)| *cue)
             .collect();
@@ -1218,6 +1291,34 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
         }
         found.extend(t.channel.iter().cloned());
     }
+    if let Some(m) = &f.mic {
+        found.extend(m.fixed.iter().cloned());
+        if let Some((patch, needed)) = m.input {
+            match p.inputs.get(&patch) {
+                Some(InputResolution::Available { channels, .. }) if *channels < needed => {
+                    found.push(CueProblem::InputChannelsMissing {
+                        patch,
+                        needed,
+                        available: *channels,
+                    });
+                }
+                Some(InputResolution::Available { .. }) | None => {}
+                Some(resolution) => found.push(CueProblem::InputUnavailable {
+                    patch,
+                    resolution: resolution.clone(),
+                }),
+            }
+        }
+        if let Some(patch) = m.patch
+            && let Some(resolution) = patches.get(&patch)
+            && !matches!(resolution, PatchResolution::Mapped { .. })
+        {
+            found.push(CueProblem::DeviceUnavailable {
+                patch,
+                resolution: resolution.clone(),
+            });
+        }
+    }
     if let Some(t) = &f.text {
         if let Some(font) = t.fonts.iter().find(|f| p.missing_fonts.contains(*f)) {
             found.push(CueProblem::MissingFont { font: font.clone() });
@@ -1271,6 +1372,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
         network_patches: ws.network_patches.clone(),
         midi_patches: ws.midi_patches.clone(),
         stage_ids: ws.stages.iter().map(|s| s.id).collect(),
+        input_patch_ids: ws.input_patches.iter().map(|p| p.id).collect(),
         ..ModelFacts::default()
     };
     for cue in order {
@@ -1280,6 +1382,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
             |p| patches.get(&p).copied(),
             |n| network.get(&n).copied(),
             |m| ws.midi_patches.iter().find(|x| x.id == m),
+            |i| ws.input_patches.iter().any(|x| x.id == i),
             |s| stages.contains(&s),
         );
         out.set(cue.id, facts, own_refs(cue));
@@ -1316,6 +1419,9 @@ impl ModelFacts {
         if let Some(t) = facts.as_ref().and_then(|f| f.timecode.as_ref()) {
             self.by_patch.entry(t.patch).or_default().insert(id);
         }
+        if let Some(patch) = facts.as_ref().and_then(|f| f.mic.as_ref()?.patch) {
+            self.by_patch.entry(patch).or_default().insert(id);
+        }
         if let Some(t) = facts.as_ref().and_then(|f| f.patch_target.as_ref()) {
             self.by_patch.entry(t.patch).or_default().insert(id);
         }
@@ -1344,10 +1450,12 @@ impl ModelFacts {
         let target_patch = (removed.as_ref())
             .and_then(|f| f.patch_target.as_ref())
             .map(|t| t.patch);
+        let mic_patch = (removed.as_ref()).and_then(|f| f.mic.as_ref()?.patch);
         for patch in video_patch
             .into_iter()
             .chain(timecode_patch)
             .chain(target_patch)
+            .chain(mic_patch)
         {
             if let Some(on) = self.by_patch.get_mut(&patch) {
                 on.remove(&id);
@@ -1416,6 +1524,7 @@ fn facts_of<'w>(
     patch_outputs: impl Fn(PatchId) -> Option<usize>,
     network_patch: impl Fn(NetworkPatchId) -> Option<&'w NetworkPatch>,
     midi_patch: impl Fn(MidiPatchId) -> Option<&'w MidiPatch>,
+    input_patch_exists: impl Fn(InputPatchId) -> bool,
     stage_exists: impl Fn(StageId) -> bool,
 ) -> Option<Facts> {
     let patch_exists = |p: PatchId| patch_outputs(p).is_some();
@@ -1567,6 +1676,47 @@ fn facts_of<'w>(
         }
         _ => None,
     };
+    // QLab 5 (manual p. 188): unpatched input or output is broken; the device's problems
+    // come from the binary's reports.
+    let mic = match &cue.kind {
+        CueKind::Mic {
+            input_patch,
+            channels,
+            first_channel,
+            patch,
+            ..
+        } => {
+            let mut fixed = Vec::new();
+            let input = match *input_patch {
+                None => {
+                    fixed.push(CueProblem::NoInputPatch);
+                    None
+                }
+                Some(id) if !input_patch_exists(id) => {
+                    fixed.push(CueProblem::InputPatchMissing { patch: id });
+                    None
+                }
+                Some(id) => Some((id, first_channel.saturating_add(channels.saturating_sub(1)))),
+            };
+            let patch = match *patch {
+                None => {
+                    fixed.push(CueProblem::NoPatch);
+                    None
+                }
+                Some(id) if !patch_exists(id) => {
+                    fixed.push(CueProblem::PatchMissing { patch: id });
+                    None
+                }
+                Some(id) => Some(id),
+            };
+            Some(MicFacts {
+                fixed,
+                input,
+                patch,
+            })
+        }
+        _ => None,
+    };
     let text = match &cue.kind {
         CueKind::Text { stage, style, .. } => Some(TextFacts {
             stage: *stage,
@@ -1618,6 +1768,7 @@ fn facts_of<'w>(
         || video.is_some()
         || text.is_some()
         || timecode.is_some()
+        || mic.is_some()
         || patch_target.is_some()
         || nothing_to_fade
         || path_too_short)
@@ -1630,6 +1781,7 @@ fn facts_of<'w>(
             video,
             text,
             timecode,
+            mic,
             patch_target,
             nothing_to_fade,
             path_too_short,

@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 91,
+  "request": {
+    "type": "input_unplug",
+    "name": "USB Interface"
+  }
+}

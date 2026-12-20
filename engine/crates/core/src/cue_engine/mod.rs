@@ -795,6 +795,7 @@ impl CueEngine {
             Input::MediaSound { media } => self.media_sound(media, cx),
             Input::FontStatus { fonts } => self.font_status(fonts, cx),
             Input::MidiOutputs { devices } => self.midi_outputs(devices, cx),
+            Input::InputStatus { patch, resolution } => self.input_status(patch, resolution, cx),
             Input::DeviceLost => self.device_lost(cx),
         }
     }

@@ -25,10 +25,11 @@ use crate::fade_curve::{
     AudioDomain, CurvePoint, CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, FadeCueCurve,
     MAX_CURVE_POINTS,
 };
+use crate::mic::{InputDevice, InputPatch, MAX_INPUT_CHANNEL, MAX_MIC_CHANNELS};
 use crate::model::{
-    CueId, CueList, CueListId, DeviceOutputLevel, NetworkPatch, NetworkPatchId, NetworkProtocol,
-    OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RegionId, RouteId, StageId,
-    TransportHotkeys, Workspace, WorkspaceId,
+    CueId, CueList, CueListId, DeviceOutputLevel, InputPatchId, NetworkPatch, NetworkPatchId,
+    NetworkProtocol, OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RegionId, RouteId,
+    StageId, TransportHotkeys, Workspace, WorkspaceId,
 };
 use crate::network_send::{NetworkFadeType, NetworkNumberType, NetworkSend};
 use crate::osc_access::OscAccess;
@@ -90,6 +91,7 @@ pub(super) fn convert(
         pending: Vec::new(),
         patches: Vec::new(),
         net_patches: Vec::new(),
+        input_patches: Vec::new(),
         stages: Vec::new(),
         simple_stage: None,
         count: 0,
@@ -112,6 +114,7 @@ pub(super) fn convert(
         .collect();
     c.settings(&top, &settings, &mut ws)?;
     c.patches(&top, &settings, &mut ws)?;
+    c.input_patches(&top, &settings, &mut ws)?;
     c.network_patches(&top, &settings, &mut ws)?;
     c.video(&top, &settings, &mut ws)?;
     c.cue_lists(&mut ws)?;
@@ -204,6 +207,8 @@ struct Converter<'a, 'b> {
     /// QLab id, new id, cue outputs.
     patches: Vec<(String, PatchId, u32)>,
     net_patches: Vec<(String, NetworkPatchId, bool)>,
+    /// QLab id, new id of each audio input patch.
+    input_patches: Vec<(String, InputPatchId)>,
     stages: Vec<(String, StageId)>,
     /// The stage made for QLab's single built-in stage, when it saved no stages.
     simple_stage: Option<StageId>,
@@ -538,6 +543,47 @@ impl Converter<'_, '_> {
         } else if let Some(p) = ws.patches.first() {
             self.patches.push((String::new(), p.id, 2));
         }
+        Ok(())
+    }
+
+    /// QLab's audio input patches (manual p. 107; its settings' `Mic` section): each names the
+    /// system's input or a device,
+    /// which this machine reads by name. None listed: the workspace has none.
+    fn input_patches(
+        &mut self,
+        top: &Archive<'_>,
+        settings: &HashMap<String, Value<'_>>,
+        ws: &mut Workspace,
+    ) -> Result<(), QlabError> {
+        let list = top.entry(settings.get("Mic").copied(), "audioInputPatches")?;
+        let values = top.array(list)?;
+        if values.len() > MAX_QLAB_PATCHES {
+            return Err(QlabError::TooLarge("audio input patches"));
+        }
+        let mut patches = Vec::new();
+        for value in values {
+            let Some(f) = top.fields(value)? else {
+                continue;
+            };
+            let qlab_id = cut_id(top.string(f.get("uniqueID"))?);
+            let name = cut_name(&top.string(f.get("name"))?.unwrap_or_default());
+            let device: HashMap<String, Value<'_>> =
+                top.dict(f.get("deviceDescription"))?.into_iter().collect();
+            let device_name =
+                cut_name(&top.string(device.get("name").copied())?.unwrap_or_default());
+            let device = if top.boolean(f.get("useSystemDevice"))?.unwrap_or(false) {
+                InputDevice::System
+            } else if device_name.is_empty() {
+                InputDevice::None
+            } else {
+                InputDevice::Named { name: device_name }
+            };
+            top.keep(name.len() + device.resolve(None).map_or(0, str::len))?;
+            let id = InputPatchId(self.id());
+            self.input_patches.push((qlab_id, id));
+            patches.push(InputPatch { id, name, device });
+        }
+        ws.input_patches = patches;
         Ok(())
     }
 
@@ -1114,7 +1160,14 @@ impl Converter<'_, '_> {
         }
         if !matches!(
             class,
-            "AudioCue" | "VideoCue" | "GroupCue" | "WaitCue" | "MemoCue" | "OSCCue" | "NetworkCue"
+            "AudioCue"
+                | "VideoCue"
+                | "MicCue"
+                | "GroupCue"
+                | "WaitCue"
+                | "MemoCue"
+                | "OSCCue"
+                | "NetworkCue"
         ) && let Some(target) = ar.string(f.get("cueTargetUniqueID"))?
             && !target.is_empty()
         {
@@ -1125,6 +1178,7 @@ impl Converter<'_, '_> {
         }
         let kind = match class {
             "AudioCue" => self.audio(f, common)?,
+            "MicCue" => self.mic(f, common)?,
             "VideoCue" => self.video_cue(f, common)?,
             "FadeCue" => self.fade(f, common, patch_target)?,
             "GroupCue" => {
@@ -1355,6 +1409,46 @@ impl Converter<'_, '_> {
             preload: false,
             rate: self.rate(f, common, "rate")?,
             preserve_pitch: ar.boolean(f.get("doPitchShift"))?.unwrap_or(false),
+        })
+    }
+
+    /// A Mic cue (manual pp. 186-187): its input patch, input channels (QLab's offset counts
+    /// from 0), output patch, duration and level matrix, read as an Audio cue's.
+    fn mic(&mut self, f: &Fields<'_>, common: &Common) -> Result<CueKind, QlabError> {
+        let ar = self.ar;
+        let input = ar.string(f.get("audioInputPatchID"))?.unwrap_or_default();
+        let input_patch = self
+            .input_patches
+            .iter()
+            .find(|(q, _)| !input.is_empty() && *q == input)
+            .map(|(_, id)| *id);
+        let (patch, outputs) = self.patch_for(ar.string(f.get("audioOutputPatchID"))?);
+        let want = num(ar, f, "channels")?.unwrap_or(1);
+        let channels = want.clamp(1, i64::from(MAX_MIC_CHANNELS));
+        let offset = num(ar, f, "channelOffset")?.unwrap_or(0);
+        let first = offset
+            .saturating_add(1)
+            .clamp(1, i64::from(MAX_INPUT_CHANNEL));
+        if channels != want || first != offset.saturating_add(1) {
+            self.note_as(
+                Some(common),
+                QlabNoteKind::Setting,
+                QlabNoteSeverity::Error,
+                format!(
+                    "Its input channels were put within openLab's: {channels} from channel \
+                     {first}."
+                ),
+            );
+        }
+        let levels = self.levels(f, common, outputs)?;
+        self.audio_notes(f, common)?;
+        Ok(CueKind::Mic {
+            input_patch,
+            channels: u16::try_from(channels).unwrap_or(1),
+            first_channel: u16::try_from(first).unwrap_or(1),
+            patch: Some(patch).filter(|p| p.0 != Uuid::nil()),
+            duration: time(ar.number(f.get("duration"))?),
+            levels: Box::new(levels),
         })
     }
 
@@ -2410,7 +2504,6 @@ fn type_words(class: &str, reason: QlabUnsupportedReason) -> String {
     let words = match class {
         "MIDIFileCue" => "MIDI File",
         "MIDICue" => "MIDI",
-        "MicCue" => "Microphone",
         "TitlesCue" | "TextCue" => "Text",
         "OSCCue" | "NetworkCue" => "Network",
         "GroupCue" if reason == QlabUnsupportedReason::Cart => "Cart",

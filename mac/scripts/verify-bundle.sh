@@ -30,7 +30,8 @@ done
 # `lose_device`, `restore_device`, `set_default_device`, `drop_out`) are Debug only (`#if DEBUG`, mac/openLab/Engine/EngineLaunch.swift
 # and ClientProtocol.swift).
 for marker in "-OpenLabEngine" "-OpenLabVirtualDevice" "-OpenLabVirtualDisplays" "--virtual-device" \
-    "--virtual-displays" "lose_device" "restore_device" "set_default_device" "drop_out" "stage_probe" "monitor_probe"; do
+    "--virtual-displays" "lose_device" "restore_device" "set_default_device" "drop_out" "stage_probe" "monitor_probe" \
+    "input_plug"; do
     if grep -q -a -- "$marker" "$app/Contents/MacOS/openLab"; then
         echo "error: $app contains test-engine support ('$marker')" >&2
         exit 1

@@ -13,7 +13,7 @@ workspace = true
 default = ["device"]
 # Real audio devices through cpal (CoreAudio, WASAPI; ALSA on Linux needs libasound2-dev). Off for
 # the fuzz crate, which needs no device. Everything else builds and is tested without it.
-device = ["dep:cpal"]
+device = ["dep:cpal", "dep:objc2-av-foundation"]
 # Test seams (the disk streamer's `before_open`) for the integration tests and the engine's;
 # never in a shipped build (scripts/rust-checks.sh checks).
 test-support = []
@@ -30,6 +30,11 @@ rubato = "5.0.1"
 # Plays a file faster or slower at its own pitch (a phase vocoder; MIT), on the disk threads.
 signalsmith-stretch = "0.1.3"
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+
+# Microphone access (AUD-20): whether macOS lets this process read audio inputs. The video crate
+# already uses these bindings.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
 
 [dev-dependencies]
 # The crate itself with its test seams, for the integration tests.

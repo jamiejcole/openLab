@@ -691,8 +691,9 @@ final class CueEditingTests: XCTestCase {
         toolbar.layoutSubtreeIfNeeded()
         var asked: [NewCueKind] = []
         toolbar.onAdd = { asked.append($0) }
+        // Audio is the first of its group's two buttons (Mic beside it).
         let audio = toolbar.segmentedControls[1]
-        let at = audio.convert(NSPoint(x: audio.bounds.midX, y: audio.bounds.midY), to: nil)
+        let at = audio.convert(NSPoint(x: audio.bounds.minX + audio.bounds.width / 4, y: audio.bounds.midY), to: nil)
         func mouse(_ type: NSEvent.EventType) -> NSEvent? {
             NSEvent.mouseEvent(
                 with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -712,13 +713,15 @@ final class CueEditingTests: XCTestCase {
             })
         XCTAssertEqual(keys["group"], "0")
         XCTAssertEqual(keys["audio"], "1")
+        XCTAssertEqual(keys["mic"], "2")
         XCTAssertEqual(keys["video"], "3")
         XCTAssertEqual(keys["text"], "5")
         XCTAssertEqual(keys["fade"], "7")
         XCTAssertEqual(keys["network"], "8")
         XCTAssertEqual(keys["midi"], "9")
         // Types QLab gives no menu key (or that openLab alone has) stay unbound.
-        for kind in NewCueKind.allCases where ![.group, .audio, .video, .text, .fade, .network, .midi].contains(kind) {
+        for kind in NewCueKind.allCases
+        where ![.group, .audio, .mic, .video, .text, .fade, .network, .midi].contains(kind) {
             XCTAssertEqual(keys[kind.rawValue], "", "\(kind)")
         }
         let edit = MainMenu.make().edit

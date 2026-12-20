@@ -52,6 +52,10 @@ id_type!(
     MidiPatchId
 );
 id_type!(
+    /// Stable audio input patch id.
+    InputPatchId
+);
+id_type!(
     /// Stable video stage id.
     StageId
 );
@@ -76,6 +80,10 @@ pub struct Workspace {
     /// from a file that has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midi_patches: Vec<crate::midi::MidiPatch>,
+    /// Audio input patches (CT-02; QLab 5 manual p. 105), in the settings page's order. Absent
+    /// from a file that has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_patches: Vec<crate::mic::InputPatch>,
     /// Video output routes (VID-01): where stages' regions go. Absent from a file that has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<crate::video::OutputRoute>,
@@ -183,6 +191,7 @@ impl Workspace {
                 interface: None,
             }],
             midi_patches: Vec::new(),
+            input_patches: Vec::new(),
             routes: Vec::new(),
             stages: Vec::new(),
             show_mode: false,

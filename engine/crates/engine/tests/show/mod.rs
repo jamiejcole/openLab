@@ -154,6 +154,7 @@ pub fn with_counts(mut c: Cue, markers: &[(f64, PlayCount)], last: PlayCount) ->
 pub fn workspace(cues: Vec<Cue>) -> Workspace {
     Workspace {
         midi_patches: Vec::new(),
+        input_patches: Vec::new(),
         id: WorkspaceId(Uuid::from_u128(1)),
         name: "test".into(),
         settings: WorkspaceSettings {

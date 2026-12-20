@@ -52,11 +52,11 @@ struct Cue: Hashable, Sendable, Decodable {
     var takesFile: Bool { kindType == "audio" || kindType == "video" }
     /// A Video or Text cue: it draws a picture on a stage, placed by the Geometry tab and moved by Fade cues.
     var hasPicture: Bool { kindType == "video" || kindType == "text" }
-    /// The cue has sound with levels and an output patch of its own: an Audio cue, or a Video cue
-    /// whose movie, as probed (`media`), has an audio track. A still, a movie without sound and a
+    /// The cue has sound with levels and an output patch of its own: an Audio or Mic cue, or a Video
+    /// cue whose movie, as probed (`media`), has an audio track. A still, a movie without sound and a
     /// file not probed yet have none.
     func sounds(_ media: CueMediaDuration?) -> Bool {
-        kindType == "audio" || kindType == "video" && media?.hasSound == true
+        kindType == "audio" || kindType == "mic" || kindType == "video" && media?.hasSound == true
     }
     /// The post-wait the cue runs with: a Wait cue's is its duration (core's `effective_post_wait`).
     var postWait: Double {
@@ -282,6 +282,9 @@ struct WorkspaceModel: Sendable, Decodable {
     var networkPatches: [ModelObject]
     /// TRG-02 / CT-31: the MIDI patches (`{id, name, device}`); absent from a workspace with none.
     var midiPatches: [ModelObject] = []
+    /// CT-02: the audio input patches (`{id, name, device}`, `device` `{type: none | system}` or
+    /// `{type: named, name}`); absent from a workspace with none.
+    var inputPatches: [ModelObject] = []
     /// VID-01: the video output routes (`{id, name, width, height, rotation, scaling}`); absent
     /// from a workspace with none.
     var routes: [ModelObject] = []
@@ -297,6 +300,7 @@ struct WorkspaceModel: Sendable, Decodable {
         case id, name, settings, patches, routes, stages
         case networkPatches = "network_patches"
         case midiPatches = "midi_patches"
+        case inputPatches = "input_patches"
         case cueLists = "cue_lists"
     }
 
@@ -340,6 +344,7 @@ extension WorkspaceModel {
         patches = try c.decode([ModelObject].self, forKey: .patches)
         networkPatches = try c.decode([ModelObject].self, forKey: .networkPatches)
         midiPatches = try c.decodeIfPresent([ModelObject].self, forKey: .midiPatches) ?? []
+        inputPatches = try c.decodeIfPresent([ModelObject].self, forKey: .inputPatches) ?? []
         routes = try c.decodeIfPresent([ModelObject].self, forKey: .routes) ?? []
         stages = try c.decodeIfPresent([ModelObject].self, forKey: .stages) ?? []
         cueLists = try c.decode([CueList].self, forKey: .cueLists)
@@ -403,6 +408,7 @@ enum Upsert: Sendable, Decodable {
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
     case midiPatch(index: Int, patch: ModelObject)
+    case inputPatch(index: Int, patch: ModelObject)
     case stage(index: Int, stage: ModelObject)
     case route(index: Int, route: ModelObject)
     case settings(name: String, settings: JSONValue)
@@ -431,6 +437,9 @@ enum Upsert: Sendable, Decodable {
         case "midi_patch":
             self = .midiPatch(
                 index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))
+        case "input_patch":
+            self = .inputPatch(
+                index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))
         case "stage":
             self = .stage(
                 index: try c.decode(Int.self, forKey: "index"), stage: try c.decode(ModelObject.self, forKey: "stage"))
@@ -453,6 +462,7 @@ enum Delete: Sendable, Decodable {
     case patch(ModelID)
     case networkPatch(ModelID)
     case midiPatch(ModelID)
+    case inputPatch(ModelID)
     case stage(ModelID)
     case route(ModelID)
     case unknown(String)
@@ -466,6 +476,7 @@ enum Delete: Sendable, Decodable {
         case "patch": self = .patch(id)
         case "network_patch": self = .networkPatch(id)
         case "midi_patch": self = .midiPatch(id)
+        case "input_patch": self = .inputPatch(id)
         case "stage": self = .stage(id)
         case "route": self = .route(id)
         case let other: self = .unknown(other)

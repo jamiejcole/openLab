@@ -87,6 +87,11 @@ pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
                 .iter()
                 .find(|p| p.id == id)
                 .and_then(|p| named(&p.name)),
+            Item::InputPatch(id) => ws
+                .input_patches
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| named(&p.name)),
             Item::Any(id) => cue(CueId(id))
                 .or_else(|| {
                     ws.cue_lists
@@ -108,6 +113,12 @@ pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
                 })
                 .or_else(|| {
                     ws.midi_patches
+                        .iter()
+                        .find(|p| p.id.0 == id)
+                        .map(|p| p.name.clone())
+                })
+                .or_else(|| {
+                    ws.input_patches
                         .iter()
                         .find(|p| p.id.0 == id)
                         .map(|p| p.name.clone())

@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::cue::{FadeCurve, FadeSpec, MediaRef, OscArg};
 use crate::fade_curve::RampCurve;
+use crate::mic::InputResolution;
 use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
 
@@ -342,6 +343,13 @@ pub enum Input {
     MidiOutputs {
         devices: Vec<String>,
     },
+    /// What an audio input patch reads now (CT-02): its device open with how many inputs, or
+    /// why it cannot be read. Each report replaces what was known of that patch; a patch never
+    /// reported is taken as there.
+    InputStatus {
+        patch: crate::model::InputPatchId,
+        resolution: crate::mic::InputResolution,
+    },
     /// Where an output patch can play now (`resolve_patch` against the devices present, M1-C).
     /// Every resolution but `Mapped` breaks the Audio cues on that patch.
     PatchStatus {
@@ -476,6 +484,25 @@ pub enum CueProblem {
         patch: crate::model::MidiPatchId,
         device: Option<String>,
     },
+    /// A Mic cue with no audio input patch (QLab 5 manual p. 188).
+    NoInputPatch,
+    /// A Mic cue's input patch is not in the workspace.
+    InputPatchMissing {
+        patch: crate::model::InputPatchId,
+    },
+    /// A Mic cue's input patch cannot be read now (manual p. 188): no device chosen, its device
+    /// not connected, no microphone access, or the device cannot be opened (`resolution` is
+    /// never `Available`). Clears by itself when the binary reports it readable.
+    InputUnavailable {
+        patch: crate::model::InputPatchId,
+        resolution: crate::mic::InputResolution,
+    },
+    /// A Mic cue takes input channels its input patch's device does not have (manual p. 188).
+    InputChannelsMissing {
+        patch: crate::model::InputPatchId,
+        needed: u16,
+        available: u16,
+    },
     /// A MIDI cue's SysEx message cannot be sent (manual p. 375).
     MidiSysexInvalid {
         problem: crate::midi::SysExProblem,
@@ -603,6 +630,35 @@ impl fmt::Display for CueProblem {
                 device: None,
             } => write!(f, "MIDI patch {patch} has no MIDI device chosen"),
             Self::MidiSysexInvalid { problem } => write!(f, "{problem}"),
+            Self::NoInputPatch => write!(f, "it has no audio input patch"),
+            Self::InputPatchMissing { patch } => write!(f, "input patch {patch} does not exist"),
+            Self::InputUnavailable { patch, resolution } => match resolution {
+                InputResolution::NoDevice => {
+                    write!(f, "input patch {patch} has no input device")
+                }
+                InputResolution::DeviceMissing { device } => write!(
+                    f,
+                    "input device \"{device}\" of input patch {patch} is not connected"
+                ),
+                InputResolution::PermissionDenied { .. } => {
+                    write!(f, "openLab has no microphone access")
+                }
+                InputResolution::Unusable { device, reason } => write!(
+                    f,
+                    "input device \"{device}\" of input patch {patch} cannot be used: {reason}"
+                ),
+                InputResolution::Available { .. } => {
+                    write!(f, "input patch {patch} is available")
+                }
+            },
+            Self::InputChannelsMissing {
+                patch,
+                needed,
+                available,
+            } => write!(
+                f,
+                "input patch {patch} has {available} input channels; the cue needs {needed}"
+            ),
             Self::SlicesUnplayable { reason } => {
                 write!(f, "its slices cannot be played: {reason}")
             }

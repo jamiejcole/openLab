@@ -129,18 +129,21 @@ impl Prop {
 
     /// Whether a cue of kind `to` can take this from a cue of kind `from`, by their kinds.
     fn kinds(self, from: &str, to: &str) -> bool {
-        let sound = |k: &str| matches!(k, "audio" | "video");
+        let sound = |k: &str| matches!(k, "audio" | "mic" | "video");
+        // A Mic cue plays its input as it comes: no rate, no built-in fades.
+        let file = |k: &str| matches!(k, "audio" | "video");
         let picture = |k: &str| matches!(k, "video" | "text");
         let same = |k: &str| from == k && to == k;
         match self.category() {
             Category::Basics | Category::Triggers => true,
             Category::Io if self == Self::Stage => picture(from) && picture(to),
-            Category::Io | Category::TimeLoops => sound(from) && sound(to),
+            Category::Io => sound(from) && sound(to),
+            Category::TimeLoops => file(from) && file(to),
             Category::Levels => same("fade") || sound(from) && sound(to),
             Category::Geometry if self == Self::FadeGeometry => same("fade"),
             Category::Geometry => picture(from) && picture(to),
             Category::Text => same("text"),
-            Category::Fade if self == Self::BuiltInFades => sound(from) && sound(to),
+            Category::Fade if self == Self::BuiltInFades => file(from) && file(to),
             Category::Fade => same("fade"),
             Category::Mode => same("group"),
             Category::LoadTime => same("load"),
@@ -182,8 +185,8 @@ impl Prop {
                     && cues::sounds(store, cue)
                     && match patch {
                         Some(id) => workspace.patches.iter().any(|p| p.id == id),
-                        // A Video cue's patch of none goes to Video cues only.
-                        None => matches!(cue.kind, CueKind::Video { .. }),
+                        // A patch of none goes to Video and Mic cues only.
+                        None => matches!(cue.kind, CueKind::Video { .. } | CueKind::Mic { .. }),
                     }
             }
             Self::Levels => {

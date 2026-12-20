@@ -164,6 +164,8 @@ pub struct PreparedStream {
     pub slices: Vec<Slice>,
     pub link: Arc<StreamLink>,
     pub handle: StreamHandle,
+    /// A live input's ring (a Mic cue's), not a disk stream's.
+    pub live: bool,
 }
 
 impl PreparedStream {
@@ -175,12 +177,15 @@ impl PreparedStream {
         v.slices = self.slices;
         v.held = vec![0.0; self.link.blend() * usize::from(self.channels)];
         v.link = Some(self.link);
+        v.live = self.live;
         (v, self.handle)
     }
 }
 
 /// Longer than any show: what a run that loops until something stops it plays.
 const FOR_EVER: u64 = 1 << 50;
+/// What a live stream reads as having written: more than any voice plays.
+const LIVE_WRITTEN: u64 = 1 << 52;
 
 /// The frames a run along `table` by `gliding` plays, as one slice: up to the first one past the
 /// table's end.
@@ -204,6 +209,9 @@ struct Status {
     primed: bool,
     finished: bool,
     error: Option<MediaError>,
+    /// After `error`: the worker has let go of the ring, so a voice reading it ends once the
+    /// ring is empty (until then it waits for more, as on a slow disk).
+    released: bool,
     written: u64,
     /// Devamp cuts made: the loop's stale frames are cut off and the continuation is queued.
     cuts: u64,
@@ -359,22 +367,40 @@ impl StreamHandle {
     /// devamp cut the ring also holds the stale loop frames the voice skips, so the count of
     /// frames written runs ahead of the voice by those: a driver that renders faster than real
     /// time waits with this, not [`Self::wait_written`].
+    /// A failed stream's error is returned once its worker has let go of the ring: the voice
+    /// ends only then, and a render before it would play that wait as an underrun.
     pub fn wait_fed(&self, frames: u64, timeout: Duration) -> Result<bool, MediaError> {
         let frames = i64::try_from(frames).unwrap_or(i64::MAX);
-        self.wait(timeout, |s| {
-            i64::try_from(s.written).unwrap_or(i64::MAX) >= frames.saturating_add(s.offset)
-                || (s.finished && s.end.is_none())
-        })
+        self.wait_failed(
+            timeout,
+            |s| {
+                i64::try_from(s.written).unwrap_or(i64::MAX) >= frames.saturating_add(s.offset)
+                    || (s.finished && s.end.is_none())
+            },
+            |s| s.released,
+        )
     }
 
     fn wait(&self, timeout: Duration, done: impl Fn(&Status) -> bool) -> Result<bool, MediaError> {
+        self.wait_failed(timeout, done, |_| true)
+    }
+
+    /// As [`Self::wait`], a failure returned only once `failed` holds too (`Ok(false)` at the
+    /// timeout before it does).
+    fn wait_failed(
+        &self,
+        timeout: Duration,
+        done: impl Fn(&Status) -> bool,
+        failed: impl Fn(&Status) -> bool,
+    ) -> Result<bool, MediaError> {
         let deadline = Instant::now() + timeout;
         let mut s = self.shared.lock();
         loop {
             if let Some(e) = &s.error {
-                return Err(e.clone());
-            }
-            if done(&s) {
+                if failed(&s) {
+                    return Err(e.clone());
+                }
+            } else if done(&s) {
                 return Ok(true);
             }
             let now = Instant::now();
@@ -599,6 +625,13 @@ impl DiskStreamer {
         if device_rate == 0 {
             return Err(MediaError::Worker);
         }
+        if let Media::Live(spec) = &req.media {
+            if gliding.is_some() {
+                return Err(MediaError::BadSlices);
+            }
+            let spec = spec.clone();
+            return self.live(req, &spec);
+        }
         let worker = self
             .workers
             .get(self.next % self.workers.len())
@@ -611,6 +644,60 @@ impl DiskStreamer {
             .send(Msg::Add(task))
             .map_err(|_| MediaError::Worker)?;
         Ok(prepared)
+    }
+
+    /// A live voice's stream (AUD-20): a tap of an input stream, fed by its callback. No
+    /// worker reads it and no open-stream slot is taken; it is primed at once and reads as
+    /// written through (a driver that renders faster than real time does not wait for it: the
+    /// input it reads runs on the same rendered clock).
+    fn live(
+        &self,
+        req: StreamRequest,
+        spec: &crate::decode::LiveSpec,
+    ) -> Result<PreparedStream, MediaError> {
+        let slices = req.slices;
+        let fits = |s: &Slice| s.frames > 0 && s.plays != Plays::Times(0);
+        if slices.is_empty() || slices.len() > MAX_SLICES || !slices.iter().all(fits) {
+            return Err(MediaError::BadSlices);
+        }
+        if req.info.channels != spec.channels {
+            return Err(MediaError::Changed);
+        }
+        let wake = self
+            .workers
+            .first()
+            .map(|w| w.tx.clone())
+            .ok_or(MediaError::Worker)?;
+        let source = spec
+            .taps
+            .tap(spec.first, spec.channels, spec.ratio)
+            .map_err(|e| match e {
+                crate::input::TapError::Channels => {
+                    MediaError::Unsupported("the input has no such channels".into())
+                }
+                crate::input::TapError::Rate => MediaError::Unsupported(
+                    "the output device's rate is too far from the input's".into(),
+                ),
+                crate::input::TapError::Full => MediaError::Worker,
+            })?;
+        let shared = Arc::new(Shared::default());
+        shared.update(|s| {
+            s.primed = true;
+            s.written = LIVE_WRITTEN;
+        });
+        let link = Arc::new(StreamLink::with_entries(slices.len(), 0));
+        Ok(PreparedStream {
+            source,
+            channels: spec.channels,
+            slices,
+            handle: StreamHandle {
+                shared,
+                link: Arc::clone(&link),
+                wake,
+            },
+            link,
+            live: true,
+        })
     }
 
     /// [`Self::task_at`] at the configured device rate.
@@ -752,6 +839,7 @@ impl DiskStreamer {
                     wake,
                 },
                 link,
+                live: false,
             },
         ))
     }
@@ -983,7 +1071,7 @@ fn run_opener(queue: &Arc<OpenQueue>, extra: bool) {
         match &job.media {
             Media::Path(path) => (job.before_open)(path),
             Media::Track(t) => (job.before_open)(&t.path),
-            Media::Reader(..) | Media::Preloaded(_) | Media::Timecode(_) => {}
+            Media::Reader(..) | Media::Preloaded(_) | Media::Timecode(_) | Media::Live(_) => {}
         }
         let OpenJob {
             volume,
@@ -1060,6 +1148,7 @@ fn run_worker(rx: Receiver<Msg>, #[cfg(any(test, feature = "test-support"))] aft
                     #[cfg(any(test, feature = "test-support"))]
                     after_failure();
                     drop(tasks.swap_remove(i));
+                    shared.update(|s| s.released = true);
                 }
             }
         }

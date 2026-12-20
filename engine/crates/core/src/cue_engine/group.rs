@@ -713,6 +713,11 @@ impl CueEngine {
                     cx.secs(*duration, &self.config)
                 }
                 CueKind::Network { send, .. } => cx.secs(send.duration, &self.config),
+                // No duration: it runs until it is stopped, with no length.
+                CueKind::Mic { duration, .. } if *duration > 0.0 => {
+                    cx.secs(*duration, &self.config)
+                }
+                CueKind::Mic { .. } => return None,
                 CueKind::Midi { message, .. } if message.is_timed() => {
                     cx.secs(message.duration, &self.config)
                 }

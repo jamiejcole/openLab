@@ -707,6 +707,19 @@ fn mark_and_title_in(
     response
 }
 
+/// An item of a menu that opens a submenu, as AppKit's: the submenu is anchored at the item's
+/// right end, so where the screen has no room right of a wide menu it opens over the menu's right
+/// side at the item, not over the menu's other items at its left.
+pub fn submenu<R>(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    use eframe::egui::containers::menu::{SubMenu, SubMenuButton};
+    let button = eframe::egui::Button::new(text).right_text(SubMenuButton::arrow_atom(None));
+    let response = ui.add(button);
+    let mut anchor = response.clone();
+    let rect = response.interact_rect;
+    anchor.interact_rect = Rect::from_min_max(pos2(rect.right() - 1.0, rect.top()), rect.max);
+    SubMenu::new().show(ui, &anchor, content).map(|r| r.inner)
+}
+
 /// A pop-up button showing `chosen`; a click opens `menu` under it. A pull-down (`pulls_down`)
 /// shows one chevron instead of two.
 pub fn popup<R>(

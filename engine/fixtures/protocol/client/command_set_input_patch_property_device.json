@@ -1,0 +1,14 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_input_patch_property",
+    "id": "00000000-0000-0000-0000-000000000061",
+    "property": {
+      "type": "device",
+      "value": {
+        "type": "system"
+      }
+    }
+  }
+}

@@ -166,7 +166,9 @@ impl CueEngine {
             _ if skipped => Act::Silent(0),
             // A Video cue's picture is a voice too: the binary plays it on the stage host.
             // A Timecode cue's LTC is a voice the binary plays on its patch.
+            // A Mic cue's live input is a voice the binary plays from its input patch.
             CueKind::Audio { .. }
+            | CueKind::Mic { .. }
             | CueKind::Video { .. }
             | CueKind::Text { .. }
             | CueKind::Timecode { .. } => Act::Voice,

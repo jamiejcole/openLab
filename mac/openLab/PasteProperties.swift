@@ -62,7 +62,7 @@ enum PasteProperty: String, CaseIterable {
             return InspectorEdit.durationKinds.contains(from) && InspectorEdit.durationKinds.contains(to)
                 || from == "video" && to == "video"
         case .triggers: return true
-        case .timeLoops: return Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
+        case .timeLoops: return Self.rateKinds.contains(from) && Self.rateKinds.contains(to)
         case .io:
             if self == .stage { return pictureKinds.contains(from) && pictureKinds.contains(to) }
             return Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
@@ -99,7 +99,10 @@ enum PasteProperty: String, CaseIterable {
 
     /// The kinds with an output patch and levels: which Video cues have sound is the cue's own
     /// question (`applies(from:to:media:)`).
-    static let soundKinds: Set<String> = ["audio", "video"]
+    static let soundKinds: Set<String> = ["audio", "mic", "video"]
+
+    /// The kinds with a playback rate: a Mic cue plays its input as it comes.
+    static let rateKinds: Set<String> = ["audio", "video"]
 
     /// The kinds with a fade shape to give or take (`integratedFade`).
     static let fadeShapeKinds: Set<String> = ["audio", "video", "fade"]
@@ -133,8 +136,10 @@ enum PasteProperty: String, CaseIterable {
             return model.stages.contains { $0.id.raw == stage }
         case .outputPatch:
             guard source.sounds(media[source.id]), cue.sounds(media[cue.id]) else { return false }
-            // A Video cue's patch of none goes to Video cues only: an Audio cue always has a patch.
-            guard let patch = kind?["patch"]?.stringValue else { return cue.kindType == "video" }
+            // A patch of none goes to Video and Mic cues only: an Audio cue always has a patch.
+            guard let patch = kind?["patch"]?.stringValue else {
+                return cue.kindType == "video" || cue.kindType == "mic"
+            }
             guard let model else { return true }
             return model.patches.contains { $0.id.raw == patch }
         case .levels:

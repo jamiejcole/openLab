@@ -523,6 +523,26 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             },
         ),
         ("midi_sent", Request::MidiSent),
+        ("list_input_devices", Request::ListInputDevices),
+        (
+            "input_plug",
+            Request::InputPlug {
+                name: "USB Interface".into(),
+                channels: 2,
+            },
+        ),
+        (
+            "input_unplug",
+            Request::InputUnplug {
+                name: "USB Interface".into(),
+            },
+        ),
+        (
+            "input_access",
+            Request::InputAccess {
+                access: openlab_core::MicrophoneAccess::Denied,
+            },
+        ),
     ]
 }
 
@@ -1592,6 +1612,37 @@ fn fixtures() -> Vec<(String, Sample)> {
         server(ServerMessage::MidiDevices {
             inputs: vec!["Keys".into()],
             outputs: vec!["Desk".into(), "IAC Driver Bus 1".into()],
+        }),
+    );
+    add(
+        "input_devices",
+        server(ServerMessage::InputDevices {
+            devices: vec![
+                openlab_core::InputDeviceEntry {
+                    name: "MacBook Pro Microphone".into(),
+                    channels: 1,
+                    is_default: true,
+                },
+                openlab_core::InputDeviceEntry {
+                    name: "USB Interface".into(),
+                    channels: 8,
+                    is_default: false,
+                },
+            ],
+            access: openlab_core::MicrophoneAccess::Undetermined,
+        }),
+    );
+    add(
+        "result_input_devices",
+        server(ServerMessage::Result {
+            id: rid(49),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::InputDevices {
+                    devices: Vec::new(),
+                    access: openlab_core::MicrophoneAccess::Denied,
+                }),
+            }),
         }),
     );
     add(
@@ -2930,7 +2981,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 49);
+    assert_eq!(all_requests().len(), 53);
 }
 
 #[test]
@@ -3320,6 +3371,39 @@ fn a_virtual_midi_request_out_of_range_is_bad_request() {
         })
         .is_ok()
     );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_virtual_input_needs_a_name_and_one_to_sixty_four_channels() {
+    let decode = |request: Request| {
+        let text = serde_json::to_string(&ClientMessage::Request {
+            id: rid(1),
+            request,
+        })
+        .unwrap();
+        decode_client(&text)
+    };
+    let plug = |name: &str, channels: u16| {
+        decode(Request::InputPlug {
+            name: name.into(),
+            channels,
+        })
+    };
+    let name = Err(ProtocolError::OutOfRange {
+        field: "request.name",
+    });
+    for bad in [String::new(), "x".repeat(256), "a\nb".into()] {
+        assert_eq!(plug(&bad, 2), name);
+        assert_eq!(decode(Request::InputUnplug { name: bad }), name);
+    }
+    let channels = Err(ProtocolError::OutOfRange {
+        field: "request.channels",
+    });
+    assert_eq!(plug("Mic", 0), channels);
+    assert_eq!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL + 1), channels);
+    assert!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL).is_ok());
+    assert!(plug(&"x".repeat(255), 1).is_ok());
 }
 
 #[test]
@@ -3933,7 +4017,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 32;
+const ENGINE_PROBLEM_COUNT: usize = 36;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -3968,6 +4052,10 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::MidiPatchMissing { .. } => 29,
         CueProblem::MidiDeviceMissing { .. } => 30,
         CueProblem::MidiSysexInvalid { .. } => 31,
+        CueProblem::NoInputPatch => 32,
+        CueProblem::InputPatchMissing { .. } => 33,
+        CueProblem::InputUnavailable { .. } => 34,
+        CueProblem::InputChannelsMissing { .. } => 35,
     }
 }
 
@@ -4005,6 +4093,10 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::MidiPatchMissing { .. } => 29,
         WireProblem::MidiDeviceMissing { .. } => 30,
         WireProblem::MidiSysexInvalid { .. } => 31,
+        WireProblem::NoInputPatch => 32,
+        WireProblem::InputPatchMissing { .. } => 33,
+        WireProblem::InputUnavailable { .. } => 34,
+        WireProblem::InputChannelsMissing { .. } => 35,
     }
 }
 
@@ -4308,6 +4400,41 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
         ),
         (CueProblem::InvalidSize, WireProblem::InvalidSize),
         (CueProblem::MidiPatchUnset, WireProblem::MidiPatchUnset),
+        (CueProblem::NoInputPatch, WireProblem::NoInputPatch),
+        (
+            CueProblem::InputPatchMissing {
+                patch: openlab_core::InputPatchId(uuid::Uuid::from_u128(9)),
+            },
+            WireProblem::InputPatchMissing {
+                patch: openlab_core::InputPatchId(uuid::Uuid::from_u128(9)),
+            },
+        ),
+        (
+            CueProblem::InputUnavailable {
+                patch: openlab_core::InputPatchId(uuid::Uuid::from_u128(9)),
+                resolution: openlab_core::InputResolution::PermissionDenied {
+                    device: "Built-in Microphone".into(),
+                },
+            },
+            WireProblem::InputUnavailable {
+                patch: openlab_core::InputPatchId(uuid::Uuid::from_u128(9)),
+                resolution: openlab_core::InputResolution::PermissionDenied {
+                    device: "Built-in Microphone".into(),
+                },
+            },
+        ),
+        (
+            CueProblem::InputChannelsMissing {
+                patch: openlab_core::InputPatchId(uuid::Uuid::from_u128(9)),
+                needed: 4,
+                available: 2,
+            },
+            WireProblem::InputChannelsMissing {
+                patch: openlab_core::InputPatchId(uuid::Uuid::from_u128(9)),
+                needed: 4,
+                available: 2,
+            },
+        ),
         (
             CueProblem::MidiPatchMissing {
                 patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
@@ -5284,6 +5411,50 @@ fn property_commands() -> Vec<(String, Command)> {
             },
         ));
     }
+    let input_patch = openlab_core::InputPatch {
+        id: openlab_core::InputPatchId(uuid::Uuid::from_u128(0x61)),
+        name: "Band".into(),
+        device: openlab_core::InputDevice::Named {
+            name: "USB Interface".into(),
+        },
+    };
+    out.push((
+        "add_input_patch".into(),
+        Command::AddInputPatch {
+            index: 0,
+            patch: input_patch.clone(),
+        },
+    ));
+    out.push((
+        "remove_input_patch".into(),
+        Command::RemoveInputPatch {
+            id: input_patch.id,
+            even_if_used: false,
+        },
+    ));
+    out.push((
+        "move_input_patch".into(),
+        Command::MoveInputPatch {
+            id: input_patch.id,
+            index: 1,
+        },
+    ));
+    for property in [
+        openlab_core::InputPatchProperty::Name {
+            value: "Band 2".into(),
+        },
+        openlab_core::InputPatchProperty::Device {
+            value: openlab_core::InputDevice::System,
+        },
+    ] {
+        out.push((
+            format!("set_input_patch_property_{}", tag(&property)),
+            Command::SetInputPatchProperty {
+                id: input_patch.id,
+                property,
+            },
+        ));
+    }
     out.push((
         "add_stage".into(),
         Command::AddStage {
@@ -5433,7 +5604,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 35;
+const MODEL_COMMAND_COUNT: usize = 39;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5484,6 +5655,10 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::RemoveMidiPatch { .. } => 32,
         Command::MoveMidiPatch { .. } => 33,
         Command::SetMidiPatchProperty { .. } => 34,
+        Command::AddInputPatch { .. } => 35,
+        Command::RemoveInputPatch { .. } => 36,
+        Command::MoveInputPatch { .. } => 37,
+        Command::SetInputPatchProperty { .. } => 38,
     })
 }
 
@@ -5912,6 +6087,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         }),
         Just(Request::ListDevices),
         Just(Request::ListMidiDevices),
+        Just(Request::ListInputDevices),
         any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
             midi: Default::default(),
@@ -6388,6 +6564,35 @@ fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
                 started,
             ]
         }
+        CueKind::Mic { .. } => {
+            let input = openlab_core::InputPatchId(uuid::Uuid::from_u128(u128::MAX));
+            vec![
+                vec![
+                    CueProblem::InputUnavailable {
+                        patch: input,
+                        resolution: openlab_core::InputResolution::Unusable {
+                            device: device.clone(),
+                            reason: reason.clone(),
+                        },
+                    },
+                    channels_missing(patch),
+                ],
+                vec![
+                    CueProblem::InputChannelsMissing {
+                        patch: input,
+                        needed: u16::MAX,
+                        available: u16::MAX,
+                    },
+                    CueProblem::PatchMissing { patch },
+                ],
+                vec![
+                    CueProblem::InputPatchMissing { patch: input },
+                    CueProblem::NoPatch,
+                ],
+                vec![CueProblem::NoInputPatch, device_missing(patch)],
+                started,
+            ]
+        }
         CueKind::Text { .. } => vec![
             vec![
                 CueProblem::MissingFont {
@@ -6559,7 +6764,7 @@ fn a_snapshot_with_every_cue_in_every_runtime_table_is_within_the_workspace_weig
             kinds.push(c.clone());
         }
     }
-    assert_eq!(kinds.len(), 20, "every kind of cue");
+    assert_eq!(kinds.len(), 21, "every kind of cue");
     let mut over = Vec::new();
     for template in kinds {
         let mut base = example.clone();

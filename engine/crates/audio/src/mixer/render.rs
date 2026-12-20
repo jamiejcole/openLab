@@ -159,6 +159,7 @@ pub(super) fn render_one(
     if v.tail_over() {
         // A paused voice past its declick tails contributes nothing; a move it was making is
         // over, there is nothing left to crossfade.
+        v.drain_live(len);
         if v.moving.is_some() {
             v.advance_move(usize::MAX);
             let (voice, moves) = (v.id, v.moves);
@@ -458,10 +459,13 @@ fn render_voice(
     let mut end = match outcome {
         ReadOutcome::Ended(r) => Some((t0 + got as u64, r)),
         ReadOutcome::Underrun => {
-            outbox
-                .shared
-                .underrun_frames
-                .fetch_add((live - got) as u64, Ordering::Relaxed);
+            // A live voice's ring runs dry when its input delivers too little: not the disk.
+            let count = if v.is_live() {
+                &outbox.shared.live_underrun_frames
+            } else {
+                &outbox.shared.underrun_frames
+            };
+            count.fetch_add((live - got) as u64, Ordering::Relaxed);
             v.missed = v.missed.saturating_add((live - got) as u64);
             if !v.underrunning {
                 v.underrunning = true;

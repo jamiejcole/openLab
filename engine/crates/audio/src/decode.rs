@@ -327,6 +327,30 @@ pub enum Media {
     Track(MovieTrack),
     /// A Timecode cue's LTC, made as it is read (no file).
     Timecode(crate::ltc::LtcSpec),
+    /// A Mic cue's live input: a tap of an input stream's channels, fed by its callback (no
+    /// file, no worker).
+    Live(LiveSpec),
+}
+
+/// What a live voice reads (AUD-20): `channels` device channels of `taps`'s stream from `first`
+/// (0-based), resampled to `ratio` times the input's rate (its output device's rate over the
+/// input's).
+#[derive(Clone)]
+pub struct LiveSpec {
+    pub taps: crate::input::InputTaps,
+    pub first: u16,
+    pub channels: u16,
+    pub ratio: f64,
+}
+
+impl fmt::Debug for LiveSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveSpec")
+            .field("first", &self.first)
+            .field("channels", &self.channels)
+            .field("ratio", &self.ratio)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One sound track of a movie file.
@@ -472,6 +496,7 @@ impl fmt::Debug for Media {
             Media::Preloaded(p) => f.debug_tuple("Preloaded").field(&p.info).finish(),
             Media::Track(t) => f.debug_tuple("Track").field(t).finish(),
             Media::Timecode(s) => f.debug_tuple("Timecode").field(s).finish(),
+            Media::Live(s) => f.debug_tuple("Live").field(s).finish(),
         }
     }
 }
@@ -765,6 +790,9 @@ pub(crate) fn open_source(
     match media {
         Media::Preloaded(p) => Ok(Box::new(MemorySource { data: p, pos: 0 })),
         Media::Timecode(spec) => Ok(Box::new(crate::ltc::LtcSource::new(spec))),
+        Media::Live(_) => Err(MediaError::Unsupported(
+            "live input is read from its device, not opened".into(),
+        )),
         Media::Track(MovieTrack {
             path,
             track,
@@ -841,7 +869,7 @@ fn open_media(media: Media) -> Result<Opened, MediaError> {
                 Decoder::open(Media::Reader(inner, ext)).map(|d| Opened::Sym(Box::new(d)))
             }
         }
-        Media::Preloaded(_) | Media::Track(_) | Media::Timecode(_) => {
+        Media::Preloaded(_) | Media::Track(_) | Media::Timecode(_) | Media::Live(_) => {
             Decoder::open(media).map(|d| Opened::Sym(Box::new(d)))
         }
     }
@@ -1367,7 +1395,7 @@ impl Decoder {
                 gapless = crate::mp4_priming::scan_mp4_gapless(&mut inner);
                 Box::new(ReaderSource { inner, len })
             }
-            Media::Preloaded(_) | Media::Timecode(_) => {
+            Media::Preloaded(_) | Media::Timecode(_) | Media::Live(_) => {
                 return Err(MediaError::Unsupported(
                     "preloaded or made media has no decoder".into(),
                 ));

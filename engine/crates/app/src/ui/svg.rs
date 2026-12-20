@@ -59,6 +59,7 @@ const FILES: &[(&str, &str)] = drawings![
     "kind-group",
     "kind-load",
     "kind-memo",
+    "kind-mic",
     "kind-midi",
     "kind-network",
     "kind-pause",

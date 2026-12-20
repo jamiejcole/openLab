@@ -105,6 +105,10 @@ final class ScenarioRunner {
         /// default: an input); `"unplug"`: every device of the name taken away; `"play"` with `bytes`: the input
         /// device of the name sends them.
         case midi(String, name: String, output: Bool, bytes: [UInt8])
+        /// `{"input": "plug", "name": "Desk", "channels": 2}`: a virtual audio input device plugged in, every
+        /// channel reading a steady level; `"unplug"`: taken away; `{"input": "access", "access": "denied"}`
+        /// (`granted`, `undetermined`): the microphone access the engine reports.
+        case input(String, name: String, channels: Int, access: MicrophoneAccess)
         /// `{"resize": [width, height]}`: the window's content size in points.
         case resize(CGSize)
         /// `{"tab": "timeLoops"}`: the inspector tab with that identifier.
@@ -204,7 +208,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage", "midi", "confirm",
+        "remove_stage", "midi", "input", "confirm",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -324,7 +328,8 @@ final class ScenarioRunner {
             "shot": ["display", "monitor", "monitor_size"],
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
-            "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"], "open_menu": ["submenu"],
+            "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"],
+            "input": ["name", "channels", "access"], "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
@@ -481,6 +486,24 @@ final class ScenarioRunner {
             }
             return .midi(
                 what, name: try string("name"), output: (o["output"] as? Bool) ?? false, bytes: bytes.map(UInt8.init))
+        case "input":
+            let what = try string("input")
+            guard ["plug", "unplug", "access"].contains(what) else {
+                throw Failure("\"input\" must be \"plug\", \"unplug\" or \"access\"")
+            }
+            let channels = o["channels"] == nil ? 2 : try number("channels")
+            guard channels >= 1, channels <= 64, channels == channels.rounded() else {
+                throw Failure("\"channels\" must be a whole number from 1 to 64")
+            }
+            var access = MicrophoneAccess.granted
+            if what == "access" {
+                guard let a = MicrophoneAccess(rawValue: try string("access")) else {
+                    throw Failure("\"access\" must be \"granted\", \"denied\" or \"undetermined\"")
+                }
+                access = a
+            }
+            let name = what == "access" ? "" : try string("name")
+            return .input(what, name: name, channels: Int(channels), access: access)
         case "resize":
             guard let a = o["resize"] as? [Double], a.count == 2 else {
                 throw Failure("\"resize\" must be [width, height]")
@@ -1237,6 +1260,21 @@ final class ScenarioRunner {
             // The device list reaches the app as a push; MIDI input runs off the control thread's tick.
             try await rig.advance(0.1)
             note("midi \(what): \(name)")
+        case .input(let what, let name, let channels, let access):
+            guard let engine else { throw Failure("no engine") }
+            let request: Request
+            switch what {
+            case "plug": request = .inputPlug(name: name, channels: channels)
+            case "unplug": request = .inputUnplug(name: name)
+            default: request = .inputAccess(access)
+            }
+            guard case .success = await engine.request(request) else {
+                throw Failure("the engine refused input \(what) \(name)")
+            }
+            // The inputs are surveyed on the control thread's tick, once a device poll has gone by.
+            try await rig.advance(1.5)
+            await wc.store.refreshInputDevices()
+            note("input \(what): \(what == "access" ? access.rawValue : name)")
         case .resize(let size):
             // Held at the window's least size, as a drag of its corner is: a shot of a size the operator cannot
             // reach shows faults no one meets.
@@ -2292,6 +2330,7 @@ final class ScenarioRunner {
         case .advance(let s): return "advance \(s)"
         case .device(let change, let output): return "device \(change.rawValue) \(output)"
         case .midi(let what, let name, _, _): return "midi \(what) \(name)"
+        case .input(let what, let name, _, _): return "input \(what) \(name)"
         case .resize(let s): return "resize \(Int(s.width))x\(Int(s.height))"
         case .tab(let t): return "tab \(t)"
         case .focus(let w, _): return "focus \(w)"

@@ -155,7 +155,10 @@ impl Workspace {
             // Not a clone of every group (and its subtree).
             if !matches!(
                 cue.kind,
-                CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Fade { .. }
+                CueKind::Audio { .. }
+                    | CueKind::Mic { .. }
+                    | CueKind::Video { .. }
+                    | CueKind::Fade { .. }
             ) {
                 continue;
             }

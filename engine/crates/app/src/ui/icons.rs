@@ -124,6 +124,7 @@ pub fn drawing(icon: Icon) -> Option<&'static str> {
         Icon::Drawing(name) => name,
         Icon::Kind(kind) => match kind {
             "audio" => "kind-audio",
+            "mic" => "kind-mic",
             "video" => "kind-video",
             "text" => "kind-text",
             "timecode" => "kind-timecode",
