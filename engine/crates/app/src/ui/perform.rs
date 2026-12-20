@@ -106,7 +106,7 @@ impl App {
 
     /// Carries out something a list window asked for, on its own selection and list: they stand
     /// in for the workspace window's while it is done, so it is done by the same code.
-    fn in_list_window(
+    pub(super) fn in_list_window(
         &mut self,
         ctx: &Context,
         key: DocKey,

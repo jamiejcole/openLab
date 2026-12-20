@@ -1136,16 +1136,20 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             // As on the Mac, the inspector's window has the workspace's keys while in front:
             // GO, the key map, the menu commands and the hotkeys, not the list's own.
             if !ui.ctx().embed_viewports() {
-                view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
-                let place = keys::Place {
+                let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
+                let front = tool_window::Front::Inspector {
                     typing: ui.ctx().text_edit_focused(),
-                    list: false,
-                    question: view.win.asking,
-                    sheet: false,
-                    recording: view.win.inspector.recording.is_some(),
-                    page_takes_new: false,
                 };
-                let presses = tool_window::workspace_keys(ui.ctx(), view.doc, place);
+                view.win.tool_has_keys |= focused;
+                if focused {
+                    view.win.front = Some(front);
+                }
+                let doing = tool_window::Doing {
+                    question: view.win.asking,
+                    recording: view.win.inspector.recording.is_some(),
+                    ..tool_window::Doing::default()
+                };
+                let presses = tool_window::keys_as(ui.ctx(), view.doc, front, doing);
                 view.out.extend(presses.into_iter().map(Do::Press));
             }
             let look = view.look;

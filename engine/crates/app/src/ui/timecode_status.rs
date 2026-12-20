@@ -6,9 +6,9 @@
 //! the time runs out; waiting; a problem), its source and the code it reads; Outgoing lists the
 //! running Timecode cues and the code each sends. Each section's Show opens a large monitor of
 //! its stream that started last. Float keeps the window over the others. Neither window keeps
-//! the keys from the workspace: on the Mac they never become key, so GO, the key map and the
-//! hotkeys pressed with one in front act on the workspace window last in front; Esc is the panic,
-//! as in every window.
+//! the keys from the workspace: on the Mac they never become key, so a key pressed with one in
+//! front does what it would do in the workspace's window last in front, as that workspace is now
+//! (under its sheet, setting a hotkey, typing); Esc is the panic, as in every window.
 
 use std::collections::HashMap;
 
@@ -20,9 +20,9 @@ use openlab_core::protocol::TimecodeInputState;
 use openlab_core::{CueId, TimecodeStop};
 
 use super::controls::{self as ctl, Size};
-use super::keys::{self, Press};
+use super::keys::Press;
 use super::theme::Look;
-use super::tool_window::{self, Frames, Tool, Which};
+use super::tool_window::{self, Doing, Frames, Front, Tool, Which};
 use super::window::{Do, View};
 use crate::client::{Doc, DocKey};
 use crate::strings::timecode as words;
@@ -136,34 +136,31 @@ const FLOAT_STRIP: f32 = 24.0;
 const SYSTEM_GREY: Color32 = Color32::from_rgb(142, 142, 147);
 
 /// The workspace's keys pressed in this window, when it is a window of its own and in front:
-/// taken as the workspace window takes its own, so they act there as if pressed in it.
-fn take_keys(ui: &Ui, keys_for: Option<&Doc>, taken: &mut Vec<Press>, has_keys: &mut bool) {
-    let Some(doc) = keys_for else {
+/// taken as the workspace's window that has the keys takes them while the workspace is doing
+/// what it is (a question, a sheet, a hotkey being set, a field being typed in), so they act
+/// there as if pressed in it, and not at all where that window takes none.
+fn take_keys(ui: &Ui, keys_for: Option<KeysFor<'_>>, taken: &mut Vec<Press>, has_keys: &mut bool) {
+    let Some((doc, front, doing)) = keys_for else {
         return;
     };
     if ui.ctx().embed_viewports() || !ui.input(|i| i.viewport().focused).unwrap_or(false) {
         return;
     }
-    *has_keys = true;
-    let place = keys::Place {
-        typing: ui.ctx().text_edit_focused(),
-        list: true,
-        question: false,
-        sheet: false,
-        recording: false,
-        page_takes_new: false,
-    };
-    taken.extend(tool_window::workspace_keys(ui.ctx(), doc, place));
+    *has_keys |= front.place(doing).is_some();
+    taken.extend(tool_window::keys_as(ui.ctx(), doc, front, doing));
 }
 
-/// Draws the window and its monitor; `keys_for` is the workspace last in front, whose keys a
+/// The workspace whose window has the keys, that window and what the workspace is doing.
+pub(super) type KeysFor<'a> = (&'a Doc, Front, Doing);
+
+/// Draws the window and its monitor; `keys_for` is the window last in front, whose keys a
 /// press in either window gives (`Shared::keys`).
 pub(super) fn window(
     ctx: &Context,
     view: &mut View<'_>,
     shared: &mut Shared,
     rows: &Rows,
-    keys_for: Option<&Doc>,
+    keys_for: Option<KeysFor<'_>>,
 ) {
     shared.keys.clear();
     shared.has_keys = false;
@@ -631,8 +628,8 @@ mod tests {
     use egui::{Key, Modifiers};
 
     /// The keys pressed in the status window, or in its monitor, with either in front of its
-    /// own: GO and a cue's hotkey, for the workspace last in front.
-    fn pressed_in(shared: &mut Shared, keys_for: bool) -> Vec<Press> {
+    /// own: GO and a cue's hotkey, for the window `keys_for` of the workspace, doing that.
+    fn pressed_in(shared: &mut Shared, keys_for: Option<(Front, Doing)>) -> Vec<Press> {
         let events = vec![
             key(Key::Space, Modifiers::NONE),
             key(Key::F5, Modifiers::NONE),
@@ -643,35 +640,103 @@ mod tests {
             |_| {},
             |ui, view| {
                 let doc = view.doc;
-                window(ui.ctx(), view, shared, &rows, keys_for.then_some(doc));
+                let keys_for = keys_for.map(|(front, doing)| (doc, front, doing));
+                window(ui.ctx(), view, shared, &rows, keys_for);
             },
         );
         std::mem::take(&mut shared.keys)
     }
 
+    fn status_open() -> Shared {
+        Shared {
+            open: true,
+            ..Shared::default()
+        }
+    }
+
+    const MAIN: Front = Front::Main {
+        typing: false,
+        list: true,
+    };
+
     /// The operator opens the status window (or Show's monitor) mid-show and presses Space: the
     /// GO reaches the workspace, as on the Mac, where neither window becomes key.
     #[test]
     fn go_and_the_hotkeys_pressed_in_the_status_window_or_its_monitor_reach_the_workspace() {
-        let f5 = keys::hotkey(Key::F5, Modifiers::NONE).unwrap();
-        let want = vec![Press::GoKey, Press::HotkeyDown(f5)];
-        let mut shared = Shared {
-            open: true,
-            ..Shared::default()
-        };
-        assert_eq!(pressed_in(&mut shared, true), want, "the status window");
+        let f5 = super::super::keys::hotkey(Key::F5, Modifiers::NONE).unwrap();
+        let want = vec![Press::GoKey, Press::HotkeyDown(f5.clone())];
+        let mut shared = status_open();
+        let main = Some((MAIN, Doing::default()));
+        assert_eq!(pressed_in(&mut shared, main), want, "the status window");
         assert!(shared.has_keys);
         let mut shared = Shared {
             monitor: Some(Section::Incoming),
             ..Shared::default()
         };
-        assert_eq!(pressed_in(&mut shared, true), want, "the monitor");
+        assert_eq!(pressed_in(&mut shared, main), want, "the monitor");
         // No workspace to give them to: nothing is taken.
-        let mut shared = Shared {
-            open: true,
-            ..Shared::default()
+        let mut shared = status_open();
+        assert!(pressed_in(&mut shared, None).is_empty());
+        // The settings window and the editors had them: the cue hotkeys only, as there.
+        let mut shared = status_open();
+        let settings = Some((Front::Settings { typing: false }, Doing::default()));
+        assert_eq!(
+            pressed_in(&mut shared, settings),
+            vec![Press::HotkeyDown(f5)]
+        );
+    }
+
+    /// Workspace B was in front; the operator clicks workspace A's Workspace Status window (or
+    /// its missing files, overrides, preferences or about window), then the status window, and
+    /// presses Space and a hotkey: nothing fires in either workspace, as on the Mac, where A's
+    /// window keeps the keyboard and takes neither.
+    #[test]
+    fn keys_in_the_status_window_after_a_window_that_takes_none_was_in_front_do_nothing() {
+        let mut shared = status_open();
+        let keyless = Some((Front::Keyless, Doing::default()));
+        assert!(pressed_in(&mut shared, keyless).is_empty());
+        assert!(!shared.has_keys, "no workspace window has the keys");
+    }
+
+    /// The workspace last in front shows its Paste Properties sheet (or asks a question, sets a
+    /// cue's hotkey, or has a field being typed in) when the operator presses Space in the status
+    /// window: it does what it would do pressed in that workspace's window, so the sheet keeps
+    /// Space and no GO fires, and a hotkey being set takes the key.
+    #[test]
+    fn keys_in_the_status_window_are_taken_as_the_workspace_is_doing() {
+        let sheet = Doing {
+            question: true,
+            sheet: true,
+            ..Doing::default()
         };
-        assert!(pressed_in(&mut shared, false).is_empty());
+        let mut shared = status_open();
+        assert!(
+            pressed_in(&mut shared, Some((MAIN, sheet))).is_empty(),
+            "a sheet"
+        );
+        let typing = Front::Main {
+            typing: true,
+            list: true,
+        };
+        let mut shared = status_open();
+        let got = pressed_in(&mut shared, Some((typing, Doing::default())));
+        assert!(
+            !got.contains(&Press::GoKey),
+            "a field being typed in: {got:?}"
+        );
+        let recording = Doing {
+            recording: true,
+            ..Doing::default()
+        };
+        let space = super::super::keys::hotkey(Key::Space, Modifiers::NONE);
+        let mut shared = status_open();
+        let got = pressed_in(&mut shared, Some((MAIN, recording)));
+        assert_eq!(
+            got.first(),
+            Some(&Press::Record(space)),
+            "a hotkey being set"
+        );
+        assert!(!got.contains(&Press::GoKey));
     }
 
     /// A long list name is cut before its workspace is, so the row still says which workspace.

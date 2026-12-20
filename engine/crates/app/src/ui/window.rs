@@ -106,6 +106,8 @@ pub struct Window {
     /// A window of its own that takes this workspace's keys (a list window, the inspector's)
     /// had the system's keys in this pass.
     pub tool_has_keys: bool,
+    /// Which of this workspace's windows of their own had the system's keys in this pass.
+    pub front: Option<super::tool_window::Front>,
     /// A question waits over this window: keys in its other windows are taken as under it.
     pub asking: bool,
     /// Each list's Target column width, with the store's edit count and the row size it is for.
@@ -199,6 +201,7 @@ impl Window {
             keys_in: None,
             acting_in: None,
             tool_has_keys: false,
+            front: None,
             asking: false,
             target_widths: std::collections::HashMap::new(),
             inspector: inspector::State::default(),

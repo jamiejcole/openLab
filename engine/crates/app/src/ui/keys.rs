@@ -125,7 +125,7 @@ pub fn hotkey(key: Key, modifiers: Modifiers) -> Option<Hotkey> {
 }
 
 /// Where the keys are being pressed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Place {
     /// Text is being edited in the window.
     pub typing: bool,

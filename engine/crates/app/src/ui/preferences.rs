@@ -129,6 +129,10 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
             contents(ui, view, &mut shared.state, &mut shared.tab, own, whole);
         },
     );
+    // An app window: GO and the hotkeys do nothing in it, on the Mac as here.
+    if shown.focused {
+        view.win.front = Some(tool_window::Front::Keyless);
+    }
     if shown.escape {
         view.out.push(Do::Act(super::actions::Action::Panic));
     }

@@ -11,7 +11,7 @@ use openlab_core::{ContinueMode, CueId, CueListId, CueProperty};
 
 use super::controls::{self, Size};
 use super::cue_list;
-use super::keys::{self, Place};
+use super::keys;
 use super::tool_window::{self, Tool, Which};
 use super::window::{CellEdit, Do, View, Window};
 use crate::rows::{Rows, Selection};
@@ -201,18 +201,21 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
         if own {
             view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
         }
-        let place = Place {
+        let front = tool_window::Front::List {
+            id: lw.id,
             typing: ui.ctx().text_edit_focused(),
-            list: true,
+        };
+        let doing = tool_window::Doing {
             question: view.win.asking,
-            sheet: false,
-            recording: false,
-            page_takes_new: false,
+            ..tool_window::Doing::default()
         };
         let presses = if own {
-            tool_window::workspace_keys(ui.ctx(), view.doc, place)
+            tool_window::keys_as(ui.ctx(), view.doc, front, doing)
         } else {
-            keys::take(ui.ctx(), Some(view.doc), place)
+            front
+                .place(doing)
+                .map(|(place, _)| keys::take(ui.ctx(), Some(view.doc), place))
+                .unwrap_or_default()
         };
         for press in presses {
             view.out.push(Do::PressIn(lw.id, press));

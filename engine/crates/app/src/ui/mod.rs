@@ -141,9 +141,9 @@ pub struct App {
     pub preferences: preferences::Shared,
     /// The Timecode Status window and its monitor, one for the app.
     pub timecode_status: timecode_status::Shared,
-    /// The workspace whose window (or a list or inspector window of it) was last in front: the
-    /// keys pressed in the Timecode Status window or its monitor are its.
-    keys_front: Option<DocKey>,
+    /// The workspaces' windows last in front: the keys pressed in the Timecode Status window or
+    /// its monitor are the one's most recently in front.
+    fronts: tool_window::Fronts,
     /// The launch choice has been carried out, once an engine answered.
     launched: bool,
     /// Saved workspaces the launch is reopening, and why those that could not be were not.
@@ -200,7 +200,7 @@ impl App {
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
             timecode_status: timecode_status::Shared::default(),
-            keys_front: None,
+            fronts: tool_window::Fronts::default(),
             launched: false,
             restoring: Vec::new(),
             not_restored: Vec::new(),
@@ -616,25 +616,19 @@ impl App {
         };
         let now = self.now();
         let typing = ctx.text_edit_focused();
-        let question = self
-            .questions
-            .iter()
-            .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0));
+        let doing = self.doing(at);
+        let question = doing.question;
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
-        if focused {
-            self.keys_front = Some(key);
-        }
         self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
-        let presses = {
+        let (presses, main_front) = {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
             // A drag or an open menu works on the selected cues, as typing does.
-            let recording =
-                window.inspector.recording.is_some() || window.settings.capture.is_some();
+            let recording = doing.recording || doing.capture;
             let held = typing
                 || recording
                 || ctx.input(|i| i.pointer.any_down())
@@ -642,28 +636,27 @@ impl App {
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
-            let place = Place {
+            let front = tool_window::Front::Main {
                 typing,
-                list: !question && !window.inspector.has_keys(&ctx),
-                question,
-                sheet: self
-                    .questions
-                    .front()
-                    .is_some_and(|(d, q)| *d == Some(key) && q.takes_keys()),
-                recording,
+                list: !window.inspector.has_keys(&ctx),
+            };
+            let (place, _) = front.place(doing).unwrap_or_default();
+            let place = Place {
                 page_takes_new: ctx.embed_viewports()
                     && window.settings_open
                     && matches!(
                         window.settings_page,
                         settings::Page::Video | settings::Page::VideoOutputs
                     ),
+                ..place
             };
             // Windows drawn inside this one share its input: a list window clicked last has the keys.
-            if ctx.embed_viewports() && window.keys_in.is_some() {
+            let presses = if ctx.embed_viewports() && window.keys_in.is_some() {
                 Vec::new()
             } else {
                 keys::take(&ctx, Some(doc), place)
-            }
+            };
+            (presses, focused.then_some(front))
         };
         self.carry_out(&ctx, key, out);
         for press in presses {
@@ -679,13 +672,23 @@ impl App {
         // The Timecode Status window lists every workspace's lists: drawn with the first window.
         let timecode_rows =
             (first == Some(key) && self.timecode_status.live()).then(|| self.timecode_rows());
-        // A workspace closed since it was in front gives its keys back to the first.
-        let keys_front = (self.keys_front)
-            .filter(|k| self.client.doc(*k).is_some())
-            .or(first);
+        // The window with the keys, and what its workspace is doing now: a key pressed in the
+        // status window does what it would do pressed there.
+        let keys_to = if first == Some(key) {
+            let client = &self.client;
+            (self.fronts)
+                .now(|k| client.doc(k).is_some(), first)
+                .map(|(k, front)| {
+                    let at = self.windows.iter().position(|w| w.key == k);
+                    (k, front, at.map(|at| self.doing(at)).unwrap_or_default())
+                })
+        } else {
+            None
+        };
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
             window.asking = question;
             window.tool_has_keys = false;
+            window.front = None;
             let mut view = View {
                 doc,
                 win: window,
@@ -704,7 +707,9 @@ impl App {
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
             if let Some(rows) = &timecode_rows {
-                let keys_for = keys_front.and_then(|k| self.client.doc(k));
+                let keys_for = keys_to.and_then(|(k, front, doing)| {
+                    self.client.doc(k).map(|doc| (doc, front, doing))
+                });
                 timecode_status::window(&ctx, &mut view, &mut self.timecode_status, rows, keys_for);
             }
             take_dropped(&ctx, &mut view);
@@ -713,21 +718,34 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
             }
             tool_has_keys = view.win.tool_has_keys;
+            if let Some(front) = view.win.front.or(main_front) {
+                self.fronts.note(key, front);
+            }
         }
         // A list window or the inspector's in front has this workspace's keys: a hotkey held
         // there is let go when its key comes up there.
         self.held.window(tool_has_keys);
-        if tool_has_keys {
-            self.keys_front = Some(key);
-        }
         // The keys pressed in the Timecode Status window or its monitor (drawn with the first
-        // window) act on the workspace last in front, as on the Mac, where neither becomes key.
+        // window) act in the window last in front, as on the Mac, where neither becomes key.
         if timecode_rows.is_some() {
             let presses = std::mem::take(&mut self.timecode_status.keys);
             self.held.window(self.timecode_status.has_keys);
-            if let Some(front) = keys_front {
+            if let Some((to, front, _)) = keys_to {
+                // A list window's keys act in it, while it is still open.
+                let list = match front {
+                    tool_window::Front::List { id, .. } => Some(id).filter(|id| {
+                        (self.windows.iter())
+                            .any(|w| w.key == to && w.list_windows.iter().any(|l| l.id == *id))
+                    }),
+                    _ => None,
+                };
                 for press in presses {
-                    self.press(&ctx, front, press);
+                    match list {
+                        Some(id) => self.in_list_window(&ctx, to, id, |app, ctx, key| {
+                            app.press(ctx, key, press);
+                        }),
+                        None => self.press(&ctx, to, press),
+                    }
                 }
             }
         }
@@ -747,6 +765,21 @@ impl App {
                 Some(key),
                 if last { Action::Quit } else { Action::Close },
             );
+        }
+    }
+
+    /// What the workspace at `at` is doing now that its windows' keys depend on.
+    fn doing(&self, at: usize) -> tool_window::Doing {
+        let Some(window) = self.windows.get(at) else {
+            return tool_window::Doing::default();
+        };
+        let key = window.key;
+        tool_window::Doing {
+            question: (self.questions.iter())
+                .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0)),
+            sheet: (self.questions.front()).is_some_and(|(d, q)| *d == Some(key) && q.takes_keys()),
+            recording: window.inspector.recording.is_some(),
+            capture: window.settings.capture.is_some(),
         }
     }
 
