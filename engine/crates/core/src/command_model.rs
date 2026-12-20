@@ -2216,10 +2216,31 @@ fn set_cart_grid(
         .iter()
         .find(|c| !c.cart_position.is_some_and(|t| grid.holds(t)))
     {
-        return Err(CommandError::CartTooSmall(cue.id));
+        return Err(CommandError::CartTooSmall {
+            cue: cue.id,
+            label: cue_label(cue),
+        });
     }
     list.cart = Some(grid);
     Ok(Command::SetCartGrid { id, grid: old })
+}
+
+/// A cue as a refusal names it to the operator: `cue 3 "Name"`, the number or the name alone, or its
+/// type when it has neither.
+fn cue_label(cue: &crate::cue::Cue) -> String {
+    let name = cue.display_name();
+    match (
+        cue.number.as_deref().filter(|n| !n.is_empty()),
+        name.is_empty(),
+    ) {
+        (Some(number), false) => format!("cue {number} \"{name}\""),
+        (Some(number), true) => format!("cue {number}"),
+        (None, false) => format!("cue \"{name}\""),
+        (None, true) => format!(
+            "a {} cue with no number or name",
+            cue.kind.type_name().replace('_', " ")
+        ),
+    }
 }
 
 fn set_cue_list_number(

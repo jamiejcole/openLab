@@ -599,8 +599,9 @@ pub enum CommandError {
     CartTileTaken(CueId),
     #[error("cart {0} has no free tile")]
     CartFull(CueListId),
-    #[error("the cart's grid would leave cue {0} off it: move or delete the cue first")]
-    CartTooSmall(CueId),
+    /// `label` names the cue as the operator sees it (its number and name), never by its id.
+    #[error("the cart's grid would leave {label} off it. Move or delete that cue first.")]
+    CartTooSmall { cue: CueId, label: String },
     #[error("a cart cannot hold a Group cue (cue {0})")]
     GroupInCart(CueId),
     #[error("a cue in a cart does not continue (cue {0})")]

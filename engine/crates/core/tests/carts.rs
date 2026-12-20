@@ -386,7 +386,10 @@ fn cart_inspector_grid_size_holds_its_limits_and_never_cuts_a_cue() {
             id: cart(),
             grid: grid(1, 15),
         }),
-        Err(CommandError::CartTooSmall(id(2)))
+        Err(CommandError::CartTooSmall {
+            cue: id(2),
+            label: "a memo cue with no number or name".into(),
+        })
     );
     assert_eq!(ws, before);
     undo_redo_exact(
@@ -432,6 +435,44 @@ fn cart_inspector_grid_size_holds_its_limits_and_never_cuts_a_cue() {
     history.undo(&mut ws).unwrap();
     assert_eq!(ws.cue_lists[1].cart, Some(grid(1, 1)));
     assert!(!history.can_undo());
+}
+
+#[test]
+fn a_refused_grid_names_the_cue_by_its_number_and_name_in_a_whole_sentence() {
+    let mut ws = with_cart(vec![]);
+    let named = Cue {
+        number: Some("16".into()),
+        name: "Applause".into(),
+        ..memo(2)
+    };
+    add(&mut ws, placed(named, 2, 2)).unwrap();
+    let refusal = ws
+        .apply(Command::SetCartGrid {
+            id: cart(),
+            grid: grid(1, 2),
+        })
+        .unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "the cart's grid would leave cue 16 \"Applause\" off it. Move or delete that cue first."
+    );
+    assert!(!refusal.to_string().contains(&id(2).to_string()), "no id");
+    // Only a number, or only a name.
+    ws.find_cue_mut(id(2)).unwrap().name.clear();
+    let refusal = ws.apply(Command::SetCartGrid {
+        id: cart(),
+        grid: grid(1, 2),
+    });
+    assert!(matches!(refusal, Err(CommandError::CartTooSmall { label, .. }) if label == "cue 16"));
+    ws.find_cue_mut(id(2)).unwrap().number = None;
+    ws.find_cue_mut(id(2)).unwrap().name = "Applause".into();
+    let refusal = ws.apply(Command::SetCartGrid {
+        id: cart(),
+        grid: grid(1, 2),
+    });
+    assert!(
+        matches!(refusal, Err(CommandError::CartTooSmall { label, .. }) if label == "cue \"Applause\"")
+    );
 }
 
 #[test]
