@@ -15,15 +15,23 @@
 //! may run at another rate. Each tap resamples its channels into its ring (4-point cubic
 //! interpolation) at the rates' ratio times a small correction it steers itself, so the ring
 //! holds a steady cushion: the output's block plus the larger of the output's block and the
-//! input's callback, just as many frames behind the input as the two buffers. The correction
-//! follows the ring's fill smoothed over many blocks, moves only when the fill leaves a band
-//! around the cushion (a band wide enough for the fill's own swing as the two callbacks pass
-//! each other), is bounded by [`MAX_CORRECTION`] and slews slowly, so the pitch never moves by
-//! an audible step. Only an input whose clock is further off than the bound fills or empties
-//! the ring past the band's far edges: a callback is then dropped, or written twice, and
-//! counted ([`InputMonitor::dropped_frames`], [`InputMonitor::repeated_frames`]). A new tap
-//! writes the cushion as silence first, so its voice's first block finds it full; until the
-//! voice reads, the tap writes no more than a callback past it.
+//! input's callback, just as many frames behind the input as the two buffers.
+//!
+//! The voice reads whole blocks, so the fill steps by a block wherever the output's block falls
+//! past an input callback (every 107 s for two 512-frame clocks 100 ppm apart) and says nothing
+//! of the clocks in between. The tap measures the drift from those corners alone: the lead (the
+//! input's frames, at the output's rate, the voice has not read; what the tap writes does not
+//! move it) has new highs (or lows) only there, and they lie on a line whose slope is the drift.
+//! The correction is that drift, plus a gentle pull of the ring's mean fill (the fill with the
+//! steps taken out) to the cushion; it is bounded by [`MAX_CORRECTION`] and slews slowly, so
+//! the pitch never moves by an audible step. Until two corners half a block apart are seen, a
+//! step of the fill is pulled back faster than it came, and past a block from the cushion the
+//! fill is pulled hard. Only an input whose clock is further off than the bound nearly empties
+//! or overfills the ring: a callback is then written twice, or dropped, and counted
+//! ([`InputMonitor::repeated_frames`], [`InputMonitor::dropped_frames`]). A new tap writes the
+//! cushion as silence first and nothing more until its voice reads; what the voice's first
+//! block took of it is then made up with more silence, so the voice starts a cushion ahead
+//! whichever of its block and the input's callback came first.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -52,19 +60,29 @@ const RING_CALLBACKS: f64 = 6.0;
 /// Frames before the read position the interpolation looks at: one before, the two it lies
 /// between and one after, so the output is two frames behind the input.
 const HISTORY: usize = 3;
-/// The correction moves this much (a fraction of the rate) per block of the fill outside the
-/// band, at once.
+/// The correction moves this much (a fraction of the rate) per block the fill is past its floor
+/// (one block) or its ceiling, at once: the strong pull that keeps the ring from running dry or
+/// over while the drift is not yet measured.
 const KP: f64 = 0.003;
-/// And keeps this much of it per block of the fill outside the band, per block that passes:
-/// what follows a steady drift.
-const KI: f64 = 5e-7;
+/// Once the drift is measured, the correction moves this much per block the ring's mean fill is
+/// off its cushion: a gentle pull, a 0.64-block offset is worth about 200 ppm.
+const KF: f64 = 3e-4;
+/// Before the drift is measured, the fill is brought back to where it was at the start of
+/// tracking this many times faster than it has moved away since.
+const RECOVER: f64 = 3.0;
+/// Output frames, in the larger of the output block and the input callback, the read clock's
+/// envelope is watched before its corners count: long enough for the fill's pattern of whole
+/// blocks to show its full range.
+const WARM: f64 = 32.0;
+/// Output frames after which the drift is tracked afresh, so the sums stay exact.
+const TRACK_LIMIT: f64 = 4_294_967_296.0;
 /// The most the correction moves per block (10 ppm): 2000 ppm is reached in 200 blocks.
 const SLEW: f64 = 1e-5;
 /// Blocks the ring's fill is smoothed over before it steers.
 const SMOOTHING_BLOCKS: f64 = 16.0;
-/// Half the band the fill may move in with no steering, as a fraction of the larger of the
-/// output block and the input callback.
-const BAND: f64 = 0.4;
+/// A change of the cushion by more than this fraction of the larger of the output block and the
+/// input callback (the output's block changed) makes the cushion up again at once.
+const RESYNC: f64 = 0.4;
 
 /// A sample type an input stream delivers. Integers map full scale to +-1.
 pub trait InputSample: Copy {
@@ -114,9 +132,21 @@ pub struct Tap {
     /// Where the next output frame is read, in input frames from the first of `history`.
     pos: f64,
     /// The correction now (a fraction: at 0.001 each input frame makes 1000 ppm more output
-    /// frames), and what the steering has learnt of the drift.
+    /// frames).
     correction: f64,
-    integral: f64,
+    /// The drift last measured: the fraction of the input's frames, at the output's rate, the
+    /// voice reads fewer (more, when negative). Kept when tracking starts again.
+    drift: f64,
+    /// Output frames the input's clock has given since tracking began, and how many of them the
+    /// voice has not read: the lead, which moves with the two clocks alone, never with what the
+    /// tap writes.
+    clock: f64,
+    lead: f64,
+    /// The lead's highest and lowest corners.
+    high: Edge,
+    low: Edge,
+    /// The smoothed fill when the corners began to count.
+    reference: Option<f64>,
     /// The ring's fill before a callback writes, smoothed; `None` until the voice reads.
     fill: Option<f64>,
     /// Frames the ring held after the last callback wrote (a fall since: the voice reads).
@@ -146,6 +176,64 @@ enum Mode {
     },
 }
 
+/// One side of the lead's envelope. The voice reads whole output blocks, so the lead stays within
+/// a block below its highest line (above its lowest): it steps to a new high (low) where the
+/// output's block falls past an input callback, and those corners lie on a straight line whose
+/// slope is the drift. Between corners the ring's fill says nothing more about the clocks.
+#[derive(Clone, Copy)]
+struct Edge {
+    /// The highest (lowest) lead so far.
+    at: f64,
+    /// Corners counted, the first and the last (clock, lead), and their sums.
+    count: u32,
+    first: (f64, f64),
+    last: (f64, f64),
+    sum: (f64, f64),
+}
+
+impl Edge {
+    fn new() -> Edge {
+        Edge {
+            at: 0.0,
+            count: 0,
+            first: (0.0, 0.0),
+            last: (0.0, 0.0),
+            sum: (0.0, 0.0),
+        }
+    }
+
+    /// Takes the lead at `clock`; `sign` 1 for the high edge, -1 for the low. Until `counts`, a
+    /// new high (low) only moves the edge.
+    fn see(&mut self, clock: f64, lead: f64, sign: f64, counts: bool) {
+        if sign * (lead - self.at) <= 0.0 {
+            return;
+        }
+        self.at = lead;
+        if !counts {
+            return;
+        }
+        if self.count == 0 {
+            self.first = (clock, lead);
+        }
+        self.last = (clock, lead);
+        self.count = self.count.saturating_add(1);
+        self.sum = (self.sum.0 + clock, self.sum.1 + lead);
+    }
+
+    /// How far the corners have moved, once they have moved at least `least`.
+    fn moved(&self, least: f64) -> Option<f64> {
+        let lead = self.last.1 - self.first.1;
+        (self.count >= 2 && self.last.0 > self.first.0 && lead.abs() >= least).then_some(lead)
+    }
+
+    /// The drift the corners show, and the line through them at `clock`.
+    fn line(&self, clock: f64) -> (f64, f64) {
+        let drift = (self.last.1 - self.first.1) / (self.last.0 - self.first.0);
+        let offset = (self.sum.1 - drift * self.sum.0) / f64::from(self.count.max(1));
+        (drift, offset + drift * clock)
+    }
+}
+
 impl Tap {
     /// Frames the ring holds now.
     fn held(&self) -> usize {
@@ -160,7 +248,7 @@ impl Tap {
         let b = if block == 0 { c } else { block as f64 }.max(1.0);
         let wide = b.max(c);
         let target = b + wide;
-        let band = BAND * wide;
+        let band = RESYNC * wide;
         if self.target.is_none() {
             // A new tap: the cushion, as silence, and nothing more until its voice reads.
             self.cushion = target as usize;
@@ -169,8 +257,20 @@ impl Tap {
             self.mode = Mode::Skip { counted: false };
             return;
         }
-        if self.fill.is_none() && held >= self.after as f64 {
-            self.mode = Mode::Skip { counted: false };
+        if self.fill.is_none() {
+            if held >= self.after as f64 {
+                self.mode = Mode::Skip { counted: false };
+                return;
+            }
+            // The voice has read: what it took is made up with more silence (it is still
+            // playing the cushion), so it starts a cushion ahead whether its first block came
+            // just before this callback or just after the last.
+            let short = (target - held).max(0.0);
+            self.cushion = short as usize;
+            self.fill = Some(held + short);
+            self.target = Some(target);
+            self.track();
+            self.mode = Mode::Write;
             return;
         }
         if held == 0.0 || self.target.is_some_and(|t| (t - target).abs() > band) {
@@ -182,6 +282,7 @@ impl Tap {
         }
         self.target = Some(target);
         if self.resync {
+            self.track();
             if held < target - band {
                 self.mode = Mode::Twice { counted: false };
                 return;
@@ -193,22 +294,55 @@ impl Tap {
             self.resync = false;
             self.fill = Some(held);
         }
+        if self.clock > TRACK_LIMIT {
+            self.track();
+        }
+        // What the voice read since the last callback moves the lead; what the tap writes
+        // does not.
+        let read = (self.after as f64 - held).max(0.0);
+        self.clock += c;
+        self.lead += c - read;
+        let warm = WARM * wide;
+        let counts = self.clock >= warm;
+        self.high.see(self.clock, self.lead, 1.0, counts);
+        self.low.see(self.clock, self.lead, -1.0, counts);
         let fill = self.fill.unwrap_or(held);
         let fill = fill + (held - fill) * (c / (SMOOTHING_BLOCKS * b)).min(1.0);
         self.fill = Some(fill);
-        let off = fill - target;
-        let outside = if off > band {
-            (off - band) / b
-        } else if off < -band {
-            (off + band) / b
+        // The edge whose corners have moved furthest, half a block at least, measures the drift.
+        let high = self.high.moved(b / 2.0).map(|m| (m.abs(), &self.high, 1.0));
+        let low = self.low.moved(b / 2.0).map(|m| (m.abs(), &self.low, -1.0));
+        let edge = match (high, low) {
+            (Some(h), Some(l)) => Some(if h.0 >= l.0 { h } else { l }),
+            (h, l) => h.or(l),
+        };
+        let centre = if let Some((_, edge, sign)) = edge {
+            // The ring's mean fill, free of the whole-block steps: what the tap wrote less the
+            // input's frames (the fill less the lead), plus the lead's line half a block in.
+            let (drift, line) = edge.line(self.clock);
+            self.drift = drift;
+            let mean = held - self.lead + line - sign * b / 2.0;
+            KF * (mean - target) / b
+        } else if counts {
+            // Not measured yet: a step of the fill since tracking began is drift (or the start
+            // of the steps), and the next step is at least as far off as the time it took.
+            let reference = *self.reference.get_or_insert(fill);
+            RECOVER * (fill - reference) / (self.clock - warm).max(b)
         } else {
             0.0
         };
-        let blocks = c / b;
-        self.integral =
-            (self.integral - KI * outside * blocks).clamp(-MAX_CORRECTION, MAX_CORRECTION);
-        let want = (self.integral - KP * outside).clamp(-MAX_CORRECTION, MAX_CORRECTION);
-        let step = SLEW * blocks;
+        // Past one block from the cushion (below one block, the voice's next read) the strong
+        // pull.
+        let off = fill - target;
+        let outside = if off > wide {
+            (off - wide) / b
+        } else if off < -wide {
+            (off + wide) / b
+        } else {
+            0.0
+        };
+        let want = (-self.drift - centre - KP * outside).clamp(-MAX_CORRECTION, MAX_CORRECTION);
+        let step = SLEW * c / b;
         self.correction = want.clamp(self.correction - step, self.correction + step);
         self.mode = if held > target + 2.0 * wide + b {
             Mode::Skip { counted: true }
@@ -217,6 +351,15 @@ impl Tap {
         } else {
             Mode::Write
         };
+    }
+
+    /// Starts tracking the drift afresh (the drift measured so far is kept).
+    fn track(&mut self) {
+        self.clock = 0.0;
+        self.lead = 0.0;
+        self.high = Edge::new();
+        self.low = Edge::new();
+        self.reference = None;
     }
 
     /// Writes `n` frames of `block` (`ch` channels a frame) as this callback's plan says.
@@ -618,7 +761,12 @@ impl InputTaps {
             history: vec![0.0; HISTORY * width],
             pos: 1.0,
             correction: 0.0,
-            integral: 0.0,
+            drift: 0.0,
+            clock: 0.0,
+            lead: 0.0,
+            high: Edge::new(),
+            low: Edge::new(),
+            reference: None,
             fill: None,
             after: 0,
             cushion: 0,
@@ -758,11 +906,12 @@ mod tests {
         let blocks: Vec<Vec<f32>> = (0..6).map(|b| counter(64, 4, b * 64)).collect();
         let got = play(&mut host, &mut ring, &blocks, 64, 2);
         // The first callback writes the cushion (the block plus the larger of the block and
-        // the callback) in place of its own frames; then the input plays on from two frames
-        // before the next callback's (the interpolation's history).
-        let (cushion, input) = got.split_at(128 * 2);
+        // the callback) in place of its own frames, the next what the voice has read of it
+        // since; then the input plays on from two frames before that callback's (the
+        // interpolation's history).
+        let (cushion, input) = got.split_at(192 * 2);
         assert!(cushion.iter().all(|&v| v == 0.0));
-        assert_eq!(input.len(), 4 * 64 * 2);
+        assert_eq!(input.len(), 3 * 64 * 2);
         for (f, pair) in input.chunks(2).enumerate() {
             let frame = 62 + f;
             for (c, &v) in pair.iter().enumerate() {
@@ -827,6 +976,82 @@ mod tests {
         assert!(repeated > 0 && dropped == 0, "{dropped} {repeated}");
     }
 
+    /// Input callbacks of `frames` frames and output blocks of `block` frames for `seconds` at
+    /// 48 kHz, the output clock `ppm` parts per million slower than the input's, each callback
+    /// up to `jitter` frames early or late (a fixed pseudo-random sequence): for each input
+    /// callback, the correction after it and the frames the ring held before it; and the frames
+    /// dropped and repeated.
+    fn settle(
+        ppm: f64,
+        jitter: f64,
+        frames: usize,
+        block: usize,
+        seconds: usize,
+    ) -> (Vec<(i64, usize)>, u64, u64) {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(block);
+        let mut ring = taps.tap(0, 1, 1.0).unwrap();
+        let input = vec![0.25f32; frames];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut jit = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0) * jitter
+        };
+        let period = block as f64 * (1.0 + ppm / 1e6);
+        let (mut k, mut m) = (0usize, 1usize);
+        let (mut t_in, mut t_out) = (jit(), period + jit());
+        let end = (seconds * 48_000) as f64;
+        let mut seen = Vec::new();
+        while t_in < end {
+            if t_in <= t_out {
+                let held = ring.slots();
+                host.write(&input);
+                seen.push((taps.input_monitor().correction_ppm(), held));
+                k += 1;
+                t_in = (k * frames) as f64 + jit();
+            } else {
+                let n = ring.slots().min(block);
+                if let Ok(chunk) = ring.read_chunk(n) {
+                    chunk.commit_all();
+                }
+                m += 1;
+                t_out = m as f64 * period + jit();
+            }
+        }
+        let mon = taps.input_monitor();
+        (seen, mon.dropped_frames(), mon.repeated_frames())
+    }
+
+    #[test]
+    fn a_tap_settles_on_a_steady_drift_without_wobbling() {
+        // Two 512-frame clocks 100 ppm apart, each callback up to 1 ms off its time, starting in
+        // step: the output's block falls past an input callback only every 107 s, the only
+        // moments the ring's fill says anything about the drift.
+        for ppm in [100.0, -100.0] {
+            let (seen, dropped, repeated) = settle(ppm, 48.0, 512, 512, 600);
+            // The last five minutes: the correction holds the drift, the ring its cushion.
+            let late = &seen[seen.len() / 2..];
+            let want = -ppm / (1.0 + ppm / 1e6);
+            let (lo, hi) = late.iter().fold((i64::MAX, i64::MIN), |(lo, hi), s| {
+                (lo.min(s.0), hi.max(s.0))
+            });
+            assert!(
+                (lo as f64 - want).abs() <= 20.0 && (hi as f64 - want).abs() <= 20.0,
+                "{ppm} ppm: corrected by {lo}..{hi}"
+            );
+            let (least, most) = late.iter().fold((usize::MAX, 0), |(lo, hi), s| {
+                (lo.min(s.1), hi.max(s.1))
+            });
+            assert!(
+                least >= 512 && most <= 1536 && most - least <= 768,
+                "{ppm} ppm: held {least}..{most}"
+            );
+            assert_eq!((dropped, repeated), (0, 0), "{ppm} ppm");
+        }
+    }
+
     #[test]
     fn a_tap_resamples_to_its_output_rate() {
         let (mut host, taps) = InputHost::new(1);
@@ -861,6 +1086,32 @@ mod tests {
         assert_eq!(taps.input_monitor().dropped_frames(), 0);
         let got = play(&mut host, &mut ring, &vec![vec![0.5f32; 64]; 4], 64, 1);
         assert!(got.contains(&0.5));
+    }
+
+    #[test]
+    fn a_voice_whose_first_block_follows_a_skipped_callback_still_starts_a_cushion_ahead() {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(64);
+        let mut ring = taps.tap(0, 1, 1.0).unwrap();
+        // The cushion, then a callback before the voice's first block (written as nothing).
+        host.write(&[0.5f32; 64]);
+        host.write(&[0.5f32; 64]);
+        // Two streams on one clock: the voice's block and the callback trade places, the
+        // voice's first block just before the next callback.
+        let mut least = usize::MAX;
+        for i in 0..200 {
+            if i % 2 == 0 {
+                take(&mut ring, 64, 1);
+            }
+            least = least.min(ring.slots());
+            crate::no_alloc_for_tests(|| host.write(&[0.5f32; 64]));
+            if i % 2 == 1 {
+                take(&mut ring, 64, 1);
+            }
+        }
+        assert!(least >= 64, "the voice's next block is always there: {least}");
+        assert_eq!(taps.input_monitor().repeated_frames(), 0);
+        assert_eq!(taps.input_monitor().dropped_frames(), 0);
     }
 
     #[test]
@@ -901,10 +1152,11 @@ mod tests {
                 })
                 .collect()
         };
-        let got = play(&mut host, &mut ring, &[block(0), block(1), block(2)], 4, 1);
+        let blocks = [block(0), block(1), block(2), block(3)];
+        let got = play(&mut host, &mut ring, &blocks, 4, 1);
         // After the cushion: frames 2, 3, 4 ... from two before the second callback.
-        assert_eq!(got.len(), 12);
-        for (i, &v) in got[8..].iter().enumerate() {
+        assert_eq!(got.len(), 16);
+        for (i, &v) in got[12..].iter().enumerate() {
             assert!((v - (i + 2) as f32 / 100.0).abs() < 1e-5, "{got:?}");
         }
     }
@@ -922,6 +1174,7 @@ mod tests {
                 vec![i16::MIN, 0, 16_384],
                 vec![0; 3],
                 vec![0; 3],
+                vec![0; 3],
             ],
             3,
             1,
@@ -931,7 +1184,12 @@ mod tests {
         let got = play(
             &mut host,
             &mut ring,
-            &[vec![f32::NAN, 2.0, -3.0], vec![0.0; 3], vec![0.0; 3]],
+            &[
+                vec![f32::NAN, 2.0, -3.0],
+                vec![0.0; 3],
+                vec![0.0; 3],
+                vec![0.0; 3],
+            ],
             3,
             1,
         );
@@ -943,7 +1201,12 @@ mod tests {
         let got = play(
             &mut host,
             &mut ring,
-            &[vec![0u16, 32_768, 32_768], vec![32_768; 3], vec![32_768; 3]],
+            &[
+                vec![0u16, 32_768, 32_768],
+                vec![32_768; 3],
+                vec![32_768; 3],
+                vec![32_768; 3],
+            ],
             3,
             1,
         );
