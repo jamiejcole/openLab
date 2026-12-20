@@ -1010,8 +1010,11 @@ final class MainWindowTests: XCTestCase {
                         "\(what): the row ends before the sidebar")
                 }
                 let shown = segments()
+                // Within a point: each group's edge is rounded to a whole point, less the hair the share keeps
+                // under it.
                 XCTAssertLessThanOrEqual(
-                    (shown.max() ?? 0) - (shown.min() ?? 0), 1, "\(what): the buttons share the row alike \(shown)")
+                    (shown.max() ?? 0) - (shown.min() ?? 0), 1.001,
+                    "\(what): the buttons share the row alike \(shown)")
                 XCTAssertGreaterThanOrEqual(shown.min() ?? 0, CueToolbarView.leastSegmentWidth, what)
                 wide = shown
             }
@@ -1105,7 +1108,7 @@ final class MainWindowTests: XCTestCase {
         for room in [1000.5, 1003, 1601, 1844] as [CGFloat] {
             let shared = fit(room, [(.regular, bezelled)])
             XCTAssertEqual(drawn(shared, bezelled), room.rounded(.down), "\(room): the row filled")
-            XCTAssertLessThanOrEqual((shared.segments.max() ?? 0) - (shared.segments.min() ?? 0), 1, "\(room)")
+            XCTAssertLessThanOrEqual((shared.segments.max() ?? 0) - (shared.segments.min() ?? 0), 1.001, "\(room)")
         }
         // A group whose floor is wider than the share keeps it; the others share what is left.
         var floored = bezelled
