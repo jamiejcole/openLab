@@ -854,6 +854,13 @@ impl Screen {
         self.drop_files(files);
     }
 
+    /// An edit sent as the app sends one, and its answer drawn.
+    pub fn edit(&mut self, command: Command) {
+        let key = self.window().key;
+        self.h.state_mut().client.edit(key, command, None);
+        self.settle();
+    }
+
     /// Adds Wait cues `lengths` seconds long after the list's last cue.
     pub fn add_waits(&mut self, lengths: &[f64]) {
         let key = self.window().key;
