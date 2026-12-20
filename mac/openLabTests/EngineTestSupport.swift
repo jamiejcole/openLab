@@ -348,6 +348,42 @@ final class TestEngine {
         try await advance(frames: UInt64((seconds * Self.rate).rounded()))
     }
 
+    /// MIDI timecode arrives from the open virtual MIDI input `device` for `seconds` of device time, from the
+    /// label `from` at `rate` (labels and speed; its rate bits say so): a full-frame message first when `full`,
+    /// then quarter frames at their times, device time moving a frame at a time between them (MTC is dated
+    /// when the engine takes it). False when the engine refused a message (the input is not open).
+    func playMtc(from: String, rate: TimecodeRate, seconds: Double, device: String, full: Bool) async throws -> Bool {
+        guard let start = rate.index(of: from) else { return false }
+        let bits: UInt8 = rate.nominal == 24 ? 0 : rate.nominal == 25 ? 1 : rate.isDropFrame ? 2 : 3
+        func parts(_ frame: Int) -> [UInt8] {
+            rate.label(of: frame).split(whereSeparator: { ":;".contains($0) }).compactMap { UInt8($0) }
+        }
+        func play(_ bytes: [UInt8]) async -> Bool {
+            if case .success = await request(.midiPlay(device: device, bytes: bytes)) { return true }
+            return false
+        }
+        if full {
+            let p = parts(start)
+            guard p.count == 4, await play([0xF0, 0x7F, 0x7F, 0x01, 0x01, p[0] | (bits << 5), p[1], p[2], p[3], 0xF7])
+            else { return false }
+        }
+        let frameSeconds = 1 / rate.realFPS
+        let quarters = Int(seconds / frameSeconds * 4)
+        var sent = 0
+        while sent < quarters {
+            // A set of eight pieces spans two frames and names the frame it began on.
+            let p = parts(start + sent / 8 * 2)
+            guard p.count == 4 else { return false }
+            let (h, m, s, f) = (p[0], p[1], p[2], p[3])
+            let nibbles: [UInt8] = [f & 0xF, f >> 4, s & 0xF, s >> 4, m & 0xF, m >> 4, h & 0xF, (h >> 4) | (bits << 1)]
+            let piece = sent % 8
+            guard await play([0xF1, UInt8(piece) << 4 | nibbles[piece]]) else { return false }
+            sent += 1
+            if sent % 4 == 0 { try await advance(seconds: frameSeconds) }
+        }
+        return true
+    }
+
     /// An app-scope request on the harness's own app connection (`lose_device`, `list_devices`, ...).
     func request(_ request: Request) async -> Result<OkBody, EngineError> {
         await app.send({ .request(id: $0, request) })

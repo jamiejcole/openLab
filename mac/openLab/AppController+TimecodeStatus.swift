@@ -26,13 +26,16 @@ extension AppController {
     }
 
     func syncTimecodeStatus() {
-        guard timecodeStatus.isVisible || timecodeStatus.monitor?.window.isVisible == true else { return }
+        guard timecodeStatus.isLive else { return }
         var incoming: [TimecodeIncomingRow] = []
         var outgoing: [TimecodeOutgoingRow] = []
-        for (doc, store) in session.orderedStores {
-            let name = controllers[ObjectIdentifier(store)]?.workspaceName ?? ""
-            incoming += Self.incomingRows(store: store, doc: doc, workspace: name)
-            outgoing += Self.outgoingRows(store: store, doc: doc, workspace: name)
+        // Every workspace window, in open order (one waiting to be reattached included).
+        let windows = allWindows.isEmpty ? Array(controllers.values) : allWindows
+        for wc in windows {
+            let store = wc.store
+            let key = String(UInt(bitPattern: ObjectIdentifier(store).hashValue))
+            incoming += Self.incomingRows(store: store, doc: ModelID(key), workspace: wc.workspaceName)
+            outgoing += Self.outgoingRows(store: store, doc: ModelID(key), workspace: wc.workspaceName)
         }
         // A cue sending keeps the turn it was first seen in; one that stopped is forgotten.
         let sending = Set(outgoing.map(\.id))

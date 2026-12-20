@@ -109,6 +109,10 @@ final class ScenarioRunner {
         /// channel reading a steady level; `"unplug"`: taken away; `{"input": "access", "access": "denied"}`
         /// (`granted`, `undetermined`): the microphone access the engine reports.
         case input(String, name: String, channels: Int, access: MicrophoneAccess)
+        /// `{"mtc": "Desk", "from": "0:59:58:00", "seconds": 3, "rate": "fps_30_nd", "full": true}`: MIDI
+        /// timecode from the open MIDI input of the name for that much device time from the label (`rate` a
+        /// Timecode cue's rate, default 30 non-drop; `full`, default true: a full-frame message first).
+        case mtc(String, from: String, seconds: Double, rate: TimecodeRate, full: Bool)
         /// `{"resize": [width, height]}`: the window's content size in points.
         case resize(CGSize)
         /// `{"tab": "timeLoops"}`: the inspector tab with that identifier.
@@ -208,7 +212,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage", "midi", "input", "confirm",
+        "remove_stage", "midi", "input", "mtc", "confirm",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -329,7 +333,7 @@ final class ScenarioRunner {
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
             "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"],
-            "input": ["name", "channels", "access"], "open_menu": ["submenu"],
+            "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"], "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
@@ -504,6 +508,16 @@ final class ScenarioRunner {
             }
             let name = what == "access" ? "" : try string("name")
             return .input(what, name: name, channels: Int(channels), access: access)
+        case "mtc":
+            let rate = try (o["rate"] as? String).map { r in
+                guard let rate = TimecodeRate(rawValue: r) else { throw Failure("\"rate\" must be a Timecode cue rate") }
+                return rate
+            } ?? .fps30nd
+            let from = try string("from")
+            guard rate.index(of: from) != nil else { throw Failure("\"from\" must be a label at the rate") }
+            let seconds = try number("seconds")
+            guard seconds > 0, seconds <= 60 else { throw Failure("\"seconds\" must be above 0 and at most 60") }
+            return .mtc(try string("mtc"), from: from, seconds: seconds, rate: rate, full: (o["full"] as? Bool) ?? true)
         case "resize":
             guard let a = o["resize"] as? [Double], a.count == 2 else {
                 throw Failure("\"resize\" must be [width, height]")
@@ -527,11 +541,11 @@ final class ScenarioRunner {
             let known = [
                 "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
                 "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                "inspector-window",
+                "inspector-window", "timecode-status",
             ]
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"timecode-status\" or \"sheet\""
                 )
             }
             guard which == "launcher" else {
@@ -853,6 +867,7 @@ final class ScenarioRunner {
             Task { await app.perform(command, on: self.wc, cues: cues) }
         }
         wc.onCueAction = { action in Task { await app.run(action, on: store) } }
+        wc.onShowTimecodeStatus = { [unowned self] in self.note("  the Timecode Status window was asked for") }
     }
 
     private func panic() async {
@@ -1260,6 +1275,13 @@ final class ScenarioRunner {
             // The device list reaches the app as a push; MIDI input runs off the control thread's tick.
             try await rig.advance(0.1)
             note("midi \(what): \(name)")
+        case .mtc(let device, let from, let seconds, let rate, let full):
+            guard let engine else { throw Failure("no engine") }
+            guard try await engine.playMtc(from: from, rate: rate, seconds: seconds, device: device, full: full) else {
+                throw Failure("the engine refused MTC from \(device) (is it plugged in as an input?)")
+            }
+            try await rig.advance(0)
+            note("mtc from \(device): \(from) for \(seconds) s")
         case .input(let what, let name, let channels, let access):
             guard let engine else { throw Failure("no engine") }
             let request: Request
@@ -1414,6 +1436,13 @@ final class ScenarioRunner {
                 notes.window.appearance = appearance
                 qlabNotes = notes
                 focused = notes.window
+            } else if which == "timecode-status" {
+                // The app's Timecode Status window, drawn off screen and kept up to date as if shown.
+                let w = app.timecodeStatus.drawOffscreen()
+                w.appearance = wc.window?.appearance
+                app.watchTimecode(of: rig.store)
+                app.syncTimecodeStatus()
+                focused = w
             } else if which == "status" {
                 // The workspace status window, drawn off screen on its Warnings page (live: it already has the rows).
                 let status = wc.statusWindow
@@ -2331,6 +2360,7 @@ final class ScenarioRunner {
         case .device(let change, let output): return "device \(change.rawValue) \(output)"
         case .midi(let what, let name, _, _): return "midi \(what) \(name)"
         case .input(let what, let name, _, _): return "input \(what) \(name)"
+        case .mtc(let device, let from, _, _, _): return "mtc \(device) \(from)"
         case .resize(let s): return "resize \(Int(s.width))x\(Int(s.height))"
         case .tab(let t): return "tab \(t)"
         case .focus(let w, _): return "focus \(w)"

@@ -520,7 +520,6 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(built.json, golden)
     }
 
-
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))

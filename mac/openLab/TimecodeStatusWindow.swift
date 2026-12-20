@@ -54,10 +54,20 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
     private(set) var monitor: TimecodeMonitorWindow?
 
     var isVisible: Bool { window?.isVisible == true }
+    /// Drawn off screen for a picture of it (the scenario runner), so it is kept up to date unshown.
+    private(set) var drawnOffscreen = false
+    /// Whether anything shows the rows now: the window, its monitor, or a picture being made.
+    var isLive: Bool { isVisible || drawnOffscreen || monitor?.window.isVisible == true }
 
     func show() {
         let w = window ?? makeWindow()
         w.orderFrontRegardless()
+    }
+
+    /// The window, made but never ordered on screen, kept up to date as if shown.
+    func drawOffscreen() -> NSPanel {
+        drawnOffscreen = true
+        return window ?? makeWindow()
     }
 
     func close() {

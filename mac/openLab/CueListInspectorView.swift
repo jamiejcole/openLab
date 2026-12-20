@@ -10,7 +10,7 @@ import AppKit
 final class CueListInspectorView: NSView, NSTextFieldDelegate {
     static let basics = "basics"
     static let triggers = "triggers"
-    static let timecode = "timecode"
+    static let timecode = "list-timecode"
 
     let tabBar = InspectorTabBar()
     let nameField = NSTextField()
