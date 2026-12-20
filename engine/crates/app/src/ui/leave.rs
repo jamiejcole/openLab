@@ -337,6 +337,14 @@ impl App {
                 if let Err(failure) = answer {
                     let why = strings::failure(&failure);
                     app.notice(key, strings::close_cue_failed(&number, &why));
+                    // The engine went before it answered: closing on would only drop the window
+                    // of a workspace the new engine may still have, so the close ends here.
+                    if matches!(failure, Failure::Disconnected | Failure::NotConnected)
+                        && app.leaving.take().is_some()
+                    {
+                        app.problem(Some(key), strings::NOT_CLOSED, why);
+                        return;
+                    }
                     if let Some(leave) = &mut app.leaving {
                         leave.not_started(key, cue);
                     }
