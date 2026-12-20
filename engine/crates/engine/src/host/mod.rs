@@ -126,6 +126,22 @@ type EngineSlot = Arc<Mutex<Option<EngineFile>>>;
 /// The stage host (video output): in the app bundle's helper app
 /// (`Contents/Helpers/openLab Stage.app/Contents/MacOS/openlab-stage`, the engine being in
 /// `Contents/MacOS`), else beside the engine (a development build).
+/// The mixer an output device plays through: its rate and outputs, every output patch, and
+/// voices as wide as the widest cue can play (a Mic cue's channels), so no cue the model
+/// accepts is refused by the mixer at GO.
+pub fn device_mixer_config(rate: u32, outputs: usize) -> MixerConfig {
+    let base = MixerConfig::default();
+    MixerConfig {
+        sample_rate: rate,
+        output_channels: outputs,
+        patches: MAX_PATCHES,
+        max_voice_channels: base
+            .max_voice_channels
+            .max(usize::from(openlab_core::MAX_MIC_CHANNELS)),
+        ..base
+    }
+}
+
 fn stage_host_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     stage_host_beside(exe.parent()?)
@@ -456,12 +472,7 @@ fn run_with(
     let (device, device_note, mixer_config) = match chosen {
         Some((device, note, rate)) => {
             let outputs = usize::from(device.max_channels()).clamp(1, MAX_OUTPUT_CHANNELS);
-            let mixer_config = MixerConfig {
-                sample_rate: rate,
-                output_channels: outputs,
-                patches: MAX_PATCHES,
-                ..MixerConfig::default()
-            };
+            let mixer_config = device_mixer_config(rate, outputs);
             let (ctl, mixer) = Mixer::new(mixer_config).map_err(HostError::Mixer)?;
             // The buffer size set for this device on this machine (AUD-21), else the default.
             let buffer_frames = machine
@@ -479,12 +490,7 @@ fn run_with(
         None => {
             // No device, or none openLab can play on: the show opens and edits, and everything
             // but sound runs. The engine waits for a device to appear and opens it then.
-            let mixer_config = MixerConfig {
-                sample_rate: NO_DEVICE_RATE,
-                output_channels: MAX_OUTPUT_CHANNELS,
-                patches: MAX_PATCHES,
-                ..MixerConfig::default()
-            };
+            let mixer_config = device_mixer_config(NO_DEVICE_RATE, MAX_OUTPUT_CHANNELS);
             let (ctl, mixer) = Mixer::new(mixer_config).map_err(HostError::Mixer)?;
             let buffer_frames = Some(openlab_core::DEFAULT_BUFFER_FRAMES);
             let device = devices::start_waiting(

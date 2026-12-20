@@ -40,7 +40,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | `cue_outputs` | 128 | 1 to 128 (`MAX_CUE_OUTPUTS`): the rows of every patch matrix, the most a voice can use |
 | `max_block_frames` | 1024 | 1 to 8192; internal chunk size, any device block size is accepted and split |
 | `max_voices` | 128 | 1 to 4096 |
-| `max_voice_channels` | 8 | 1 to 64 |
+| `max_voice_channels` | 8 | 1 to 64; a device's mixer (`host::device_mixer_config`, also the base of every other output device's) raises it to the widest cue, `MAX_MIC_CHANNELS` (24), so the mixer never refuses a Mic cue the model accepts (`a_mic_cue_of_the_most_channels_plays`) |
 | `patches` | 8 | 1 to 64 |
 | `lookahead_ms` | 500 | 10 to 60000 |
 

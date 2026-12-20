@@ -117,6 +117,15 @@ impl Rig {
     /// `cues`, with input patch 1 on [`DEVICE`] (4 channels, plugged) and 2 on [`OTHER`] (not
     /// plugged), after `setup`; the inputs are surveyed and every wanted one is open.
     fn new(cues: Vec<Cue>, setup: impl FnOnce(&mut Workspace, &VirtualInputs)) -> Self {
+        Self::with_mixer(cues, mixer_config(), setup)
+    }
+
+    /// [`Self::new`] on a mixer made with `mixer`.
+    fn with_mixer(
+        cues: Vec<Cue>,
+        mixer: openlab_audio::MixerConfig,
+        setup: impl FnOnce(&mut Workspace, &VirtualInputs),
+    ) -> Self {
         let inputs = VirtualInputs::default();
         inputs.plug(DEVICE, 4);
         let mut ws = workspace(cues);
@@ -124,7 +133,8 @@ impl Rig {
         setup(&mut ws, &inputs);
         let mut c = config(&ws);
         c.inputs = InputConfig::Virtual(inputs.clone());
-        let s = show_with(ws, c);
+        let mut s = OfflineShow::new(ws, mixer, c).unwrap();
+        s.settle_media();
         let mut rig = Rig {
             s,
             inputs,
@@ -914,4 +924,22 @@ fn a_new_workspace_gets_one_input_patch_per_input_device() {
             (OTHER, &InputDevice::Named { name: OTHER.into() }),
         ]
     );
+}
+
+/// A Mic cue of the most channels a cue takes, on the mixer an output device plays through,
+/// plays (the model and the mixer agree on how wide a voice can be).
+#[test]
+fn a_mic_cue_of_the_most_channels_plays() {
+    let most = openlab_core::MAX_MIC_CHANNELS;
+    let mixer = openlab_engine::host::device_mixer_config(RATE, 2);
+    let mut r = Rig::with_mixer(vec![mic(1, Some(1), most, 1)], mixer, |_, inputs| {
+        inputs.plug(DEVICE, most);
+    });
+    r.devices.insert(DEVICE.to_owned(), most);
+    assert!(r.problems(1).is_empty(), "{:?}", r.problems(1));
+    go(&mut r.s);
+    r.run(SECOND / 2);
+    assert_eq!(r.state(1), CueState::Running);
+    steady(&r.tail(0, 256), heard(DEVICE, 0), "output 1: input 1");
+    steady(&r.tail(1, 256), heard(DEVICE, 1), "output 2: input 2");
 }
