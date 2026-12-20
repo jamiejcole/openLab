@@ -159,6 +159,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// The MIDI Outputs page and the Controls category's MIDI page.
     let midiPane: MidiSettingsPane
     let midiControlsPane: MidiSettingsPane
+    /// The Audio Inputs page.
+    let inputsPane: AudioInputsPane
     /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
     let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
@@ -214,6 +216,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         templatesPane = CueTemplatesPane(store: store)
         midiPane = MidiSettingsPane(store: store, section: .outputs)
         midiControlsPane = MidiSettingsPane(store: store, section: .controls)
+        inputsPane = AudioInputsPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -233,6 +236,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
         templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
         templatesPane.inspector.onOpenMidiSettings = { [weak self] in self?.show(page: .midi) }
+        templatesPane.inspector.onOpenInputSettings = { [weak self] in self?.show(page: .audioInputs) }
         videoRoutingPane.onEditRoute = { [weak self] route in self?.openRouteEditor(route) }
         for pane in [videoPane, videoRoutingPane] {
             pane.makeGrip = { [weak self] kind, id, n in
@@ -324,6 +328,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         if !returnsOnRefusal { edits.forgetRefusals() }
         for pane in [videoPane, videoRoutingPane] { pane.messageLabel.stringValue = "" }
         for pane in [midiPane, midiControlsPane] { pane.messageLabel.stringValue = "" }
+        inputsPane.messageLabel.stringValue = ""
         model.keyRefusal = nil
         render()
     }
@@ -389,6 +394,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             await model.refresh()
             await videoPane.refresh()
             await midiPane.refresh()
+            await inputsPane.refresh()
             midiControlsPane.render()
             render()
         }
@@ -417,6 +423,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
             (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
+            (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, "audioInputs"),
             (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),
             (loc(SettingsPage.network.titleKey), buildNetworkTab(), "network"),
             (loc(SettingsPage.video.titleKey), videoPane.view, "video"),
@@ -438,13 +445,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
-            if id == "osc" || id == "network" || id == "audio" || id == "cueTemplates" || id.hasPrefix("video")
+            if id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates" || id.hasPrefix("video")
                 || id == "midi"
             {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
-            if id == "keys" || id == "oscControls" || id == "audio" || id == "network" || id == "cueTemplates"
+            if id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
                 || id.hasPrefix("video") || id.hasPrefix("midi")
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true

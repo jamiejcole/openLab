@@ -164,6 +164,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var onOpenVideoSettings: (() -> Void)?
     /// A Video cue's rows of the I/O tab.
     let videoIO = VideoIOControls()
+    /// A Mic cue's input rows of the I/O tab, and what opens the Audio Inputs settings page.
+    let micIO = MicIOControls()
+    var onOpenInputSettings: (() -> Void)?
+    /// The list of audio inputs was asked for once (the engine sends its changes after that).
+    var askedInputDevices = false
     let geometry = GeometryControls()
     /// The Text cue's Text tab.
     let textPanel = TextPanel()

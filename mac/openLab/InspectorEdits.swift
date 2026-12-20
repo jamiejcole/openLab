@@ -278,7 +278,7 @@ extension InspectorEdit {
         case "target":
             return targetKinds.contains(target.kindType) && target.kindType != "fade" ? nil : .wrongTargetKind
         case "fade":
-            return ["audio", "video", "text", "group"].contains(target.kindType) ? nil : .wrongTargetKind
+            return ["audio", "mic", "video", "text", "group"].contains(target.kindType) ? nil : .wrongTargetKind
         case "devamp":
             let playlist = target.kindType == "group" && target.raw["kind"]?["mode"]?["type"]?.stringValue == "playlist"
             return ["audio", "video"].contains(target.kindType) || playlist ? nil : .wrongTargetKind

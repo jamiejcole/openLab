@@ -86,6 +86,10 @@ struct LevelSet: Equatable {
     static let maxInputs = 64
     /// The most cue outputs a cue's levels name: a patch has 1 to 128 (QLab 5, manual p. 189).
     static let maxCueOutputs = 128
+    /// Most input channels one Mic cue takes, and the highest input it can start at (core's
+    /// `MAX_MIC_CHANNELS`, `MAX_INPUT_CHANNEL`).
+    static let maxMicChannels = 24
+    static let maxInputChannel = 64
 
     var isFade: Bool
     /// The cue's trims (its Trim tab), not its levels: `master` is the main trim and each output's
