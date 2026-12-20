@@ -449,7 +449,10 @@ fn deleting_a_cart_with_cues_is_one_undo_step_and_the_last_list_stays() {
     let refused = ws.apply(Command::RemoveCueList { id: list() });
     assert_eq!(refused, Err(CommandError::LastCueList(list())));
     let text = refused.unwrap_err().to_string();
-    assert!(text.ends_with("is the last list that is not a cart"), "{text}");
+    assert!(
+        text.ends_with("is the last list that is not a cart"),
+        "{text}"
+    );
     undo_redo_exact(&mut ws, Command::RemoveCueList { id: cart() });
     assert!(ws.cue_lists.iter().all(|l| !l.is_cart()));
     assert!(ws.find_cue(id(3)).is_none());

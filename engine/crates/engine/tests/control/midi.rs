@@ -639,11 +639,21 @@ fn midi_go_and_msc_go_with_a_cart_first_fire_the_main_list() {
         command: Box::new(openlab_core::Command::RemoveCueList { id: second }),
         coalesce: None,
     });
-    assert!(s.control().workspace().cue_lists.iter().all(|l| l.id != second));
+    assert!(
+        s.control()
+            .workspace()
+            .cue_lists
+            .iter()
+            .all(|l| l.id != second)
+    );
     play(&mut s, &midi, &[0x90, 60, 100]);
     assert_eq!(state(&s, 1), CueState::Running, "MIDI GO with a cart first");
     play(&mut s, &midi, &[0x90, 61, 100]);
-    assert_eq!(playhead(&s), Some(id(3)), "MIDI playhead next with a cart first");
+    assert_eq!(
+        playhead(&s),
+        Some(id(3)),
+        "MIDI playhead next with a cart first"
+    );
     play(&mut s, &midi, &msc(0, 0x01, &[]));
     assert_eq!(state(&s, 3), CueState::Running, "MSC GO with a cart first");
 }

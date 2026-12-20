@@ -5470,9 +5470,19 @@ async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_lis
     .await;
     real.send(msg("/go", vec![text("C1")])).await;
     real.send(msg("/go", vec![])).await;
-    wait_for_playhead(&real, 3, "OSC /go after /go \"C1\" (a cart's cue) started nothing").await;
+    wait_for_playhead(
+        &real,
+        3,
+        "OSC /go after /go \"C1\" (a cart's cue) started nothing",
+    )
+    .await;
     real.send(msg("/playhead/C1", vec![])).await;
     real.send(msg("/go", vec![])).await;
-    wait_for_playhead(&real, 4, "OSC /go after /playhead/C1 (a cart's cue) started nothing").await;
+    wait_for_playhead(
+        &real,
+        4,
+        "OSC /go after /playhead/C1 (a cart's cue) started nothing",
+    )
+    .await;
     real.stop();
 }

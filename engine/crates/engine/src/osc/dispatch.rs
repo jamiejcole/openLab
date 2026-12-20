@@ -1025,8 +1025,7 @@ fn cue_message(
                 list_verb(show, list, verb, args, &mut out);
                 // Named by its id or number, a list that has nothing to say is told so; one a
                 // pattern reached is skipped.
-                if matches!(cue, CueRef::Id(_) | CueRef::Number(_)) && out.replies.len() == before
-                {
+                if matches!(cue, CueRef::Id(_) | CueRef::Number(_)) && out.replies.len() == before {
                     out.replies.push(Reply::error());
                 }
             }

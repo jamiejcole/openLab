@@ -669,5 +669,9 @@ fn a_carts_cues_are_kept_primed_so_a_tile_plays_from_the_prime() {
     let hits = s.control().prime_hits();
     start(&mut s, 2);
     s.run(BLOCK * 4);
-    assert_eq!(s.control().prime_hits(), hits + 1, "the tile played from its prime");
+    assert_eq!(
+        s.control().prime_hits(),
+        hits + 1,
+        "the tile played from its prime"
+    );
 }
