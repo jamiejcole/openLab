@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 //! Timecode cues (CT-33; QLab 5 manual pp. 378-379) in the model: their frame labels, display
-//! name, duration and its edit, rate edits, validation and the show file.
+//! name, duration and its edit, rate edits, validation and the show file. Timecode input
+//! (TRG-04, CUE-09): a list's timecode settings and a cue's trigger in the model, and the
+//! follower that starts cues from incoming code.
 
 mod common;
 
@@ -784,7 +791,7 @@ fn start_in_the_middle_follows_each_on_start_choice() {
         // Each started where it would be by now: 15 s and 5 s in.
         for (_, a) in got {
             let FollowAction::Start { cue, offset } = a else {
-                unreachable!()
+                panic!("{a:?}")
             };
             let want = if cue == cue_id(1) { 15.0 } else { 5.0 } + 4.0 / 30.0;
             assert!((offset - want).abs() < 1e-6, "{choice:?} {offset}");
