@@ -38,6 +38,10 @@ use super::{Control, DocCx, DocId, Inbox, device_notice};
 /// overflow).
 pub const MAX_INPUT_CALLBACK: usize = 4096;
 
+/// Device lists in a row an open input may be missing from before it is lost (one alone, when
+/// it has not called back since the list before).
+const MISSED_LISTS: u32 = 2;
+
 /// Which audio inputs the control loop uses.
 #[derive(Clone, Debug, Default)]
 pub enum InputConfig {
@@ -256,11 +260,14 @@ impl InputTable {
 enum DevState {
     /// An open job is on its way.
     Opening,
-    /// Open; `callbacks` as of `seen` (the stall check).
+    /// Open; `callbacks` as of `seen` (the stall check); `listed_callbacks` as of the last
+    /// device list, which `missing` lists in a row have left it out of.
     Open {
         callbacks: u64,
         seen: Instant,
         opened: Instant,
+        listed_callbacks: u64,
+        missing: u32,
     },
     /// Cannot be read now: why, and when it may be tried again (`attempt` sizes the backoff).
     Down {
@@ -420,6 +427,40 @@ impl Inputs {
         devices.iter().find(|d| d.name == name)
     }
 
+    /// Counts, for each open device, the lists in a row that left it out: a device the new
+    /// list `survey` misses counts as gone at once if it has not called back since the last
+    /// list, else only when the next list misses it too (one read can miss a device the host
+    /// is reconfiguring), as for the output devices.
+    fn count_missing(&mut self, survey: &Survey) {
+        let Ok(devices) = &survey.devices else { return };
+        for (name, state) in &mut self.states {
+            let DevState::Open {
+                listed_callbacks,
+                missing,
+                ..
+            } = state
+            else {
+                continue;
+            };
+            let callbacks = self
+                .table
+                .open
+                .get(name)
+                .map_or(*listed_callbacks, |o| o.taps.monitor().callbacks());
+            let stalled = callbacks == *listed_callbacks;
+            *listed_callbacks = callbacks;
+            if devices.iter().any(|d| &d.name == name) {
+                *missing = 0;
+            } else {
+                *missing = if stalled {
+                    MISSED_LISTS
+                } else {
+                    missing.saturating_add(1)
+                };
+            }
+        }
+    }
+
     fn denied(&self) -> bool {
         self.survey
             .as_ref()
@@ -533,6 +574,8 @@ impl Control {
                 callbacks,
                 seen,
                 opened,
+                missing,
+                ..
             } = state
             else {
                 continue;
@@ -547,14 +590,7 @@ impl Control {
             }
             let why = if monitor.needs_reopen() {
                 Some("it reported an error".to_owned())
-            } else if !self
-                .eng
-                .inputs
-                .survey
-                .as_ref()
-                .and_then(|s| s.devices.as_ref().ok())
-                .is_some_and(|d| d.iter().any(|d| &d.name == name))
-            {
+            } else if *missing >= MISSED_LISTS {
                 Some("it is no longer connected".to_owned())
             } else if now.saturating_duration_since(*seen) >= STALL_LOSS_MIN
                 && now.saturating_duration_since(*opened) >= STALL_LOSS_MIN
@@ -715,6 +751,13 @@ impl Control {
                     self.eng.log_device(LogLevel::Warn, text);
                 }
                 self.log_input_counts();
+                // A list that could not be read is no news: the devices, default and access
+                // stay as last read.
+                if survey.devices.is_err() && self.eng.inputs.survey.is_some() {
+                    self.after_input_answer();
+                    return;
+                }
+                self.eng.inputs.count_missing(&survey);
                 // Access given since it was refused: every device is tried again now.
                 let was_denied = self.eng.inputs.denied();
                 let before = self.eng.inputs.listed_entries();
@@ -764,6 +807,8 @@ impl Control {
                                 callbacks,
                                 seen: now,
                                 opened: now,
+                                listed_callbacks: callbacks,
+                                missing: 0,
                             },
                         );
                     }
@@ -793,6 +838,10 @@ impl Control {
             }
             InputAnswer::Closed => {}
         }
+        self.after_input_answer();
+    }
+
+    fn after_input_answer(&mut self) {
         self.inputs_tick();
         // A Mic cue whose input was edited to this one while it played moves to it now.
         self.each_doc(|cx| {

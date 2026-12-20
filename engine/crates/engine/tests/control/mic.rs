@@ -943,3 +943,36 @@ fn a_mic_cue_of_the_most_channels_plays() {
     steady(&r.tail(0, 256), heard(DEVICE, 0), "output 1: input 1");
     steady(&r.tail(1, 256), heard(DEVICE, 1), "output 2: input 2");
 }
+
+/// Unplugged input device: one device list that misses the input (a host busy reconfiguring
+/// it), or a list that cannot be read, while the input still calls back, stops nothing; missing
+/// from two lists in a row is a loss.
+#[test]
+fn unplugged_input_device_needs_two_missed_lists() {
+    let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, _| {});
+    go(&mut r.s);
+    r.run(SECOND / 2);
+    assert_eq!(r.state(1), CueState::Running);
+    r.inputs.hide_from_surveys(DEVICE, 1);
+    r.settle();
+    r.run(SECOND / 4);
+    assert_eq!(r.state(1), CueState::Running, "one list missed it");
+    steady(&r.tail(0, 256), heard(DEVICE, 0), "plays on");
+    r.inputs.fail_surveys(1);
+    r.settle();
+    r.run(SECOND / 4);
+    assert_eq!(r.state(1), CueState::Running, "a list that failed is no news");
+    steady(&r.tail(0, 256), heard(DEVICE, 0), "plays on");
+    // A list now sees it again: the count of misses starts over.
+    r.inputs.advance(Duration::from_secs(1));
+    r.settle();
+    r.run(SECOND / 4);
+    r.inputs.hide_from_surveys(DEVICE, 2);
+    r.settle();
+    r.run(SECOND / 4);
+    assert_eq!(r.state(1), CueState::Running, "missed once");
+    r.inputs.advance(Duration::from_secs(1));
+    r.settle();
+    r.run(SECOND / 4);
+    assert!(r.s.control().engine().is_lost(id(1)), "missed twice: lost");
+}
