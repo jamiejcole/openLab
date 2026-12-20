@@ -84,7 +84,10 @@ final class InspectorTabBar: NSView {
     static let height: CGFloat = 24
     let scroll = TabBarScrollView()
     private let strip = NSView()
+    /// The shown buttons, in the tabs' order.
     private(set) var buttons: [InspectorTabButton] = []
+    /// Every button made, by tab identifier; those not in `buttons` are hidden.
+    private var made: [String: InspectorTabButton] = [:]
     /// The user chose the tab with this identifier.
     var onChoose: ((String) -> Void)?
 
@@ -112,17 +115,27 @@ final class InspectorTabBar: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Draws the buttons for `tabs` (identifier, title), the one with identifier `selected` chosen.
+    /// Draws the buttons for `tabs` (identifier, title), the one with identifier `selected` chosen. Each
+    /// tab keeps its button once made, hidden while the shown cue has no such tab: making buttons for each
+    /// change of cue kind cost a good part of a selection's time.
     func show(_ tabs: [(id: String, title: String)], selected: String?, marked: Set<String> = []) {
         if buttons.map(\.tabID) != tabs.map(\.id) || buttons.map(\.title) != tabs.map(\.title) {
-            for b in buttons { b.removeFromSuperview() }
-            buttons = tabs.map { t in
-                let b = InspectorTabButton(id: t.id, title: t.title)
-                b.target = self
-                b.action = #selector(chosen(_:))
-                strip.addSubview(b)
+            let shown = tabs.map { t in
+                let b = made[t.id] ?? make(t.id)
+                if b.title != t.title {
+                    b.title = t.title
+                    b.setAccessibilityLabel(t.title)
+                }
+                // As a new button was: enabled until the inspector turns it off for this cue.
+                b.isEnabled = true
                 return b
             }
+            let ids = Set(tabs.map(\.id))
+            for b in made.values { b.isHidden = !ids.contains(b.tabID) }
+            buttons = shown
+            // The shown buttons first and in order, as VoiceOver and the key loop read the strip's subviews.
+            let order: [NSView] = shown + strip.subviews.filter(\.isHidden)
+            if strip.subviews != order { strip.subviews = order }
             var x: CGFloat = 0
             for b in buttons {
                 let w = b.wantedWidth
@@ -135,11 +148,20 @@ final class InspectorTabBar: NSView {
         select(selected)
     }
 
+    private func make(_ id: String) -> InspectorTabButton {
+        let b = InspectorTabButton(id: id, title: "")
+        b.target = self
+        b.action = #selector(chosen(_:))
+        strip.addSubview(b)
+        made[id] = b
+        return b
+    }
+
     /// Whether the titles are wider than the bar, so it scrolls.
     var scrolls: Bool { strip.frame.width > scroll.contentView.bounds.width + 0.5 }
 
     func select(_ id: String?) {
-        for b in buttons { b.isChosen = b.tabID == id }
+        for b in made.values { b.isChosen = b.isHidden ? false : b.tabID == id }
         // A chosen tab that is partly out of the bar's view is brought in.
         if let b = buttons.first(where: { $0.tabID == id }) { scroll.contentView.scrollToVisible(b.frame) }
         scroll.reflectScrolledClipView(scroll.contentView)
