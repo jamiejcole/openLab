@@ -275,8 +275,9 @@ fn fire_by_key_preview_and_space() {
     assert_eq!(state(&s, 2), CueState::Running);
 }
 
-/// Flow "Second trigger on release": with the option on, pressing the hotkey starts the cue and
-/// releasing it does the second trigger (here a stop); with it off, releasing does nothing.
+/// Flow "Second trigger on release": with the option on, pressing the hotkey (or the tile) starts
+/// the cue and releasing it does the second trigger (here a stop); with it off, releasing does
+/// nothing.
 #[test]
 fn second_trigger_on_release() {
     let path = tone();
@@ -292,6 +293,12 @@ fn second_trigger_on_release() {
     s.run(BLOCK);
     assert_eq!(state(&s, 2), CueState::Running);
     s.hotkey_up(&key("a"));
+    run_until_idle(&mut s, id(2), 48_000);
+    // Held on the tile itself: the press is a start, the release the second trigger.
+    start(&mut s, 2);
+    s.run(BLOCK);
+    assert_eq!(state(&s, 2), CueState::Running);
+    s.transport(TransportAction::TriggerReleased { cue: id(2) });
     run_until_idle(&mut s, id(2), 48_000);
     s.hotkey(&key("b"));
     s.run(BLOCK);
