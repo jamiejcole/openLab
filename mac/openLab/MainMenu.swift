@@ -33,6 +33,7 @@ enum MainMenu {
                 launcherItem(),
                 .separator(),
                 statusItem(),
+                timecodeStatusItem(),
                 item("menu.window.overrides", #selector(AppDelegate.showOverrideControls(_:)), "O"),
                 item("menu.window.bringAllToFront", #selector(NSApplication.arrangeInFront(_:))),
             ]
@@ -501,6 +502,11 @@ enum MainMenu {
     /// QLab's workspace status window (Window menu, shift-cmd-W): Warnings, Logs and Info.
     private static func statusItem() -> NSMenuItem {
         item("menu.window.status", #selector(AppDelegate.showWorkspaceStatus(_:)), "W")
+    }
+
+    /// QLab's Timecode Status window (Window menu, shift-cmd-E): incoming and outgoing timecode.
+    private static func timecodeStatusItem() -> NSMenuItem {
+        item("menu.window.timecodeStatus", #selector(AppDelegate.showTimecodeStatus(_:)), "E")
     }
 
     private static func menu(_ key: String, _ items: [NSMenuItem]) -> NSMenu {

@@ -101,6 +101,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The MIDI devices this machine has (TRG-02), by name, as the engine last listed them; nil until the
     /// first list, so a patch's device is not called missing before the engine has looked.
     @Published private(set) var midiDevices: (inputs: [String], outputs: [String])?
+    /// TRG-04: what each cue list following timecode reads, as the engine last said (`timecode_input`); a
+    /// list that stopped following has no entry. Not in a snapshot: kept across one for the lists that
+    /// are still there, as the engine sends a list's status only when it changes.
+    @Published private(set) var timecodeInputs: [ModelID: TimecodeInputStatus] = [:]
+    /// When each list in `timecodeInputs` last began to run on its code (`TimecodeInputOrder`), so the
+    /// app's monitor can show the stream that started last.
+    private(set) var timecodeRunSince: [ModelID: UInt64] = [:]
     /// CT-02: the audio input devices and the microphone access; nil until the engine has said.
     @Published private(set) var inputDevices: (devices: [InputDeviceEntry], access: MicrophoneAccess)?
     /// Workspace-level notices in force (replaced by each `warnings` message).
@@ -718,6 +725,11 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
         mediaDurations = Dictionary((s.mediaDurations ?? []).map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
+        let lists = Set(s.workspace.cueLists.map(\.id))
+        if timecodeInputs.keys.contains(where: { !lists.contains($0) }) {
+            timecodeInputs = timecodeInputs.filter { lists.contains($0.key) }
+            timecodeRunSince = timecodeRunSince.filter { lists.contains($0.key) }
+        }
         warnings = s.warnings
         progress = [:]
         previews = [:]
@@ -938,9 +950,19 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 // The Time & Loops tab draws the file once its length is known (AUD-14).
                 mediaDurations[d.cue] = d
                 cues.insert(d.cue)
-            case .timecodeInput:
-                // For the Timecode Status window and a list's Timecode tab, not built yet (#995).
-                break
+            case .timecodeInput(let t):
+                let old = timecodeInputs[t.list]
+                if t.state == nil || t.state == .off {
+                    timecodeInputs[t.list] = nil
+                    timecodeRunSince[t.list] = nil
+                } else {
+                    if t.state == .running, old?.state != .running, old?.state != .freewheel {
+                        timecodeRunSince[t.list] = TimecodeInputOrder.next()
+                    }
+                    if old != t { timecodeInputs[t.list] = t }
+                }
+                // A problem coming or going is a Warnings row for the list's timecode-triggered cues.
+                if old?.problem != (t.state == .off ? nil : t.problem) { noticed = true }
             case .unknown(let type):
                 engineLog.notice("ignoring unknown runtime change \(type, privacy: .public)")
             }

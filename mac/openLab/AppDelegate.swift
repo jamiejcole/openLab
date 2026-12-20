@@ -352,6 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appController.frontController?.showSettings(page: page)
     }
     @MainActor @objc func showOverrideControls(_ sender: Any?) { appController.showOverrideControls() }
+    @MainActor @objc func showTimecodeStatus(_ sender: Any?) { appController.showTimecodeStatus() }
     @MainActor @objc func showWorkspaceStatus(_ sender: Any?) { appController.frontController?.showWorkspaceStatus() }
 
     @MainActor @objc func toggleLiveFadePreview(_ sender: Any?) {

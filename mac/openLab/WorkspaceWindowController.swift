@@ -74,6 +74,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// Find Missing Files was asked for from a Warnings row.
     var onRelink: (() -> Void)?
+    /// A list's Timecode tab asked for the Timecode Status window.
+    var onShowTimecodeStatus: (() -> Void)?
     /// A transport command from the cue row menu of a list window, with that window's list.
     var onListWindowCommand: ((TransportCommand, [ModelID], CueListViewController) -> Void)?
     /// The cue lists open in windows of their own (`+ListWindows`).
@@ -261,6 +263,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
+        inspector.onShowTimecodeStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
         inspector.isFollowHeld = { [weak cueList] in cueList?.followHeld == true }
         // Typing in the popped-out inspector holds this list's selection as typing in this window does: the

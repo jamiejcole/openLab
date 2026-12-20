@@ -12,6 +12,27 @@ extension InspectorViewController {
             self?.sendCueListEdit(.setCueListNumber(id: id, number: number))
         }
         cueListView.onEndTyping = { [weak self] in self?.view.window?.makeFirstResponder(nil) }
+        let pane = cueListView.timecodePane
+        pane.onChange = { [weak self] settings in
+            guard let self, let id = self.shownCueList else { return }
+            self.sendCueListEdit(.setCueListTimecode(id: id, timecode: settings.json))
+        }
+        pane.onShowStatus = { [weak self] in self?.onShowTimecodeStatus?() }
+        pane.onRefuse = { [weak self] message in self?.showRefusal(message) }
+    }
+
+    /// The sources the Timecode tab offers: this Mac's MIDI inputs and the workspace's input patches,
+    /// named as the Mic cue names them, each with its device's inputs here.
+    func timecodeSources(_ model: WorkspaceModel) -> TimecodeSources {
+        let devices = store.inputDevices?.devices
+        let patches = model.inputPatches.map { patch -> TimecodeSources.Patch in
+            let name = patch.raw["name"]?.stringValue ?? ""
+            let title = String(
+                format: loc("inspector.io.mic.patchItem"), name.isEmpty ? loc("settings.audio.untitledPatch") : name,
+                InputPatchDevice(patch.raw["device"]).title(devices: devices))
+            return TimecodeSources.Patch(id: patch.id, title: title, channels: deviceInputs(of: patch))
+        }
+        return TimecodeSources(midiInputs: store.midiDevices?.inputs, inputPatches: patches)
     }
 
     /// Sends a list edit; a refusal is shown and the fields go back to the model's values.
@@ -86,6 +107,15 @@ extension InspectorViewController {
         messageLabel.isHidden = false
         setCueListShown(true)
         cueListView.show(name: list.name, number: list.number, id: id, locked: isLocked)
+        if let model = store.model {
+            if store.inputDevices == nil, !askedInputDevices {
+                askedInputDevices = true
+                Task { [store] in await store.refreshInputDevices() }
+            }
+            cueListView.timecodePane.show(
+                settings: list.timecodeSettings, sources: timecodeSources(model), status: store.timecodeInputs[id],
+                locked: isLocked)
+        }
         updatePreviewButton()
         return true
     }
