@@ -13,7 +13,7 @@ use crate::strings;
 /// The groups, left to right: the order is the Mac's, not the Toolbox's.
 const GROUPS: [&[&str]; 6] = [
     &["group"],
-    &["audio"],
+    &["audio", "mic"],
     &["video", "text"],
     &["fade"],
     &["network", "midi", "timecode"],

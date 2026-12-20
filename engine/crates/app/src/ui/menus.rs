@@ -153,7 +153,7 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
 /// The cue types in the workspace's toolbox order, a separator where the default groups change.
 fn cues(ui: &mut Ui, items: &mut Items<'_, '_>) {
     const GROUPS: [&[&str]; 4] = [
-        &["group", "audio", "video", "text"],
+        &["group", "audio", "mic", "video", "text"],
         &["fade"],
         &[
             "network", "midi", "timecode", "start", "stop", "pause", "load", "reset", "devamp",

@@ -47,6 +47,7 @@ pub const FIXED_DURATION: &str = "The length of this cue comes from its file.";
 pub fn kind(kind: &str) -> &'static str {
     match kind {
         "audio" => "Audio",
+        "mic" => "Mic",
         "video" => "Video",
         "text" => "Text",
         "timecode" => "Timecode",
@@ -536,6 +537,54 @@ pub fn output_format(outputs: Option<u32>, sample_rate: Option<u32>) -> String {
 }
 pub const NOT_READ: &str = "Not read";
 pub const EDIT_PATCH: &str = "Edit\u{2026}";
+
+// A Mic cue's I/O rows (the macOS app's words)
+pub const MIC_INPUT: &str = "Audio input";
+pub const MIC_EDIT_INPUT: &str = "Open the audio input patches in Workspace Settings";
+pub const MIC_CHANNELS: &str = "Channels";
+pub const MIC_FROM: &str = "from input";
+pub const MIC_NEW_PATCH: &str = "New Input Patch On";
+pub const MIC_SETTINGS: &str = "Audio Inputs Settings\u{2026}";
+pub const MIC_PATCH_GONE: &str = "Deleted patch";
+pub const MIC_PATCH_NONE: &str = "None";
+
+/// After the first input: how many inputs the patch's device has.
+pub fn mic_inputs(n: u16) -> String {
+    if n == 1 {
+        "of 1 input".to_owned()
+    } else {
+        format!("of {n} inputs")
+    }
+}
+
+/// An input patch as the input pop-up lists it: its name and the device it reads.
+pub fn mic_patch_item(name: &str, device: &str) -> String {
+    let name = if name.is_empty() {
+        settings::UNTITLED_PATCH
+    } else {
+        name
+    };
+    format!("{name} \u{2013} {device}")
+}
+
+// Audio input devices, as a patch names its device
+pub const INPUT_NO_DEVICE: &str = "No device";
+pub const INPUT_SYSTEM: &str = "System input";
+pub const INPUT_SYSTEM_NONE: &str = "none";
+
+/// The system's input, with the device it is now.
+pub fn input_system_now(device: &str) -> String {
+    format!("System input: {device}")
+}
+
+pub fn input_not_connected(device: &str) -> String {
+    format!("{device} (not connected)")
+}
+
+/// A new input patch's name with no device to name it after.
+pub fn input_new_name(n: usize) -> String {
+    format!("Input {n}")
+}
 
 // The Triggers tab's words (the macOS app's)
 pub const TRIGGERS_HOTKEY: &str = "Hotkey:";

@@ -107,6 +107,9 @@ pub struct Store {
     pub osc_captured: Option<String>,
     /// The MIDI devices this machine lists, as the engine last said (`None` until it has).
     pub midi_devices: Option<MidiDevices>,
+    /// The audio input devices this machine lists and the microphone access, as the engine last
+    /// said (`None` until it has).
+    pub input_devices: Option<InputDevices>,
     /// The voice message a `set_midi_capture` wait took, for the window to take.
     pub midi_captured: Option<VoiceMessage>,
     pub routes: Vec<RouteEntry>,
@@ -122,6 +125,13 @@ pub struct Store {
 pub struct MidiDevices {
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
+}
+
+/// The audio input devices and whether openLab may read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InputDevices {
+    pub devices: Vec<openlab_core::InputDeviceEntry>,
+    pub access: openlab_core::MicrophoneAccess,
 }
 
 /// Whether the cue has a run the engine reports progress for.
@@ -177,6 +187,7 @@ impl Store {
             copies_ended: 0,
             osc_captured: None,
             midi_devices: None,
+            input_devices: None,
             midi_captured: None,
             routes: Vec::new(),
             stages: Vec::new(),
@@ -233,6 +244,7 @@ impl Store {
         new.copies_ended = self.copies_ended;
         new.osc_captured = self.osc_captured.take();
         new.midi_devices = self.midi_devices.take();
+        new.input_devices = self.input_devices.take();
         new.midi_captured = self.midi_captured.take();
         new.routes = std::mem::take(&mut self.routes);
         new.stages = std::mem::take(&mut self.stages);
@@ -397,8 +409,9 @@ impl Store {
             ServerMessage::MidiDevices { inputs, outputs } => {
                 self.midi_devices = Some(MidiDevices { inputs, outputs });
             }
-            // No view lists the input devices yet (#994).
-            ServerMessage::InputDevices { .. } => return Applied::Ignored,
+            ServerMessage::InputDevices { devices, access } => {
+                self.input_devices = Some(InputDevices { devices, access });
+            }
             // The client's own.
             ServerMessage::Log { .. }
             | ServerMessage::Workspaces { .. }

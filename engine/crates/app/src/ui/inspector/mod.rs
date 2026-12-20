@@ -142,6 +142,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels]);
         }
         CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels, Tab::Trim]),
+        // As an Audio cue's, less QLab's Objects and Audio FX, which openLab's Audio cue lacks
+        // too; several show the common tabs only, as the Mac's.
+        CueKind::Mic { .. } if !chosen.many() => tabs.extend([Tab::Io, Tab::Levels, Tab::Trim]),
         CueKind::Fade { .. } => {
             let sides = chosen.same(levels::fade_side);
             let sounds = |c: &Cue| match c.kind {

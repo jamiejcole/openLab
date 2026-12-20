@@ -22,6 +22,7 @@ pub const PAGE_KEYS: &str = "Keyboard";
 pub const PAGE_OSC_CONTROLS: &str = "OSC";
 pub const PAGE_TEMPLATES: &str = "Cue Templates";
 pub const PAGE_AUDIO: &str = "Audio Outputs";
+pub const PAGE_AUDIO_INPUTS: &str = "Audio Inputs";
 pub const PAGE_VIDEO: &str = "Video Outputs";
 pub const PAGE_VIDEO_OUTPUTS: &str = "Output Routing";
 pub const PAGE_NETWORK: &str = "Network Outputs";
@@ -794,6 +795,31 @@ pub fn qlab_notes_deleted(count: usize) -> String {
 
 pub fn qlab_notes_file_name(file: &str) -> String {
     format!("{file} notes.txt")
+}
+
+// Audio Inputs
+pub const UNTITLED_PATCH: &str = "Untitled patch";
+pub const NEW_INPUT_PATCH: &str = "New Input Patch";
+pub const COL_INPUT_DEVICE: &str = "Input device";
+pub const REMOVE_INPUT_PATCH: &str = "Remove input patch";
+pub const INPUTS_PRIVACY: &str = "Privacy Settings\u{2026}";
+pub const INPUTS_ACCESS_DENIED: &str = "openLab may not use audio inputs, so Mic cues cannot play. Allow it in Windows Settings > Privacy & security > Microphone.";
+pub const INPUTS_ACCESS_UNDETERMINED: &str =
+    "The system asks whether openLab may use audio inputs when a Mic cue first plays.";
+
+/// A device in a patch's device pop-up, with its inputs.
+pub fn input_device(name: &str, inputs: u16) -> String {
+    if inputs == 1 {
+        format!("{name} (1 input)")
+    } else {
+        format!("{name} ({inputs} inputs)")
+    }
+}
+
+pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
+    format!(
+        "{patch} cannot be removed: Mic cue {cue} reads it. Put that cue on another input patch first."
+    )
 }
 
 // MIDI Outputs and the MIDI controls

@@ -8,7 +8,8 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::{
-    CueId, CueListId, InputResolution, MidiPatchId, NetworkPatchId, PatchId, SysExProblem,
+    CueId, CueListId, InputPatchId, InputResolution, MidiPatchId, NetworkPatchId, PatchId,
+    SysExProblem,
 };
 
 /// What an id names in a sentence.
@@ -19,6 +20,7 @@ pub enum Item {
     Patch(PatchId),
     NetworkPatch(NetworkPatchId),
     MidiPatch(MidiPatchId),
+    InputPatch(InputPatchId),
     /// An id in the engine's English, whatever it is the id of.
     Any(uuid::Uuid),
 }
@@ -158,34 +160,39 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
         }
         .into(),
         WireProblem::NoInputPatch => {
-            "No input patch is chosen. Choose one on the I/O tab.".into()
+            "No audio input patch is chosen. Choose one on the I/O tab.".into()
         }
         WireProblem::InputPatchMissing { .. } => {
-            "Its input patch was deleted. Choose another input patch on the I/O tab.".into()
+            "Its audio input patch was deleted. Choose another on the I/O tab.".into()
         }
-        WireProblem::InputUnavailable { resolution, .. } => match resolution {
-            InputResolution::Available { device, .. } => format!(
-                "The input \u{201c}{device}\u{201d} is still being opened. If this stays, check Workspace Settings > Audio Inputs."
-            ),
-            InputResolution::NoDevice => {
-                "Its input patch has no input device. Choose one in Workspace Settings > Audio Inputs."
-                    .into()
+        WireProblem::InputUnavailable { patch, resolution } => {
+            let patch = label(Item::InputPatch(*patch));
+            match resolution {
+                InputResolution::Available { .. } => {
+                    format!("Audio input patch {patch} cannot be read now.")
+                }
+                InputResolution::NoDevice => format!(
+                    "Audio input patch {patch} has no input device. Choose one in Workspace Settings > Audio > Audio Inputs."
+                ),
+                InputResolution::DeviceMissing { device } => format!(
+                    "\u{201c}{device}\u{201d} (input patch {patch}) is not connected. The cue plays again once the device is back."
+                ),
+                InputResolution::PermissionDenied { .. } => {
+                    "openLab may not use the microphone or other audio inputs. Allow it in Windows Settings > Privacy & security > Microphone; no restart is needed."
+                        .into()
+                }
+                InputResolution::Unusable { device, reason } => format!(
+                    "\u{201c}{device}\u{201d} (input patch {patch}) cannot be used: {reason}."
+                ),
             }
-            InputResolution::DeviceMissing { device } => format!(
-                "The input \u{201c}{device}\u{201d} is not connected. Connect it, or choose another input device in Workspace Settings > Audio Inputs."
-            ),
-            InputResolution::PermissionDenied { .. } => {
-                "openLab is not allowed to use the microphone. Allow it in the system's privacy settings for the microphone."
-                    .into()
-            }
-            InputResolution::Unusable { device, reason } => format!(
-                "The input \u{201c}{device}\u{201d} cannot be used ({reason})."
-            ),
-        },
+        }
         WireProblem::InputChannelsMissing {
-            needed, available, ..
+            patch,
+            needed,
+            available,
         } => format!(
-            "Its input device has {available} inputs but the cue reads up to input {needed}. Choose fewer channels or an earlier first channel on the I/O tab."
+            "The cue reads up to input {needed}, but input patch {} has only {available}. Take fewer channels or start at an earlier one on the I/O tab.",
+            label(Item::InputPatch(*patch))
         ),
         WireProblem::SlicesUnplayable { .. } => {
             "Its slices and loops cannot be played with this file. Check them on the Timing & Loops tab."
@@ -325,6 +332,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
         }
         "mixer_patches_exhausted" => {
             "More output patches are playing than openLab can play at once, so one is silent. Remove patches no cue uses."
+        }
+        "input_lost" => {
+            "It stopped because its audio input could not be read. Once the input is back, GO plays it from the beginning."
         }
         "device_list_stuck" => {
             "openLab cannot read the list of audio devices, so a device being plugged in or removed is not noticed. Restart openLab when the show allows."
@@ -630,6 +640,10 @@ pub fn device_detail(code: &str, count: u64) -> String {
         ),
         "outputs_dropped" => "Has fewer outputs than this show uses, so some are not heard. Check its patches in Workspace Settings > Audio.".into(),
         "patch_device_unusable" => "Listed, but openLab cannot use it, so the cues routed to it cannot play. Workspace Settings > Audio says why.".into(),
+        "input_missing" => "This audio input is not connected, so the Mic cues reading it cannot play. Connect it, or choose another device for its input patch in Workspace Settings > Audio > Audio Inputs.".into(),
+        "microphone_denied" => "openLab may not use audio inputs, so Mic cues cannot play. Allow openLab in Windows Settings > Privacy & security > Microphone; GO then plays them with no restart.".into(),
+        "input_unusable" => "Listed, but openLab cannot read it at the show\u{2019}s sample rate, so the Mic cues reading it cannot play.".into(),
+        "input_lost" => "This audio input was lost while Mic cues read it: they stopped and show paused. Once it is back, GO plays them from the beginning.".into(),
         _ => "Has a problem. Workspace Settings > Audio says more.".into(),
     }
 }

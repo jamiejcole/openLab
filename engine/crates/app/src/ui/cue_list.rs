@@ -613,11 +613,11 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
 
 /// The time a Duration cell shows, and how much of the cue is gone.
 /// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
-/// Text cue, a Timecode cue, a Video cue showing a still), as the Mac's
+/// Text cue, a Timecode cue, a Mic cue with no duration, a Video cue showing a still), as the Mac's
 /// (CueListViewController.swift:2524); none for a file not yet read.
 fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     let still = match cue.kind {
-        CueKind::Text { .. } | CueKind::Timecode { .. } => true,
+        CueKind::Text { .. } | CueKind::Timecode { .. } | CueKind::Mic { .. } => true,
         CueKind::Video { .. } => media
             .and_then(|m| m.picture.as_ref())
             .is_some_and(|p| matches!(p, ProbeReport::Still { .. })),
