@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use openlab_core::protocol::{
     CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry, MediaCopyReport, OutputMeter,
     PatchLiveLevel, ProgressItem, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
-    SystemStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored, WireProblem,
+    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored, WireProblem,
     WireWait, WireWarning,
 };
 use openlab_core::{
@@ -21,6 +21,10 @@ use openlab_core::{
 const MAX_RUNTIME_WARNINGS: usize = 100;
 /// Live show-log entries kept; a log window reads further back with `log_tail`.
 const MAX_LOG_ENTRIES: usize = 1000;
+
+/// A count every workspace's store shares, so the stream that began running last can be found
+/// among all of them (the Timecode Status window's monitor).
+static TIMECODE_RUN_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What came of a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +122,13 @@ pub struct Store {
     /// not said), as the engine's last `video_outputs` said.
     pub displays: Vec<openlab_core::stage_link::Display>,
     pub video: Option<bool>,
+    /// What each cue list following timecode reads, as the engine last said (`timecode_input`);
+    /// a list that stopped following has no entry. A snapshot does not carry it: kept across one
+    /// for the lists still there, as the engine sends a list's status only when it changes.
+    pub timecode_inputs: HashMap<CueListId, TimecodeInputStatus>,
+    /// When each list in `timecode_inputs` last began to run on its code, in the order shared by
+    /// every store, so the monitor can show the stream that started last.
+    pub timecode_run_since: HashMap<CueListId, u64>,
 }
 
 /// The MIDI input and output devices by name.
@@ -193,6 +204,8 @@ impl Store {
             stages: Vec::new(),
             displays: Vec::new(),
             video: None,
+            timecode_inputs: HashMap::new(),
+            timecode_run_since: HashMap::new(),
         };
         store.states = snapshot
             .cue_states
@@ -248,6 +261,11 @@ impl Store {
         new.midi_captured = self.midi_captured.take();
         new.routes = std::mem::take(&mut self.routes);
         new.stages = std::mem::take(&mut self.stages);
+        let lists: HashSet<CueListId> = new.workspace.cue_lists.iter().map(|l| l.id).collect();
+        new.timecode_inputs = std::mem::take(&mut self.timecode_inputs);
+        new.timecode_inputs.retain(|l, _| lists.contains(l));
+        new.timecode_run_since = std::mem::take(&mut self.timecode_run_since);
+        new.timecode_run_since.retain(|l, _| lists.contains(l));
         *self = new;
     }
 
@@ -342,6 +360,9 @@ impl Store {
                 self.log_seq = 0;
                 self.log_gap = true;
                 self.copying = Copying::default();
+                // The engine says again what each list follows, after the snapshot.
+                self.timecode_inputs.clear();
+                self.timecode_run_since.clear();
             }
             ServerMessage::Snapshot { snapshot } => self.replace(*snapshot),
             ServerMessage::ModelChanged {
@@ -448,6 +469,8 @@ impl Store {
         self.go_protected = false;
         self.copying = Copying::default();
         self.status = None;
+        self.timecode_inputs.clear();
+        self.timecode_run_since.clear();
         self.meters = Meters {
             count: self.meters.count + 1,
             ..Meters::default()
@@ -589,10 +612,27 @@ impl Store {
             RuntimeChange::MediaDuration(duration) => {
                 self.durations.insert(duration.cue, duration);
             }
-            // For the Timecode Status window and a list's Timecode tab, not built here yet
-            // (#995).
-            RuntimeChange::TimecodeInput(_) => {}
+            RuntimeChange::TimecodeInput(status) => self.timecode_input(status),
         }
+    }
+
+    fn timecode_input(&mut self, status: TimecodeInputStatus) {
+        let list = status.list;
+        if status.state == TimecodeInputState::Off {
+            self.timecode_inputs.remove(&list);
+            self.timecode_run_since.remove(&list);
+            return;
+        }
+        let was = self.timecode_inputs.get(&list).map(|s| s.state);
+        let carried = matches!(
+            was,
+            Some(TimecodeInputState::Running | TimecodeInputState::Freewheel)
+        );
+        if status.state == TimecodeInputState::Running && !carried {
+            let order = TIMECODE_RUN_ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            self.timecode_run_since.insert(list, order);
+        }
+        self.timecode_inputs.insert(list, status);
     }
 
     fn warned(&mut self, warning: WireWarning) {

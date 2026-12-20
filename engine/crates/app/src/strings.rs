@@ -18,6 +18,7 @@ use crate::ui::inspector::Tab;
 pub mod menu;
 pub mod problems;
 pub mod settings;
+pub mod timecode;
 
 pub use problems::{Item, Label, named_detail, problem, reason, warning, warning_detail};
 
