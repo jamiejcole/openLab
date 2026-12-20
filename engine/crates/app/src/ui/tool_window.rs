@@ -829,7 +829,8 @@ pub(crate) mod tests {
     fn a_workspace_window_in_front_is_noted_with_how_it_takes_the_keys() {
         use super::super::{about, missing_files, settings, show_tools, status};
         type Draw = fn(&Context, &mut View<'_>);
-        let keyless: [(&str, fn(&mut super::super::window::Window), Draw); 4] = [
+        type Set = fn(&mut super::super::window::Window);
+        let keyless: [(&str, Set, Draw); 4] = [
             ("status", |w| w.warnings_open = true, status::window),
             (
                 "missing files",
