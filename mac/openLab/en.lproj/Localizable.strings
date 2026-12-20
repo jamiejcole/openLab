@@ -1399,6 +1399,7 @@
 "inspector.io.mic.ofMany" = "of %d inputs";
 "inspector.io.mic.patchItem" = "%@ (%@)";
 "inspector.io.mic.newPatch" = "New Input Patch On";
+"inspector.io.mic.settings" = "Audio Inputs Settings…";
 "inspector.io.mic.patchGone" = "Deleted patch";
 "inputs.device.none" = "No device";
 "inputs.device.system" = "System input";

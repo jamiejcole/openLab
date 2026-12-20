@@ -1,0 +1,24 @@
+{
+  "about": "Mic cues (#994), light, the least window (800 x 500): the I/O tab's input, channel and output rows; a broken cue's reason line; the Levels tab with two input rows; playing.",
+  "show": "mic-cue/mic-cue.openlab",
+  "appearance": "light",
+  "window": {"width": 800, "height": 500},
+  "steps": [
+    {"input": "plug", "name": "Desk", "channels": 2},
+    {"input": "plug", "name": "Mono", "channels": 1},
+    {"advance": 0.5},
+    {"select": "1"},
+    {"tab": "io"},
+    {"shot": "io-least"},
+    {"select": "5"},
+    {"shot": "broken-two-on-mono-least"},
+    {"select": "1"},
+    {"tab": "levels"},
+    {"shot": "levels-least"},
+    {"key": " "},
+    {"advance": 1.5},
+    {"select": "1"},
+    {"advance": 0.3},
+    {"shot": "playing-least"}
+  ]
+}

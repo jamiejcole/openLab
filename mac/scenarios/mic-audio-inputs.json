@@ -1,0 +1,19 @@
+{
+  "about": "Workspace Settings > Audio Inputs (#994), dark then light: the input patches with their devices and input counts, a device unplugged marked not connected, the device pop-up open; microphone access refused, with the line and the privacy button; the I/O tab's access reason on a Mic cue; the least settings window.",
+  "show": "mic-cue/mic-cue.openlab",
+  "steps": [
+    {"input": "plug", "name": "Desk", "channels": 2},
+    {"input": "plug", "name": "Mono", "channels": 1},
+    {"advance": 0.5},
+    {"focus": "settings"},
+    {"tab": "audioInputs"},
+    {"shot": "audio-inputs"},
+    {"open_menu": "settings-inputs-device-1"},
+    {"shot": "audio-inputs-device-menu"},
+    {"input": "access", "access": "denied"},
+    {"advance": 0.5},
+    {"shot": "audio-inputs-access-denied"},
+    {"resize": [808, 552]},
+    {"shot": "audio-inputs-least"}
+  ]
+}

@@ -137,7 +137,9 @@ enum PasteProperty: String, CaseIterable {
         case .outputPatch:
             guard source.sounds(media[source.id]), cue.sounds(media[cue.id]) else { return false }
             // A patch of none goes to Video and Mic cues only: an Audio cue always has a patch.
-            guard let patch = kind?["patch"]?.stringValue else { return cue.kindType == "video" || cue.kindType == "mic" }
+            guard let patch = kind?["patch"]?.stringValue else {
+                return cue.kindType == "video" || cue.kindType == "mic"
+            }
             guard let model else { return true }
             return model.patches.contains { $0.id.raw == patch }
         case .levels:

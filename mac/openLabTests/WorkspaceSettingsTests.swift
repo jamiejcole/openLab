@@ -2646,7 +2646,9 @@ final class WorkspaceSettingsTests: XCTestCase {
         let audio = try XCTUnwrap(SettingsCategory.allCases.firstIndex(of: .audio))
         sc.categoryTable.selectRowIndexes(IndexSet(integer: audio), byExtendingSelection: false)
         XCTAssertEqual(sc.shownPage, .audio)
-        XCTAssertTrue(sc.pageBar.isHidden)
+        XCTAssertEqual(
+            (0..<sc.pageBar.segmentCount).compactMap { sc.pageBar.label(forSegment: $0) },
+            [loc(SettingsPage.audio.titleKey), loc(SettingsPage.audioInputs.titleKey)], "outputs, then inputs")
         // Back to the category on show keeps its page.
         sc.show(page: .osc)
         let again = IndexSet(integer: network)

@@ -619,7 +619,8 @@ enum Request: Hashable, Sendable, Codable {
             case "midi_sent": self = .midiSent
             case "input_plug":
                 self = .inputPlug(
-                    name: try c.decode(String.self, forKey: "name"), channels: try c.decode(Int.self, forKey: "channels"))
+                    name: try c.decode(String.self, forKey: "name"),
+                    channels: try c.decode(Int.self, forKey: "channels"))
             case "input_unplug": self = .inputUnplug(name: try c.decode(String.self, forKey: "name"))
             case "input_access": self = .inputAccess(try c.decode(MicrophoneAccess.self, forKey: "access"))
             case "monitor_probe":

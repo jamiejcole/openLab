@@ -1,0 +1,16 @@
+{
+  "about": "A Mic cue with microphone access refused before its input opened (#994), light: the row broken, the I/O tab's reason, the Warnings list's line.",
+  "show": "mic-cue/mic-cue.openlab",
+  "appearance": "light",
+  "window": {"width": 1100, "height": 800},
+  "steps": [
+    {"input": "access", "access": "denied"},
+    {"input": "plug", "name": "Desk", "channels": 2},
+    {"advance": 0.5},
+    {"select": "1"},
+    {"tab": "io"},
+    {"shot": "access-denied-io"},
+    {"hover": "cue-list", "row": "1", "at": [0.018, 0.5]},
+    {"shot": "access-denied-tooltip"}
+  ]
+}

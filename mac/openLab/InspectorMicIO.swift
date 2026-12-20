@@ -90,6 +90,8 @@ final class MicIOControls {
         case patch(ModelID)
         case none
         case separator
+        /// Opens the workspace settings on Audio Inputs; the cue's patch stays.
+        case settings
         /// The submenu of devices a new patch can be made on.
         case newPatch
         /// The patch the cue names that the workspace no longer has: chosen, sends nothing.
@@ -103,6 +105,8 @@ final class MicIOControls {
     let firstPopup = NSPopUpButton()
     /// After the first input: how many inputs the patch's device has, or that it is not here.
     let deviceLabel = NSTextField(labelWithString: "")
+    /// Under the channels while the cue is broken: why, in the words its row's tooltip has.
+    let problemLabel = NSTextField(wrappingLabelWithString: "")
     /// The grid rows (hidden for every other kind).
     var rows: [NSGridRow] = []
     /// Item i of the input pop-up's menu is `choices[i]`.
@@ -141,6 +145,11 @@ final class MicIOControls {
         deviceLabel.lineBreakMode = .byTruncatingTail
         deviceLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         deviceLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        problemLabel.setAX("inspector-mic-problem")
+        problemLabel.font = VideoIOControls.valueFont
+        problemLabel.textColor = .systemOrange
+        problemLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        problemLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     }
 
     /// The channel counts a cue can take from a device with `inputs` inputs (unknown: as many as a
@@ -179,6 +188,7 @@ extension InspectorViewController {
         return [
             [label("inspector.io.mic.input"), inputLine],
             [label("inspector.io.mic.channels"), line([m.channelsPopup, m.fromLabel, m.firstPopup, m.deviceLabel])],
+            [NSView(), m.problemLabel],
         ]
     }
 
@@ -212,7 +222,7 @@ extension InspectorViewController {
                 case .patch(let id): return id.raw == current
                 case .none: return current == nil
                 case .gone: return current != nil && patch == nil
-                case .separator, .newPatch: return false
+                case .separator, .settings, .newPatch: return false
                 }
             } ?? -1
         if m.inputPopup.indexOfSelectedItem != chosen { m.inputPopup.selectItem(at: chosen) }
@@ -239,6 +249,10 @@ extension InspectorViewController {
         } else {
             m.deviceLabel.stringValue = ""
         }
+        let problem = (store.problems[cue.id] ?? []).first
+        m.problemLabel.stringValue =
+            problem.map { ProblemText.problem($0, label: WarningRows.labeler(model), kind: "mic") } ?? ""
+        m.rows.last?.isHidden = problem == nil
     }
 
     private static func fill(_ popup: NSPopUpButton, _ values: [Int], chosen: Int) {
@@ -251,9 +265,10 @@ extension InspectorViewController {
         if popup.indexOfSelectedItem != i { popup.selectItem(at: i) }
     }
 
-    /// The input pop-up's menu (UI map `inspector.mic.i-o`): each input patch with the device it
-    /// reads, then none, then a submenu that makes a new patch on a device of this Mac and puts the
-    /// cue on it; a last item for a patch that is gone. Rebuilt only when its titles change.
+    /// The input pop-up's menu (UI map `inspector.mic.i-o`; QLab 5 manual p. 186): each input patch
+    /// with the device it reads, then none, an item opening the Audio Inputs settings, and a submenu
+    /// that makes a new patch on a device of this Mac and puts the cue on it; a last item for a patch
+    /// that is gone. Rebuilt only when its titles change.
     private func fillInputMenu(model: WorkspaceModel, gone: Bool) {
         let m = micIO
         let devices = store.inputDevices?.devices
@@ -265,15 +280,18 @@ extension InspectorViewController {
             choices.append(.patch(patch.id))
             titles.append(
                 String(
-                    format: loc("inspector.io.mic.patchItem"), name.isEmpty ? loc("settings.audio.untitledPatch") : name,
+                    format: loc("inspector.io.mic.patchItem"),
+                    name.isEmpty ? loc("settings.audio.untitledPatch") : name,
                     device))
         }
         if !choices.isEmpty {
             choices.append(.separator)
             titles.append("-")
         }
-        choices += [.none, .separator, .newPatch]
-        titles += [loc("inspector.io.patchNone"), "-", loc("inspector.io.mic.newPatch")]
+        choices += [.none, .separator, .settings, .newPatch]
+        titles += [
+            loc("inspector.io.patchNone"), "-", loc("inspector.io.mic.settings"), loc("inspector.io.mic.newPatch"),
+        ]
         if gone {
             choices += [.separator, .gone]
             titles += ["-", loc("inspector.io.mic.patchGone")]
@@ -317,6 +335,10 @@ extension InspectorViewController {
         switch choices[i] {
         case .patch(let id): patch = id
         case .none: patch = nil
+        case .settings:
+            render()
+            onOpenInputSettings?()
+            return
         case .separator, .newPatch, .gone: return render()
         }
         sendEach(key: "inputPatch") { cue in
@@ -359,7 +381,8 @@ extension InspectorViewController {
             if let inputs = deviceInputs(of: micPatch(cue, model: model).patch), first + channels - 1 > inputs {
                 fields["first_channel"] = .int(Int64(max(inputs - channels + 1, 1)))
             }
-            if channels > had, let levels = Self.routed(kind["levels"], inputs: had..<channels, cue: cue, model: model) {
+            if channels > had, let levels = Self.routed(kind["levels"], inputs: had..<channels, cue: cue, model: model)
+            {
                 fields["levels"] = levels
             }
             return .setProperty(cue.id, .kindFields(fields))

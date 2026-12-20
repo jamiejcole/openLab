@@ -297,12 +297,13 @@ extension InspectorViewController {
             return g
         }
         // The file, then its format: the Basics tab's path field with its clear and show-in-Finder buttons.
-        let fileGrid = grid([
-            [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
-            [labels[1], line([v.formatLabel, v.clockPopup])],
-            [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
-            [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
-        ] + mic)
+        let fileGrid = grid(
+            [
+                [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
+                [labels[1], line([v.formatLabel, v.clockPopup])],
+                [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
+                [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
+            ] + mic)
         micIO.rows = (0..<mic.count).map { fileGrid.row(at: 4 + $0) }
         v.fileRow = fileGrid.row(at: 0)
         v.videoRows = [fileGrid.row(at: 1), fileGrid.row(at: 3)]

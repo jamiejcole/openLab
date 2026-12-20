@@ -69,6 +69,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var warningsSub: AnyCancellable?
     private var videoOutputsSub: AnyCancellable?
     private var midiRedrawSub: AnyCancellable?
+    private var inputsRedrawSub: AnyCancellable?
     var patchReading: Task<Void, Never>?
     var patchReadAgain = false
     /// The patches the last read of their devices was for: the I/O tab reads again only when the
@@ -724,7 +725,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             case .runtime(let cues, _):
                 MainActor.assumeIsolated {
                     self?.updatePreviewButton()
-                    if let self, let cue = self.cue, cues.contains(cue.id), cue.takesFile { self.render() }
+                    if let self, let cue = self.cue, cues.contains(cue.id), cue.takesFile || cue.kindType == "mic" {
+                        self.render()
+                    }
                     // A Fade's Levels tab comes and goes with its Video target's sound.
                     if let self, let cue = self.cue, cue.kindType == "fade",
                         let target = cue.raw["kind"]?["target"]?.stringValue, cues.contains(ModelID(target))
@@ -791,6 +794,15 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                     }
                 }
             }
+        // A Mic cue's input rows follow this Mac's inputs: a device plugged in or out changes the counts.
+        inputsRedrawSub = store.$inputDevices.map { _ in () }.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.editCues.contains(where: { $0.kindType == "mic" }) else { return }
+                    self.render()
+                }
+            }
+        }
         readPatchDevices()
         render()
     }
@@ -1371,7 +1383,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             devampStopCheck,
             devampModePopup, networkPatchPopup, outputPatchPopup, editPatchButton, networkMessageField,
             networkSendButton, networkFadePopup, networkRatePopup, networkDurationField, videoIO.stagePopup,
-            videoIO.clearButton, videoIO.trackPopup, videoIO.clockPopup,
+            videoIO.clearButton, videoIO.trackPopup, videoIO.clockPopup, micIO.inputPopup, micIO.channelsPopup,
+            micIO.firstPopup,
             secondTriggerPopup, onReleaseCheck, groupLoopCheck, groupShuffleCheck, colourPopup,
             continuePopup, flaggedCheck, armedCheck, secondColourCheck, secondColourPopup, autoLoadCheck, skipCheck,
             hotkeyEnableCheck, fadeOthersCheck, fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,
