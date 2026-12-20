@@ -52,6 +52,7 @@ mod reports;
 pub mod runner;
 mod stages;
 mod tick;
+mod timecode_in;
 mod transport;
 #[cfg(feature = "test-support")]
 pub mod virtual_device;
@@ -692,6 +693,8 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
+    /// The cue lists following incoming timecode (TRG-04): runtime only.
+    timecode_in: timecode_in::TimecodeIn,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -1434,6 +1437,7 @@ impl Doc {
             midi_capture_serial: 0,
             active_list: None,
             midi_reports: midi::MidiReports::default(),
+            timecode_in: timecode_in::TimecodeIn::default(),
         }
     }
 

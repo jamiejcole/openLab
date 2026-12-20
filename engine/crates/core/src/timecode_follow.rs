@@ -23,11 +23,15 @@
 //! clock runs on for the list's freewheel time, and code that returns within it changes
 //! nothing; once it has passed, the cues the pass started are paused, stopped or left as the
 //! on-stop choice says, and the list waits. Code that returns resumes the cues it paused when
-//! it returns where they stood, and otherwise stops them so the on-start choice decides again.
+//! it returns where they stood (from the frame the code stopped at to where the freewheel had
+//! run, within [`RESUME_FRAMES`]), and otherwise stops them so the on-start choice decides
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{CueId, CueList, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop, TimecodeSync};
+use crate::{
+    CueId, CueList, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop, TimecodeSync,
+};
 
 /// Consecutive LTC frames that lock the clock.
 pub const LOCK_FRAMES: u32 = 5;
@@ -75,10 +79,19 @@ pub enum FollowState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FollowAction {
     /// Start the cue `offset` seconds into its timeline (0: from its top).
-    Start { cue: CueId, offset: f64 },
-    Pause { cue: CueId },
-    Stop { cue: CueId },
-    Resume { cue: CueId },
+    Start {
+        cue: CueId,
+        offset: f64,
+    },
+    Pause {
+        cue: CueId,
+    },
+    Stop {
+        cue: CueId,
+    },
+    Resume {
+        cue: CueId,
+    },
 }
 
 /// Where the cues stand, as the binary knows it.
@@ -130,8 +143,9 @@ pub struct TimecodeFollower {
     lock_frames: u32,
     clock: Clock,
     pass: Option<Pass>,
-    /// Cues the code's stop paused, and the frame the clock stood at then.
-    paused: BTreeMap<CueId, f64>,
+    /// Cues the code's stop paused, and the frames the code stopped at and the clock had
+    /// freewheeled to when they paused.
+    paused: BTreeMap<CueId, (f64, f64)>,
     /// The labels the stream last said it has.
     stream: Option<(u32, bool)>,
 }
@@ -151,10 +165,13 @@ impl TimecodeFollower {
     /// What it is doing at `now`.
     pub fn state(&self) -> FollowState {
         match (&self.pass, &self.clock) {
-            (Some(Pass {
-                freewheel: Some(until),
-                ..
-            }), _) => FollowState::Freewheel { until: *until },
+            (
+                Some(Pass {
+                    freewheel: Some(until),
+                    ..
+                }),
+                _,
+            ) => FollowState::Freewheel { until: *until },
             (Some(_), Clock::Running { .. }) => FollowState::Running,
             _ => FollowState::Waiting,
         }
@@ -282,7 +299,8 @@ impl TimecodeFollower {
         }
         let follows = |last: &TimecodeReading| {
             let gap = r.at as f64 - last.at as f64;
-            r.frame == last.frame.wrapping_add(1) && (gap - r.frame_samples).abs() < r.frame_samples / 2.0
+            r.frame == last.frame.wrapping_add(1)
+                && (gap - r.frame_samples).abs() < r.frame_samples / 2.0
         };
         match &mut self.clock {
             Clock::Waiting => {
@@ -391,7 +409,8 @@ impl TimecodeFollower {
             if !cues.paused(cue) || !in_list(list, cue) {
                 continue;
             }
-            if (p - stood).abs() <= RESUME_FRAMES {
+            let (code, clock) = stood;
+            if p >= code - RESUME_FRAMES && p <= clock + RESUME_FRAMES {
                 out.push(FollowAction::Resume { cue });
                 pass.fired.insert(cue);
                 pass.started.insert(cue);
@@ -404,7 +423,18 @@ impl TimecodeFollower {
     }
 
     /// The freewheel has passed: the on-stop choice, and the list waits.
-    fn end(&mut self, on_stop: TimecodeStop, p: f64, cues: &impl FollowCues, out: &mut Vec<FollowAction>) {
+    fn end(
+        &mut self,
+        on_stop: TimecodeStop,
+        p: f64,
+        cues: &impl FollowCues,
+        out: &mut Vec<FollowAction>,
+    ) {
+        // The last frame the code agreed on: where a source that stopped starts again.
+        let code = match &self.clock {
+            Clock::Running { frame, .. } => frame.min(p),
+            _ => p,
+        };
         if let Some(pass) = self.pass.take() {
             for cue in pass.started {
                 if !cues.active(cue) {
@@ -415,7 +445,7 @@ impl TimecodeFollower {
                         if !cues.paused(cue) {
                             out.push(FollowAction::Pause { cue });
                         }
-                        self.paused.insert(cue, p);
+                        self.paused.insert(cue, (code, p));
                     }
                     TimecodeStop::Stop => out.push(FollowAction::Stop { cue }),
                     TimecodeStop::Nothing => {}
@@ -590,11 +620,18 @@ impl MtcReader {
         self.have = 0;
         self.last = None;
         self.base = None;
-        let read = checked(hr & 0x1F, mn & 0x3F, sc & 0x3F, fr & 0x1F, (hr >> 5) & 3, 0, true);
+        let read = checked(
+            hr & 0x1F,
+            mn & 0x3F,
+            sc & 0x3F,
+            fr & 0x1F,
+            (hr >> 5) & 3,
+            0,
+            true,
+        );
         if read.is_none() {
             self.rejected += 1;
         }
         read
     }
 }
-

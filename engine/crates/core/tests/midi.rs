@@ -140,6 +140,33 @@ fn garbage_bytes_never_panic_and_a_flood_is_bounded() {
     assert_eq!(out.len(), 10);
 }
 
+/// TRG-04: an MTC quarter frame is read with its data byte (a clock byte may come between); it
+/// cancels running status, and one cut short by a status byte or the packet's end is dropped.
+#[test]
+fn mtc_quarter_frames_are_read_and_cancel_running_status() {
+    assert_eq!(
+        read(&[0xF1, 0x23, 0xF1, 0xF8, 0x37, 0x90, 0x3C, 0x7F]),
+        vec![
+            MidiEvent::Quarter(0x23),
+            MidiEvent::Quarter(0x37),
+            MidiEvent::Voice(voice(MidiCommand::NoteOn, 1, 60, 127)),
+        ]
+    );
+    // Running status ends at the quarter frame: the data after it are strays.
+    assert_eq!(
+        read(&[0x90, 0x3C, 0x7F, 0xF1, 0x01, 0x3E, 0x00]),
+        vec![
+            MidiEvent::Voice(voice(MidiCommand::NoteOn, 1, 60, 127)),
+            MidiEvent::Quarter(0x01),
+        ]
+    );
+    assert_eq!(read(&[0xF1]), vec![]);
+    assert_eq!(
+        read(&[0xF1, 0x90, 0x3C, 0x7F]),
+        vec![MidiEvent::Voice(voice(MidiCommand::NoteOn, 1, 60, 127))]
+    );
+}
+
 #[test]
 fn byte_matches_read_any_value_above_and_below() {
     assert_eq!("any".parse(), Ok(ByteMatch::Any));

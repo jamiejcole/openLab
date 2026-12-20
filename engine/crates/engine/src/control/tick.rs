@@ -428,6 +428,7 @@ impl DocCx<'_> {
         self.note_lookup_limit();
         self.deliver_deferred(now);
         self.wall_clock_triggers(now);
+        self.timecode_inputs(now);
         if self.doc.model.engine().is_due(now) {
             self.feed(Input::Tick, now);
         }

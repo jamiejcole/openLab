@@ -53,7 +53,7 @@ pub use input::{
     MAX_CALLBACK_FRAMES, MAX_CORRECTION, MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
 };
 pub use ltc::{LTC_LEVEL, LtcSignal, LtcSpec, frame_word};
-pub use ltc_read::{LtcFrame, LtcReader};
+pub use ltc_read::{LtcFrame, LtcReader, LtcTap};
 pub use meter::XrunNotifier;
 pub use mixer::{
     COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, Event, FAULT_LIMIT, FAULT_WINDOW,

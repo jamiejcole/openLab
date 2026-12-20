@@ -507,7 +507,8 @@ impl Inputs {
 }
 
 /// The input devices `cues` need, by the patches their Mic cues read (resolved against
-/// `default`), and every input patch they name.
+/// `default`), and every input patch they name; and the devices of the patches cue lists read
+/// LTC from (not named among the patches: their problems are not a Mic cue's).
 fn wanted_by(
     ws: &openlab_core::Workspace,
     default: Option<&str>,
@@ -526,6 +527,16 @@ fn wanted_by(
             {
                 names.insert(name.to_owned());
             }
+        }
+    }
+    for list in &ws.cue_lists {
+        let sync = &list.timecode;
+        if sync.follows()
+            && sync.kind == openlab_core::TimecodeKind::Ltc
+            && let Some(p) = (ws.input_patches.iter()).find(|p| Some(p.id) == sync.input_patch)
+            && let Some(name) = p.device.resolve(default)
+        {
+            names.insert(name.to_owned());
         }
     }
 }

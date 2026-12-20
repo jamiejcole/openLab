@@ -32,13 +32,13 @@ use openlab_engine::control::inputs::virtual_input::VirtualInputs;
 use openlab_engine::control::offline::OfflineShow;
 use uuid::Uuid;
 
-const DEVICE: &str = "USB Interface";
-const OTHER: &str = "Desk Inputs";
+pub(crate) const DEVICE: &str = "USB Interface";
+pub(crate) const OTHER: &str = "Desk Inputs";
 /// Each channel of [`DEVICE`] carries a steady level of its own; [`OTHER`]'s are these halved.
 const DC: [f32; 4] = [0.1, 0.2, 0.4, 0.8];
 const MASTER_DB: f64 = -6.0;
 
-fn input_id(n: u128) -> InputPatchId {
+pub(crate) fn input_id(n: u128) -> InputPatchId {
     InputPatchId(Uuid::from_u128(0x1A00 + n))
 }
 
@@ -97,22 +97,28 @@ fn level(device: &str, ch: usize) -> f32 {
 }
 
 /// What the virtual inputs carry.
-#[derive(Clone, Copy, PartialEq)]
-enum Signal {
+#[derive(Clone, PartialEq)]
+pub(crate) enum Signal {
     /// Each channel its steady level ([`level`]).
     Levels,
     /// Channel 1 a sine of this frequency at full scale, channel 2 each frame's index
     /// (/ [`COUNTER_SCALE`]): what plays shows how far behind its input the output is.
     SineAndCounter(f64),
+    /// Channel `channel` (0-based) of every device plays `wave` from the device's first frame
+    /// (silence after it); the others their steady levels.
+    Wave {
+        channel: usize,
+        wave: std::sync::Arc<Vec<f32>>,
+    },
 }
 
 /// Frames per unit of the counter channel: 9 minutes at the test rate stays under full scale.
 const COUNTER_SCALE: f64 = (1u32 << 22) as f64;
 
 /// An offline show with the virtual inputs `inputs`, fed each block before it renders.
-struct Rig {
-    s: OfflineShow,
-    inputs: VirtualInputs,
+pub(crate) struct Rig {
+    pub(crate) s: OfflineShow,
+    pub(crate) inputs: VirtualInputs,
     /// Plugged devices and their channels.
     devices: BTreeMap<String, u16>,
     /// Per device: how many parts per million its clock runs faster than the output's
@@ -123,16 +129,47 @@ struct Rig {
     /// Frames each device has delivered.
     written: BTreeMap<String, u64>,
     /// What the inputs carry.
-    signal: Signal,
+    pub(crate) signal: Signal,
     /// What was broadcast while it ran, taken as it goes (as a client reads it).
     out: Vec<ServerMessage>,
+    /// The show's rate and block.
+    rate: u32,
+    block: u64,
 }
 
 impl Rig {
     /// `cues`, with input patch 1 on [`DEVICE`] (4 channels, plugged) and 2 on [`OTHER`] (not
     /// plugged), after `setup`; the inputs are surveyed and every wanted one is open.
-    fn new(cues: Vec<Cue>, setup: impl FnOnce(&mut Workspace, &VirtualInputs)) -> Self {
+    pub(crate) fn new(cues: Vec<Cue>, setup: impl FnOnce(&mut Workspace, &VirtualInputs)) -> Self {
         Self::with_mixer(cues, mixer_config(), setup)
+    }
+
+    /// [`Self::new`] at another rate and block.
+    pub(crate) fn at(
+        rate: u32,
+        block: u64,
+        cues: Vec<Cue>,
+        setup: impl FnOnce(&mut Workspace, &VirtualInputs),
+    ) -> Self {
+        Self::at_with(rate, block, cues, setup, |_| {})
+    }
+
+    /// [`Self::at`], its engine's config changed by `tweak` (its MIDI devices, say).
+    pub(crate) fn at_with(
+        rate: u32,
+        block: u64,
+        cues: Vec<Cue>,
+        setup: impl FnOnce(&mut Workspace, &VirtualInputs),
+        tweak: impl FnOnce(&mut openlab_engine::control::ControlConfig),
+    ) -> Self {
+        Self::build(
+            cues,
+            mixer_config_at(rate, block),
+            rate,
+            block,
+            setup,
+            tweak,
+        )
     }
 
     /// [`Self::new`] on a mixer made with `mixer`.
@@ -141,13 +178,25 @@ impl Rig {
         mixer: openlab_audio::MixerConfig,
         setup: impl FnOnce(&mut Workspace, &VirtualInputs),
     ) -> Self {
+        Self::build(cues, mixer, RATE, BLOCK, setup, |_| {})
+    }
+
+    fn build(
+        cues: Vec<Cue>,
+        mixer: openlab_audio::MixerConfig,
+        rate: u32,
+        block: u64,
+        setup: impl FnOnce(&mut Workspace, &VirtualInputs),
+        tweak: impl FnOnce(&mut openlab_engine::control::ControlConfig),
+    ) -> Self {
         let inputs = VirtualInputs::default();
         inputs.plug(DEVICE, 4);
         let mut ws = workspace(cues);
         ws.input_patches = vec![input_patch(1, DEVICE), input_patch(2, OTHER)];
         setup(&mut ws, &inputs);
-        let mut c = config(&ws);
+        let mut c = config_at(&ws, rate, block);
         c.inputs = InputConfig::Virtual(inputs.clone());
+        tweak(&mut c);
         let mut s = OfflineShow::new(ws, mixer, c).unwrap();
         s.settle_media();
         let mut rig = Rig {
@@ -159,22 +208,24 @@ impl Rig {
             written: BTreeMap::new(),
             signal: Signal::Levels,
             out: Vec::new(),
+            rate,
+            block,
         };
         rig.settle();
         rig
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         assert!(self.s.wait_for(|c| c.inputs_settled()), "the input thread");
     }
 
-    fn plug(&mut self, name: &str, channels: u16) {
+    pub(crate) fn plug(&mut self, name: &str, channels: u16) {
         self.inputs.plug(name, channels);
         self.devices.insert(name.to_owned(), channels);
         self.settle();
     }
 
-    fn unplug(&mut self, name: &str) {
+    pub(crate) fn unplug(&mut self, name: &str) {
         self.inputs.unplug(name);
         self.devices.remove(name);
         self.settle();
@@ -182,13 +233,13 @@ impl Rig {
 
     /// Renders `frames` (whole blocks). Before each block every open device delivers the
     /// callbacks its clock has made by then.
-    fn run(&mut self, frames: u64) {
+    pub(crate) fn run(&mut self, frames: u64) {
         let until = self.s.rendered() + frames;
         while self.s.rendered() < until {
             for (name, &channels) in &self.devices {
-                let (ppm, n) = self.clock.get(name).copied().unwrap_or((0, BLOCK as usize));
+                let (ppm, n) = (self.clock.get(name).copied()).unwrap_or((0, self.block as usize));
                 let due = self.due.entry(name.clone()).or_default();
-                *due += BLOCK as f64 * (1.0 + ppm as f64 / 1e6);
+                *due += self.block as f64 * (1.0 + ppm as f64 / 1e6);
                 while *due >= n as f64 {
                     *due -= n as f64;
                     let from = self.written.get(name).copied().unwrap_or(0);
@@ -196,13 +247,17 @@ impl Rig {
                     let block: Vec<f32> = (0..n * width)
                         .map(|k| {
                             let (frame, ch) = (from + (k / width) as u64, k % width);
-                            match (self.signal, ch) {
+                            match (&self.signal, ch) {
                                 (Signal::SineAndCounter(f), 0) => {
-                                    let t = frame as f64 / f64::from(RATE);
+                                    let t = frame as f64 / f64::from(self.rate);
                                     (2.0 * std::f64::consts::PI * f * t).sin() as f32
                                 }
                                 (Signal::SineAndCounter(_), 1) => {
                                     (frame as f64 / COUNTER_SCALE) as f32
+                                }
+                                (Signal::Wave { channel, wave }, c) if c == *channel => {
+                                    let at = usize::try_from(frame).unwrap();
+                                    wave.get(at).copied().unwrap_or(0.0)
                                 }
                                 _ => level(name, ch),
                             }
@@ -220,13 +275,13 @@ impl Rig {
     }
 
     /// What was broadcast since the last call.
-    fn take_out(&mut self) -> Vec<ServerMessage> {
+    pub(crate) fn take_out(&mut self) -> Vec<ServerMessage> {
         let out = self.s.take_outbound();
         self.out.extend(out);
         std::mem::take(&mut self.out)
     }
 
-    fn state(&self, n: u128) -> CueState {
+    pub(crate) fn state(&self, n: u128) -> CueState {
         self.s.control().engine().state(id(n))
     }
 
@@ -247,7 +302,7 @@ impl Rig {
             .collect()
     }
 
-    fn edit(&mut self, command: Command) {
+    pub(crate) fn edit(&mut self, command: Command) {
         let rid = self.s.request_id();
         let replies = self.s.send(ClientMessage::Command {
             id: rid,

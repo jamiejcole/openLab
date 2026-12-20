@@ -249,6 +249,60 @@ fn read_word(w: u128) -> Option<LtcFrame> {
     })
 }
 
+/// An input tap read for LTC: the ring a plain tap fills ([`crate::InputTaps::tap_plain`]) and
+/// the reader of what comes out of it.
+pub struct LtcTap {
+    tap: rtrb::Consumer<f32>,
+    reader: LtcReader,
+    buf: Vec<f32>,
+}
+
+impl LtcTap {
+    /// Reads `tap`, an input running at `sample_rate`.
+    pub fn new(tap: rtrb::Consumer<f32>, sample_rate: u32) -> Self {
+        Self {
+            tap,
+            reader: LtcReader::new(sample_rate),
+            buf: vec![0.0; 4096],
+        }
+    }
+
+    /// Reads what has arrived, at most about `max` samples: returns how many and their peak.
+    pub fn read(&mut self, max: usize, mut frame: impl FnMut(LtcFrame)) -> (usize, f32) {
+        let (mut taken, mut peak) = (0usize, 0.0f32);
+        while taken < max {
+            let n = self.tap.slots().min(self.buf.len());
+            if n == 0 {
+                break;
+            }
+            let Ok(chunk) = self.tap.read_chunk(n) else {
+                break;
+            };
+            let (a, b) = chunk.as_slices();
+            let got = a.len() + b.len();
+            if let Some(da) = self.buf.get_mut(..a.len()) {
+                da.copy_from_slice(a);
+            }
+            if let Some(db) = self.buf.get_mut(a.len()..got) {
+                db.copy_from_slice(b);
+            }
+            chunk.commit_all();
+            let got_samples = self.buf.get(..got).unwrap_or_default();
+            peak = got_samples
+                .iter()
+                .fold(peak, |p, x| if x.is_finite() { p.max(x.abs()) } else { p });
+            self.reader.feed(got_samples, &mut frame);
+            taken += got;
+        }
+        (taken, peak)
+    }
+
+    /// The reader, for its counts.
+    pub fn reader(&self) -> &LtcReader {
+        &self.reader
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,7 +346,11 @@ mod tests {
                         .unwrap();
                     assert_eq!(f.drop_frame, rate.drop_frame());
                     let ends = f64::from(index + 1 - start) * spf;
-                    assert!((f.at - ends).abs() < 2.0, "{rate:?} {sr}: {} vs {ends}", f.at);
+                    assert!(
+                        (f.at - ends).abs() < 2.0,
+                        "{rate:?} {sr}: {} vs {ends}",
+                        f.at
+                    );
                     assert!((f.frame_samples - spf).abs() < spf * 0.01);
                 }
             }

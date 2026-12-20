@@ -277,9 +277,13 @@ impl TimecodeTrigger {
             u32::from(self.seconds),
         );
         match self.format {
-            TriggerTimeFormat::Timecode => {
-                label_frame(format, self.hours, self.minutes, self.seconds, self.fraction)
-            }
+            TriggerTimeFormat::Timecode => label_frame(
+                format,
+                self.hours,
+                self.minutes,
+                self.seconds,
+                self.fraction,
+            ),
             TriggerTimeFormat::RealTime => {
                 let secs = f64::from(h * 3600 + m * 60 + s) + f64::from(self.fraction) / 100.0;
                 let frame = (secs * format.real_time_fps() - 1e-6).ceil().max(0.0);
@@ -298,10 +302,13 @@ impl TimecodeTrigger {
 /// the next one it has (a stream of other labels than the list's is still followed).
 pub fn label_frame(format: TimecodeFormat, h: u8, m: u8, s: u8, f: u8) -> u32 {
     let rate = format.labels();
-    let (h, m, s) = (u32::from(h).min(23), u32::from(m).min(59), u32::from(s).min(59));
+    let (h, m, s) = (
+        u32::from(h).min(23),
+        u32::from(m).min(59),
+        u32::from(s).min(59),
+    );
     let f = u32::from(f).min(rate.nominal_fps() - 1);
     rate.frame_of(h, m, s, f)
         .or_else(|| rate.frame_of(h, m, s, 2))
         .unwrap_or(rate.max_frame())
 }
-

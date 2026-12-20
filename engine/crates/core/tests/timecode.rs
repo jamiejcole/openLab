@@ -403,7 +403,13 @@ fn a_timecode_trigger_fires_on_its_label_at_the_list_format_or_on_real_time() {
 fn set_a_timecode_trigger_on_a_cue() {
     // A new cue's trigger is off at 0:00:00:00 and is left out of the file.
     let mut ws = workspace(vec![memo(1)]);
-    assert!(ws.find_cue(cue_id(1)).unwrap().triggers.timecode.is_default());
+    assert!(
+        ws.find_cue(cue_id(1))
+            .unwrap()
+            .triggers
+            .timecode
+            .is_default()
+    );
     assert!(!save_show(&ws).unwrap().contains("\"timecode\""));
     let mut h = History::new();
     let mut triggers = ws.find_cue(cue_id(1)).unwrap().triggers.clone();
@@ -436,7 +442,10 @@ fn set_a_timecode_trigger_on_a_cue() {
     ] {
         let mut t = triggers.clone();
         t.timecode = bad;
-        assert!(h.execute(&mut ws, set(1, CueProperty::Triggers { value: t })).is_err());
+        assert!(
+            h.execute(&mut ws, set(1, CueProperty::Triggers { value: t }))
+                .is_err()
+        );
         assert_eq!(ws, after);
     }
     // Undo and redo.
@@ -450,9 +459,16 @@ fn set_a_timecode_trigger_on_a_cue() {
     assert_eq!(loaded.workspace, ws);
     // A pasted copy keeps it, as every other trigger: only a new cue starts with it off.
     // A hand-edited file out of range loads with the trigger off and a warning.
-    let text = save_show(&ws).unwrap().replace("\"hours\": 1", "\"hours\": 99");
+    let text = save_show(&ws)
+        .unwrap()
+        .replace("\"hours\": 1", "\"hours\": 99");
     let loaded = load_show(&text).unwrap();
-    let t = loaded.workspace.find_cue(cue_id(1)).unwrap().triggers.timecode;
+    let t = loaded
+        .workspace
+        .find_cue(cue_id(1))
+        .unwrap()
+        .triggers
+        .timecode;
     assert!(!t.enabled);
     assert_eq!(t.hours, 23);
     assert!(loaded.warnings.iter().any(|w| w.kind
@@ -517,10 +533,24 @@ fn turn_on_sync_for_a_cue_list() {
     assert!(!h.execute(&mut ws, set_tc(tc.clone())).unwrap());
     // Two edits of one list coalesce into one step.
     let key = Some("drag");
-    h.execute_coalescing(&mut ws, set_tc(TimecodeSync { freewheel: 1.0, ..tc.clone() }), key)
-        .unwrap();
-    h.execute_coalescing(&mut ws, set_tc(TimecodeSync { freewheel: 2.0, ..tc.clone() }), key)
-        .unwrap();
+    h.execute_coalescing(
+        &mut ws,
+        set_tc(TimecodeSync {
+            freewheel: 1.0,
+            ..tc.clone()
+        }),
+        key,
+    )
+    .unwrap();
+    h.execute_coalescing(
+        &mut ws,
+        set_tc(TimecodeSync {
+            freewheel: 2.0,
+            ..tc.clone()
+        }),
+        key,
+    )
+    .unwrap();
     h.undo(&mut ws).unwrap();
     assert_eq!(ws, after);
     h.undo(&mut ws).unwrap();
@@ -662,7 +692,12 @@ fn run(
     out
 }
 
-fn quiet(fol: &mut TimecodeFollower, list: &CueList, cues: &Cues, at: SampleTime) -> Vec<FollowAction> {
+fn quiet(
+    fol: &mut TimecodeFollower,
+    list: &CueList,
+    cues: &Cues,
+    at: SampleTime,
+) -> Vec<FollowAction> {
     fol.step(list, &[], at, SR, cues)
 }
 
@@ -678,9 +713,27 @@ fn a_locked_list_starts_each_cue_on_its_frame_once() {
     assert_eq!(
         got,
         vec![
-            (f30("1:00:00:00"), FollowAction::Start { cue: cue_id(1), offset: 0.0 }),
-            (f30("1:00:10:00"), FollowAction::Start { cue: cue_id(2), offset: 0.0 }),
-            (f30("1:00:20:00"), FollowAction::Start { cue: cue_id(3), offset: 0.0 }),
+            (
+                f30("1:00:00:00"),
+                FollowAction::Start {
+                    cue: cue_id(1),
+                    offset: 0.0
+                }
+            ),
+            (
+                f30("1:00:10:00"),
+                FollowAction::Start {
+                    cue: cue_id(2),
+                    offset: 0.0
+                }
+            ),
+            (
+                f30("1:00:20:00"),
+                FollowAction::Start {
+                    cue: cue_id(3),
+                    offset: 0.0
+                }
+            ),
         ]
     );
     assert_eq!(fol.state(), FollowState::Running);
@@ -693,7 +746,9 @@ fn a_locked_list_starts_each_cue_on_its_frame_once() {
     let at = (f64::from(f30("1:00:00:00") - origin) * SPF) as SampleTime + 480;
     let got = quiet(&mut fol, &list, &cues, at);
     assert_eq!(got.len(), 1);
-    let FollowAction::Start { offset, .. } = got[0] else { panic!() };
+    let FollowAction::Start { offset, .. } = got[0] else {
+        panic!()
+    };
     assert!((offset - 0.01).abs() < 1e-6, "{offset}");
 }
 
@@ -728,7 +783,9 @@ fn start_in_the_middle_follows_each_on_start_choice() {
         assert_eq!(started, want, "{choice:?}");
         // Each started where it would be by now: 15 s and 5 s in.
         for (_, a) in got {
-            let FollowAction::Start { cue, offset } = a else { unreachable!() };
+            let FollowAction::Start { cue, offset } = a else {
+                unreachable!()
+            };
             let want = if cue == cue_id(1) { 15.0 } else { 5.0 } + 4.0 / 30.0;
             assert!((offset - want).abs() < 1e-6, "{choice:?} {offset}");
         }
@@ -780,7 +837,9 @@ fn timecode_jumps_and_runs_backward() {
     }
     // One reading off the clock is not followed; the second is a jump.
     assert_eq!(steps.len(), 1, "{steps:?}");
-    let FollowAction::Start { cue, offset } = steps[0] else { panic!() };
+    let FollowAction::Start { cue, offset } = steps[0] else {
+        panic!()
+    };
     assert_eq!(cue, cue_id(2));
     assert!((offset - (2.0 + 1.0 / 30.0)).abs() < 1e-6, "{offset}");
     steps.clear();
@@ -791,7 +850,10 @@ fn timecode_jumps_and_runs_backward() {
     }
     assert_eq!(
         steps,
-        vec![FollowAction::Start { cue: cue_id(2), offset: 0.0 }],
+        vec![FollowAction::Start {
+            cue: cue_id(2),
+            offset: 0.0
+        }],
     );
     // A frame read twice, or a reading a frame behind, is no pass back through a trigger.
     steps.clear();
@@ -852,7 +914,15 @@ fn timecode_stops_freewheel_and_on_stop() {
     run(&mut fol, &list, &cues, origin, origin, f30("1:00:01:00"));
     let gap_from = f30("1:00:01:00");
     let back = f30("1:00:01:06");
-    assert!(quiet(&mut fol, &list, &cues, (f64::from(gap_from + 4 - origin) * SPF) as u64).is_empty());
+    assert!(
+        quiet(
+            &mut fol,
+            &list,
+            &cues,
+            (f64::from(gap_from + 4 - origin) * SPF) as u64
+        )
+        .is_empty()
+    );
     assert!(matches!(fol.state(), FollowState::Freewheel { .. }));
     assert!(run(&mut fol, &list, &cues, origin, back, back + 2).is_empty());
     assert_eq!(fol.state(), FollowState::Running);
@@ -886,7 +956,9 @@ fn timecode_returns_after_a_stop() {
     let got = run(&mut fol, &list, &cues, origin, elsewhere, elsewhere + 5);
     assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!(got[0].1, FollowAction::Stop { cue: cue_id(1) });
-    let FollowAction::Start { cue, offset } = got[1].1 else { panic!() };
+    let FollowAction::Start { cue, offset } = got[1].1 else {
+        panic!()
+    };
     assert_eq!(cue, cue_id(1));
     assert!((offset - (8.0 + 4.0 / 30.0)).abs() < 1e-6);
     // Stopped by the code (not paused): nothing resumes; the on-start choice alone decides.
@@ -901,7 +973,10 @@ fn timecode_returns_after_a_stop() {
     assert_eq!(got, vec![FollowAction::Stop { cue: cue_id(1) }]);
     cues.active.clear();
     let got = run(&mut fol, &list_stop, &cues, origin, stood - 4, stood + 1);
-    assert!(got.iter().all(|(_, a)| !matches!(a, FollowAction::Resume { .. })));
+    assert!(
+        got.iter()
+            .all(|(_, a)| !matches!(a, FollowAction::Resume { .. }))
+    );
 }
 
 /// The frame a cue paused at the end of a 0.25 s freewheel after code stopping at `stop`
@@ -921,10 +996,23 @@ fn an_edit_while_following_counts_from_the_next_start() {
     // code locked. A cue deleted meanwhile never fires.
     list.cues[1].triggers.timecode = tc_trigger(1, 0, 2, 0);
     list.cues.remove(2);
-    let got = run(&mut fol, &list, &cues, origin, f30("1:00:01:00"), f30("1:00:25:00"));
+    let got = run(
+        &mut fol,
+        &list,
+        &cues,
+        origin,
+        f30("1:00:01:00"),
+        f30("1:00:25:00"),
+    );
     assert_eq!(
         got,
-        vec![(f30("1:00:10:00"), FollowAction::Start { cue: cue_id(2), offset: 0.0 })]
+        vec![(
+            f30("1:00:10:00"),
+            FollowAction::Start {
+                cue: cue_id(2),
+                offset: 0.0
+            }
+        )]
     );
 }
 
@@ -947,7 +1035,14 @@ fn noisy_readings_never_lock_and_a_reset_forgets_everything() {
         assert!(fol.step(&list, &[r], k * 1600, SR, &cues).is_empty());
         assert_eq!(fol.state(), FollowState::Waiting);
     }
-    run(&mut fol, &list, &cues, 0, f30("0:59:59:00"), f30("0:59:59:10"));
+    run(
+        &mut fol,
+        &list,
+        &cues,
+        0,
+        f30("0:59:59:00"),
+        f30("0:59:59:10"),
+    );
     assert_eq!(fol.state(), FollowState::Running);
     fol.reset();
     assert_eq!(fol.state(), FollowState::Waiting);
@@ -972,7 +1067,10 @@ fn quarters(h: u8, m: u8, s: u8, f: u8, rate: u8) -> [u8; 8] {
 fn mtc_quarter_frames_and_full_frames_read_back_their_time() {
     let mut r = MtcReader::default();
     let mut got = Vec::new();
-    for b in quarters(1, 2, 3, 4, 3).into_iter().chain(quarters(1, 2, 3, 6, 3)) {
+    for b in quarters(1, 2, 3, 4, 3)
+        .into_iter()
+        .chain(quarters(1, 2, 3, 6, 3))
+    {
         got.extend(r.quarter(b));
     }
     // Nothing until a whole set; then the next set's first and fifth pieces.
@@ -995,7 +1093,12 @@ fn mtc_quarter_frames_and_full_frames_read_back_their_time() {
         }
     }
     let mut r = MtcReader::default();
-    for (i, b) in quarters(1, 0, 0, 0, 3).into_iter().enumerate().cycle().take(40) {
+    for (i, b) in quarters(1, 0, 0, 0, 3)
+        .into_iter()
+        .enumerate()
+        .cycle()
+        .take(40)
+    {
         if i != 3 {
             assert!(r.quarter(b).is_none());
         }
@@ -1010,11 +1113,23 @@ fn mtc_quarter_frames_and_full_frames_read_back_their_time() {
     let full = r
         .full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, (2 << 5) | 1, 2, 3, 4, 0xF7])
         .unwrap();
-    assert_eq!((full.hours, full.minutes, full.seconds, full.frames), (1, 2, 3, 4));
+    assert_eq!(
+        (full.hours, full.minutes, full.seconds, full.frames),
+        (1, 2, 3, 4)
+    );
     assert!(full.full && full.drop_frame && full.nominal == 30);
-    assert!(r.full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x7F, 2, 3, 4, 0xF7]).is_none());
-    assert!(r.full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 1, 2, 3, 0xF7]).is_none());
-    assert!(r.full(&[0xF0, 0x7F, 0x7F, 0x06, 0x01, 1, 2, 3, 4, 0xF7]).is_none());
+    assert!(
+        r.full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x7F, 2, 3, 4, 0xF7])
+            .is_none()
+    );
+    assert!(
+        r.full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 1, 2, 3, 0xF7])
+            .is_none()
+    );
+    assert!(
+        r.full(&[0xF0, 0x7F, 0x7F, 0x06, 0x01, 1, 2, 3, 4, 0xF7])
+            .is_none()
+    );
 }
 
 #[test]
@@ -1038,8 +1153,14 @@ fn an_mtc_full_frame_moves_a_running_clock_at_once() {
     assert_eq!(
         got,
         vec![
-            FollowAction::Start { cue: cue_id(1), offset: 10.0 },
-            FollowAction::Start { cue: cue_id(2), offset: 0.0 },
+            FollowAction::Start {
+                cue: cue_id(1),
+                offset: 10.0
+            },
+            FollowAction::Start {
+                cue: cue_id(2),
+                offset: 0.0
+            },
         ]
     );
 }
