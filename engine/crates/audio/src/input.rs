@@ -40,8 +40,8 @@ pub const MAX_TAPS: usize = 32;
 pub const MAX_INPUT_CHANNELS: usize = 64;
 /// Frames the host converts at a time (larger callbacks are taken in pieces).
 pub const INPUT_SCRATCH_FRAMES: usize = 1024;
-/// The largest output block and input callback a tap's ring is sized for, in frames at the
-/// input's rate: larger ones still play, but may overflow the ring (counted).
+/// The largest output block and input callback, in frames (each at its own device's rate), a
+/// tap's ring is sized for: larger ones still play, but may overflow the ring (counted).
 pub const MAX_CALLBACK_FRAMES: usize = 4096;
 /// The most a tap's correction moves its rate from the rates' ratio, either way (5000 ppm).
 pub const MAX_CORRECTION: f64 = 0.005;
@@ -113,8 +113,8 @@ pub struct Tap {
     history: Vec<f32>,
     /// Where the next output frame is read, in input frames from the first of `history`.
     pos: f64,
-    /// The rate's correction now (a fraction: 0.001 is 1000 ppm faster), and what the
-    /// steering has learnt of the drift.
+    /// The correction now (a fraction: at 0.001 each input frame makes 1000 ppm more output
+    /// frames), and what the steering has learnt of the drift.
     correction: f64,
     integral: f64,
     /// The ring's fill before a callback writes, smoothed; `None` until the voice reads.
