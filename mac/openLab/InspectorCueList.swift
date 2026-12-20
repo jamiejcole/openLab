@@ -15,7 +15,15 @@ extension InspectorViewController {
         let pane = cueListView.timecodePane
         pane.onChange = { [weak self] settings in
             guard let self, let id = self.shownCueList else { return }
-            self.sendCueListEdit(.setCueListTimecode(id: id, timecode: settings.json))
+            // A later change ends a refused field's message, as an edit does elsewhere in the inspector.
+            self.messageLabel.stringValue = ""
+            self.timecodeSerial += 1
+            let serial = self.timecodeSerial
+            self.timecodeSent[id] = (settings, serial)
+            // Any answer lets it go (a refused change is not built on); the model already holds an accepted one.
+            self.sendCueListEdit(.setCueListTimecode(id: id, timecode: settings.json)) { [weak self] in
+                if self?.timecodeSent[id]?.serial == serial { self?.timecodeSent[id] = nil }
+            }
         }
         pane.onShowStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         pane.onRefuse = { [weak self] message in self?.showRefusal(message) }
@@ -36,10 +44,12 @@ extension InspectorViewController {
     }
 
     /// Sends a list edit; a refusal is shown and the fields go back to the model's values.
-    private func sendCueListEdit(_ command: Command) {
+    private func sendCueListEdit(_ command: Command, answered: (() -> Void)? = nil) {
         guard !isLocked else { return }
         Task { @MainActor in
-            if case .failure(let error) = await store.send(command: command) {
+            let result = await store.send(command: command)
+            answered?()
+            if case .failure(let error) = result {
                 if case .engine = error {
                     showRefusal(String(format: loc("edit.error.refused"), FailureText.editReason(error)))
                 } else {
@@ -118,7 +128,8 @@ extension InspectorViewController {
                 Task { [store] in await store.refreshMidiDevices() }
             }
             cueListView.timecodePane.show(
-                settings: list.timecodeSettings, sources: timecodeSources(model), status: store.timecodeInputs[id],
+                settings: timecodeSent[id]?.settings ?? list.timecodeSettings, sources: timecodeSources(model),
+                status: store.timecodeInputs[id],
                 locked: isLocked)
         }
         updatePreviewButton()

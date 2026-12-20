@@ -102,7 +102,8 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
             line += "  " + TimecodeInputText.frame(status, format: settings.format)
         }
         stateLabel.stringValue = line
-        stateLabel.textColor = status?.problem == nil ? .secondaryLabelColor : .systemRed
+        // A problem reads in the Warnings rows' caution colour, as in the status window.
+        stateLabel.textColor = status?.problem == nil ? .secondaryLabelColor : MarkColour.caution
         if settings.follows, let seen = TimecodeInputText.mismatch(status, format: settings.format) {
             mismatchLabel.stringValue = "⚠︎ " + TimecodeInputText.mismatchLine(seen: seen, list: settings.format)
             mismatchLabel.isHidden = false
@@ -313,13 +314,15 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
         syncCheck.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         stateLabel.setAX("cue-list-timecode-state")
         mismatchLabel.setAX("cue-list-timecode-mismatch")
-        mismatchLabel.textColor = .systemYellow
+        mismatchLabel.textColor = MarkColour.caution
         // Long words give way before the window grows: the note, the state and the warning truncate.
         for l in [syncNote, stateLabel, mismatchLabel] {
             l.lineBreakMode = .byTruncatingTail
             l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         for p in [sourcePopup, formatPopup] { p.widthAnchor.constraint(equalToConstant: 230).isActive = true }
+        // As wide for a device of two inputs as for 64 while it is not known, so nothing beside it moves.
+        channelPopup.widthAnchor.constraint(equalToConstant: 104).isActive = true
         for p in [onStartPopup, onStopPopup] { p.widthAnchor.constraint(equalToConstant: 330).isActive = true }
         for p in [sourcePopup, onStartPopup, onStopPopup, formatPopup] {
             (p.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail

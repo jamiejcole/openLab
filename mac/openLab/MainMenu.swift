@@ -33,8 +33,10 @@ enum MainMenu {
                 launcherItem(),
                 .separator(),
                 statusItem(),
-                timecodeStatusItem(),
                 item("menu.window.overrides", #selector(AppDelegate.showOverrideControls(_:)), "O"),
+                .separator(),
+                timecodeStatusItem(),
+                .separator(),
                 item("menu.window.bringAllToFront", #selector(NSApplication.arrangeInFront(_:))),
             ]
         )

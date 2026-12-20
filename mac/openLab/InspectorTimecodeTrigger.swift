@@ -23,6 +23,9 @@ final class TimecodeTriggerRow: NSObject, NSTextFieldDelegate {
     private(set) var spec: TimecodeTriggerSpec?
     /// The format of the list the shown cue is in: the field shows and reads frames at its labels.
     private(set) var format = TimecodeSyncSettings.Format.fps30nd
+    /// What `render` last put in the field, and in which form.
+    private var shownText = ""
+    private var shownRealTime: Bool?
 
     override init() {
         super.init()
@@ -72,7 +75,12 @@ final class TimecodeTriggerRow: NSObject, NSTextFieldDelegate {
         formatPopup.selectItem(at: spec.realTime ? 1 : 0)
         let text = mixedTime ? "" : spec.display(format)
         field.placeholderString = mixedTime ? loc("inspector.mixed") : nil
-        if field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
+        // A field being typed in keeps what was typed, unless nothing was or the trigger changed form
+        // (Frames, Real time): then the time shows in its new form at once.
+        let untouched = field.stringValue == shownText || shownRealTime != spec.realTime
+        if field.currentEditor() == nil || untouched, field.stringValue != text { field.stringValue = text }
+        shownText = text
+        shownRealTime = spec.realTime
         field.textColor = spec.enabled ? .controlTextColor : .disabledControlTextColor
         applyLock()
     }

@@ -45,6 +45,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var shownCueList: ModelID?
     /// The list's name and number when an edit of it was refused: the refusal stays until one of them changes.
     var cueListRefusal: (id: ModelID, name: String, number: String?)?
+    /// Each list's timecode settings last sent and not yet answered: a change made meanwhile is built on them,
+    /// not on the model, or it would send the first change's field back.
+    var timecodeSent: [ModelID: (settings: TimecodeSyncSettings, serial: Int)] = [:]
+    var timecodeSerial = 0
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
     let cueListView = CueListInspectorView()

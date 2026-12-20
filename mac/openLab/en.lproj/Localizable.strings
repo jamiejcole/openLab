@@ -2185,7 +2185,7 @@
 "timecode.format.fps_30_nd" = "30 fps non-drop (or 29.97)";
 "timecode.showStatus" = "Status";
 "timecode.onStart" = "When code starts:";
-"timecode.onStart.do_not_start" = "Start no cue whose time has passed";
+"timecode.onStart.do_not_start" = "Start a passed cue only if still running";
 "timecode.onStart.recent_minute" = "Start cues from the last minute of code";
 "timecode.onStart.recent_hour" = "Start cues from the last hour of code";
 "timecode.onStart.lookback" = "Start cues from the last few seconds of code";

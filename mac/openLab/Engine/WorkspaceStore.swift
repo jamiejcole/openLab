@@ -254,9 +254,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         previews = [:]
         rateGauges = [:]
         waits = [:]
+        // No list is in sync with an engine that is gone; a problem leaving drops its Warnings rows.
+        let problems = timecodeInputs.values.contains { $0.problem != nil }
+        if !timecodeInputs.isEmpty { timecodeInputs = [:] }
+        timecodeRunSince = [:]
         if !live.isEmpty { changes.send(.runtime(cues: live, playheads: [])) }
         if !ticking.isEmpty { changes.send(.progress(ticking)) }
         if !waiting.isEmpty { changes.send(.waits(waiting)) }
+        if problems { changes.send(.notices) }
     }
 
     // MARK: Intents (all go through the client)

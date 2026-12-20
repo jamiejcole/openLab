@@ -139,10 +139,11 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
                 mark.row = r
                 return mark
             case "list":
-                return TwoLineCell(r.workspace.isEmpty ? r.list : "\(r.list) – \(r.workspace)", r.source)
+                // A long list name gives way before its workspace does.
+                return TwoLineCell(r.list, r.source, tail: r.workspace.isEmpty ? "" : " – \(r.workspace)")
             default:
                 let cell = TwoLineCell(r.code, r.detail, monospaced: true)
-                if r.mismatch || r.problem != nil { cell.second.textColor = .systemYellow }
+                if r.mismatch || r.problem != nil { cell.second.textColor = MarkColour.caution }
                 return cell
             }
         }
@@ -171,7 +172,9 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
             c.resizingMask = key == "mark" ? [] : .autoresizingMask
             table.addTableColumn(c)
         }
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        // The last column takes what the others leave, so it ends at the window's edge and its words
+        // are cut there with an ellipsis.
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.rowHeight = 34
         table.usesAlternatingRowBackgroundColors = true
         table.selectionHighlightStyle = .none
@@ -230,11 +233,11 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
         showOutgoingButton.setAX("timecode-status-show-outgoing", label: loc("timecodeStatus.showOutgoing"))
         let inScroll = makeTable(
             incomingTable,
-            [("mark", "", 34), ("list", loc("timecodeStatus.list"), 260), ("code", loc("timecodeStatus.code"), 190)],
+            [("mark", "", 34), ("list", loc("timecodeStatus.list"), 260), ("code", loc("timecodeStatus.code"), 150)],
             id: "timecode-status-incoming")
         let outScroll = makeTable(
             outgoingTable,
-            [("mark", "", 34), ("cue", loc("timecodeStatus.cue"), 280), ("code", loc("timecodeStatus.code"), 170)],
+            [("mark", "", 34), ("cue", loc("timecodeStatus.cue"), 280), ("code", loc("timecodeStatus.code"), 130)],
             id: "timecode-status-outgoing")
         let split = NSSplitView()
         split.isVertical = false
@@ -244,6 +247,7 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
         panel.contentView = split
         panel.layoutIfNeeded()
         split.setPosition(panel.contentLayoutRect.height / 2, ofDividerAt: 0)
+        for t in [incomingTable, outgoingTable] { t.sizeLastColumnToFit() }
         panel.center()
         window = panel
         showIncomingButton.isEnabled = !incoming.isEmpty
@@ -252,13 +256,19 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
     }
 }
 
-/// A table cell of one line over a second, smaller and fainter one.
+/// A table cell of one line over a second, smaller and fainter one. The first line's `tail` (a list's
+/// workspace) follows it and is cut only once the first line has given all it can.
 final class TwoLineCell: NSTableCellView {
     let first: NSTextField
+    let firstTail: NSTextField
     let second: NSTextField
 
-    init(_ top: String, _ bottom: String, monospaced: Bool = false) {
+    /// The first line as drawn: its words, then its tail.
+    var firstLine: String { first.stringValue + firstTail.stringValue }
+
+    init(_ top: String, _ bottom: String, monospaced: Bool = false, tail: String = "") {
         first = NSTextField(labelWithString: top)
+        firstTail = NSTextField(labelWithString: tail)
         second = NSTextField(labelWithString: bottom)
         super.init(frame: .zero)
         first.font =
@@ -267,11 +277,18 @@ final class TwoLineCell: NSTableCellView {
             : .systemFont(ofSize: NSFont.systemFontSize)
         second.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         second.textColor = .secondaryLabelColor
-        for l in [first, second] {
+        firstTail.font = first.font
+        firstTail.isHidden = tail.isEmpty
+        for l in [first, firstTail, second] {
             l.lineBreakMode = .byTruncatingTail
             l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        let s = NSStackView(views: [first, second])
+        firstTail.setContentCompressionResistancePriority(.defaultLow + 1, for: .horizontal)
+        let line = NSStackView(views: [first, firstTail])
+        line.orientation = .horizontal
+        line.spacing = 0
+        line.alignment = .firstBaseline
+        let s = NSStackView(views: [line, second])
         s.orientation = .vertical
         s.alignment = .leading
         s.spacing = 0

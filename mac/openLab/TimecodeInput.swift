@@ -150,13 +150,15 @@ struct TimecodeTriggerSpec: Equatable, Sendable {
 
     /// The parts of a time typed in the field, read from the right as the other time fields are: `10:00`
     /// is ten seconds, `5` five frames; digits alone fill from the right two at a time (`1000000` is
-    /// 1:00:00:00). Nil for anything else or a part out of range (frames below the list's rate, hundredths
-    /// below 100).
+    /// 1:00:00:00). In real time a decimal point is the seconds' as in the other time fields: `1:00:00.5`
+    /// is half a second past the hour (rounded to a hundredth). Nil for anything else or a part out of
+    /// range (frames below the list's rate, hundredths below 100).
     static func parse(_ text: String, realTime: Bool, format: TimecodeSyncSettings.Format)
         -> (hours: Int, minutes: Int, seconds: Int, fraction: Int)?
     {
         let t = text.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty, t.count <= 16 else { return nil }
+        if realTime, let dot = t.lastIndex(of: ".") { return decimal(whole: t[..<dot], fraction: t[t.index(after: dot)...]) }
         var parts: [Substring]
         if t.allSatisfy({ $0.isASCII && $0.isNumber }) {
             guard t.count <= 8 else { return nil }
@@ -180,6 +182,23 @@ struct TimecodeTriggerSpec: Equatable, Sendable {
         let (h, m, s, f) = (values[0], values[1], values[2], values[3])
         guard h < 24, m < 60, s < 60, f < (realTime ? 100 : format.rate.nominal) else { return nil }
         return (h, m, s, f)
+    }
+
+    /// A real time with a decimal point: `h:mm:ss` read from the right before it, a decimal fraction of a
+    /// second after it.
+    private static func decimal(whole: Substring, fraction: Substring)
+        -> (hours: Int, minutes: Int, seconds: Int, fraction: Int)?
+    {
+        func digits(_ p: Substring) -> Bool { !p.isEmpty && p.allSatisfy { $0.isASCII && $0.isNumber } }
+        guard digits(fraction) else { return nil }
+        let lead = whole.isEmpty ? [] : whole.split(omittingEmptySubsequences: false, whereSeparator: { ":;".contains($0) })
+        guard lead.count <= 3, lead.allSatisfy({ digits($0) && $0.count <= 2 }) else { return nil }
+        var values = lead.compactMap { Int($0) }
+        while values.count < 3 { values.insert(0, at: 0) }
+        guard values[1] < 60, values[2] < 60, let thousandths = Int((fraction + "00").prefix(3)) else { return nil }
+        let total = ((values[0] * 60 + values[1]) * 60 + values[2]) * 100 + (thousandths + 5) / 10
+        guard total < 24 * 360_000 else { return nil }
+        return (total / 360_000, total / 6000 % 60, total / 100 % 60, total % 100)
     }
 
     /// The trigger's time set to frame `frame` (an index at `format`'s labels, as the engine reports the
