@@ -1606,6 +1606,140 @@ async fn a_patch_mapped_to_the_second_virtual_device_is_heard_there_and_not_on_t
     end(engine);
 }
 
+/// TRG-04 as an app test drives it: a list follows LTC that `input_ltc` plays on a channel of
+/// a virtual input, moving on with each `advance`, and its cue starts on its frame; with the
+/// channel back on its steady level the list waits and says the input is unreadable.
+#[tokio::test]
+async fn a_list_follows_ltc_fed_to_a_virtual_input_and_fires_its_cue() {
+    use openlab_core::protocol::{
+        InputLtcCode, TimecodeInputProblem, TimecodeInputState, TimecodeInputStatus,
+    };
+    use openlab_core::{
+        InputDevice, InputPatch, InputPatchId, TimecodeFormat, TimecodeKind, TimecodeRate,
+        TimecodeSync, TimecodeTrigger, TriggerTimeFormat,
+    };
+    const INPUT: &str = "LTC In";
+    let dir = tempfile::tempdir().unwrap();
+    let mut wait = cue(1, CueKind::Wait { duration: 30.0 });
+    wait.triggers.timecode = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::Timecode,
+        hours: 1,
+        minutes: 0,
+        seconds: 1,
+        fraction: 0,
+    };
+    let mut ws = workspace(vec![wait]);
+    let patch = InputPatchId(uuid::Uuid::from_u128(0x1A01));
+    ws.input_patches = vec![InputPatch {
+        id: patch,
+        name: "Timecode".into(),
+        device: InputDevice::Named { name: INPUT.into() },
+    }];
+    ws.cue_lists[0].timecode = TimecodeSync {
+        sync: true,
+        kind: TimecodeKind::Ltc,
+        format: TimecodeFormat::Fps30Nd,
+        input_patch: Some(patch),
+        channel: 2,
+        ..TimecodeSync::default()
+    };
+    let show = dir.path().join("Timecode.openlab");
+    std::fs::write(&show, openlab_core::save_show(&ws).unwrap()).unwrap();
+
+    let (engine, _support, port, token) = spawn_virtual("stepped");
+    let (mut app, _) = App::connect_to(port, &token).await;
+    let plug = Request::InputPlug {
+        name: INPUT.into(),
+        channels: 2,
+    };
+    let o = app.call(1, request(RequestId(1), plug)).await;
+    assert!(matches!(o, Outcome::Ok(_)), "{o:?}");
+    let doc = open_show(&mut app, 2, &show).await;
+    let (mut ws, _) = Ws::connect_to(port, &token, doc).await;
+    ws.next_id = 100;
+    let rate = TimecodeRate::Fps30Nd;
+    let ltc = move |code| {
+        move |id| {
+            request(
+                id,
+                Request::InputLtc {
+                    name: INPUT.into(),
+                    channel: 2,
+                    code,
+                },
+            )
+        }
+    };
+    let code = Some(InputLtcCode {
+        rate,
+        start_frame: rate.parse("1:00:00:00").unwrap(),
+        level: 0.5,
+    });
+    ok_call(&mut ws, ltc(code)).await;
+    ok_call(&mut ws, advance_by(VRATE / 2)).await;
+    assert_ne!(
+        ws.state(1),
+        Some(WireCueState::Running),
+        "not at its frame yet"
+    );
+    ok_call(&mut ws, advance_by(VRATE)).await;
+    ws.wait("cue 1 started by the code", |c| {
+        c.state(1) == Some(WireCueState::Running)
+    })
+    .await;
+    let statuses = |seen: &[ServerMessage]| -> Vec<TimecodeInputStatus> {
+        (seen.iter())
+            .filter_map(|m| match m {
+                ServerMessage::Runtime { changes, .. } => Some(changes.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|c| match c {
+                RuntimeChange::TimecodeInput(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    };
+    let last = statuses(&ws.seen).pop().unwrap();
+    assert_eq!(last.state, TimecodeInputState::Running, "{last:?}");
+    // The frame is where the code is: 1:00:01:15 after 1.5 s, at most a status period behind.
+    let frame = last.frame.unwrap();
+    let want = rate.parse("1:00:01:15").unwrap();
+    assert!(frame <= want && frame + 4 >= want, "{frame} {want}");
+
+    let before = ws.seen.len();
+    ok_call(&mut ws, ltc(None)).await;
+    ok_call(&mut ws, advance_by(VRATE * 2)).await;
+    let last = statuses(&ws.seen[before..]).pop().unwrap();
+    assert_eq!(
+        (last.state, last.problem),
+        (
+            TimecodeInputState::Waiting,
+            Some(TimecodeInputProblem::Unreadable)
+        ),
+        "{last:?}"
+    );
+
+    let unknown = ws
+        .call(|id| {
+            request(
+                id,
+                Request::InputLtc {
+                    name: INPUT.into(),
+                    channel: 3,
+                    code: None,
+                },
+            )
+        })
+        .await;
+    assert!(
+        matches!(&unknown, Outcome::Error(e) if e.code == ErrorCode::NotFound),
+        "{unknown:?}"
+    );
+    end(engine);
+}
+
 /// A realtime virtual engine plays on its own: `advance` is refused.
 #[tokio::test]
 async fn a_realtime_virtual_engine_refuses_advance() {

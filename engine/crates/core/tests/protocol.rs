@@ -543,6 +543,18 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 access: openlab_core::MicrophoneAccess::Denied,
             },
         ),
+        (
+            "input_ltc",
+            Request::InputLtc {
+                name: "USB Interface".into(),
+                channel: 2,
+                code: Some(openlab_core::protocol::InputLtcCode {
+                    rate: openlab_core::TimecodeRate::Fps30Nd,
+                    start_frame: 107_970,
+                    level: 0.5,
+                }),
+            },
+        ),
     ]
 }
 
@@ -614,6 +626,14 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::DropOut {
                 device: None,
                 count: 3,
+            },
+        ),
+        (
+            "input_ltc_steady",
+            Request::InputLtc {
+                name: "USB Interface".into(),
+                channel: 2,
+                code: None,
             },
         ),
     ]
@@ -3025,7 +3045,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 53);
+    assert_eq!(all_requests().len(), 54);
 }
 
 #[test]
@@ -3448,6 +3468,59 @@ fn a_virtual_input_needs_a_name_and_one_to_sixty_four_channels() {
     assert_eq!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL + 1), channels);
     assert!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL).is_ok());
     assert!(plug(&"x".repeat(255), 1).is_ok());
+}
+
+/// `input_ltc` names a virtual input as `input_plug` does, a channel of 1 to 64, and code
+/// whose start is a label of its rate and whose level is 0 to 1.
+#[cfg(feature = "test-support")]
+#[test]
+fn virtual_input_ltc_needs_a_channel_a_start_of_its_rate_and_a_level_to_one() {
+    use openlab_core::TimecodeRate;
+    use openlab_core::protocol::InputLtcCode;
+    let decode = |name: &str, channel: u16, code: Option<InputLtcCode>| {
+        let text = serde_json::to_string(&ClientMessage::Request {
+            id: rid(1),
+            request: Request::InputLtc {
+                name: name.into(),
+                channel,
+                code,
+            },
+        })
+        .unwrap();
+        decode_client(&text)
+    };
+    let code = |rate, start_frame, level| {
+        Some(InputLtcCode {
+            rate,
+            start_frame,
+            level,
+        })
+    };
+    let ok = code(TimecodeRate::Fps25, TimecodeRate::Fps25.max_frame(), 1.0);
+    assert!(decode("In", 1, ok).is_ok());
+    assert!(decode("In", openlab_core::MAX_INPUT_CHANNEL, None).is_ok());
+    let err = |field| Err(ProtocolError::OutOfRange { field });
+    assert_eq!(decode("", 1, None), err("request.name"));
+    assert_eq!(decode("In", 0, None), err("request.channel"));
+    assert_eq!(
+        decode("In", openlab_core::MAX_INPUT_CHANNEL + 1, None),
+        err("request.channel")
+    );
+    let past = TimecodeRate::Fps25.max_frame() + 1;
+    assert_eq!(
+        decode("In", 1, code(TimecodeRate::Fps25, past, 0.5)),
+        err("request.code.start_frame")
+    );
+    // Past the last label at 25 frames a second is still one at 30.
+    assert!(decode("In", 1, code(TimecodeRate::Fps30Nd, past, 0.5)).is_ok());
+    for level in [-0.1, 1.01] {
+        assert_eq!(
+            decode("In", 1, code(TimecodeRate::Fps30Nd, 0, level)),
+            err("request.code.level")
+        );
+    }
+    // NaN is not JSON: serde writes null, which is no number.
+    assert!(decode("In", 1, code(TimecodeRate::Fps30Nd, 0, f32::NAN)).is_err());
 }
 
 #[test]

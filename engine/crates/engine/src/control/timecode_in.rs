@@ -39,7 +39,8 @@ use super::DocCx;
 const MAX_PENDING: usize = 256;
 /// Most samples taken from an LTC tap in one wake: more than its ring holds.
 const MAX_DRAIN: usize = 1 << 15;
-/// An LTC input louder than this that reads no frame for [`UNREADABLE_SECONDS`] is unreadable.
+/// An LTC input that has delivered [`UNREADABLE_SECONDS`] of sound louder than this with no
+/// code locked is unreadable.
 const SIGNAL_FLOOR: f32 = 0.01;
 const UNREADABLE_SECONDS: f64 = 0.5;
 /// How often a running list's status goes out as its frame moves, seconds.
@@ -103,7 +104,7 @@ struct LtcIn {
     ratio: f64,
     /// The input's rate.
     rate: u32,
-    /// Since which input sample it has carried sound without reading a frame.
+    /// Since which input sample it has carried sound with no code locked.
     sound_since: Option<u64>,
     /// The reader's backwards words so far, and the input sample when the count last rose.
     backwards: u64,
@@ -131,11 +132,13 @@ impl LtcIn {
     }
 
     /// Takes what the input delivered since the last wake into readings at `format`'s labels,
-    /// dated on the audio clock at `now`; returns the problem it shows, if any.
+    /// dated on the audio clock at `now`; returns the problem it shows, if any. `locked`: the
+    /// list follows the code now.
     fn drain(
         &mut self,
         now: SampleTime,
         format: TimecodeFormat,
+        locked: bool,
         out: &mut Vec<TimecodeReading>,
     ) -> Option<TimecodeInputProblem> {
         let mut frames: Vec<LtcFrame> = Vec::new();
@@ -168,6 +171,7 @@ impl LtcIn {
                 frame_samples: samples,
                 stream: Some((nominal, f.drop_frame)),
                 jump: false,
+                ahead: 1,
             });
         }
         let backwards = self.tap.reader().backwards_words();
@@ -176,18 +180,28 @@ impl LtcIn {
             self.backwards_at = Some(self.fed);
         }
         let window = (UNREADABLE_SECONDS * f64::from(self.rate)) as u64;
-        if !frames.is_empty() || peak < SIGNAL_FLOOR {
-            self.sound_since = None;
-            self.backwards_at = None;
+        // A wake that finds nothing new (the input delivers a callback at a time) changes
+        // nothing: only delivered silence or a lock clears the count.
+        if locked || (taken > 0 && peak < SIGNAL_FLOOR) {
+            self.clear();
             return None;
         }
-        let since = *self.sound_since.get_or_insert(self.fed - taken as u64);
+        let since = (self.sound_since).or((taken > 0).then(|| self.fed - taken as u64))?;
+        self.sound_since = Some(since);
         let reversed = self.backwards_at.is_some_and(|at| self.fed - at < window);
         match (reversed, self.fed - since >= window) {
             (true, _) => Some(TimecodeInputProblem::Backwards),
             (false, true) => Some(TimecodeInputProblem::Unreadable),
             (false, false) => None,
         }
+    }
+}
+
+impl LtcIn {
+    /// The code locked: what it heard before says nothing about it now.
+    fn clear(&mut self) {
+        self.sound_since = None;
+        self.backwards_at = None;
     }
 }
 
@@ -260,6 +274,7 @@ impl Follow {
             frame_samples: f64::from(rate) / fps,
             stream: Some((f.nominal, f.drop_frame)),
             jump: f.full,
+            ahead: f.ahead,
         });
     }
 }
@@ -268,6 +283,16 @@ impl Follow {
 #[derive(Default)]
 pub(super) struct TimecodeIn {
     lists: BTreeMap<CueListId, Follow>,
+}
+
+impl TimecodeIn {
+    /// A snapshot went out: each list's status goes out again at the next wake, so a client
+    /// that just connected sees it even while nothing about it changes.
+    pub(super) fn resend(&mut self) {
+        for follow in self.lists.values_mut() {
+            follow.sent = None;
+        }
+    }
 }
 
 /// The cue engine's view of the cues, for the follower.
@@ -377,7 +402,8 @@ impl DocCx<'_> {
             }
         }
         if let Some(ltc) = follow.ltc.as_mut() {
-            follow.problem = ltc.drain(now, format, &mut follow.pending);
+            let locked = follow.follower.state() == FollowState::Running;
+            follow.problem = ltc.drain(now, format, locked, &mut follow.pending);
         }
     }
 
@@ -402,6 +428,16 @@ impl DocCx<'_> {
         let actions = (follow.follower).step(cue_list, &readings, now, heard, rate, &look);
         let format = follow.source.format();
         let state = follow.follower.state();
+        // Locked at this wake: what the LTC input heard before no longer counts against it.
+        if let (FollowState::Running, Some(ltc)) = (state, follow.ltc.as_mut()) {
+            ltc.clear();
+            if matches!(
+                follow.problem,
+                Some(TimecodeInputProblem::Unreadable | TimecodeInputProblem::Backwards)
+            ) {
+                follow.problem = None;
+            }
+        }
         let frame = follow.follower.position(now).map(|p| p.max(0.0) as u32);
         let status = TimecodeInputStatus {
             list,
@@ -454,6 +490,11 @@ impl DocCx<'_> {
         let at = frame.map_or_else(String::new, |f| format.labels().label(f));
         match action {
             FollowAction::Start { cue, offset } => {
+                // An earlier start of this wake may have started it (a chain, a group): a start
+                // now would be its second trigger.
+                if self.doc.model.engine().state(cue).is_active() {
+                    return;
+                }
                 let label = self.cue_label(cue);
                 self.record(
                     LogKind::Trigger,
@@ -462,8 +503,7 @@ impl DocCx<'_> {
                     Some(cue),
                     Some(SOURCE.to_owned()),
                 );
-                let active = self.doc.model.engine().state(cue).is_active();
-                if offset > 0.0 && !active {
+                if offset > 0.0 {
                     self.transport(TransportAction::Load { cue, at: offset }, now);
                 }
                 self.transport(TransportAction::Start { cue }, now);

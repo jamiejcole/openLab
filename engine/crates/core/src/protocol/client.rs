@@ -725,6 +725,18 @@ pub enum Request {
     InputAccess {
         access: crate::MicrophoneAccess,
     },
+    /// Test support only: channel `channel` (1-based) of the virtual audio input `name` (one
+    /// plugged by `input_plug`) carries `code` from now on in place of the steady level: LTC
+    /// moving on with device time at each `advance`, a whole day of labels looped. `code`
+    /// absent: the channel carries the steady level again. Answers `ok` at once, or `not_found`
+    /// when no such input is plugged or it has fewer channels. App-scope.
+    #[cfg(feature = "test-support")]
+    InputLtc {
+        name: String,
+        channel: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<InputLtcCode>,
+    },
     /// Test support only: what the virtual MIDI outputs were sent since the last `midi_sent`,
     /// once every send handed to the MIDI thread is done: answers `midi_sent`. App-scope.
     #[cfg(feature = "test-support")]
@@ -772,6 +784,16 @@ pub const MAX_ADVANCE_FRAMES: u64 = 192_000 * 600;
 /// (about -12 dBFS).
 #[cfg(feature = "test-support")]
 pub const VIRTUAL_INPUT_LEVEL: f32 = 0.25;
+
+/// The LTC an `input_ltc` request plays on a virtual input's channel: at `rate` from the label
+/// `start_frame` (a frame index at that rate, as a Timecode cue's), its peak `level` (0 to 1).
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InputLtcCode {
+    pub rate: crate::TimecodeRate,
+    pub start_frame: u32,
+    pub level: f32,
+}
 
 /// Most dropouts one `drop_out` may report.
 #[cfg(feature = "test-support")]
@@ -920,7 +942,10 @@ impl ClientMessage {
             }
             #[cfg(feature = "test-support")]
             Self::Request {
-                request: Request::InputPlug { name, .. } | Request::InputUnplug { name },
+                request:
+                    Request::InputPlug { name, .. }
+                    | Request::InputUnplug { name }
+                    | Request::InputLtc { name, .. },
                 ..
             } if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) => {
                 Err(ProtocolError::OutOfRange {
@@ -957,6 +982,35 @@ impl ClientMessage {
                     field: "request.bytes",
                 })
             }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::InputLtc { channel, .. },
+                ..
+            } if *channel == 0 || *channel > crate::MAX_INPUT_CHANNEL => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.channel",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request:
+                    Request::InputLtc {
+                        code: Some(code), ..
+                    },
+                ..
+            } if code.start_frame > code.rate.max_frame() => Err(ProtocolError::OutOfRange {
+                field: "request.code.start_frame",
+            }),
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request:
+                    Request::InputLtc {
+                        code: Some(code), ..
+                    },
+                ..
+            } if !(0.0..=1.0).contains(&code.level) => Err(ProtocolError::OutOfRange {
+                field: "request.code.level",
+            }),
             #[cfg(feature = "test-support")]
             Self::Request {
                 request: Request::Advance { frames },

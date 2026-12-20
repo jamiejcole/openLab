@@ -20,7 +20,7 @@ use crate::mic::{DEVICE, Rig, Signal, input_id};
 use crate::show::*;
 use openlab_audio::{LtcSignal, LtcSpec};
 use openlab_core::protocol::{
-    ClientMessage, LogKind, Outcome, RuntimeChange, ServerMessage, TimecodeInputProblem,
+    ClientMessage, LogKind, Outcome, Request, RuntimeChange, ServerMessage, TimecodeInputProblem,
     TimecodeInputState, TimecodeInputStatus, Upsert,
 };
 use openlab_core::{
@@ -253,12 +253,13 @@ fn start_in_the_middle_on_start_rule() {
 
 /// Timecode jumps and runs backward: a jump forward starts what the on-start choice names at
 /// the new time; a jump back stops nothing and re-arms what lies after it, which starts again
-/// when the code reaches it again.
+/// when the code reaches it again (a cue still playing then is left playing).
 #[test]
 fn timecode_jumps_and_runs_backward() {
     let rate = TimecodeRate::Fps30Nd;
     let cues = vec![
-        timed(1, "1:00:00:00", 30.0),
+        // Ends at 4.8 s, before the code comes back to its frame at 5 s.
+        timed(1, "1:00:00:00", 3.8),
         timed(2, "1:00:10:00", 30.0),
         timed(3, "1:00:40:00", 30.0),
     ];
@@ -274,7 +275,7 @@ fn timecode_jumps_and_runs_backward() {
     assert_eq!(r.state(2), CueState::Running);
     let e = elapsed(&r.take_out(), &[2]);
     assert!(e[0] > 10.0 && e[0] < 12.0, "cue 2 at {}", e[0]);
-    // Back before cue 1: nothing stops; cue 1 starts again on its frame.
+    // Back before cue 1: nothing stops; cue 1, ended by then, starts again on its frame.
     run_secs(&mut r, 0.5);
     assert_eq!(r.state(1), CueState::Running);
     assert_eq!(r.state(2), CueState::Running, "no hidden stop");
@@ -434,6 +435,74 @@ fn a_damaged_ltc_stream_never_starts_a_cue_and_says_why() {
         assert!(
             seen[from.unwrap()..].iter().all(|s| s.problem == Some(why)),
             "{why:?}: {seen:?}"
+        );
+    }
+}
+
+/// Show Mode and the engine under stress: an unlockable LTC input (a steady level, noise)
+/// shows a warning and not a cue start. Once the input has delivered half a second of sound
+/// with no locked code the list says it is unreadable, whatever the input's callback size
+/// (most wakes then see nothing new), and it clears when code locks. Silence is no signal,
+/// not unreadable.
+#[test]
+fn an_unlockable_ltc_input_shows_a_warning_and_not_a_cue_start() {
+    let mut state = 0x9e37_79b9u32;
+    let noise: Vec<f32> = (0..SECOND)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 / u32::MAX as f32) * 0.6 - 0.3
+        })
+        .collect();
+    let steady = vec![0.25; SECOND as usize];
+    for callback in [BL as usize, 4096] {
+        for (what, head) in [("steady", &steady), ("noise", &noise)] {
+            let mut wave = head.clone();
+            wave.extend(ltc(TimecodeRate::Fps30Nd, "1:00:00:00", 2.0));
+            let mut r = ltc_rig(
+                vec![timed(2, "1:00:01:00", 30.0)],
+                ltc_sync(TimecodeFormat::Fps30Nd),
+                wave,
+            );
+            r.clock.insert(DEVICE.to_owned(), (0, callback));
+            run_secs(&mut r, 0.4);
+            let seen = statuses(&r.take_out());
+            assert!(
+                (seen.iter()).all(|s| s.problem != Some(TimecodeInputProblem::Unreadable)),
+                "{what} {callback}: not yet: {seen:?}"
+            );
+            run_secs(&mut r, 0.5);
+            assert!(fired(&r).is_empty(), "{what} {callback}");
+            let seen = statuses(&r.take_out());
+            assert_eq!(
+                seen.last().map(|s| (s.state, s.problem)),
+                Some((
+                    TimecodeInputState::Waiting,
+                    Some(TimecodeInputProblem::Unreadable)
+                )),
+                "{what} {callback}: {seen:?}"
+            );
+            // Code arrives: it locks, the cue on its frame starts and the warning clears.
+            run_secs(&mut r, 1.5);
+            assert_eq!(fired(&r), vec![id(2)], "{what} {callback}");
+            let last = statuses(&r.take_out()).pop().unwrap();
+            assert_eq!(last.state, TimecodeInputState::Running, "{what} {callback}");
+            assert_eq!(last.problem, None, "{what} {callback}");
+        }
+        let mut r = ltc_rig(three(), ltc_sync(TimecodeFormat::Fps30Nd), silence(2.0));
+        r.clock.insert(DEVICE.to_owned(), (0, callback));
+        run_secs(&mut r, 2.0);
+        let seen = statuses(&r.take_out());
+        assert!(
+            seen.iter().all(|s| s.state == TimecodeInputState::Waiting
+                && s.problem != Some(TimecodeInputProblem::Unreadable)),
+            "silence {callback}: {seen:?}"
+        );
+        assert_eq!(
+            seen.last().map(|s| s.problem),
+            Some(None),
+            "silence {callback}"
         );
     }
 }
@@ -642,7 +711,7 @@ fn set_a_timecode_trigger_on_a_cue() {
 }
 
 /// An edit while following: a trigger set while code runs counts from the next start (QLab 5
-/// manual p. 135); a change of the list's format starts the list over.
+/// manual p. 129); a change of the list's format starts the list over.
 #[test]
 fn an_edit_while_following_counts_from_the_next_start() {
     let rate = TimecodeRate::Fps30Nd;
@@ -791,9 +860,16 @@ fn play_mtc_in_and_see_the_cues_fire() {
     assert!(((e[0] - e[1]) - 2.0).abs() < block + 0.001, "{e:?}");
     assert!(((e[1] - e[2]) - 2.0).abs() < block + 0.001, "{e:?}");
 
-    // A full frame back before cue 2 re-arms it at once.
+    // A full frame back before cue 2 re-arms it at once: stopped by then, it starts again;
+    // cue 1, still playing, is left playing.
+    r.s.transport(openlab_core::protocol::TransportAction::Stop {
+        cue: id(2),
+        fade_out: None,
+    });
+    assert_eq!(r.state(2), CueState::Idle);
     play_mtc(&mut r, &midi, rate, "1:00:01:20", 1.0, true);
     assert_eq!(fired(&r), vec![id(1), id(2), id(3), id(2)]);
+    assert_eq!(r.state(1), CueState::Running);
 
     // 25 frames a second into a list at 30: followed at 30's labels, the rate shown.
     let (mut r, midi) = mtc_rig(three(), |ws| {
@@ -871,4 +947,114 @@ fn two_lists_two_sources() {
     let of = |list| seen.iter().rev().find(|s| s.list == list).map(|s| s.state);
     assert_eq!(of(list_id()), Some(TimecodeInputState::Waiting));
     assert_eq!(of(second), Some(TimecodeInputState::Running));
+}
+
+/// A mono 32-bit float WAV at the engine's rate (no resampling between file and output).
+fn wav_at_engine_rate(samples: &[f32]) -> std::path::PathBuf {
+    let path = wav(samples);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[24..28].copy_from_slice(&SR.to_le_bytes());
+    bytes[28..32].copy_from_slice(&(SR * 4).to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Code returns after a stop with the on-stop choice "do nothing": an Audio cue still playing
+/// plays on. It is not started again, which would be its second trigger (here Stop).
+#[test]
+fn a_playing_cue_whose_second_trigger_is_stop_plays_on_when_the_code_returns() {
+    let rate = TimecodeRate::Fps30Nd;
+    let path = wav_at_engine_rate(&dc(10 * SR as usize, 0.25));
+    let mut a = audio(1, &path, 0);
+    a.triggers.timecode = trigger("1:00:00:00");
+    a.second_trigger = openlab_core::SecondTrigger::Stop;
+    let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+    sync.on_stop = TimecodeStop::Nothing;
+    sync.freewheel = 0.25;
+    let mut wave = ltc(rate, "0:59:59:00", 2.0);
+    wave.extend(silence(1.0));
+    wave.extend(ltc(rate, "1:00:03:00", 1.0));
+    let mut r = ltc_rig(vec![a], sync, wave);
+    run_secs(&mut r, 2.8);
+    assert_eq!(r.state(1), CueState::Running);
+    assert!(
+        (statuses(&r.take_out()).iter()).any(|s| s.state == TimecodeInputState::Waiting),
+        "the code stopped"
+    );
+    run_secs(&mut r, 1.0);
+    assert_eq!(r.state(1), CueState::Running, "still playing");
+    assert_eq!(fired(&r), vec![id(1)], "not started again");
+}
+
+/// A client that connects (or asks for a snapshot) while nothing about a list changes still
+/// sees its status: here a list waiting on a source that is not there.
+#[test]
+fn a_client_connecting_later_sees_each_lists_timecode_status() {
+    let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+    sync.channel = 9;
+    let mut r = ltc_rig(three(), sync, silence(1.0));
+    run_secs(&mut r, 0.2);
+    let seen = statuses(&r.take_out());
+    assert_eq!(
+        seen.last().map(|s| (s.state, s.problem)),
+        Some((
+            TimecodeInputState::Waiting,
+            Some(TimecodeInputProblem::SourceMissing)
+        ))
+    );
+    run_secs(&mut r, 0.2);
+    assert!(statuses(&r.take_out()).is_empty(), "nothing changed");
+    let rid = r.s.request_id();
+    r.s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::Snapshot,
+    });
+    run_secs(&mut r, 0.05);
+    let seen = statuses(&r.take_out());
+    assert_eq!(
+        seen.iter()
+            .map(|s| (s.list, s.state, s.problem))
+            .collect::<Vec<_>>(),
+        vec![(
+            list_id(),
+            TimecodeInputState::Waiting,
+            Some(TimecodeInputProblem::SourceMissing)
+        )]
+    );
+}
+
+/// NFR-22 for an Audio cue: started by timecode at the wake that sees its frame, its sound
+/// lines up with the code to within a millisecond, whatever part of a wake the frame fell in.
+#[test]
+fn an_audio_cue_started_by_timecode_lines_up_with_the_code() {
+    let rate = TimecodeRate::Fps30Nd;
+    // A ramp: the value says how far into the file the output is.
+    let scale = f64::from(1u32 << 18);
+    let ramp: Vec<f32> = (0..4 * SR).map(|k| (f64::from(k) / scale) as f32).collect();
+    let path = wav_at_engine_rate(&ramp);
+    let mut a = audio(1, &path, 0);
+    a.triggers.timecode = trigger("1:00:00:00");
+    // 67 frames on: 107 200 samples, not a whole number of blocks.
+    let mut b = audio(2, &path, 1);
+    b.triggers.timecode = trigger("1:00:02:07");
+    let wave = ltc(rate, "0:59:59:00", 5.0);
+    let mut r = ltc_rig(vec![a, b], ltc_sync(TimecodeFormat::Fps30Nd), wave);
+    run_secs(&mut r, 4.5);
+    assert_eq!(fired(&r), vec![id(1), id(2)]);
+    // Where each output's ramp would be zero: the output sample its file's top lines up with.
+    let all = r.s.audio();
+    let width = all.len() / usize::try_from(r.s.rendered()).unwrap();
+    let top = |ch: usize| {
+        let at = |t: usize| f64::from(all[t * width + ch]);
+        let (t1, t2) = (all.len() / width - SR as usize / 2, all.len() / width - 1);
+        let slope = (at(t2) - at(t1)) / (t2 - t1) as f64;
+        assert!(slope > 0.0, "output {ch} plays the ramp");
+        t1 as f64 - at(t1) / slope
+    };
+    let apart = top(1) - top(0);
+    let want = 67.0 * f64::from(SR) / 30.0;
+    assert!(
+        (apart - want).abs() <= f64::from(SR) / 1000.0,
+        "{apart} samples apart, the code {want}"
+    );
 }

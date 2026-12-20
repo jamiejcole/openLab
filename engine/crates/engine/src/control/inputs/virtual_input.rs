@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use openlab_audio::{
-    DeviceError, DeviceInfo, HostError, InputHost, InputReporter, MicAccess, OpenErrorKind,
+    DeviceError, DeviceInfo, HostError, InputHost, InputReporter, LTC_LEVEL, LtcSignal, MicAccess,
+    OpenErrorKind,
 };
 
 use super::{InputLayer, Opened, Survey};
@@ -33,8 +34,12 @@ struct State {
     /// Devices whose open stream [`VirtualInputs::feed`] fills with a steady level (plugged
     /// through the protocol's `input_plug`).
     fed: BTreeMap<String, f32>,
-    /// A block [`VirtualInputs::feed`] reuses.
+    /// Channels (device, 1-based input) of fed devices that carry LTC instead of the level,
+    /// and the gain that brings its peak to the level asked.
+    ltc: BTreeMap<(String, u16), (LtcSignal, f32)>,
+    /// Blocks [`VirtualInputs::feed`] reuses: the device's, and one channel's code.
     scratch: Vec<f32>,
+    code: Vec<f32>,
     /// Devices the next surveys leave out though they stay plugged, and for how many surveys.
     hidden: BTreeMap<String, u32>,
     /// The next surveys fail to read the list.
@@ -138,12 +143,36 @@ impl VirtualInputs {
         self.unplug(name);
         self.with(|s| {
             s.fed.remove(name);
+            s.ltc.retain(|(n, _), _| n != name);
         });
     }
 
+    /// Input `channel` (1-based) of `name`, a device plugged by [`Self::plug_fed`], carries
+    /// `ltc` (its signal and peak level) in place of the level from the next [`Self::feed`];
+    /// `None`: the level again. `false` (nothing changed) if no such device or channel.
+    pub fn feed_ltc(&self, name: &str, channel: u16, ltc: Option<(LtcSignal, f32)>) -> bool {
+        self.with(|s| {
+            let plugged = s.devices.iter().any(|(n, c)| n == name && channel <= *c);
+            if !plugged || !s.fed.contains_key(name) || channel == 0 {
+                return false;
+            }
+            let key = (name.to_owned(), channel);
+            match ltc {
+                Some((signal, level)) => {
+                    s.ltc.insert(key, (signal, level / LTC_LEVEL));
+                }
+                None => {
+                    s.ltc.remove(&key);
+                }
+            }
+            true
+        })
+    }
+
     /// Runs the input callback of every open device plugged by [`Self::plug_fed`] once with
-    /// `frames` frames of its level, as such a device would deliver them during that much
-    /// device time.
+    /// `frames` frames of its level (or its channels' LTC), as such a device would deliver them
+    /// during that much device time. LTC moves on with device time whether or not its device
+    /// is open.
     pub fn feed(&self, frames: usize) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let s = &mut *guard;
@@ -152,13 +181,27 @@ impl VirtualInputs {
             let Some(channels) = s.devices.iter().find(|(n, _)| *n == name).map(|(_, c)| *c) else {
                 continue;
             };
-            let Some((host, _)) = s.open.get_mut(&name) else {
-                continue;
-            };
+            let width = usize::from(channels);
             s.scratch.clear();
-            s.scratch
-                .resize(frames.saturating_mul(usize::from(channels)), level);
-            host.write(&s.scratch);
+            s.scratch.resize(frames.saturating_mul(width), level);
+            for ((device, channel), (signal, gain)) in &mut s.ltc {
+                if *device != name {
+                    continue;
+                }
+                s.code.clear();
+                s.code.resize(frames, 0.0);
+                let n = signal.read(&mut s.code);
+                let at = usize::from(*channel).saturating_sub(1);
+                let frames_out = s.scratch.chunks_exact_mut(width);
+                for (frame, code) in frames_out.zip(s.code.iter().take(n)) {
+                    if let Some(x) = frame.get_mut(at) {
+                        *x = code * *gain;
+                    }
+                }
+            }
+            if let Some((host, _)) = s.open.get_mut(&name) {
+                host.write(&s.scratch);
+            }
         }
     }
 

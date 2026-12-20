@@ -955,6 +955,8 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 /// - Targets (and a Target cue's new target) inside the copied set follow to the copies; other
 ///   targets are kept if the cue exists in `workspace` and cleared if not.
 /// - Numbers already used in `workspace` (or earlier in the copy) are cleared.
+/// - A copy's timecode trigger is off with a start of 0:00:00:00, as a new cue's (CUE-09): two
+///   cues on one frame would start together.
 /// - An Audio cue's patch, a Mic cue's patches or a Network cue's destination missing from
 ///   `workspace` becomes the workspace's first one, if it has any. A Network cue with no patch
 ///   (the nil id) keeps none, as a Mic or Video cue with none does.
@@ -1001,6 +1003,7 @@ pub fn prepare_paste(
         {
             cue.number = None;
         }
+        cue.triggers.timecode = crate::TimecodeTrigger::default();
         if let Some(target) = cue.kind.target() {
             let kept = renamed
                 .get(&target)

@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 73,
+  "request": {
+    "type": "input_ltc",
+    "name": "USB Interface",
+    "channel": 2
+  }
+}

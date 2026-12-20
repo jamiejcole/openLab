@@ -1766,6 +1766,7 @@ impl DocCx<'_> {
     fn resend_snapshot_with(&mut self, prebuilt: Option<(u64, Workspace)>) {
         self.doc.last_loaded.clear();
         self.doc.last_patch_levels.clear();
+        self.doc.timecode_in.resend();
         let (workspace, spare) = match prebuilt {
             Some((at, ws)) if at == self.doc.model.edits() => (Some(ws), None),
             other => (None, other.map(|(_, ws)| ws)),
