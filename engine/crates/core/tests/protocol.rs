@@ -1197,24 +1197,6 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
                 cues: vec![sample_cue()],
                 source_dir: None,
-                keep_timecode: false,
-            }),
-            coalesce: None,
-        }),
-    );
-    add(
-        "command_paste_clipboard_moved",
-        client(ClientMessage::Command {
-            id: rid(5),
-            command: Box::new(Command::PasteClipboard {
-                at: Position {
-                    list: list(),
-                    parent: Some(cue_id(10)),
-                    index: 2,
-                },
-                cues: vec![sample_cue()],
-                source_dir: None,
-                keep_timecode: true,
             }),
             coalesce: None,
         }),
@@ -1231,7 +1213,6 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
                 cues: vec![sample_cue()],
                 source_dir: Some("/Volumes/Show A".to_owned()),
-                keep_timecode: false,
             }),
             coalesce: None,
         }),

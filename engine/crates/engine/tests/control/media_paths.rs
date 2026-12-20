@@ -255,19 +255,23 @@ fn clipboard() -> Vec<openlab_core::Cue> {
 
 #[test]
 fn raw_paste_gives_fresh_ids_follows_targets_and_repairs_what_the_show_lacks() {
-    let mut s = show(workspace(vec![audio(1, Path::new("/x.wav"), 0)])); // number "1" is in use
+    // Number "1" is in use; the clipboard's cues are still in the show, so the paste copies them.
+    let mut s = show(workspace(vec![
+        audio(1, Path::new("/x.wav"), 0),
+        cue(500, CueKind::Memo),
+        cue(501, CueKind::Memo),
+    ]));
     ok(&send(
         &mut s,
         Command::PasteClipboard {
             at: at(1),
             cues: clipboard(),
             source_dir: None,
-            keep_timecode: false,
         },
     ));
     let ws = s.control().workspace();
     let cues = &ws.cue_lists[0].cues;
-    assert_eq!(cues.len(), 3);
+    assert_eq!(cues.len(), 5);
     let (a, f) = (&cues[1], &cues[2]);
     assert_ne!(a.id, id(500));
     assert_ne!(f.id, id(501));
@@ -280,7 +284,7 @@ fn raw_paste_gives_fresh_ids_follows_targets_and_repairs_what_the_show_lacks() {
     // One undo step removes both.
     let undo_id = s.request_id();
     ok(&s.send(ClientMessage::Undo { id: undo_id }));
-    assert_eq!(s.control().workspace().cue_lists[0].cues.len(), 1);
+    assert_eq!(s.control().workspace().cue_lists[0].cues.len(), 3);
 }
 
 #[test]
@@ -293,7 +297,6 @@ fn pasting_the_same_clipboard_twice_never_repeats_an_id() {
                 at: at(0),
                 cues: clipboard(),
                 source_dir: None,
-                keep_timecode: false,
             },
         ));
     }
@@ -315,7 +318,6 @@ fn raw_paste_stores_absolute_media_inside_the_show_folder_relative() {
             at: at(0),
             cues: vec![audio(500, &inside, 0)],
             source_dir: None,
-            keep_timecode: false,
         },
     ));
     let pasted = &s.control().workspace().cue_lists[0].cues[0];
@@ -344,7 +346,6 @@ fn a_clipboard_nested_too_deep_is_refused_and_changes_nothing() {
             at: at(0),
             cues: vec![deepest],
             source_dir: None,
-            keep_timecode: false,
         },
     );
     assert_eq!(error_code(&replies), ErrorCode::CommandRefused);
@@ -359,7 +360,6 @@ fn a_paste_clipboard_that_reaches_apply_unprepared_is_refused_not_a_panic() {
             at: at(0),
             cues: clipboard(),
             source_dir: None,
-            keep_timecode: false,
         })
         .unwrap_err();
     assert!(matches!(error, openlab_core::CommandError::NotPrepared));
@@ -380,7 +380,6 @@ fn paste_media(s: &mut OfflineShow, media: &str, source_dir: Option<&Path>) {
             at: at(0),
             cues: vec![c],
             source_dir: source_dir.map(portable),
-            keep_timecode: false,
         },
     ));
 }
@@ -450,12 +449,12 @@ fn a_hostile_source_folder_is_ignored_not_trusted() {
     assert_eq!(first_media(&s), "/x.wav");
 }
 
-/// The request an app sends for the first paste after a Cut carries `keep_timecode`: the cue
-/// keeps its timecode trigger; the same clipboard pasted again, sent without it, does not.
+/// What an app sends for Cut then Paste is just the clipboard: the engine moves the cue (same id,
+/// timecode trigger kept) when it is gone from the show, and copies it (trigger off) when it is
+/// there, so a second paste, a Copy, and a Cut that was Undone before the paste all copy.
 #[test]
-fn a_paste_of_a_cut_keeps_the_timecode_trigger_and_the_next_paste_does_not() {
+fn a_paste_of_a_cut_cue_keeps_its_timecode_trigger_only_while_the_cue_is_gone() {
     use openlab_core::{TimecodeTrigger, TriggerTimeFormat};
-    let mut s = show(workspace(vec![]));
     let set = TimecodeTrigger {
         enabled: true,
         format: TriggerTimeFormat::RealTime,
@@ -466,17 +465,44 @@ fn a_paste_of_a_cut_keeps_the_timecode_trigger_and_the_next_paste_does_not() {
     };
     let mut cut = cue(1, CueKind::Memo);
     cut.triggers.timecode = set;
-    let cues = serde_json::to_string(&[cut]).unwrap();
-    for (index, flag) in [(0, r#","keep_timecode":true"#), (1, "")] {
-        let json = format!(
-            r#"{{"type":"command","id":{},"command":{{"type":"paste_clipboard","at":{{"list":"{}","parent":null,"index":{index}}},"cues":{cues}{flag}}}}}"#,
-            s.request_id().0,
-            list_id().0
-        );
-        ok(&s.send(openlab_core::protocol::decode_client(&json).unwrap()));
-    }
-    let pasted = &s.control().workspace().cue_lists[0].cues;
-    assert_eq!(pasted.len(), 2);
-    assert_eq!(pasted[0].triggers.timecode, set);
-    assert_eq!(pasted[1].triggers.timecode, TimecodeTrigger::default());
+    let mut s = show(workspace(vec![cut.clone()]));
+    let triggered = |s: &OfflineShow| {
+        let mut n = 0;
+        for c in &s.control().workspace().cue_lists[0].cues {
+            n += usize::from(c.triggers.timecode.enabled);
+        }
+        n
+    };
+    let paste = |s: &mut OfflineShow| {
+        ok(&send(
+            s,
+            Command::PasteClipboard {
+                at: at(0),
+                cues: vec![cut.clone()],
+                source_dir: None,
+            },
+        ));
+    };
+    // Cut (delete), Undo, Paste: the cue is back, so the paste is a copy.
+    ok(&send(&mut s, Command::RemoveCue { id: id(1) }));
+    let undo = s.request_id();
+    ok(&s.send(ClientMessage::Undo { id: undo }));
+    paste(&mut s);
+    assert_eq!(s.control().workspace().cue_lists[0].cues.len(), 2);
+    assert_eq!(triggered(&s), 1);
+    // Cut again (both cues go), Paste moves one, a second Paste is a copy.
+    ok(&send(&mut s, Command::RemoveCue { id: id(1) }));
+    let copy = s.control().workspace().cue_lists[0].cues[0].id;
+    ok(&send(&mut s, Command::RemoveCue { id: copy }));
+    paste(&mut s);
+    assert_eq!(triggered(&s), 1);
+    paste(&mut s);
+    assert_eq!(s.control().workspace().cue_lists[0].cues.len(), 2);
+    assert_eq!(triggered(&s), 1);
+    assert_eq!(
+        s.control().workspace().cue_lists[0].cues[0]
+            .triggers
+            .timecode,
+        TimecodeTrigger::default()
+    );
 }

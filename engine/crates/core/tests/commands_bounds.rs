@@ -120,7 +120,6 @@ fn an_oversize_network_message_is_refused_on_every_path_that_makes_one() {
                 at: at_end(),
                 cues: vec![new.clone()],
                 source_dir: None,
-                keep_timecode: false,
             },
         );
         // Inside a pasted group too.
@@ -182,7 +181,6 @@ fn an_oversize_name_or_notes_is_refused_on_every_path() {
                 at: at_end(),
                 cues: vec![new.clone()],
                 source_dir: None,
-                keep_timecode: false,
             },
         ] {
             assert_refused(&w, command);
@@ -277,7 +275,6 @@ fn bad_styled_parts_of_notes_are_refused_on_every_path() {
                 at: at_end(),
                 cues: vec![noted.clone()],
                 source_dir: None,
-                keep_timecode: false,
             },
             Command::SetCueProperty {
                 id: cue_id(1),
@@ -457,7 +454,6 @@ fn a_trim_or_slice_under_50_ms_is_refused_on_every_path_and_50_ms_is_accepted() 
                 at: at_end(),
                 cues: vec![bad.clone()],
                 source_dir: None,
-                keep_timecode: false,
             },
             Command::SetCueProperty {
                 id: cue_id(1),
@@ -524,7 +520,6 @@ fn more_slice_markers_than_the_audio_engine_plays_are_refused_on_every_path() {
             at: at_end(),
             cues: vec![bad.clone()],
             source_dir: None,
-            keep_timecode: false,
         },
         Command::SetCueProperty {
             id: cue_id(1),
@@ -597,7 +592,6 @@ fn cue_levels_reach_128_outputs_and_no_more_on_every_path_that_makes_a_cue() {
             at: at_end(),
             cues: vec![wide.clone()],
             source_dir: None,
-            keep_timecode: false,
         },
     ] {
         let mut work = w.clone();
@@ -630,7 +624,6 @@ fn cue_levels_reach_128_outputs_and_no_more_on_every_path_that_makes_a_cue() {
             at: at_end(),
             cues: vec![over.clone()],
             source_dir: None,
-            keep_timecode: false,
         },
         Command::SetCueProperty {
             id: cue_id(1),

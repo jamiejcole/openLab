@@ -222,10 +222,6 @@ pub enum Command {
         /// the files still play when pasted into a show in another folder (ED-05, WS-03).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_dir: Option<String>,
-        /// The clipboard came from a Cut and this is its first paste: the cues are moved, so
-        /// they keep their timecode triggers. Every other paste is a copy (see [`prepare_paste`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        keep_timecode: bool,
     },
     /// Removes a cue and its children.
     RemoveCue {
@@ -959,8 +955,13 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 /// - Targets (and a Target cue's new target) inside the copied set follow to the copies; other
 ///   targets are kept if the cue exists in `workspace` and cleared if not.
 /// - Numbers already used in `workspace` (or earlier in the copy) are cleared.
-/// - A copy's timecode trigger is off with a start of 0:00:00:00, as a new cue's (CUE-09): two
-///   cues on one frame would start together. [`prepare_paste_with`] keeps it for a moved cue.
+/// - A cue whose id is not in `workspace` (and not earlier in the copy) keeps it: it was cut
+///   and is gone, so pasting it moves it, with its timecode trigger. Every other cue gets a
+///   fresh id (the original is still there, or a copy of it already was pasted) and its
+///   timecode trigger is off with a start of 0:00:00:00, as a new cue's (CUE-09): two cues on
+///   one frame would start together. Reusing the id makes the next paste of the same clipboard
+///   see the cue present, so it is a copy; undoing the paste removes the cue, so a paste after
+///   the undo moves it again.
 /// - An Audio cue's patch, a Mic cue's patches or a Network cue's destination missing from
 ///   `workspace` becomes the workspace's first one, if it has any. A Network cue with no patch
 ///   (the nil id) keeps none, as a Mic or Video cue with none does.
@@ -969,30 +970,11 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 pub fn prepare_paste(
     workspace: &Workspace,
     clipboard: &[Cue],
-    new_id: impl FnMut() -> CueId,
-) -> Result<Vec<Cue>, CommandError> {
-    prepare_paste_with(workspace, clipboard, false, new_id)
-}
-
-/// [`prepare_paste`], where `keep_timecode` leaves the cues' timecode triggers as copied: the
-/// paste of a Cut moves the cues, it does not duplicate them.
-pub fn prepare_paste_with(
-    workspace: &Workspace,
-    clipboard: &[Cue],
-    keep_timecode: bool,
     mut new_id: impl FnMut() -> CueId,
 ) -> Result<Vec<Cue>, CommandError> {
     if height(clipboard, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
         return Err(CommandError::NestingTooDeep);
     }
-    let mut cues = clipboard.to_vec();
-    let mut renamed = HashMap::new();
-    walk_mut(&mut cues, &mut |cue| {
-        let fresh = new_id();
-        renamed.insert(cue.id, fresh);
-        cue.id = fresh;
-    });
-
     let mut existing = HashSet::new();
     let mut used_numbers = HashSet::new();
     for list in &workspace.cue_lists {
@@ -1003,6 +985,21 @@ pub fn prepare_paste_with(
             }
         });
     }
+    let mut cues = clipboard.to_vec();
+    let mut renamed = HashMap::new();
+    // Ids a moved cue keeps; `taken` also holds them, so a clipboard that repeats an id moves one.
+    let mut moved = HashSet::new();
+    let mut taken = existing.clone();
+    walk_mut(&mut cues, &mut |cue| {
+        let id = if taken.insert(cue.id) {
+            moved.insert(cue.id);
+            cue.id
+        } else {
+            new_id()
+        };
+        renamed.insert(cue.id, id);
+        cue.id = id;
+    });
     let patches: HashSet<PatchId> = workspace.patches.iter().map(|p| p.id).collect();
     let network_patches: HashSet<NetworkPatchId> =
         workspace.network_patches.iter().map(|p| p.id).collect();
@@ -1018,7 +1015,7 @@ pub fn prepare_paste_with(
         {
             cue.number = None;
         }
-        if !keep_timecode {
+        if !moved.contains(&cue.id) {
             cue.triggers.timecode = crate::TimecodeTrigger::default();
         }
         if let Some(target) = cue.kind.target() {

@@ -4623,7 +4623,6 @@ fn a_paste_that_would_make_the_snapshot_too_large_is_refused_whole() {
             },
             cues: clipboard.clone(),
             source_dir: None,
-            keep_timecode: false,
         };
         if let Err(e) = command_result(&mut r.s, paste, None) {
             assert_eq!(r.s.control().workspace().cues().count(), before);

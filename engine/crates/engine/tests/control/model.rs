@@ -310,7 +310,6 @@ fn a_paste_reaches_the_cue_engine_without_a_signal() {
                 },
                 cues: vec![cue(500, CueKind::Start { target: None })],
                 source_dir: None,
-                keep_timecode: false,
             },
         );
     });
