@@ -136,7 +136,8 @@ Not implemented: level properties, time properties beyond pre-wait, post-wait an
 
 ### Patterns
 The cue-number part of `/cue/{number}/{verb}` is a pattern when it has `*`, `?`, `[...]` or `{a,b}`: `*` any run (also none), `?` one char, `[abc]`/`[a-c]` one of, `[!a-c]` none of, `{a,b}` one alternative (not nested). It is matched against every cue number in every list and inside groups, in workspace order (list, then cues, a group before its children), and acts on or answers for **every match**.
-- A read answers once per match, with the matched cue's own address in the JSON (`/workspace/{ID}/cue/3/name`, or `/cue_id/{ID}/name` for a numberless cue); the OSC reply address is `/reply/` plus the address asked. A pattern also matches cue lists by their number (`*` matches a list with none): a list answers `name`, `number` (`""` when it has none) and `uniqueID`, and a cart its grid, at its number's address (its `cue_id` one when it has none), and is skipped by other properties and by actions. A match lacking the property gets its own `error`.
+- A read answers once per match, with the matched cue's own address in the JSON (`/workspace/{ID}/cue/3/name`, or `/cue_id/{ID}/name` for a numberless cue); the OSC reply address is `/reply/` plus the address asked.
+- A pattern also matches cue lists by their number (`*` matches a list with none): a list answers `name`, `number` (`""` when it has none) and `uniqueID`, and a cart its grid, at its number's address (its `cue_id` one when it has none), and is skipped by other properties and by actions. A match lacking the property gets its own `error`.
 - An action is sent per matched cue, in order. A write reaches every match. A wrong argument is an `error` per match.
 - No match, or an invalid pattern (unclosed `[`/`{`, nested `{`, stray `]`/`}`, over 64 alternatives): one `error`.
 - Pattern characters elsewhere are not expanded: the address is unknown (`error`).
