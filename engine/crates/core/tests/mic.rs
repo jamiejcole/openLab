@@ -292,7 +292,10 @@ fn mic_saves_and_loads_and_bad_values_load_repaired() {
     assert_eq!(mic_of(&loaded.workspace).2, MAX_INPUT_CHANNEL);
     assert_eq!(mic_of(&loaded.workspace).4, 0.0);
     let again = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
-    assert_eq!(again.workspace, loaded.workspace, "what loads repaired saves as it is");
+    assert_eq!(
+        again.workspace, loaded.workspace,
+        "what loads repaired saves as it is"
+    );
     // The show-file fuzzer's seed of the same: it loads repaired and saves as it loaded.
     let seed = load_show(include_str!("../../../fuzz/seeds/mic-out-of-range.openlab")).unwrap();
     assert!(seed.warnings.len() >= 4, "{:?}", seed.warnings);
