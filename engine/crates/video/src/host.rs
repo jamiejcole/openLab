@@ -2082,7 +2082,10 @@ impl<P: Platform> Host<P> {
                 if version != LINK_VERSION {
                     return Flow::Quit;
                 }
-                self.displays_changed(out);
+                // Listed even when empty: the engine places new workspaces' Output 1 when the
+                // first list comes, so a machine with no display says so now, not when a
+                // projector is first plugged in.
+                self.read_displays(true, out);
             }
             ToStage::Stages { mut stages, routes } => {
                 self.meshes = warp_meshes(&mut stages, out);
@@ -2298,6 +2301,11 @@ impl<P: Platform> Host<P> {
     /// Reads the displays again and puts every stage where it now belongs (a display came or
     /// went, or its size changed).
     pub fn displays_changed(&mut self, out: &mut Vec<FromStage>) {
+        self.read_displays(false, out);
+    }
+
+    /// As [`Host::displays_changed`]; `always` sends the list even when it has not changed.
+    fn read_displays(&mut self, always: bool, out: &mut Vec<FromStage>) {
         let mut displays = self.platform.displays();
         displays.truncate(openlab_core::stage_link::MAX_DISPLAYS);
         // The main display is the one with the menu bar, else the first listed.
@@ -2310,7 +2318,7 @@ impl<P: Platform> Host<P> {
         }
         // The system's displays changed: one starved of drawables is tried again at once.
         self.starved.clear();
-        if displays != self.displays {
+        if always || displays != self.displays {
             self.displays = displays.clone();
             out.push(FromStage::Displays { displays });
         }
@@ -5285,6 +5293,31 @@ pub(crate) mod tests {
             )]
         );
         assert!(!h.platform.shown.contains_key("D1"));
+    }
+
+    /// A machine with no display still lists its displays right after `hello`: the engine's
+    /// new workspaces wait for that list, and must not wait until a projector is plugged in.
+    #[test]
+    fn an_empty_display_list_follows_hello() {
+        let mut h = host(&[]);
+        let mut out = Vec::new();
+        h.handle(
+            ToStage::Hello {
+                version: LINK_VERSION,
+            },
+            &mut out,
+        );
+        assert!(matches!(out[0], FromStage::Hello { .. }), "{out:?}");
+        assert_eq!(
+            out[1],
+            FromStage::Displays {
+                displays: Vec::new()
+            }
+        );
+        // Only a change is listed after that.
+        out.clear();
+        h.displays_changed(&mut out);
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]
