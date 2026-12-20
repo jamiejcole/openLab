@@ -150,7 +150,9 @@ extension TimecodeTriggerSpec {
         }
         let f = min(fraction, rate.nominal - 1)
         let mark = rate.isDropFrame ? ";" : ":"
-        func label(_ frames: Int) -> String { String(format: "%d:%02d:%02d%@%02d", hours, minutes, seconds, mark, frames) }
+        func label(_ frames: Int) -> String {
+            String(format: "%d:%02d:%02d%@%02d", hours, minutes, seconds, mark, frames)
+        }
         return rate.index(of: label(f)) ?? rate.index(of: label(2)) ?? rate.maxFrame
     }
 }
@@ -200,13 +202,19 @@ extension InspectorViewController {
             guard settings.follows, status?.state == .running || status?.state == .freewheel,
                 let frame = status?.frame
             else {
-                showRefusal(String(format: loc(settings.follows ? "timecodeTrigger.noCode" : "timecodeTrigger.notSynced"), list.name))
+                showRefusal(
+                    String(
+                        format: loc(settings.follows ? "timecodeTrigger.noCode" : "timecodeTrigger.notSynced"),
+                        list.name))
                 return render()
             }
-            if let c = InspectorEdit.setTimecodeTrigger(cue, { t in
-                t.enabled = true
-                t.take(frame: Int(frame), format: settings.format)
-            }) {
+            if let c = InspectorEdit.setTimecodeTrigger(
+                cue,
+                { t in
+                    t.enabled = true
+                    t.take(frame: Int(frame), format: settings.format)
+                })
+            {
                 commands.append(c)
             }
         }

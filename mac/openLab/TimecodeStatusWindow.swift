@@ -86,12 +86,14 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
         if reloadIn {
             incomingTable.reloadData()
         } else if !changedIn.isEmpty {
-            incomingTable.reloadData(forRowIndexes: changedIn, columnIndexes: IndexSet(0..<incomingTable.numberOfColumns))
+            incomingTable.reloadData(
+                forRowIndexes: changedIn, columnIndexes: IndexSet(0..<incomingTable.numberOfColumns))
         }
         if reloadOut {
             outgoingTable.reloadData()
         } else if !changedOut.isEmpty {
-            outgoingTable.reloadData(forRowIndexes: changedOut, columnIndexes: IndexSet(0..<outgoingTable.numberOfColumns))
+            outgoingTable.reloadData(
+                forRowIndexes: changedOut, columnIndexes: IndexSet(0..<outgoingTable.numberOfColumns))
         }
         showIncomingButton.isEnabled = !incoming.isEmpty
         showOutgoingButton.isEnabled = !outgoing.isEmpty

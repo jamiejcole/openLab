@@ -368,7 +368,9 @@ extension VideoCueTests {
 /// read and written as the engine has them.
 final class TimecodeInputSpecTests: XCTestCase {
     /// What the field shows after `text` is typed, or nil when it is refused.
-    private func shown(_ text: String, realTime: Bool, format: TimecodeSyncSettings.Format, as shown: TimecodeSyncSettings.Format) -> String? {
+    private func shown(
+        _ text: String, realTime: Bool, format: TimecodeSyncSettings.Format, as shown: TimecodeSyncSettings.Format
+    ) -> String? {
         guard let p = TimecodeTriggerSpec.parse(text, realTime: realTime, format: format) else { return nil }
         var spec = TimecodeTriggerSpec()
         spec.realTime = realTime
@@ -396,7 +398,8 @@ final class TimecodeInputSpecTests: XCTestCase {
         for bad in ["23:59:59.999", "1:60:00.5", "1:00:00.", "1:00:00.5x", "1:00:00:00.5", "1:00:00.-5"] {
             XCTAssertNil(TimecodeTriggerSpec.parse(bad, realTime: true, format: f), bad)
         }
-        XCTAssertEqual(shown("1:00:00.05", realTime: false, format: f, as: f), "1:00:00:05", "frames: a point separates")
+        XCTAssertEqual(
+            shown("1:00:00.05", realTime: false, format: f, as: f), "1:00:00:05", "frames: a point separates")
         XCTAssertEqual(
             shown("1:00:00:00", realTime: false, format: .fps30df, as: .fps30df), "1:00:00;00",
             "drop frame shows a semicolon")
@@ -545,7 +548,9 @@ extension MidiTests {
         await soon("half a second past") { self.timecodeTrigger(id).fraction == 50 }
         XCTAssertEqual(timecodeRow.field.stringValue, "1:00:00.50")
         try type("1:00:05.00", in: timecodeRow.field)
-        await soon("back to 1:00:05") { self.timecodeTrigger(id).seconds == 5 && self.timecodeTrigger(id).fraction == 0 }
+        await soon("back to 1:00:05") {
+            self.timecodeTrigger(id).seconds == 5 && self.timecodeTrigger(id).fraction == 0
+        }
         let path = engine.folder.appendingPathComponent("tc-trigger-\(UUID().uuidString).openlab").path
         guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
         _ = await app.session.close(doc: doc, discardChanges: true)
@@ -623,7 +628,9 @@ extension MidiTests {
         choose(listPane.onStartPopup, loc("timecode.onStart.do_not_start"))
         _ = wc.inspector.renderCueList()
         choose(listPane.onStopPopup, loc("timecode.onStop.nothing"))
-        await soon("both changes kept") { self.listTimecode().onStart == .doNotStart && self.listTimecode().onStop == .nothing }
+        await soon("both changes kept") {
+            self.listTimecode().onStart == .doNotStart && self.listTimecode().onStop == .nothing
+        }
         try await play(0.3)
         XCTAssertEqual(listTimecode().onStart, .doNotStart, "the second did not send the first's field back")
         XCTAssertEqual(listPane.onStartPopup.titleOfSelectedItem, loc("timecode.onStart.do_not_start"))
@@ -644,7 +651,9 @@ extension MidiTests {
         await soon("cue 1 starts") { self.running(one) }
         XCTAssertEqual(status(one), loc("cue.state.running"), "drawn playing in the list")
         XCTAssertFalse(running(two) || running(three))
-        await soon("in sync, the code shown") { self.listPane.stateLabel.stringValue.hasPrefix(loc("timecode.state.running")) }
+        await soon("in sync, the code shown") {
+            self.listPane.stateLabel.stringValue.hasPrefix(loc("timecode.state.running"))
+        }
         XCTAssertTrue(listPane.stateLabel.stringValue.contains("1:00:00"), listPane.stateLabel.stringValue)
         XCTAssertTrue(listPane.mismatchLabel.isHiddenOrHasHiddenAncestor)
         try await mtc("TC In", from: "1:00:09:20", seconds: 0.8)
@@ -696,21 +705,27 @@ extension MidiTests {
         await show(id, tab: "triggers")
         timecodeRow.captureButton.performClick(nil)
         XCTAssertEqual(
-            wc.inspector.messageLabel.stringValue, String(format: loc("timecodeTrigger.notSynced"), store.model?.cueLists.first?.name ?? ""))
+            wc.inspector.messageLabel.stringValue,
+            String(format: loc("timecodeTrigger.notSynced"), store.model?.cueLists.first?.name ?? ""))
         XCTAssertFalse(timecodeTrigger(id).enabled, "nothing changes")
         await syncToMtc("TC In")
         wc.inspector.leaveCueList()  // as a press in the cue list does
         await show(id, tab: "triggers")
         timecodeRow.captureButton.performClick(nil)
         XCTAssertEqual(
-            wc.inspector.messageLabel.stringValue, String(format: loc("timecodeTrigger.noCode"), store.model?.cueLists.first?.name ?? ""))
+            wc.inspector.messageLabel.stringValue,
+            String(format: loc("timecodeTrigger.noCode"), store.model?.cueLists.first?.name ?? ""))
         XCTAssertEqual(timecodeRow.field.stringValue, "0:00:00:00")
         try await mtc("TC In", from: "1:00:30:00", seconds: 1)
         await soon("running") { self.store.timecodeInputs[self.shownList]?.state == .running }
         let frame = try XCTUnwrap(store.timecodeInputs[shownList]?.frame)
         timecodeRow.captureButton.performClick(nil)
-        await soon("captured") { self.timecodeTrigger(id).enabled && self.timecodeTrigger(id).frame(.fps30nd) == Int(frame) }
-        await soon("the field shows it") { self.timecodeRow.field.stringValue == TimecodeRate.fps30nd.label(of: Int(frame)) }
+        await soon("captured") {
+            self.timecodeTrigger(id).enabled && self.timecodeTrigger(id).frame(.fps30nd) == Int(frame)
+        }
+        await soon("the field shows it") {
+            self.timecodeRow.field.stringValue == TimecodeRate.fps30nd.label(of: Int(frame))
+        }
         XCTAssertEqual(timecodeRow.check.state, .on)
     }
 
@@ -760,12 +775,15 @@ extension MidiTests {
         nameCell.layoutSubtreeIfNeeded()
         let tail = nameCell.firstTail.convert(nameCell.firstTail.bounds, to: nameCell)
         XCTAssertTrue(nameCell.firstTail.stringValue.hasPrefix(" – "), nameCell.firstTail.stringValue)
-        XCTAssertGreaterThanOrEqual(tail.width, nameCell.firstTail.intrinsicContentSize.width - 0.5, "the workspace whole")
+        XCTAssertGreaterThanOrEqual(
+            tail.width, nameCell.firstTail.intrinsicContentSize.width - 0.5, "the workspace whole")
         XCTAssertLessThanOrEqual(tail.maxX, nameCell.bounds.maxX + 0.5, "inside its column")
         let sender = try await add(.timecode)
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "timecode")
         try type("1", in: wc.inspector.timecodePanel.channelField)
-        await soon("the Timecode cue can play") { self.store.model?.cue(sender)?.raw["kind"]?["channel"]?.doubleValue == 1 }
+        await soon("the Timecode cue can play") {
+            self.store.model?.cue(sender)?.raw["kind"]?["channel"]?.doubleValue == 1
+        }
         wc.cueList.selectAsUser([sender])
         await soon("standing by on it") { self.playhead == sender }
         try await go()
@@ -839,7 +857,9 @@ extension MidiTests {
         await soon("cue 1 runs") { self.running(one) }
         listPane.syncCheck.performClick(nil)
         XCTAssertTrue(listTimecode().sync, "Show Mode blocks the edit")
-        var junk: [[UInt8]] = [[0xF0, 0x7F, 0x7F, 0x01], [0xF1], [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xF7]]
+        var junk: [[UInt8]] = [
+            [0xF0, 0x7F, 0x7F, 0x01], [0xF1], [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xF7],
+        ]
         for i in 0..<997 { junk.append([0xF1, UInt8(truncatingIfNeeded: i * 37)]) }
         for bytes in junk { _ = await engine.request(.midiPlay(device: "TC In", bytes: bytes)) }
         try await play(0.1)
@@ -979,7 +999,9 @@ extension MidiTests {
     func elapsed(_ id: ModelID) -> Double { store.progress[id]?.elapsed ?? 0 }
 
     /// Device time moves on a tenth at a time until `done`, for at most `seconds`.
-    func playUntil(_ what: String, within seconds: Double = 10, line: UInt = #line, _ done: @escaping @MainActor () -> Bool) async throws {
+    func playUntil(
+        _ what: String, within seconds: Double = 10, line: UInt = #line, _ done: @escaping @MainActor () -> Bool
+    ) async throws {
         var left = seconds
         while !done() && left > 0 {
             try await play(0.1)
@@ -1086,10 +1108,12 @@ extension MidiTests {
             await soon("chosen") { self.listTimecode().onStart == .doNotStart }
             try await mtc("TC In", from: from, seconds: 1, full: true)
             try await play(0.3)
-            XCTAssertFalse(store.played.contains(ids[0]) || store.played.contains(ids[1]), "\(from): ended cues stay idle")
+            XCTAssertFalse(
+                store.played.contains(ids[0]) || store.played.contains(ids[1]), "\(from): ended cues stay idle")
             if finaleRuns {
                 try await playUntil("\(from): the cue still running starts") { self.running(ids[2]) }
-                XCTAssertTrue(elapsed(ids[2]) > 1 && elapsed(ids[2]) < 2.5, "from where it would be: \(elapsed(ids[2]))")
+                XCTAssertTrue(
+                    elapsed(ids[2]) > 1 && elapsed(ids[2]) < 2.5, "from where it would be: \(elapsed(ids[2]))")
             } else {
                 XCTAssertFalse(store.played.contains(ids[2]), "\(from): its run is over, so it stays idle")
             }
@@ -1162,7 +1186,9 @@ extension MidiTests {
         session.start()
         await assertEventually("the later app has the workspace") { later.windows[self.doc]?.store.model != nil }
         let other = try XCTUnwrap(later.windows[doc])
-        await soon("its status, with nothing changed") { other.store.timecodeInputs[self.shownList]?.problem == .unreadable }
+        await soon("its status, with nothing changed") {
+            other.store.timecodeInputs[self.shownList]?.problem == .unreadable
+        }
         let warning = try XCTUnwrap(WarningRows.make(store: other.store).first { $0.cue == ids[0] })
         XCTAssertTrue(warning.detail.contains(loc("timecode.problem.unreadable")), warning.detail)
 

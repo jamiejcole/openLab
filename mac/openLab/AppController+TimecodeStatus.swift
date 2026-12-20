@@ -66,7 +66,8 @@ extension AppController {
                 source: sourceText(settings, model: model), state: status?.state, problem: status?.problem,
                 code: TimecodeInputText.frame(status, format: settings.format), detail: detail, mismatch: seen != nil,
                 freewheelLeft: share, onStop: settings.onStop,
-                order: status?.state == .running || status?.state == .freewheel ? store.timecodeRunSince[list.id] ?? 0 : 0)
+                order: status?.state == .running || status?.state == .freewheel
+                    ? store.timecodeRunSince[list.id] ?? 0 : 0)
         }
     }
 
@@ -82,9 +83,10 @@ extension AppController {
                 return "\(kind) – \(loc("inspector.io.mic.patchGone"))"
             }
             let name = patch.raw["name"]?.stringValue ?? ""
-            return "\(kind) – " + String(
-                format: loc("timecodeStatus.ltcSource"), name.isEmpty ? loc("settings.audio.untitledPatch") : name,
-                s.channel)
+            return "\(kind) – "
+                + String(
+                    format: loc("timecodeStatus.ltcSource"), name.isEmpty ? loc("settings.audio.untitledPatch") : name,
+                    s.channel)
         }
     }
 

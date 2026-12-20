@@ -329,7 +329,8 @@ enum WarningRows {
                         rows.append(
                             WarningRow(
                                 id: "t:\(cue.id.raw)", cue: cue.id,
-                                title: cueTitle(cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                                title: cueTitle(
+                                    cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
                                 detail: String(
                                     format: loc("warnings.timecode"), list.name, TimecodeInputText.problem(problem)),
                                 canRelink: false, inspectorTab: "triggers"))

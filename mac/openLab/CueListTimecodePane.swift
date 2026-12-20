@@ -86,9 +86,10 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
         if freewheelField.currentEditor() == nil {
             freewheelField.stringValue = TimecodeSyncSettings.secondsText(settings.freewheel)
         }
-        for c in [syncCheck, kindPopup, sourcePopup, channelPopup, formatPopup, onStartPopup, lookbackField, onStopPopup,
-            freewheelField] as [NSControl]
-        {
+        for c in [
+            syncCheck, kindPopup, sourcePopup, channelPopup, formatPopup, onStartPopup, lookbackField, onStopPopup,
+            freewheelField,
+        ] as [NSControl] {
             c.isEnabled = !locked
         }
         showStatus(status)
@@ -130,7 +131,8 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
                 chosen = "midi:\(name)"
                 // Before the engine has listed the inputs a stored name is not called missing.
                 if !inputs.contains(name) {
-                    let title = sources.midiInputs == nil ? name : String(format: loc("inputs.device.notConnected"), name)
+                    let title =
+                        sources.midiInputs == nil ? name : String(format: loc("inputs.device.notConnected"), name)
                     items.append((chosen, title))
                 }
             }
@@ -146,7 +148,9 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
         }
         let titles = items.map(\.1)
         let keys = items.map(\.0)
-        if sourcePopup.itemArray.map({ $0.representedObject as? String ?? "" }) != keys || sourcePopup.itemTitles != titles {
+        if sourcePopup.itemArray.map({ $0.representedObject as? String ?? "" }) != keys
+            || sourcePopup.itemTitles != titles
+        {
             sourcePopup.removeAllItems()
             for (key, title) in items {
                 let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -162,7 +166,8 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
     private func fillChannels() {
         channelPopup.isHidden = settings.kind != .ltc
         let device = settings.inputPatch.flatMap { id in sources.inputPatches.first { $0.id == id }?.channels }
-        let count = max(min(device ?? TimecodeSyncSettings.maxChannel, TimecodeSyncSettings.maxChannel), settings.channel)
+        let count = max(
+            min(device ?? TimecodeSyncSettings.maxChannel, TimecodeSyncSettings.maxChannel), settings.channel)
         let titles = (1...max(count, 1)).map { String(format: loc("timecode.channelN"), $0) }
         if channelPopup.itemTitles != titles {
             channelPopup.removeAllItems()
@@ -336,7 +341,9 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
             l.alignment = .right
             return l
         }
-        let labels = [label("timecode.source"), label("timecode.format"), label("timecode.onStart"), label("timecode.onStop")]
+        let labels = [
+            label("timecode.source"), label("timecode.format"), label("timecode.onStart"), label("timecode.onStop"),
+        ]
         let width = labels.map(\.fittingSize.width).max() ?? 0
         for l in labels { l.widthAnchor.constraint(equalToConstant: ceil(width)).isActive = true }
         func line(_ views: [NSView]) -> NSStackView {

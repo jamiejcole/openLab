@@ -333,7 +333,8 @@ final class ScenarioRunner {
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
             "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"],
-            "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"], "open_menu": ["submenu"],
+            "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
+            "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
@@ -509,10 +510,13 @@ final class ScenarioRunner {
             let name = what == "access" ? "" : try string("name")
             return .input(what, name: name, channels: Int(channels), access: access)
         case "mtc":
-            let rate = try (o["rate"] as? String).map { r in
-                guard let rate = TimecodeRate(rawValue: r) else { throw Failure("\"rate\" must be a Timecode cue rate") }
-                return rate
-            } ?? .fps30nd
+            let rate =
+                try (o["rate"] as? String).map { r in
+                    guard let rate = TimecodeRate(rawValue: r) else {
+                        throw Failure("\"rate\" must be a Timecode cue rate")
+                    }
+                    return rate
+                } ?? .fps30nd
             let from = try string("from")
             guard rate.index(of: from) != nil else { throw Failure("\"from\" must be a label at the rate") }
             let seconds = try number("seconds")

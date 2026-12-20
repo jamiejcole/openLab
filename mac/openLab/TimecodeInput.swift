@@ -158,7 +158,9 @@ struct TimecodeTriggerSpec: Equatable, Sendable {
     {
         let t = text.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty, t.count <= 16 else { return nil }
-        if realTime, let dot = t.lastIndex(of: ".") { return decimal(whole: t[..<dot], fraction: t[t.index(after: dot)...]) }
+        if realTime, let dot = t.lastIndex(of: ".") {
+            return decimal(whole: t[..<dot], fraction: t[t.index(after: dot)...])
+        }
         var parts: [Substring]
         if t.allSatisfy({ $0.isASCII && $0.isNumber }) {
             guard t.count <= 8 else { return nil }
@@ -191,7 +193,8 @@ struct TimecodeTriggerSpec: Equatable, Sendable {
     {
         func digits(_ p: Substring) -> Bool { !p.isEmpty && p.allSatisfy { $0.isASCII && $0.isNumber } }
         guard digits(fraction) else { return nil }
-        let lead = whole.isEmpty ? [] : whole.split(omittingEmptySubsequences: false, whereSeparator: { ":;".contains($0) })
+        let lead =
+            whole.isEmpty ? [] : whole.split(omittingEmptySubsequences: false, whereSeparator: { ":;".contains($0) })
         guard lead.count <= 3, lead.allSatisfy({ digits($0) && $0.count <= 2 }) else { return nil }
         var values = lead.compactMap { Int($0) }
         while values.count < 3 { values.insert(0, at: 0) }
