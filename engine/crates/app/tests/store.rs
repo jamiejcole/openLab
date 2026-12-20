@@ -411,3 +411,193 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
     assert!(under[0].title.ends_with("(3 times)"), "{under:?}");
     assert_eq!(all.len(), 5, "{titles:?}");
 }
+
+#[test]
+fn a_lists_timecode_status_is_kept_with_the_order_its_code_began_in() {
+    use openlab_core::protocol::{TimecodeInputState as S, TimecodeInputStatus};
+    let mut held = store(&workspace());
+    let (a, b) = (
+        CueListId(Uuid::from_u128(11)),
+        CueListId(Uuid::from_u128(12)),
+    );
+    let status = |list, state| {
+        RuntimeChange::TimecodeInput(TimecodeInputStatus {
+            list,
+            state,
+            frame: None,
+            freewheel_left: None,
+            format_seen: None,
+            problem: None,
+        })
+    };
+    runtime(
+        &mut held,
+        vec![status(a, S::Running), status(b, S::Waiting)],
+    );
+    let first = held.timecode_run_since[&a];
+    assert!(!held.timecode_run_since.contains_key(&b));
+    // A freewheel and its return keep the stream's place; a new start comes after the others.
+    runtime(
+        &mut held,
+        vec![status(a, S::Freewheel), status(b, S::Running)],
+    );
+    runtime(&mut held, vec![status(a, S::Running)]);
+    assert_eq!(held.timecode_run_since[&a], first);
+    assert!(held.timecode_run_since[&b] > first);
+    // Off: the list follows nothing, and has no status.
+    runtime(&mut held, vec![status(a, S::Off)]);
+    assert!(!held.timecode_inputs.contains_key(&a));
+    assert!(!held.timecode_run_since.contains_key(&a));
+    assert_eq!(held.timecode_inputs[&b].state, S::Running);
+}
+
+// The timecode rules the Triggers and Timecode tabs and the status window draw from.
+
+mod timecode_rules {
+    use openlab_app::timecode::{
+        capture_frame, parse_seconds, parse_trigger, rewrite, seconds_text, take, trigger_text,
+    };
+    use openlab_app::ui::timecode_status::{Rows, Section, Shared};
+    use openlab_core::protocol::{TimecodeInputState, TimecodeInputStatus};
+    use openlab_core::{
+        CueListId, TimecodeFormat, TimecodeKind, TimecodeStop, TimecodeSync, TimecodeTrigger,
+        TriggerTimeFormat,
+    };
+
+    const NDF: TimecodeFormat = TimecodeFormat::Fps30Nd;
+
+    #[test]
+    fn a_trigger_time_is_read_from_the_right_and_refused_out_of_range() {
+        assert_eq!(parse_trigger("1000500", false, NDF), Some([1, 0, 5, 0]));
+        assert_eq!(parse_trigger("5", false, NDF), Some([0, 0, 0, 5]));
+        assert_eq!(parse_trigger("10:00", false, NDF), Some([0, 0, 10, 0]));
+        assert_eq!(parse_trigger("1:02:03;04", false, NDF), Some([1, 2, 3, 4]));
+        assert_eq!(parse_trigger("1:00:00.99", true, NDF), Some([1, 0, 0, 99]));
+        // Frames below the list's rate; hundredths below 100.
+        assert_eq!(parse_trigger("1:00:00:30", false, NDF), None);
+        assert_eq!(
+            parse_trigger("1:00:00:24", false, TimecodeFormat::Fps24),
+            None
+        );
+        for bad in [
+            "",
+            "24:00:00:00",
+            "0:60:00:00",
+            "1:2:3:4:5",
+            "123456789",
+            "a",
+            "1::2",
+            "-1",
+        ] {
+            assert_eq!(parse_trigger(bad, false, NDF), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_trigger_written_the_other_way_names_the_same_moment() {
+        let mut t = TimecodeTrigger {
+            enabled: true,
+            hours: 1,
+            minutes: 0,
+            seconds: 5,
+            fraction: 15,
+            ..TimecodeTrigger::default()
+        };
+        rewrite(&mut t, TriggerTimeFormat::RealTime, NDF);
+        assert_eq!(trigger_text(&t, NDF), "1:00:05.50");
+        rewrite(&mut t, TriggerTimeFormat::Timecode, NDF);
+        assert_eq!(trigger_text(&t, NDF), "1:00:05:15");
+        // A captured frame is taken as its label.
+        let frame = NDF.labels().parse("1:00:31:00").unwrap();
+        take(&mut t, frame, NDF);
+        assert_eq!(trigger_text(&t, NDF), "1:00:31:00");
+    }
+
+    fn status(state: TimecodeInputState, frame: Option<u32>) -> TimecodeInputStatus {
+        TimecodeInputStatus {
+            list: CueListId(uuid::Uuid::from_u128(1)),
+            state,
+            frame,
+            freewheel_left: None,
+            format_seen: None,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn capture_takes_the_code_arriving_or_says_why_not() {
+        let off = TimecodeSync::default();
+        assert!(
+            capture_frame(&off, None, "Main")
+                .unwrap_err()
+                .contains("Main")
+        );
+        let on = TimecodeSync {
+            sync: true,
+            kind: TimecodeKind::Mtc,
+            midi_device: Some("In".into()),
+            ..TimecodeSync::default()
+        };
+        let waiting = status(TimecodeInputState::Waiting, None);
+        assert!(capture_frame(&on, Some(&waiting), "Main").is_err());
+        let running = status(TimecodeInputState::Running, Some(42));
+        assert_eq!(capture_frame(&on, Some(&running), "Main"), Ok(42));
+        let freewheel = status(TimecodeInputState::Freewheel, Some(43));
+        assert_eq!(capture_frame(&on, Some(&freewheel), "Main"), Ok(43));
+    }
+
+    #[test]
+    fn seconds_are_shown_short_and_refused_past_the_most() {
+        assert_eq!(seconds_text(0.25), "0.25");
+        assert_eq!(seconds_text(5.0), "5");
+        assert_eq!(seconds_text(0.0), "0");
+        assert_eq!(parse_seconds(" 0.5 ", 2.0), Some(0.5));
+        for bad in ["2.01", "-0.1", "NaN", "inf", "x", ""] {
+            assert_eq!(parse_seconds(bad, 2.0), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_monitor_shows_the_stream_that_started_last() {
+        use openlab_app::timecode::{Incoming, Outgoing};
+        let row = |title: &str, order: u64| Incoming {
+            list: CueListId(uuid::Uuid::from_u128(u128::from(order) + 1)),
+            title: title.into(),
+            source: String::new(),
+            state: Some(TimecodeInputState::Running),
+            problem: false,
+            code: format!("{title} code"),
+            detail: String::new(),
+            mismatch: false,
+            freewheel_left: None,
+            on_stop: TimecodeStop::Pause,
+            order,
+        };
+        let key = openlab_app::client::DocKey(1);
+        let rows = Rows {
+            incoming: vec![(key, row("A", 5)), (key, row("B", 9)), (key, row("C", 0))],
+            outgoing: vec![],
+        };
+        let mut shared = Shared::default();
+        shared.monitor = Some(Section::Incoming);
+        assert_eq!(shared.monitor_text(&rows).0, "B");
+        // Nothing sending: the dashed label.
+        shared.monitor = Some(Section::Outgoing);
+        let (title, code) = shared.monitor_text(&rows);
+        assert!(title.is_empty());
+        assert!(code.contains("--"));
+        let sending = Rows {
+            incoming: vec![],
+            outgoing: vec![(
+                key,
+                Outgoing {
+                    cue: openlab_core::CueId(uuid::Uuid::from_u128(7)),
+                    title: "4 · Sender".into(),
+                    workspace: "W".into(),
+                    code: "1:00:00:00".into(),
+                },
+            )],
+        };
+        assert_eq!(shared.monitor_text(&sending).0, "4 · Sender");
+    }
+}

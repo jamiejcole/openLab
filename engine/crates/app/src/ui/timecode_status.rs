@@ -301,15 +301,18 @@ fn section(
             .max_rect(head.shrink2(vec2(10.0, 8.0)))
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    let clicked = button
-        .add_enabled_ui(!lines.is_empty(), |ui| {
+    let any = !lines.is_empty();
+    let response = button
+        .add_enabled_ui(any, |ui| {
             ctl::Button::new(words::SHOW)
                 .bezel(ctl::Bezel::RoundRect)
                 .show(ui)
                 .on_hover_text(show_name)
         })
-        .inner
-        .clicked();
+        .inner;
+    // Each section's button has a name of its own: both read the same.
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, any, show_name));
+    let clicked = response.clicked();
     // The table: its header, then the rows, banded to the section's foot.
     let table = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     let header = Rect::from_min_size(table.min, vec2(table.width(), ctl::HEADER_HEIGHT));
