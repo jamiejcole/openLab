@@ -656,6 +656,12 @@ impl OscShow for MirrorShow<'_> {
             CueField::IsRunning => json!(is_running(state)),
             CueField::IsPaused => json!(state == Some(WireCueState::Paused)),
             CueField::IsBroken => json!(state == Some(WireCueState::Broken)),
+            CueField::CartPosition => match cue.cart_position {
+                Some(tile) => json!([tile.row, tile.column]),
+                None => json!([0, 0]),
+            },
+            // A cue has no grid; a cart answers for its own (`cart_grid`).
+            CueField::CartRows | CueField::CartColumns => return None,
             CueField::PathSmooth => {
                 let CueKind::Fade { path, .. } = &cue.kind else {
                     return None;
@@ -811,6 +817,15 @@ impl OscShow for MirrorShow<'_> {
             .map(|l| l.name.clone())
     }
 
+    fn cart_grid(&self, list: CueListId) -> Option<openlab_core::CartGrid> {
+        self.0
+            .workspace
+            .cue_lists
+            .iter()
+            .find(|l| l.id == list)?
+            .cart
+    }
+
     fn running_cues(&self, include_paused: bool) -> Vec<CueId> {
         let mut found = Vec::new();
         self.walk(|cue, _| {
@@ -854,7 +869,7 @@ impl OscShow for MirrorShow<'_> {
                         "colorName/live": "none",
                         "flagged": false,
                         "listName": list.name,
-                        "type": "Cue List",
+                        "type": if list.is_cart() { "Cart" } else { "Cue List" },
                         "colorName": "none",
                         "name": list.name,
                         "armed": true,

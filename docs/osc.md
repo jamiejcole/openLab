@@ -130,7 +130,7 @@ moved last. It starts as the first list.
 | Form | Means |
 |---|---|
 | `/cue/{number}/...` | the cue with that number, in any list, inside groups too. Numbers are case-sensitive |
-| `/cue_id/{id}/...` | the cue with that unique id, in upper case (`/cue/{number}/uniqueID` reads it) |
+| `/cue_id/{id}/...` | the cue with that unique id, in upper case (`/cue/{number}/uniqueID` reads it). A cue list's or cart's id names it: it answers `name`, `number`, `uniqueID`, and a cart `cartRows` and `cartColumns`; anything else is an `error` |
 | `/cue/selected/...` | the cue at the active list's playhead (openLab's selection follows the playhead) |
 | `/cue/playhead/...` | the same |
 | `/cue/active/...` | every running cue: a read answers once per cue, a change or an action reaches each (`/cue/active/stop` stops them all) |
@@ -208,7 +208,7 @@ All need View. Each replies with `data` as shown.
 | `/runningCues` | a list of the cues running now (waiting, playing, fading; not paused) |
 | `/runningOrPausedCues` | the same, with the paused cues |
 | `/selectedCues` | the cue at the active playhead, in a list (empty when there is none) |
-| `/cueLists` | every cue list with its cues, groups nested |
+| `/cueLists` | every cue list and cart with its cues, groups nested; a cart's `type` is `Cart` |
 | `/playheadID` | the unique id of the cue at the active playhead, or `"none"` |
 | `/playheadId` | the same, with a note that the spelling is old: use `/playheadID` |
 
@@ -271,6 +271,8 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/fps` | whole number, 1 to 120 | Messages a second a Network cue sends over its duration; another number is an `error`. Network cues only |
 | `/cue/{number}/rate` | number above 0 | An Audio or Video cue's playback rate. Below 0.03 is held at 0.03, above 33 at 33; 0, a negative or no number is an `error`. Takes effect from the cue's next GO. Audio and Video cues only |
 | `/cue/{number}/preservePitch` | 1 or 0, or true or false | Whether a rate other than 1 keeps the pitch. Audio and Video cues only |
+| `/cue/{number}/cartPosition` | read only | A cart's cue's tile as `[row, column]`, counted from 1; `[0, 0]` for a cue not in a cart. The `/row` and `/column` selectors are not built |
+| `/cue_id/{cart}/cartRows`, `/cartColumns` | read only | A cart's rows and columns. A cue or a cue list that is not a cart has none (`error`). Change the grid in the app |
 
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A

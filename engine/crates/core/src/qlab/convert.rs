@@ -14,6 +14,7 @@ use super::{
     QlabError, QlabFile, QlabImport, QlabNote, QlabNoteKind, QlabNoteSeverity, QlabPlaceholder,
     QlabReport, QlabStage, QlabUnsupported, QlabUnsupportedReason, QlabVideoOutput,
 };
+use crate::cart::{CartGrid, CartPosition, DEFAULT_CART_SIZE, MAX_CART_SIZE, MIN_CART_SIZE};
 use crate::cue::{
     ContinueMode, Crosspoint, Cue, CueColor, CueKind, CueLevels, CueOutput, DevampMode, DuckOthers,
     FadeAndStopOthers, FadeCrosspoint, FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode,
@@ -770,35 +771,75 @@ impl Converter<'_, '_> {
             let Some(f) = ar.fields(value)? else {
                 continue;
             };
-            let qlab_id = cut_id(ar.string(f.get("uniqueID"))?);
             let name = cut_name(&ar.string(f.get("name"))?.unwrap_or_default());
             let id = CueListId(self.id());
-            if num(ar, &f, "groupMode")? == Some(5) {
-                self.report.unsupported.push(QlabUnsupported {
-                    qlab_id: qlab_id.clone(),
-                    number: String::new(),
-                    name: name.clone(),
-                    qlab_type: type_words("GroupCue", QlabUnsupportedReason::Cart),
-                    reason: QlabUnsupportedReason::Cart,
-                });
-                self.placeholders.push(QlabPlaceholder {
-                    qlab_id,
-                    at: Placeholder::List(id),
-                });
-            }
-            let cues = self.cues(ar.array(f.get("cues"))?, 1)?;
+            let mut cues = self.cues(ar.array(f.get("cues"))?, 1)?;
+            // A cart: its grid, and each cue's tile where the file gives one. Load repair makes
+            // what is left fit (a Group in it, or a grid too small, never stops the import).
+            let cart = if num(ar, &f, "groupMode")? == Some(5) {
+                let side = |key| -> Result<u16, QlabError> {
+                    Ok(num(ar, &f, key)?.map_or(DEFAULT_CART_SIZE, |n| {
+                        n.clamp(i64::from(MIN_CART_SIZE), i64::from(MAX_CART_SIZE)) as u16
+                    }))
+                };
+                let grid = CartGrid {
+                    rows: side("cartRows")?,
+                    columns: side("cartColumns")?,
+                };
+                self.cart_tiles(&f, grid, &mut cues)?;
+                Some(grid)
+            } else {
+                None
+            };
             lists.push(CueList {
                 id,
                 name,
                 number: None,
                 cues,
                 timecode: Default::default(),
-                cart: None,
+                cart,
             });
         }
         if !lists.is_empty() {
             ws.cue_lists = lists;
         }
+        Ok(())
+    }
+
+    /// The tile of each of a cart's cues: `cartUniqueIDs` pairs a tile with a cue's unique id,
+    /// the tile written as its row and column (either side of the pair may be the tile). A cue
+    /// the file gives no tile on the grid, or a tile already taken, takes the first free one,
+    /// in order (`place`); and a cart's cues never continue.
+    fn cart_tiles(
+        &mut self,
+        f: &Fields<'_>,
+        grid: CartGrid,
+        cues: &mut [Cue],
+    ) -> Result<(), QlabError> {
+        let ar = self.ar;
+        let mut given: HashMap<CueId, CartPosition> = HashMap::new();
+        for (key, value) in ar.dict(f.get("cartUniqueIDs"))? {
+            let value = ar.resolve(value)?;
+            let value = match value {
+                Value::Int(n) => Some(n.to_string()),
+                v => ar.string(Some(v))?,
+            };
+            let Some(value) = value else { continue };
+            let (tile, qlab) = match (tile_words(&key), tile_words(&value)) {
+                (Some(tile), None) => (tile, value),
+                (None, Some(tile)) => (tile, key),
+                _ => continue,
+            };
+            if let Some(id) = self.cue_ids.get(&qlab) {
+                given.insert(*id, tile);
+            }
+        }
+        for cue in cues.iter_mut() {
+            cue.continue_mode = ContinueMode::DoNotContinue;
+            cue.cart_position = given.get(&cue.id).copied();
+        }
+        // More cues than tiles: load repair grows the grid, or opens the cart as a list.
+        let _ = crate::cart::place(grid, &[], cues);
         Ok(())
     }
 
@@ -2267,6 +2308,21 @@ fn no_fade() -> FadeSpec {
 }
 
 /// An integer field.
+/// A cart tile written as two whole numbers from 1, row then column, with anything else
+/// between and around them ("{2, 3}", "2,3"); `None` for any other text.
+fn tile_words(text: &str) -> Option<CartPosition> {
+    let mut numbers = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<u16>().ok().filter(|n| *n >= 1));
+    let (Some(Some(row)), Some(Some(column)), None) =
+        (numbers.next(), numbers.next(), numbers.next())
+    else {
+        return None;
+    };
+    Some(CartPosition { row, column })
+}
+
 fn num(ar: &Archive<'_>, f: &Fields<'_>, key: &str) -> Result<Option<i64>, QlabError> {
     Ok(ar
         .number(f.get(key))?

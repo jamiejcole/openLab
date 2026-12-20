@@ -78,7 +78,8 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | QLab | openLab | Fixture |
 |---|---|---|
 | `GroupCue` mode 0 under the root | cue list: `name`, `cues` | cue-types (Main Cue List, Second List) |
-| `GroupCue` mode 5 (cart) | unsupported, reason `cart`; placeholder: a cue list of its cues | assumed: unlicensed QLab refuses `/new cart`; mode 5 is cart in the OSC dictionary |
+| `GroupCue` mode 5 (cart), a top-level list | a cart (`cart` grid from `cartRows`, `cartColumns`; tiles from `cartUniqueIDs`) | assumed: the key names are read from the QLab binary's strings, the shape of `cartUniqueIDs` is not known (no QLab-saved cart: unlicensed QLab refuses `/new cart`), so a pair is read either way round and a cue without a readable tile takes the first free one |
+| `GroupCue` mode 5 inside a list | unsupported, reason `cart`; a placeholder | QLab only makes carts at the top level |
 
 ## Every cue
 | QLab | openLab | Fixture |
