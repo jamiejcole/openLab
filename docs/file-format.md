@@ -71,6 +71,7 @@ cue, and the cue shows as broken where it cannot run.
 | A target that does not exist, targets the cue itself, or is the wrong kind of cue | Warning; the target is kept and the cue shows as broken |
 | A Target cue's `new_target` that does not exist, or that its target cannot act on | Warning; it is kept and the cue shows as broken (also without a number or with none set, which load without a warning) |
 | An Audio or Timecode cue's `patch` or a Network cue's `destination` does not exist | Warning; the cue shows as broken |
+| A Mic cue's `patch` does not exist | Warning; the cue shows as broken. An `input_patch` that does not exist loads quietly and the cue shows as broken (`input_patch_missing`) |
 | A play count (§5) that is not a whole number 0 to 4294967295 or `"skip"` | Refused (wrong type) |
 | Every slice of an Audio or Video cue inside its trims has the play count `"skip"` | Loads as it is, no warning; the cue shows as broken (`nothing_plays`) once its file is read |
 | A Video or Text cue's `stage` does not exist | Warning (`StageMissing`); kept, and the cue shows as broken. A `stage` of `null` ("none") loads quietly and the cue shows as broken |
@@ -135,6 +136,7 @@ targeting cue may target any cue except itself.
 | `patches` | array of output patches | §4.4. |
 | `network_patches` | array of network patches | §4.5. |
 | `midi_patches` | array of MIDI patches, optional | §4.10. Absent when the workspace has none. |
+| `input_patches` | array of audio input patches, optional | §4.11. Absent when the workspace has none. |
 | `routes` | array of output routes, optional | §4.8. Absent when the workspace has none. |
 | `stages` | array of stages, optional | §4.7. Absent when the workspace has none. |
 | `show_mode` | boolean, optional | `true`: saved in Show Mode and opens in Show Mode. Absent or `false`: Edit Mode. Written only when `true`. It is the mode in force at the last Save, Save As or autosave; changing mode does not mark the workspace unsaved. A value that is neither boolean nor `null` is damage: opens in Edit Mode with a warning (§3), and the next save writes it right. |
@@ -288,6 +290,16 @@ Where MIDI cues send (CT-31). A new workspace starts with one per MIDI output de
 | `id` | UUID | |
 | `name` | string | As a network patch's name. |
 | `device` | string or `null` | The MIDI output device by its system name (1 to 255 bytes, no control characters; such a name loads as it is with an `InvalidName` warning, field `midi_patches.device`, and commands refuse it); `null` or absent: none. Matched by name each time the devices are listed: while no device has that name, every MIDI cue on the patch is broken (`midi_device_missing`) and sends nothing, and it plays again once the device returns. A patch with no device breaks its cues (`midi_patch_unset`). |
+
+### 4.11 Audio input patches
+
+What Mic cues read (CT-02, AUD-20; QLab 5 manual p. 105). A new workspace starts with one per audio input device the engine lists, named after it; a file loads with the patches it has, none included. At most 256 (`MAX_INPUT_PATCHES`): more load with the rest dropped and a warning (`TooManyInputPatches`); two with one id refuse the file.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | UUID | |
+| `name` | string | As a network patch's name. |
+| `device` | object | `{"type": "none"}` none chosen (every Mic cue on the patch is broken); `{"type": "system"}` the system's input device, whichever it is when the input opens; `{"type": "named", "name": ...}` the device by its system name (1 to 255 bytes, no control characters; such a name loads as it is with an `InvalidName` warning, field `input_patches.device`, and commands refuse it). Any other shape refuses the file. Matched by name each time the devices are listed: while no device has that name, its Mic cues are broken (`input_unavailable`) and play again once it returns. The patch's channels are the device's. |
 
 ### 4.9 Workspace settings file and patch file
 
@@ -483,6 +495,19 @@ A key missing from a file is its default. A value out of its limit loads with an
 | `end_frame` | integer or `null` | The frame it stops before, counted as `start_frame`: it is exclusive, the last frame sent is the one before it; `null` runs until stopped. Never before `start_frame`; an end at the start is stored as `null`. A new cue's is `216000` (2:00:00:00). |
 
 Its duration is `(end_frame - start_frame)` over the real frame rate (29.97 non-drop, `108000` to `216000`: 3603.6 s). Setting the cue's duration moves `end_frame` to the start plus that many seconds of frames, rounded to a whole frame; a duration of 0 sets it to `null` (QLab 5 manual p. 379). A changed `rate` keeps the labels the start and end read: each is converted to its label at the old rate and back to an index at the new one, frames past the new rate's last frame of a second becoming that last frame (`:29` is `:24` at 25 fps) and a label a drop-frame rate skips the next one it has (`1:01:00;00` is `1:01:00;02`); a frame the same edit sets is kept as given. A frame beyond the rate's day loads at the last frame, and an `end_frame` before `start_frame` loads as `null`, each with an `InvalidValue` warning naming the field; an edit that puts the end before the start is refused. With no name the cue is named by its start label, e.g. `1:00:00:00`.
+
+**`mic`** — plays live audio from input channels of an audio input patch through an output patch (CT-02, AUD-20; QLab 5 manual pp. 186-188), until stopped or for its duration. Its levels, crosspoints and fades are an Audio cue's (a cue input is one of its input channels, the first one `first_channel`); a Fade cue can target it. It has no file, trims, slices or rate.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `input_patch` | input patch id or `null` | Where it reads (§4.11). `null` (none chosen) or a patch the workspace lacks: the cue is broken (`no_input_patch`, `input_patch_missing`). |
+| `channels` | integer | How many input channels it takes, 1 to 24 (`MAX_MIC_CHANNELS`). A new cue's is `1`. |
+| `first_channel` | integer | The first of them (1-based), 1 to 64 (`MAX_INPUT_CHANNEL`). A new cue's is `1`. Channels past the device's inputs break the cue (`input_channels_missing`). |
+| `patch` | patch id or `null` | The output patch it plays on, as an Audio cue's `patch`. |
+| `duration` | seconds | 0 to the longest time; `0` (a new cue's) runs until stopped, more completes the cue after that long. |
+| `levels` | levels | As an Audio cue's `levels`, its inputs the cue's channels. |
+
+Out of range on load (`channels` or `first_channel` outside its range, a negative duration): put in range with an `InvalidValue` warning naming the field; a number past what the integer field holds refuses the file; an edit or paste with one is refused. A Mic cue pasted into a workspace that lacks its input or output patch takes that workspace's first of each; one with none chosen keeps none. Deleting an input patch a Mic cue uses is refused (`input_patch_in_use`) unless the edit says to delete it anyway.
 
 **`midi`** — sends one MIDI message to a MIDI patch's device, or fades a controller, pressure or pitch bend value (CT-31; QLab 5 manual pp. 373-375). Every field below is optional (absent: the default); every message type's fields are kept, so switching the type back finds them again.
 
