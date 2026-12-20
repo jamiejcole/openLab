@@ -825,6 +825,19 @@ fn smooth(x: &[f32], freq: f64, what: &str) {
     }
 }
 
+/// Asserts `x`, the counter channel played through the master, moves on by about one input frame
+/// each frame: a dropped block jumps it ahead, a repeated one back.
+fn counts(x: &[f32], what: &str) {
+    let frame = db_to_gain(MASTER_DB) as f64 / COUNTER_SCALE;
+    for (i, w) in x.windows(2).enumerate() {
+        let step = f64::from(w[1] - w[0]) / frame;
+        assert!(
+            (0.5..=1.5).contains(&step),
+            "{what}: the input moved {step} frames at sample {i}"
+        );
+    }
+}
+
 /// Different input and output devices: an input clock 100 or 2000 parts per million faster or
 /// slower than the output's, for minutes, is followed by a resampling that holds the delay
 /// steady: no gap, no dropped or repeated audio, a delay within the input's and output's
@@ -835,7 +848,9 @@ fn different_input_and_output_devices_drift_without_a_click() {
         for callback in [BLOCK as usize, 48, 160] {
             let what = format!("{ppm} ppm, input callbacks of {callback}");
             let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
-            r.signal = Signal::SineAndCounter(200.0);
+            // Not a whole number of cycles in any callback or block, so a callback or block
+            // dropped or written twice steps the sine.
+            r.signal = Signal::SineAndCounter(210.0);
             r.clock.insert(DEVICE.to_owned(), (ppm, callback));
             go(&mut r.s);
             r.run(2 * SECOND);
@@ -858,7 +873,8 @@ fn different_input_and_output_devices_drift_without_a_click() {
             r.inputs.advance(Duration::from_secs(2));
             r.settle();
             assert_eq!(r.state(1), CueState::Running, "{what}");
-            smooth(&r.s.channel(0)[start..], 200.0, &what);
+            smooth(&r.s.channel(0)[start..], 210.0, &what);
+            counts(&r.s.channel(1)[start..], &what);
             // After the first 10 s, while the correction learns the drift.
             let settled = &means[5..];
             let high = settled.iter().copied().fold(f64::MIN, f64::max);
