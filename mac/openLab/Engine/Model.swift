@@ -52,11 +52,11 @@ struct Cue: Hashable, Sendable, Decodable {
     var takesFile: Bool { kindType == "audio" || kindType == "video" }
     /// A Video or Text cue: it draws a picture on a stage, placed by the Geometry tab and moved by Fade cues.
     var hasPicture: Bool { kindType == "video" || kindType == "text" }
-    /// The cue has sound with levels and an output patch of its own: an Audio cue, or a Video cue
-    /// whose movie, as probed (`media`), has an audio track. A still, a movie without sound and a
+    /// The cue has sound with levels and an output patch of its own: an Audio or Mic cue, or a Video
+    /// cue whose movie, as probed (`media`), has an audio track. A still, a movie without sound and a
     /// file not probed yet have none.
     func sounds(_ media: CueMediaDuration?) -> Bool {
-        kindType == "audio" || kindType == "video" && media?.hasSound == true
+        kindType == "audio" || kindType == "mic" || kindType == "video" && media?.hasSound == true
     }
     /// The post-wait the cue runs with: a Wait cue's is its duration (core's `effective_post_wait`).
     var postWait: Double {

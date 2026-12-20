@@ -8,7 +8,7 @@ import Foundation
 enum CueTemplates {
     /// The cue types the Cue Templates page lists, in the order it lists them.
     static let order: [NewCueKind] = [
-        .group, .audio, .video, .text, .fade, .network, .midi, .timecode, .start, .stop, .pause, .load, .reset, .devamp,
+        .group, .audio, .mic, .video, .text, .fade, .network, .midi, .timecode, .start, .stop, .pause, .load, .reset, .devamp,
         .goto, .target, .arm, .disarm, .memo, .wait,
     ]
 
@@ -64,10 +64,15 @@ enum CueTemplates {
         cue.set("triggers", mended(triggers: template["triggers"]))
         let patchIDs = Set(model?.patches.map(\.id.raw) ?? [])
         let networkIDs = Set(model?.networkPatches.map(\.id.raw) ?? [])
+        let inputIDs = Set(model?.inputPatches.map(\.id.raw) ?? [])
         let stageIDs = Set(model?.stages.map(\.id.raw) ?? [])
         // A patch the workspace no longer has: the first one, as a new cue takes.
         if let held = fields["patch"]?.stringValue, !patchIDs.contains(held) {
             fields.set("patch", patch.map { .string($0.id.raw) } ?? .null)
+        }
+        // A Mic cue's input patch likewise.
+        if let held = fields["input_patch"]?.stringValue, !inputIDs.contains(held) {
+            fields.set("input_patch", model?.inputPatches.first.map { .string($0.id.raw) } ?? .null)
         }
         if let held = fields["destination"]?.stringValue, !networkIDs.contains(held) {
             guard let networkPatch else { return nil }

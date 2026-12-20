@@ -72,14 +72,17 @@ enum InspectorEdit {
 
     /// Kinds whose duration is set by hand (QLab 5: "some cues" have an editable duration; an Audio
     /// cue's comes from its file and trims, a control cue's action is instant). A Network cue's is
-    /// how long it resends or fades its message (manual p. 367).
-    static let durationKinds: Set<String> = ["wait", "fade", "network"]
+    /// how long it resends or fades its message (manual p. 367); a Mic cue's how long it plays, 0 until
+    /// stopped (manual p. 186).
+    static let durationKinds: Set<String> = ["wait", "fade", "network", "mic"]
 
     /// The length a cue has at rest (a Fade's or Wait's duration, an Audio or Video cue's file), nil for
     /// a kind without one. The list's Duration cell and an auto-follow cue's post-wait read it.
     static func restingDuration(_ cue: Cue, media: CueMediaDuration?) -> Double? {
         switch cue.kindType {
         case "fade", "wait", "network": return cue.raw["kind"]?["duration"]?.doubleValue ?? 0
+        // A Mic cue with none plays until stopped: no end, as a still with no duration.
+        case "mic": return cue.raw["kind"]?["duration"]?.doubleValue.flatMap { $0 > 0 ? $0 : nil }
         case "audio": return media?.shownDuration
         case "video": return videoDuration(cue, media: media)
         case "timecode": return TimecodeSpec(kind: cue.raw["kind"])?.duration

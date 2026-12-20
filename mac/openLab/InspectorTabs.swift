@@ -10,6 +10,8 @@ enum InspectorTabs {
         let common = ["basics", "triggers"]
         switch kind {
         case "audio": return common + ["io", "timeLoops", "levels", "trim"]
+        // QLab's Objects (spatial audio) and Audio FX tabs are left out, as for an Audio cue.
+        case "mic": return common + ["io", "levels", "trim"]
         case "fade": return common + ["curve", "fadeLevels"]
         case "group": return common + ["mode"]
         case "load": return common + ["loadTime"]
@@ -150,7 +152,8 @@ extension InspectorViewController {
     /// output above silence, the default routing included; the main level does not count (QLab 5 manual
     /// p. 182: a cue faded in from silence is still routed).
     private func routedTabs() -> Set<String> {
-        guard let cue, ["audio", "video"].contains(cue.kindType), let set = LevelSet(kind: cue.raw["kind"] ?? .null)
+        guard let cue, ["audio", "mic", "video"].contains(cue.kindType),
+            let set = LevelSet(kind: cue.raw["kind"] ?? .null)
         else { return [] }
         return Self.isRouted(set) ? ["levels"] : []
     }

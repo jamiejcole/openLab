@@ -500,7 +500,9 @@ enum WarningRows {
     static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
         { id in
             if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
-            let patches = (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
+            let patches =
+                (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
+                + (model?.inputPatches ?? [])
             if let name = patches.first(where: { $0.id == id })?.raw["name"]?.stringValue { return name }
             if let list = model?.cueLists.first(where: { $0.id == id }) { return list.name }
             if let stage = model?.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue { return stage }

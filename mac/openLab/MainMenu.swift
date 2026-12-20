@@ -260,7 +260,7 @@ enum MainMenu {
     }
 
     /// New cues of each kind, in the front workspace's Toolbox order (`arrangeCuesMenu`; QLab's own keys
-    /// by default: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network). The
+    /// by default: Cmd-0 Group, Cmd-1 Audio, Cmd-2 Mic, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network). The
     /// other types have none. `representedObject` carries the kind.
     private static func cuesMenu() -> NSMenu {
         let items = ToolboxOrder.defaultOrder.map { kind -> NSMenuItem in

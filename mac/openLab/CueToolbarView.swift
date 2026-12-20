@@ -71,7 +71,7 @@ final class CueToolbarView: NSView {
     /// that act on cues, with Wait and Memo last.
     static let groups: [[(icon: Icon, key: String)]] = [
         [(.kindGroup, "cue.type.group")],
-        [(.kindAudio, "cue.type.audio")],
+        [(.kindAudio, "cue.type.audio"), (.kindMic, "cue.type.mic")],
         [(.kindVideo, "cue.type.video"), (.kindText, "cue.type.text")],
         [(.kindFade, "cue.type.fade")],
         [(.kindNetwork, "cue.type.network"), (.kindMidi, "cue.type.midi"), (.kindTimecode, "cue.type.timecode")],

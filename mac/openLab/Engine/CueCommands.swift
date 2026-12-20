@@ -3,9 +3,9 @@
 import Foundation
 
 /// The cue kinds the toolbar and Cues menu can add (the model's kinds that need no choice first;
-/// Audio takes the first audio patch and Network the first network patch).
+/// Audio takes the first audio patch, Mic the first input and output patches and Network the first network patch).
 enum NewCueKind: String, CaseIterable, Sendable {
-    case audio, video, text, timecode, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target,
+    case audio, mic, video, text, timecode, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target,
         arm, disarm
     case network
     case midi
@@ -27,7 +27,8 @@ enum NewCueKind: String, CaseIterable, Sendable {
     /// with no patch it has none, which only matters once its file has sound. It follows the video clock,
     /// QLab's default (manual p. 211).
     func kindJSON(
-        patch: ModelObject?, networkPatch: ModelObject? = nil, stage: ModelID? = nil, midiPatch: ModelObject? = nil
+        patch: ModelObject?, networkPatch: ModelObject? = nil, stage: ModelID? = nil, midiPatch: ModelObject? = nil,
+        inputPatch: ModelObject? = nil
     ) -> JSONValue? {
         let fade = JSONValue.object(["duration": .double(0), "curve": .string("linear")])
         var fields: [String: JSONValue] = ["type": .string(wireType)]
@@ -40,6 +41,15 @@ enum NewCueKind: String, CaseIterable, Sendable {
                 "last_slice_play_count": .int(1),
                 "levels": Self.defaultLevels(patch: patch), "preload": .bool(false), "rate": .double(1),
                 "preserve_pitch": .bool(false),
+            ]) { a, _ in a }
+        // The first input patch and the first output patch, one input channel from the first, until stopped
+        // (QLab 5 manual pp. 186-187); its one input goes to cue output 1 at 0 dB. With either patch missing it
+        // shows broken until one is chosen.
+        case .mic:
+            fields.merge([
+                "input_patch": inputPatch.map { .string($0.id.raw) } ?? .null, "channels": .int(1),
+                "first_channel": .int(1), "patch": patch.map { .string($0.id.raw) } ?? .null,
+                "duration": .double(0), "levels": Self.defaultLevels(patch: patch, inputs: 1),
             ]) { a, _ in a }
         case .video:
             fields.merge([
@@ -96,12 +106,12 @@ enum NewCueKind: String, CaseIterable, Sendable {
     }
 
     /// A new cue's levels on `patch`: main and every cue output at 0 dB, file channel n to cue
-    /// output n at 0 dB; with no patch, the main level alone.
-    static func defaultLevels(patch: ModelObject?) -> JSONValue {
+    /// output n at 0 dB (for the first `inputs` channels only, when given); with no patch, the main level alone.
+    static func defaultLevels(patch: ModelObject?, inputs: Int = LevelSet.maxInputs) -> JSONValue {
         let count = patch?.raw["outputs"]?.arrayValue?.count ?? 0
         let output = JSONValue.object(["db": .double(0), "mute": .bool(false)])
         // Only the channels a file can have: a route from a later one is refused by the engine.
-        let diagonal = (0..<min(count, LevelSet.maxInputs)).map { n -> JSONValue in
+        let diagonal = (0..<min(count, LevelSet.maxInputs, max(inputs, 0))).map { n -> JSONValue in
             .object(["input": .int(Int64(n)), "output": .int(Int64(n)), "db": .double(0), "mute": .bool(false)])
         }
         return .object([
@@ -132,7 +142,8 @@ enum NewCueKind: String, CaseIterable, Sendable {
         }
         guard
             var kind = kindJSON(
-                patch: patch, networkPatch: networkPatch, stage: stage, midiPatch: model?.midiPatches.first)
+                patch: patch, networkPatch: networkPatch, stage: stage, midiPatch: model?.midiPatches.first,
+                inputPatch: model?.inputPatches.first)
         else { return nil }
         if let target, case .object(var fields) = kind, fields["target"] != nil {
             fields["target"] = .string(target.raw)
