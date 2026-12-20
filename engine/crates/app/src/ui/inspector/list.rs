@@ -86,7 +86,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, whole: egui::Rect, list: CueListId
                 .inner_margin(egui::Margin {
                     left: 12,
                     right: 12,
-                    top: 12,
+                    top: 10,
                     bottom: 8,
                 })
                 .show(ui, |ui| {
@@ -471,6 +471,8 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
     .fold(0.0, f32::max);
     ui.spacing_mut().item_spacing = vec2(ROW_GAP, 10.0);
+    // Each row is as high as its small controls, as the Mac's stack.
+    ui.spacing_mut().interact_size.y = Size::Small.height();
 
     // The box and its note.
     ui.horizontal(|ui| {
@@ -486,7 +488,6 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
         });
         words_in(ui, words::SYNC_NOTE, look.label_dim, ui.available_width());
     });
-    ui.add_space(4.0);
 
     // Kind and source, and for LTC the channel.
     ui.horizontal(|ui| {
@@ -598,8 +599,10 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
 
     // The format the code says it has, when it is not the list's; no room taken otherwise.
     if let Some(seen) = timecode::mismatch(status.as_ref(), &settings) {
+        // A line of words, not of controls: closer to the rows round it, as the Mac's.
+        ui.add_space(-3.0);
         ui.horizontal(|ui| {
-            ui.add_space(labels);
+            ui.add_space(labels + 4.0);
             let text = format!(
                 "{}{}",
                 words::WARNING_MARK,
@@ -607,6 +610,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             );
             words_in(ui, &text, look.yellow, ui.available_width());
         });
+        ui.add_space(-3.0);
     }
 
     // On start, and the lookback for its "last few seconds" choice.

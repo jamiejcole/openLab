@@ -414,6 +414,72 @@ impl Screen {
         self.settle();
     }
 
+    /// MIDI timecode from the open virtual input `device` for `seconds` of device time, from the
+    /// label `from` at `format` (its rate bits say so): a full-frame message first when `full`,
+    /// then quarter frames, device time moving a frame between each four (the engine dates MTC
+    /// when it takes it). Each set of eight pieces spans two frames and names the frame it began
+    /// on.
+    pub fn mtc(
+        &mut self,
+        device: &str,
+        from: &str,
+        format: openlab_core::TimecodeFormat,
+        seconds: f64,
+        full: bool,
+    ) {
+        use openlab_core::TimecodeFormat as F;
+        let rate = format.labels();
+        let start = rate.parse(from).expect("a label at the rate");
+        let bits: u8 = match format {
+            F::Fps24 => 0,
+            F::Fps25 => 1,
+            F::Fps30Df => 2,
+            F::Fps30Nd => 3,
+        };
+        let parts = |frame: u32| {
+            let (h, m, s, f) = rate.fields(frame);
+            [h, m, s, f].map(|v| u8::try_from(v).unwrap())
+        };
+        // The first message waits for the engine to open the input; the rest go straight on.
+        if full {
+            let [h, m, s, f] = parts(start);
+            self.play(
+                device,
+                &[0xF0, 0x7F, 0x7F, 0x01, 0x01, h | (bits << 5), m, s, f, 0xF7],
+            );
+        }
+        let frame_seconds = 1.0 / format.real_time_fps();
+        let quarters = (seconds / frame_seconds * 4.0) as u32;
+        for sent in 0..quarters {
+            let [h, m, s, f] = parts(start + sent / 8 * 2);
+            let nibbles = [
+                f & 0xF,
+                f >> 4,
+                s & 0xF,
+                s >> 4,
+                m & 0xF,
+                m >> 4,
+                h & 0xF,
+                (h >> 4) | (bits << 1),
+            ];
+            let piece = (sent % 8) as u8;
+            let bytes = vec![0xF1, (piece << 4) | nibbles[usize::from(piece)]];
+            if sent == 0 && !full {
+                self.play(device, &bytes);
+            } else {
+                let asked = Request::MidiPlay {
+                    device: device.to_owned(),
+                    bytes,
+                };
+                self.request(asked).unwrap();
+            }
+            if (sent + 1) % 4 == 0 {
+                self.advance(frame_seconds);
+            }
+        }
+        self.settle();
+    }
+
     /// What the virtual outputs were sent since the last look: device and bytes.
     pub fn sent(&mut self) -> Vec<(String, Vec<u8>)> {
         match self.request(Request::MidiSent).unwrap().data {

@@ -122,6 +122,7 @@ impl<'a> Run<'a> {
                 "row_menu",
                 "list_menu",
                 "midi",
+                "mtc",
                 "input",
                 "device",
                 "cue_prompt",
@@ -163,6 +164,30 @@ impl<'a> Run<'a> {
                 self.note(format!("resize {w}x{h}"));
             }
             "select" => self.select(&value),
+            "list" => self.choose_list(step, value.as_str().unwrap_or("")),
+            "mtc" => self.mtc(step, value.as_str().unwrap_or("")),
+            "click" if value == "inspector-tab-list-timecode" => {
+                let at = self
+                    .s
+                    .h
+                    .query_by_role_and_label(Role::Tab, strings::timecode::TAB)
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note("the list's Timecode tab".into());
+                    }
+                    None => self.skip(step, "no Timecode tab"),
+                }
+            }
+            "type" | "choose" | "click"
+                if value
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("inspector-timecode-trigger-")) =>
+            {
+                self.timecode_trigger(step, &action, value.as_str().unwrap_or(""));
+            }
             "tab" => self.tab(step, value.as_str().unwrap_or("")),
             "key" => self.key(step, value.as_str().unwrap_or("")),
             "click" if self.status_step("click", value.as_str().unwrap_or("")) => {}
@@ -306,6 +331,87 @@ impl<'a> Run<'a> {
         }
         self.s.settle();
         self.note(format!("scroll {} {dx} {dy}", step["scroll"]));
+    }
+
+    /// A cue list chosen in the sidebar by its name: the inspector shows the list.
+    fn choose_list(&mut self, step: &Value, name: &str) {
+        let at = self
+            .s
+            .h
+            .query_by_role_and_label(Role::ListItem, name)
+            .map(|n| n.rect().center());
+        let Some(at) = at else {
+            return self.skip(step, "no such list in the sidebar");
+        };
+        self.s.click_at(at, Modifiers::NONE);
+        self.s.settle();
+        self.note(format!("list {name}"));
+    }
+
+    /// MIDI timecode from a virtual input, as the Mac's runner sends it.
+    fn mtc(&mut self, step: &Value, device: &str) {
+        let format = step.get("rate").cloned().map_or(
+            Ok(openlab_core::TimecodeFormat::Fps30Nd),
+            serde_json::from_value,
+        );
+        let Ok(format) = format else {
+            return self.skip(step, "not a rate this app's lists read");
+        };
+        let from = step["from"].as_str().unwrap_or("0:00:00:00");
+        let seconds = step["seconds"].as_f64().unwrap_or(1.0);
+        let full = step["full"].as_bool().unwrap_or(true);
+        self.s.mtc(device, from, format, seconds, full);
+        self.note(format!("mtc from {device}: {from} for {seconds} s"));
+    }
+
+    /// The Triggers tab's timecode row: its time typed, its format chosen, its Capture.
+    fn timecode_trigger(&mut self, step: &Value, action: &str, id: &str) {
+        use strings::timecode as tc;
+        let (role, name) = match id {
+            "inspector-timecode-trigger-time" => (Role::TextInput, tc::TRIGGER_TIME),
+            "inspector-timecode-trigger-format" => (Role::ComboBox, tc::TRIGGER_FORMAT),
+            "inspector-timecode-trigger-capture" => (Role::Button, tc::CAPTURE),
+            "inspector-timecode-trigger-enabled" => (Role::CheckBox, tc::TRIGGER_ON),
+            _ => return self.skip(step, "no counterpart for this control"),
+        };
+        let at = self
+            .s
+            .h
+            .query_by_role_and_label(role, name)
+            .map(|n| n.rect().center());
+        let Some(at) = at else {
+            return self.skip(step, "the control is not drawn");
+        };
+        self.s.click_at(at, Modifiers::NONE);
+        self.s.settle();
+        match action {
+            "type" => {
+                self.s.key(Modifiers::COMMAND, Key::A);
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.s.settle();
+            }
+            "choose" => {
+                let item = step["item"].as_str().unwrap_or("");
+                let item = match item {
+                    "Real time" => tc::TRIGGER_REAL_TIME,
+                    "Timecode" | "Frames" => tc::TRIGGER_FRAMES,
+                    other => other,
+                };
+                let at = self
+                    .s
+                    .h
+                    .query_by_role_and_label(Role::Button, item)
+                    .map(|n| n.rect().center());
+                let Some(at) = at else {
+                    return self.skip(step, "the menu has no such item");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+            }
+            _ => {}
+        }
+        self.note(format!("{action} {id} {}", step["text"]));
     }
 
     /// A virtual audio input plugged in or out, or the microphone access the system gives.
@@ -660,6 +766,7 @@ impl<'a> Run<'a> {
             Action::SelectCue => Some((Modifiers::COMMAND, Key::J)),
             Action::MovePlayheadToCue => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::J)),
             Action::Find => Some((Modifiers::COMMAND, Key::F)),
+            Action::TimecodeStatus => Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::E)),
             _ => None,
         };
         match chord {
@@ -1068,6 +1175,12 @@ impl<'a> Run<'a> {
             "preferences" => {
                 self.act(Action::Preferences);
                 self.focus = "preferences".into();
+            }
+            "timecode-status" => {
+                if !self.s.h.state().timecode_status.open {
+                    self.act(Action::TimecodeStatus);
+                }
+                self.focus = "timecode-status".into();
             }
             "launcher" => {
                 // The app starts again with the recents the scenario names ("Name" or
@@ -1502,6 +1615,7 @@ mod tool_shots {
         Some(match focus {
             "settings" => Which::of(Tool::Settings),
             "preferences" => Which::of(Tool::Preferences),
+            "timecode-status" => Which::of(Tool::TimecodeStatus),
             "status" => Which::of(Tool::Status),
             "about" => Which::of(Tool::About),
             "inspector-window" => Which::of(Tool::Inspector),
@@ -1514,14 +1628,19 @@ mod tool_shots {
 
     /// The tool window's frame as drawn, egui's title bar included.
     fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
-        // Preferences is the app's, not a workspace's.
-        let owner = if which.tool == Tool::Preferences {
-            u64::MAX
-        } else {
-            s.window().key.0
-        };
+        let owner = owner(s, which.tool);
         let id = egui::Id::unique(("tool window", owner, which));
         s.h.ctx.memory(|m| m.area_rect(id))
+    }
+
+    /// Whose a tool window is: Preferences and the timecode windows are the app's, not a
+    /// workspace's.
+    fn owner(s: &Screen, tool: Tool) -> u64 {
+        match tool {
+            Tool::Preferences => u64::MAX,
+            Tool::TimecodeStatus | Tool::TimecodeMonitor => openlab_app::ui::timecode_status::OWNER,
+            _ => s.window().key.0,
+        }
     }
 
     /// The height of egui's title bar over a tool window's inside.
@@ -1571,15 +1690,18 @@ mod tool_shots {
         let lists: Vec<Which> = lists
             .map(|l| Which::part(Tool::List, u128::from(l.id)))
             .collect();
-        let tools = [Tool::Status, Tool::Preferences, Tool::About].map(Which::of);
+        let tools = [
+            Tool::Status,
+            Tool::Preferences,
+            Tool::About,
+            Tool::TimecodeStatus,
+            Tool::TimecodeMonitor,
+        ]
+        .map(Which::of);
         for which in tools.into_iter().chain(lists) {
             let tool = which.tool;
             let shown = |s: &Screen| {
-                let owner = if tool == Tool::Preferences {
-                    u64::MAX
-                } else {
-                    s.window().key.0
-                };
+                let owner = owner(s, tool);
                 let id = egui::Id::unique(("tool window", owner, which));
                 let layer = egui::LayerId::new(egui::Order::Middle, id);
                 s.h.ctx.memory(|m| m.areas().is_visible(&layer))

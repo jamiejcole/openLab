@@ -26,7 +26,7 @@ use crate::strings::timecode as words;
 use crate::timecode::{Incoming, Outgoing};
 
 /// The owner the windows are drawn for: the app, not one of its workspaces.
-const APP: u64 = u64::MAX - 1;
+pub const OWNER: u64 = u64::MAX - 1;
 
 /// The rows of every open workspace, in window order, each with its workspace's key.
 #[derive(Clone, Debug, Default)]
@@ -134,7 +134,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, ro
         let shown = tool_window::show_in(
             ctx,
             &mut shared.frames,
-            APP,
+            OWNER,
             which,
             which.tool.spec(),
             words::WINDOW,
@@ -161,14 +161,14 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, ro
         shared.float = float;
         if let Some(section) = show {
             shared.monitor = Some(section);
-            super::settings::to_front(ctx, APP, Which::of(Tool::TimecodeMonitor));
+            super::settings::to_front(ctx, OWNER, Which::of(Tool::TimecodeMonitor));
         }
         if shown.escape {
             view.out.push(Do::Act(super::actions::Action::Panic));
         }
         shared.open = open;
         if std::mem::take(&mut shared.front) {
-            super::settings::to_front(ctx, APP, which);
+            super::settings::to_front(ctx, OWNER, which);
         }
     }
     if shared.monitor.is_some() {
@@ -178,7 +178,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, ro
         let shown = tool_window::show_in(
             ctx,
             &mut shared.frames,
-            APP,
+            OWNER,
             which,
             which.tool.spec(),
             words::MONITOR,
