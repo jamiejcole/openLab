@@ -19,11 +19,13 @@ use std::time::Duration;
 
 use crate::show::*;
 use openlab_audio::{MicAccess, OpenErrorKind};
-use openlab_core::protocol::{ClientMessage, LogKind, Outcome, ServerMessage, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, LogKind, OkBody, Outcome, Request, ResultData, ServerMessage, TransportAction,
+};
 use openlab_core::{
     Command, Crosspoint, Cue, CueKind, CueLevels, CueOutput, CueProblem, CueProperty, CueState,
-    FadeCurve, FadeLevels, InputDevice, InputPatch, InputPatchId, InputResolution, Workspace,
-    db_to_gain,
+    FadeCurve, FadeLevels, InputDevice, InputDeviceEntry, InputPatch, InputPatchId,
+    InputResolution, MicrophoneAccess, Workspace, db_to_gain,
 };
 use openlab_engine::control::inputs::InputConfig;
 use openlab_engine::control::inputs::virtual_input::VirtualInputs;
@@ -247,7 +249,10 @@ impl Rig {
 fn steady(x: &[f32], want: f32, what: &str) {
     assert!(!x.is_empty(), "{what}: nothing rendered");
     for (i, v) in x.iter().enumerate() {
-        assert!((v - want).abs() < 1e-4, "{what}: sample {i} is {v}, not {want}");
+        assert!(
+            (v - want).abs() < 1e-4,
+            "{what}: sample {i} is {v}, not {want}"
+        );
     }
 }
 
@@ -439,7 +444,13 @@ fn levels_trims_and_routing_while_playing() {
     go(&mut r.s);
     r.run(SECOND / 2);
     steady(&r.tail(0, 256), heard(DEVICE, 0), "before");
-    let mut kind = r.s.control().workspace().find_cue(id(1)).unwrap().kind.clone();
+    let mut kind =
+        r.s.control()
+            .workspace()
+            .find_cue(id(1))
+            .unwrap()
+            .kind
+            .clone();
     let CueKind::Mic { levels, .. } = &mut kind else {
         panic!()
     };
@@ -473,7 +484,10 @@ fn broken_reasons() {
     assert!(r.problems(1).is_empty());
     r.set_fields(1, serde_json::json!({"input_patch": null}));
     assert_eq!(r.problems(1), vec![CueProblem::NoInputPatch]);
-    r.set_fields(1, serde_json::json!({"input_patch": input_id(1), "patch": null}));
+    r.set_fields(
+        1,
+        serde_json::json!({"input_patch": input_id(1), "patch": null}),
+    );
     assert_eq!(r.problems(1), vec![CueProblem::NoPatch]);
     r.set_fields(
         1,
@@ -483,7 +497,10 @@ fn broken_reasons() {
         r.problems(1).as_slice(),
         [CueProblem::InputChannelsMissing { .. }]
     ));
-    r.set_fields(1, serde_json::json!({"first_channel": 1, "input_patch": input_id(2)}));
+    r.set_fields(
+        1,
+        serde_json::json!({"first_channel": 1, "input_patch": input_id(2)}),
+    );
     assert!(
         matches!(
             r.problems(1).as_slice(),
@@ -575,9 +592,12 @@ fn unplugged_input_device() {
 #[test]
 fn microphone_permission() {
     let wav = wav(&dc(4 * SECOND as usize, 0.25));
-    let mut r = Rig::new(vec![mic(1, Some(1), 2, 1), audio(2, &wav, 1)], |_, inputs| {
-        inputs.set_access(MicAccess::Denied);
-    });
+    let mut r = Rig::new(
+        vec![mic(1, Some(1), 2, 1), audio(2, &wav, 1)],
+        |_, inputs| {
+            inputs.set_access(MicAccess::Denied);
+        },
+    );
     assert!(
         matches!(
             r.problems(1).as_slice(),
@@ -593,7 +613,8 @@ fn microphone_permission() {
     assert!(r.problems(2).is_empty(), "only the Mic cue is affected");
     // A device that refuses the open itself (Windows privacy settings) reads the same.
     r.inputs.set_access(MicAccess::Granted);
-    r.inputs.fail_opens(DEVICE, Some(OpenErrorKind::PermissionDenied));
+    r.inputs
+        .fail_opens(DEVICE, Some(OpenErrorKind::PermissionDenied));
     r.settle();
     assert!(
         matches!(
@@ -721,4 +742,59 @@ fn show_mode_narrow_window_overrides() {
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     steady(&r.tail(0, 256), heard(DEVICE, 0), "fired by the Start cue");
+}
+
+/// Create an input patch from the cue: the engine lists the input devices with their channels
+/// (and tells every client when they change); a patch made on one plays the cue.
+#[test]
+fn create_an_input_patch_from_the_cue() {
+    let mut r = Rig::new(vec![mic(1, None, 2, 1)], |ws, _| ws.input_patches.clear());
+    let rid = r.s.request_id();
+    let replies = r.s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::ListInputDevices,
+    });
+    let listed = replies.iter().find_map(|m| match m {
+        ServerMessage::Result {
+            outcome:
+                Outcome::Ok(OkBody {
+                    data: Some(ResultData::InputDevices { devices, access }),
+                    ..
+                }),
+            ..
+        } => Some((devices.clone(), *access)),
+        _ => None,
+    });
+    let (devices, access) = listed.expect("an input device list");
+    assert_eq!(access, MicrophoneAccess::Granted);
+    assert_eq!(
+        devices,
+        vec![InputDeviceEntry {
+            name: DEVICE.into(),
+            channels: 4,
+            is_default: true,
+        }]
+    );
+    r.take_out();
+    r.plug(OTHER, 2);
+    let told = r.take_out().into_iter().find_map(|m| match m {
+        ServerMessage::InputDevices { devices, .. } => Some(devices),
+        _ => None,
+    });
+    assert_eq!(
+        told.map(|d| d
+            .into_iter()
+            .map(|e| (e.name, e.channels))
+            .collect::<Vec<_>>()),
+        Some(vec![(DEVICE.to_owned(), 4), (OTHER.to_owned(), 2)])
+    );
+    r.edit(Command::AddInputPatch {
+        index: 0,
+        patch: input_patch(3, OTHER),
+    });
+    r.set_fields(1, serde_json::json!({"input_patch": input_id(3)}));
+    assert!(r.problems(1).is_empty(), "{:?}", r.problems(1));
+    go(&mut r.s);
+    r.run(SECOND / 2);
+    steady(&r.tail(1, 256), heard(OTHER, 1), "the new patch's device");
 }

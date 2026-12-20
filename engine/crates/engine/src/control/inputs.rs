@@ -23,9 +23,11 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use openlab_audio::{DeviceError, DeviceInfo, InputTaps, MicAccess, OpenErrorKind};
-use openlab_core::protocol::{LogLevel, RuntimeChange};
+use openlab_core::protocol::{LogLevel, RuntimeChange, ServerMessage};
 use openlab_core::{
-    CueId, CueKind, Input, InputDevice, InputPatchId, InputResolution, RunId, SampleTime,
+    CueId, CueKind, Input, InputDevice, InputDeviceEntry, InputPatchId, InputResolution,
+    MAX_INPUT_CHANNEL, MAX_INPUT_DEVICE_NAME, MAX_INPUT_DEVICES, MicrophoneAccess, RunId,
+    SampleTime,
 };
 
 use super::devices::{DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, WallClock, system_clock};
@@ -178,7 +180,11 @@ fn panicked(what: &str) -> DeviceError {
     }
 }
 
-fn worker(mut layer: Box<dyn InputLayer>, jobs: &crossbeam_channel::Receiver<Job>, inbox: &Sender<Inbox>) {
+fn worker(
+    mut layer: Box<dyn InputLayer>,
+    jobs: &crossbeam_channel::Receiver<Job>,
+    inbox: &Sender<Inbox>,
+) {
     while let Ok(job) = jobs.recv() {
         let answer = match job {
             Job::Survey => catch_unwind(AssertUnwindSafe(|| layer.survey()))
@@ -295,8 +301,7 @@ pub(super) struct Inputs {
 
 impl Inputs {
     pub(super) fn start(config: &InputConfig, inbox: Sender<Inbox>, block: u64) -> Self {
-        let (wall, rescan, layer): (WallClock, Arc<AtomicU64>, Box<dyn InputLayer>) = match config
-        {
+        let (wall, rescan, layer): (WallClock, Arc<AtomicU64>, Box<dyn InputLayer>) = match config {
             InputConfig::Off => (system_clock(), Arc::default(), Box::new(NoInputs)),
             InputConfig::System => (
                 system_clock(),
@@ -322,7 +327,9 @@ impl Inputs {
             survey: None,
             states: BTreeMap::new(),
             table: InputTable {
-                block: usize::try_from(block).unwrap_or(usize::MAX).min(MAX_INPUT_CALLBACK),
+                block: usize::try_from(block)
+                    .unwrap_or(usize::MAX)
+                    .min(MAX_INPUT_CALLBACK),
                 ..InputTable::default()
             },
             told: BTreeMap::new(),
@@ -349,6 +356,36 @@ impl Inputs {
         self.busy = self.busy.saturating_sub(1);
         self.busy_since = (self.busy > 0).then(|| (self.wall)());
         self.stuck_logged = false;
+    }
+
+    /// The devices the last survey listed and the microphone access, as the protocol carries
+    /// them (empty until the first survey).
+    pub(super) fn listed_entries(&self) -> (Vec<InputDeviceEntry>, MicrophoneAccess) {
+        let Some(survey) = &self.survey else {
+            return (Vec::new(), MicrophoneAccess::Granted);
+        };
+        let devices = survey.devices.as_ref().map_or(Vec::new(), |d| {
+            d.iter()
+                .take(MAX_INPUT_DEVICES)
+                .map(|d| InputDeviceEntry {
+                    name: cut_name(&d.name),
+                    channels: d
+                        .configs
+                        .iter()
+                        .map(|c| c.channels)
+                        .max()
+                        .unwrap_or(0)
+                        .min(MAX_INPUT_CHANNEL),
+                    is_default: d.is_default,
+                })
+                .collect()
+        });
+        let access = match survey.access {
+            MicAccess::Granted => MicrophoneAccess::Granted,
+            MicAccess::Undetermined => MicrophoneAccess::Undetermined,
+            MicAccess::Denied => MicrophoneAccess::Denied,
+        };
+        (devices, access)
     }
 
     /// Whether `name` is in the last survey's list.
@@ -456,7 +493,12 @@ impl Control {
         let mut wanted = BTreeSet::new();
         let mut patches = BTreeSet::new();
         for doc in &self.docs {
-            wanted_by(doc.model.ws(), default.as_deref(), &mut wanted, &mut patches);
+            wanted_by(
+                doc.model.ws(),
+                default.as_deref(),
+                &mut wanted,
+                &mut patches,
+            );
         }
         // Lost or stalled devices first: they close, and are reopened below when due.
         let mut lost: Vec<(String, String)> = Vec::new();
@@ -522,9 +564,8 @@ impl Control {
             if !due {
                 continue;
             }
-            let retry_at = now + Duration::from_millis(u64::from(
-                openlab_audio::reopen_delay_ms(attempt),
-            ));
+            let retry_at =
+                now + Duration::from_millis(u64::from(openlab_audio::reopen_delay_ms(attempt)));
             let down = |why| DevState::Down {
                 why,
                 retry_at,
@@ -649,12 +690,26 @@ impl Control {
                 self.log_input_counts();
                 // Access given since it was refused: every device is tried again now.
                 let was_denied = self.eng.inputs.denied();
+                let before = self.eng.inputs.listed_entries();
+                let first = self.eng.inputs.survey.is_none();
                 self.eng.inputs.survey = Some(survey);
-                if was_denied && !self.eng.inputs.denied() {
+                let now_listed = self.eng.inputs.listed_entries();
+                if first || now_listed != before {
+                    let (devices, access) = now_listed;
                     self.eng
-                        .inputs
-                        .states
-                        .retain(|_, s| !matches!(s, DevState::Down { why: Down::Denied, .. }));
+                        .out
+                        .send(None, ServerMessage::InputDevices { devices, access });
+                }
+                if was_denied && !self.eng.inputs.denied() {
+                    self.eng.inputs.states.retain(|_, s| {
+                        !matches!(
+                            s,
+                            DevState::Down {
+                                why: Down::Denied,
+                                ..
+                            }
+                        )
+                    });
                 }
             }
             InputAnswer::Opened { name, result } => {
@@ -727,7 +782,9 @@ impl Control {
     fn log_input_counts(&mut self) {
         let inputs = &mut self.eng.inputs;
         let mut lines = Vec::new();
-        inputs.counted.retain(|name, _| inputs.table.open.contains_key(name));
+        inputs
+            .counted
+            .retain(|name, _| inputs.table.open.contains_key(name));
         for (name, open) in &inputs.table.open {
             let m = open.taps.input_monitor();
             let now = [
@@ -896,10 +953,21 @@ impl DocCx<'_> {
     }
 }
 
+/// `name` cut to what a show file stores, on a character boundary.
+fn cut_name(name: &str) -> String {
+    let mut end = name.len().min(MAX_INPUT_DEVICE_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.get(..end).unwrap_or_default().to_owned()
+}
+
 /// Why an input cannot be read, for a notice.
 fn unreadable(r: &InputResolution) -> String {
     match r {
-        InputResolution::Available { device, .. } => format!("audio input \"{device}\" is not open"),
+        InputResolution::Available { device, .. } => {
+            format!("audio input \"{device}\" is not open")
+        }
         InputResolution::NoDevice => "its input patch has no device".to_owned(),
         InputResolution::DeviceMissing { device } => {
             format!("audio input \"{device}\" is not connected")

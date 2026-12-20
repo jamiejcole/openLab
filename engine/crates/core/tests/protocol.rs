@@ -523,6 +523,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             },
         ),
         ("midi_sent", Request::MidiSent),
+        ("list_input_devices", Request::ListInputDevices),
     ]
 }
 
@@ -1592,6 +1593,37 @@ fn fixtures() -> Vec<(String, Sample)> {
         server(ServerMessage::MidiDevices {
             inputs: vec!["Keys".into()],
             outputs: vec!["Desk".into(), "IAC Driver Bus 1".into()],
+        }),
+    );
+    add(
+        "input_devices",
+        server(ServerMessage::InputDevices {
+            devices: vec![
+                openlab_core::InputDeviceEntry {
+                    name: "MacBook Pro Microphone".into(),
+                    channels: 1,
+                    is_default: true,
+                },
+                openlab_core::InputDeviceEntry {
+                    name: "USB Interface".into(),
+                    channels: 8,
+                    is_default: false,
+                },
+            ],
+            access: openlab_core::MicrophoneAccess::Undetermined,
+        }),
+    );
+    add(
+        "result_input_devices",
+        server(ServerMessage::Result {
+            id: rid(49),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::InputDevices {
+                    devices: Vec::new(),
+                    access: openlab_core::MicrophoneAccess::Denied,
+                }),
+            }),
         }),
     );
     add(
@@ -2930,7 +2962,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 49);
+    assert_eq!(all_requests().len(), 50);
 }
 
 #[test]
@@ -6003,6 +6035,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         }),
         Just(Request::ListDevices),
         Just(Request::ListMidiDevices),
+        Just(Request::ListInputDevices),
         any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
             midi: Default::default(),

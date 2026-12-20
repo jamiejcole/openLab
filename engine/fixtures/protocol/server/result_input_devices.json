@@ -1,0 +1,11 @@
+{
+  "type": "result",
+  "id": 49,
+  "ok": {
+    "data": {
+      "type": "input_devices",
+      "devices": [],
+      "access": "denied"
+    }
+  }
+}

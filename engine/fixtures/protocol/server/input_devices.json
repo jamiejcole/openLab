@@ -1,0 +1,15 @@
+{
+  "type": "input_devices",
+  "devices": [
+    {
+      "name": "MacBook Pro Microphone",
+      "channels": 1,
+      "is_default": true
+    },
+    {
+      "name": "USB Interface",
+      "channels": 8
+    }
+  ],
+  "access": "undetermined"
+}

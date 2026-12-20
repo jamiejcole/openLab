@@ -40,6 +40,7 @@ pub const SERVER_TYPES: &[&str] = &[
     "osc_captured",
     "midi_captured",
     "midi_devices",
+    "input_devices",
     "waveform_partial",
     "result",
     "error",
@@ -178,6 +179,12 @@ pub enum ServerMessage {
         inputs: Vec<String>,
         outputs: Vec<String>,
     },
+    /// To every connection, when the audio input devices this machine lists or the microphone
+    /// access change (CT-02), as `list_input_devices` answers.
+    InputDevices {
+        devices: Vec<crate::InputDeviceEntry>,
+        access: crate::MicrophoneAccess,
+    },
     /// To the connection that sent a `waveform` request still waiting for its file to be read
     /// (AUD-14): the start of the answer, drawn from what is read so far. `id` is the request's;
     /// at most 32 come before its `result`, each with more columns than the last, and none after
@@ -257,6 +264,12 @@ pub enum ResultData {
     MidiDevices {
         inputs: Vec<String>,
         outputs: Vec<String>,
+    },
+    /// `list_input_devices`: the audio input devices this machine lists and the microphone
+    /// access; empty until the engine's input thread has looked.
+    InputDevices {
+        devices: Vec<crate::InputDeviceEntry>,
+        access: crate::MicrophoneAccess,
     },
     Devices {
         devices: Vec<DeviceEntry>,
@@ -1314,6 +1327,7 @@ impl ServerMessage {
             Self::OscCaptured { .. } => "osc_captured",
             Self::MidiCaptured { .. } => "midi_captured",
             Self::MidiDevices { .. } => "midi_devices",
+            Self::InputDevices { .. } => "input_devices",
             Self::WaveformPartial { .. } => "waveform_partial",
             Self::Result { .. } => "result",
             Self::Error { .. } => "error",

@@ -463,6 +463,19 @@ impl Control {
                         }),
                     },
                 ),
+                Request::ListInputDevices => {
+                    let (devices, access) = self.eng.inputs.listed_entries();
+                    reply(
+                        to,
+                        ServerMessage::Result {
+                            id,
+                            outcome: Outcome::Ok(OkBody {
+                                revision: None,
+                                data: Some(ResultData::InputDevices { devices, access }),
+                            }),
+                        },
+                    );
+                }
                 Request::ListDevices => reply(
                     to,
                     ServerMessage::Result {

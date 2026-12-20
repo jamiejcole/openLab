@@ -244,8 +244,8 @@ impl Voices {
         }
         // A live input's stream ends only when its input went: its run fails as on a lost
         // device, never ending as if played out.
-        let input_gone = reason == FinishReason::EndOfStream
-            && r.source.as_ref().is_some_and(|s| s.is_live());
+        let input_gone =
+            reason == FinishReason::EndOfStream && r.source.as_ref().is_some_and(|s| s.is_live());
         let ran_out = reason == FinishReason::EndOfStream && (errored || input_gone);
         let broke = if input_gone {
             BrokenReason::DeviceLost

@@ -1674,6 +1674,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetOscCapture { .. } => "set_osc_capture",
         Request::SetMidiCapture { .. } => "set_midi_capture",
         Request::ListMidiDevices => "list_midi_devices",
+        Request::ListInputDevices => "list_input_devices",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
         Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",

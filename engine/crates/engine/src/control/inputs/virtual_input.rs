@@ -69,13 +69,7 @@ impl VirtualInputs {
     pub(crate) fn clock(&self) -> WallClock {
         let state = Arc::clone(&self.state);
         let start = self.start;
-        Arc::new(move || {
-            start
-                + state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .elapsed
-        })
+        Arc::new(move || start + state.lock().unwrap_or_else(PoisonError::into_inner).elapsed)
     }
 
     pub(crate) fn rescan(&self) -> Arc<AtomicU64> {

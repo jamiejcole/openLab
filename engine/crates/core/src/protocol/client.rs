@@ -471,6 +471,9 @@ pub enum Request {
     /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
     /// `midi_devices`. App-scope.
     ListMidiDevices,
+    /// The audio input devices this machine lists and the microphone access (CT-02): answers
+    /// `input_devices`. App-scope.
+    ListInputDevices,
     /// Copies every file the connection's workspace's cues target that is not inside its show
     /// folder into the folder's `audio` or `video` folder, and points those cues at the copies
     /// as one undo step when every file is done (WS-04; QLab 5's on-demand copy). Runs off the

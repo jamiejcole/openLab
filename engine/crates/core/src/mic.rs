@@ -20,6 +20,33 @@ pub const MAX_INPUT_DEVICE_NAME: usize = 255;
 /// The name a patch on the system's input shows for its device.
 pub const SYSTEM_INPUT: &str = "System Input";
 
+/// Most input devices a device list carries.
+pub const MAX_INPUT_DEVICES: usize = 64;
+
+/// An input device this machine lists, as `list_input_devices` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputDeviceEntry {
+    pub name: String,
+    /// Input channels openLab can read from it (at most [`MAX_INPUT_CHANNEL`]).
+    pub channels: u16,
+    /// The system's input device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+}
+
+/// Whether this process may use the microphone and other audio inputs (macOS privacy).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneAccess {
+    /// Allowed (or the system does not ask).
+    #[default]
+    Granted,
+    /// Not asked yet: the first input opened asks.
+    Undetermined,
+    /// Refused: Mic cues are broken until it is allowed in the system's privacy settings.
+    Denied,
+}
+
 /// An audio input patch: the input device Mic cues on it read (QLab 5 manual p. 105). Its
 /// channels are the device's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
