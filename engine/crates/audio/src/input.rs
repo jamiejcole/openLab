@@ -13,7 +13,9 @@
 //! **Latency and drift** (QLab 5 manual p. 187). The input and output callbacks run on their
 //! own clocks (two devices, or one device's separate input and output streams), and the output
 //! may run at another rate. Each tap resamples its channels into its ring (4-point cubic
-//! interpolation) at the rates' ratio times a small correction it steers itself, so the ring
+//! interpolation) at the rates' ratio times a small correction it steers itself. Read at a
+//! lower rate, its channels first go through a low-pass (inverse Chebyshev, 50 dB down from the
+//! output's Nyquist frequency up), so nothing folds back into the audio. The ring
 //! holds a steady cushion: the output's block plus the larger of the output's block and the
 //! input's callback, just as many frames behind the input as the two buffers.
 //!
@@ -84,6 +86,16 @@ const SMOOTHING_BLOCKS: f64 = 16.0;
 /// input callback (the output's block changed) makes the cushion up again at once.
 const RESYNC: f64 = 0.4;
 
+/// Below this ratio of output rate to input rate a tap low-passes its input before reading it:
+/// what lies between the two rates' Nyquist frequencies would fold back into the audio. Just
+/// below 1 that is a sliver at the very top of the input, not worth the filter.
+const ALIAS_BELOW: f64 = 0.99;
+/// The low-pass: an inverse Chebyshev of this order (in biquads of two), flat through the band,
+/// at least `ALIAS_STOP_DB` down from the output's Nyquist frequency up: 0.5 dB down at about
+/// 0.44 of the output's rate.
+const ALIAS_ORDER: usize = 12;
+const ALIAS_STOP_DB: f64 = 50.0;
+
 /// A sample type an input stream delivers. Integers map full scale to +-1.
 pub trait InputSample: Copy {
     fn to_f32(self) -> f32;
@@ -117,6 +129,51 @@ impl InputSample for i32 {
     fn to_f32(self) -> f32 {
         (f64::from(self) / 2_147_483_648.0) as f32
     }
+}
+
+/// One second-order section of the low-pass (transposed direct form II, `a0` 1).
+#[derive(Clone, Copy, Debug)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+}
+
+/// The low-pass for a tap read at `ratio` times its input's rate: none at `ALIAS_BELOW` and up.
+/// Designed on the control thread when the tap is made.
+fn anti_alias(ratio: f64) -> Vec<Biquad> {
+    use std::f64::consts::PI;
+    if !(ratio > 0.0 && ratio < ALIAS_BELOW) {
+        return Vec::new();
+    }
+    let order = ALIAS_ORDER as f64;
+    let eps = 1.0 / (10f64.powf(ALIAS_STOP_DB / 10.0) - 1.0).sqrt();
+    let mu = (1.0 / eps).asinh() / order;
+    // The stopband's edge (the output's Nyquist frequency, in cycles of the input), prewarped.
+    let w = (PI * 0.5 * ratio).tan();
+    (1..=ALIAS_ORDER / 2)
+        .map(|k| {
+            let theta = PI * (2 * k - 1) as f64 / (2.0 * order);
+            // The Chebyshev pole, inverted onto the stopband's edge; the zero on it.
+            let (re, im) = (-mu.sinh() * theta.sin(), mu.cosh() * theta.cos());
+            let r = re * re + im * im;
+            let (pr, pq) = (w * re / r, -w * im / r);
+            let zero = (w / theta.cos()).powi(2);
+            let (c1, c0) = (-2.0 * pr, pr * pr + pq * pq);
+            // Bilinear transform, scaled to unit gain at 0 Hz.
+            let d0 = 1.0 + c1 + c0;
+            let gain = c0 / zero / d0;
+            Biquad {
+                b0: (1.0 + zero) * gain,
+                b1: 2.0 * (zero - 1.0) * gain,
+                b2: (1.0 + zero) * gain,
+                a1: 2.0 * (c0 - 1.0) / d0,
+                a2: (1.0 - c1 + c0) / d0,
+            }
+        })
+        .collect()
 }
 
 /// One voice's share of the input: device channels `first..first + channels` (0-based),
@@ -159,6 +216,11 @@ pub struct Tap {
     resync: bool,
     /// What this callback does with its frames.
     mode: Mode,
+    /// The low-pass (empty: none), its state (`alias.len()` sections a channel), and the
+    /// piece it gives.
+    alias: Vec<Biquad>,
+    alias_state: Vec<[f64; 2]>,
+    filtered: Vec<f32>,
 }
 
 /// What a callback does with its frames in one tap. `counted`: drift the correction could not
@@ -365,6 +427,24 @@ impl Tap {
     /// Writes `n` frames of `block` (`ch` channels a frame) as this callback's plan says.
     /// Returns the frames dropped, repeated and with no room.
     fn feed(&mut self, block: &[f32], ch: usize, n: usize) -> (usize, usize, usize) {
+        // Read at a lower rate, the tap's channels go through the low-pass first; the history
+        // is then of what it gave.
+        let mut filtered = std::mem::take(&mut self.filtered);
+        let piece = if self.alias.is_empty() {
+            Piece {
+                block,
+                ch,
+                first: self.first,
+            }
+        } else {
+            self.lowpass(block, ch, n, &mut filtered);
+            let width = self.channels;
+            Piece {
+                block: filtered.get(..n * width).unwrap_or_default(),
+                ch: width,
+                first: 0,
+            }
+        };
         let step = 1.0 / (self.ratio * (1.0 + self.correction));
         let t0 = self.pos;
         let end = (n + 1) as f64;
@@ -374,7 +454,7 @@ impl Tap {
             0
         };
         let silence = std::mem::take(&mut self.cushion);
-        let mut short = self.push(block, ch, t0, step, 0, silence);
+        let mut short = self.push(piece, t0, step, 0, silence);
         let (mut dropped, mut repeated) = (0, 0);
         match self.mode {
             Mode::Skip { counted } => {
@@ -382,10 +462,10 @@ impl Tap {
                     dropped = m;
                 }
             }
-            Mode::Write => short += self.push(block, ch, t0, step, m, 0),
+            Mode::Write => short += self.push(piece, t0, step, m, 0),
             Mode::Twice { counted } => {
-                short += self.push(block, ch, t0, step, m, 0);
-                short += self.push(block, ch, t0, step, m, 0);
+                short += self.push(piece, t0, step, m, 0);
+                short += self.push(piece, t0, step, m, 0);
                 if counted {
                     repeated = m;
                 }
@@ -399,9 +479,9 @@ impl Tap {
             for c in 0..width {
                 let src = Source {
                     history: &self.history,
-                    block,
-                    ch,
-                    first: self.first,
+                    block: piece.block,
+                    ch: piece.ch,
+                    first: piece.first,
                     width,
                 };
                 let v = src.sample(n + i, c);
@@ -410,28 +490,56 @@ impl Tap {
                 }
             }
         }
+        self.filtered = filtered;
         (dropped, repeated, short)
+    }
+
+    /// Writes `n` frames of the tap's channels of `block` through the low-pass into `out`.
+    fn lowpass(&mut self, block: &[f32], ch: usize, n: usize, out: &mut [f32]) {
+        let width = self.channels.max(1);
+        let sections = self.alias.len().max(1);
+        for (j, frame) in out.chunks_exact_mut(width).take(n).enumerate() {
+            for (c, (v, state)) in frame
+                .iter_mut()
+                .zip(self.alias_state.chunks_exact_mut(sections))
+                .enumerate()
+            {
+                let d = self.first + c;
+                let mut x = if d < ch {
+                    f64::from(block.get(j * ch + d).copied().unwrap_or(0.0))
+                } else {
+                    0.0
+                };
+                for (k, z) in self.alias.iter().zip(state.iter_mut()) {
+                    let y = k.b0 * x + z[0];
+                    z[0] = k.b1 * x - k.a1 * y + z[1];
+                    z[1] = k.b2 * x - k.a2 * y;
+                    x = y;
+                }
+                *v = x as f32;
+            }
+        }
+        // A decaying tail is cut before it turns subnormal (slow on some processors).
+        for z in &mut self.alias_state {
+            for v in z.iter_mut() {
+                if v.abs() < 1e-30 {
+                    *v = 0.0;
+                }
+            }
+        }
     }
 
     /// Pushes `m` output frames read from `t0` at `step` (or, with `silence`, that many frames
     /// of silence). Returns the frames there was no room for.
-    fn push(
-        &mut self,
-        block: &[f32],
-        ch: usize,
-        t0: f64,
-        step: f64,
-        m: usize,
-        silence: usize,
-    ) -> usize {
+    fn push(&mut self, piece: Piece, t0: f64, step: f64, m: usize, silence: usize) -> usize {
         let want = m.max(silence);
         let width = self.channels.max(1);
         let fit = want.min(self.producer.slots() / width);
         let src = Source {
             history: &self.history,
-            block,
-            ch,
-            first: self.first,
+            block: piece.block,
+            ch: piece.ch,
+            first: piece.first,
             width,
         };
         if let Ok(chunk) = self.producer.write_chunk_uninit(fit * width) {
@@ -449,6 +557,14 @@ impl Tap {
     fn done(&mut self) {
         self.after = self.held();
     }
+}
+
+/// A piece of input as a tap reads it: `ch` channels a frame, its own from `first`.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    block: &'a [f32],
+    ch: usize,
+    first: usize,
 }
 
 /// What a tap reads one piece of input from: its history, then the piece.
@@ -753,6 +869,8 @@ impl InputTaps {
         let width = usize::from(channels);
         let frames = (RING_CALLBACKS * MAX_CALLBACK_FRAMES as f64 * ratio.max(1.0)).ceil() as usize;
         let (producer, consumer) = RingBuffer::new(frames * width);
+        let alias = anti_alias(ratio);
+        let filtering = !alias.is_empty();
         let tap = Box::new(Tap {
             producer,
             first: usize::from(first),
@@ -773,6 +891,13 @@ impl InputTaps {
             target: None,
             resync: false,
             mode: Mode::Write,
+            alias_state: vec![[0.0; 2]; alias.len() * width],
+            alias,
+            filtered: if filtering {
+                vec![0.0; INPUT_SCRATCH_FRAMES * width]
+            } else {
+                Vec::new()
+            },
         });
         let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         while q.back.pop().is_ok() {}
@@ -1072,6 +1197,41 @@ mod tests {
         assert!(tail.iter().fold(0.0f32, |a, &v| a.max(v)) > 0.99);
         assert_eq!(taps.input_monitor().dropped_frames(), 0);
         assert_eq!(taps.input_monitor().repeated_frames(), 0);
+    }
+
+    /// The level, in dB, of a tone of `hz` at 96 kHz read by a tap into 48 kHz.
+    fn level_at_half_rate(hz: f64) -> f64 {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(256);
+        let mut ring = taps.tap(0, 1, 0.5).unwrap();
+        let tone = |k: usize| 0.5 * (2.0 * std::f64::consts::PI * hz * k as f64 / 96_000.0).sin();
+        let mut out = Vec::new();
+        for b in 0..400 {
+            let block: Vec<f32> = (0..512).map(|k| tone(b * 512 + k) as f32).collect();
+            crate::no_alloc_for_tests(|| host.write(&block));
+            out.extend(take(&mut ring, 256, 1));
+        }
+        let tail = &out[out.len() / 2..];
+        let rms =
+            (tail.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
+        20.0 * (rms / (0.5 / 2f64.sqrt())).log10()
+    }
+
+    #[test]
+    fn a_tap_read_at_a_lower_rate_filters_out_what_would_fold_back() {
+        let pass = level_at_half_rate(1_000.0);
+        assert!(pass.abs() < 0.5, "1 kHz at {pass:.2} dB");
+        // Above the output's 24 kHz each tone would fold back into the band.
+        for hz in [24_500.0, 30_000.0, 40_000.0, 47_000.0] {
+            let folded = level_at_half_rate(hz);
+            assert!(folded < -40.0, "{hz} Hz folds back at {folded:.1} dB");
+        }
+        // 48 kHz into 44.1 is filtered too; the same rate, a higher one or one a hair lower
+        // (nothing worth folding) are read as they come.
+        assert_eq!(anti_alias(44_100.0 / 48_000.0).len(), ALIAS_ORDER / 2);
+        for ratio in [1.0, 2.0, 0.995] {
+            assert!(anti_alias(ratio).is_empty(), "{ratio}");
+        }
     }
 
     #[test]
