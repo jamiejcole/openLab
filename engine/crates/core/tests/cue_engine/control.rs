@@ -1113,6 +1113,7 @@ fn goto_across_lists_moves_the_targets_playhead_and_starts_nothing() {
         name: "Second".into(),
         cues: vec![memo(20), sound(21), memo(22)],
         timecode: Default::default(),
+        cart: None,
     });
     rig.tick(0);
     assert_eq!(rig.engine.playhead(list_id(2)), Some(id(20)));

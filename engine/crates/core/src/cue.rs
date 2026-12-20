@@ -131,6 +131,10 @@ pub struct Cue {
     /// a file: off.
     #[serde(default)]
     pub duck_others: DuckOthers,
+    /// The cue's tile when it is a cue of a cart (CL-04): each cue of a cart has one, no two the
+    /// same, on the cart's grid; a cue anywhere else has none. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cart_position: Option<crate::cart::CartPosition>,
     pub kind: CueKind,
 }
 

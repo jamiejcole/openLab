@@ -88,7 +88,10 @@ pub fn step_name(command: &Command, workspace: &Workspace) -> Option<StepName> {
         },
         Command::AddCue { .. } => StepName::AddCue,
         Command::RemoveCue { .. } => StepName::RemoveCue,
-        Command::MoveCue { .. } | Command::ReparentCue { .. } => StepName::MoveCue,
+        Command::MoveCue { .. }
+        | Command::ReparentCue { .. }
+        | Command::MoveCartCue { .. }
+        | Command::SwapCartCues { .. } => StepName::MoveCue,
         Command::Paste { .. } | Command::PasteClipboard { .. } => StepName::PasteCues,
         Command::Renumber { .. } | Command::SetCueNumbers { .. } => StepName::RenumberCues,
         Command::SetCueProperty { property, .. } | Command::BatchSet { property, .. } => {

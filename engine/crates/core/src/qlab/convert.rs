@@ -793,6 +793,7 @@ impl Converter<'_, '_> {
                 number: None,
                 cues,
                 timecode: Default::default(),
+                cart: None,
             });
         }
         if !lists.is_empty() {
@@ -2562,6 +2563,7 @@ fn base_cue(id: CueId, common: &Common) -> Cue {
         second_trigger_on_release: false,
         fade_and_stop_others: FadeAndStopOthers::default(),
         duck_others: DuckOthers::default(),
+        cart_position: None,
         kind: CueKind::Memo,
     }
 }

@@ -365,6 +365,7 @@ pub fn new_cue(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId
         second_trigger_on_release: false,
         fade_and_stop_others: FadeAndStopOthers::default(),
         duck_others: DuckOthers::default(),
+        cart_position: None,
         kind: new_kind(kind, workspace, network)?,
     })
 }

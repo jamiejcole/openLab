@@ -11,6 +11,7 @@ use crate::model::{CueId, Workspace};
 use crate::tree::{CuePath, container, container_mut, cue_at, find_path, height, insert_all, take};
 use crate::validate::{MAX_GROUP_DEPTH, subtree_issues, visit};
 
+use super::cart::enter;
 use super::numbers::{last_numbered, neighbours};
 use super::{Command, CommandError, Inverse, Position, refuse};
 
@@ -181,7 +182,7 @@ impl Run {
 pub(super) fn insert(
     ws: &Workspace,
     at: &Position,
-    cues: Vec<Cue>,
+    mut cues: Vec<Cue>,
     restoring: bool,
     taken: &mut Taken,
     run: &mut Run,
@@ -193,6 +194,7 @@ pub(super) fn insert(
         if depth - 1 + height(&cues, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
             return Err(CommandError::NestingTooDeep);
         }
+        enter(ws, held.dest.list, depth > 1, &held.cues, &mut cues)?;
         let fresh = check_new_cues(ws, &cues, depth, restoring, taken)?;
         held.cues.extend(cues);
         held.steps += 1;
@@ -217,6 +219,7 @@ pub(super) fn insert(
     if depth - 1 + height(&cues, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
         return Err(CommandError::NestingTooDeep);
     }
+    enter(ws, dest.list, depth > 1, &[], &mut cues)?;
     let fresh = check_new_cues(ws, &cues, depth, restoring, taken)?;
     run.held = Some(Held {
         at: at.clone(),
@@ -315,18 +318,29 @@ pub(super) fn relocate(
 
     let source = container_mut(ws, path.list, src_parents).ok_or(CommandError::Internal)?;
     let cue = take(source, src_index).ok_or(CommandError::Internal)?;
+    let original = cue.clone();
+    let mut moving = vec![cue];
+    // A cue entering a cart takes a tile (keeping its own within one cart) and stops
+    // continuing; one leaving it keeps none.
+    if let Err(error) = enter(ws, dest.list, !dest.parents.is_empty(), &[], &mut moving) {
+        if let Some(list) = container_mut(ws, path.list, src_parents) {
+            let _ = insert_all(list, src_index, vec![original]);
+        }
+        return Err(error);
+    }
     // Taking the cue out may have shifted the destination's path: resolve it again.
     let left_over = match resolve(ws, to)
         .ok()
         .and_then(|d| container_mut(ws, d.list, &d.parents))
     {
-        Some(list) => insert_all(list, to.index, vec![cue]).err(),
-        None => Some(vec![cue]),
+        Some(list) => insert_all(list, to.index, moving).err(),
+        None => Some(moving),
     };
-    if let Some(cue) = left_over {
-        // Not expected after the checks above. Put the cue back; nothing else has changed.
+    if left_over.is_some() {
+        // Not expected after the checks above. Put the cue back as it was; nothing else has
+        // changed.
         if let Some(list) = container_mut(ws, path.list, src_parents) {
-            let _ = insert_all(list, src_index, cue);
+            let _ = insert_all(list, src_index, vec![original]);
         }
         return Err(CommandError::Internal);
     }

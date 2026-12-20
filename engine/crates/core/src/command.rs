@@ -16,6 +16,7 @@
 //!   from existing cues; [`prepare_paste`] drops references a pasted cue cannot keep.
 //! - Applying the inverse of a command restores the workspace exactly, ids and order included.
 
+mod cart;
 mod numbers;
 mod properties;
 mod structure;
@@ -25,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cart::{CartGrid, CartPosition};
 use crate::command_model::{
     HotkeyClash, NetworkPatchProperty, OscRightsTarget, PatchProperty, WorkspaceSetting,
     apply_model, no_change,
@@ -440,6 +442,32 @@ pub enum Command {
         id: CueListId,
         timecode: crate::TimecodeSync,
     },
+    /// Adds an empty cart (CL-04) at `index` among the lists (0 to the current count): a cue list
+    /// whose cues sit on the tiles of a `grid`, rows and columns 1 to 15, and are started
+    /// directly, with no playhead. Its inverse is a [`Command::RemoveCueList`].
+    AddCart {
+        index: usize,
+        id: CueListId,
+        name: String,
+        #[serde(default)]
+        grid: CartGrid,
+    },
+    /// Sets a cart's grid, rows and columns 1 to 15. Refused when a cue's tile would be off it
+    /// (QLab 5 manual p. 137): its cues are moved or deleted first.
+    SetCartGrid {
+        id: CueListId,
+        grid: CartGrid,
+    },
+    /// Puts a cue of a cart on an empty tile of its grid; a tile another cue holds is refused.
+    MoveCartCue {
+        id: CueId,
+        to: CartPosition,
+    },
+    /// Swaps the tiles of two cues of one cart.
+    SwapCartCues {
+        a: CueId,
+        b: CueId,
+    },
     /// Sets the template of one cue type (CUE-10) to `template`, or back to the app's built-in
     /// default (`None`). `kind` is a cue type name (`audio`, `go_to`, ...); the template is a cue of
     /// that type with no number, no hotkey and, for a Group, no children, judged as a cue of the
@@ -563,6 +591,20 @@ pub enum CommandError {
     StageInUse { stage: String, cue: String },
     #[error("cue list {0} is the only one")]
     LastCueList(CueListId),
+    #[error("cue list {0} is not a cart")]
+    NotACart(CueListId),
+    #[error("cue {0} is not on a cart's tile")]
+    NotInCart(CueId),
+    #[error("that tile of the cart holds cue {0}")]
+    CartTileTaken(CueId),
+    #[error("cart {0} has no free tile")]
+    CartFull(CueListId),
+    #[error("the cart's grid would leave cue {0} off it: move or delete the cue first")]
+    CartTooSmall(CueId),
+    #[error("a cart cannot hold a Group cue (cue {0})")]
+    GroupInCart(CueId),
+    #[error("a cue in a cart does not continue (cue {0})")]
+    ContinueInCart(CueId),
     #[error("patch {patch} has no output {output}")]
     PatchOutputOutOfRange { patch: PatchId, output: usize },
     #[error("{0}")]
@@ -888,12 +930,37 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
         Command::ReparentCue { id, to } => {
             let path = find_path(ws, id).ok_or(CommandError::CueNotFound(id))?;
             let from = position_of(ws, &path).ok_or(CommandError::Internal)?;
+            let tile_and_mode =
+                |ws: &Workspace| ws.find_cue(id).map(|c| (c.cart_position, c.continue_mode));
+            let before = tile_and_mode(ws);
             relocate(ws, id, &path, &to)?;
-            if to == from {
+            let after = tile_and_mode(ws);
+            if to == from && before == after {
                 return Ok(no_change());
             }
-            Ok(Command::ReparentCue { id, to: from })
+            // Entering or leaving a cart changes the cue's tile and may clear its continue
+            // mode: the undo puts both back, after the move back.
+            let mut commands = vec![Command::ReparentCue { id, to: from }];
+            if let (Some((tile, mode)), Some((tile_now, mode_now))) = (before, after) {
+                if mode != mode_now {
+                    commands.push(Command::SetCueProperty {
+                        id,
+                        property: CueProperty::ContinueMode { value: mode },
+                    });
+                }
+                if let Some(tile) = tile
+                    && tile_now != Some(tile)
+                {
+                    commands.push(Command::MoveCartCue { id, to: tile });
+                }
+            }
+            Ok(match <[Command; 1]>::try_from(commands) {
+                Ok([only]) => only,
+                Err(commands) => Command::Transaction { commands },
+            })
         }
+        Command::MoveCartCue { id, to } => cart::move_cart_cue(ws, id, to),
+        Command::SwapCartCues { a, b } => cart::swap_cart_cues(ws, a, b),
         Command::SetCueProperty { id, property } => set_property(ws, id, property, restoring),
         Command::BatchSet { ids, property } => {
             if matches!(

@@ -201,6 +201,7 @@ pub fn apply_qlab_choices(
             name: "Main Cue List".to_owned(),
             cues: Vec::new(),
             timecode: Default::default(),
+            cart: None,
         });
     }
     let gone: HashSet<CueId> = removed.iter().copied().collect();

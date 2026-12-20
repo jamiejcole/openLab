@@ -3618,6 +3618,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         name: "Second".into(),
         cues: vec![c],
         timecode: Default::default(),
+        cart: None,
     });
     let f = fixture(ws).await;
     let go_list = |f: &Fix| -> Option<openlab_core::CueListId> {

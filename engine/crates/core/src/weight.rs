@@ -162,7 +162,7 @@ fn cue_weight(cue: &Cue) -> usize {
 
 /// A cue list without its cues (they are weighed as cues).
 fn list_head_weight(list: &CueList) -> usize {
-    compact(&(&list.id, &list.name, &list.number)).saturating_add(WEIGHT_PER_LIST)
+    compact(&(&list.id, &list.name, &list.number, &list.cart)).saturating_add(WEIGHT_PER_LIST)
 }
 
 /// The weight of `ws`, or `None` past `limit` (counting stops there).

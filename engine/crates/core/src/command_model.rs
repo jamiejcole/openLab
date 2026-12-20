@@ -21,6 +21,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cart::CartGrid;
 use crate::command::{Command, CommandError, Inverse, Position};
 use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
 use crate::mic::{InputDevice, InputPatch, MAX_INPUT_PATCHES, input_device_problem};
@@ -193,6 +194,10 @@ pub enum WorkspaceSetting {
     },
     /// How large a cue list's rows are drawn (QLab 5, Display).
     CueListRowSize {
+        value: RowSize,
+    },
+    /// How large a cart's tiles are drawn at the least (QLab 5, Display).
+    CartTileSize {
         value: RowSize,
     },
     /// The order of the app's Toolbox rows: cue type names, none twice; empty is the default order.
@@ -369,6 +374,9 @@ impl WorkspaceSetting {
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
             },
+            Self::CartTileSize { .. } => Self::CartTileSize {
+                value: s.cart_tile_size,
+            },
             Self::ToolboxOrder { .. } => Self::ToolboxOrder {
                 value: s.toolbox_order.clone(),
             },
@@ -414,6 +422,7 @@ impl WorkspaceSetting {
             Self::LogMidiIn { value } => s.log_midi_in = *value,
             Self::LogMidiOut { value } => s.log_midi_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
+            Self::CartTileSize { value } => s.cart_tile_size = *value,
             Self::ToolboxOrder { value } => s.toolbox_order.clone_from(value),
             Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
             Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
@@ -2047,11 +2056,13 @@ fn rename_workspace(
 // ---------------------------------------------------------------------------------------------
 // Cue lists
 
+/// Adds an empty cue list, or a cart with `cart`'s grid.
 fn add_cue_list(
     ws: &mut Workspace,
     index: usize,
     id: CueListId,
     name: &str,
+    cart: Option<CartGrid>,
     restoring: bool,
 ) -> Result<Inverse, CommandError> {
     if ws.cue_lists.iter().any(|l| l.id == id) {
@@ -2061,6 +2072,9 @@ fn add_cue_list(
     if !restoring {
         check_name(name)?;
     }
+    if cart.is_some_and(|grid| !grid.in_range()) {
+        return Err(CART_SIZE);
+    }
     ws.cue_lists.insert(
         index,
         crate::model::CueList {
@@ -2069,21 +2083,36 @@ fn add_cue_list(
             name: name.to_owned(),
             cues: Vec::new(),
             timecode: Default::default(),
+            cart,
         },
     );
     Ok(Command::RemoveCueList { id })
 }
 
+const CART_SIZE: CommandError =
+    CommandError::InvalidValue("a cart has 1 to 15 rows and 1 to 15 columns");
+
+/// Removes a list or cart with its cues. A workspace keeps at least one cue list that is not a
+/// cart: GO and the playhead need one.
 fn remove_cue_list(ws: &mut Workspace, id: CueListId) -> Result<Inverse, CommandError> {
     let at = list_index(ws, id)?;
-    if ws.cue_lists.len() == 1 {
+    let lists = ws.cue_lists.iter().filter(|l| !l.is_cart()).count();
+    if ws.cue_lists.get(at).is_some_and(|l| !l.is_cart()) && lists == 1 {
         return Err(CommandError::LastCueList(id));
     }
     let list = ws.cue_lists.remove(at);
-    let add = Command::AddCueList {
-        index: at,
-        id,
-        name: list.name,
+    let add = match list.cart {
+        Some(grid) => Command::AddCart {
+            index: at,
+            id,
+            name: list.name,
+            grid,
+        },
+        None => Command::AddCueList {
+            index: at,
+            id,
+            name: list.name,
+        },
     };
     // The list's number goes back with it (restoring skips the repeat check, as another list
     // may hold it by then); the cues follow. One step either way.
@@ -2162,6 +2191,35 @@ fn set_cue_list_timecode(
     }
     let old = std::mem::replace(&mut list.timecode, timecode.clone());
     Ok(Command::SetCueListTimecode { id, timecode: old })
+}
+
+/// Sets a cart's grid; refused when it would leave a cue's tile off it.
+fn set_cart_grid(
+    ws: &mut Workspace,
+    id: CueListId,
+    grid: CartGrid,
+) -> Result<Inverse, CommandError> {
+    if !grid.in_range() {
+        return Err(CART_SIZE);
+    }
+    let list = ws
+        .cue_lists
+        .iter_mut()
+        .find(|l| l.id == id)
+        .ok_or(CommandError::CueListNotFound(id))?;
+    let old = list.cart.ok_or(CommandError::NotACart(id))?;
+    if old == grid {
+        return Ok(no_change());
+    }
+    if let Some(cue) = list
+        .cues
+        .iter()
+        .find(|c| !c.cart_position.is_some_and(|t| grid.holds(t)))
+    {
+        return Err(CommandError::CartTooSmall(cue.id));
+    }
+    list.cart = Some(grid);
+    Ok(Command::SetCartGrid { id, grid: old })
 }
 
 fn set_cue_list_number(
@@ -2378,7 +2436,16 @@ pub(crate) fn apply_model(
             id,
             property,
         } => set_region_property(ws, *stage, *id, property, restoring),
-        Command::AddCueList { index, id, name } => add_cue_list(ws, *index, *id, name, restoring),
+        Command::AddCueList { index, id, name } => {
+            add_cue_list(ws, *index, *id, name, None, restoring)
+        }
+        Command::AddCart {
+            index,
+            id,
+            name,
+            grid,
+        } => add_cue_list(ws, *index, *id, name, Some(*grid), restoring),
+        Command::SetCartGrid { id, grid } => set_cart_grid(ws, *id, *grid),
         Command::RemoveCueList { id } => remove_cue_list(ws, *id),
         Command::MoveCueList { id, index } => list_index(ws, *id).and_then(|from| {
             let moved = reposition(&mut ws.cue_lists, from, *index)?;
@@ -2475,6 +2542,7 @@ impl Command {
             Self::RenameCueList { id, .. } => (4, id.0, 0),
             Self::SetCueListNumber { id, .. } => (4, id.0, 1),
             Self::SetCueListTimecode { id, .. } => (4, id.0, 2),
+            Self::SetCartGrid { id, .. } => (4, id.0, 3),
             Self::SetStageProperty { id, property } => {
                 (6, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
@@ -2539,9 +2607,8 @@ impl Command {
             (Self::MoveRoute { id: a, .. }, Self::MoveRoute { id: b, .. }) => a == b,
             (Self::RenameCueList { id: a, .. }, Self::RenameCueList { id: b, .. })
             | (Self::SetCueListNumber { id: a, .. }, Self::SetCueListNumber { id: b, .. })
-            | (Self::SetCueListTimecode { id: a, .. }, Self::SetCueListTimecode { id: b, .. }) => {
-                a == b
-            }
+            | (Self::SetCueListTimecode { id: a, .. }, Self::SetCueListTimecode { id: b, .. })
+            | (Self::SetCartGrid { id: a, .. }, Self::SetCartGrid { id: b, .. }) => a == b,
             (Self::RenameWorkspace { .. }, Self::RenameWorkspace { .. }) => true,
             // Each sets a whole template, so the older one alone undoes both.
             (Self::SetCueTemplate { kind: a, .. }, Self::SetCueTemplate { kind: b, .. }) => a == b,

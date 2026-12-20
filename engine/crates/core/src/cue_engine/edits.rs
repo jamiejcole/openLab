@@ -151,9 +151,10 @@ impl CueEngine {
     /// ([`playhead::Followed`]); with nothing added, removed or moved nothing is read at all.
     /// Both ways place the playhead alike (property-tested against `model_changed`).
     pub(super) fn sync_playheads(&mut self, cx: &mut Ctx) {
+        // A cart has no playhead (QLab 5 manual p. 136): its cues are started directly.
         self.playheads
-            .retain(|id, _| cx.ws.cue_lists.iter().any(|l| l.id == *id));
-        for list in &cx.ws.cue_lists {
+            .retain(|id, _| cx.ws.cue_lists.iter().any(|l| l.id == *id && !l.is_cart()));
+        for list in cx.ws.cue_lists.iter().filter(|l| !l.is_cart()) {
             let tree = self.problems.tree();
             let (moved, around) = match self.playheads.get_mut(&list.id) {
                 Some(playhead) => {

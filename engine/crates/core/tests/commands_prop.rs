@@ -1308,6 +1308,7 @@ fn base() -> Workspace {
         name: "Second".into(),
         cues: vec![],
         timecode: Default::default(),
+        cart: None,
     });
     ws.settings.auto_number_increment = 1.0;
     // Two stages, so stage edits find one to change.

@@ -734,6 +734,29 @@ fn fixtures() -> Vec<(String, Sample)> {
             coalesce: None,
         }),
     );
+    // A cart's cue to an empty tile, and two cart cues swapping tiles.
+    add(
+        "command_move_cart_cue",
+        client(ClientMessage::Command {
+            id: rid(1),
+            command: Box::new(Command::MoveCartCue {
+                id: cue_id(10),
+                to: CartPosition { row: 2, column: 3 },
+            }),
+            coalesce: None,
+        }),
+    );
+    add(
+        "command_swap_cart_cues",
+        client(ClientMessage::Command {
+            id: rid(1),
+            command: Box::new(Command::SwapCartCues {
+                a: cue_id(10),
+                b: cue_id(11),
+            }),
+            coalesce: None,
+        }),
+    );
     add(
         "command_coalesce",
         client(ClientMessage::Command {
@@ -1525,6 +1548,18 @@ fn fixtures() -> Vec<(String, Sample)> {
                     number: Some("A".into()),
                     index: 0,
                     timecode: Default::default(),
+                    cart: None,
+                },
+                Upsert::CueList {
+                    id: list_id(2),
+                    name: "Cue Cart".into(),
+                    number: None,
+                    index: 1,
+                    timecode: Default::default(),
+                    cart: Some(CartGrid {
+                        rows: 4,
+                        columns: 6,
+                    }),
                 },
                 Upsert::Patch {
                     index: 0,
@@ -5245,6 +5280,28 @@ fn model_commands() -> Vec<(String, Command)> {
             },
         ),
         (
+            "add_cart",
+            Command::AddCart {
+                index: 1,
+                id: list_id(6),
+                name: "Cue Cart".into(),
+                grid: CartGrid {
+                    rows: 4,
+                    columns: 4,
+                },
+            },
+        ),
+        (
+            "set_cart_grid",
+            Command::SetCartGrid {
+                id: list_id(6),
+                grid: CartGrid {
+                    rows: 15,
+                    columns: 2,
+                },
+            },
+        ),
+        (
             "set_cue_list_timecode",
             Command::SetCueListTimecode {
                 id: list_id(5),
@@ -5372,6 +5429,9 @@ fn property_commands() -> Vec<(String, Command)> {
         WorkspaceSetting::NewCuesAutoLoad { value: true },
         WorkspaceSetting::CueListRowSize {
             value: RowSize::Large,
+        },
+        WorkspaceSetting::CartTileSize {
+            value: RowSize::Small,
         },
         WorkspaceSetting::ToolboxOrder {
             value: vec!["video".into(), "audio".into()],
@@ -5739,7 +5799,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 40;
+const MODEL_COMMAND_COUNT: usize = 42;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5754,6 +5814,8 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         | Command::BatchSet { .. }
         | Command::SetCueNumbers { .. }
         | Command::Renumber { .. }
+        | Command::MoveCartCue { .. }
+        | Command::SwapCartCues { .. }
         | Command::Transaction { .. } => return None,
         Command::SetWorkspaceSetting { .. } => 0,
         Command::AddPatch { .. } => 1,
@@ -5795,6 +5857,8 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::MoveInputPatch { .. } => 37,
         Command::SetInputPatchProperty { .. } => 38,
         Command::SetCueListTimecode { .. } => 39,
+        Command::AddCart { .. } => 40,
+        Command::SetCartGrid { .. } => 41,
     })
 }
 

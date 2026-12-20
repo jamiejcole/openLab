@@ -999,6 +999,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
         second_trigger_on_release: false,
         fade_and_stop_others: FadeAndStopOthers::default(),
         duck_others: DuckOthers::default(),
+        cart_position: None,
         kind,
     }
 }

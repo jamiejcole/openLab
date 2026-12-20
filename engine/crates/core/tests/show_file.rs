@@ -92,6 +92,9 @@ fn example_older() -> Workspace {
     }
     ws.stages.clear();
     ws.routes.clear();
+    // Carts and their tile size are keys only the current example has.
+    ws.cue_lists.retain(|l| !l.is_cart());
+    ws.settings.cart_tile_size = RowSize::Medium;
     // Custom OSC addresses are an optional key only the current example has.
     ws.settings.osc_controls = OscControls::default();
     for list in &mut ws.cue_lists {
@@ -1868,6 +1871,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     log_osc_in,
                     log_osc_out,
                     cue_list_row_size: Default::default(),
+                    cart_tile_size: Default::default(),
                     toolbox_order: Vec::new(),
                     open_cue: None,
                     open_cue_on: false,
@@ -1947,6 +1951,7 @@ fn any_workspace() -> impl Strategy<Value = Workspace> {
                         name,
                         cues,
                         timecode: Default::default(),
+                        cart: None,
                     }
                 })
                 .collect();

@@ -336,6 +336,32 @@ extension Command {
             .object(["type": .string("set_cue_list_timecode"), "id": .string(id.raw), "timecode": timecode]))
     }
 
+    /// `AddCart { index, id, name, grid }`: a new empty cart (CL-04), 1 to 15 rows and columns. The client
+    /// makes the id.
+    static func addCart(id: ModelID, name: String, index: Int, grid: CartGrid) -> Command {
+        Command(
+            .object([
+                "type": .string("add_cart"), "index": .int(Int64(index)), "id": .string(id.raw),
+                "name": .string(name), "grid": grid.json,
+            ]))
+    }
+
+    /// `SetCartGrid { id, grid }`: a cart's rows and columns; the engine refuses a size out of 1 to 15 and
+    /// one that would leave a cue's tile off the grid.
+    static func setCartGrid(id: ModelID, grid: CartGrid) -> Command {
+        Command(.object(["type": .string("set_cart_grid"), "id": .string(id.raw), "grid": grid.json]))
+    }
+
+    /// `MoveCartCue { id, to }`: a cart's cue to an empty tile; the engine refuses a tile another cue holds.
+    static func moveCartCue(_ id: ModelID, to tile: CartPosition) -> Command {
+        Command(.object(["type": .string("move_cart_cue"), "id": .string(id.raw), "to": tile.json]))
+    }
+
+    /// `SwapCartCues { a, b }`: two cues of one cart swap tiles.
+    static func swapCartCues(_ a: ModelID, _ b: ModelID) -> Command {
+        Command(.object(["type": .string("swap_cart_cues"), "a": .string(a.raw), "b": .string(b.raw)]))
+    }
+
     /// `RemoveCueList { id }`: the engine refuses a list that holds cues and the only list.
     static func removeCueList(id: ModelID) -> Command {
         Command(.object(["type": .string("remove_cue_list"), "id": .string(id.raw)]))

@@ -284,6 +284,7 @@ fn blank_cue(id: CueId) -> Cue {
         second_trigger_on_release: false,
         fade_and_stop_others: crate::cue::FadeAndStopOthers::default(),
         duck_others: crate::cue::DuckOthers::default(),
+        cart_position: None,
         kind: CueKind::Memo,
     }
 }
@@ -417,6 +418,12 @@ pub(super) fn set_property(
 ) -> Result<Inverse, CommandError> {
     let path = find_path(ws, id).ok_or(CommandError::CueNotFound(id))?;
     let cue = cue_at(ws, &path).ok_or(CommandError::Internal)?;
+    // A cart's cues never continue (QLab 5 manual p. 136).
+    if matches!(&property, CueProperty::ContinueMode { value } if *value != ContinueMode::DoNotContinue)
+        && super::cart::on_cart(ws, &path)
+    {
+        return Err(CommandError::ContinueInCart(id));
+    }
     // Judged and applied as the whole new kind, against the kind the cue has now.
     let property = match property {
         CueProperty::KindFields { value } => {

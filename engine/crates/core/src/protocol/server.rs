@@ -1032,7 +1032,7 @@ pub enum Upsert {
         index: u64,
         cue: Box<Cue>,
     },
-    /// A list's name, number, timecode settings and place among the lists; its cues arrive as
+    /// A list's name, number, timecode settings, cart grid and place among the lists; its cues arrive as
     /// `cue` upserts.
     CueList {
         id: CueListId,
@@ -1044,6 +1044,9 @@ pub enum Upsert {
         /// Its timecode settings; absent: a new list's.
         #[serde(default, skip_serializing_if = "crate::TimecodeSync::is_default")]
         timecode: crate::TimecodeSync,
+        /// A cart's grid; absent: a cue list (CL-04).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cart: Option<crate::CartGrid>,
     },
     Patch {
         index: u64,

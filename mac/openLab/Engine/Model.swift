@@ -48,6 +48,12 @@ struct Cue: Hashable, Sendable, Decodable {
     var number: String? { raw["number"]?.stringValue }
     var name: String { raw["name"]?.stringValue ?? "" }
     var kindType: String { raw["kind"]?["type"]?.stringValue ?? "" }
+    /// CL-04: the cue's tile when it is a cue of a cart; nil anywhere else.
+    var cartPosition: CartPosition? {
+        guard case .int(let row) = raw["cart_position"]?["row"], case .int(let column) = raw["cart_position"]?["column"]
+        else { return nil }
+        return CartPosition(row: Int(row), column: Int(column))
+    }
     /// An Audio or Video cue: its target is a file (`media`), not a cue.
     var takesFile: Bool { kindType == "audio" || kindType == "video" }
     /// A Video or Text cue: it draws a picture on a stage, placed by the Geometry tab and moved by Fade cues.
@@ -274,6 +280,26 @@ struct CueList: Hashable, Sendable, Decodable {
     /// TRG-04: how the list follows incoming timecode, the show-file `timecode` object as sent; nil: a
     /// new list's (not synced).
     var timecode: JSONValue? = nil
+    /// CL-04: the grid of a cart; nil: a cue list.
+    var cart: CartGrid? = nil
+
+    var isCart: Bool { cart != nil }
+}
+
+/// CL-04: a cart's grid, rows and columns each 1 to 15 (show-file `cart`).
+struct CartGrid: Hashable, Sendable, Codable {
+    var rows: Int
+    var columns: Int
+
+    var json: JSONValue { .object(["rows": .int(Int64(rows)), "columns": .int(Int64(columns))]) }
+}
+
+/// CL-04: a cue's tile in its cart, row and column each from 1 (show-file `cart_position`).
+struct CartPosition: Hashable, Sendable, Codable {
+    var row: Int
+    var column: Int
+
+    var json: JSONValue { .object(["row": .int(Int64(row)), "column": .int(Int64(column))]) }
 }
 
 /// The mirrored show: what `snapshot.workspace` holds.
@@ -407,7 +433,8 @@ struct FadeSpec: Hashable, Sendable, Codable {
 
 enum Upsert: Sendable, Decodable {
     case cue(list: ModelID, parent: ModelID?, index: Int, cue: Cue)
-    case cueList(id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil)
+    case cueList(
+        id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil, cart: CartGrid? = nil)
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
     case midiPatch(index: Int, patch: ModelObject)
@@ -431,7 +458,8 @@ enum Upsert: Sendable, Decodable {
                 id: try c.decode(ModelID.self, forKey: "id"), name: try c.decode(String.self, forKey: "name"),
                 number: try c.decodeIfPresent(String.self, forKey: "number"),
                 index: try c.decode(Int.self, forKey: "index"),
-                timecode: try c.decodeIfPresent(JSONValue.self, forKey: "timecode"))
+                timecode: try c.decodeIfPresent(JSONValue.self, forKey: "timecode"),
+                cart: try c.decodeIfPresent(CartGrid.self, forKey: "cart"))
         case "patch":
             self = .patch(
                 index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))

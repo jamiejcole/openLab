@@ -911,6 +911,7 @@ mod tests {
             second_trigger_on_release: false,
             fade_and_stop_others: openlab_core::FadeAndStopOthers::default(),
             duck_others: openlab_core::DuckOthers::default(),
+            cart_position: None,
             kind: CueKind::Memo,
         }
     }
@@ -958,6 +959,7 @@ mod tests {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: Default::default(),
+                cart_tile_size: Default::default(),
                 toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
@@ -976,6 +978,7 @@ mod tests {
                 name: "Main".into(),
                 cues: (1..=cues).map(cue).collect(),
                 timecode: Default::default(),
+                cart: None,
             }],
         };
         Mirror::from_snapshot(Snapshot {
@@ -1328,6 +1331,7 @@ mod tests {
             name: "Second".into(),
             cues: vec![cue(20)],
             timecode: Default::default(),
+            cart: None,
         });
         m
     }

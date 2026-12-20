@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod backup;
+mod cart;
 mod changes;
 mod command;
 mod command_model;
@@ -54,6 +55,7 @@ mod wall_clock;
 mod weight;
 
 pub use backup::*;
+pub use cart::*;
 pub use changes::*;
 pub use command::*;
 pub use command_model::{
