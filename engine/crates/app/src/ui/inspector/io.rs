@@ -24,6 +24,8 @@ fn labels_width(ui: &Ui) -> f32 {
         strings::STAGE,
         strings::OUTPUT_PATCH,
         strings::OUTPUT_FORMAT,
+        strings::MIC_INPUT,
+        strings::MIC_CHANNELS,
     ]
     .iter()
     .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
@@ -31,7 +33,7 @@ fn labels_width(ui: &Ui) -> f32 {
 }
 
 /// A row of the grid: the label at the right of its column, then what `add` draws.
-fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut Ui)) {
+pub(super) fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut Ui)) {
     // The row is as high as its controls: a horizontal layout starts at the interact height.
     let keep = ui.spacing().interact_size.y;
     ui.spacing_mut().interact_size.y = height;
@@ -44,7 +46,7 @@ fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl FnOnce(&mut
 }
 
 /// A value of the grid in the small font.
-fn value(ui: &mut Ui, text: &str, height: f32) {
+pub(super) fn value(ui: &mut Ui, text: &str, height: f32) {
     let look = Look::from(ui);
     let galley = ctl::truncated(ui, text, Size::Small, ui.available_width(), look.label);
     let (rect, response) = ui.allocate_exact_size(
@@ -63,6 +65,7 @@ fn patch_of(kind: &CueKind) -> Option<Option<PatchId>> {
     match kind {
         CueKind::Audio { patch, .. } => Some(Some(*patch)),
         CueKind::Video { sound, .. } => Some(sound.patch),
+        CueKind::Mic { patch, .. } => Some(*patch),
         _ => None,
     }
 }
@@ -81,6 +84,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
     let labels = labels_width(ui);
     let whole = ui.max_rect();
+    // A Mic cue has no file: its input rows, then its output patch, which may be none (QLab 5
+    // manual p. 186).
+    if matches!(cue.kind, CueKind::Mic { .. }) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        super::mic::rows(ui, view, chosen, labels, free);
+        rule(ui, view, whole);
+        ui.add_enabled_ui(free, |ui| patch_row(ui, view, chosen, true, labels));
+        return;
+    }
     ui.add_enabled_ui(free, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         if !text {
@@ -102,19 +114,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         {
             return;
         }
-        // The rule runs edge to edge of the tab, 12 points from the rows each side.
-        ui.add_space(12.0 - 8.0);
-        let y = ui.cursor().top().round() + 0.5;
-        ui.painter().line_segment(
-            [
-                egui::pos2(whole.left() - 12.0, y),
-                egui::pos2(whole.right() + 12.0, y),
-            ],
-            egui::Stroke::new(1.0, view.look.line),
-        );
-        ui.add_space(12.0);
+        rule(ui, view, whole);
         patch_row(ui, view, chosen, video, labels);
     });
+}
+
+/// The rule over the output rows: edge to edge of the tab, 12 points from the rows each side.
+fn rule(ui: &mut Ui, view: &View<'_>, whole: egui::Rect) {
+    ui.add_space(12.0 - 8.0);
+    let y = ui.cursor().top().round() + 0.5;
+    ui.painter().line_segment(
+        [
+            egui::pos2(whole.left() - 12.0, y),
+            egui::pos2(whole.right() + 12.0, y),
+        ],
+        egui::Stroke::new(1.0, view.look.line),
+    );
+    ui.add_space(12.0);
 }
 
 fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) {
@@ -365,7 +381,7 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
         .iter()
         .map(|p| (Some(p.id), p.name.clone()))
         .collect();
-    // Only a Video cue can play its sound nowhere.
+    // Only a Video or Mic cue can play its sound nowhere.
     if video {
         items.push((None, strings::PATCH_NONE.to_owned()));
     }
@@ -376,6 +392,10 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
     let shared = now
         .flatten()
         .filter(|id| patches.iter().any(|p| p.id == *id));
+    let outputs = |to: Option<PatchId>| {
+        to.and_then(|id| patches.iter().find(|p| p.id == id))
+            .map_or(0, |p| p.outputs.len())
+    };
     row(ui, labels, strings::OUTPUT_PATCH, line, |ui| {
         let edit = ctl::Button::new(strings::EDIT_PATCH).size(Size::Small);
         let edit_width = edit.fitting(ui).x;
@@ -390,6 +410,20 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
                     }
                 }
                 CueKind::Video { sound, .. } => sound.patch = to,
+                CueKind::Mic {
+                    patch,
+                    levels,
+                    channels,
+                    ..
+                } => {
+                    // A Mic cue made while the workspace had no patch has no levels: it takes
+                    // the patch's defaults, as a new cue would, or it would play silent.
+                    if patch.is_none() && levels.outputs.is_empty() && levels.crosspoints.is_empty()
+                    {
+                        **levels = crate::cues::levels_from(outputs(to), u32::from(*channels));
+                    }
+                    *patch = to;
+                }
                 _ => {}
             });
         }

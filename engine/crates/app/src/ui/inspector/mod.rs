@@ -13,6 +13,7 @@ mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
+mod mic;
 mod midi;
 mod network;
 mod text;
@@ -806,10 +807,13 @@ pub fn tick_sized(
         .then_some(now != Some(true))
 }
 
-/// Whether an Audio or Video cue's levels send any channel to an output: a crosspoint unmuted
-/// above silence.
+/// Whether an Audio, Mic or Video cue's levels send any channel to an output: a crosspoint
+/// unmuted above silence.
 fn routed(cue: &Cue) -> bool {
-    matches!(cue.kind, CueKind::Audio { .. } | CueKind::Video { .. })
+    matches!(
+        cue.kind,
+        CueKind::Audio { .. } | CueKind::Mic { .. } | CueKind::Video { .. }
+    )
         && cue.kind.levels().is_some_and(|l| {
             l.crosspoints
                 .iter()

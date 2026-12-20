@@ -174,7 +174,7 @@ fn levels(outputs: usize) -> CueLevels {
 }
 
 /// [`levels`] for the first `inputs` channels only.
-fn levels_from(outputs: usize, inputs: u32) -> CueLevels {
+pub fn levels_from(outputs: usize, inputs: u32) -> CueLevels {
     let unity = CueOutput {
         db: 0.0,
         mute: false,

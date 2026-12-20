@@ -69,8 +69,12 @@ fn patch_of<'a>(store: &'a Store, cue: &Cue) -> Option<&'a OutputPatch> {
     store.workspace().patches.iter().find(|p| p.id == id)
 }
 
-/// The file channels a cue with sound has: its file's, or what its routing names.
+/// The file channels a cue with sound has: its file's, or what its routing names; a Mic cue's
+/// are the input channels it takes.
 fn channels(store: &Store, cue: &Cue, levels: &Levels) -> u32 {
+    if let CueKind::Mic { channels, .. } = cue.kind {
+        return u32::from(channels).clamp(1, openlab_core::MAX_CHANNELS);
+    }
     let probed = store.durations.get(&cue.id).and_then(|d| d.channels);
     probed.map_or(levels.extent().0.max(2), u32::from)
 }
