@@ -346,6 +346,10 @@ enum Request: Hashable, Sendable, Codable {
         case inputPlug(name: String, channels: Int)
         case inputUnplug(name: String)
         case inputAccess(MicrophoneAccess)
+        /// Test support only: channel `channel` (1-based) of a virtual input `inputPlug` listed carries
+        /// `code` from now on, moving on with device time at each `advance`; nil puts the steady level
+        /// back. Answered at once (`not_found` with no such input or channel).
+        case inputLtc(name: String, channel: Int, code: InputLtcCode?)
     #endif
 
     /// Replies with a `snapshot` (the `workspaces` list on the app connection), so the engine
@@ -474,6 +478,10 @@ enum Request: Hashable, Sendable, Codable {
             case .inputPlug(let name, let channels): return ("input_plug", [("name", name), ("channels", channels)])
             case .inputUnplug(let name): return ("input_unplug", [("name", name)])
             case .inputAccess(let access): return ("input_access", [("access", access.rawValue)])
+            case .inputLtc(let name, let channel, let code):
+                f = [("name", name), ("channel", channel)]
+                opt(&f, "code", code)
+                return ("input_ltc", f)
         #endif
         }
     }
@@ -623,6 +631,10 @@ enum Request: Hashable, Sendable, Codable {
                     channels: try c.decode(Int.self, forKey: "channels"))
             case "input_unplug": self = .inputUnplug(name: try c.decode(String.self, forKey: "name"))
             case "input_access": self = .inputAccess(try c.decode(MicrophoneAccess.self, forKey: "access"))
+            case "input_ltc":
+                self = .inputLtc(
+                    name: try c.decode(String.self, forKey: "name"), channel: try c.decode(Int.self, forKey: "channel"),
+                    code: try c.decodeIfPresent(InputLtcCode.self, forKey: "code"))
             case "monitor_probe":
                 self = .monitorProbe(
                     stage: try c.decode(ModelID.self, forKey: "stage"),
@@ -635,6 +647,27 @@ enum Request: Hashable, Sendable, Codable {
         }
     }
 }
+
+#if DEBUG
+    /// The LTC an `inputLtc` request plays: at `rate` from the label `startFrame` (a frame index at
+    /// that rate, as a Timecode cue's), its peak `level` (0 to 1).
+    struct InputLtcCode: Hashable, Sendable, Codable {
+        var rate: String
+        var startFrame: Int
+        var level: Double
+
+        init(rate: TimecodeRate, startFrame: Int, level: Double = 0.5) {
+            self.rate = rate.rawValue
+            self.startFrame = startFrame
+            self.level = level
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case rate, level
+            case startFrame = "start_frame"
+        }
+    }
+#endif
 
 // A doc id is a JSON number on the wire (the engine's `DocId`, u64); the app keys stores and
 // windows by it as a `ModelID` holding its decimal digits (`ModelID(doc:)`, `docNumber`).

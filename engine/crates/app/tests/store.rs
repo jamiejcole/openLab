@@ -38,7 +38,11 @@ fn workspace() -> Workspace {
 }
 
 fn store(workspace: &Workspace) -> Store {
-    Store::new(Snapshot {
+    Store::new(snapshot(workspace))
+}
+
+fn snapshot(workspace: &Workspace) -> Snapshot {
+    Snapshot {
         revision: 1,
         runtime_seq: 0,
         document: DocumentState::default(),
@@ -52,7 +56,7 @@ fn store(workspace: &Workspace) -> Store {
         playlist_next: Vec::new(),
         warnings: Vec::new(),
         media_durations: Vec::new(),
-    })
+    }
 }
 
 /// Applies `command` as the engine does and gives the store the message the engine would send.
@@ -449,6 +453,45 @@ fn a_lists_timecode_status_is_kept_with_the_order_its_code_began_in() {
     assert!(!held.timecode_inputs.contains_key(&a));
     assert!(!held.timecode_run_since.contains_key(&a));
     assert_eq!(held.timecode_inputs[&b].state, S::Running);
+}
+
+#[test]
+fn a_snapshot_keeps_the_status_of_a_list_still_followed_and_drops_one_no_longer() {
+    use openlab_core::protocol::{TimecodeInputState as S, TimecodeInputStatus};
+    use openlab_core::{TimecodeKind, TimecodeSync};
+    let mut synced = workspace();
+    let list = synced.cue_lists[0].id;
+    synced.cue_lists[0].timecode = TimecodeSync {
+        sync: true,
+        kind: TimecodeKind::Mtc,
+        midi_device: Some("TC In".into()),
+        ..TimecodeSync::default()
+    };
+    let mut held = store(&synced);
+    let running = TimecodeInputStatus {
+        list,
+        state: S::Running,
+        frame: Some(108_000),
+        freewheel_left: None,
+        format_seen: None,
+        problem: None,
+    };
+    runtime(&mut held, vec![RuntimeChange::TimecodeInput(running)]);
+    let since = held.timecode_run_since[&list];
+    // A resync: the engine follows the list still and says so again; until it does, the status
+    // and the stream's place stay.
+    held.apply(ServerMessage::Snapshot {
+        snapshot: Box::new(snapshot(&synced)),
+    });
+    assert_eq!(held.timecode_inputs[&list].state, S::Running);
+    assert_eq!(held.timecode_run_since[&list], since);
+    // Its sync was turned off while the connection was away: the engine sends no Off for it, so
+    // the snapshot drops the status it left.
+    held.apply(ServerMessage::Snapshot {
+        snapshot: Box::new(snapshot(&workspace())),
+    });
+    assert!(!held.timecode_inputs.contains_key(&list));
+    assert!(!held.timecode_run_since.contains_key(&list));
 }
 
 // The timecode rules the Triggers and Timecode tabs and the status window draw from.

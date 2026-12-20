@@ -725,7 +725,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
         mediaDurations = Dictionary((s.mediaDurations ?? []).map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
-        let lists = Set(s.workspace.cueLists.map(\.id))
+        // The engine says again what each list it follows reads, after every snapshot; a list it no longer
+        // follows (gone, or its sync turned off while this connection was away) is told no more, so its
+        // status goes here.
+        let lists = Set(s.workspace.cueLists.filter { $0.timecodeSettings.follows }.map(\.id))
         if timecodeInputs.keys.contains(where: { !lists.contains($0) }) {
             timecodeInputs = timecodeInputs.filter { lists.contains($0.key) }
             timecodeRunSince = timecodeRunSince.filter { lists.contains($0.key) }

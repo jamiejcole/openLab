@@ -266,7 +266,13 @@ impl Store {
         new.midi_captured = self.midi_captured.take();
         new.routes = std::mem::take(&mut self.routes);
         new.stages = std::mem::take(&mut self.stages);
-        let lists: HashSet<CueListId> = new.workspace.cue_lists.iter().map(|l| l.id).collect();
+        // The engine says again what each list it follows reads after every snapshot; a list it no
+        // longer follows (gone, or its sync turned off while this connection was away) is told no
+        // more, so its status goes here.
+        let lists: HashSet<CueListId> = (new.workspace.cue_lists.iter())
+            .filter(|l| l.timecode.follows())
+            .map(|l| l.id)
+            .collect();
         new.timecode_inputs = std::mem::take(&mut self.timecode_inputs);
         new.timecode_inputs.retain(|l, _| lists.contains(l));
         new.timecode_run_since = std::mem::take(&mut self.timecode_run_since);

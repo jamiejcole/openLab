@@ -511,6 +511,8 @@ extension ClientMessage {
                 case .midiPlug, .midiUnplug, .midiPlay, .midiSent: return false
                 // Answered once the engine's input thread has the change.
                 case .inputPlug, .inputUnplug, .inputAccess: return false
+                // Answered at once.
+                case .inputLtc: return true
             #endif
             }
         }
