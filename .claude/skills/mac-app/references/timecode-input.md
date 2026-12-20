@@ -1,0 +1,27 @@
+# Timecode input in the app (TRG-04)
+
+- Files: `TimecodeInput.swift` (`TimecodeSyncSettings`: a list's `timecode` object as the engine has it; `TimecodeTriggerSpec`: a cue's `triggers.timecode`; `TimecodeInputText`; `TimecodeInputOrder`), `CueListTimecodePane.swift` (the cue list inspector's Timecode tab), `InspectorTimecodeTrigger.swift` (the Triggers-tab row and Capture), `TimecodeStatusWindow.swift` and `AppController+TimecodeStatus.swift` (the app-wide window and its monitor).
+- State: `WorkspaceStore.timecodeInputs` holds each list's last `timecode_input` change (off removes it; lists gone from a snapshot are dropped). `timecodeRunSince` orders the streams by when each began running, across every workspace, so the monitor shows the newest. A change of problem counts as a notice, so the Warnings list refreshes.
+
+## The list's Timecode tab
+- Tab id `list-timecode`, beside Basics and Triggers: the sync box and its note, source kind (MTC, LTC) and source, SMPTE format, a Status button (opens the Timecode Status window), the state line, on-start and on-stop menus, lookback seconds (only for that choice; 0 to 86400) and freewheel seconds (0 to 2).
+- MTC offers the MIDI inputs, LTC the input patches with a channel menu (the patch device's inputs, 64 while not known; the list's channel always offered). None chosen reads as not following.
+- A source not here stays chosen: a missing MIDI input reads "Name (not connected)" (its bare name before the engine has listed the inputs); a removed patch reads as gone.
+- The state line: not in sync, no source, in sync with the code, freewheeling with the time left, or the problem. A yellow line under it when the stream's format is not the list's; hidden, its line takes no room.
+- Each change sends the whole object (`set_cue_list_timecode`); a refused number restores the field and the inspector's message line says why. Show Mode disables every control but Status; the state line keeps running.
+- The tab asks for the input and MIDI device lists once; the engine sends changes after that.
+
+## The timecode trigger
+- On the Triggers tab after the time-of-day row: box, time field, Frames / Real time, Capture; it wraps as the other rows at a narrow width. Show Mode locks it.
+- A time is typed as the other time fields read it (digits from the right in pairs, or with separators). Frames must be below the list's frame rate (hundredths in real time); a refused time restores the field and says why. Shown in the list's format (`;` before drop-frame frames). Changing Frames / Real time keeps the moment.
+- Capture: each shown cue takes its list's current frame (running or freewheeling), box ticked, as one transaction. With the list not following, or no code arriving, nothing changes and the message line names the list.
+- Warnings: while a list reports a problem, each of its cues (children included) with the trigger on gets a row naming the list and the problem, opening the Triggers tab.
+
+## The Timecode Status window
+- Window menu, Shift-Cmd-E; identifier `timecode-status`. A non-key resizable panel with a Float box in the title bar (floating level). It is synced only while it or its monitor shows (or a scenario draws it).
+- Incoming: one row per list with sync on or a status, across every open workspace: mark, "list – workspace" over "MTC – device" or "LTC – patch, channel N", code over state. Outgoing: each running Timecode cue with the code it sends, worked out from its start and elapsed time.
+- The mark: running a green dot; freewheel a pie of the time left coloured by the on-stop choice (red stop, yellow pause, grey nothing); waiting a grey ring; a problem a yellow ring. Show opens a resizable black monitor of the newest stream.
+
+## Scenarios and tests
+- `mtc` plays MIDI timecode from an open virtual input (`TestEngine.playMtc`: a full frame, then quarter frames, device time moving a frame per four); `focus` `timecode-status` draws the window off screen. Scenarios `timecode-list-tab`, `timecode-trigger`, `timecode-status-window`.
+- `TimecodeInputSpecTests` (logic) and the flow tests in `TimecodeCueTests.swift` (`extension MidiTests`, real engine). App tests can feed MTC but not LTC: a virtual input carries a steady level only.
