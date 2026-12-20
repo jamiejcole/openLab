@@ -176,9 +176,10 @@ impl Mirror {
     }
 
     /// Makes `list` the active one, ahead of the playhead broadcast that will say the same: a
-    /// `/go` right after `/playhead/20` (a cue in another list) must act on that list.
+    /// `/go` right after `/playhead/20` (a cue in another list) must act on that list. A cart is
+    /// passed over: it has no playhead, so a plain `/go` on it would fire nothing.
     pub fn set_active(&mut self, list: CueListId) {
-        if self.workspace.cue_lists.iter().any(|l| l.id == list) {
+        if self.workspace.has_playhead(list) {
             self.active = Some(list);
         }
     }
@@ -623,12 +624,13 @@ impl OscShow for MirrorShow<'_> {
         self.0.workspace.settings.osc_enabled
     }
 
-    /// The list whose playhead moved last, else the first (the main list).
+    /// The list whose playhead moved last, else the main list (the first that is not a cart).
     fn active_list(&self) -> Option<CueListId> {
+        let ws = &self.0.workspace;
         self.0
             .active
-            .filter(|id| self.0.workspace.cue_lists.iter().any(|l| l.id == *id))
-            .or_else(|| self.0.workspace.cue_lists.first().map(|l| l.id))
+            .filter(|id| ws.has_playhead(*id))
+            .or_else(|| ws.main_list())
     }
 
     fn cue_by_number(&self, number: &str) -> Option<CueId> {
@@ -817,6 +819,25 @@ impl OscShow for MirrorShow<'_> {
             .map(|l| l.name.clone())
     }
 
+    fn list_by_number(&self, number: &str) -> Option<CueListId> {
+        self.0
+            .workspace
+            .cue_lists
+            .iter()
+            .find(|l| l.number.as_deref() == Some(number))
+            .map(|l| l.id)
+    }
+
+    fn list_number(&self, list: CueListId) -> Option<String> {
+        self.0
+            .workspace
+            .cue_lists
+            .iter()
+            .find(|l| l.id == list)?
+            .number
+            .clone()
+    }
+
     fn cart_grid(&self, list: CueListId) -> Option<openlab_core::CartGrid> {
         self.0
             .workspace
@@ -840,7 +861,8 @@ impl OscShow for MirrorShow<'_> {
 
     fn visit_targets(&self, visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {
         for list in &self.0.workspace.cue_lists {
-            if visit(Target::List(list.id), "").is_break() {
+            let number = list.number.as_deref().unwrap_or("");
+            if visit(Target::List(list.id), number).is_break() {
                 return;
             }
             for cue in openlab_core::descendants(&list.cues) {
@@ -863,7 +885,7 @@ impl OscShow for MirrorShow<'_> {
                 .iter()
                 .map(|list| {
                     json!({
-                        "number": "",
+                        "number": list.number.as_deref().unwrap_or(""),
                         "uniqueID": upper(list.id),
                         "cues": list.cues.iter().map(|c| self.cue_json(c, 1)).collect::<Vec<_>>(),
                         "colorName/live": "none",
@@ -1373,6 +1395,30 @@ mod tests {
         m.set_active(second);
         m.model_changed(1, &[], &[Delete::CueList { id: second }]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
+    }
+
+    /// A cart has no playhead: first in the order it is passed over for the main list, and a
+    /// `/go` or `/playhead` naming one of its cues leaves the list that was active as it was.
+    #[test]
+    fn a_cart_is_never_the_active_list() {
+        let mut m = two_lists();
+        let second = CueListId(Uuid::from_u128(901));
+        let cart = CueListId(Uuid::from_u128(950));
+        m.workspace.cue_lists.insert(
+            0,
+            CueList {
+                number: None,
+                id: cart,
+                name: "Cart".into(),
+                cues: vec![],
+                timecode: Default::default(),
+                cart: Some(openlab_core::CartGrid::default()),
+            },
+        );
+        assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
+        m.set_active(second);
+        m.set_active(cart);
+        assert_eq!(MirrorShow(&m).active_list(), Some(second));
     }
 
     #[test]

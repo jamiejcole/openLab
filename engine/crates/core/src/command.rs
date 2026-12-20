@@ -589,7 +589,7 @@ pub enum CommandError {
     /// removed: the engine refuses it, naming both as the operator sees them.
     #[error("stage \"{stage}\" cannot be removed while cue \"{cue}\" uses it")]
     StageInUse { stage: String, cue: String },
-    #[error("cue list {0} is the only one")]
+    #[error("cue list {0} is the last list that is not a cart")]
     LastCueList(CueListId),
     #[error("cue list {0} is not a cart")]
     NotACart(CueListId),

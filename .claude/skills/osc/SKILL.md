@@ -71,7 +71,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - A lost `model_changed` is noticed only at the next broadcast; the copy can be stale until then. For this the engine refuses `go_from` for a cue no longer on that list (`not_in_list` warning) instead of firing the old playhead cue.
 
 ## Active cue list
-- `/go` and `/playhead/next|previous` act on each doc's **active** list: the one whose playhead moved last (QLab: the list on display). It starts as the first list.
+- `/go` and `/playhead/next|previous` act on each doc's **active** list: the one whose playhead moved last (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
 - Every playhead move the copy hears of updates it (a cross-list GoTo makes the target list active: assumed). The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps it while the list still exists in the same workspace.
 - Cue numbers are looked up in **all** lists at any depth (unique across the workspace).
 - No separate selection exists: selected is the playhead (QLab's default lock). `/select/...` equals `/playhead/...`; `/cue/selected/...` equals `/cue/playhead/...`.
@@ -108,7 +108,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/rate` | number above 0 | Audio and Video cues only (`error` for others): `kind_fields` `rate`, held at 0.03 to 33 here; 0, a negative or no number is `error`. `rate/live` is not built |
 | `/cue/{number}/preservePitch` | flag 0/1 or boolean | Audio and Video cues only: `kind_fields` `preserve_pitch` |
 | `/cue/{number}/cartPosition` | read only | `[row, column]` of `cue.cart_position`, `[0, 0]` when none (QLab 5 manual pp. 458-461). The `/row` and `/column` selectors are 4-part addresses `OSC_DICTIONARY_SHAPES` does not hold, so they are not built |
-| `/cue_id/{list}/cartRows`, `/cartColumns` | read only | `OscShow::cart_grid`; a cue, or a list that is not a cart, has none: `error` when named by id, skipped by a pattern (`list_verb`). `/cue_id/{id}` names a list when no cue has that id (`cue_message`); a list named so that answers nothing is `error` (pp. 478-481) |
+| `/cue_id/{list}/cartRows`, `/cartColumns` | read only | `OscShow::cart_grid`; a cue, or a list that is not a cart, has none: `error` when named by id, skipped by a pattern (`list_verb`). `/cue_id/{id}` and `/cue/{number}` name a list when no cue has that id or number (`cue_message`, `OscShow::list_by_number`); a list named so that answers nothing is `error` (pp. 478-481) |
 | `/cue/{number}/pathSmooth` | flag 0/1 or boolean | Fade cues only (`error` for others): `kind_fields` `path { smooth }` (#870) |
 | `/cue/{number}/targetMode` | int 0 or 1 | Fade and Reset cues only: `kind_fields` `target_type` (`0` cue, `1` patch; QLab 5 manual p. 570); reads `0` or `1` |
 | `/cue/{number}/patchTargetID` | string (a unique id) | Fade and Reset cues only: `kind_fields` `target_patch`; reads the patch's id upper case, empty for none |
@@ -136,7 +136,8 @@ Not implemented: level properties, time properties beyond pre-wait, post-wait an
 
 ### Patterns
 The cue-number part of `/cue/{number}/{verb}` is a pattern when it has `*`, `?`, `[...]` or `{a,b}`: `*` any run (also none), `?` one char, `[abc]`/`[a-c]` one of, `[!a-c]` none of, `{a,b}` one alternative (not nested). It is matched against every cue number in every list and inside groups, in workspace order (list, then cues, a group before its children), and acts on or answers for **every match**.
-- A read answers once per match, with the matched cue's own address in the JSON (`/workspace/{ID}/cue/3/name`, or `/cue_id/{ID}/name` for a numberless cue); the OSC reply address is `/reply/` plus the address asked. `*` also matches cue lists (empty number): a list answers `name` and `number` (`""`) at its `cue_id` address, and is skipped by other properties and by actions. A match lacking the property gets its own `error`.
+- A read answers once per match, with the matched cue's own address in the JSON (`/workspace/{ID}/cue/3/name`, or `/cue_id/{ID}/name` for a numberless cue); the OSC reply address is `/reply/` plus the address asked.
+- A pattern also matches cue lists by their number (`*` matches a list with none): a list answers `name`, `number` (`""` when it has none) and `uniqueID`, and a cart its grid, at its number's address (its `cue_id` one when it has none), and is skipped by other properties and by actions. A match lacking the property gets its own `error`.
 - An action is sent per matched cue, in order. A write reaches every match. A wrong argument is an `error` per match.
 - No match, or an invalid pattern (unclosed `[`/`{`, nested `{`, stray `]`/`}`, over 64 alternatives): one `error`.
 - Pattern characters elsewhere are not expanded: the address is unknown (`error`).
@@ -190,7 +191,7 @@ Time is arrival, not handling time; frames from one TCP read share its arrival t
 - Updates are sent once, not twice. A bare `/updates 1` resubscribes after lapse.
 - A reply too large for a datagram becomes an `error` reply; QLab sends nothing.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group, Cue List are ours (not measured; assumed).
-- Cue lists answer patterns only for `name`, `number`, `uniqueID`.
+- Cue lists answer patterns only for `name`, `number`, `uniqueID` (and a cart for `cartRows`, `cartColumns`).
 - An out-of-range `duration` is refused whole; QLab sets 0 and answers `error` for a negative one, and 0 without a reply for a string (Q353). `/duration` of a Group is `error` (Q356). A Load cue's time has no address, as in QLab (Q354).
 - No `/new`, `/save` or other application/workspace queries.
 

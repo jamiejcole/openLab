@@ -207,6 +207,18 @@ impl Workspace {
         }
     }
 
+    /// The list GO and the playhead controls act on when no other has been chosen: the first that
+    /// is not a cart, since a cart has no playhead. `None` only for a workspace of carts alone,
+    /// which load and import repair never leave.
+    pub fn main_list(&self) -> Option<CueListId> {
+        self.cue_lists.iter().find(|l| !l.is_cart()).map(|l| l.id)
+    }
+
+    /// Whether `list` is a cue list here with a playhead (there, and not a cart).
+    pub fn has_playhead(&self, list: CueListId) -> bool {
+        self.cue_lists.iter().any(|l| l.id == list && !l.is_cart())
+    }
+
     /// Finds a cue by id in any list, at any group depth.
     pub fn find_cue(&self, id: CueId) -> Option<&Cue> {
         self.cues().find(|cue| cue.id == id)
