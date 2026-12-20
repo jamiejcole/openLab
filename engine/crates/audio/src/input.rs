@@ -232,7 +232,7 @@ enum Mode {
     Twice {
         counted: bool,
     },
-    /// Not written: the ring is past its band, or its voice has not read yet.
+    /// Not written: the ring is overfull, or its voice has not read yet.
     Skip {
         counted: bool,
     },
@@ -619,7 +619,7 @@ impl Source<'_> {
 /// Counts the host keeps beside the device counters ([`DeviceMonitor`]).
 #[derive(Debug, Default)]
 struct InputCounts {
-    /// Frames dropped because a tap's ring was past its band: an input clock faster than the
+    /// Frames dropped because a tap's ring was overfull: an input clock faster than the
     /// output's by more than the correction can follow, or a voice that stopped reading.
     dropped_frames: AtomicU64,
     /// Frames written twice because a tap's ring nearly ran dry: an input clock slower than the
