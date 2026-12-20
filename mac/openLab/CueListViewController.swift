@@ -584,6 +584,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// A cart's grid, laid over the list while a cart is shown (`CueListViewController+Cart.swift`).
     let cartScroll = CartScrollView()
     let cartGrid = CartGridView()
+    /// A press on a tile of the cart (a cue's or an empty one).
+    var onCartPress: (() -> Void)?
     /// A cart's cue dragged to an empty tile of its cart.
     var onMoveCartCue: ((ModelID, CartPosition) -> Void)?
     /// A cue type from the toolbar dropped on an empty tile.
@@ -2048,13 +2050,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// several cues highlighted the pre-wait, duration and post-wait keys put the caret in the
     /// inspector's one field for them all (`onEditSeveral`), as QLab 5 does; the number, name and
     /// target keys open nothing. Only with the list itself focused. With the list focused the key is
-    /// always taken (it does nothing in Show Mode or on a cue with nothing to edit); false (not taken)
+    /// always taken (it does nothing in Show Mode, in a cart or on a cue with nothing to edit); false (not taken)
     /// only while text is being typed or the focus is elsewhere (the key is a letter then).
     @discardableResult
     func beginEditFromKey(_ column: String) -> Bool {
         guard view.window?.firstResponder === outlineView else { return false }
         // From here the key is an edit key of the list: taken even when it does nothing (Show Mode, several
-        // cues, a cue with nothing to edit), so it never goes on as a letter to the list.
+        // cues, a cue with nothing to edit), so it never goes on as a letter to the list. A cart draws no
+        // cells: a field opened under its tiles would be unseen and take every key after it.
+        guard !showsCart else { return true }
         let selected = selectedIDs()
         if selected.count > 1 {
             if !isEditLocked, let field = Self.editableColumns[column], Self.severalCueFields.contains(field) {
@@ -2110,6 +2114,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         switch key {
         case .cell, .notes: return true
         case .cycleContinue:
+            // A cue in a cart does not continue (the engine refuses the edit).
+            if showsCart { return true }
             let modes = ["do_not_continue", "auto_continue", "auto_follow"]
             let now = modes.firstIndex(of: first.raw["continue_mode"]?.stringValue ?? "") ?? 0
             property = .continueMode(modes[(now + 1) % modes.count])
@@ -2135,10 +2141,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// Opens `column` ("number", "name", "target" or "duration") of `id` for typing, its text selected. False
-    /// (nothing happens) in Show Mode or for a Duration that is not set by hand. A cell already open
-    /// elsewhere is committed first.
+    /// (nothing happens) in Show Mode, in a cart (no cells are drawn) or for a Duration that is not set by
+    /// hand. A cell already open elsewhere is committed first.
     @discardableResult
     func beginCellEdit(_ id: ModelID, column: String = "duration") -> Bool {
+        guard !showsCart else { return false }
         if column == "target", let cue = nodes[id]?.cue, PatchTarget.isPatch(cue) {
             return showPatchMenu(for: id)
         }

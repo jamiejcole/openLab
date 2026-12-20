@@ -49,9 +49,10 @@ extension WorkspaceSettingsWindowController {
         let label = { (key: String) in NSTextField(labelWithString: loc(key)) }
         let unit = { NSTextField(labelWithString: loc("settings.seconds")) }
         let grid = NSGridView()
-        // Spaced so every row fits the window's least height (552 pt) without scrolling.
+        // Spaced so every row fits the window's least height without scrolling, and the window with its
+        // title bar fits a 1024 x 768 screen under the menu bar.
         grid.columnSpacing = 10
-        grid.rowSpacing = 6
+        grid.rowSpacing = 5
         var rules: [NSGridRow] = []
         func rule() {
             let line = NSBox()

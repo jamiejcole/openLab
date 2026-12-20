@@ -59,8 +59,8 @@ final class CueToolbarView: NSView {
 
     /// The pasteboard item a drag of `group`'s `segment` button carries; nil for a button that adds nothing.
     func dragItem(group: Int, segment: Int) -> NSPasteboardItem? {
-        guard !isLocked, Self.kinds.indices.contains(group), Self.kinds[group].indices.contains(segment),
-            let kind = Self.kinds[group][segment]
+        guard Self.kinds.indices.contains(group), Self.kinds[group].indices.contains(segment),
+            let kind = Self.kinds[group][segment], adds(kind)
         else { return nil }
         let item = NSPasteboardItem()
         item.setString(kind.rawValue, forType: Self.dragType)
@@ -240,8 +240,22 @@ final class CueToolbarView: NSView {
 
     /// Show Mode (SM-01): adding cues is locked.
     var isLocked = false {
-        didSet { for c in segmentedControls { c.isEnabled = !isLocked } }
+        didSet { applyEnabled() }
     }
+
+    /// A cart is shown: it holds no Group cue, so the Group button is off.
+    var refusesGroup = false {
+        didSet { if refusesGroup != oldValue { applyEnabled() } }
+    }
+
+    private func applyEnabled() {
+        for (g, c) in segmentedControls.enumerated() {
+            c.isEnabled = !isLocked && !(refusesGroup && Self.kinds[g].contains(.group))
+        }
+    }
+
+    /// Whether `kind` can be added from the row now.
+    private func adds(_ kind: NewCueKind) -> Bool { !isLocked && !(refusesGroup && kind == .group) }
 
     @objc private func clicked(_ sender: NSSegmentedControl) {
         guard let g = segmentedControls.firstIndex(where: { $0 === sender }) else { return }
@@ -250,8 +264,8 @@ final class CueToolbarView: NSView {
 
     /// A click on a button; ignored while locked.
     func add(group: Int, segment: Int) {
-        guard !isLocked, Self.kinds.indices.contains(group), Self.kinds[group].indices.contains(segment),
-            let kind = Self.kinds[group][segment]
+        guard Self.kinds.indices.contains(group), Self.kinds[group].indices.contains(segment),
+            let kind = Self.kinds[group][segment], adds(kind)
         else { return }
         onAdd?(kind)
     }

@@ -110,6 +110,9 @@ extension CueListViewController {
     /// list underneath takes the keys, so Delete, the Edit menu and the cue keys act on the tiles.
     func cartPressed(_ at: CartPosition, _ flags: NSEvent.ModifierFlags) {
         view.window?.makeFirstResponder(outlineView)
+        // The inspector shows the tiles' cues again (none for an empty tile), also after the cart itself was
+        // chosen in the sidebar.
+        onCartPress?()
         guard let node = cartCue(at: at) else {
             if flags.intersection([.shift, .command]).isEmpty { selectAsUser([]) }
             cartGrid.chosenEmpty = at

@@ -12,8 +12,9 @@ extension InspectorViewController {
             self?.sendCueListEdit(.setCueListNumber(id: id, number: number))
         }
         cueListView.onEndTyping = { [weak self] in self?.view.window?.makeFirstResponder(nil) }
-        cueListView.onGrid = { [weak self] id, grid in self?.sendCueListEdit(.setCartGrid(id: id, grid: grid)) }
-        cueListView.onGridRefused = { [weak self] message in self?.showRefusal(message) }
+        cueListView.onGrid = { [weak self] id, grid in
+            self?.sendCueListEdit(.setCartGrid(id: id, grid: grid), refused: { self?.cueListView.showGridRefusal($0) })
+        }
         let pane = cueListView.timecodePane
         pane.onChange = { [weak self] settings in
             guard let self, let id = self.shownCueList else { return }
@@ -45,20 +46,29 @@ extension InspectorViewController {
         return TimecodeSources(midiInputs: store.midiDevices?.inputs, inputPatches: patches)
     }
 
-    /// Sends a list edit; a refusal is shown and the fields go back to the model's values.
-    private func sendCueListEdit(_ command: Command, answered: (() -> Void)? = nil) {
+    /// Sends a list edit; a refusal is shown (in the inspector's message line, or by `refused`: the Grid
+    /// Size tab's own) and the fields go back to the model's values.
+    private func sendCueListEdit(
+        _ command: Command, answered: (() -> Void)? = nil, refused: ((String) -> Void)? = nil
+    ) {
         guard !isLocked else { return }
         Task { @MainActor in
             let result = await store.send(command: command)
             answered?()
             if case .failure(let error) = result {
-                if case .engine = error {
-                    showRefusal(String(format: loc("edit.error.refused"), FailureText.editReason(error)))
+                let message =
+                    if case .engine = error {
+                        String(format: loc("edit.error.refused"), FailureText.editReason(error))
+                    } else {
+                        loc("edit.error.notConnected")
+                    }
+                if let refused {
+                    refused(message)
                 } else {
-                    showRefusal(loc("edit.error.notConnected"))
-                }
-                if let id = shownCueList, let list = store.model?.cueLists.first(where: { $0.id == id }) {
-                    cueListRefusal = (id, list.name, list.number)
+                    showRefusal(message)
+                    if let id = shownCueList, let list = store.model?.cueLists.first(where: { $0.id == id }) {
+                        cueListRefusal = (id, list.name, list.number)
+                    }
                 }
                 render()
             }

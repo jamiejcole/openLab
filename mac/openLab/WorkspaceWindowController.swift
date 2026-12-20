@@ -262,6 +262,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
+        cueList.onCartPress = { [weak self] in self?.inspector.leaveCueList() }
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
         inspector.onShowTimecodeStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
@@ -591,6 +592,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.listEditLocked = on
         footer.setShowMode(on)
         for area in Self.hiddenInShowMode { show(area, on ? false : wanted[area] ?? area.shownByDefault) }
+        applyMastheadShown()
         refreshMasthead()
         refreshTitle()
     }
@@ -785,22 +787,41 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let id = cueList.listID.flatMap { store.playheads[$0] }
         let cue = id.flatMap { store.model?.cue($0) }
         masthead.showsCart = cueList.showsCart
+        cueToolbar.refusesGroup = cueList.showsCart
         masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
+        applyMastheadShown()
         syncLoadBar()
+    }
+
+    /// A cart has no playhead to stand by: in Show Mode the window shows no masthead over one (QLab 5,
+    /// manual p. 136). The footer's toggle keeps what it asked for, which comes back with a cue list.
+    var hidesMastheadOverCart: Bool { isShowMode && cueList.showsCart }
+
+    func applyMastheadShown() {
+        let hidden = !(wanted[.masthead] ?? LayoutArea.masthead.shownByDefault) || hidesMastheadOverCart
+        if masthead.isHidden != hidden { masthead.isHidden = hidden }
     }
 
     /// The Toolbox shows the order the workspace holds (this window's own move shows at once, before the echo).
     func syncToolbox() { toolbox.show(store.toolboxOrder) }
 
     /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
+    /// A cart keeps one whole row of tiles in view (up to the medium tile's height, with room for a sideways
+    /// scroller): the room comes out of the inspector's, which keeps its least at the least window.
     private func syncRowSizeMinimums() {
         let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
-        cueListMinHeight?.constant = Self.minCueListHeight + extra
+        var least = Self.minCueListHeight + extra
+        if cueList.showsCart {
+            let tile = min(store.cartTileSize.tileHeight, RowSize.medium.tileHeight)
+            least = max(least, tile + 2 * CartGridView.inset + Self.sidewaysScrollerHeight)
+        }
+        if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra)
     }
 
     /// The cue list has applied a change: the syncs that read its shown list and tree run now.
     private func cueListApplied() {
+        syncRowSizeMinimums()
         refreshTitle()
         syncSidebarList()
         syncMasthead()
@@ -957,7 +978,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 cueToolbar.isHidden = !visible
             }
-        case .masthead: masthead.isHidden = !visible
+        case .masthead: masthead.isHidden = !visible || hidesMastheadOverCart
         case .toolbox: toolbox.isHidden = !visible
         case .inspector:
             if let popped = inspectorWindow {

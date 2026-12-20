@@ -38,12 +38,15 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     let rowsStepper = NSStepper()
     let columnsField = NSTextField()
     let columnsStepper = NSStepper()
+    /// Why the last grid size was refused (out of range, or the engine's reason), wrapping at the tab's
+    /// width; it goes when the cart's size next changes or another list is shown.
+    let gridMessage = NSTextField(wrappingLabelWithString: "")
+    /// The list and grid a refusal was shown for.
+    private var gridRefusedAt: (id: ModelID?, grid: CartGrid?)?
     /// The grid the cart shown has, put back after a refused size.
     private(set) var grid: CartGrid?
     /// The user asked for a grid size for the cart shown.
     var onGrid: ((ModelID, CartGrid) -> Void)?
-    /// A typed size out of range (the message to show); the field goes back to the cart's.
-    var onGridRefused: ((String) -> Void)?
     private(set) var shownTab = CueListInspectorView.basics
     private(set) var listID: ModelID?
     private var listName = ""
@@ -80,6 +83,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         nameField.isEnabled = !locked
         numberField.isEnabled = !locked
         grid = cart
+        if let refused = gridRefusedAt, refused.id != id || refused.grid != cart { showGridRefusal(nil) }
         if let cart {
             if changed || force || rowsField.currentEditor() == nil { rowsField.integerValue = cart.rows }
             if changed || force || columnsField.currentEditor() == nil { columnsField.integerValue = cart.columns }
@@ -179,11 +183,18 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         else {
             rowsField.integerValue = grid.rows
             columnsField.integerValue = grid.columns
-            onGridRefused?(loc("inspector.cart.range"))
+            showGridRefusal(loc("inspector.cart.range"))
             return
         }
         let wanted = CartGrid(rows: rows, columns: columns)
         if wanted != grid { onGrid?(id, wanted) }
+    }
+
+    /// Shows why a grid size was refused, or clears it (nil).
+    func showGridRefusal(_ message: String?) {
+        gridMessage.stringValue = message ?? ""
+        gridMessage.isHidden = message == nil
+        gridRefusedAt = message == nil ? nil : (listID, grid)
     }
 
     @objc private func stepped(_ sender: NSStepper) {
@@ -237,9 +248,20 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         column.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 8, right: 12)
         column.translatesAutoresizingMaskIntoConstraints = false
         gridPane.addSubview(column)
+        gridMessage.setAX("inspector-cart-grid-message")
+        gridMessage.textColor = .systemRed
+        gridMessage.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        gridMessage.isSelectable = false
+        gridMessage.isHidden = true
+        gridMessage.translatesAutoresizingMaskIntoConstraints = false
+        gridPane.addSubview(gridMessage)
+        // Pinned at both sides, so a long reason wraps at the tab's width, at the least window too.
         NSLayoutConstraint.activate([
             column.topAnchor.constraint(equalTo: gridPane.topAnchor),
             column.leadingAnchor.constraint(equalTo: gridPane.leadingAnchor),
+            gridMessage.topAnchor.constraint(equalTo: column.bottomAnchor, constant: 2),
+            gridMessage.leadingAnchor.constraint(equalTo: gridPane.leadingAnchor, constant: 18),
+            gridMessage.trailingAnchor.constraint(equalTo: gridPane.trailingAnchor, constant: -12),
         ])
     }
 

@@ -407,6 +407,9 @@ final class SettingsGeneralTests: XCTestCase {
         }
         await assertEventually("both rows are flagged") { !sc.openCueLine.isHidden && !sc.closeCueLine.isHidden }
         let window = try XCTUnwrap(sc.window)
+        // The least window, title bar included, fits a 1024 x 768 screen under its menu bar (744 pt).
+        let least = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize))
+        XCTAssertLessThanOrEqual(least.height, 744, "the least settings window fits a 768-high screen")
         let content = try XCTUnwrap(window.contentView)
         let page = try XCTUnwrap(sc.openCueCheck.superview, "the General page's grid")
         sc.model.message = String(repeating: "A refusal that runs on and on. ", count: 12)
