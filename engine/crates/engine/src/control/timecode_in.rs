@@ -105,7 +105,9 @@ struct LtcIn {
     rate: u32,
     /// Since which input sample it has carried sound without reading a frame.
     sound_since: Option<u64>,
+    /// The reader's backwards words so far, and the input sample when the count last rose.
     backwards: u64,
+    backwards_at: Option<u64>,
     /// The audio clock's sample up to which the input has delivered.
     heard: SampleTime,
 }
@@ -123,6 +125,7 @@ impl LtcIn {
             rate: rate.max(1),
             sound_since: None,
             backwards: 0,
+            backwards_at: None,
             heard: 0,
         }
     }
@@ -168,15 +171,19 @@ impl LtcIn {
             });
         }
         let backwards = self.tap.reader().backwards_words();
-        let reversed = backwards != self.backwards;
-        self.backwards = backwards;
+        if backwards != self.backwards {
+            self.backwards = backwards;
+            self.backwards_at = Some(self.fed);
+        }
+        let window = (UNREADABLE_SECONDS * f64::from(self.rate)) as u64;
         if !frames.is_empty() || peak < SIGNAL_FLOOR {
             self.sound_since = None;
+            self.backwards_at = None;
             return None;
         }
         let since = *self.sound_since.get_or_insert(self.fed - taken as u64);
-        let long = (self.fed - since) as f64 >= UNREADABLE_SECONDS * f64::from(self.rate);
-        match (reversed, long) {
+        let reversed = self.backwards_at.is_some_and(|at| self.fed - at < window);
+        match (reversed, self.fed - since >= window) {
             (true, _) => Some(TimecodeInputProblem::Backwards),
             (false, true) => Some(TimecodeInputProblem::Unreadable),
             (false, false) => None,

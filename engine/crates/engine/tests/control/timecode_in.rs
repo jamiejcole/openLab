@@ -428,7 +428,13 @@ fn a_damaged_ltc_stream_never_starts_a_cue_and_says_why() {
             seen.iter().all(|s| s.state == TimecodeInputState::Waiting),
             "{seen:?}"
         );
-        assert!(seen.iter().any(|s| s.problem == Some(why)), "{seen:?}");
+        // Once said, it stays said while the stream lasts.
+        let from = seen.iter().position(|s| s.problem == Some(why));
+        assert!(from.is_some(), "{seen:?}");
+        assert!(
+            seen[from.unwrap()..].iter().all(|s| s.problem == Some(why)),
+            "{why:?}: {seen:?}"
+        );
     }
 }
 
