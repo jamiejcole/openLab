@@ -123,9 +123,6 @@ pub struct Options {
 /// ([`mark_on_stop`]) and its removal at the very end, which take it in turn.
 type EngineSlot = Arc<Mutex<Option<EngineFile>>>;
 
-/// The stage host (video output): in the app bundle's helper app
-/// (`Contents/Helpers/openLab Stage.app/Contents/MacOS/openlab-stage`, the engine being in
-/// `Contents/MacOS`), else beside the engine (a development build).
 /// The mixer an output device plays through: its rate and outputs, every output patch, and
 /// voices as wide as the widest cue can play (a Mic cue's channels), so no cue the model
 /// accepts is refused by the mixer at GO.
@@ -142,6 +139,9 @@ pub fn device_mixer_config(rate: u32, outputs: usize) -> MixerConfig {
     }
 }
 
+/// The stage host (video output): in the app bundle's helper app
+/// (`Contents/Helpers/openLab Stage.app/Contents/MacOS/openlab-stage`, the engine being in
+/// `Contents/MacOS`), else beside the engine (a development build).
 fn stage_host_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     stage_host_beside(exe.parent()?)
