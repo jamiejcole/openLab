@@ -29,6 +29,15 @@ impl Voices {
     /// Show voices in a mixer that stand for their run (playing, paused or stopping; not one a
     /// seek or a move to another device is replacing), sorted: those whose cue's patch now
     /// plays on another device move there (`Input::DeviceMoved`).
+    /// The input a live voice (a Mic cue's) taps: its stream, first channel and channels.
+    pub fn live_tap(&self, voice: VoiceId) -> Option<(&openlab_audio::InputTaps, u16, u16)> {
+        let r = self.recs.get(&voice)?;
+        match &r.source.as_ref()?.media {
+            openlab_audio::Media::Live(spec) => Some((&spec.taps, spec.first, spec.channels)),
+            _ => None,
+        }
+    }
+
     pub fn sounding(&self) -> Vec<(VoiceId, CueId, RunId)> {
         let mut v: Vec<(VoiceId, CueId, RunId)> = self
             .recs

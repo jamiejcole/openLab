@@ -359,6 +359,11 @@ impl InputTaps {
         Ok(consumer)
     }
 
+    /// Whether `other` is a handle on the same stream.
+    pub fn same_stream(&self, other: &InputTaps) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Frees the taps the host has sent back (their voices ended, or the stream closed).
     pub fn collect(&self) {
         let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);

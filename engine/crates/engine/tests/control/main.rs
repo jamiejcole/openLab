@@ -17,6 +17,7 @@ mod live_levels;
 mod media;
 mod media_durations;
 mod media_paths;
+mod mic;
 mod midi;
 mod model;
 mod model_edits;

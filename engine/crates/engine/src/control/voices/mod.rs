@@ -101,6 +101,8 @@ pub struct Env<'a> {
     pub media: &'a MediaCatalog,
     pub streamer: &'a mut DiskStreamer,
     pub patches: &'a Patches,
+    /// The open audio inputs, for Mic cues' voices.
+    pub inputs: &'a super::inputs::InputTable,
     /// Where new voice ids come from (shared by the engine, not the voice table).
     pub ids: &'a mut VoiceIds,
     /// The master clock's rate: the frames every count here is in.
@@ -567,8 +569,17 @@ impl Source {
         }))
     }
 
-    /// The probe and media to make another stream of it from.
+    /// Whether it is a live input (a Mic cue's), which ends only when its input goes.
+    fn is_live(&self) -> bool {
+        matches!(self.media, Media::Live(_))
+    }
+
+    /// The probe and media to make another stream of it from. `None` for a live input: a
+    /// stream of it taps what the cue reads now.
     fn open(&self) -> Option<(Arc<media::Ready>, Media)> {
+        if self.is_live() {
+            return None;
+        }
         Some((Arc::clone(&self.probe), reopen(&self.media)?))
     }
 }
@@ -1427,6 +1438,19 @@ fn plan_spec(kind: &CueKind) -> Option<PlanSpec<'_>> {
             last_slice_play_count: timecode_plays(*end_frame),
             speed: Speed::ONE,
         }),
+        // A Mic cue plays its input as it comes: for its duration, or until stopped with none
+        // (QLab 5 manual, Mic cues), its source as long as any show.
+        CueKind::Mic { duration, .. } => Some(PlanSpec {
+            start_time: 0.0,
+            end_time: None,
+            slices: &[],
+            last_slice_play_count: if *duration > 0.0 {
+                openlab_core::PlayCount::ONCE
+            } else {
+                openlab_core::PlayCount::Endless
+            },
+            speed: Speed::ONE,
+        }),
         // A Video cue's sound plays its picture's plan.
         CueKind::Video { timing, .. } => Some(PlanSpec {
             start_time: timing.start_time,
@@ -1496,6 +1520,8 @@ fn sound_of(kind: &CueKind) -> Option<(PatchId, &CueLevels, &FadeSpec, &FadeSpec
         )),
         // No levels or fades of its own: `voice_start` routes it to its one output.
         CueKind::Timecode { patch, .. } => Some((*patch, &NO_LEVELS, &NO_FADE, &NO_FADE)),
+        // Levels of its own and no built-in fades (a Fade cue fades it).
+        CueKind::Mic { patch, levels, .. } => Some(((*patch)?, &**levels, &NO_FADE, &NO_FADE)),
         _ => None,
     }
 }

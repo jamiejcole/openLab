@@ -145,6 +145,7 @@ impl DocCx<'_> {
             media: &self.doc.media,
             streamer: &mut self.eng.streamer,
             patches: &self.eng.patches,
+            inputs: &self.eng.inputs.table,
             ids: &mut self.eng.voice_ids,
             rate: self.eng.rate,
             rates: self.eng.outputs.rates(),

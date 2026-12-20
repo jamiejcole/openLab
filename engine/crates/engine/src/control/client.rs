@@ -122,6 +122,7 @@ impl Control {
                 }
             }
             Inbox::Midi(news) => self.midi_news(news),
+            Inbox::Input(answer) => self.input_answer(answer),
             Inbox::Stage(event) => self.stage_event(event),
             Inbox::AppConnected { pid } => self.eng.set_app(true, pid),
             Inbox::AppsGone => {

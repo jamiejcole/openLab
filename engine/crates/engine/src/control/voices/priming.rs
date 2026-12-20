@@ -356,6 +356,10 @@ fn gliding(line: &RateLine, fades: Option<&Fades>, table: &[Slice], scale: Scale
 }
 
 /// The file `c` names now, to make its voice's stream from: its probe and what to read.
+/// The length a Mic cue with no duration is planned for: longer than any show (it runs until
+/// stopped, its plan looping).
+const LIVE_FRAMES: u64 = 1 << 40;
+
 pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Media), PrepError> {
     match &c.kind {
         CueKind::Audio {
@@ -404,6 +408,58 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
                 seeking: openlab_audio::Seeking::Direct,
             };
             let media = Media::Timecode(spec);
+            Ok((
+                Arc::new(media::Ready {
+                    path: std::path::PathBuf::new(),
+                    probed,
+                }),
+                media,
+            ))
+        }
+        // A Mic cue's input: a tap of its channels on its input patch's open device.
+        CueKind::Mic {
+            input_patch: Some(input),
+            channels,
+            first_channel,
+            duration,
+            ..
+        } => {
+            let patch = env.ws.input_patches.iter().find(|p| p.id == *input);
+            let (_, open) = patch
+                .and_then(|p| env.inputs.get(&p.device))
+                .ok_or(PrepError::Failed)?;
+            let rate = super::rate_for(env, c.id);
+            // Live input is never resampled: it plays on a device at the rate it was opened at.
+            let highest = u32::from(first_channel.saturating_sub(1)) + u32::from(*channels);
+            if open.rate != rate || *channels == 0 || highest > u32::from(open.channels) {
+                return Err(PrepError::Failed);
+            }
+            let frames = if *duration > 0.0 {
+                openlab_core::seconds_to_samples(*duration, env.rate).max(1)
+            } else {
+                LIVE_FRAMES
+            };
+            let max_fill = env.inputs.max_fill();
+            let probed = openlab_audio::Probed {
+                info: openlab_audio::MediaInfo {
+                    channels: *channels,
+                    sample_rate: rate,
+                    frames,
+                    duration: std::time::Duration::from_secs_f64(
+                        frames as f64 / f64::from(rate.max(1)),
+                    ),
+                },
+                codec: None,
+                warnings: Vec::new(),
+                seeking: openlab_audio::Seeking::Direct,
+            };
+            let media = Media::Live(openlab_audio::LiveSpec {
+                taps: open.taps.clone(),
+                first: first_channel.saturating_sub(1),
+                channels: *channels,
+                max_fill,
+                capacity: max_fill + super::super::inputs::MAX_INPUT_CALLBACK,
+            });
             Ok((
                 Arc::new(media::Ready {
                     path: std::path::PathBuf::new(),

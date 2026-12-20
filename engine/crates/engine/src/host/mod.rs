@@ -516,6 +516,7 @@ fn run_with(
     config.output_mixer = Some(mixer_config);
     config.show_log = show_log;
     config.midi = crate::control::midi::MidiConfig::System;
+    config.inputs = crate::control::inputs::InputConfig::System;
     config.status = Some(StatusConfig::default());
     config.push_log = true;
     match crate::control::wall_clock::LocalZone::system() {
@@ -558,6 +559,8 @@ fn run_with(
         config.seed = VIRTUAL_SEED;
         // Test engines run side by side: none touches this machine's MIDI devices.
         config.midi = crate::control::midi::MidiConfig::Virtual(Default::default());
+        // Nor its audio inputs (no microphone prompt).
+        config.inputs = crate::control::inputs::InputConfig::Virtual(Default::default());
         if vd.mode() == VirtualMode::Stepped {
             config.cpu_probe = no_cpu;
         }

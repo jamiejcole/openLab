@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Test support: virtual audio input devices. A test plugs and pulls them, sets microphone
+//! access, makes an open fail, and feeds each open device's input callback by hand, a block at a
+//! time in step with the offline render, so what a Mic cue plays is exact. Never touches a real
+//! input device.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use openlab_audio::{
+    DeviceError, DeviceInfo, HostError, InputHost, InputReporter, MicAccess, OpenErrorKind,
+};
+
+use super::{InputLayer, Opened, Survey};
+use crate::control::devices::WallClock;
+
+#[derive(Default)]
+struct State {
+    /// Plugged devices: name and input channels, in list order.
+    devices: Vec<(String, u16)>,
+    default: Option<String>,
+    access: Option<MicAccess>,
+    /// The next opens of a device fail so.
+    fail: BTreeMap<String, OpenErrorKind>,
+    /// Open devices' callbacks, and where their errors go.
+    open: BTreeMap<String, (InputHost, InputReporter)>,
+    opens: u64,
+    /// Added to the start instant: the clock the supervisor reads.
+    elapsed: Duration,
+}
+
+/// Virtual input devices, shared by the test and the engine's input thread.
+#[derive(Clone)]
+pub struct VirtualInputs {
+    state: Arc<Mutex<State>>,
+    rescan: Arc<AtomicU64>,
+    start: Instant,
+}
+
+impl Default for VirtualInputs {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            rescan: Arc::default(),
+            start: Instant::now(),
+        }
+    }
+}
+
+impl std::fmt::Debug for VirtualInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VirtualInputs")
+    }
+}
+
+impl VirtualInputs {
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = f(&mut s);
+        drop(s);
+        self.rescan.fetch_add(1, Ordering::Relaxed);
+        out
+    }
+
+    /// The clock the input supervisor reads: it moves only by [`Self::advance`].
+    pub(crate) fn clock(&self) -> WallClock {
+        let state = Arc::clone(&self.state);
+        let start = self.start;
+        Arc::new(move || {
+            start
+                + state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .elapsed
+        })
+    }
+
+    pub(crate) fn rescan(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.rescan)
+    }
+
+    /// Plugs in device `name` with `channels` inputs (the first plugged is the default).
+    pub fn plug(&self, name: &str, channels: u16) {
+        self.with(|s| {
+            s.devices.retain(|(n, _)| n != name);
+            s.devices.push((name.to_owned(), channels));
+            s.default.get_or_insert_with(|| name.to_owned());
+        });
+    }
+
+    /// Pulls device `name` out: it leaves the list, and its open stream reports it lost.
+    pub fn unplug(&self, name: &str) {
+        self.with(|s| {
+            s.devices.retain(|(n, _)| n != name);
+            if s.default.as_deref() == Some(name) {
+                s.default = s.devices.first().map(|(n, _)| n.clone());
+            }
+            if let Some((_, reporter)) = s.open.get(name) {
+                reporter.report(HostError::Lost);
+            }
+        });
+    }
+
+    /// The system's microphone access as the next survey reads it.
+    pub fn set_access(&self, access: MicAccess) {
+        self.with(|s| s.access = Some(access));
+    }
+
+    /// The next opens of `name` fail with `kind` (`None`: they succeed again).
+    pub fn fail_opens(&self, name: &str, kind: Option<OpenErrorKind>) {
+        self.with(|s| match kind {
+            Some(k) => {
+                s.fail.insert(name.to_owned(), k);
+            }
+            None => {
+                s.fail.remove(name);
+            }
+        });
+    }
+
+    /// Moves the supervisor's clock on.
+    pub fn advance(&self, by: Duration) {
+        self.with(|s| s.elapsed += by);
+    }
+
+    /// Runs `name`'s input callback once with `block` (interleaved, its channels wide), as the
+    /// device would. `false` if it is not open.
+    pub fn write(&self, name: &str, block: &[f32]) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match s.open.get_mut(name) {
+            Some((host, _)) => {
+                host.write(block);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `name` is open now.
+    pub fn is_open(&self, name: &str) -> bool {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.open.contains_key(name)
+    }
+
+    /// Opens made so far.
+    pub fn opens(&self) -> u64 {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.opens
+    }
+}
+
+impl InputLayer for VirtualInputs {
+    fn survey(&mut self) -> Survey {
+        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let devices = s
+            .devices
+            .iter()
+            .map(|(name, channels)| DeviceInfo {
+                id: format!("virtual-input:{name}"),
+                name: name.clone(),
+                is_default: s.default.as_deref() == Some(name),
+                configs: vec![openlab_audio::ConfigRange {
+                    channels: *channels,
+                    min_rate: 8_000,
+                    max_rate: 192_000,
+                    format: openlab_audio::SampleFormat::F32,
+                    buffer: openlab_audio::BufferRange::Unknown,
+                }],
+            })
+            .collect();
+        Survey {
+            devices: Ok(devices),
+            default: s.default.clone(),
+            access: s.access.unwrap_or(MicAccess::Granted),
+        }
+    }
+
+    fn open(&mut self, device: &DeviceInfo, _rate: u32) -> Result<Opened, DeviceError> {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.opens += 1;
+        if let Some(kind) = s.fail.get(&device.name).cloned() {
+            return Err(DeviceError {
+                kind,
+                message: "the virtual input refused to open".into(),
+            });
+        }
+        let Some(channels) = s
+            .devices
+            .iter()
+            .find(|(n, _)| *n == device.name)
+            .map(|(_, c)| *c)
+        else {
+            return Err(DeviceError {
+                kind: OpenErrorKind::NotFound,
+                message: "no such virtual input".into(),
+            });
+        };
+        let (host, taps) = InputHost::new(channels);
+        let reporter = taps.reporter();
+        s.open.insert(device.name.clone(), (host, reporter));
+        Ok(Opened { taps, channels })
+    }
+
+    fn close(&mut self, name: &str) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.open.remove(name);
+    }
+}

@@ -66,7 +66,16 @@ impl Voices {
             Event::Underrun { voice, .. } => {
                 // A starved voice does not skip what it missed: it ends
                 // later than planned by the underrun, while the cue engine keeps the planned end.
-                if let Some(cue) = self.cue_of(voice) {
+                // A live input's voice runs dry when its input's clock runs slower than the
+                // output's: a gap of a block, which the input's own counts log; the disk had no
+                // part in it.
+                let live = self
+                    .resolve(voice)
+                    .and_then(|(id, _)| self.recs.get(&id))
+                    .is_some_and(|r| r.source.as_ref().is_some_and(|s| s.is_live()));
+                if let Some(cue) = self.cue_of(voice)
+                    && !live
+                {
                     fx.notices
                         .push((UNDERRUN, UNDERRUN_TEXT.to_owned(), Some(cue)));
                 }
@@ -233,7 +242,16 @@ impl Voices {
         {
             fx.reprobe.push(m);
         }
-        let ran_out = reason == FinishReason::EndOfStream && errored;
+        // A live input's stream ends only when its input went: its run fails as on a lost
+        // device, never ending as if played out.
+        let input_gone = reason == FinishReason::EndOfStream
+            && r.source.as_ref().is_some_and(|s| s.is_live());
+        let ran_out = reason == FinishReason::EndOfStream && (errored || input_gone);
+        let broke = if input_gone {
+            BrokenReason::DeviceLost
+        } else {
+            BrokenReason::StreamFailed
+        };
         // Stopped (or ended at its out point) before the damage its stream met played: its cue
         // ends as asked, so the operator is told here, once for the run (unless the cue broke
         // meanwhile, its picture having failed: the tick drops the notice then).
@@ -257,7 +275,7 @@ impl Voices {
                     Input::ActionFailed {
                         cue,
                         run,
-                        reason: BrokenReason::StreamFailed,
+                        reason: broke,
                     }
                 } else {
                     Input::ActionEnded { cue, run, at }
@@ -291,9 +309,9 @@ impl Voices {
                 Input::ActionFailed {
                     cue,
                     run,
-                    reason: BrokenReason::StreamFailed,
+                    reason: broke,
                 },
-                |r| r.failure(BrokenReason::StreamFailed),
+                |r| r.failure(broke),
             );
             fx.feedback.push(input);
             if faulted {
