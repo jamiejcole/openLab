@@ -1,0 +1,33 @@
+{
+  "about": "A Mic cue of eight, then six, inputs (#994), dark: the Levels tab at 1200 x 800, the faders a full height; at the least window (800 x 500) the faders keep their least height and the board scrolls, its top then its foot with the last input row whole; playing, the meters beside the faders.",
+  "show": "mic-cue/mic-cue.openlab",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"input": "plug", "name": "Desk", "channels": 8},
+    {"advance": 0.5},
+    {"select": "1"},
+    {"tab": "io"},
+    {"choose": "inspector-mic-channels", "item": "8"},
+    {"advance": 0.2},
+    {"tab": "levels"},
+    {"shot": "eight-default"},
+    {"key": " "},
+    {"advance": 1.0},
+    {"select": "1"},
+    {"advance": 0.3},
+    {"shot": "eight-default-playing"},
+    {"resize": [800, 500]},
+    {"advance": 0.3},
+    {"shot": "eight-least-top"},
+    {"scroll": "levels-board", "dy": -400},
+    {"shot": "eight-least-foot"},
+    {"tab": "io"},
+    {"choose": "inspector-mic-channels", "item": "6"},
+    {"advance": 0.2},
+    {"tab": "levels"},
+    {"scroll": "levels-board", "dy": 400},
+    {"shot": "six-least-top"},
+    {"scroll": "levels-board", "dy": -400},
+    {"shot": "six-least-foot"}
+  ]
+}

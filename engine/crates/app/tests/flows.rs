@@ -3105,10 +3105,15 @@ fn a_tall_levels_board_scrolls_to_its_last_row_at_the_least_window() {
             assert!(f.height() >= 48.0, "{n} inputs: a fader of {f:?}");
         }
         let right = faders.iter().map(|f| f.right()).fold(f32::MIN, f32::max);
+        // The board's bar is right of its faders and under the inspector's tabs.
+        let tabs =
+            s.h.get_by_role_and_label(Role::Tab, "Levels")
+                .rect()
+                .bottom();
         let span = |s: &Screen| {
             s.h.get_all_by_role(Role::ScrollBar)
                 .map(|b| b.rect())
-                .find(|b| b.height() > b.width() && b.left() > right)
+                .find(|b| b.height() > b.width() && b.left() > right && b.top() >= tabs)
                 .map(|b| b.y_range())
         };
         let shown =

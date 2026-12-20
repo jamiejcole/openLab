@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
-use eframe::egui::{self, Key, Modifiers, Role, Theme, vec2};
+use eframe::egui::{self, Key, Modifiers, Role, Theme, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
@@ -235,6 +235,13 @@ impl<'a> Run<'a> {
             {
                 self.open_mic_menu(step, value.as_str().unwrap_or(""));
             }
+            "choose"
+                if value
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("inspector-mic-")) =>
+            {
+                self.choose_mic(step, value.as_str().unwrap_or(""));
+            }
             "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
                 if value.as_str().is_some_and(|v| {
                     v.starts_with("time-loops-") || v == "inspector-midi-patch"
@@ -242,9 +249,63 @@ impl<'a> Run<'a> {
             {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
+            "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
             _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
+    }
+
+    /// A wheel over a Levels or Trim tab's board, which scrolls only when it is taller than the
+    /// tab: the pointer goes over the main level's column, inside the board's vertical bar's span.
+    fn scroll_board(&mut self, step: &Value) {
+        let main = self
+            .s
+            .h
+            .query_by_role_and_label(Role::SpinButton, strings::LEVEL_MAIN_NAME)
+            .map(|n| n.rect());
+        let Some(main) = main else {
+            return self.skip(step, "no board on this tab");
+        };
+        // Under the inspector's tabs: the cue list's bar is above them.
+        let Some(tabs) = self
+            .s
+            .h
+            .query_by_role_and_label(Role::Tab, "Levels")
+            .map(|t| t.rect().bottom())
+        else {
+            return self.skip(step, "no Levels tab");
+        };
+        let bar = self
+            .s
+            .h
+            .get_all_by_role(Role::ScrollBar)
+            .map(|n| n.rect())
+            .find(|b| b.height() > b.width() && b.left() > main.right() && b.top() >= tabs);
+        let Some(bar) = bar else {
+            return self.skip(step, "the board fits its tab: no scroll bar");
+        };
+        let dx = step["dx"].as_f64().unwrap_or(0.0) as f32;
+        let dy = step["dy"].as_f64().unwrap_or(0.0) as f32;
+        self.s.h.hover_at(pos2(main.center().x, bar.center().y));
+        // A mouse wheel's step, then its end: no trackpad bounce past the board's ends.
+        for (delta, phase) in [
+            (vec2(dx, dy), egui::TouchPhase::Move),
+            (vec2(0.0, 0.0), egui::TouchPhase::End),
+        ] {
+            self.s.h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                modifiers: Modifiers::NONE,
+                phase,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            self.s.frame();
+        }
+        for _ in 0..30 {
+            self.s.frame();
+        }
+        self.s.settle();
+        self.note(format!("scroll {} {dx} {dy}", step["scroll"]));
     }
 
     /// A virtual audio input plugged in or out, or the microphone access the system gives.
@@ -346,6 +407,27 @@ impl<'a> Run<'a> {
             }
         }
         self.note(format!("open {name}"));
+    }
+
+    /// An item picked from a Mic cue's pop-up: the menu opened, then the item clicked.
+    fn choose_mic(&mut self, step: &Value, id: &str) {
+        let Some(item) = step["item"].as_str() else {
+            return self.skip(step, "no item");
+        };
+        self.open_mic_menu(step, id);
+        let at = self
+            .s
+            .h
+            .query_by_role_and_label(Role::Button, item)
+            .or_else(|| self.s.h.query_by_role_and_label(Role::MenuItem, item))
+            .map(|n| n.rect().center());
+        let Some(at) = at else {
+            self.s.key(Modifiers::NONE, Key::Escape);
+            return self.skip(step, "the menu has no such item");
+        };
+        self.s.click_at(at, Modifiers::NONE);
+        self.s.settle();
+        self.note(format!("choose {item}"));
     }
 
     // The inspector's Timing & Loops tab.

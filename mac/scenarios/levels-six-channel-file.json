@@ -1,0 +1,19 @@
+{
+  "about": "An Audio cue playing a six-channel file (#994 review): its Levels tab at 1200 x 800, then at the least window (800 x 517), where the faders keep their least height and the board scrolls to its last channel row.",
+  "show": "Demo",
+  "media": {"media/six.mov": {"seconds": 30, "sound": "pcm:6:48000"}},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"set_media": "1", "file": "media/six.mov"},
+    {"advance": 0.5},
+    {"select": "1"},
+    {"tab": "levels"},
+    {"advance": 0.2},
+    {"shot": "six-default"},
+    {"resize": [800, 517]},
+    {"advance": 0.2},
+    {"shot": "six-least-top"},
+    {"scroll": "levels-board", "dy": -400},
+    {"shot": "six-least-foot"}
+  ]
+}
