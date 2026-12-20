@@ -89,13 +89,7 @@ fn grid_size(grid: CartGrid, size: RowSize, width: f32) -> egui::Vec2 {
 /// The label colour (white on a dark window, black on a light one) at an alpha: a fill of it at
 /// a low strength lifts a tile off the grid's ground in either.
 fn ink(look: &Look, alpha: f32) -> Color32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let a = (alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    if look.dark {
-        Color32::from_white_alpha(a)
-    } else {
-        Color32::from_black_alpha(a)
-    }
+    theme::ink(look.dark, alpha.clamp(0.0, 1.0))
 }
 
 /// An opaque colour at an alpha.
