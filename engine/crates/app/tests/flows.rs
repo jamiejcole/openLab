@@ -2365,3 +2365,847 @@ fn display_frame(s: &mut Screen) -> Option<u16> {
         other => panic!("{other:?}"),
     }
 }
+
+// The Mic cue (CT-02, AUD-20; QLab 5 manual pp. 105-108, 186-188): the Windows half of each of its
+// flows, on the engine's virtual audio inputs, which carry a steady 0.25 (-12 dBFS) on every input
+// while a Mic cue reads them.
+
+use openlab_app::strings::settings as words;
+use openlab_core::protocol::Request;
+use openlab_core::{CueId, InputDevice, InputPatchId, MicrophoneAccess};
+
+const DESK: &str = "Desk";
+
+/// Whether every open workspace lists the input `name`.
+fn lists_input(s: &Screen, name: &str) -> bool {
+    s.h.state().client.docs().iter().all(|d| {
+        let list = d.store.input_devices.as_ref();
+        list.is_some_and(|l| l.devices.iter().any(|e| e.name == name))
+    })
+}
+
+/// A virtual audio input with `channels` inputs is plugged in, and every open workspace has
+/// heard of it.
+fn plug_input(s: &mut Screen, name: &str, channels: u16) {
+    let name = name.to_owned();
+    s.request(Request::InputPlug {
+        name: name.clone(),
+        channels,
+    })
+    .unwrap();
+    s.until("the app lists the input", |s| lists_input(s, &name));
+}
+
+fn unplug_input(s: &mut Screen, name: &str) {
+    let asked = Request::InputUnplug {
+        name: name.to_owned(),
+    };
+    s.request(asked).unwrap();
+    s.until("the app no longer lists the input", |s| {
+        s.h.state().client.docs().iter().all(|d| {
+            let list = d.store.input_devices.as_ref();
+            list.is_none_or(|l| l.devices.iter().all(|e| e.name != name))
+        })
+    });
+}
+
+/// The microphone access the system gives from now on, and the workspace has heard of it.
+fn input_access(s: &mut Screen, access: MicrophoneAccess) {
+    s.request(Request::InputAccess { access }).unwrap();
+    s.until("the app knows the access", |s| {
+        s.store()
+            .input_devices
+            .as_ref()
+            .is_some_and(|l| l.access == access)
+    });
+}
+
+/// A Mic cue added with Ctrl+2 after the selection: selected, its id.
+fn add_mic(s: &mut Screen) -> CueId {
+    let before = s.row_names().len();
+    s.key(CTRL, Key::Num2);
+    s.until("a Mic cue", |s| s.row_names().len() == before + 1);
+    s.settle();
+    s.window().selection.one().unwrap()
+}
+
+/// A new workspace with `DESK` plugged in first (the engine gives the workspace an input patch on
+/// each input it lists), a Mic cue on its patch and the first output patch, shown on its I/O tab.
+fn mic_on(channels: u16) -> (Screen, CueId) {
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK, channels);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    let id = add_mic(&mut s);
+    tab(&mut s, "I/O");
+    s.until("a playable cue that the I/O tab knows the input of", |s| {
+        s.store().problems(id).is_empty() && mic(s, id).0.is_some() && lists_input(s, DESK)
+    });
+    (s, id)
+}
+
+/// What a Mic cue reads: its input patch, channels and first input.
+fn mic(s: &Screen, id: CueId) -> (Option<InputPatchId>, u16, u16) {
+    match &s.store().cue(id).unwrap().kind {
+        CueKind::Mic {
+            input_patch,
+            channels,
+            first_channel,
+            ..
+        } => (*input_patch, *channels, *first_channel),
+        other => panic!("not a Mic cue: {other:?}"),
+    }
+}
+
+fn tab(s: &mut Screen, name: &str) {
+    let at = s.h.get_by_role_and_label(Role::Tab, name).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+}
+
+/// What a pop-up shows.
+fn shown_in(s: &Screen, popup: &str) -> String {
+    let node = s.h.get_by_role_and_label(Role::ComboBox, popup);
+    node.accesskit_node().value().unwrap_or_default()
+}
+
+fn enabled(s: &Screen, role: Role, name: &str) -> bool {
+    !s.h.get_by_role_and_label(role, name)
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// Opens a pop-up and chooses an item of its menu (in turn, for a submenu's item).
+fn choose_in(s: &mut Screen, popup: &str, items: &[&str]) {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect();
+    s.click_at(at.center(), NONE);
+    for item in items {
+        let at =
+            s.h.query_by_role_and_label(Role::Button, item)
+                .or_else(|| s.h.query_by_role_and_label(Role::MenuItem, item))
+                .unwrap_or_else(|| panic!("{popup} offers no {item}"))
+                .rect();
+        s.click_at(at.center(), NONE);
+    }
+    s.settle();
+}
+
+/// The numbers a pop-up of numbers offers, opened and closed again.
+fn numbers_offered(s: &mut Screen, popup: &str) -> Vec<u16> {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect();
+    s.click_at(at.center(), NONE);
+    let mut offered: Vec<u16> =
+        s.h.query_all_by_role(Role::Button)
+            .filter_map(|n| n.accesskit_node().label()?.parse().ok())
+            .collect();
+    offered.sort_unstable();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    offered
+}
+
+/// A cue's problem in the app's words.
+fn problem_words(s: &Screen, id: CueId) -> Vec<String> {
+    let label = openlab_app::ui::warnings::labeler(s.store());
+    s.store()
+        .problems(id)
+        .iter()
+        .map(|p| strings::problem(p, "mic", &label))
+        .collect()
+}
+
+/// Whether the tooltip of the row's status column says `words`: the pointer rests there until it
+/// shows, and is then moved away.
+fn tip_says(s: &mut Screen, id: CueId, words: &str) -> bool {
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    let row = s.row(&title);
+    let before = s.h.query_all_by_label_contains(words).count();
+    s.h.event(Event::PointerMoved(pos2(row.left() + 20.0, row.center().y)));
+    let mut said = false;
+    for _ in 0..90 {
+        s.frame();
+        if s.h.query_all_by_label_contains(words).count() > before {
+            said = true;
+            break;
+        }
+    }
+    s.h.event(Event::PointerMoved(pos2(2.0, 2.0)));
+    s.frame();
+    said
+}
+
+/// Whether the Warnings page lists `words`; the page is then put away, as with its close box.
+fn warnings_say(s: &mut Screen, words: &str) -> bool {
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let said = s.shows(words);
+    let key = key_of(s);
+    s.h.state_mut().window_mut(key).unwrap().warnings_open = false;
+    s.settle();
+    said
+}
+
+/// Selects a cue's row, as GO moves the selection on past it.
+fn select_row(s: &mut Screen, id: CueId) {
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    let at = s.row(&title).center();
+    s.click_at(at, NONE);
+    s.settle();
+}
+
+fn playing(s: &Screen, id: CueId) -> bool {
+    s.store().state(id).state == WireCueState::Running
+}
+
+/// Moves device time on until `done`, a tenth of a second at a time.
+fn play_until(s: &mut Screen, what: &str, mut done: impl FnMut(&Screen) -> bool) {
+    for _ in 0..100 {
+        if done(s) {
+            return;
+        }
+        s.advance(0.1);
+    }
+    panic!("never came: {what}");
+}
+
+/// How full the Levels tab's meter bar for an output is, from 0 to 1.
+fn meter_fill(s: &Screen, output: u32) -> f64 {
+    let name = format!("Meter, output {output}");
+    let node =
+        s.h.query_all_by_label_contains(&name)
+            .next()
+            .unwrap_or_else(|| panic!("no {name}"));
+    node.accesskit_node().numeric_value().unwrap_or(-1.0)
+}
+
+/// The fill a level of `db` draws.
+fn fill_of(db: f32) -> f64 {
+    f64::from((db + 60.0) / 60.0)
+}
+
+/// The peaks the engine last sent for a cue's outputs.
+fn peaks(s: &Screen, id: CueId) -> Vec<f32> {
+    let meters = &s.store().meters.cues;
+    meters
+        .iter()
+        .find(|m| m.cue == id)
+        .map(|m| m.peaks.clone())
+        .unwrap_or_default()
+}
+
+/// The engine meters `level` (linear) on a cue's first `outputs`, and the Levels tab's bars show
+/// it: at it just after a meter message, falling from it between (on the app's own clock).
+fn metered(s: &mut Screen, id: CueId, outputs: u32, level: f32) {
+    let near = |p: f32| (p - level).abs() < level * 0.1;
+    s.until("the engine meters the level", |s| {
+        s.advance(0.1);
+        let peaks = peaks(s, id);
+        peaks.len() >= outputs as usize && peaks.iter().take(outputs as usize).all(|p| near(*p))
+    });
+    // The bars hold what came and fall from a louder level on the app's own clock.
+    let db = 20.0 * level.log10();
+    let top = fill_of(db) + 0.01;
+    s.until("the bars show the level", |s| {
+        (1..=outputs).all(|o| {
+            let fill = meter_fill(s, o);
+            fill <= top && fill > top - 0.1
+        })
+    });
+}
+
+/// Add a Mic cue: the Cues menu, Ctrl+2, the toolbox and the toolbar's button beside Audio each
+/// add one after the selection, selected; untitled, broken for want of an input patch (the
+/// status tooltip says so), its Duration typed and its tabs the Mac's.
+#[test]
+fn add_a_mic_cue() {
+    let mut s = Screen::workspace();
+    assert!(s.store().workspace().input_patches.is_empty(), "no input");
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("mic"));
+    s.until("a Mic cue", |s| s.row_names().len() == 1);
+    let id = s.window().selection.one().unwrap();
+    let cue = s.store().cue(id).unwrap();
+    assert!(matches!(cue.kind, CueKind::Mic { .. }));
+    assert_eq!(cue.name, "", "untitled");
+    assert_eq!(s.row_names(), ["1 \u{b7} Mic"]);
+    s.until("broken with no input patch", |s| {
+        s.store().state(id).state == WireCueState::Broken
+    });
+    let words = problem_words(&s, id);
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(words[0].starts_with("No audio input patch"), "{words:?}");
+    assert!(tip_says(&mut s, id, &words[0]));
+    tab(&mut s, "Basics");
+    assert!(enabled(&s, Role::TextInput, strings::DURATION));
+    assert_eq!(field_text(&s, strings::DURATION), "00:00.000");
+    for name in ["Basics", "Triggers", "I/O", "Levels", "Trim"] {
+        assert!(
+            s.h.query_by_role_and_label(Role::Tab, name).is_some(),
+            "{name}"
+        );
+    }
+    assert!(s.h.query_by_role_and_label(Role::Tab, "Audio FX").is_none());
+
+    // Ctrl+2, the toolbar's second button of its first group and a double click in the toolbox
+    // each add another after the one selected.
+    s.key(CTRL, Key::Num2);
+    s.until("a second", |s| s.row_names().len() == 2);
+    let toolbar = all_at(&s, strings::kind("mic"))[0];
+    s.click_at(toolbar.center(), NONE);
+    s.until("a third", |s| s.row_names().len() == 3);
+    s.key(CTRL, Key::K);
+    let toolbox = *all_at(&s, strings::kind("mic")).last().unwrap();
+    s.double_click_at(toolbox.center());
+    s.until("a fourth", |s| s.row_names().len() == 4);
+    let cues = &s.store().workspace().cue_lists[0].cues;
+    assert!(cues.iter().all(|c| matches!(c.kind, CueKind::Mic { .. })));
+    assert_eq!(
+        s.window().selection.one(),
+        Some(cues[3].id),
+        "the last added"
+    );
+}
+
+/// Set the input and output on the I/O tab: the input pop-up lists the patch with its device; the
+/// channel menu stops at the device's inputs and at 24; the first input leaves room; none breaks
+/// the cue, a patch mends it; the output's format line; each Edit opens its settings.
+#[test]
+fn set_the_input_and_output_on_the_io_tab() {
+    let (mut s, id) = mic_on(8);
+    let patch = &s.store().workspace().input_patches[0];
+    assert_eq!(patch.name, DESK);
+    let item = strings::mic_patch_item(DESK, DESK);
+    assert_eq!(shown_in(&s, strings::MIC_INPUT), item);
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_PATCH_NONE]);
+    s.until("broken with no input patch", |s| {
+        s.store().state(id).state == WireCueState::Broken
+    });
+    let words = problem_words(&s, id);
+    assert!(s.shows(&words[0]), "the inspector says why");
+    choose_in(&mut s, strings::MIC_INPUT, &[&item]);
+    s.until("playable again", |s| s.store().problems(id).is_empty());
+    assert!(!s.shows(&words[0]));
+    assert_eq!(
+        numbers_offered(&mut s, strings::MIC_CHANNELS),
+        (1..=8).collect::<Vec<_>>()
+    );
+    assert!(s.shows(&strings::mic_inputs(8)));
+    choose_in(&mut s, strings::MIC_CHANNELS, &["3"]);
+    s.until("three channels", |s| mic(s, id).1 == 3);
+    assert_eq!(
+        numbers_offered(&mut s, strings::MIC_FROM),
+        (1..=6).collect::<Vec<_>>()
+    );
+    choose_in(&mut s, strings::MIC_FROM, &["6"]);
+    s.until("from input 6", |s| mic(s, id).2 == 6);
+    // More channels than leave room after it: the first input moves down so they fit.
+    choose_in(&mut s, strings::MIC_CHANNELS, &["4"]);
+    s.until("four from input 5", |s| {
+        mic(s, id).1 == 4 && mic(s, id).2 == 5
+    });
+    // The output: the workspace's patch and its device's format; none breaks the cue.
+    s.until("the output format line", |s| {
+        s.h.query_all_by_label_contains(&strings::patch_outputs(2))
+            .next()
+            .is_some()
+    });
+    let output = shown_in(&s, strings::OUTPUT_PATCH);
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::PATCH_NONE]);
+    s.until("broken with no output patch", |s| {
+        s.store().state(id).state == WireCueState::Broken
+    });
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[&output]);
+    s.until("playable", |s| s.store().problems(id).is_empty());
+    // A device with more inputs than a Mic cue takes: the menu stops at 24.
+    plug_input(&mut s, "Big", 30);
+    let edits = all_at(&s, strings::EDIT_PATCH);
+    s.click_at(edits[0].center(), NONE);
+    s.until("Audio Inputs", |s| {
+        s.window().settings_open
+            && s.window().settings_page == openlab_app::ui::settings::Page::AudioInputs
+    });
+    let device = words::row_field(words::COL_INPUT_DEVICE, 0);
+    choose_in(&mut s, &device, &[&words::input_device("Big", 30)]);
+    s.until("the patch reads Big", |s| {
+        s.store().workspace().input_patches[0].device == InputDevice::Named { name: "Big".into() }
+    });
+    s.click(words::DONE);
+    s.settle();
+    assert_eq!(
+        numbers_offered(&mut s, strings::MIC_CHANNELS),
+        (1..=24).collect::<Vec<_>>()
+    );
+    // The pop-up's settings item opens them too, and the cue keeps its patch.
+    let reading = mic(&s, id).0;
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_SETTINGS]);
+    assert!(s.window().settings_open);
+    assert_eq!(mic(&s, id).0, reading);
+    s.click(words::DONE);
+    s.settle();
+    assert_eq!(
+        shown_in(&s, strings::MIC_INPUT),
+        strings::mic_patch_item(DESK, "Big")
+    );
+    // The output's Edit opens its patch's editor.
+    let edits = all_at(&s, strings::EDIT_PATCH);
+    s.click_at(edits[1].center(), NONE);
+    s.until("the patch editor", |s| {
+        s.window().settings_open && s.window().settings.patch.is_some()
+    });
+}
+
+/// Create an input patch from the cue: the pop-up's new-patch submenu lists this computer's
+/// inputs (not one with no inputs); a device chosen makes a patch on it that the cue reads, one
+/// undo step, listed on Audio Inputs with its device and inputs.
+#[test]
+fn create_an_input_patch_from_the_cue() {
+    let mut s = Screen::workspace();
+    let id = add_mic(&mut s);
+    tab(&mut s, "I/O");
+    plug_input(&mut s, DESK, 2);
+    choose_in(
+        &mut s,
+        strings::MIC_INPUT,
+        &[strings::MIC_NEW_PATCH, &strings::input_system_now(DESK)],
+    );
+    s.until("a patch on the system input", |s| {
+        s.store().workspace().input_patches.len() == 1
+    });
+    // Undone, both go; the device itself chosen next.
+    s.key(CTRL, Key::Z);
+    s.until("one undo takes both back", |s| {
+        s.store().workspace().input_patches.is_empty() && mic(s, id).0.is_none()
+    });
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_NEW_PATCH, DESK]);
+    s.until("a patch on Desk that the cue reads", |s| {
+        let patches = &s.store().workspace().input_patches;
+        patches.len() == 1
+            && mic(s, id).0 == Some(patches[0].id)
+            && patches[0].device == InputDevice::Named { name: DESK.into() }
+    });
+    assert_eq!(
+        shown_in(&s, strings::MIC_INPUT),
+        strings::mic_patch_item(DESK, DESK)
+    );
+    s.until("playable", |s| s.store().problems(id).is_empty());
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_SETTINGS]);
+    let name = words::row_field(words::COL_NAME, 0);
+    assert_eq!(field_text(&s, &name), DESK);
+    let device = words::row_field(words::COL_INPUT_DEVICE, 0);
+    assert_eq!(shown_in(&s, &device), words::input_device(DESK, 2));
+}
+
+/// Start a Mic cue and hear it: GO plays it with its time counting and no end, Active Cues lists
+/// it, and its Levels meters read the input's level on each routed output.
+#[test]
+fn start_a_mic_cue_and_hear_it() {
+    let (mut s, id) = mic_on(2);
+    choose_in(&mut s, strings::MIC_CHANNELS, &["2"]);
+    s.until("two channels", |s| mic(s, id).1 == 2);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "playing", |s| playing(s, id));
+    s.advance(1.0);
+    let progress = s.store().progress[&id];
+    assert!(progress.elapsed >= 0.9, "{progress:?}");
+    assert_eq!(progress.remaining, None, "no end");
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    assert!(s.shows(&format!("{title}, playing")));
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(&strings::active_count_tab(1));
+    assert!(s.shows(&format!("{}: {title}", strings::PANIC_CUE)));
+    // GO moved the selection past the one cue: the operator goes back to it.
+    select_row(&mut s, id);
+    tab(&mut s, "Levels");
+    metered(&mut s, id, 2, 0.25);
+}
+
+/// Stop, panic and a set duration: Stop and Panic end it and the row goes back to idle; with 5 s
+/// typed it ends itself at 5 s; a Fade cue aimed at it fades it and stops it.
+#[test]
+fn stop_panic_and_a_set_duration() {
+    let (mut s, id) = mic_on(2);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "playing", |s| playing(s, id));
+    select_row(&mut s, id);
+    s.key(NONE, Key::S);
+    play_until(&mut s, "stopped", |s| {
+        s.store().state(id).state == WireCueState::Idle
+    });
+    select_row(&mut s, id);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "playing again", |s| playing(s, id));
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "panicked", |s| {
+        s.store().state(id).state == WireCueState::Idle
+    });
+    select_row(&mut s, id);
+    tab(&mut s, "Basics");
+    type_in(&mut s, strings::DURATION, "5");
+    s.until("five seconds", |s| {
+        matches!(s.store().cue(id).unwrap().kind, CueKind::Mic { duration, .. } if duration == 5.0)
+    });
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "playing", |s| playing(s, id));
+    s.advance(4.5);
+    assert!(playing(&s, id), "not yet");
+    play_until(&mut s, "it ended at five seconds", |s| !playing(s, id));
+    // A Fade cue added with the Mic cue selected aims at it; its main level ticked to -20, the
+    // target stopped when done.
+    select_row(&mut s, id);
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("fade"));
+    s.until("a Fade", |s| s.row_names().len() == 2);
+    let fade = s.window().selection.one().unwrap();
+    let cue = s.store().cue(fade).unwrap();
+    assert!(matches!(cue.kind, CueKind::Fade { target: Some(t), .. } if t == id));
+    let change = openlab_app::cues::change(cue, |kind| {
+        if let CueKind::Fade {
+            levels,
+            stop_target_when_done,
+            ..
+        } = kind
+        {
+            levels.master_db = Some(-20.0);
+            *stop_target_when_done = true;
+        }
+    })
+    .unwrap();
+    let key = key_of(&s);
+    s.h.state_mut().client.edit(key, change, None);
+    s.settle();
+    assert!(s.store().problems(fade).is_empty());
+    select_row(&mut s, id);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the Mic cue plays", |s| playing(s, id));
+    select_row(&mut s, fade);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert_eq!(s.store().state(id).state, WireCueState::Fading);
+    play_until(
+        &mut s,
+        "the Fade stopped it before its own five seconds",
+        |s| s.store().state(id).state == WireCueState::Idle,
+    );
+}
+
+/// Levels, trims and routing while playing: an input row per channel, the second routed to the
+/// second output; a main level moved is heard at once and the meters follow; Trim has the outputs.
+#[test]
+fn levels_trims_and_routing_while_playing() {
+    let (mut s, id) = mic_on(2);
+    choose_in(&mut s, strings::MIC_CHANNELS, &["2"]);
+    s.until("two channels, the second routed to output 2", |s| {
+        let levels = s.store().cue(id).unwrap().kind.levels().unwrap().clone();
+        mic(s, id).1 == 2
+            && levels
+                .crosspoints
+                .iter()
+                .any(|c| c.input == 1 && c.output == 1)
+    });
+    tab(&mut s, "Levels");
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "playing", |s| playing(s, id));
+    select_row(&mut s, id);
+    metered(&mut s, id, 2, 0.25);
+    let level =
+        s.h.get_by_role_and_label(Role::SpinButton, "Main level")
+            .rect();
+    s.double_click_at(level.center());
+    s.key(CTRL, Key::A);
+    s.type_text("-6");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.until("the main level is stored", |s| {
+        s.store().cue(id).unwrap().kind.levels().unwrap().master_db == -6.0
+    });
+    // Heard at once: 6 dB down is half the amplitude.
+    metered(&mut s, id, 2, 0.125);
+    assert!(playing(&s, id));
+    tab(&mut s, "Trim");
+    assert!(
+        s.h.query_all_by_label_contains("Meter, output 2")
+            .next()
+            .is_some()
+    );
+}
+
+/// Broken reasons: no input patch, no output patch, more channels than the device has, the
+/// device gone; each in words of its own in the row's tooltip, the inspector and the Warnings
+/// list, and gone when put right.
+#[test]
+fn broken_reasons() {
+    let (mut s, id) = mic_on(1);
+    let mut seen: Vec<String> = Vec::new();
+    let mut broken = |s: &mut Screen, what: &str| {
+        play_until(s, what, |s| !s.store().problems(id).is_empty());
+        let words = problem_words(s, id);
+        assert_eq!(words.len(), 1, "{what}: {words:?}");
+        let words = words[0].clone();
+        assert!(
+            !seen.contains(&words),
+            "{what} has words of its own: {words}"
+        );
+        assert!(s.shows(&words), "{what}: the inspector says it");
+        assert!(tip_says(s, id, &words), "{what}: the tooltip says it");
+        assert!(warnings_say(s, &words), "{what}: Warnings says it");
+        seen.push(words);
+    };
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_PATCH_NONE]);
+    broken(&mut s, "no input patch");
+    choose_in(
+        &mut s,
+        strings::MIC_INPUT,
+        &[&strings::mic_patch_item(DESK, DESK)],
+    );
+    let output = shown_in(&s, strings::OUTPUT_PATCH);
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::PATCH_NONE]);
+    broken(&mut s, "no output patch");
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[&output]);
+    s.until("playable", |s| s.store().problems(id).is_empty());
+    // Two channels on the one-input device: only settable from elsewhere (the menu stops at 1).
+    assert_eq!(numbers_offered(&mut s, strings::MIC_CHANNELS), [1]);
+    let cue = s.store().cue(id).unwrap();
+    let two = openlab_app::cues::change(cue, |kind| {
+        if let CueKind::Mic { channels, .. } = kind {
+            *channels = 2;
+        }
+    })
+    .unwrap();
+    let key = key_of(&s);
+    s.h.state_mut().client.edit(key, two, None);
+    s.settle();
+    broken(&mut s, "two channels on a one-input device");
+    assert_eq!(
+        shown_in(&s, strings::MIC_CHANNELS),
+        "2",
+        "the cue's own count is shown"
+    );
+    choose_in(&mut s, strings::MIC_CHANNELS, &["1"]);
+    s.until("playable", |s| s.store().problems(id).is_empty());
+    unplug_input(&mut s, DESK);
+    broken(&mut s, "the device gone");
+    assert!(seen.last().unwrap().contains(DESK), "names the device");
+    plug_input(&mut s, DESK, 1);
+    play_until(&mut s, "playable once it is back", |s| {
+        s.store().problems(id).is_empty()
+    });
+}
+
+/// Unplugged input device: the playing cue stops and shows paused by the loss, another cue plays
+/// on, Warnings names the input; plugged back, nothing starts by itself and GO plays it again.
+#[test]
+fn unplugged_input_device() {
+    let (mut s, id) = mic_on(2);
+    s.add_waits(&[60.0]);
+    select_row(&mut s, id);
+    s.key(NONE, Key::Space);
+    s.key(NONE, Key::Space);
+    let wait = s.store().workspace().cue_lists[0].cues[1].id;
+    play_until(&mut s, "both playing", |s| {
+        playing(s, id) && playing(s, wait)
+    });
+    unplug_input(&mut s, DESK);
+    play_until(&mut s, "paused by the loss", |s| {
+        let run = s.store().state(id);
+        run.state == WireCueState::Paused
+            && run.reason == Some(openlab_core::protocol::WireBrokenReason::DeviceLost)
+    });
+    assert!(playing(&s, wait), "the other cue plays on");
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    assert!(s.shows(&format!("{title}, paused")));
+    assert!(warnings_say(&mut s, DESK), "Warnings names the input");
+    plug_input(&mut s, DESK, 2);
+    play_until(&mut s, "playable again", |s| {
+        s.store().problems(id).is_empty()
+    });
+    s.advance(1.0);
+    assert!(!playing(&s, id), "nothing starts by itself");
+    select_row(&mut s, id);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "GO plays it again", |s| playing(s, id));
+}
+
+/// Microphone permission: refused, the Mic cue alone is broken with words that say where to allow
+/// it, Warnings says so, Audio Inputs shows it with the privacy button; once allowed the cue plays
+/// with no restart and the page's line goes.
+#[test]
+fn microphone_permission() {
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK, 2);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    // Refused before a Mic cue opened the input: the system asks once, at that first open.
+    input_access(&mut s, MicrophoneAccess::Denied);
+    let id = add_mic(&mut s);
+    s.add_waits(&[30.0]);
+    let other = s.store().workspace().cue_lists[0].cues[1].id;
+    play_until(&mut s, "broken for the access", |s| {
+        problem_words(s, id)
+            .iter()
+            .any(|w| w.contains("Microphone"))
+    });
+    assert!(s.store().problems(other).is_empty(), "only the Mic cue");
+    let words = problem_words(&s, id).remove(0);
+    assert!(tip_says(&mut s, id, &words));
+    assert!(warnings_say(&mut s, "Privacy & security > Microphone"));
+    select_row(&mut s, id);
+    tab(&mut s, "I/O");
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_SETTINGS]);
+    assert!(s.shows(words::INPUTS_ACCESS_DENIED));
+    assert!(enabled(&s, Role::Button, words::INPUTS_PRIVACY));
+    input_access(&mut s, MicrophoneAccess::Granted);
+    play_until(&mut s, "playable with no restart", |s| {
+        s.store().problems(id).is_empty()
+    });
+    s.settle();
+    assert!(!s.shows(words::INPUTS_PRIVACY), "the page's line goes");
+    s.click(words::DONE);
+    s.settle();
+    select_row(&mut s, id);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "it plays", |s| playing(s, id));
+}
+
+/// Show Mode, narrow window: GO plays a Mic cue, the I/O tab's pop-ups are locked and Edit still
+/// opens the settings; at the least window its controls lie inside the window, uncut and apart.
+#[test]
+fn show_mode_narrow_window_overrides() {
+    let (mut s, id) = mic_on(2);
+    // The Audio Inputs page, opened from the cue's Edit and left on.
+    let edit = all_at(&s, strings::EDIT_PATCH)[0];
+    s.click_at(edit.center(), NONE);
+    s.until("Audio Inputs", |s| s.window().settings_open);
+    s.click(words::DONE);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    assert!(s.h.state().client.docs()[0].show_mode());
+    // Show Mode hides the inspector, as the Mac's: nothing of the I/O tab is there to change.
+    select_row(&mut s, id);
+    assert!(!s.shows(strings::MIC_INPUT));
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "GO plays it", |s| playing(s, id));
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "stopped", |s| !playing(s, id));
+    // The settings open, their Audio Inputs page locked.
+    s.key(CTRL, Key::Comma);
+    s.until("the settings", |s| s.window().settings_open);
+    assert!(!enabled(&s, Role::Button, words::NEW_INPUT_PATCH));
+    let device = words::row_field(words::COL_INPUT_DEVICE, 0);
+    assert!(!enabled(&s, Role::ComboBox, &device));
+    s.click(words::DONE);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    assert!(!s.h.state().client.docs()[0].show_mode());
+    resize(&mut s, openlab_app::ui::window::MIN_SIZE);
+    select_row(&mut s, id);
+    tab(&mut s, "I/O");
+    let mut frames: Vec<(String, eframe::egui::Rect)> = [
+        strings::MIC_INPUT,
+        strings::MIC_CHANNELS,
+        strings::MIC_FROM,
+        strings::OUTPUT_PATCH,
+    ]
+    .iter()
+    .map(|p| {
+        let rect = s.h.get_by_role_and_label(Role::ComboBox, p).rect();
+        ((*p).to_owned(), rect)
+    })
+    .collect();
+    for (i, rect) in all_at(&s, strings::EDIT_PATCH).into_iter().enumerate() {
+        frames.push((format!("Edit {i}"), rect));
+    }
+    let window = openlab_app::ui::window::MIN_SIZE;
+    for (name, rect) in &frames {
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= window.x,
+            "{name} {rect:?}"
+        );
+        assert!(rect.width() >= 20.0, "{name} not cut: {rect:?}");
+    }
+    for (i, (a, ra)) in frames.iter().enumerate() {
+        for (b, rb) in &frames[i + 1..] {
+            assert!(!ra.shrink(1.0).intersects(*rb), "{a} and {b} overlap");
+        }
+    }
+}
+
+/// Save, reopen, copy and paste: the input patch, channels, first input and levels come back from
+/// the file; a pasted copy keeps them; Paste Properties takes an Audio cue's levels, and offers
+/// its patch but not its rate.
+#[test]
+fn save_reopen_copy_and_paste() {
+    let (mut s, id) = mic_on(4);
+    choose_in(&mut s, strings::MIC_CHANNELS, &["2"]);
+    s.until("two", |s| mic(s, id).1 == 2);
+    choose_in(&mut s, strings::MIC_FROM, &["3"]);
+    s.until("from 3", |s| mic(s, id).2 == 3);
+    let before = s.store().cue(id).unwrap().kind.clone();
+    let file = s.dir.path().join("mic.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL | SHIFT, Key::S);
+    s.until("saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    s.until("the cue is back", |s| s.store().cue(id).is_some());
+    assert_eq!(
+        s.store().cue(id).unwrap().kind,
+        before,
+        "every field as saved"
+    );
+    select_row(&mut s, id);
+    tab(&mut s, "I/O");
+    s.until("the I/O tab shows it", |s| {
+        shown_in(s, strings::MIC_CHANNELS) == "2" && shown_in(s, strings::MIC_FROM) == "3"
+    });
+    s.copy();
+    s.paste();
+    s.until("a pasted copy", |s| s.row_names().len() == 2);
+    let copy = s.store().workspace().cue_lists[0].cues[1].clone();
+    assert_ne!(copy.id, id);
+    assert_eq!(copy.kind, before, "the copy keeps them");
+    // Paste Properties from an Audio cue with its own level.
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("audio"));
+    s.until("an Audio cue", |s| s.row_names().len() == 3);
+    let audio = s.window().selection.one().unwrap();
+    let source = s.store().cue(audio).unwrap();
+    let loud = openlab_app::cues::change(source, |kind| {
+        if let Some(levels) = kind.levels_mut() {
+            levels.master_db = -9.0;
+        }
+    })
+    .unwrap();
+    let key = key_of(&s);
+    s.h.state_mut().client.edit(key, loud, None);
+    s.settle();
+    let source = s.store().cue(audio).unwrap().clone();
+    let target = s.store().cue(id).unwrap();
+    let offered: Vec<openlab_app::paste::Prop> =
+        openlab_app::paste::offered(s.store(), &source, &[target])
+            .into_iter()
+            .flat_map(|(_, props)| props)
+            .collect();
+    assert!(offered.contains(&openlab_app::paste::Prop::Levels));
+    assert!(offered.contains(&openlab_app::paste::Prop::OutputPatch));
+    assert!(
+        !offered.contains(&openlab_app::paste::Prop::Rate),
+        "a Mic cue has no rate"
+    );
+    s.copy();
+    select_row(&mut s, id);
+    s.menu(
+        strings::menu::EDIT,
+        strings::action(openlab_app::ui::actions::Action::PasteProperties),
+    );
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY));
+    // The quick set of the levels alone, by its key.
+    s.key(NONE, openlab_app::paste::Preset::AudioLevels.key());
+    s.click(strings::PASTE_APPLY);
+    s.until("the Audio cue's level", |s| {
+        s.store().cue(id).unwrap().kind.levels().unwrap().master_db == -9.0
+    });
+    assert_eq!(mic(&s, id).1, 2, "its channels stay");
+}

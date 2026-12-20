@@ -813,12 +813,11 @@ fn routed(cue: &Cue) -> bool {
     matches!(
         cue.kind,
         CueKind::Audio { .. } | CueKind::Mic { .. } | CueKind::Video { .. }
-    )
-        && cue.kind.levels().is_some_and(|l| {
-            l.crosspoints
-                .iter()
-                .any(|c| !c.mute && c.db > openlab_core::SILENCE_DB)
-        })
+    ) && cue.kind.levels().is_some_and(|l| {
+        l.crosspoints
+            .iter()
+            .any(|c| !c.mute && c.db > openlab_core::SILENCE_DB)
+    })
 }
 
 /// The width a pop-up needs for the widest of its items, as AppKit sizes one.
