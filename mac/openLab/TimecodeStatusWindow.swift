@@ -175,6 +175,8 @@ final class TimecodeStatusWindowController: NSObject, NSTableViewDataSource, NST
         // The last column takes what the others leave, so it ends at the window's edge and its words
         // are cut there with an ellipsis.
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        // Rows run the full width under the header, as the other tables do, not inset bands.
+        if #available(macOS 11.0, *) { table.style = .fullWidth }
         table.rowHeight = 34
         table.usesAlternatingRowBackgroundColors = true
         table.selectionHighlightStyle = .none

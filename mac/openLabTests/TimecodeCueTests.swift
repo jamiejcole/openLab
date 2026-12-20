@@ -745,6 +745,8 @@ extension MidiTests {
         for t in [app.timecodeStatus.incomingTable, app.timecodeStatus.outgoingTable] {
             let visible = try XCTUnwrap(t.enclosingScrollView).contentView.bounds.width
             XCTAssertLessThanOrEqual(t.rect(ofColumn: t.numberOfColumns - 1).maxX, visible + 0.5)
+            // Its rows run under the header's whole width, not as inset bands.
+            if #available(macOS 11.0, *) { XCTAssertEqual(t.style, .fullWidth) }
         }
         // A long list name gives way before its workspace.
         let list = try XCTUnwrap(store.model?.cueLists.first)
