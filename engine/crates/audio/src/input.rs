@@ -216,6 +216,8 @@ pub struct Tap {
     resync: bool,
     /// What this callback does with its frames.
     mode: Mode,
+    /// A plain copy for a reader ([`InputTaps::tap_plain`]): no cushion and no steering.
+    plain: bool,
     /// The low-pass (empty: none), its state (`alias.len()` sections a channel), and the
     /// piece it gives.
     alias: Vec<Biquad>,
@@ -305,6 +307,10 @@ impl Tap {
     /// Decides what this callback of `frames` input frames does, the output reading blocks of
     /// `block` frames (0: not known, taken as the callback): steers the correction.
     fn plan(&mut self, frames: usize, block: usize) {
+        if self.plain {
+            self.mode = Mode::Write;
+            return;
+        }
         let held = self.held() as f64;
         let c = frames as f64 * self.ratio;
         let b = if block == 0 { c } else { block as f64 }.max(1.0);
@@ -491,6 +497,10 @@ impl Tap {
             }
         }
         self.filtered = filtered;
+        if self.plain {
+            // No fill is steered: what found no room is dropped, as for an overfull ring.
+            return (short, 0, 0);
+        }
         (dropped, repeated, short)
     }
 
@@ -791,6 +801,9 @@ impl InputHost {
         }
         for tap in self.taps.iter_mut().flatten() {
             tap.done();
+            if tap.plain {
+                continue;
+            }
             let ppm = (tap.correction * 1e6) as i64;
             self.counts.correction_ppm.store(ppm, Ordering::Relaxed);
         }
@@ -860,6 +873,24 @@ impl InputTaps {
     /// rate over the input's). Returns the ring the voice reads. Frees the taps that came back
     /// first.
     pub fn tap(&self, first: u16, channels: u16, ratio: f64) -> Result<Consumer<f32>, TapError> {
+        self.make_tap(first, channels, ratio, false)
+    }
+
+    /// A plain tap of device channel `channel` (0-based), for a reader on the control thread
+    /// rather than a voice: each callback's frames are copied as they came, at the input's own
+    /// rate, with no cushion, resampling or steering. Frames that find the ring full are
+    /// dropped and counted ([`InputMonitor::dropped_frames`]); the ring holds a few callbacks.
+    pub fn tap_plain(&self, channel: u16) -> Result<Consumer<f32>, TapError> {
+        self.make_tap(channel, 1, 1.0, true)
+    }
+
+    fn make_tap(
+        &self,
+        first: u16,
+        channels: u16,
+        ratio: f64,
+        plain: bool,
+    ) -> Result<Consumer<f32>, TapError> {
         if channels == 0 || first >= self.channels {
             return Err(TapError::Channels);
         }
@@ -869,7 +900,7 @@ impl InputTaps {
         let width = usize::from(channels);
         let frames = (RING_CALLBACKS * MAX_CALLBACK_FRAMES as f64 * ratio.max(1.0)).ceil() as usize;
         let (producer, consumer) = RingBuffer::new(frames * width);
-        let alias = anti_alias(ratio);
+        let alias = if plain { Vec::new() } else { anti_alias(ratio) };
         let filtering = !alias.is_empty();
         let tap = Box::new(Tap {
             producer,
@@ -891,6 +922,7 @@ impl InputTaps {
             target: None,
             resync: false,
             mode: Mode::Write,
+            plain,
             alias_state: vec![[0.0; 2]; alias.len() * width],
             alias,
             filtered: if filtering {
@@ -1047,6 +1079,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_plain_tap_copies_its_channel_as_it_came_and_drops_what_finds_no_room() {
+        let (mut host, taps) = InputHost::new(4);
+        taps.set_block(64);
+        let mut ring = taps.tap_plain(2).unwrap();
+        let blocks: Vec<Vec<f32>> = (0..4).map(|b| counter(256, 4, b * 256)).collect();
+        // Read only after every callback, as a reader on a slow tick would: nothing is padded,
+        // resampled or repeated, and each frame comes once, two frames late (the history).
+        let mut got = Vec::new();
+        for b in &blocks {
+            crate::no_alloc_for_tests(|| host.write(b));
+        }
+        got.extend(take(&mut ring, 4096, 1));
+        assert_eq!(got.len(), 4 * 256);
+        for (f, &v) in got.iter().enumerate().skip(2) {
+            let frame = f - 2;
+            let want = blocks[frame / 256][(frame % 256) * 4 + 2];
+            assert!((v - want).abs() < 1e-6, "frame {f}: {v} for {want}");
+        }
+        assert_eq!(taps.input_monitor().repeated_frames(), 0);
+        // Never read: the ring fills, the rest is dropped and counted, nothing is written twice.
+        let callbacks = 2 * RING_CALLBACKS as usize * MAX_CALLBACK_FRAMES / 256;
+        for _ in 0..callbacks {
+            host.write(&blocks[0]);
+        }
+        assert!(taps.input_monitor().dropped_frames() > 0);
+        assert_eq!(taps.input_monitor().overflow_frames(), 0);
+        assert_eq!(taps.tap_plain(4), Err(TapError::Channels));
     }
 
     #[test]
