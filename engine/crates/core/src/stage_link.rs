@@ -575,7 +575,8 @@ pub enum FromStage {
         pid: u32,
         video: bool,
     },
-    /// The connected displays, sent after `hello` and again on every change.
+    /// The connected displays, sent right after `hello` (an empty list too) and again on every
+    /// change.
     Displays {
         displays: Vec<Display>,
     },

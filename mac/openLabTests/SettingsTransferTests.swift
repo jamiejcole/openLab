@@ -758,7 +758,14 @@ extension WorkspaceSettingsTests {
             board.writeObjects([url as NSURL])
             return board
         }
-        // A route, with the display it is shown on here.
+        // A route, with the display it is shown on here. A workspace made before the stage host
+        // listed its displays gets its Output 1's display when the list comes, and the engine
+        // pushes where routes are at most every 100 ms of its clock, which moves only on `advance`.
+        await assertEventually("the source route is on a display") {
+            try? await e.advance(seconds: 0.05)
+            return a.store.videoOutputs.routes.last?.mapping?.display != nil
+        }
+        let shownOn = a.store.videoOutputs.routes.last?.mapping?.display
         let routeGrip = try XCTUnwrap(grips(scA.videoRoutingPane).last)
         let routeBoard = try board(routeGrip)
         let routeDrop = try XCTUnwrap(scB.patchDrops[.route])
@@ -773,7 +780,8 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(Set(names).count, names.count, "distinct names: \(names)")
         let added = try XCTUnwrap(b.store.model?.routes.last?.id)
         await assertEventually("the dropped route is shown on the display it was on") {
-            b.store.videoOutputs.route(added)?.mapping?.display == a.store.videoOutputs.routes.last?.mapping?.display
+            try? await e.advance(seconds: 0.05)
+            return b.store.videoOutputs.route(added)?.mapping?.display == shownOn
         }
         XCTAssertEqual(routeNames(a), source, "the source keeps its routes")
         // A stage arrives with its regions on routes of no workspace's: none.
