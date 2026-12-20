@@ -819,6 +819,25 @@ impl OscShow for MirrorShow<'_> {
             .map(|l| l.name.clone())
     }
 
+    fn list_by_number(&self, number: &str) -> Option<CueListId> {
+        self.0
+            .workspace
+            .cue_lists
+            .iter()
+            .find(|l| l.number.as_deref() == Some(number))
+            .map(|l| l.id)
+    }
+
+    fn list_number(&self, list: CueListId) -> Option<String> {
+        self.0
+            .workspace
+            .cue_lists
+            .iter()
+            .find(|l| l.id == list)?
+            .number
+            .clone()
+    }
+
     fn cart_grid(&self, list: CueListId) -> Option<openlab_core::CartGrid> {
         self.0
             .workspace
@@ -842,7 +861,8 @@ impl OscShow for MirrorShow<'_> {
 
     fn visit_targets(&self, visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {
         for list in &self.0.workspace.cue_lists {
-            if visit(Target::List(list.id), "").is_break() {
+            let number = list.number.as_deref().unwrap_or("");
+            if visit(Target::List(list.id), number).is_break() {
                 return;
             }
             for cue in openlab_core::descendants(&list.cues) {
@@ -865,7 +885,7 @@ impl OscShow for MirrorShow<'_> {
                 .iter()
                 .map(|list| {
                     json!({
-                        "number": "",
+                        "number": list.number.as_deref().unwrap_or(""),
                         "uniqueID": upper(list.id),
                         "cues": list.cues.iter().map(|c| self.cue_json(c, 1)).collect::<Vec<_>>(),
                         "colorName/live": "none",

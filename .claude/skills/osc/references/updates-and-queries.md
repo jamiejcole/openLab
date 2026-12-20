@@ -47,7 +47,7 @@ An OSC message to the sender at `/reply` + the address sent (prefix included) wi
 | `/runningCues` | array of cue objects: running (waiting, playing, fading, stopping; not paused, loaded or broken); `[]` when none |
 | `/runningOrPausedCues` | running plus paused |
 | `/selectedCues` | the playhead cue in an array; `[]` when none |
-| `/cueLists` | cue-list objects (`"type":"Cue List"`, `"number":""`) each with `cues`, groups nested to 16 levels (deeper groups are written without children) |
+| `/cueLists` | cue-list objects (`"type":"Cue List"` or `"Cart"`, `"number"` the list's, `""` when none) each with `cues`, groups nested to 16 levels (deeper groups are written without children) |
 | `/playheadID` | id of the cue at the active playhead, or `"none"` |
 | `/playheadId` | same, replied at `/playheadID` with `"deprecated":true` and a `warning` |
 

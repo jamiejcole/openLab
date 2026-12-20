@@ -5345,7 +5345,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     ws.cue_lists.push(openlab_core::CueList {
         id: cart,
         name: "Cue Cart".into(),
-        number: None,
+        number: Some("C".into()),
         cues: vec![tile],
         timecode: Default::default(),
         cart: Some(openlab_core::CartGrid {
@@ -5372,6 +5372,21 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     assert_eq!(ask(by_id(cart.0, "cartRows")).await["data"], json!(4));
     assert_eq!(ask(by_id(cart.0, "cartColumns")).await["data"], json!(6));
     assert_eq!(ask(by_id(cart.0, "name")).await["data"], json!("Cue Cart"));
+    // By its number too (QLab: /cue/{number}/cartRows), which it answers with.
+    assert_eq!(real.read("C", "cartRows").await["data"], json!(4));
+    assert_eq!(real.read("C", "cartColumns").await["data"], json!(6));
+    assert_eq!(real.read("C", "number").await["data"], json!("C"));
+    assert_eq!(real.read("C", "armed").await["status"], json!("error"));
+    // A pattern reaches it by its number and names it so.
+    let found = real.read("C*", "cartRows").await;
+    assert_eq!(found["data"], json!(4));
+    assert!(
+        found["address"]
+            .as_str()
+            .unwrap()
+            .ends_with("/cue/C/cartRows"),
+        "{found}"
+    );
     assert_eq!(real.read("2", "cartPosition").await["data"], json!([3, 5]));
     assert_eq!(real.read("1", "cartPosition").await["data"], json!([0, 0]));
     for addr in [
@@ -5396,6 +5411,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     let lists = body(&real.recv_at("/reply/cueLists").await)["data"].clone();
     assert_eq!(lists[0]["type"], json!("Cue List"));
     assert_eq!(lists[1]["type"], json!("Cart"));
+    assert_eq!(lists[1]["number"], json!("C"));
     real.stop();
 }
 

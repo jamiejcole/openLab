@@ -72,6 +72,15 @@ pub trait OscShow {
     fn list_name(&self, _list: CueListId) -> Option<String> {
         None
     }
+    /// The cue list (a cart above all) with exactly this number, for `/cue/{number}/...` when
+    /// no cue has it.
+    fn list_by_number(&self, _number: &str) -> Option<CueListId> {
+        None
+    }
+    /// The list's number; `None` when it has none (or there is no such list).
+    fn list_number(&self, _list: CueListId) -> Option<String> {
+        None
+    }
     /// The grid of the cart `list`; `None` for a cue list (or no such list).
     fn cart_grid(&self, _list: CueListId) -> Option<openlab_core::CartGrid> {
         None
@@ -82,8 +91,7 @@ pub trait OscShow {
         Vec::new()
     }
     /// Calls `visit` with every cue list and every cue (lists in order, each followed by its cues
-    /// depth first) and its number text (empty for a list and a cue without a number), until it
-    /// breaks.
+    /// depth first) and its number text (empty for one without a number), until it breaks.
     fn visit_targets(&self, _visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {}
     /// Whether the workspace's live fade preview is on (what `/liveFadePreview` reads).
     fn live_fade_preview(&self) -> bool {
@@ -970,9 +978,11 @@ fn cue_message(
             .into_iter()
             .collect(),
         CueRef::Id(id) => vec![Target::Cue(*id)],
+        // A cue first, then a list: QLab names a cart's grid by the cart's number.
         CueRef::Number(number) => show
             .cue_by_number(number)
             .map(Target::Cue)
+            .or_else(|| show.list_by_number(number).map(Target::List))
             .into_iter()
             .collect(),
         CueRef::Selected | CueRef::Playhead => show
@@ -1013,9 +1023,10 @@ fn cue_message(
             Target::Cue(id) => cue_verb(show, id, verb, args, &mut out),
             Target::List(list) => {
                 list_verb(show, list, verb, args, &mut out);
-                // Named by its id, a list that has nothing to say is told so; one a pattern
-                // reached is skipped.
-                if matches!(cue, CueRef::Id(_)) && out.replies.len() == before {
+                // Named by its id or number, a list that has nothing to say is told so; one a
+                // pattern reached is skipped.
+                if matches!(cue, CueRef::Id(_) | CueRef::Number(_)) && out.replies.len() == before
+                {
                     out.replies.push(Reply::error());
                 }
             }
@@ -1060,12 +1071,15 @@ fn matching(
     found
 }
 
-/// The path QLab puts in the reply about a cue found indirectly: its number, or its id when it
-/// has none (a cue list never has one).
+/// The path QLab puts in the reply about a cue or list found indirectly: its number, or its id
+/// when it has none.
 fn target_path(show: &dyn OscShow, target: Target, verb: Verb) -> String {
     let verb = verb.name();
     match target {
-        Target::List(list) => format!("/cue_id/{}/{verb}", upper(list.0)),
+        Target::List(list) => match show.list_number(list) {
+            Some(number) if !number.is_empty() => format!("/cue/{number}/{verb}"),
+            _ => format!("/cue_id/{}/{verb}", upper(list.0)),
+        },
         Target::Cue(id) => match show.cue_property(id, CueField::Number) {
             Some(Value::String(number)) if !number.is_empty() => format!("/cue/{number}/{verb}"),
             _ => format!("/cue_id/{}/{verb}", upper(id)),
@@ -1091,7 +1105,10 @@ fn list_verb(
                 out.replies.push(Reply::ok(json!(name)));
             }
         }
-        Verb::Field(CueField::Number) => out.replies.push(Reply::ok(json!(""))),
+        Verb::Field(CueField::Number) => {
+            let number = show.list_number(list).unwrap_or_default();
+            out.replies.push(Reply::ok(json!(number)));
+        }
         Verb::Field(CueField::UniqueId) => out.replies.push(Reply::ok(json!(upper(list.0)))),
         Verb::Field(CueField::CartRows) => {
             if let Some(grid) = show.cart_grid(list) {
