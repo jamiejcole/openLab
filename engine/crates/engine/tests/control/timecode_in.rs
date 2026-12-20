@@ -439,6 +439,70 @@ fn a_damaged_ltc_stream_never_starts_a_cue_and_says_why() {
     }
 }
 
+/// Show Mode and the engine under stress: an unlockable LTC input (a steady level, noise)
+/// shows a warning and not a cue start. Once the input has delivered half a second of sound
+/// with no locked code the list says it is unreadable, whatever the input's callback size
+/// (most wakes then see nothing new), and it clears when code locks. Silence is no signal,
+/// not unreadable.
+#[test]
+fn an_unlockable_ltc_input_shows_a_warning_and_not_a_cue_start() {
+    let mut state = 0x9e37_79b9u32;
+    let noise: Vec<f32> = (0..SECOND)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 / u32::MAX as f32) * 0.6 - 0.3
+        })
+        .collect();
+    let steady = vec![0.25; SECOND as usize];
+    for callback in [BL as usize, 4096] {
+        for (what, head) in [("steady", &steady), ("noise", &noise)] {
+            let mut wave = head.clone();
+            wave.extend(ltc(TimecodeRate::Fps30Nd, "1:00:00:00", 2.0));
+            let mut r = ltc_rig(
+                vec![timed(2, "1:00:01:00", 30.0)],
+                ltc_sync(TimecodeFormat::Fps30Nd),
+                wave,
+            );
+            r.clock.insert(DEVICE.to_owned(), (0, callback));
+            run_secs(&mut r, 0.4);
+            let seen = statuses(&r.take_out());
+            assert!(
+                (seen.iter()).all(|s| s.problem != Some(TimecodeInputProblem::Unreadable)),
+                "{what} {callback}: not yet: {seen:?}"
+            );
+            run_secs(&mut r, 0.5);
+            assert!(fired(&r).is_empty(), "{what} {callback}");
+            let seen = statuses(&r.take_out());
+            assert_eq!(
+                seen.last().map(|s| (s.state, s.problem)),
+                Some((
+                    TimecodeInputState::Waiting,
+                    Some(TimecodeInputProblem::Unreadable)
+                )),
+                "{what} {callback}: {seen:?}"
+            );
+            // Code arrives: it locks, the cue on its frame starts and the warning clears.
+            run_secs(&mut r, 1.5);
+            assert_eq!(fired(&r), vec![id(2)], "{what} {callback}");
+            let last = statuses(&r.take_out()).pop().unwrap();
+            assert_eq!(last.state, TimecodeInputState::Running, "{what} {callback}");
+            assert_eq!(last.problem, None, "{what} {callback}");
+        }
+        let mut r = ltc_rig(three(), ltc_sync(TimecodeFormat::Fps30Nd), silence(2.0));
+        r.clock.insert(DEVICE.to_owned(), (0, callback));
+        run_secs(&mut r, 2.0);
+        let seen = statuses(&r.take_out());
+        assert!(
+            seen.iter().all(|s| s.state == TimecodeInputState::Waiting
+                && s.problem != Some(TimecodeInputProblem::Unreadable)),
+            "silence {callback}: {seen:?}"
+        );
+        assert_eq!(seen.last().map(|s| s.problem), Some(None), "silence {callback}");
+    }
+}
+
 /// An input that delivers in big callbacks, its clock off the outputs' both ways, is followed
 /// without a dropout even with no freewheel, and its cues keep the code's spacing.
 #[test]
