@@ -10,13 +10,20 @@
 //! leave as boxes moved through `rtrb` queues, and one whose voice is gone (its consumer
 //! dropped) goes back to the control thread to be freed ([`InputTaps::collect`]).
 //!
-//! **Latency and drift.** The input and output callbacks run on their own clocks (two devices,
-//! or one device's separate input and output streams). A tap never lets its ring hold more than
-//! its `max_fill` (the output's buffer): a callback that finds more waiting drops its block
-//! (counted in [`InputMonitor::dropped_frames`]), so the delay between what is heard and what
-//! the voice plays stays under one input buffer plus one output buffer, whatever the drift. An
-//! input running slow lets the ring run dry: the voice then underruns (silence, counted by the
-//! mixer) and plays on from the next block. Neither is ever waited for.
+//! **Latency and drift** (QLab 5 manual p. 187). The input and output callbacks run on their
+//! own clocks (two devices, or one device's separate input and output streams), and the output
+//! may run at another rate. Each tap resamples its channels into its ring (4-point cubic
+//! interpolation) at the rates' ratio times a small correction it steers itself, so the ring
+//! holds a steady cushion: the output's block plus the larger of the output's block and the
+//! input's callback, just as many frames behind the input as the two buffers. The correction
+//! follows the ring's fill smoothed over many blocks, moves only when the fill leaves a band
+//! around the cushion (a band wide enough for the fill's own swing as the two callbacks pass
+//! each other), is bounded by [`MAX_CORRECTION`] and slews slowly, so the pitch never moves by
+//! an audible step. Only an input whose clock is further off than the bound fills or empties
+//! the ring past the band's far edges: a callback is then dropped, or written twice, and
+//! counted ([`InputMonitor::dropped_frames`], [`InputMonitor::repeated_frames`]). A new tap
+//! writes the cushion as silence first, so its voice's first block finds it full; until the
+//! voice reads, the tap writes no more than a callback past it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -33,6 +40,31 @@ pub const MAX_TAPS: usize = 32;
 pub const MAX_INPUT_CHANNELS: usize = 64;
 /// Frames the host converts at a time (larger callbacks are taken in pieces).
 pub const INPUT_SCRATCH_FRAMES: usize = 1024;
+/// The largest output block and input callback a tap's ring is sized for, in frames at the
+/// input's rate: larger ones still play, but may overflow the ring (counted).
+pub const MAX_CALLBACK_FRAMES: usize = 4096;
+/// The most a tap's correction moves its rate from the rates' ratio, either way (5000 ppm).
+pub const MAX_CORRECTION: f64 = 0.005;
+/// Output rate over input rate a tap resamples at most, and one over it at least.
+pub const MAX_RATE_RATIO: f64 = 8.0;
+/// A tap's ring: this many of the largest blocks and callbacks, at the rates' ratio.
+const RING_CALLBACKS: f64 = 6.0;
+/// Frames before the read position the interpolation looks at: one before, the two it lies
+/// between and one after, so the output is two frames behind the input.
+const HISTORY: usize = 3;
+/// The correction moves this much (a fraction of the rate) per block of the fill outside the
+/// band, at once.
+const KP: f64 = 0.003;
+/// And keeps this much of it per block of the fill outside the band, per block that passes:
+/// what follows a steady drift.
+const KI: f64 = 5e-7;
+/// The most the correction moves per block (10 ppm): 2000 ppm is reached in 200 blocks.
+const SLEW: f64 = 1e-5;
+/// Blocks the ring's fill is smoothed over before it steers.
+const SMOOTHING_BLOCKS: f64 = 16.0;
+/// Half the band the fill may move in with no steering, as a fraction of the larger of the
+/// output block and the input callback.
+const BAND: f64 = 0.4;
 
 /// A sample type an input stream delivers. Integers map full scale to +-1.
 pub trait InputSample: Copy {
@@ -70,21 +102,272 @@ impl InputSample for i32 {
 }
 
 /// One voice's share of the input: device channels `first..first + channels` (0-based),
-/// interleaved into `producer`.
+/// resampled and interleaved into `producer`.
 pub struct Tap {
     producer: Producer<f32>,
     first: usize,
     channels: usize,
-    /// Samples the ring may hold before a callback adds to it; more waiting drops the block.
-    max_fill: usize,
+    /// Output rate over input rate.
+    ratio: f64,
+    /// The last [`HISTORY`] input frames of the tap's channels before the piece being read.
+    history: Vec<f32>,
+    /// Where the next output frame is read, in input frames from the first of `history`.
+    pos: f64,
+    /// The rate's correction now (a fraction: 0.001 is 1000 ppm faster), and what the
+    /// steering has learnt of the drift.
+    correction: f64,
+    integral: f64,
+    /// The ring's fill before a callback writes, smoothed; `None` until the voice reads.
+    fill: Option<f64>,
+    /// Frames the ring held after the last callback wrote (a fall since: the voice reads).
+    after: usize,
+    /// Silence still to write ahead of the input: the cushion of a new tap.
+    cushion: usize,
+    /// The fill the ring is held at; `None` before the first callback.
+    target: Option<f64>,
+    /// The output's block changed: the fill goes to the new cushion before it steers again.
+    resync: bool,
+    /// What this callback does with its frames.
+    mode: Mode,
+}
+
+/// What a callback does with its frames in one tap. `counted`: drift the correction could not
+/// follow (logged); otherwise the start of a voice or a change of the output's block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Write,
+    /// The ring nearly ran dry: written twice.
+    Twice {
+        counted: bool,
+    },
+    /// Not written: the ring is past its band, or its voice has not read yet.
+    Skip {
+        counted: bool,
+    },
+}
+
+impl Tap {
+    /// Frames the ring holds now.
+    fn held(&self) -> usize {
+        (self.producer.buffer().capacity() - self.producer.slots()) / self.channels.max(1)
+    }
+
+    /// Decides what this callback of `frames` input frames does, the output reading blocks of
+    /// `block` frames (0: not known, taken as the callback): steers the correction.
+    fn plan(&mut self, frames: usize, block: usize) {
+        let held = self.held() as f64;
+        let c = frames as f64 * self.ratio;
+        let b = if block == 0 { c } else { block as f64 }.max(1.0);
+        let wide = b.max(c);
+        let target = b + wide;
+        let band = BAND * wide;
+        if self.target.is_none() {
+            // A new tap: the cushion, as silence, and nothing more until its voice reads.
+            self.cushion = target as usize;
+            self.target = Some(target);
+            self.after = self.cushion;
+            self.mode = Mode::Skip { counted: false };
+            return;
+        }
+        if self.fill.is_none() && held >= self.after as f64 {
+            self.mode = Mode::Skip { counted: false };
+            return;
+        }
+        if held == 0.0 || self.target.is_some_and(|t| (t - target).abs() > band) {
+            // The ring ran dry (the input stopped a while: the voice played silence), or the
+            // output's block changed: the cushion is made up again at once. What is written
+            // twice or dropped meanwhile is that, not drift: drift empties a ring by a frame
+            // or two a callback, and is caught before it runs dry.
+            self.resync = true;
+        }
+        self.target = Some(target);
+        if self.resync {
+            if held < target - band {
+                self.mode = Mode::Twice { counted: false };
+                return;
+            }
+            if held > target + band + c {
+                self.mode = Mode::Skip { counted: false };
+                return;
+            }
+            self.resync = false;
+            self.fill = Some(held);
+        }
+        let fill = self.fill.unwrap_or(held);
+        let fill = fill + (held - fill) * (c / (SMOOTHING_BLOCKS * b)).min(1.0);
+        self.fill = Some(fill);
+        let off = fill - target;
+        let outside = if off > band {
+            (off - band) / b
+        } else if off < -band {
+            (off + band) / b
+        } else {
+            0.0
+        };
+        let blocks = c / b;
+        self.integral =
+            (self.integral - KI * outside * blocks).clamp(-MAX_CORRECTION, MAX_CORRECTION);
+        let want = (self.integral - KP * outside).clamp(-MAX_CORRECTION, MAX_CORRECTION);
+        let step = SLEW * blocks;
+        self.correction = want.clamp(self.correction - step, self.correction + step);
+        self.mode = if held > target + 2.0 * wide + b {
+            Mode::Skip { counted: true }
+        } else if held < b / 8.0 {
+            Mode::Twice { counted: true }
+        } else {
+            Mode::Write
+        };
+    }
+
+    /// Writes `n` frames of `block` (`ch` channels a frame) as this callback's plan says.
+    /// Returns the frames dropped, repeated and with no room.
+    fn feed(&mut self, block: &[f32], ch: usize, n: usize) -> (usize, usize, usize) {
+        let step = 1.0 / (self.ratio * (1.0 + self.correction));
+        let t0 = self.pos;
+        let end = (n + 1) as f64;
+        let m = if t0 < end {
+            ((end - t0) / step).ceil() as usize
+        } else {
+            0
+        };
+        let silence = std::mem::take(&mut self.cushion);
+        let mut short = self.push(block, ch, t0, step, 0, silence);
+        let (mut dropped, mut repeated) = (0, 0);
+        match self.mode {
+            Mode::Skip { counted } => {
+                if counted {
+                    dropped = m;
+                }
+            }
+            Mode::Write => short += self.push(block, ch, t0, step, m, 0),
+            Mode::Twice { counted } => {
+                short += self.push(block, ch, t0, step, m, 0);
+                short += self.push(block, ch, t0, step, m, 0);
+                if counted {
+                    repeated = m;
+                }
+            }
+        }
+        // The read position and the history move on through the piece whatever was written.
+        self.pos = t0 + m as f64 * step - n as f64;
+        // In order: each frame kept is read from where it is at or after the one written.
+        let width = self.channels;
+        for i in 0..HISTORY {
+            for c in 0..width {
+                let src = Source {
+                    history: &self.history,
+                    block,
+                    ch,
+                    first: self.first,
+                    width,
+                };
+                let v = src.sample(n + i, c);
+                if let Some(h) = self.history.get_mut(i * width + c) {
+                    *h = v;
+                }
+            }
+        }
+        (dropped, repeated, short)
+    }
+
+    /// Pushes `m` output frames read from `t0` at `step` (or, with `silence`, that many frames
+    /// of silence). Returns the frames there was no room for.
+    fn push(
+        &mut self,
+        block: &[f32],
+        ch: usize,
+        t0: f64,
+        step: f64,
+        m: usize,
+        silence: usize,
+    ) -> usize {
+        let want = m.max(silence);
+        let width = self.channels.max(1);
+        let fit = want.min(self.producer.slots() / width);
+        let src = Source {
+            history: &self.history,
+            block,
+            ch,
+            first: self.first,
+            width,
+        };
+        if let Ok(chunk) = self.producer.write_chunk_uninit(fit * width) {
+            if silence > 0 {
+                chunk.fill_from_iter(std::iter::repeat_n(0.0, fit * width));
+            } else {
+                let samples = (0..fit)
+                    .flat_map(|j| (0..width).map(move |c| src.frame(t0 + j as f64 * step, c)));
+                chunk.fill_from_iter(samples);
+            }
+        }
+        want - fit
+    }
+
+    fn done(&mut self) {
+        self.after = self.held();
+    }
+}
+
+/// What a tap reads one piece of input from: its history, then the piece.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    history: &'a [f32],
+    /// The piece, `ch` channels a frame.
+    block: &'a [f32],
+    ch: usize,
+    first: usize,
+    width: usize,
+}
+
+impl Source<'_> {
+    /// Input frame `i` (from the first of the history) of the tap's channel `c`; a channel past
+    /// the device's is silent.
+    fn sample(&self, i: usize, c: usize) -> f32 {
+        if i < HISTORY {
+            return self.history.get(i * self.width + c).copied().unwrap_or(0.0);
+        }
+        let d = self.first + c;
+        if d >= self.ch {
+            return 0.0;
+        }
+        self.block
+            .get((i - HISTORY) * self.ch + d)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Channel `c` at `t` input frames from the first of the history: Catmull-Rom between the
+    /// two frames it lies between (exactly the frame on a whole `t`).
+    fn frame(&self, t: f64, c: usize) -> f32 {
+        let k = t as usize;
+        let f = (t - k as f64) as f32;
+        let p1 = self.sample(k, c);
+        if f == 0.0 {
+            return p1;
+        }
+        let (p0, p2, p3) = (
+            self.sample(k.saturating_sub(1), c),
+            self.sample(k + 1, c),
+            self.sample(k + 2, c),
+        );
+        p1 + 0.5
+            * f
+            * (p2 - p0
+                + f * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + f * (3.0 * (p1 - p2) + p3 - p0)))
+    }
 }
 
 /// Counts the host keeps beside the device counters ([`DeviceMonitor`]).
 #[derive(Debug, Default)]
 struct InputCounts {
-    /// Frames of input blocks dropped because a tap's ring held its most (a fast input clock,
-    /// or a voice paused).
+    /// Frames dropped because a tap's ring was past its band: an input clock faster than the
+    /// output's by more than the correction can follow, or a voice that stopped reading.
     dropped_frames: AtomicU64,
+    /// Frames written twice because a tap's ring nearly ran dry: an input clock slower than the
+    /// output's by more than the correction can follow.
+    repeated_frames: AtomicU64,
+    /// The correction of the tap that wrote last, in parts per million (for the log).
+    correction_ppm: std::sync::atomic::AtomicI64,
     /// Frames a tap's ring had no room for after the fill check (expected 0).
     overflow_frames: AtomicU64,
     /// Taps refused because every slot was taken (sent back at once).
@@ -92,7 +375,7 @@ struct InputCounts {
     /// Taps that could not be sent back and were leaked rather than freed here (expected 0).
     leaked_taps: AtomicU64,
     /// The block the voices' output devices read in, in frames (the control thread sets it as
-    /// it changes): a ring holds at least this before a callback adds to it.
+    /// it changes; 0: not known): what sizes each tap's cushion.
     block: AtomicUsize,
 }
 
@@ -131,6 +414,8 @@ pub enum TapError {
     Channels,
     /// The host's queue of new taps is full (the stream has stopped calling back).
     Full,
+    /// The output's rate is further from the input's than [`MAX_RATE_RATIO`].
+    Rate,
 }
 
 impl InputHost {
@@ -215,9 +500,13 @@ impl InputHost {
         self.device
             .last_frames
             .store(u32::try_from(frames).unwrap_or(u32::MAX), Ordering::Relaxed);
-        // The fill check is made once per callback, before any of it is written, so a block is
-        // kept or dropped whole.
-        let keep: u64 = self.check_fill(frames);
+        // Each tap decides once per callback, before any of it is written, so a callback is
+        // written, dropped or repeated whole.
+        let block = self.counts.block.load(Ordering::Relaxed);
+        for tap in self.taps.iter_mut().flatten() {
+            tap.plan(frames, block);
+        }
+        let (mut dropped, mut repeated, mut short) = (0usize, 0usize, 0usize);
         for piece in data.chunks(INPUT_SCRATCH_FRAMES * ch) {
             let n = piece.len() / ch;
             let Some(scratch) = self.scratch.get_mut(..n * ch) else {
@@ -231,39 +520,26 @@ impl InputHost {
                     0.0
                 };
             }
-            for (k, slot) in self.taps.iter_mut().enumerate() {
-                if keep & (1 << k) == 0 {
-                    continue;
-                }
-                if let Some(tap) = slot.as_deref_mut() {
-                    let short = push_frames(tap, scratch, ch, n);
-                    if short > 0 {
-                        self.counts
-                            .overflow_frames
-                            .fetch_add(short as u64, Ordering::Relaxed);
-                    }
-                }
+            for tap in self.taps.iter_mut().flatten() {
+                let (d, r, sh) = tap.feed(scratch, ch, n);
+                dropped += d;
+                repeated += r;
+                short += sh;
             }
         }
-    }
-
-    /// The taps that take this callback's block: a bit per slot. One whose ring already holds
-    /// its most drops the block (counted).
-    fn check_fill(&mut self, frames: usize) -> u64 {
-        let mut keep = 0u64;
-        for (k, slot) in self.taps.iter().enumerate() {
-            let Some(tap) = slot.as_deref() else { continue };
-            let held = tap.producer.buffer().capacity() - tap.producer.slots();
-            let block = self.counts.block.load(Ordering::Relaxed);
-            if held > tap.max_fill.max(block.saturating_mul(tap.channels)) {
-                self.counts
-                    .dropped_frames
-                    .fetch_add(frames as u64, Ordering::Relaxed);
-            } else {
-                keep |= 1 << k;
-            }
+        for tap in self.taps.iter_mut().flatten() {
+            tap.done();
+            let ppm = (tap.correction * 1e6) as i64;
+            self.counts.correction_ppm.store(ppm, Ordering::Relaxed);
         }
-        keep
+        let add = |c: &AtomicU64, n: usize| {
+            if n > 0 {
+                c.fetch_add(n as u64, Ordering::Relaxed);
+            }
+        };
+        add(&self.counts.dropped_frames, dropped);
+        add(&self.counts.repeated_frames, repeated);
+        add(&self.counts.overflow_frames, short);
     }
 
     /// Takes in new taps and sends back those whose voice has gone.
@@ -296,24 +572,6 @@ fn give_back(back: &mut Producer<Box<Tap>>, tap: Box<Tap>, counts: &InputCounts)
     }
 }
 
-/// Copies `n` frames of the tap's channels from `block` (`ch` per frame) into its ring; a
-/// channel past the device's is silent. Returns the frames there was no room for.
-fn push_frames(tap: &mut Tap, block: &[f32], ch: usize, n: usize) -> usize {
-    let room = tap.producer.slots() / tap.channels.max(1);
-    let fit = n.min(room);
-    if let Ok(chunk) = tap.producer.write_chunk_uninit(fit * tap.channels) {
-        let (first, width) = (tap.first, tap.channels);
-        let samples = (0..fit).flat_map(|f| {
-            (0..width).map(move |c| match first + c {
-                d if d < ch => block.get(f * ch + d).copied().unwrap_or(0.0),
-                _ => 0.0,
-            })
-        });
-        chunk.fill_from_iter(samples);
-    }
-    n - fit
-}
-
 impl Drop for InputHost {
     fn drop(&mut self) {
         // Wherever the host library drops the callback: the taps go back to be freed by the
@@ -336,26 +594,34 @@ impl InputTaps {
     }
 
     /// A new tap of device channels `first..first + channels` (0-based; channels past the
-    /// device's are silent), whose ring holds at most `max_fill` frames before a callback adds
-    /// to it, and `capacity` frames in all. Returns the ring the voice reads. Frees the taps
-    /// that came back first.
-    pub fn tap(
-        &self,
-        first: u16,
-        channels: u16,
-        max_fill: usize,
-        capacity: usize,
-    ) -> Result<Consumer<f32>, TapError> {
+    /// device's are silent), resampled to `ratio` times the input's rate (the output device's
+    /// rate over the input's). Returns the ring the voice reads. Frees the taps that came back
+    /// first.
+    pub fn tap(&self, first: u16, channels: u16, ratio: f64) -> Result<Consumer<f32>, TapError> {
         if channels == 0 || first >= self.channels {
             return Err(TapError::Channels);
         }
+        if !(1.0 / MAX_RATE_RATIO..=MAX_RATE_RATIO).contains(&ratio) {
+            return Err(TapError::Rate);
+        }
         let width = usize::from(channels);
-        let (producer, consumer) = RingBuffer::new(capacity.max(1) * width);
+        let frames = (RING_CALLBACKS * MAX_CALLBACK_FRAMES as f64 * ratio.max(1.0)).ceil() as usize;
+        let (producer, consumer) = RingBuffer::new(frames * width);
         let tap = Box::new(Tap {
             producer,
             first: usize::from(first),
             channels: width,
-            max_fill: max_fill * width,
+            ratio,
+            history: vec![0.0; HISTORY * width],
+            pos: 1.0,
+            correction: 0.0,
+            integral: 0.0,
+            fill: None,
+            after: 0,
+            cushion: 0,
+            target: None,
+            resync: false,
+            mode: Mode::Write,
         });
         let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         while q.back.pop().is_ok() {}
@@ -418,9 +684,19 @@ pub struct InputMonitor {
 }
 
 impl InputMonitor {
-    /// Frames of input dropped to keep the delay bounded (a fast input clock, a paused voice).
+    /// Frames of input dropped to keep the delay bounded (an input clock too fast to follow).
     pub fn dropped_frames(&self) -> u64 {
         self.counts.dropped_frames.load(Ordering::Relaxed)
+    }
+
+    /// Frames written twice to keep a voice from running dry (a slow input clock).
+    pub fn repeated_frames(&self) -> u64 {
+        self.counts.repeated_frames.load(Ordering::Relaxed)
+    }
+
+    /// How far the tap that wrote last moves its rate to follow the clocks, parts per million.
+    pub fn correction_ppm(&self) -> i64 {
+        self.counts.correction_ppm.load(Ordering::Relaxed)
     }
 
     /// Frames a ring had no room for (expected 0).
@@ -449,62 +725,199 @@ mod tests {
             .collect()
     }
 
-    fn drain(c: &mut Consumer<f32>) -> Vec<f32> {
+    /// Takes up to `frames` frames of `width` channels from `ring`, as a voice's block would.
+    fn take(ring: &mut Consumer<f32>, frames: usize, width: usize) -> Vec<f32> {
+        let n = ring.slots().min(frames * width);
+        (0..n).filter_map(|_| ring.pop().ok()).collect()
+    }
+
+    /// Each of `blocks` written, then a block of `frames` read: what the voice plays.
+    fn play<S: InputSample>(
+        host: &mut InputHost,
+        ring: &mut Consumer<f32>,
+        blocks: &[Vec<S>],
+        frames: usize,
+        width: usize,
+    ) -> Vec<f32> {
         let mut out = Vec::new();
-        while let Ok(v) = c.pop() {
-            out.push(v);
+        for b in blocks {
+            crate::no_alloc_for_tests(|| host.write(b));
+            out.extend(take(ring, frames, width));
         }
         out
     }
 
     #[test]
-    fn a_tap_takes_its_channels_from_each_block() {
+    fn a_tap_takes_its_channels_from_each_block_after_a_cushion_of_silence() {
         let (mut host, taps) = InputHost::new(4);
-        let mut ring = taps.tap(1, 2, 256, 1024).unwrap();
-        let block = counter(64, 4, 0);
-        crate::no_alloc_for_tests(|| host.write(&block));
-        let got = drain(&mut ring);
-        assert_eq!(got.len(), 128);
-        for f in 0..64 {
-            assert_eq!(got[f * 2], block[f * 4 + 1]);
-            assert_eq!(got[f * 2 + 1], block[f * 4 + 2]);
+        taps.set_block(64);
+        let mut ring = taps.tap(1, 2, 1.0).unwrap();
+        let blocks: Vec<Vec<f32>> = (0..6).map(|b| counter(64, 4, b * 64)).collect();
+        let got = play(&mut host, &mut ring, &blocks, 64, 2);
+        // The first callback writes the cushion (the block plus the larger of the block and
+        // the callback) in place of its own frames; then the input plays on from two frames
+        // before the next callback's (the interpolation's history).
+        let (cushion, input) = got.split_at(128 * 2);
+        assert!(cushion.iter().all(|&v| v == 0.0));
+        assert_eq!(input.len(), 4 * 64 * 2);
+        for (f, pair) in input.chunks(2).enumerate() {
+            let frame = 62 + f;
+            for (c, &v) in pair.iter().enumerate() {
+                let want = blocks[frame / 64][(frame % 64) * 4 + 1 + c];
+                assert!(
+                    (v - want).abs() < 1e-6,
+                    "frame {f} channel {c}: {v} for {want}"
+                );
+            }
         }
     }
 
     #[test]
     fn channels_past_the_device_are_silent_and_a_tap_past_it_is_refused() {
         let (mut host, taps) = InputHost::new(2);
-        assert_eq!(taps.tap(2, 1, 64, 64).err(), Some(TapError::Channels));
-        assert_eq!(taps.tap(0, 0, 64, 64).err(), Some(TapError::Channels));
-        let mut ring = taps.tap(1, 2, 64, 256).unwrap();
-        host.write(&[0.1f32, 0.2, 0.3, 0.4]);
-        assert_eq!(drain(&mut ring), vec![0.2, 0.0, 0.4, 0.0]);
+        assert_eq!(taps.tap(2, 1, 1.0).err(), Some(TapError::Channels));
+        assert_eq!(taps.tap(0, 0, 1.0).err(), Some(TapError::Channels));
+        assert_eq!(taps.tap(0, 1, 9.0).err(), Some(TapError::Rate));
+        assert_eq!(taps.tap(0, 1, 0.1).err(), Some(TapError::Rate));
+        let mut ring = taps.tap(1, 2, 1.0).unwrap();
+        let block: Vec<f32> = (0..64).flat_map(|_| [0.1f32, 0.2]).collect();
+        let got = play(&mut host, &mut ring, &vec![block; 4], 64, 2);
+        assert!(got.chunks(2).any(|f| (f[0] - 0.2).abs() < 1e-6));
+        assert!(got.chunks(2).all(|f| f[1] == 0.0));
+    }
+
+    /// One input callback of `frames` frames, then output blocks of `frames` read at an output
+    /// clock `ppm` parts per million slower than the input's (faster when negative): the
+    /// frames dropped and repeated, and the correction at the end.
+    fn drift(ppm: f64, seconds: usize) -> (u64, u64, i64) {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(64);
+        let mut ring = taps.tap(0, 1, 1.0).unwrap();
+        let block = vec![0.25f32; 64];
+        let mut due = 0.0;
+        for _ in 0..seconds * 48_000 / 64 {
+            host.write(&block);
+            due += 64.0 / (1.0 + ppm / 1e6);
+            while due >= 64.0 {
+                due -= 64.0;
+                take(&mut ring, 64, 1);
+            }
+        }
+        let m = taps.input_monitor();
+        (m.dropped_frames(), m.repeated_frames(), m.correction_ppm())
     }
 
     #[test]
-    fn a_full_ring_drops_whole_blocks_and_counts_them() {
-        let (mut host, taps) = InputHost::new(1);
-        let mut ring = taps.tap(0, 1, 100, 1000).unwrap();
-        let block = vec![0.5f32; 64];
-        // 0, 64 then 128 held: the third block finds more than 100 waiting and is dropped.
-        for _ in 0..3 {
-            host.write(&block);
+    fn a_tap_follows_a_clock_within_its_bound_and_counts_what_it_cannot_follow() {
+        for ppm in [2000.0, -2000.0] {
+            let (dropped, repeated, correction) = drift(ppm, 60);
+            assert_eq!((dropped, repeated), (0, 0), "{ppm} ppm");
+            // The correction learnt the drift: the output takes fewer (or more) frames.
+            assert!(
+                (correction as f64 + ppm).abs() < 300.0,
+                "{ppm} ppm: corrected by {correction}"
+            );
         }
-        assert_eq!(drain(&mut ring).len(), 128);
-        assert_eq!(taps.input_monitor().dropped_frames(), 64);
-        assert_eq!(taps.input_monitor().overflow_frames(), 0);
+        let (dropped, repeated, _) = drift(20_000.0, 10);
+        assert!(dropped > 0 && repeated == 0, "{dropped} {repeated}");
+        let (dropped, repeated, _) = drift(-20_000.0, 10);
+        assert!(repeated > 0 && dropped == 0, "{dropped} {repeated}");
+    }
+
+    #[test]
+    fn a_tap_resamples_to_its_output_rate() {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(128);
+        let mut ring = taps.tap(0, 1, 2.0).unwrap();
+        let sine = |k: usize| (k as f32 * 0.05).sin();
+        let blocks: Vec<Vec<f32>> = (0..200)
+            .map(|b| (0..64).map(|k| sine(b * 64 + k)).collect())
+            .collect();
+        let got = play(&mut host, &mut ring, &blocks, 128, 1);
+        // Twice the frames, the sine at half its step: smooth, and as loud.
+        let tail = &got[got.len() - 64 * 128..];
+        let most = tail
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(most < 0.05 / 2.0 * 1.01, "{most}");
+        assert!(tail.iter().fold(0.0f32, |a, &v| a.max(v)) > 0.99);
+        assert_eq!(taps.input_monitor().dropped_frames(), 0);
+        assert_eq!(taps.input_monitor().repeated_frames(), 0);
+    }
+
+    #[test]
+    fn a_new_tap_drops_nothing_counted_before_its_voice_reads() {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(64);
+        let mut ring = taps.tap(0, 1, 1.0).unwrap();
+        for _ in 0..100 {
+            host.write(&[0.5f32; 64]);
+        }
+        assert_eq!(ring.slots(), 128, "the cushion only");
+        assert_eq!(taps.input_monitor().dropped_frames(), 0);
+        let got = play(&mut host, &mut ring, &vec![vec![0.5f32; 64]; 4], 64, 1);
+        assert!(got.contains(&0.5));
+    }
+
+    #[test]
+    fn a_change_of_the_output_block_moves_the_cushion_without_counting_drift() {
+        let (mut host, taps) = InputHost::new(1);
+        taps.set_block(64);
+        let mut ring = taps.tap(0, 1, 1.0).unwrap();
+        play(&mut host, &mut ring, &vec![vec![0.5f32; 64]; 100], 64, 1);
+        taps.set_block(256);
+        // Four callbacks to each output block now.
+        for _ in 0..100 {
+            for _ in 0..4 {
+                host.write(&[0.5f32; 64]);
+            }
+            let got = take(&mut ring, 256, 1);
+            assert_eq!(got.len(), 256, "the ring never runs dry");
+        }
+        assert_eq!(taps.input_monitor().repeated_frames(), 0);
+        assert_eq!(taps.input_monitor().dropped_frames(), 0);
     }
 
     #[test]
     fn integers_are_scaled_and_bad_values_silenced() {
         let (mut host, taps) = InputHost::new(1);
-        let mut ring = taps.tap(0, 1, 64, 64).unwrap();
-        host.write(&[i16::MIN, 0, 16_384]);
-        assert_eq!(drain(&mut ring), vec![-1.0, 0.0, 0.5]);
-        host.write(&[f32::NAN, 2.0, -3.0]);
-        assert_eq!(drain(&mut ring), vec![0.0, 1.0, -1.0]);
-        host.write(&[0u16, 32_768]);
-        assert_eq!(drain(&mut ring), vec![-1.0, 0.0]);
+        taps.set_block(3);
+        let mut ring = taps.tap(0, 1, 1.0).unwrap();
+        let got = play(
+            &mut host,
+            &mut ring,
+            &[
+                vec![0i16; 3],
+                vec![i16::MIN, 0, 16_384],
+                vec![0; 3],
+                vec![0; 3],
+            ],
+            3,
+            1,
+        );
+        assert!(got.iter().any(|&v| (v + 1.0).abs() < 1e-3), "{got:?}");
+        assert!(got.iter().any(|&v| (v - 0.5).abs() < 1e-3), "{got:?}");
+        let got = play(
+            &mut host,
+            &mut ring,
+            &[vec![f32::NAN, 2.0, -3.0], vec![0.0; 3], vec![0.0; 3]],
+            3,
+            1,
+        );
+        assert!(
+            got.iter().all(|v| v.is_finite() && v.abs() <= 1.0 + 1e-3),
+            "{got:?}"
+        );
+        assert!(got.iter().any(|&v| (v - 1.0).abs() < 1e-3), "{got:?}");
+        let got = play(
+            &mut host,
+            &mut ring,
+            &[vec![0u16, 32_768, 32_768], vec![32_768; 3], vec![32_768; 3]],
+            3,
+            1,
+        );
+        assert!(got.iter().any(|&v| (v + 1.0).abs() < 1e-3), "{got:?}");
     }
 
     #[test]
@@ -521,8 +934,8 @@ mod tests {
     #[test]
     fn taps_of_gone_voices_and_of_a_dropped_host_come_back_without_freeing_on_the_audio_thread() {
         let (mut host, taps) = InputHost::new(1);
-        let a = taps.tap(0, 1, 64, 64).unwrap();
-        let b = taps.tap(0, 1, 64, 64).unwrap();
+        let a = taps.tap(0, 1, 1.0).unwrap();
+        let b = taps.tap(0, 1, 1.0).unwrap();
         host.write(&[0.0f32; 8]);
         drop(a);
         // The gone voice's tap is sent back on the next callback, not freed there.
@@ -542,10 +955,10 @@ mod tests {
         let (mut host, taps) = InputHost::new(1);
         let mut rings = Vec::new();
         for _ in 0..MAX_TAPS {
-            rings.push(taps.tap(0, 1, 64, 64).unwrap());
+            rings.push(taps.tap(0, 1, 1.0).unwrap());
         }
         host.write(&[0.0f32; 4]);
-        let extra = taps.tap(0, 1, 64, 64).unwrap();
+        let extra = taps.tap(0, 1, 1.0).unwrap();
         crate::no_alloc_for_tests(|| host.write(&[0.0f32; 4]));
         assert_eq!(taps.input_monitor().refused_taps(), 1);
         // The refused tap's producer went back: its ring reads as ended once collected.

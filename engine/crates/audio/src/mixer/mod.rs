@@ -246,6 +246,10 @@ pub struct VoiceStart {
     /// Room for the link's [`StreamLink::blend`] frames of a loop going on past a devamp that
     /// has no exit buffer, taken from the ring and faded out of into what follows.
     pub(crate) held: Vec<f32>,
+    /// `source` is a live input's ring (a Mic cue's): its input does not wait while the voice
+    /// is paused, so the voice goes on taking from it (and dropping it) at its own pace, and a
+    /// ring that runs dry is the input's doing, not the disk's (counted apart).
+    pub live: bool,
 }
 
 impl VoiceStart {
@@ -272,6 +276,7 @@ impl VoiceStart {
             slices: Vec::new(),
             link: None,
             held: Vec::new(),
+            live: false,
         }
     }
 
@@ -550,6 +555,8 @@ pub(crate) struct Shared {
     pub(crate) faulted_stages: AtomicU64,
     pub(crate) disabled: DisabledFlags,
     pub(crate) underrun_frames: AtomicU64,
+    /// Frames of silence live voices played because their input's ring ran dry.
+    pub(crate) live_underrun_frames: AtomicU64,
     pub(crate) dropped_events: AtomicU64,
     pub(crate) leaked_returns: AtomicU64,
     pub(crate) shapeless_ramps: AtomicU64,

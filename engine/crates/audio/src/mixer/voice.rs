@@ -169,6 +169,9 @@ pub(super) struct Paused {
     /// Stopped while a tail was still sounding: the voice ends when the last tail does, and
     /// cannot be resumed.
     pub(super) stopped: bool,
+    /// A live voice past its tail has taken the frames the tail peeked (see
+    /// [`Voice::drain_live`]).
+    drained: bool,
 }
 
 impl Paused {
@@ -706,6 +709,32 @@ impl Voice {
         self.paused.is_some_and(|p| p.done >= p.len) && self.xdone >= self.xlen
     }
 
+    /// Its source is a live input's ring (see [`VoiceStart::live`]).
+    pub(super) fn is_live(&self) -> bool {
+        self.start.as_ref().is_some_and(|s| s.live)
+    }
+
+    /// A paused live voice past its tails takes (and drops) what its input wrote in `len`
+    /// frames, as it would playing, and first the frames its tail peeked: its ring keeps the
+    /// cushion of the input as it is now, and a resume plays on from there.
+    pub(super) fn drain_live(&mut self, len: usize) {
+        let ch = self.channels.max(1);
+        let Some(s) = self.start.as_mut().filter(|s| s.live) else {
+            return;
+        };
+        let tail = match self.paused.as_mut() {
+            Some(p) if !p.drained => {
+                p.drained = true;
+                usize::try_from(p.len).unwrap_or(usize::MAX)
+            }
+            _ => 0,
+        };
+        let n = (s.source.slots() / ch).min(len.saturating_add(tail));
+        if let Ok(chunk) = s.source.read_chunk(n * ch) {
+            chunk.commit_all();
+        }
+    }
+
     /// Paused and not stopped: a resume applies.
     pub(super) fn resumable(&self) -> bool {
         self.paused.is_some_and(|p| !p.stopped)
@@ -1034,6 +1063,7 @@ impl Voice {
             len,
             heard: !self.fresh,
             stopped: false,
+            drained: false,
         });
     }
 

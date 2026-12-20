@@ -428,18 +428,19 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
             let (_, open) = patch
                 .and_then(|p| env.inputs.get(&p.device))
                 .ok_or(PrepError::Failed)?;
+            // Its tap resamples the input to its output device's rate (QLab 5 manual p. 187:
+            // input and output devices may differ).
             let rate = super::rate_for(env, c.id);
-            // Live input is never resampled: it plays on a device at the rate it was opened at.
             let highest = u32::from(first_channel.saturating_sub(1)) + u32::from(*channels);
-            if open.rate != rate || *channels == 0 || highest > u32::from(open.channels) {
+            if *channels == 0 || highest > u32::from(open.channels) {
                 return Err(PrepError::Failed);
             }
             let frames = if *duration > 0.0 {
-                openlab_core::seconds_to_samples(*duration, env.rate).max(1)
+                let at = std::num::NonZeroU32::new(rate).unwrap_or(env.rate);
+                openlab_core::seconds_to_samples(*duration, at).max(1)
             } else {
                 LIVE_FRAMES
             };
-            let max_fill = env.inputs.max_fill();
             let probed = openlab_audio::Probed {
                 info: openlab_audio::MediaInfo {
                     channels: *channels,
@@ -457,8 +458,7 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
                 taps: open.taps.clone(),
                 first: first_channel.saturating_sub(1),
                 channels: *channels,
-                max_fill,
-                capacity: max_fill + super::super::inputs::MAX_INPUT_CALLBACK,
+                ratio: f64::from(rate) / f64::from(open.rate.max(1)),
             });
             Ok((
                 Arc::new(media::Ready {

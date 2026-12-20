@@ -33,14 +33,17 @@ use openlab_core::{
 use super::devices::{DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, WallClock, system_clock};
 use super::{Control, DocCx, DocId, Inbox, device_notice};
 
-/// Frames an input callback may add to a live voice's ring beyond the output block it may
-/// already hold: rings are sized for callbacks up to this long (a longer one is counted as
-/// overflow).
-pub const MAX_INPUT_CALLBACK: usize = 4096;
-
 /// Device lists in a row an open input may be missing from before it is lost (one alone, when
 /// it has not called back since the list before).
 const MISSED_LISTS: u32 = 2;
+
+/// The engine's block as a tap's cushion is sized: at least a frame, at most what its ring is
+/// sized for.
+fn block_frames(block: u64) -> usize {
+    usize::try_from(block)
+        .unwrap_or(usize::MAX)
+        .clamp(1, openlab_audio::MAX_CALLBACK_FRAMES)
+}
 
 /// Which audio inputs the control loop uses.
 #[derive(Clone, Debug, Default)]
@@ -234,25 +237,15 @@ pub struct OpenInput {
 pub struct InputTable {
     default: Option<String>,
     open: BTreeMap<String, OpenInput>,
-    /// The engine's block: the most a live voice's ring holds before an input callback adds
-    /// to it (see [`Self::max_fill`]).
+    /// The engine's block, in frames: what a live voice's ring holds a cushion for, beside
+    /// the input's callback (see [`openlab_audio::InputTaps::set_block`]).
     block: usize,
 }
 
 impl InputTable {
-    /// The most a live voice's ring may hold before an input callback adds to it: one output
-    /// block, enough for the output callback to find a block ready; a callback that finds
-    /// more is dropped, so the input is heard at most one input buffer and one output buffer
-    /// late, and drift between the two clocks never builds up.
-    pub fn max_fill(&self) -> usize {
-        self.block.max(1)
-    }
-
-    /// The engine's block is now `block` frames: every open input's rings hold as much.
+    /// The engine's block is now `block` frames: every open input's taps hold a cushion for it.
     pub(super) fn set_block(&mut self, block: u64) {
-        self.block = usize::try_from(block)
-            .unwrap_or(usize::MAX)
-            .min(MAX_INPUT_CALLBACK);
+        self.block = block_frames(block);
         for open in self.open.values() {
             open.taps.set_block(self.block);
         }
@@ -313,7 +306,7 @@ pub(super) struct Inputs {
     rescan: Arc<AtomicU64>,
     rescanned: u64,
     /// Each open device's input counts as last logged: dropped, overflowed, refused, leaked.
-    counted: BTreeMap<String, [u64; 4]>,
+    counted: BTreeMap<String, [u64; 5]>,
 }
 
 impl Inputs {
@@ -344,9 +337,7 @@ impl Inputs {
             survey: None,
             states: BTreeMap::new(),
             table: InputTable {
-                block: usize::try_from(block)
-                    .unwrap_or(usize::MAX)
-                    .min(MAX_INPUT_CALLBACK),
+                block: block_frames(block),
                 ..InputTable::default()
             },
             told: BTreeMap::new(),
@@ -803,7 +794,7 @@ impl Control {
                 match result {
                     Ok(opened) => {
                         let callbacks = opened.taps.monitor().callbacks();
-                        opened.taps.set_block(inputs.table.max_fill());
+                        opened.taps.set_block(inputs.table.block);
                         inputs.table.open.insert(
                             name.clone(),
                             OpenInput {
@@ -876,23 +867,27 @@ impl Control {
             let m = open.taps.input_monitor();
             let now = [
                 m.dropped_frames(),
+                m.repeated_frames(),
                 m.overflow_frames(),
                 m.refused_taps(),
                 m.leaked_taps(),
             ];
-            let was = inputs.counted.insert(name.clone(), now).unwrap_or([0; 4]);
-            let mut d = [0u64; 4];
+            let was = inputs.counted.insert(name.clone(), now).unwrap_or([0; 5]);
+            let mut d = [0u64; 5];
             for (d, (now, was)) in d.iter_mut().zip(now.iter().zip(was)) {
                 *d = now.saturating_sub(was);
             }
-            let [dropped, overflowed, refused, leaked] = d;
-            if dropped > 0 {
+            let [dropped, repeated, overflowed, refused, leaked] = d;
+            // Drift the resampling follows is not told: only a clock further off than it can
+            // follow, which Mic cues hear as a skip or a stutter.
+            if dropped + repeated > 0 {
                 lines.push((
-                    LogLevel::Info,
+                    LogLevel::Warn,
                     format!(
-                        "audio input \"{name}\": {} frames dropped to keep Mic cues' delay \
-                         bounded (its clock runs faster than the output's)",
-                        dropped
+                        "audio input \"{name}\": its clock is further from the output's than \
+                         Mic cues can follow ({} ppm at most): {dropped} frames dropped, \
+                         {repeated} played twice",
+                        (openlab_audio::MAX_CORRECTION * 1e6).round()
                     ),
                 ));
             }

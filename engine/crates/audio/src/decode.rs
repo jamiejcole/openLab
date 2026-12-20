@@ -333,15 +333,14 @@ pub enum Media {
 }
 
 /// What a live voice reads (AUD-20): `channels` device channels of `taps`'s stream from `first`
-/// (0-based), its ring holding at most `max_fill` frames before an input callback adds to it
-/// (the delay bound) and `capacity` frames in all.
+/// (0-based), resampled to `ratio` times the input's rate (its output device's rate over the
+/// input's).
 #[derive(Clone)]
 pub struct LiveSpec {
     pub taps: crate::input::InputTaps,
     pub first: u16,
     pub channels: u16,
-    pub max_fill: usize,
-    pub capacity: usize,
+    pub ratio: f64,
 }
 
 impl fmt::Debug for LiveSpec {
@@ -349,8 +348,7 @@ impl fmt::Debug for LiveSpec {
         f.debug_struct("LiveSpec")
             .field("first", &self.first)
             .field("channels", &self.channels)
-            .field("max_fill", &self.max_fill)
-            .field("capacity", &self.capacity)
+            .field("ratio", &self.ratio)
             .finish_non_exhaustive()
     }
 }

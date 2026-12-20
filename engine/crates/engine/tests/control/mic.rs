@@ -96,19 +96,34 @@ fn level(device: &str, ch: usize) -> f32 {
     if device == OTHER { dc / 2.0 } else { dc }
 }
 
+/// What the virtual inputs carry.
+#[derive(Clone, Copy, PartialEq)]
+enum Signal {
+    /// Each channel its steady level ([`level`]).
+    Levels,
+    /// Channel 1 a sine of this frequency at full scale, channel 2 each frame's index
+    /// (/ [`COUNTER_SCALE`]): what plays shows how far behind its input the output is.
+    SineAndCounter(f64),
+}
+
+/// Frames per unit of the counter channel: 9 minutes at the test rate stays under full scale.
+const COUNTER_SCALE: f64 = (1u32 << 22) as f64;
+
 /// An offline show with the virtual inputs `inputs`, fed each block before it renders.
 struct Rig {
     s: OfflineShow,
     inputs: VirtualInputs,
     /// Plugged devices and their channels.
     devices: BTreeMap<String, u16>,
-    /// Input frames per output block, per device: more or fewer than the block is a clock that
-    /// runs fast or slow.
-    pace: BTreeMap<String, usize>,
+    /// Per device: how many parts per million its clock runs faster than the output's
+    /// (slower when negative), and the frames of each of its callbacks (the block if none).
+    clock: BTreeMap<String, (i64, usize)>,
+    /// Input frames each device's clock owes but has not delivered yet (less than a callback).
+    due: BTreeMap<String, f64>,
     /// Frames each device has delivered.
     written: BTreeMap<String, u64>,
-    /// Each frame is its index (/ 2^20) instead of the steady levels: for the delay.
-    counter: bool,
+    /// What the inputs carry.
+    signal: Signal,
     /// What was broadcast while it ran, taken as it goes (as a client reads it).
     out: Vec<ServerMessage>,
 }
@@ -139,9 +154,10 @@ impl Rig {
             s,
             inputs,
             devices: BTreeMap::from([(DEVICE.to_owned(), 4)]),
-            pace: BTreeMap::new(),
+            clock: BTreeMap::new(),
+            due: BTreeMap::new(),
             written: BTreeMap::new(),
-            counter: false,
+            signal: Signal::Levels,
             out: Vec::new(),
         };
         rig.settle();
@@ -164,26 +180,37 @@ impl Rig {
         self.settle();
     }
 
-    /// Renders `frames` (whole blocks), each block's input delivered by every open device first.
+    /// Renders `frames` (whole blocks). Before each block every open device delivers the
+    /// callbacks its clock has made by then.
     fn run(&mut self, frames: u64) {
         let until = self.s.rendered() + frames;
         while self.s.rendered() < until {
             for (name, &channels) in &self.devices {
-                let n = self.pace.get(name).copied().unwrap_or(BLOCK as usize);
-                let from = self.written.get(name).copied().unwrap_or(0);
-                let width = usize::from(channels);
-                let block: Vec<f32> = (0..n * width)
-                    .map(|k| {
-                        let (frame, ch) = (k / width, k % width);
-                        if self.counter {
-                            (from + frame as u64) as f32 / (1 << 20) as f32
-                        } else {
-                            level(name, ch)
-                        }
-                    })
-                    .collect();
-                if self.inputs.write(name, &block) {
-                    *self.written.entry(name.clone()).or_default() += n as u64;
+                let (ppm, n) = self.clock.get(name).copied().unwrap_or((0, BLOCK as usize));
+                let due = self.due.entry(name.clone()).or_default();
+                *due += BLOCK as f64 * (1.0 + ppm as f64 / 1e6);
+                while *due >= n as f64 {
+                    *due -= n as f64;
+                    let from = self.written.get(name).copied().unwrap_or(0);
+                    let width = usize::from(channels);
+                    let block: Vec<f32> = (0..n * width)
+                        .map(|k| {
+                            let (frame, ch) = (from + (k / width) as u64, k % width);
+                            match (self.signal, ch) {
+                                (Signal::SineAndCounter(f), 0) => {
+                                    let t = frame as f64 / f64::from(RATE);
+                                    (2.0 * std::f64::consts::PI * f * t).sin() as f32
+                                }
+                                (Signal::SineAndCounter(_), 1) => {
+                                    (frame as f64 / COUNTER_SCALE) as f32
+                                }
+                                _ => level(name, ch),
+                            }
+                        })
+                        .collect();
+                    if self.inputs.write(name, &block) {
+                        *self.written.entry(name.clone()).or_default() += n as u64;
+                    }
                 }
             }
             self.s.step();
@@ -209,8 +236,15 @@ impl Rig {
 
     /// The last `frames` of output channel `ch`.
     fn tail(&self, ch: usize, frames: usize) -> Vec<f32> {
-        let all = self.s.channel(ch);
-        all[all.len().saturating_sub(frames)..].to_vec()
+        let all = self.s.audio();
+        let width = all.len() / usize::try_from(self.s.rendered()).unwrap().max(1);
+        let from = all.len().saturating_sub(frames * width);
+        all[from..]
+            .iter()
+            .skip(ch)
+            .step_by(width)
+            .copied()
+            .collect()
     }
 
     fn edit(&mut self, command: Command) {
@@ -450,8 +484,9 @@ fn stop_panic_and_a_set_duration() {
         .iter()
         .filter(|v| (**v - heard(DEVICE, 2)).abs() < 1e-4)
         .count() as u64;
+    // Less the input's delay at the start (the cushion its tap writes: two blocks here).
     assert!(
-        sounded.abs_diff(SECOND) <= BLOCK,
+        sounded.abs_diff(SECOND - 2 * BLOCK) <= BLOCK,
         "it played its duration: {sounded} frames"
     );
 }
@@ -656,46 +691,29 @@ fn microphone_permission() {
     steady(&r.tail(0, 256), heard(DEVICE, 0), "plays once allowed");
 }
 
-/// Different input and output devices: an input clock faster or slower than the output's for a
-/// long stretch never builds up delay (at most one input buffer and one output buffer, as
-/// QLab 5 bounds it), what is dropped is logged, and a stalled input is silence and a
-/// warning, never a hang of the output.
+/// Different input and output devices: an input clock faster than the output's for a long
+/// stretch never builds up delay (within the input's and output's buffers, as QLab 5 bounds
+/// it), nothing is dropped, and a stalled input is a loss, never a hang of the output.
 #[test]
 fn different_input_and_output_devices() {
-    let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, _| {});
-    r.counter = true;
+    let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
+    r.signal = Signal::SineAndCounter(200.0);
+    r.clock.insert(DEVICE.to_owned(), (300, BLOCK as usize));
     go(&mut r.s);
-    r.run(SECOND / 2);
-    let block = BLOCK;
-    // How far behind its input the output plays now: input frames written less the frame
-    // index output 1 plays (the counter, through the master).
-    // How far behind its input the output plays now: input frames written less the newest
-    // frame index output 1 played in the last block (the counter, through the master; a slow
-    // input leaves the end of a block silent when it runs dry).
-    let delay = |r: &Rig| {
-        let newest = r.tail(0, BLOCK as usize).into_iter().fold(0.0f32, f32::max);
-        let played = f64::from(newest / db_to_gain(MASTER_DB)) * f64::from(1u32 << 20);
-        r.written[DEVICE] as f64 - played
-    };
-    for (pace, what) in [(BLOCK as usize + 3, "fast"), (BLOCK as usize - 3, "slow")] {
-        r.pace.insert(DEVICE.to_owned(), pace);
-        for _ in 0..20 {
-            r.run(2 * SECOND);
-            // The input thread's clock keeps up with the audio (its counts are logged on each
-            // survey).
-            r.inputs.advance(Duration::from_secs(2));
-            r.settle();
-            let d = delay(&r);
-            // One input callback and one output block, and the block being played.
-            assert!(
-                d >= 0.0 && d <= (3 * block + pace as u64) as f64,
-                "{what} input: {d} frames behind"
-            );
-            assert_eq!(r.state(1), CueState::Running);
-        }
+    for _ in 0..10 {
+        r.run(2 * SECOND);
+        // The input thread's clock keeps up with the audio (its counts are logged on each
+        // survey).
+        r.inputs.advance(Duration::from_secs(2));
+        r.settle();
+        let d = delay(&r);
+        assert!(d <= bound(BLOCK as usize), "{d} frames behind");
+        assert_eq!(r.state(1), CueState::Running);
     }
     assert!(
-        r.device_log().iter().any(|l| l.contains("dropped")),
+        !r.device_log()
+            .iter()
+            .any(|l| l.contains("dropped") || l.contains("repeated")),
         "{:?}",
         r.device_log()
     );
@@ -713,6 +731,103 @@ fn different_input_and_output_devices() {
         "{:?}",
         r.device_log()
     );
+}
+
+/// How far behind its input output 2 plays now (the counter on input 2, through the master):
+/// input frames written less the newest frame index played in the last block.
+fn delay(r: &Rig) -> f64 {
+    let newest = r.tail(1, BLOCK as usize).into_iter().fold(0.0f32, f32::max);
+    let played = f64::from(newest / db_to_gain(MASTER_DB)) * COUNTER_SCALE;
+    r.written[DEVICE] as f64 - played
+}
+
+/// The most a Mic cue's output may lag its input with input callbacks of `callback` frames:
+/// two input buffers and two output buffers (the cushion its tap holds, and the callback and
+/// block on their way), and half a block of margin.
+fn bound(callback: usize) -> f64 {
+    (2 * (callback + BLOCK as usize) + BLOCK as usize / 2) as f64
+}
+
+/// The most a Mic cue's average delay may move as the clocks drift: one input buffer and one
+/// output buffer (QLab 5 manual p. 187).
+fn swing(callback: usize) -> f64 {
+    (callback + BLOCK as usize) as f64
+}
+
+/// Asserts `x`, a sine at `freq` Hz played through the master, never steps: no sample moves
+/// from the one before by more than the sine can in a frame (a gap, a dropped or repeated
+/// block would).
+fn smooth(x: &[f32], freq: f64, what: &str) {
+    let g = db_to_gain(MASTER_DB);
+    let most = g * (2.0 * std::f64::consts::PI * freq / f64::from(RATE)) as f32 * 1.02 + 1e-4;
+    for (i, w) in x.windows(2).enumerate() {
+        let step = (w[1] - w[0]).abs();
+        assert!(
+            step <= most,
+            "{what}: a step of {step} at sample {i} (at most {most})"
+        );
+    }
+}
+
+/// Different input and output devices: an input clock 100 or 2000 parts per million faster or
+/// slower than the output's, for minutes, is followed by a resampling that holds the delay
+/// steady: no gap, no dropped or repeated audio, a delay within the input's and output's
+/// buffers that does not grow, and a sine through it with no step (QLab 5 manual p. 187).
+#[test]
+fn different_input_and_output_devices_drift_without_a_click() {
+    for ppm in [100i64, -100, 2000, -2000] {
+        for callback in [BLOCK as usize, 48, 160] {
+            let what = format!("{ppm} ppm, input callbacks of {callback}");
+            let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
+            r.signal = Signal::SineAndCounter(200.0);
+            r.clock.insert(DEVICE.to_owned(), (ppm, callback));
+            go(&mut r.s);
+            r.run(2 * SECOND);
+            let start = r.s.channel(0).len();
+            // Each 2 s: the most it lagged in any block, and how far behind it was on average
+            // (what the drift moves; the lag within a cycle of the two callbacks swings by
+            // a callback and a block whatever the drift).
+            let (mut most, mut means) = (0.0f64, Vec::new());
+            for _ in 0..90 {
+                let mut sum = 0.0;
+                for _ in 0..2 * SECOND / BLOCK {
+                    r.run(BLOCK);
+                    let d = delay(&r);
+                    assert!(d > 0.0, "{what}: ahead of its input");
+                    most = most.max(d);
+                    sum += d;
+                }
+                means.push(sum / (2 * SECOND / BLOCK) as f64);
+            }
+            r.inputs.advance(Duration::from_secs(2));
+            r.settle();
+            assert_eq!(r.state(1), CueState::Running, "{what}");
+            smooth(&r.s.channel(0)[start..], 200.0, &what);
+            // After the first 10 s, while the correction learns the drift.
+            let settled = &means[5..];
+            let high = settled.iter().copied().fold(f64::MIN, f64::max);
+            let low = settled.iter().copied().fold(f64::MAX, f64::min);
+            assert!(
+                most <= bound(callback) && high - low <= swing(callback),
+                "{what}: at most {most}, on average {low}..{high}"
+            );
+            // The last minute is no further behind than the minute before.
+            let (before, last) = (&means[30..60], &means[60..]);
+            let before_most = before.iter().copied().fold(f64::MIN, f64::max);
+            let last_most = last.iter().copied().fold(f64::MIN, f64::max);
+            assert!(
+                last_most <= before_most + BLOCK as f64 / 2.0,
+                "{what}: the delay grows: {before:?} then {last:?}"
+            );
+            assert!(
+                !r.device_log()
+                    .iter()
+                    .any(|l| l.contains("dropped") || l.contains("repeated")),
+                "{what}: {:?}",
+                r.device_log()
+            );
+        }
+    }
 }
 
 /// An input patch edited while the cue plays: the cue moves to the new input at once and plays
@@ -961,7 +1076,11 @@ fn unplugged_input_device_needs_two_missed_lists() {
     r.inputs.fail_surveys(1);
     r.settle();
     r.run(SECOND / 4);
-    assert_eq!(r.state(1), CueState::Running, "a list that failed is no news");
+    assert_eq!(
+        r.state(1),
+        CueState::Running,
+        "a list that failed is no news"
+    );
     steady(&r.tail(0, 256), heard(DEVICE, 0), "plays on");
     // A list now sees it again: the count of misses starts over.
     r.inputs.advance(Duration::from_secs(1));
@@ -1032,5 +1151,143 @@ fn different_input_and_output_devices_with_larger_output_buffers() {
         &out[out.len() - SECOND as usize / 2..],
         heard(DEVICE, 0),
         "no gaps",
+    );
+}
+
+/// A Mic cue paused for a long while and resumed plays its input as it is then, as late as
+/// before it paused: its ring does not keep what came in while it was paused, and nothing is
+/// told as dropped.
+#[test]
+fn a_paused_mic_cue_resumes_with_its_input_as_it_is_then() {
+    let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
+    r.signal = Signal::SineAndCounter(200.0);
+    go(&mut r.s);
+    r.run(SECOND);
+    let before = delay(&r);
+    r.s.transport(TransportAction::Pause { cue: id(1) });
+    r.run(10 * SECOND);
+    assert_eq!(r.state(1), CueState::Paused);
+    r.s.transport(TransportAction::ResumeAll);
+    r.run(SECOND / 2);
+    assert_eq!(r.state(1), CueState::Running);
+    let after = delay(&r);
+    assert!(
+        after <= before + BLOCK as f64,
+        "{before} frames late before the pause, {after} after"
+    );
+    r.inputs.advance(Duration::from_secs(2));
+    r.settle();
+    assert!(
+        !r.device_log().iter().any(|l| l.contains("dropped")),
+        "{:?}",
+        r.device_log()
+    );
+}
+
+/// Different input and output devices: an output device at another rate than the input's
+/// plays the Mic cue resampled to its rate (QLab 5 manual p. 187): at the input's pitch,
+/// smooth, with nothing dropped or repeated.
+#[test]
+fn different_input_and_output_devices_at_different_rates() {
+    use crate::show::device::{DeviceShow, listed, listed_at};
+    const OTHER_RATE: u32 = RATE * 3 / 2;
+    let inputs = VirtualInputs::default();
+    inputs.plug(DEVICE, 1);
+    let mut ws = workspace(vec![mic(1, Some(1), 1, 1)]);
+    ws.input_patches = vec![input_patch(1, DEVICE)];
+    let mut c = openlab_engine::control::ControlConfig::new(RATE, BLOCK);
+    c.seed = 7;
+    c.watch.mode = openlab_engine::control::watch::WatchMode::Manual;
+    let mut machine = openlab_core::MachineSettings::default();
+    machine
+        .set_patch_mapping(
+            ws.id,
+            patch_id(),
+            openlab_core::PatchMapping {
+                device: "Fake 2".into(),
+                channels: vec![0, 1],
+                system: false,
+            },
+        )
+        .unwrap();
+    c.machine = machine;
+    c.mixer_patches = 2;
+    c.inputs = InputConfig::Virtual(inputs.clone());
+    let mut s = DeviceShow::new(
+        ws,
+        vec![
+            listed("fake:1", "Fake 1", 2),
+            listed_at("fake:2", "Fake 2", 2, OTHER_RATE),
+        ],
+        c,
+    );
+    s.wait_output("Fake 2");
+    s.wait_until(|c| c.inputs_settled());
+    s.transport(TransportAction::Start { cue: id(1) });
+    let freq = 200.0;
+    let mut written = 0u64;
+    for _ in 0..(4 * SECOND / BLOCK) {
+        let callback: Vec<f32> = (0..BLOCK)
+            .map(|k| {
+                let t = (written + k) as f64 / f64::from(RATE);
+                (2.0 * std::f64::consts::PI * freq * t).sin() as f32
+            })
+            .collect();
+        assert!(inputs.write(DEVICE, &callback));
+        written += BLOCK;
+        s.step();
+    }
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    let out = s.device_channel("fake:2", 0);
+    let last = &out[out.len() - OTHER_RATE as usize..];
+    // The input's pitch: 200 Hz is 400 zero crossings a second.
+    let crossings = last
+        .windows(2)
+        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+        .count();
+    assert!(crossings.abs_diff(400) <= 2, "{crossings} crossings");
+    let g = db_to_gain(MASTER_DB);
+    let most = g * (2.0 * std::f64::consts::PI * freq / f64::from(OTHER_RATE)) as f32 * 1.02;
+    for w in last.windows(2) {
+        assert!(
+            (w[1] - w[0]).abs() <= most + 1e-4,
+            "a step of {}",
+            (w[1] - w[0]).abs()
+        );
+    }
+    assert!(last.iter().fold(0.0f32, |a, v| a.max(*v)) > g * 0.99);
+    // The input's counts are logged as the input thread surveys its devices.
+    inputs.advance(Duration::from_secs(2));
+    s.wait_until(|c| c.inputs_settled());
+    s.step();
+    let log: Vec<String> = s
+        .control()
+        .show_log()
+        .tail(500)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    assert!(!log.iter().any(|l| l.contains("dropped")), "{log:?}");
+}
+
+/// Different input and output devices: an input that delivers nothing for a moment leaves its
+/// Mic cue silent for that moment; that is no slow disk (the disk-health warning stays down).
+#[test]
+fn a_starved_input_is_not_a_slow_disk() {
+    let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, _| {});
+    go(&mut r.s);
+    r.run(SECOND / 2);
+    let channels = r.devices.remove(DEVICE).unwrap();
+    r.run(SECOND / 2);
+    r.devices.insert(DEVICE.to_owned(), channels);
+    r.run(2 * SECOND);
+    assert_eq!(r.state(1), CueState::Running);
+    steady(&r.tail(0, 256), heard(DEVICE, 0), "plays again");
+    let log = r.s.control().show_log().tail(500);
+    assert!(
+        !log.iter()
+            .any(|e| e.message.contains("disk reads are falling behind")),
+        "{:?}",
+        log.iter().map(|e| &e.message).collect::<Vec<_>>()
     );
 }

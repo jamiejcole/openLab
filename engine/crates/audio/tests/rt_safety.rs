@@ -1051,7 +1051,8 @@ fn shaped_ramps_follow_their_curve_without_allocating_and_a_fifth_curve_is_count
 fn no_allocation_on_the_live_input_path() {
     let (mut host, taps) = openlab_audio::InputHost::new(2);
     let (mut ctl, mut r) = setup(config(2));
-    let rx = taps.tap(0, 2, 256, 1024).unwrap();
+    taps.set_block(256);
+    let rx = taps.tap(0, 2, 1.0).unwrap();
     let mut v = voice(&ctl, 1, rx, 2);
     v.play_frames = None;
     send_start(&mut ctl, 0, v);
