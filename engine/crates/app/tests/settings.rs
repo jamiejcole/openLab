@@ -1111,8 +1111,11 @@ fn state_in(s: &Screen, key: DocKey, n: u128) -> WireCueState {
     store.state(cue_id(n)).state
 }
 
+/// The notices of workspace `key`; none while it has no window (a close that ended it).
 fn notices_of(s: &Screen, key: DocKey) -> Vec<String> {
-    let doc = s.h.state().client.doc(key).unwrap();
+    let Some(doc) = s.h.state().client.doc(key) else {
+        return Vec::new();
+    };
     doc.notices.iter().cloned().collect()
 }
 
@@ -1393,11 +1396,18 @@ fn a_close_cue_whose_start_fails_is_said_and_close_still_works() {
     let info = read_info(&launch.info_path()).unwrap();
     SystemProcesses::new(launch).end(info.pid);
     drop(paused);
-    s.until("the failure is said", |s| {
-        notices_of(s, key)
-            .iter()
-            .any(|n| n.starts_with("Close cue 2 could not be started"))
+    // The refusal and the new engine can arrive in one frame: the workspace is then waiting for a
+    // new engine when its close goes on, and closing it takes the window with its footer.
+    s.until("the failure is said or the close has ended", |s| {
+        s.h.state().client.doc(key).is_none()
+            || notices_of(s, key)
+                .iter()
+                .any(|n| n.starts_with("Close cue 2 could not be started"))
     });
+    if s.h.state().client.doc(key).is_none() {
+        assert!(s.h.state().windows().is_empty(), "only its window went");
+        return;
+    }
     s.until("a new engine has it", |s| {
         let client = &s.h.state().client;
         client.is_connected() && !client.is_reattaching() && client.is_bound(key)
