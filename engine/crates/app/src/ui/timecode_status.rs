@@ -5,8 +5,10 @@
 //! state mark (running; freewheeling as a disc coloured by what happens at its end, emptying as
 //! the time runs out; waiting; a problem), its source and the code it reads; Outgoing lists the
 //! running Timecode cues and the code each sends. Each section's Show opens a large monitor of
-//! its stream that started last. Float keeps the window over the others. GO and the hotkeys do
-//! nothing in it; Esc is the panic, as in every window.
+//! its stream that started last. Float keeps the window over the others. Neither window keeps
+//! the keys from the workspace: on the Mac they never become key, so GO, the key map and the
+//! hotkeys pressed with one in front act on the workspace window last in front; Esc is the panic,
+//! as in every window.
 
 use std::collections::HashMap;
 
@@ -20,8 +22,9 @@ use openlab_core::{CueId, TimecodeStop};
 use super::controls::{self as ctl, Size};
 use super::theme::Look;
 use super::tool_window::{self, Frames, Tool, Which};
+use super::keys::{self, Press};
 use super::window::{Do, View};
-use crate::client::DocKey;
+use crate::client::{Doc, DocKey};
 use crate::strings::timecode as words;
 use crate::timecode::{Incoming, Outgoing};
 
@@ -54,6 +57,10 @@ pub struct Shared {
     pub monitor: Option<Section>,
     frames: Frames,
     front: bool,
+    /// The workspace keys pressed in either window this frame, for the workspace last in front.
+    pub keys: Vec<Press>,
+    /// Either window is in front: a hotkey held there is let go when its key comes up there.
+    pub has_keys: bool,
     /// When each Timecode cue now sending was first seen sending, in the order the lists'
     /// streams share, so the monitor shows the one that started last.
     outgoing_since: HashMap<(DocKey, CueId), u64>,
@@ -128,7 +135,40 @@ const FLOAT_STRIP: f32 = 24.0;
 /// AppKit's `systemGray`.
 const SYSTEM_GREY: Color32 = Color32::from_rgb(142, 142, 147);
 
-pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, rows: &Rows) {
+/// The workspace's keys pressed in this window, when it is a window of its own and in front:
+/// taken as the workspace window takes its own, so they act there as if pressed in it.
+fn take_keys(ui: &Ui, keys_for: Option<&Doc>, taken: &mut Vec<Press>, has_keys: &mut bool) {
+    let Some(doc) = keys_for else {
+        return;
+    };
+    if ui.ctx().embed_viewports() || !ui.input(|i| i.viewport().focused).unwrap_or(false) {
+        return;
+    }
+    *has_keys = true;
+    let place = keys::Place {
+        typing: ui.ctx().text_edit_focused(),
+        list: true,
+        question: false,
+        sheet: false,
+        recording: false,
+        page_takes_new: false,
+    };
+    taken.extend(tool_window::workspace_keys(ui.ctx(), doc, place));
+}
+
+/// Draws the window and its monitor; `keys_for` is the workspace last in front, whose keys a
+/// press in either window gives (`Shared::keys`).
+pub(super) fn window(
+    ctx: &Context,
+    view: &mut View<'_>,
+    shared: &mut Shared,
+    rows: &Rows,
+    keys_for: Option<&Doc>,
+) {
+    shared.keys.clear();
+    shared.has_keys = false;
+    let mut taken = Vec::new();
+    let mut has_keys = false;
     if shared.live() {
         // Freewheel discs count down and codes run: drawn again while it shows.
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -148,6 +188,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, ro
             view.win.below_go,
             &mut open,
             |ui| {
+                take_keys(ui, keys_for, &mut taken, &mut has_keys);
                 let whole = super::settings::inside(ui);
                 show = contents(ui, view, whole, rows, &mut float);
                 // The level is the system's: asked for again when the box changes.
@@ -192,6 +233,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, ro
             view.win.below_go,
             &mut open,
             |ui| {
+                take_keys(ui, keys_for, &mut taken, &mut has_keys);
                 let whole = super::settings::inside(ui);
                 monitor(ui, whole, &title, &code);
             },
@@ -203,6 +245,8 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared, ro
             shared.monitor = None;
         }
     }
+    shared.keys = taken;
+    shared.has_keys = has_keys;
 }
 
 /// The two sections, one over the other with a line between; the section whose Show was clicked.
@@ -542,4 +586,55 @@ fn monitor(ui: &mut Ui, whole: Rect, title: &str, code: &str) {
     painter.galley(at, galley, Color32::WHITE);
     let response = ui.interact(rect, ui.scope_id().with("timecode monitor"), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, code));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tool_window::tests::{drawn, key};
+    use egui::{Key, Modifiers};
+
+    /// The keys pressed in the status window, or in its monitor, with either in front of its
+    /// own: GO and a cue's hotkey, for the workspace last in front.
+    fn pressed_in(shared: &mut Shared, keys_for: bool) -> Vec<Press> {
+        let events = vec![
+            key(Key::Space, Modifiers::NONE),
+            key(Key::F5, Modifiers::NONE),
+        ];
+        let rows = Rows::default();
+        drawn(
+            events,
+            |_| {},
+            |ui, view| {
+                let doc = view.doc;
+                window(ui.ctx(), view, shared, &rows, keys_for.then_some(doc));
+            },
+        );
+        std::mem::take(&mut shared.keys)
+    }
+
+    /// The operator opens the status window (or Show's monitor) mid-show and presses Space: the
+    /// GO reaches the workspace, as on the Mac, where neither window becomes key.
+    #[test]
+    fn go_and_the_hotkeys_pressed_in_the_status_window_or_its_monitor_reach_the_workspace() {
+        let f5 = keys::hotkey(Key::F5, Modifiers::NONE).unwrap();
+        let want = vec![Press::GoKey, Press::HotkeyDown(f5)];
+        let mut shared = Shared {
+            open: true,
+            ..Shared::default()
+        };
+        assert_eq!(pressed_in(&mut shared, true), want, "the status window");
+        assert!(shared.has_keys);
+        let mut shared = Shared {
+            monitor: Some(Section::Incoming),
+            ..Shared::default()
+        };
+        assert_eq!(pressed_in(&mut shared, true), want, "the monitor");
+        // No workspace to give them to: nothing is taken.
+        let mut shared = Shared {
+            open: true,
+            ..Shared::default()
+        };
+        assert!(pressed_in(&mut shared, false).is_empty());
+    }
 }

@@ -1781,6 +1781,7 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::LAUNCHER,
                 m::STATUS,
                 m::OVERRIDES,
+                m::TIMECODE_STATUS,
                 m::BRING_ALL,
             ],
         ),

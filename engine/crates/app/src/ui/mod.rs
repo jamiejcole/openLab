@@ -141,6 +141,9 @@ pub struct App {
     pub preferences: preferences::Shared,
     /// The Timecode Status window and its monitor, one for the app.
     pub timecode_status: timecode_status::Shared,
+    /// The workspace whose window (or a list or inspector window of it) was last in front: the
+    /// keys pressed in the Timecode Status window or its monitor are its.
+    keys_front: Option<DocKey>,
     /// The launch choice has been carried out, once an engine answered.
     launched: bool,
     /// Saved workspaces the launch is reopening, and why those that could not be were not.
@@ -197,6 +200,7 @@ impl App {
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
             timecode_status: timecode_status::Shared::default(),
+            keys_front: None,
             launched: false,
             restoring: Vec::new(),
             not_restored: Vec::new(),
@@ -618,6 +622,9 @@ impl App {
             .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0));
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
+        if focused {
+            self.keys_front = Some(key);
+        }
         self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
@@ -672,6 +679,10 @@ impl App {
         // The Timecode Status window lists every workspace's lists: drawn with the first window.
         let timecode_rows =
             (first == Some(key) && self.timecode_status.live()).then(|| self.timecode_rows());
+        // A workspace closed since it was in front gives its keys back to the first.
+        let keys_front = (self.keys_front)
+            .filter(|k| self.client.doc(*k).is_some())
+            .or(first);
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
             window.asking = question;
             window.tool_has_keys = false;
@@ -693,7 +704,8 @@ impl App {
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
             if let Some(rows) = &timecode_rows {
-                timecode_status::window(&ctx, &mut view, &mut self.timecode_status, rows);
+                let keys_for = keys_front.and_then(|k| self.client.doc(k));
+                timecode_status::window(&ctx, &mut view, &mut self.timecode_status, rows, keys_for);
             }
             take_dropped(&ctx, &mut view);
             let title = window::title(doc, view.win);
@@ -705,6 +717,20 @@ impl App {
         // A list window or the inspector's in front has this workspace's keys: a hotkey held
         // there is let go when its key comes up there.
         self.held.window(tool_has_keys);
+        if tool_has_keys {
+            self.keys_front = Some(key);
+        }
+        // The keys pressed in the Timecode Status window or its monitor (drawn with the first
+        // window) act on the workspace last in front, as on the Mac, where neither becomes key.
+        if timecode_rows.is_some() {
+            let presses = std::mem::take(&mut self.timecode_status.keys);
+            self.held.window(self.timecode_status.has_keys);
+            if let Some(front) = keys_front {
+                for press in presses {
+                    self.press(&ctx, front, press);
+                }
+            }
+        }
         if hosts_preferences {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
