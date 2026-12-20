@@ -346,3 +346,700 @@ fn flow_5_a_show_file_keeps_every_setting_and_repairs_bad_frames_with_warnings()
     let text = show_text(&ws).replace("fps_24_975", "fps_99");
     assert!(load_show(&text).is_err());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Following incoming timecode (TRG-04, CUE-09): triggers, list settings, the follower.
+
+fn tc_trigger(h: u8, m: u8, s: u8, f: u8) -> TimecodeTrigger {
+    TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::Timecode,
+        hours: h,
+        minutes: m,
+        seconds: s,
+        fraction: f,
+    }
+}
+
+fn with_trigger(n: u128, t: TimecodeTrigger) -> Cue {
+    let mut c = memo(n);
+    c.triggers.timecode = t;
+    c
+}
+
+fn synced() -> TimecodeSync {
+    TimecodeSync {
+        sync: true,
+        kind: TimecodeKind::Ltc,
+        input_patch: Some(input_id(1)),
+        ..TimecodeSync::default()
+    }
+}
+
+#[test]
+fn a_timecode_trigger_fires_on_its_label_at_the_list_format_or_on_real_time() {
+    let t = tc_trigger(1, 0, 8, 12);
+    assert_eq!(t.frame(TimecodeFormat::Fps30Nd), 108_000 + 8 * 30 + 12);
+    assert_eq!(t.frame(TimecodeFormat::Fps25), 90_000 + 8 * 25 + 12);
+    // Frames past a slower format's last are its last; a label drop-frame skips is the next.
+    assert_eq!(tc_trigger(0, 0, 0, 29).frame(TimecodeFormat::Fps24), 23);
+    let df = TimecodeFormat::Fps30Df;
+    assert_eq!(
+        tc_trigger(0, 1, 0, 0).frame(df),
+        TimecodeRate::Fps30Df.parse("0:01:00;02").unwrap()
+    );
+    // Real time: the first frame at or after the time, at the format's real speed.
+    let real = TimecodeTrigger {
+        format: TriggerTimeFormat::RealTime,
+        fraction: 50,
+        ..tc_trigger(0, 0, 1, 0)
+    };
+    assert_eq!(real.frame(TimecodeFormat::Fps25), 38);
+    assert_eq!(real.frame(TimecodeFormat::Fps30Nd), 45);
+    assert_eq!(real.frame(df), 45);
+}
+
+#[test]
+fn set_a_timecode_trigger_on_a_cue() {
+    // A new cue's trigger is off at 0:00:00:00 and is left out of the file.
+    let mut ws = workspace(vec![memo(1)]);
+    assert!(ws.find_cue(cue_id(1)).unwrap().triggers.timecode.is_default());
+    assert!(!save_show(&ws).unwrap().contains("\"timecode\""));
+    let mut h = History::new();
+    let mut triggers = ws.find_cue(cue_id(1)).unwrap().triggers.clone();
+    triggers.timecode = tc_trigger(1, 0, 10, 0);
+    let before = ws.clone();
+    assert!(
+        h.execute(
+            &mut ws,
+            set(
+                1,
+                CueProperty::Triggers {
+                    value: triggers.clone()
+                }
+            )
+        )
+        .unwrap()
+    );
+    let after = ws.clone();
+    // Out of range on any field is refused and the old value stays.
+    for bad in [
+        tc_trigger(24, 0, 0, 0),
+        tc_trigger(0, 60, 0, 0),
+        tc_trigger(0, 0, 60, 0),
+        tc_trigger(0, 0, 0, 30),
+        TimecodeTrigger {
+            format: TriggerTimeFormat::RealTime,
+            fraction: 100,
+            ..tc_trigger(0, 0, 0, 0)
+        },
+    ] {
+        let mut t = triggers.clone();
+        t.timecode = bad;
+        assert!(h.execute(&mut ws, set(1, CueProperty::Triggers { value: t })).is_err());
+        assert_eq!(ws, after);
+    }
+    // Undo and redo.
+    h.undo(&mut ws).unwrap();
+    assert_eq!(ws, before);
+    h.redo(&mut ws).unwrap();
+    assert_eq!(ws, after);
+    // Saved and reopened.
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.workspace, ws);
+    // A pasted copy keeps it, as every other trigger: only a new cue starts with it off.
+    // A hand-edited file out of range loads with the trigger off and a warning.
+    let text = save_show(&ws).unwrap().replace("\"hours\": 1", "\"hours\": 99");
+    let loaded = load_show(&text).unwrap();
+    let t = loaded.workspace.find_cue(cue_id(1)).unwrap().triggers.timecode;
+    assert!(!t.enabled);
+    assert_eq!(t.hours, 23);
+    assert!(loaded.warnings.iter().any(|w| w.kind
+        == IssueKind::InvalidValue {
+            field: "triggers.timecode"
+        }));
+}
+
+#[test]
+fn turn_on_sync_for_a_cue_list() {
+    let mut ws = workspace(vec![memo(1)]);
+    let mut h = History::new();
+    let before = ws.clone();
+    let set_tc = |timecode: TimecodeSync| Command::SetCueListTimecode {
+        id: list_id(1),
+        timecode,
+    };
+    // A new list does not follow; its file leaves the settings out.
+    assert!(ws.cue_lists[0].timecode.is_default());
+    assert!(!ws.cue_lists[0].timecode.follows());
+    let tc = synced();
+    assert!(h.execute(&mut ws, set_tc(tc.clone())).unwrap());
+    assert!(ws.cue_lists[0].timecode.follows());
+    // Synced with no source does not follow.
+    let none = TimecodeSync {
+        input_patch: None,
+        ..tc.clone()
+    };
+    assert!(!none.follows());
+    let after = ws.clone();
+    // Values load would put right are refused.
+    for bad in [
+        TimecodeSync {
+            channel: 0,
+            ..tc.clone()
+        },
+        TimecodeSync {
+            channel: 65,
+            ..tc.clone()
+        },
+        TimecodeSync {
+            freewheel: 2.5,
+            ..tc.clone()
+        },
+        TimecodeSync {
+            freewheel: f64::NAN,
+            ..tc.clone()
+        },
+        TimecodeSync {
+            lookback: -1.0,
+            ..tc.clone()
+        },
+        TimecodeSync {
+            midi_device: Some(String::new()),
+            ..tc.clone()
+        },
+    ] {
+        assert!(h.execute(&mut ws, set_tc(bad)).is_err());
+        assert_eq!(ws, after);
+    }
+    // The same value again is no edit.
+    assert!(!h.execute(&mut ws, set_tc(tc.clone())).unwrap());
+    // Two edits of one list coalesce into one step.
+    let key = Some("drag");
+    h.execute_coalescing(&mut ws, set_tc(TimecodeSync { freewheel: 1.0, ..tc.clone() }), key)
+        .unwrap();
+    h.execute_coalescing(&mut ws, set_tc(TimecodeSync { freewheel: 2.0, ..tc.clone() }), key)
+        .unwrap();
+    h.undo(&mut ws).unwrap();
+    assert_eq!(ws, after);
+    h.undo(&mut ws).unwrap();
+    assert_eq!(ws, before);
+    h.redo(&mut ws).unwrap();
+    assert_eq!(ws, after);
+    // The model change names the list, carrying the settings.
+    let fp = set_tc(tc.clone()).footprint();
+    let (upserts, _) = model_changes(&ws, &fp);
+    assert!(upserts.iter().any(|u| matches!(u,
+        protocol::Upsert::CueList { timecode, .. } if *timecode == tc)));
+    // Saved and reopened.
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.workspace, ws);
+    // A hand-edited file out of range is put right with a warning per field.
+    let mut bad = ws.clone();
+    bad.cue_lists[0].timecode.channel = 900;
+    bad.cue_lists[0].timecode.freewheel = 9.0;
+    let loaded = load_show(&show_text(&bad)).unwrap();
+    assert_eq!(loaded.workspace, ws.clone().tap_freewheel(2.0, 64));
+    for field in ["timecode.channel", "timecode.freewheel"] {
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.kind == IssueKind::InvalidValue { field }),
+            "{field}"
+        );
+    }
+    // An unknown format or choice is not a show this version reads.
+    let text = save_show(&ws).unwrap().replace("\"ltc\"", "\"vitc\"");
+    assert!(load_show(&text).is_err());
+}
+
+trait TapFreewheel {
+    fn tap_freewheel(self, freewheel: f64, channel: u16) -> Self;
+}
+
+impl TapFreewheel for Workspace {
+    fn tap_freewheel(mut self, freewheel: f64, channel: u16) -> Self {
+        self.cue_lists[0].timecode.freewheel = freewheel;
+        self.cue_lists[0].timecode.channel = channel;
+        self
+    }
+}
+
+#[test]
+fn removing_a_synced_list_and_undoing_puts_its_settings_back() {
+    let mut ws = workspace(vec![memo(1)]);
+    let mut h = History::new();
+    h.execute(
+        &mut ws,
+        Command::AddCueList {
+            index: 1,
+            id: list_id(2),
+            name: "Two".into(),
+        },
+    )
+    .unwrap();
+    h.execute(
+        &mut ws,
+        Command::SetCueListTimecode {
+            id: list_id(2),
+            timecode: synced(),
+        },
+    )
+    .unwrap();
+    let synced_ws = ws.clone();
+    h.execute(&mut ws, Command::RemoveCueList { id: list_id(2) })
+        .unwrap();
+    h.undo(&mut ws).unwrap();
+    assert_eq!(ws, synced_ws);
+}
+
+// The follower, on readings of a 30 fps stream at 48 kHz.
+
+const SR: u32 = 48_000;
+const SPF: f64 = 1600.0;
+
+#[derive(Default)]
+struct Cues {
+    spans: std::collections::BTreeMap<CueId, f64>,
+    active: std::collections::BTreeSet<CueId>,
+    paused: std::collections::BTreeSet<CueId>,
+}
+
+impl FollowCues for Cues {
+    fn span(&self, cue: CueId) -> Option<f64> {
+        self.spans.get(&cue).copied()
+    }
+    fn active(&self, cue: CueId) -> bool {
+        self.active.contains(&cue)
+    }
+    fn paused(&self, cue: CueId) -> bool {
+        self.paused.contains(&cue)
+    }
+}
+
+/// A list synced at 30 non-drop with memos 1, 2, 3 at 1:00:00:00, 1:00:10:00, 1:00:20:00.
+fn three() -> CueList {
+    let mut ws = workspace(vec![
+        with_trigger(1, tc_trigger(1, 0, 0, 0)),
+        with_trigger(2, tc_trigger(1, 0, 10, 0)),
+        with_trigger(3, tc_trigger(1, 0, 20, 0)),
+    ]);
+    ws.cue_lists[0].timecode = synced();
+    ws.cue_lists.remove(0)
+}
+
+fn f30(label: &str) -> u32 {
+    TimecodeRate::Fps30Nd.parse(label).unwrap()
+}
+
+/// Feeds frames `from..to` one a step (frame `k` at sample `(k - origin) * SPF`), and returns
+/// each step's actions with the frame read.
+fn run(
+    fol: &mut TimecodeFollower,
+    list: &CueList,
+    cues: &Cues,
+    origin: u32,
+    from: u32,
+    to: u32,
+) -> Vec<(u32, FollowAction)> {
+    let mut out = Vec::new();
+    for k in from..to {
+        let at = (f64::from(k - origin) * SPF) as SampleTime;
+        let r = TimecodeReading {
+            frame: k,
+            at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: false,
+        };
+        for a in fol.step(list, &[r], at, SR, cues) {
+            out.push((k, a));
+        }
+    }
+    out
+}
+
+fn quiet(fol: &mut TimecodeFollower, list: &CueList, cues: &Cues, at: SampleTime) -> Vec<FollowAction> {
+    fol.step(list, &[], at, SR, cues)
+}
+
+#[test]
+fn a_locked_list_starts_each_cue_on_its_frame_once() {
+    let list = three();
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let origin = f30("0:59:58:00");
+    let got = run(&mut fol, &list, &cues, origin, origin, f30("1:00:25:00"));
+    // Locked after five frames, before the first trigger: each cue starts on its frame from
+    // its top, once.
+    assert_eq!(
+        got,
+        vec![
+            (f30("1:00:00:00"), FollowAction::Start { cue: cue_id(1), offset: 0.0 }),
+            (f30("1:00:10:00"), FollowAction::Start { cue: cue_id(2), offset: 0.0 }),
+            (f30("1:00:20:00"), FollowAction::Start { cue: cue_id(3), offset: 0.0 }),
+        ]
+    );
+    assert_eq!(fol.state(), FollowState::Running);
+    assert!(!fol.mismatch(TimecodeFormat::Fps30Nd));
+    assert!(fol.mismatch(TimecodeFormat::Fps25));
+    // Between readings the clock runs on the audio clock, and a step late by a fraction of a
+    // frame starts a cue that much in.
+    let mut fol = TimecodeFollower::new(false);
+    run(&mut fol, &list, &cues, origin, origin, f30("0:59:59:29"));
+    let at = (f64::from(f30("1:00:00:00") - origin) * SPF) as SampleTime + 480;
+    let got = quiet(&mut fol, &list, &cues, at);
+    assert_eq!(got.len(), 1);
+    let FollowAction::Start { offset, .. } = got[0] else { panic!() };
+    assert!((offset - 0.01).abs() < 1e-6, "{offset}");
+}
+
+#[test]
+fn start_in_the_middle_follows_each_on_start_choice() {
+    let cases = [
+        (TimecodeStart::DoNotStart, vec![]),
+        (TimecodeStart::AllEarlier, vec![1, 2]),
+        (TimecodeStart::RecentMinute, vec![1, 2]),
+        (TimecodeStart::RecentHour, vec![1, 2]),
+        (TimecodeStart::Lookback, vec![2]),
+    ];
+    for (choice, want) in cases {
+        let mut list = three();
+        list.timecode.on_start = choice;
+        list.timecode.lookback = 6.0;
+        // Memos: their runs end at once.
+        let mut cues = Cues::default();
+        for n in 1..=3 {
+            cues.spans.insert(cue_id(n), 0.0);
+        }
+        let mut fol = TimecodeFollower::new(false);
+        let at = f30("1:00:15:00");
+        let got = run(&mut fol, &list, &cues, at, at, at + 6);
+        let started: Vec<u128> = got
+            .iter()
+            .map(|(_, a)| match a {
+                FollowAction::Start { cue, .. } => cue.0.as_u128(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(started, want, "{choice:?}");
+        // Each started where it would be by now: 15 s and 5 s in.
+        for (_, a) in got {
+            let FollowAction::Start { cue, offset } = a else { unreachable!() };
+            let want = if cue == cue_id(1) { 15.0 } else { 5.0 } + 4.0 / 30.0;
+            assert!((offset - want).abs() < 1e-6, "{choice:?} {offset}");
+        }
+    }
+    // Do not start: a cue whose run would still be going starts in its middle; one that would
+    // have ended does not, under any choice.
+    let mut list = three();
+    list.timecode.on_start = TimecodeStart::DoNotStart;
+    let mut cues = Cues::default();
+    cues.spans.insert(cue_id(1), 30.0);
+    cues.spans.insert(cue_id(2), 1.0);
+    // Cue 3 lies ahead.
+    let mut fol = TimecodeFollower::new(false);
+    let at = f30("1:00:15:00");
+    let got = run(&mut fol, &list, &cues, at, at, at + 6);
+    assert_eq!(got.len(), 1);
+    assert!(matches!(got[0].1, FollowAction::Start { cue, .. } if cue == cue_id(1)));
+    // A new list starts all earlier cues.
+    assert_eq!(TimecodeSync::default().on_start, TimecodeStart::AllEarlier);
+}
+
+#[test]
+fn timecode_jumps_and_runs_backward() {
+    let list = three();
+    let cues = Cues::default();
+    let origin = f30("0:59:59:00");
+    let mut fol = TimecodeFollower::new(false);
+    let mut steps = Vec::new();
+    let mut at = 0u64;
+    let push = |fol: &mut TimecodeFollower, frame: u32, at: &mut u64| {
+        let r = TimecodeReading {
+            frame,
+            at: *at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: false,
+        };
+        let out = fol.step(&list, &[r], *at, SR, &cues);
+        *at += SPF as u64;
+        out
+    };
+    for k in origin..f30("1:00:01:00") {
+        steps.extend(push(&mut fol, k, &mut at));
+    }
+    assert_eq!(steps.len(), 1);
+    steps.clear();
+    for k in f30("1:00:12:00")..f30("1:00:12:05") {
+        steps.extend(push(&mut fol, k, &mut at));
+    }
+    // One reading off the clock is not followed; the second is a jump.
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    let FollowAction::Start { cue, offset } = steps[0] else { panic!() };
+    assert_eq!(cue, cue_id(2));
+    assert!((offset - (2.0 + 1.0 / 30.0)).abs() < 1e-6, "{offset}");
+    steps.clear();
+    // Back before cue 2 (which played): nothing stops, and cue 2 starts again when the time
+    // reaches it; cue 1, before the new time, does not.
+    for k in f30("1:00:05:00")..f30("1:00:10:05") {
+        steps.extend(push(&mut fol, k, &mut at));
+    }
+    assert_eq!(
+        steps,
+        vec![FollowAction::Start { cue: cue_id(2), offset: 0.0 }],
+    );
+    // A frame read twice, or a reading a frame behind, is no pass back through a trigger.
+    steps.clear();
+    for k in [f30("1:00:10:05"), f30("1:00:10:04"), f30("1:00:10:05")] {
+        steps.extend(push(&mut fol, k, &mut at));
+    }
+    assert!(steps.is_empty(), "{steps:?}");
+}
+
+#[test]
+fn timecode_stops_freewheel_and_on_stop() {
+    for (choice, freewheel) in [
+        (TimecodeStop::Pause, 0.25),
+        (TimecodeStop::Stop, 0.25),
+        (TimecodeStop::Nothing, 0.25),
+        (TimecodeStop::Pause, 0.0),
+    ] {
+        let mut list = three();
+        list.timecode.on_stop = choice;
+        list.timecode.freewheel = freewheel;
+        let mut cues = Cues::default();
+        cues.active.insert(cue_id(1));
+        let mut fol = TimecodeFollower::new(false);
+        let origin = f30("0:59:59:00");
+        let end = f30("1:00:02:00");
+        run(&mut fol, &list, &cues, origin, origin, end);
+        let last = (f64::from(end - 1 - origin) * SPF) as u64;
+        // Within three frames of the last reading nothing changes; after, it freewheels.
+        assert!(quiet(&mut fol, &list, &cues, last + 3 * 1600).is_empty());
+        assert_eq!(fol.state(), FollowState::Running);
+        let lost = last + 3 * 1600 + 1;
+        let got = quiet(&mut fol, &list, &cues, lost);
+        if freewheel == 0.0 {
+            assert_eq!(got, vec![FollowAction::Pause { cue: cue_id(1) }]);
+            assert_eq!(fol.state(), FollowState::Waiting);
+            continue;
+        }
+        assert!(got.is_empty());
+        let until = last + 3 * 1600 + 12_000;
+        assert_eq!(fol.state(), FollowState::Freewheel { until });
+        assert!(quiet(&mut fol, &list, &cues, until - 1).is_empty());
+        let got = quiet(&mut fol, &list, &cues, until);
+        let want = match choice {
+            TimecodeStop::Pause => vec![FollowAction::Pause { cue: cue_id(1) }],
+            TimecodeStop::Stop => vec![FollowAction::Stop { cue: cue_id(1) }],
+            TimecodeStop::Nothing => vec![],
+        };
+        assert_eq!(got, want, "{choice:?}");
+        assert_eq!(fol.state(), FollowState::Waiting);
+        assert_eq!(fol.position(until), None);
+    }
+    // Code that returns inside the freewheel time changes nothing.
+    let list = three();
+    let mut cues = Cues::default();
+    cues.active.insert(cue_id(1));
+    let mut fol = TimecodeFollower::new(false);
+    let origin = f30("0:59:59:00");
+    run(&mut fol, &list, &cues, origin, origin, f30("1:00:01:00"));
+    let gap_from = f30("1:00:01:00");
+    let back = f30("1:00:01:06");
+    assert!(quiet(&mut fol, &list, &cues, (f64::from(gap_from + 4 - origin) * SPF) as u64).is_empty());
+    assert!(matches!(fol.state(), FollowState::Freewheel { .. }));
+    assert!(run(&mut fol, &list, &cues, origin, back, back + 2).is_empty());
+    assert_eq!(fol.state(), FollowState::Running);
+}
+
+#[test]
+fn timecode_returns_after_a_stop() {
+    let list = three();
+    let mut cues = Cues::default();
+    let origin = f30("0:59:59:00");
+    let stop_at = f30("1:00:05:00");
+    let pause = |cues: &mut Cues| {
+        let mut fol = TimecodeFollower::new(false);
+        run(&mut fol, &list, cues, origin, origin, stop_at);
+        cues.active.insert(cue_id(1));
+        let last = (f64::from(stop_at - 1 - origin) * SPF) as u64;
+        let got = quiet(&mut fol, &list, cues, last + 3 * 1600 + 12_000);
+        assert_eq!(got, vec![FollowAction::Pause { cue: cue_id(1) }]);
+        cues.paused.insert(cue_id(1));
+        fol
+    };
+    // The same time: the paused cue resumes, nothing restarts.
+    let mut fol = pause(&mut cues);
+    let stood = fol_stood(stop_at);
+    let got = run(&mut fol, &list, &cues, origin, stood - 4, stood + 1);
+    assert_eq!(got, vec![(stood, FollowAction::Resume { cue: cue_id(1) })]);
+    // A different time: it is stopped, and the on-start choice starts it from there.
+    cues.paused.clear();
+    let mut fol = pause(&mut cues);
+    let elsewhere = f30("1:00:08:00");
+    let got = run(&mut fol, &list, &cues, origin, elsewhere, elsewhere + 5);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].1, FollowAction::Stop { cue: cue_id(1) });
+    let FollowAction::Start { cue, offset } = got[1].1 else { panic!() };
+    assert_eq!(cue, cue_id(1));
+    assert!((offset - (8.0 + 4.0 / 30.0)).abs() < 1e-6);
+    // Stopped by the code (not paused): nothing resumes; the on-start choice alone decides.
+    let mut list_stop = three();
+    list_stop.timecode.on_stop = TimecodeStop::Stop;
+    let mut cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    run(&mut fol, &list_stop, &cues, origin, origin, stop_at);
+    cues.active.insert(cue_id(1));
+    let last = (f64::from(stop_at - 1 - origin) * SPF) as u64;
+    let got = quiet(&mut fol, &list_stop, &cues, last + 3 * 1600 + 12_000);
+    assert_eq!(got, vec![FollowAction::Stop { cue: cue_id(1) }]);
+    cues.active.clear();
+    let got = run(&mut fol, &list_stop, &cues, origin, stood - 4, stood + 1);
+    assert!(got.iter().all(|(_, a)| !matches!(a, FollowAction::Resume { .. })));
+}
+
+/// The frame a cue paused at the end of a 0.25 s freewheel after code stopping at `stop`
+/// stood at: three frames to notice and 7.5 frames of freewheel past the last read.
+fn fol_stood(stop: u32) -> u32 {
+    stop - 1 + 3 + 8
+}
+
+#[test]
+fn an_edit_while_following_counts_from_the_next_start() {
+    let mut list = three();
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let origin = f30("0:59:59:00");
+    run(&mut fol, &list, &cues, origin, origin, f30("1:00:01:00"));
+    // Cue 2's trigger moved to 1:00:02:00 while code runs: it fires where it stood when the
+    // code locked. A cue deleted meanwhile never fires.
+    list.cues[1].triggers.timecode = tc_trigger(1, 0, 2, 0);
+    list.cues.remove(2);
+    let got = run(&mut fol, &list, &cues, origin, f30("1:00:01:00"), f30("1:00:25:00"));
+    assert_eq!(
+        got,
+        vec![(f30("1:00:10:00"), FollowAction::Start { cue: cue_id(2), offset: 0.0 })]
+    );
+}
+
+#[test]
+fn noisy_readings_never_lock_and_a_reset_forgets_everything() {
+    let list = three();
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    // Frames out of order, the wrong distance apart, absurd lengths: never five in a row.
+    let mut seed = 7u64;
+    for k in 0..2000u64 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let r = TimecodeReading {
+            frame: (seed >> 40) as u32 % 200_000,
+            at: k * 1600,
+            frame_samples: [SPF, f64::NAN, 0.0, f64::INFINITY][(seed >> 20) as usize % 4],
+            stream: None,
+            jump: k % 7 == 0,
+        };
+        assert!(fol.step(&list, &[r], k * 1600, SR, &cues).is_empty());
+        assert_eq!(fol.state(), FollowState::Waiting);
+    }
+    run(&mut fol, &list, &cues, 0, f30("0:59:59:00"), f30("0:59:59:10"));
+    assert_eq!(fol.state(), FollowState::Running);
+    fol.reset();
+    assert_eq!(fol.state(), FollowState::Waiting);
+    assert_eq!(fol.stream(), None);
+}
+
+/// Quarter frames of the time `h:m:s:f` at rate bits `rate`, pieces 0 to 7.
+fn quarters(h: u8, m: u8, s: u8, f: u8, rate: u8) -> [u8; 8] {
+    [
+        f & 0xF,
+        0x10 | (f >> 4),
+        0x20 | (s & 0xF),
+        0x30 | (s >> 4),
+        0x40 | (m & 0xF),
+        0x50 | (m >> 4),
+        0x60 | (h & 0xF),
+        0x70 | (h >> 4) | (rate << 1),
+    ]
+}
+
+#[test]
+fn mtc_quarter_frames_and_full_frames_read_back_their_time() {
+    let mut r = MtcReader::default();
+    let mut got = Vec::new();
+    for b in quarters(1, 2, 3, 4, 3).into_iter().chain(quarters(1, 2, 3, 6, 3)) {
+        got.extend(r.quarter(b));
+    }
+    // Nothing until a whole set; then the next set's first and fifth pieces.
+    assert_eq!(got.len(), 2);
+    assert_eq!((got[0].frames, got[0].ahead, got[0].nominal), (4, 2, 30));
+    assert_eq!(got[1].ahead, 3);
+    // 25 fps and 30 drop-frame rate bits.
+    let mut r = MtcReader::default();
+    for b in quarters(0, 0, 0, 0, 1) {
+        r.quarter(b);
+    }
+    assert_eq!(r.quarter(0x00).unwrap().nominal, 25);
+    // Pieces run backwards, or a lost piece, read nothing.
+    let mut r = MtcReader::default();
+    let mut back: Vec<u8> = quarters(1, 0, 0, 0, 3).into();
+    back.reverse();
+    for _ in 0..4 {
+        for &b in &back {
+            assert!(r.quarter(b).is_none());
+        }
+    }
+    let mut r = MtcReader::default();
+    for (i, b) in quarters(1, 0, 0, 0, 3).into_iter().enumerate().cycle().take(40) {
+        if i != 3 {
+            assert!(r.quarter(b).is_none());
+        }
+    }
+    // A time out of range is dropped and counted.
+    let mut r = MtcReader::default();
+    for b in quarters(25, 0, 0, 0, 3).into_iter().chain([0x00]) {
+        assert!(r.quarter(b).is_none());
+    }
+    assert_eq!(r.rejected, 1);
+    // A full frame: the time and rate bits, a move; anything else is not one.
+    let full = r
+        .full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, (2 << 5) | 1, 2, 3, 4, 0xF7])
+        .unwrap();
+    assert_eq!((full.hours, full.minutes, full.seconds, full.frames), (1, 2, 3, 4));
+    assert!(full.full && full.drop_frame && full.nominal == 30);
+    assert!(r.full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x7F, 2, 3, 4, 0xF7]).is_none());
+    assert!(r.full(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 1, 2, 3, 0xF7]).is_none());
+    assert!(r.full(&[0xF0, 0x7F, 0x7F, 0x06, 0x01, 1, 2, 3, 4, 0xF7]).is_none());
+}
+
+#[test]
+fn an_mtc_full_frame_moves_a_running_clock_at_once() {
+    let list = three();
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(true);
+    let origin = f30("0:59:59:00");
+    let got = run(&mut fol, &list, &cues, origin, origin, f30("0:59:59:03"));
+    assert!(got.is_empty());
+    assert_eq!(fol.state(), FollowState::Running);
+    let at = 4 * 1600;
+    let r = TimecodeReading {
+        frame: f30("1:00:10:00"),
+        at,
+        frame_samples: SPF,
+        stream: Some((30, false)),
+        jump: true,
+    };
+    let got = fol.step(&list, &[r], at, SR, &cues);
+    assert_eq!(
+        got,
+        vec![
+            FollowAction::Start { cue: cue_id(1), offset: 10.0 },
+            FollowAction::Start { cue: cue_id(2), offset: 0.0 },
+        ]
+    );
+}

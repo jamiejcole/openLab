@@ -1964,6 +1964,7 @@ mod tests {
                         hotkey: None,
                         hotkey_enabled: true,
                         wall_clock: Default::default(),
+                        timecode: Default::default(),
                     },
                     second_trigger: openlab_core::SecondTrigger::Nothing,
                     second_trigger_on_release: false,
@@ -1971,6 +1972,7 @@ mod tests {
                     duck_others: openlab_core::DuckOthers::default(),
                     kind: CueKind::Memo,
                 }],
+                timecode: Default::default(),
             }],
         }
     }

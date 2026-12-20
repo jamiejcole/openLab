@@ -1,0 +1,20 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_cue_list_timecode",
+    "id": "00000000-0000-0000-0000-000000000005",
+    "timecode": {
+      "sync": true,
+      "kind": "ltc",
+      "format": "fps_25",
+      "input_patch": "00000000-0000-0000-0000-000000000001",
+      "channel": 2,
+      "midi_device": "Timecode In",
+      "on_start": "lookback",
+      "lookback": 5.0,
+      "on_stop": "stop",
+      "freewheel": 0.5
+    }
+  }
+}

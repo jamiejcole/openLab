@@ -358,6 +358,7 @@ fn removing_and_restoring_items_with_odd_names_works() {
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],
+        timecode: Default::default(),
     });
     ws.patches.push(patch(2, 2));
     let removals = [
@@ -569,6 +570,7 @@ fn two_lists() -> Workspace {
         name: "Second".into(),
         number: None,
         cues: vec![],
+        timecode: Default::default(),
     });
     ws
 }

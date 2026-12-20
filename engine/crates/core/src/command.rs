@@ -433,6 +433,13 @@ pub enum Command {
         id: CueListId,
         number: Option<String>,
     },
+    /// Sets a cue list's timecode settings, whole (TRG-04). A value load would put right (a
+    /// channel, freewheel or lookback time out of range, a MIDI device name that cannot be
+    /// stored) is refused. Undoable; two of one list coalesce.
+    SetCueListTimecode {
+        id: CueListId,
+        timecode: crate::TimecodeSync,
+    },
     /// Sets the template of one cue type (CUE-10) to `template`, or back to the app's built-in
     /// default (`None`). `kind` is a cue type name (`audio`, `go_to`, ...); the template is a cue of
     /// that type with no number, no hotkey and, for a Group, no children, judged as a cue of the

@@ -366,6 +366,11 @@ fn field_words(field: &str) -> (String, bool) {
         "triggers.hotkey" => ("hotkey", false),
         "triggers.wall_clock" => ("time-of-day trigger", false),
         "triggers.midi" => ("MIDI trigger", false),
+        "triggers.timecode" => ("timecode trigger", false),
+        "timecode.channel" => ("timecode input channel (1 to 64)", false),
+        "timecode.freewheel" => ("timecode freewheel time (0 to 2 seconds)", false),
+        "timecode.lookback" => ("timecode lookback time", false),
+        "timecode.midi_device" => ("timecode MIDI input", false),
         "settings.midi_controls" => ("MIDI controls", true),
         "channel" => ("MIDI channel", false),
         "byte1" | "byte2" => ("MIDI data byte", false),
@@ -991,6 +996,9 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     }
     checker.templates(&mut workspace.settings.cue_templates);
     for list in &mut workspace.cue_lists {
+        for field in list.timecode.repair() {
+            checker.warn(None, IssueKind::InvalidValue { field });
+        }
         checker.cues(&mut list.cues, 1);
     }
     checker.fades_within_limits(&mut workspace.cue_lists);
@@ -1742,6 +1750,14 @@ impl Checker {
             }
             self.hotkey(id, "triggers.hotkey", cue.triggers.hotkey.as_ref());
             self.wall_clock(id, &mut cue.triggers.wall_clock);
+            if cue.triggers.timecode.repair() {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "triggers.timecode",
+                    },
+                );
+            }
             if !crate::midi::repair_trigger(&mut cue.triggers.midi).is_empty() {
                 self.warn(
                     id,

@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A cue list following incoming timecode (TRG-04; QLab 5 manual pp. 129, 134-135, 167): the
+//! clock it reads, and which of its cues start, pause, stop or resume as the code runs, jumps,
+//! drops out and returns. Pure: readings and the audio clock's sample come in, decisions go
+//! out; the binary reads LTC or MTC into [`TimecodeReading`]s and carries the decisions out.
+//!
+//! **Lock.** A reading names a frame (an index at the list's labels) and the sample of the
+//! audio clock it began on. Readings of consecutive frames about a frame apart lock the clock
+//! after [`LOCK_FRAMES`] (LTC) or [`MTC_LOCK_FRAMES`] (MTC, whose readings come whole frames at
+//! a time); from then on the clock runs on the audio clock between readings, each reading
+//! pulling it gently towards itself, so the time read between frames is smooth. A reading
+//! more than a frame and a half off the clock is not followed; [`JUMP_FRAMES`] consecutive such
+//! readings are a jump. No reading that agrees for [`LOSS_FRAMES`] frames is a dropout.
+//!
+//! **A pass.** From the lock until the code stops, each cue's trigger is taken once (as the
+//! list stood at the lock: a trigger set while code runs counts from the next start, manual
+//! p. 129). A cue starts when the clock reaches its frame, at most once per pass through it,
+//! late by at most the time to the next wake and then from where it would be by then, so its
+//! sound lines up with the code. At the lock, and after a jump forward, the list's on-start
+//! choice decides which cues the clock has already passed start, each from where it would be;
+//! a jump back re-arms the cues after the new time and stops none. A dropout freewheels: the
+//! clock runs on for the list's freewheel time, and code that returns within it changes
+//! nothing; once it has passed, the cues the pass started are paused, stopped or left as the
+//! on-stop choice says, and the list waits. Code that returns resumes the cues it paused when
+//! it returns where they stood, and otherwise stops them so the on-start choice decides again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{CueId, CueList, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop, TimecodeSync};
+
+/// Consecutive LTC frames that lock the clock.
+pub const LOCK_FRAMES: u32 = 5;
+/// Consecutive MTC frame readings that lock it.
+pub const MTC_LOCK_FRAMES: u32 = 2;
+/// Consecutive readings off the clock that are a jump.
+pub const JUMP_FRAMES: u32 = 2;
+/// Frames without a reading that agrees that are a dropout.
+pub const LOSS_FRAMES: f64 = 3.0;
+/// A paused cue is resumed when the code returns within this many frames of where it stood.
+pub const RESUME_FRAMES: f64 = 2.0;
+/// How far a reading may be from the clock and still agree, frames.
+const AGREE_FRAMES: f64 = 1.5;
+/// How much of its difference from the clock each agreeing reading pulls the clock by.
+const PULL: f64 = 0.1;
+
+/// One reading of incoming code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimecodeReading {
+    /// The frame now beginning, as an index at the list's labels.
+    pub frame: u32,
+    /// The audio clock's sample it began on.
+    pub at: SampleTime,
+    /// The stream's frame length, samples of the audio clock.
+    pub frame_samples: f64,
+    /// The stream's labels: 24, 25 or 30 frames a second and the drop-frame flag, when the
+    /// stream says (`None`: not told).
+    pub stream: Option<(u32, bool)>,
+    /// The stream says it moved here (an MTC full frame): followed at once.
+    pub jump: bool,
+}
+
+/// What the list is doing with its code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FollowState {
+    /// No code, or not locked yet.
+    Waiting,
+    /// Locked and running.
+    Running,
+    /// The code dropped out; the clock runs on until `until` (a sample of the audio clock).
+    Freewheel { until: SampleTime },
+}
+
+/// What a step decided, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FollowAction {
+    /// Start the cue `offset` seconds into its timeline (0: from its top).
+    Start { cue: CueId, offset: f64 },
+    Pause { cue: CueId },
+    Stop { cue: CueId },
+    Resume { cue: CueId },
+}
+
+/// Where the cues stand, as the binary knows it.
+pub trait FollowCues {
+    /// The cue's sequence span, seconds (pre-wait and action through its chain); `None`
+    /// when unknown or endless.
+    fn span(&self, cue: CueId) -> Option<f64>;
+    /// Whether it is active (pre-waiting, running, post-waiting, fading, paused).
+    fn active(&self, cue: CueId) -> bool;
+    /// Whether it is paused.
+    fn paused(&self, cue: CueId) -> bool;
+}
+
+#[derive(Clone, Debug)]
+enum Clock {
+    Waiting,
+    Locking {
+        last: TimecodeReading,
+        count: u32,
+    },
+    Running {
+        /// The clock's frame at sample `at`, and its frame length.
+        frame: f64,
+        at: SampleTime,
+        frame_samples: f64,
+        /// The last reading that agreed.
+        agreed: SampleTime,
+        /// Readings off the clock in a row.
+        off: Option<(TimecodeReading, u32)>,
+    },
+}
+
+/// A pass of running code: from the lock until the freewheel after a dropout ends.
+#[derive(Clone, Debug, Default)]
+struct Pass {
+    /// Each enabled trigger of the list at the lock: frame and cue, in frame order.
+    triggers: Vec<(u32, CueId)>,
+    fired: BTreeSet<CueId>,
+    /// Cues the pass started.
+    started: BTreeSet<CueId>,
+    /// The furthest frame the clock has reached since the lock or the last jump.
+    reached: f64,
+    freewheel: Option<SampleTime>,
+}
+
+/// One list's follower.
+#[derive(Clone, Debug)]
+pub struct TimecodeFollower {
+    lock_frames: u32,
+    clock: Clock,
+    pass: Option<Pass>,
+    /// Cues the code's stop paused, and the frame the clock stood at then.
+    paused: BTreeMap<CueId, f64>,
+    /// The labels the stream last said it has.
+    stream: Option<(u32, bool)>,
+}
+
+impl TimecodeFollower {
+    /// A follower of LTC (`mtc` false) or MTC.
+    pub fn new(mtc: bool) -> Self {
+        Self {
+            lock_frames: if mtc { MTC_LOCK_FRAMES } else { LOCK_FRAMES },
+            clock: Clock::Waiting,
+            pass: None,
+            paused: BTreeMap::new(),
+            stream: None,
+        }
+    }
+
+    /// What it is doing at `now`.
+    pub fn state(&self) -> FollowState {
+        match (&self.pass, &self.clock) {
+            (Some(Pass {
+                freewheel: Some(until),
+                ..
+            }), _) => FollowState::Freewheel { until: *until },
+            (Some(_), Clock::Running { .. }) => FollowState::Running,
+            _ => FollowState::Waiting,
+        }
+    }
+
+    /// The frame the clock reads at `now` (with its fraction), while a pass runs.
+    pub fn position(&self, now: SampleTime) -> Option<f64> {
+        self.pass.as_ref()?;
+        match &self.clock {
+            Clock::Running {
+                frame,
+                at,
+                frame_samples,
+                ..
+            } => Some(frame + (now as f64 - *at as f64) / frame_samples.max(1.0)),
+            _ => None,
+        }
+    }
+
+    /// The labels the stream last said it has: frames a second and drop-frame.
+    pub fn stream(&self) -> Option<(u32, bool)> {
+        self.stream
+    }
+
+    /// Whether the stream says it has other labels than `format`'s.
+    pub fn mismatch(&self, format: TimecodeFormat) -> bool {
+        self.stream
+            .is_some_and(|(n, df)| TimecodeFormat::of_stream(n, df) != Some(format))
+    }
+
+    /// Takes `readings` (oldest first) and works out what the list does at `now`.
+    pub fn step(
+        &mut self,
+        list: &CueList,
+        readings: &[TimecodeReading],
+        now: SampleTime,
+        sample_rate: u32,
+        cues: &impl FollowCues,
+    ) -> Vec<FollowAction> {
+        let sync = &list.timecode;
+        let mut out = Vec::new();
+        let mut jumped = false;
+        for r in readings {
+            if r.stream.is_some() {
+                self.stream = r.stream;
+            }
+            jumped |= self.read(*r);
+        }
+        let running = matches!(self.clock, Clock::Running { .. });
+        if running && self.pass.is_none() {
+            self.begin(list, now, sample_rate, cues, &mut out);
+            return out;
+        }
+        let Some(p) = self.position(now) else {
+            return out;
+        };
+        let fps = self.fps(sample_rate);
+        let agreed = match &self.clock {
+            Clock::Running { agreed, .. } => *agreed,
+            _ => now,
+        };
+        let Some(pass) = self.pass.as_mut() else {
+            return out;
+        };
+        if jumped {
+            if p < pass.reached {
+                // Back: the cues after the new time may start again; none is stopped.
+                pass.fired.retain(|cue| {
+                    pass.triggers
+                        .iter()
+                        .any(|&(f, c)| c == *cue && f64::from(f) <= p)
+                });
+            } else {
+                on_start(pass, sync, p, fps, list, cues, &mut out);
+            }
+            pass.reached = p;
+        }
+        // The frames reached since the last step.
+        let due: Vec<(f64, CueId)> = (pass.triggers.iter())
+            .map(|&(f, cue)| (f64::from(f), cue))
+            .take_while(|&(f, _)| f <= p)
+            .filter(|&(f, cue)| f > pass.reached - 1e-9 && !pass.fired.contains(&cue))
+            .collect();
+        for (f, cue) in due {
+            if in_list(list, cue) {
+                fire(pass, cue, (p - f) / fps, &mut out);
+            }
+        }
+        pass.reached = pass.reached.max(p);
+        // A dropout: freewheel, then the on-stop choice.
+        let frame_samples = f64::from(sample_rate.max(1)) / fps;
+        let lost = now as f64 - agreed as f64 > LOSS_FRAMES * frame_samples;
+        if !lost {
+            pass.freewheel = None;
+            return out;
+        }
+        let until = *pass.freewheel.get_or_insert_with(|| {
+            let lost_at = agreed as f64 + LOSS_FRAMES * frame_samples;
+            (lost_at + sync.freewheel * f64::from(sample_rate.max(1))) as SampleTime
+        });
+        if now >= until {
+            self.end(sync.on_stop, p, cues, &mut out);
+        }
+        out
+    }
+
+    /// Frames a second of the code, as the clock measures it.
+    fn fps(&self, sample_rate: u32) -> f64 {
+        let frame_samples = match &self.clock {
+            Clock::Running { frame_samples, .. } => *frame_samples,
+            Clock::Locking { last, .. } => last.frame_samples,
+            Clock::Waiting => 0.0,
+        };
+        if frame_samples > 0.0 && frame_samples.is_finite() {
+            f64::from(sample_rate.max(1)) / frame_samples
+        } else {
+            30.0
+        }
+    }
+
+    /// Takes one reading; whether it was a jump.
+    fn read(&mut self, r: TimecodeReading) -> bool {
+        if !(r.frame_samples.is_finite() && r.frame_samples >= 1.0) {
+            return false;
+        }
+        let follows = |last: &TimecodeReading| {
+            let gap = r.at as f64 - last.at as f64;
+            r.frame == last.frame.wrapping_add(1) && (gap - r.frame_samples).abs() < r.frame_samples / 2.0
+        };
+        match &mut self.clock {
+            Clock::Waiting => {
+                self.clock = Clock::Locking { last: r, count: 1 };
+                self.lock_if_ready();
+                false
+            }
+            Clock::Locking { last, count } => {
+                *count = if follows(last) { *count + 1 } else { 1 };
+                *last = r;
+                self.lock_if_ready();
+                false
+            }
+            Clock::Running {
+                frame,
+                at,
+                frame_samples,
+                agreed,
+                off,
+            } => {
+                let predicted = *frame + (r.at as f64 - *at as f64) / *frame_samples;
+                let error = f64::from(r.frame) - predicted;
+                if r.jump && error.abs() > AGREE_FRAMES {
+                    *frame = f64::from(r.frame);
+                    *at = r.at;
+                    *agreed = r.at;
+                    *off = None;
+                    return true;
+                }
+                if error.abs() <= AGREE_FRAMES {
+                    *frame = predicted + error * PULL;
+                    *at = r.at;
+                    *frame_samples += (r.frame_samples - *frame_samples) * PULL;
+                    *agreed = r.at;
+                    *off = None;
+                    return false;
+                }
+                let count = match off {
+                    Some((last, n)) if follows(last) => *n + 1,
+                    _ => 1,
+                };
+                if count >= JUMP_FRAMES {
+                    *frame = f64::from(r.frame);
+                    *at = r.at;
+                    *frame_samples = r.frame_samples;
+                    *agreed = r.at;
+                    *off = None;
+                    true
+                } else {
+                    *off = Some((r, count));
+                    false
+                }
+            }
+        }
+    }
+
+    fn lock_if_ready(&mut self) {
+        if let Clock::Locking { last, count } = &self.clock
+            && *count >= self.lock_frames
+        {
+            self.clock = Clock::Running {
+                frame: f64::from(last.frame),
+                at: last.at,
+                frame_samples: last.frame_samples,
+                agreed: last.at,
+                off: None,
+            };
+        }
+    }
+
+    /// The code locked: a pass begins at the clock's frame now. Cues the last stop paused
+    /// resume where the code returns to where they stood, and stop otherwise; then the
+    /// on-start choice.
+    fn begin(
+        &mut self,
+        list: &CueList,
+        now: SampleTime,
+        sample_rate: u32,
+        cues: &impl FollowCues,
+        out: &mut Vec<FollowAction>,
+    ) {
+        let fps = self.fps(sample_rate);
+        let Some(p) = (match &self.clock {
+            Clock::Running {
+                frame,
+                at,
+                frame_samples,
+                ..
+            } => Some(frame + (now as f64 - *at as f64) / frame_samples.max(1.0)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let format = list.timecode.format;
+        let mut triggers: Vec<(u32, CueId)> = crate::tree::descendants(&list.cues)
+            .filter(|c| c.triggers.timecode.enabled)
+            .map(|c| (c.triggers.timecode.frame(format), c.id))
+            .collect();
+        triggers.sort_by_key(|&(f, _)| f);
+        let mut pass = Pass {
+            triggers,
+            reached: p,
+            ..Pass::default()
+        };
+        for (cue, stood) in std::mem::take(&mut self.paused) {
+            if !cues.paused(cue) || !in_list(list, cue) {
+                continue;
+            }
+            if (p - stood).abs() <= RESUME_FRAMES {
+                out.push(FollowAction::Resume { cue });
+                pass.fired.insert(cue);
+                pass.started.insert(cue);
+            } else {
+                out.push(FollowAction::Stop { cue });
+            }
+        }
+        on_start(&mut pass, &list.timecode, p, fps, list, cues, out);
+        self.pass = Some(pass);
+    }
+
+    /// The freewheel has passed: the on-stop choice, and the list waits.
+    fn end(&mut self, on_stop: TimecodeStop, p: f64, cues: &impl FollowCues, out: &mut Vec<FollowAction>) {
+        if let Some(pass) = self.pass.take() {
+            for cue in pass.started {
+                if !cues.active(cue) {
+                    continue;
+                }
+                match on_stop {
+                    TimecodeStop::Pause => {
+                        if !cues.paused(cue) {
+                            out.push(FollowAction::Pause { cue });
+                        }
+                        self.paused.insert(cue, p);
+                    }
+                    TimecodeStop::Stop => out.push(FollowAction::Stop { cue }),
+                    TimecodeStop::Nothing => {}
+                }
+            }
+        }
+        self.clock = Clock::Waiting;
+    }
+
+    /// The list no longer follows this source (sync off, another source, the list gone):
+    /// everything is forgotten and nothing is stopped.
+    pub fn reset(&mut self) {
+        self.clock = Clock::Waiting;
+        self.pass = None;
+        self.paused.clear();
+        self.stream = None;
+    }
+}
+
+fn in_list(list: &CueList, cue: CueId) -> bool {
+    crate::tree::descendants(&list.cues).any(|c| c.id == cue)
+}
+
+fn fire(pass: &mut Pass, cue: CueId, offset: f64, out: &mut Vec<FollowAction>) {
+    pass.fired.insert(cue);
+    pass.started.insert(cue);
+    // Under a twentieth of a millisecond late is on time.
+    let offset = if offset > 5e-5 { offset } else { 0.0 };
+    out.push(FollowAction::Start { cue, offset });
+}
+
+/// The on-start choice at frame `p`: each cue not yet started whose trigger the clock has
+/// passed starts, from where it would be, when the choice reaches back to it or its run would
+/// still be going at the lookback (a cue whose run would have ended before it never starts).
+fn on_start(
+    pass: &mut Pass,
+    sync: &TimecodeSync,
+    p: f64,
+    fps: f64,
+    list: &CueList,
+    cues: &impl FollowCues,
+    out: &mut Vec<FollowAction>,
+) {
+    let back = match sync.on_start {
+        TimecodeStart::DoNotStart => Some(0.0),
+        TimecodeStart::RecentMinute => Some(60.0),
+        TimecodeStart::RecentHour => Some(3600.0),
+        TimecodeStart::Lookback => Some(sync.lookback),
+        TimecodeStart::AllEarlier => None,
+    };
+    let from = back.map(|secs| p - secs * fps);
+    let passed: Vec<(u32, CueId)> = pass
+        .triggers
+        .iter()
+        .copied()
+        .take_while(|&(f, _)| f64::from(f) <= p)
+        .filter(|(_, c)| !pass.fired.contains(c))
+        .collect();
+    for (f, cue) in passed {
+        let f = f64::from(f);
+        let reaches = match from {
+            None => true,
+            Some(from) if f >= from && f < p => true,
+            Some(from) => f >= p || cues.span(cue).is_none_or(|s| f + s * fps > from),
+        };
+        if reaches && in_list(list, cue) {
+            fire(pass, cue, (p - f) / fps, out);
+        }
+    }
+}
+
+/// One frame an [`MtcReader`] read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MtcFrame {
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+    pub frames: u8,
+    /// The stream's labels: 24, 25 or 30 frames a second, and drop-frame.
+    pub nominal: u32,
+    pub drop_frame: bool,
+    /// Frames after the label that begin now: the quarter frames' label is the frame their
+    /// first piece began, two frames before the next set's.
+    pub ahead: u32,
+    /// A full-frame message: the source moved here.
+    pub full: bool,
+}
+
+/// Reads MIDI timecode: quarter-frame messages (`F1 nd`) eight to a time, and full-frame
+/// messages (`F0 7F id 01 01 hh mm ss ff F7`). A frame is read at the first and fifth piece
+/// of each set after a whole set in order; pieces out of order (code run backwards, a lost
+/// message) start the set over, and a time out of range is dropped.
+#[derive(Clone, Debug, Default)]
+pub struct MtcReader {
+    pieces: [u8; 8],
+    have: u8,
+    last: Option<u8>,
+    base: Option<MtcFrame>,
+    /// Sets or full frames whose time was out of range, so far.
+    pub rejected: u64,
+}
+
+fn rate_of(bits: u8) -> (u32, bool) {
+    match bits & 3 {
+        0 => (24, false),
+        1 => (25, false),
+        2 => (30, true),
+        _ => (30, false),
+    }
+}
+
+fn checked(h: u8, m: u8, s: u8, f: u8, rate: u8, ahead: u32, full: bool) -> Option<MtcFrame> {
+    let (nominal, drop_frame) = rate_of(rate);
+    (h < 24 && m < 60 && s < 60 && u32::from(f) < nominal).then_some(MtcFrame {
+        hours: h,
+        minutes: m,
+        seconds: s,
+        frames: f,
+        nominal,
+        drop_frame,
+        ahead,
+        full,
+    })
+}
+
+impl MtcReader {
+    /// A quarter-frame message's data byte.
+    pub fn quarter(&mut self, data: u8) -> Option<MtcFrame> {
+        let piece = (data >> 4) & 7;
+        let value = data & 0x0F;
+        if self.last.is_some_and(|l| (l + 1) % 8 != piece) {
+            self.have = 0;
+            self.base = None;
+        }
+        self.last = Some(piece);
+        if let Some(slot) = self.pieces.get_mut(usize::from(piece)) {
+            *slot = value;
+        }
+        self.have |= 1 << piece;
+        let base = self.base;
+        if piece == 7 {
+            if self.have == 0xFF {
+                let [p0, p1, p2, p3, p4, p5, p6, p7] = self.pieces;
+                self.base = checked(
+                    p6 | ((p7 & 1) << 4),
+                    p4 | ((p5 & 3) << 4),
+                    p2 | ((p3 & 3) << 4),
+                    p0 | ((p1 & 1) << 4),
+                    p7 >> 1,
+                    0,
+                    false,
+                );
+                if self.base.is_none() {
+                    self.rejected += 1;
+                }
+            }
+            self.have = 0;
+            return None;
+        }
+        match (piece, base) {
+            (0, Some(b)) => Some(MtcFrame { ahead: 2, ..b }),
+            (4, Some(b)) => Some(MtcFrame { ahead: 3, ..b }),
+            _ => None,
+        }
+    }
+
+    /// A SysEx message, if it is a full-frame one; the quarter frames start over.
+    pub fn full(&mut self, sysex: &[u8]) -> Option<MtcFrame> {
+        let [0xF0, 0x7F, _, 0x01, 0x01, hr, mn, sc, fr, 0xF7] = *sysex else {
+            return None;
+        };
+        self.have = 0;
+        self.last = None;
+        self.base = None;
+        let read = checked(hr & 0x1F, mn & 0x3F, sc & 0x3F, fr & 0x1F, (hr >> 5) & 3, 0, true);
+        if read.is_none() {
+            self.rejected += 1;
+        }
+        read
+    }
+}
+

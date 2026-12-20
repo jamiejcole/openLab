@@ -1148,6 +1148,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         days: Weekdays::EVERY_DAY.with(Weekday::Sunday, false),
                         twelve_hour: true,
                     },
+                    timecode: Default::default(),
                 },
             },
         ),
@@ -1503,6 +1504,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     name: "Main".into(),
                     number: Some("A".into()),
                     index: 0,
+                    timecode: Default::default(),
                 },
                 Upsert::Patch {
                     index: 0,
@@ -5128,6 +5130,24 @@ fn model_commands() -> Vec<(String, Command)> {
             },
         ),
         (
+            "set_cue_list_timecode",
+            Command::SetCueListTimecode {
+                id: list_id(5),
+                timecode: TimecodeSync {
+                    sync: true,
+                    kind: TimecodeKind::Ltc,
+                    format: TimecodeFormat::Fps25,
+                    input_patch: Some(input_id(1)),
+                    channel: 2,
+                    midi_device: Some("Timecode In".into()),
+                    on_start: TimecodeStart::Lookback,
+                    lookback: 5.0,
+                    on_stop: TimecodeStop::Stop,
+                    freewheel: 0.5,
+                },
+            },
+        ),
+        (
             "set_cue_template",
             Command::SetCueTemplate {
                 kind: "wait".into(),
@@ -5604,7 +5624,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 39;
+const MODEL_COMMAND_COUNT: usize = 40;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5659,6 +5679,7 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::RemoveInputPatch { .. } => 36,
         Command::MoveInputPatch { .. } => 37,
         Command::SetInputPatchProperty { .. } => 38,
+        Command::SetCueListTimecode { .. } => 39,
     })
 }
 

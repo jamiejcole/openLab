@@ -692,6 +692,7 @@ fn msc_with_a_cue_list_finds_the_cue_there_and_an_unknown_number_warns() {
             name: "Second".into(),
             number: Some("2".into()),
             cues: vec![b],
+            timecode: Default::default(),
         });
     });
     // Cue "5" is in the first list only: not found in list "2".

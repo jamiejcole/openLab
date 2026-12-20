@@ -921,6 +921,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
             hotkey_enabled: true,
             wall_clock: Default::default(),
             midi: Default::default(),
+            timecode: Default::default(),
         },
         second_trigger: SecondTrigger::Nothing,
         second_trigger_on_release: false,

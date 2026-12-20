@@ -3140,6 +3140,7 @@ fn removing_a_cue_list_with_cues_takes_them_along_and_undo_restores_both() {
         id: list_id(2),
         name: "B".into(),
         cues: vec![cue(3, CueKind::Memo)],
+        timecode: Default::default(),
     });
     let after = round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
     assert_eq!(after.cue_lists.len(), 1);
@@ -3677,7 +3678,8 @@ fn model_changed_for_model_edits_names_just_what_changed() {
                 id: list_id(1),
                 name: "Z".into(),
                 number: None,
-                index: 0
+                index: 0,
+                timecode: Default::default(),
             }],
             vec![]
         )
@@ -3908,6 +3910,7 @@ fn a_merged_step_touching_several_lists_keeps_a_client_in_order() {
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],
+        timecode: Default::default(),
     });
     let (mut mirror, mut history) = (ws.clone(), History::new());
     let steps = [
@@ -3981,6 +3984,7 @@ fn undo_is_not_stuck_on_a_cue_trigger_warning_the_show_was_loaded_with() {
         }),
         hotkey_enabled: true,
         wall_clock: Default::default(),
+        timecode: Default::default(),
     };
     let mut loaded = cue(1, CueKind::Memo);
     loaded.triggers = hotkey("Space");
@@ -5509,6 +5513,7 @@ fn a_cue_template_refuses_what_a_cue_refuses() {
         }),
         hotkey_enabled: true,
         wall_clock: Default::default(),
+        timecode: Default::default(),
     };
     assert!(
         history

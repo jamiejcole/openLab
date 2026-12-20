@@ -792,6 +792,7 @@ impl Converter<'_, '_> {
                 name,
                 number: None,
                 cues,
+                timecode: Default::default(),
             });
         }
         if !lists.is_empty() {
@@ -2555,6 +2556,7 @@ fn base_cue(id: CueId, common: &Common) -> Cue {
             hotkey_enabled: false,
             wall_clock: WallClockTrigger::default(),
             midi: Default::default(),
+            timecode: Default::default(),
         },
         second_trigger: SecondTrigger::Nothing,
         second_trigger_on_release: false,

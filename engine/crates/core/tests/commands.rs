@@ -1422,6 +1422,7 @@ fn two_lists() -> Workspace {
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(4)],
+        timecode: Default::default(),
     });
     ws
 }
@@ -1614,6 +1615,7 @@ fn every_common_property_can_be_set_and_undone() {
                 hotkey: Some(hotkey),
                 hotkey_enabled: false,
                 wall_clock: Default::default(),
+                timecode: Default::default(),
             },
         },
         CueProperty::Triggers {
@@ -1629,6 +1631,7 @@ fn every_common_property_can_be_set_and_undone() {
                     days: Weekdays::NONE.with(Weekday::Saturday, true),
                     twelve_hour: true,
                 },
+                timecode: Default::default(),
             },
         },
     ];
@@ -2018,6 +2021,7 @@ fn set_property_refuses_non_finite_and_out_of_range_values() {
                         }),
                         hotkey_enabled: true,
                         wall_clock: Default::default(),
+                        timecode: Default::default(),
                     },
                 }
             )
@@ -2051,6 +2055,7 @@ fn set_property_refuses_non_finite_and_out_of_range_values() {
                             hotkey: None,
                             hotkey_enabled: false,
                             wall_clock,
+                            timecode: Default::default(),
                         },
                     }
                 )
