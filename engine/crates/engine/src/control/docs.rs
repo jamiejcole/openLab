@@ -2459,6 +2459,7 @@ impl Engine {
         );
         self.add_default_outputs(&mut ws);
         ws.midi_patches = super::midi::default_patches(self.midi.outputs());
+        ws.input_patches = self.inputs.default_patches();
         ws
     }
 }

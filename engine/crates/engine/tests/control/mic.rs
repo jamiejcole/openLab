@@ -887,3 +887,31 @@ fn the_preshow_check_lists_a_mic_cue_whose_input_cannot_be_read() {
         report.system
     );
 }
+
+/// A new workspace gets one input patch per input device, named after it.
+#[test]
+fn a_new_workspace_gets_one_input_patch_per_input_device() {
+    let mut r = Rig::new(vec![], |_, _| {});
+    r.plug(OTHER, 2);
+    let doc =
+        r.s.open_doc(openlab_engine::control::DocSource::New)
+            .unwrap();
+    let ws = r.s.control().doc(doc).unwrap().workspace();
+    let patches: Vec<(&str, &InputDevice)> = ws
+        .input_patches
+        .iter()
+        .map(|p| (p.name.as_str(), &p.device))
+        .collect();
+    assert_eq!(
+        patches,
+        [
+            (
+                DEVICE,
+                &InputDevice::Named {
+                    name: DEVICE.into()
+                }
+            ),
+            (OTHER, &InputDevice::Named { name: OTHER.into() }),
+        ]
+    );
+}

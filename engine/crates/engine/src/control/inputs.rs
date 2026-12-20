@@ -388,6 +388,23 @@ impl Inputs {
         (devices, access)
     }
 
+    /// A new workspace's input patches: one per input device listed, named after it and reading
+    /// it (QLab 5 manual p. 105); none before the first survey.
+    pub(super) fn default_patches(&self) -> Vec<openlab_core::InputPatch> {
+        let (devices, _) = self.listed_entries();
+        devices
+            .into_iter()
+            .filter(|d| d.channels > 0 && !d.name.is_empty())
+            .take(openlab_core::MAX_INPUT_PATCHES)
+            .map(|d| openlab_core::InputPatch {
+                id: InputPatchId(super::docs::random_id()),
+                name: d.name.clone(),
+                device: InputDevice::Named { name: d.name },
+            })
+            .filter(|p| openlab_core::input_device_problem(&p.device).is_none())
+            .collect()
+    }
+
     /// Allocations the open inputs' callbacks made (debug builds count them).
     pub(super) fn alloc_violations(&self) -> u64 {
         self.table
