@@ -5331,3 +5331,70 @@ async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_wh
         "{stats:?}"
     );
 }
+
+/// Flow "OSC and show-file round trip" (CL-04; QLab 5 manual pp. 458-461, 478-481): over OSC a
+/// cart answers for its rows and columns, a cart's cue for its tile as `[row, column]`, a cue
+/// not in a cart `[0, 0]`; a list that is not a cart, and a cue, have no grid (`error`), and the
+/// grid and tiles are read only. A save and reopen keeps them.
+#[tokio::test]
+async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
+    let cart = openlab_core::CueListId(uuid::Uuid::from_u128(950));
+    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
+    let mut tile = cue(2, CueKind::Memo);
+    tile.cart_position = Some(openlab_core::CartPosition { row: 3, column: 5 });
+    ws.cue_lists.push(openlab_core::CueList {
+        id: cart,
+        name: "Cue Cart".into(),
+        number: None,
+        cues: vec![tile],
+        timecode: Default::default(),
+        cart: Some(openlab_core::CartGrid {
+            rows: 4,
+            columns: 6,
+        }),
+    });
+    let text = openlab_core::save_show(&ws).unwrap();
+    let ws = openlab_core::load_show(&text).unwrap().workspace;
+    let real = RealLoop::start(ws).await;
+    let by_id = |id: uuid::Uuid, field: &str| {
+        format!(
+            "/cue_id/{}/{field}",
+            id.hyphenated().to_string().to_uppercase()
+        )
+    };
+    let ask = |addr: String| {
+        let real = &real;
+        async move {
+            real.send(msg(&addr, vec![])).await;
+            body(&real.recv_at(&format!("/reply{addr}")).await)
+        }
+    };
+    assert_eq!(ask(by_id(cart.0, "cartRows")).await["data"], json!(4));
+    assert_eq!(ask(by_id(cart.0, "cartColumns")).await["data"], json!(6));
+    assert_eq!(ask(by_id(cart.0, "name")).await["data"], json!("Cue Cart"));
+    assert_eq!(real.read("2", "cartPosition").await["data"], json!([3, 5]));
+    assert_eq!(real.read("1", "cartPosition").await["data"], json!([0, 0]));
+    for addr in [
+        by_id(list_id().0, "cartRows"),
+        by_id(id(2).0, "cartColumns"),
+        by_id(cart.0, "armed"),
+    ] {
+        assert_eq!(ask(addr.clone()).await["status"], json!("error"), "{addr}");
+    }
+    // Read only: a write is an error and changes nothing.
+    let addr = by_id(cart.0, "cartRows");
+    real.send(msg(&addr, vec![OscType::Int(2)])).await;
+    let reply = body(&real.recv_at(&format!("/reply{addr}")).await);
+    assert_eq!(reply["status"], json!("error"));
+    real.send(msg("/cue/2/cartPosition", vec![OscType::Int(1)]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/2/cartPosition").await);
+    assert_eq!(reply["status"], json!("error"));
+    assert_eq!(ask(by_id(cart.0, "cartRows")).await["data"], json!(4));
+    // `/cueLists` names the cart as such.
+    real.send(msg("/cueLists", vec![])).await;
+    let lists = body(&real.recv_at("/reply/cueLists").await)["data"].clone();
+    assert_eq!(lists[0]["type"], json!("Cue List"));
+    assert_eq!(lists[1]["type"], json!("Cart"));
+    real.stop();
+}
