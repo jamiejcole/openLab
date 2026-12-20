@@ -350,6 +350,15 @@ fn start_a_mic_cue_and_hear_it() {
         .flatten()
         .filter(|c| c.cue == id(1))
         .collect();
+    // The input callbacks and the render allocated nothing (debug builds count it).
+    assert!(
+        !r.s.control()
+            .show_log()
+            .tail(500)
+            .iter()
+            .any(|e| e.message.contains("real-time violation")),
+        "an allocation on the audio path"
+    );
     let last = meters.last().expect("Mic cue meters");
     assert!(
         last.peaks.iter().any(|p| *p > 0.0),
@@ -797,4 +806,84 @@ fn create_an_input_patch_from_the_cue() {
     go(&mut r.s);
     r.run(SECOND / 2);
     steady(&r.tail(1, 256), heard(OTHER, 1), "the new patch's device");
+}
+
+/// The pre-show check lists a Mic cue whose input is not connected, with why, and a Mic cue
+/// stopped by a lost input is in its warnings.
+#[test]
+fn the_preshow_check_lists_a_mic_cue_whose_input_cannot_be_read() {
+    let mut r = Rig::new(
+        vec![mic(1, Some(1), 1, 1), mic(2, Some(2), 1, 1)],
+        |_, _| {},
+    );
+    let check = |r: &mut Rig| {
+        let rid = r.s.request_id();
+        let replies = r.s.send(ClientMessage::Request {
+            id: rid,
+            request: Request::PreshowCheck,
+        });
+        replies
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMessage::Result {
+                    outcome:
+                        Outcome::Ok(OkBody {
+                            data: Some(ResultData::PreshowCheck(report)),
+                            ..
+                        }),
+                    ..
+                } => Some(*report),
+                _ => None,
+            })
+            .expect("a pre-show report")
+    };
+    let report = check(&mut r);
+    assert!(!report.ok);
+    let broken: Vec<_> = report.broken_cues.iter().map(|c| c.cue).collect();
+    assert_eq!(broken, vec![id(2)], "cue 2's input is not connected");
+    assert!(matches!(
+        report.broken_cues[0].problems.as_slice(),
+        [openlab_core::protocol::WireProblem::InputUnavailable { .. }]
+    ));
+    let codes = |report: &openlab_core::protocol::PreshowReport| {
+        report
+            .system
+            .iter()
+            .filter_map(|w| match w {
+                openlab_core::protocol::WireWarning::Notice { code, device, .. } => {
+                    Some((code.clone(), device.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        codes(&report),
+        vec![("input_missing".to_owned(), Some(OTHER.to_owned()))]
+    );
+    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.run(SECOND / 4);
+    r.unplug(DEVICE);
+    r.run(SECOND / 4);
+    let report = check(&mut r);
+    assert_eq!(
+        codes(&report),
+        vec![
+            ("input_missing".to_owned(), Some(OTHER.to_owned())),
+            ("input_missing".to_owned(), Some(DEVICE.to_owned())),
+        ]
+    );
+    // Access refused: Warnings says where to change it.
+    r.inputs.set_access(MicAccess::Denied);
+    r.plug(DEVICE, 4);
+    r.inputs.advance(Duration::from_secs(5));
+    r.settle();
+    let report = check(&mut r);
+    assert!(
+        codes(&report)
+            .iter()
+            .any(|(c, d)| c == "microphone_denied" && d.as_deref() == Some(DEVICE)),
+        "{:?}",
+        report.system
+    );
 }

@@ -553,6 +553,7 @@ impl DocCx<'_> {
             ));
         }
         self.device_warnings(&mut list);
+        self.input_warnings(&mut list);
         if self.eng.observe.sound.disk_behind {
             list.push(notice(
                 "disk_behind",

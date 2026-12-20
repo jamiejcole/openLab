@@ -327,7 +327,8 @@ impl Control {
             .outputs
             .iter()
             .map(|(_, o)| o.backend.alloc_violations())
-            .sum();
+            .sum::<u64>()
+            .saturating_add(eng.inputs.alloc_violations());
         if allocs > eng.seen.alloc_violations {
             eng.seen.alloc_violations = allocs;
             eng.log(

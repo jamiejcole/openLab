@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use openlab_audio::{DeviceError, DeviceInfo, InputTaps, MicAccess, OpenErrorKind};
-use openlab_core::protocol::{LogLevel, RuntimeChange, ServerMessage};
+use openlab_core::protocol::{LogLevel, RuntimeChange, ServerMessage, WireWarning};
 use openlab_core::{
     CueId, CueKind, Input, InputDevice, InputDeviceEntry, InputPatchId, InputResolution,
     MAX_INPUT_CHANNEL, MAX_INPUT_DEVICE_NAME, MAX_INPUT_DEVICES, MicrophoneAccess, RunId,
@@ -388,6 +388,15 @@ impl Inputs {
         (devices, access)
     }
 
+    /// Allocations the open inputs' callbacks made (debug builds count them).
+    pub(super) fn alloc_violations(&self) -> u64 {
+        self.table
+            .open
+            .values()
+            .map(|o| o.taps.monitor().alloc_violations())
+            .fold(0, u64::saturating_add)
+    }
+
     /// Whether `name` is in the last survey's list.
     fn listed(&self, name: &str) -> Option<&DeviceInfo> {
         let devices = self.survey.as_ref()?.devices.as_ref().ok()?;
@@ -627,6 +636,7 @@ impl Control {
             let Some(doc) = self.docs.get_mut(i) else {
                 continue;
             };
+            doc.warnings_dirty = true;
             let mut cx = DocCx {
                 eng: &mut self.eng,
                 doc,
@@ -832,6 +842,48 @@ impl Control {
 }
 
 impl DocCx<'_> {
+    /// Workspace warnings for the inputs this doc's Mic cues read that cannot be read now: not
+    /// connected, refused by the system's privacy settings, or failing (each once).
+    pub(super) fn input_warnings(&self, list: &mut Vec<WireWarning>) {
+        let ws = self.doc.model.ws();
+        let inputs = &self.eng.inputs;
+        let mut used = BTreeSet::new();
+        let mut patches = BTreeSet::new();
+        wanted_by(ws, None, &mut used, &mut patches);
+        let mut told = BTreeSet::new();
+        for patch in ws.input_patches.iter().filter(|p| patches.contains(&p.id)) {
+            let Some(resolution) = inputs.resolution(&patch.device) else {
+                continue;
+            };
+            let (code, text, device) = match resolution {
+                InputResolution::DeviceMissing { device } => (
+                    "input_missing",
+                    format!(
+                        "audio input \"{device}\" is not connected: Mic cues reading it cannot \
+                         play"
+                    ),
+                    device,
+                ),
+                InputResolution::PermissionDenied { device } => (
+                    "microphone_denied",
+                    "openLab may not use audio inputs: allow it in the system's privacy \
+                     settings for the microphone, then GO plays Mic cues with no restart"
+                        .to_owned(),
+                    device,
+                ),
+                InputResolution::Unusable { device, reason } => (
+                    "input_unusable",
+                    format!("audio input \"{device}\" cannot be used ({reason})"),
+                    device,
+                ),
+                InputResolution::Available { .. } | InputResolution::NoDevice => continue,
+            };
+            if told.insert((code, device.clone())) {
+                list.push(device_notice(code, text, &device));
+            }
+        }
+    }
+
     /// A Mic cue's voice whose cue now reads another input, or other channels of it (its input
     /// patch or channels edited, its patch's device changed), moves to them at once: returns
     /// `Input::DeviceMoved` for each, to feed. One whose input is opening plays on until it is
