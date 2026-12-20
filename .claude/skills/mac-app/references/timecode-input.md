@@ -1,7 +1,8 @@
 # Timecode input in the app (TRG-04)
 
 - Files: `TimecodeInput.swift` (`TimecodeSyncSettings`: a list's `timecode` object as the engine has it; `TimecodeTriggerSpec`: a cue's `triggers.timecode`; `TimecodeInputText`; `TimecodeInputOrder`), `CueListTimecodePane.swift` (the cue list inspector's Timecode tab), `InspectorTimecodeTrigger.swift` (the Triggers-tab row and Capture), `TimecodeStatusWindow.swift` and `AppController+TimecodeStatus.swift` (the app-wide window and its monitor).
-- State: `WorkspaceStore.timecodeInputs` holds each list's last `timecode_input` change (off removes it; lists gone from a snapshot are dropped). `timecodeRunSince` orders the streams by when each began running, across every workspace, so the monitor shows the newest. A change of problem counts as a notice, so the Warnings list refreshes.
+- State: `WorkspaceStore.timecodeInputs` holds each list's last `timecode_input` change (off removes it).
+  - The engine sends each followed list's status again after every snapshot (a connection made later, a reconnect, a resync), so a snapshot keeps the status of a list that still follows until that arrives and drops the rest: a list whose sync went off while the connection was away gets no off. `timecodeRunSince` orders the streams by when each began running, across every workspace, so the monitor shows the newest. A change of problem counts as a notice, so the Warnings list refreshes.
 
 ## The list's Timecode tab
 - Tab id `list-timecode`, beside Basics and Triggers: the sync box and its note, source kind (MTC, LTC) and source, SMPTE format, a Status button (opens the Timecode Status window), the state line, on-start and on-stop menus, lookback seconds (only for that choice; 0 to 86400) and freewheel seconds (0 to 2).
@@ -24,4 +25,4 @@
 
 ## Scenarios and tests
 - `mtc` plays MIDI timecode from an open virtual input (`TestEngine.playMtc`: a full frame, then quarter frames, device time moving a frame per four); `focus` `timecode-status` draws the window off screen. Scenarios `timecode-list-tab`, `timecode-trigger`, `timecode-status-window`.
-- `TimecodeInputSpecTests` (logic) and the flow tests in `TimecodeCueTests.swift` (`extension MidiTests`, real engine). App tests can feed MTC but not LTC: a virtual input carries a steady level only.
+- `TimecodeInputSpecTests` (logic) and the flow tests in `TimecodeCueTests.swift` (`extension MidiTests`, real engine). LTC: `TestEngine.request(.inputLtc(name:channel:code:))` (Debug only, `InputLtcCode`) puts code on a virtual input's channel from a start frame, running on with device time; nil puts the steady level back, which carries no code and so reads as unreadable after half a second. `verify-bundle.sh` refuses a Release app holding `input_ltc`.

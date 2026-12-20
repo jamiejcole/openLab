@@ -534,6 +534,18 @@ extension MidiTests {
         XCTAssertEqual(timecodeRow.check.state, .on)
         XCTAssertEqual(timecodeRow.field.stringValue, "1:00:05.00")
         XCTAssertEqual(timecodeRow.formatPopup.titleOfSelectedItem, loc("timecodeTrigger.format.realTime"))
+        // A pasted copy: its own trigger off at the start of the day, the original's kept.
+        let copied = await wc.editor.copySelection(of: [id])
+        XCTAssertTrue(copied)
+        await wc.editor.paste(after: [id])
+        await soon("a pasted copy") { self.store.model?.cueLists.first?.cues.count == 2 }
+        let copy = try XCTUnwrap(store.model?.cueLists.first?.cues.last?.id)
+        XCTAssertNotEqual(copy, id)
+        XCTAssertEqual(timecodeTrigger(copy), TimecodeTriggerSpec(json: nil))
+        XCTAssertTrue(timecodeTrigger(id).enabled)
+        await show(copy, tab: "triggers")
+        XCTAssertEqual(timecodeRow.check.state, .off)
+        XCTAssertEqual(timecodeRow.field.stringValue, "0:00:00:00")
     }
 
     /// Turn on sync for a cue list: the Timecode tab starts off and not in sync; MTC offers MIDI inputs only, LTC
@@ -771,15 +783,15 @@ extension MidiTests {
         XCTAssertTrue(running(one))
     }
 
-    /// Show Mode and the engine under stress, on LTC: an input that carries no code (a steady level, the only
-    /// signal a virtual input has) starts no cue and reads not in sync; its device unplugged reads as missing on the
-    /// tab and in the Warnings list, the list keeping its patch.
+    /// Show Mode and the engine under stress, on LTC: an input that carries sound but no code (a steady level)
+    /// starts no cue and says it cannot be read on the tab, in the status window and in the Warnings list; good code
+    /// then fires the cue and clears it; its device unplugged reads as missing, the list keeping its patch.
     func testShowModeAndTheEngineUnderStressOnLtc() async throws {
         guard case .success = await engine.request(.inputPlug(name: "Desk In", channels: 2)) else {
             return XCTFail("input")
         }
         try await newWorkspace()
-        let cue = try await timecodeCue(at: "0:00:00:00")
+        let cue = try await timecodeCue(at: "1:00:00:00")
         await showTimecodeTab()
         listPane.syncCheck.performClick(nil)
         choose(listPane.kindPopup, loc("timecode.kind.ltc"))
@@ -789,9 +801,24 @@ extension MidiTests {
         await soon("follows the input") { self.listTimecode().follows }
         let patch = listTimecode().inputPatch
         wc.setShowMode(true)
-        try await play(1)
+        app.showTimecodeStatus()
+        addTeardownBlock { @MainActor in self.app?.timecodeStatus.window?.close() }
+        try await play(0.3)
+        XCTAssertEqual(listPane.stateLabel.stringValue, loc("timecode.state.notSynced"), "not yet")
+        try await play(0.7)
         XCTAssertFalse(running(cue), "no cue starts")
-        XCTAssertEqual(listPane.stateLabel.stringValue, loc("timecode.state.notSynced"))
+        await soon("the tab says it cannot be read") {
+            self.listPane.stateLabel.stringValue == loc("timecode.problem.unreadable")
+        }
+        await soon("so does the status window") {
+            self.incomingCells().first?.contains { $0.contains(loc("timecode.problem.unreadable")) } == true
+        }
+        let unreadable = try XCTUnwrap(WarningRows.make(store: store).first { $0.cue == cue })
+        XCTAssertTrue(unreadable.detail.contains(loc("timecode.problem.unreadable")), unreadable.detail)
+        await ltc("0:59:59:15")
+        try await playUntil("good code fires the cue") { self.running(cue) }
+        await soon("the warning goes") { !WarningRows.make(store: self.store).contains { $0.cue == cue } }
+        XCTAssertNotEqual(listPane.stateLabel.stringValue, loc("timecode.problem.unreadable"))
         guard case .success = await engine.request(.inputUnplug(name: "Desk In")) else { return XCTFail("unplug") }
         await soon("the source is missing") {
             self.listPane.stateLabel.stringValue == loc("timecode.problem.source_missing")
@@ -799,7 +826,6 @@ extension MidiTests {
         XCTAssertEqual(listTimecode().inputPatch, patch, "the list keeps its patch")
         let warning = try XCTUnwrap(WarningRows.make(store: store).first { $0.cue == cue })
         XCTAssertTrue(warning.detail.contains(loc("timecode.problem.source_missing")), warning.detail)
-        XCTAssertFalse(running(cue))
     }
 
     /// Two lists, two sources: each follows its own MIDI input, the status window lists both, the monitor shows
@@ -832,5 +858,202 @@ extension MidiTests {
         await soon("B stopped and paused, A untouched") { self.paused(b) }
         XCTAssertTrue(running(a))
         XCTAssertNotEqual(store.timecodeInputs[second]?.state, .running, "B no longer reads code")
+    }
+
+    // MARK: LTC, fed to a virtual input by the engine's test-support `input_ltc`
+
+    /// LTC at 30 fps non-drop from `from` on `channel` of the virtual input "Desk In" from now on, running on with
+    /// device time; nil: the steady level again, which carries no code.
+    func ltc(_ from: String?, channel: Int = 1, line: UInt = #line) async {
+        let code = from.map { InputLtcCode(rate: .fps30nd, startFrame: TimecodeRate.fps30nd.index(of: $0) ?? -1) }
+        guard case .success = await engine.request(.inputLtc(name: "Desk In", channel: channel, code: code)) else {
+            return XCTFail("the engine took the LTC", line: line)
+        }
+    }
+
+    /// A new workspace made with the two-channel input "Desk In" plugged in (so it has an input patch on it),
+    /// and Wait cues of `waits` (trigger label, seconds), each set on its Triggers tab.
+    func ltcWorkspace(_ waits: [(String, Double)]) async throws -> [ModelID] {
+        guard case .success = await engine.request(.inputPlug(name: "Desk In", channels: 2)) else {
+            XCTFail("input")
+            return []
+        }
+        try await newWorkspace()
+        var ids: [ModelID] = []
+        for (at, secs) in waits {
+            let id = try await timecodeCue(at: at)
+            await wc.editor.setProperty(.duration(secs), of: [id])
+            await soon("\(secs) s long") { self.store.model?.cue(id)?.raw["kind"]?["duration"]?.doubleValue == secs }
+            ids.append(id)
+        }
+        return ids
+    }
+
+    /// The shown list follows LTC on `channel` of the workspace's input patch, set on its Timecode tab.
+    func syncToLtc(channel: Int = 1) async throws {
+        await showTimecodeTab()
+        listPane.syncCheck.performClick(nil)
+        await soon("synced") { self.listTimecode().sync }
+        choose(listPane.kindPopup, loc("timecode.kind.ltc"))
+        await soon("LTC") { self.listTimecode().kind == .ltc && self.listPane.sourcePopup.numberOfItems > 1 }
+        let title = try XCTUnwrap(listPane.sourcePopup.itemTitles.first { $0.contains("Desk In") })
+        choose(listPane.sourcePopup, title)
+        await soon("as many channels as the device has") { self.listPane.channelPopup.numberOfItems == 2 }
+        choose(listPane.channelPopup, String(format: loc("timecode.channelN"), channel))
+        await soon("follows the input") { self.listTimecode().follows && self.listTimecode().channel == channel }
+    }
+
+    func elapsed(_ id: ModelID) -> Double { store.progress[id]?.elapsed ?? 0 }
+
+    /// Device time moves on a tenth at a time until `done`, for at most `seconds`.
+    func playUntil(_ what: String, within seconds: Double = 10, line: UInt = #line, _ done: @escaping @MainActor () -> Bool) async throws {
+        var left = seconds
+        while !done() && left > 0 {
+            try await play(0.1)
+            left -= 0.1
+        }
+        let ok = done()
+        XCTAssertTrue(ok, what, line: line)
+    }
+
+    /// Play LTC in and see the cues fire: each cue starts on its frame, drawn playing in the list and Active Cues;
+    /// the tab reads in sync with the code, and the status window lists the list running.
+    func testPlayLtcInAndSeeTheCuesFire() async throws {
+        let ids = try await ltcWorkspace([("1:00:00:00", 5), ("1:00:10:00", 5), ("1:00:20:00", 5)])
+        try await syncToLtc()
+        app.showTimecodeStatus()
+        addTeardownBlock { @MainActor in self.app?.timecodeStatus.window?.close() }
+        await ltc("0:59:58:00")
+        try await play(1.5)
+        XCTAssertFalse(running(ids[0]), "not before its frame")
+        try await playUntil("cue 1 on its frame") { self.running(ids[0]) }
+        let frame = try XCTUnwrap(store.timecodeInputs[shownList]?.frame)
+        let at = try XCTUnwrap(TimecodeRate.fps30nd.index(of: "1:00:00:00"))
+        XCTAssertTrue(Int(frame) >= at && Int(frame) <= at + 4, TimecodeRate.fps30nd.label(of: Int(frame)))
+        XCTAssertEqual(status(ids[0]), loc("cue.state.running"), "drawn playing in the list")
+        XCTAssertTrue(wc.sidebar.activeCues.contains(ids[0]), "listed in Active Cues")
+        XCTAssertFalse(running(ids[1]) || running(ids[2]))
+        await soon("in sync, the code shown") {
+            self.listPane.stateLabel.stringValue.hasPrefix(loc("timecode.state.running"))
+        }
+        await soon("the status window lists it running") { self.app.timecodeStatus.incoming.first?.state == .running }
+        let row = try XCTUnwrap(incomingCells().first)
+        XCTAssertTrue(row[1].contains("LTC") && row[1].contains("Desk In"), "\(row)")
+        try await play(9)
+        try await playUntil("cue 2 on its frame") { self.running(ids[1]) }
+        try await play(9)
+        try await playUntil("cue 3 on its frame") { self.running(ids[2]) }
+        XCTAssertFalse(running(ids[0]), "cue 1 ran its five seconds")
+    }
+
+    /// Start in the middle: a new list starts every earlier cue; "start no cue whose time has passed", chosen on the
+    /// tab, starts only what would still be running, from where it would be, and a cue ahead waits for its frame.
+    func testStartInTheMiddleOnStartRule() async throws {
+        // A ends at 1:00:05, B still runs at 1:00:15, C lies ahead.
+        let ids = try await ltcWorkspace([("1:00:00:00", 5), ("1:00:10:00", 20), ("1:00:20:00", 5)])
+        try await syncToLtc()
+        XCTAssertEqual(listPane.onStartPopup.titleOfSelectedItem, loc("timecode.onStart.all_earlier"))
+        choose(listPane.onStartPopup, loc("timecode.onStart.do_not_start"))
+        await soon("do not start") { self.listTimecode().onStart == .doNotStart }
+        await ltc("1:00:15:00")
+        try await playUntil("B seeks in") { self.running(ids[1]) }
+        try await play(0.3)
+        XCTAssertTrue(elapsed(ids[1]) > 5 && elapsed(ids[1]) < 6, "B from where it would be: \(elapsed(ids[1]))")
+        XCTAssertFalse(store.played.contains(ids[0]), "A ended before: not started")
+        XCTAssertFalse(running(ids[2]), "C waits for its frame")
+        try await playUntil("C on its frame") { self.running(ids[2]) }
+
+        // All earlier, the new list's choice: the same code starts A too (its run is over, so it ends at once).
+        let again = try await ltcWorkspace([("1:00:00:00", 5), ("1:00:10:00", 20), ("1:00:20:00", 5)])
+        try await syncToLtc()
+        await ltc("1:00:15:00")
+        try await playUntil("B seeks in") { self.running(again[1]) }
+        await soon("A was started") { self.store.played.contains(again[0]) }
+        XCTAssertFalse(running(again[2]))
+    }
+
+    /// Timecode jumps and runs backward: forward past a cue starts it by the on-start choice and not the one
+    /// already run; back before a cue that has ended stops nothing and starts it again on its frame.
+    func testTimecodeJumpsAndRunsBackward() async throws {
+        let ids = try await ltcWorkspace([("1:00:00:00", 3.8), ("1:00:10:00", 30), ("1:00:40:00", 30)])
+        try await syncToLtc()
+        await ltc("0:59:59:00")
+        try await playUntil("cue 1 runs") { self.running(ids[0]) }
+        await ltc("1:00:20:00")
+        try await playUntil("cue 2 started by the jump") { self.running(ids[1]) }
+        XCTAssertGreaterThan(elapsed(ids[1]), 9)
+        try await play(4)
+        XCTAssertFalse(running(ids[0]), "cue 1 ran once and ended")
+        await ltc("0:59:59:00")
+        try await play(0.5)
+        XCTAssertTrue(running(ids[1]), "a playing cue after the new time plays on")
+        try await playUntil("cue 1 again on its frame") { self.running(ids[0]) }
+        XCTAssertEqual(status(ids[1]), loc("cue.state.running"))
+        XCTAssertFalse(running(ids[2]))
+        XCTAssertEqual(store.timecodeInputs[shownList]?.state, .running)
+    }
+
+    /// Timecode returns after a stop: back at the same time the paused cue resumes where it was; a cue the operator
+    /// stopped is not resumed but started by the on-start choice from where it would be; back at another time the
+    /// paused cue is seeked there.
+    func testTimecodeReturnsAfterAStop() async throws {
+        let ids = try await ltcWorkspace([("1:00:00:00", 60), ("1:00:01:00", 60)])
+        try await syncToLtc()
+        await ltc("0:59:59:00")
+        try await play(3)
+        XCTAssertTrue(running(ids[0]) && running(ids[1]))
+        await ltc(nil)
+        try await playUntil("paused by the stop") { self.paused(ids[0]) && self.paused(ids[1]) }
+        XCTAssertEqual(status(ids[0]), loc("cue.state.paused"))
+        let held = elapsed(ids[0])
+        guard case .success = await store.transport(.stop(cue: ids[1], fadeOut: nil)) else { return XCTFail("stop") }
+        await soon("cue 2 stopped") { self.store.cueStates[ids[1]]?.state == .idle }
+        await ltc("1:00:02:01")
+        try await playUntil("cue 1 resumes") { self.running(ids[0]) }
+        XCTAssertLessThan(abs(elapsed(ids[0]) - held), 1, "resumed, not moved")
+        try await playUntil("cue 2 started by the on-start choice") { self.running(ids[1]) }
+        XCTAssertLessThan(elapsed(ids[1]), 2)
+        await ltc(nil)
+        try await playUntil("paused again") { self.paused(ids[0]) }
+        await ltc("1:00:30:00")
+        try await playUntil("both run at the new time") { self.running(ids[0]) && self.running(ids[1]) }
+        try await play(0.3)
+        XCTAssertGreaterThan(elapsed(ids[0]), 29)
+        XCTAssertGreaterThan(elapsed(ids[1]), 28)
+    }
+
+    /// A client that comes later (the app relaunched) shows each list's status as the engine has it, with nothing
+    /// about it changing; one connected again after the list stopped following meanwhile drops what it showed.
+    func testALaterAppShowsEachListsTimecodeStatus() async throws {
+        let ids = try await ltcWorkspace([("1:00:00:00", 5)])
+        try await syncToLtc()
+        try await play(1)
+        await soon("unreadable") { self.store.timecodeInputs[self.shownList]?.problem == .unreadable }
+        let url = engine.infoURL
+        let session = EngineSession(
+            transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: url) })
+        let later = AppController(session: session, scheduler: ManualScheduler())
+        later.beep = {}
+        addTeardownBlock { @MainActor in later.closeAllWindows() }
+        session.start()
+        await assertEventually("the later app has the workspace") { later.windows[self.doc]?.store.model != nil }
+        let other = try XCTUnwrap(later.windows[doc])
+        await soon("its status, with nothing changed") { other.store.timecodeInputs[self.shownList]?.problem == .unreadable }
+        let warning = try XCTUnwrap(WarningRows.make(store: other.store).first { $0.cue == ids[0] })
+        XCTAssertTrue(warning.detail.contains(loc("timecode.problem.unreadable")), warning.detail)
+
+        // Away while the later app turns the list's sync off: back, the status it showed goes.
+        store.client.stop()
+        let list = shownList
+        other.inspector.showCueList(list)
+        other.inspector.cueListView.choose(CueListInspectorView.timecode)
+        other.window?.layoutIfNeeded()
+        other.inspector.cueListView.timecodePane.syncCheck.performClick(nil)
+        await soon("sync off") { other.store.model?.cueLists.first?.timecodeSettings.sync == false }
+        store.client.start()
+        await soon("connected again, the list shows no status") {
+            self.store.client.state == .connected && self.store.timecodeInputs[self.shownList] == nil
+        }
+        XCTAssertFalse(WarningRows.make(store: store).contains { $0.cue == ids[0] })
     }
 }

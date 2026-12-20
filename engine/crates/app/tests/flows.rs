@@ -3793,12 +3793,13 @@ fn cue_list_inspector_states() {
     );
     assert_eq!(list_timecode(&s).midi_device.as_deref(), Some(TC_IN));
 
-    // A list that cannot read its source warns of each cue with a timecode trigger, once the
-    // engine says so.
-    if status_of(&s).is_some_and(|st| st.problem.is_some()) {
-        let title = openlab_app::cues::title(s.store(), s.store().cue(first).unwrap());
-        assert!(warnings_say(&mut s, &title));
-    }
+    // A list that cannot read its source warns of each cue with a timecode trigger.
+    s.until("the engine says the source is missing", |s| {
+        status_of(s).and_then(|st| st.problem) == Some(TimecodeInputProblem::SourceMissing)
+    });
+    assert!(s.shows(tc::problem(TimecodeInputProblem::SourceMissing)));
+    let title = openlab_app::cues::title(s.store(), s.store().cue(first).unwrap());
+    assert!(warnings_say(&mut s, &title));
 
     // A narrow window: the tab's rows stay inside the inspector.
     s.h.set_size(eframe::egui::vec2(
