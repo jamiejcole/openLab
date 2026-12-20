@@ -1223,3 +1223,183 @@ fn code_still_on_its_way_is_no_dropout_and_a_stalled_source_is() {
     fol.step(&list, &[], stuck + 3 * spf + stall + spf, stuck, SR, &cues);
     assert_eq!(fol.state(), FollowState::Waiting);
 }
+
+/// Feeds `frames` one a step, a frame apart from sample `*at` on (the audio clock runs on
+/// whatever the code does), each a jump when `jump`; returns each step's actions with the frame.
+fn feed(
+    fol: &mut TimecodeFollower,
+    list: &CueList,
+    cues: &Cues,
+    frames: impl IntoIterator<Item = u32>,
+    at: &mut SampleTime,
+    jump: bool,
+) -> Vec<(u32, FollowAction)> {
+    let mut out = Vec::new();
+    for frame in frames {
+        let r = TimecodeReading {
+            frame,
+            at: *at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump,
+        };
+        out.extend((fol.step(list, &[r], *at, *at, SR, cues).into_iter()).map(|a| (frame, a)));
+        *at += SPF as SampleTime;
+    }
+    out
+}
+
+/// The cues the actions start, in order, with the seconds into each.
+fn starts(got: &[(u32, FollowAction)]) -> Vec<(u128, f64)> {
+    (got.iter())
+        .filter_map(|(_, a)| match a {
+            FollowAction::Start { cue, offset } => Some((cue.0.as_u128(), *offset)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ids(got: &[(u32, FollowAction)]) -> Vec<u128> {
+    starts(got).into_iter().map(|(n, _)| n).collect()
+}
+
+/// "Do not start" (QLab 5 manual p. 134): cues on the code's first frames or later start,
+/// though the clock locks a few frames in; each from where it would be by the lock.
+#[test]
+fn do_not_start_still_starts_a_cue_on_the_first_frames_of_code() {
+    let mut ws = workspace(vec![
+        with_trigger(1, tc_trigger(1, 0, 0, 0)),
+        with_trigger(2, tc_trigger(1, 0, 0, 3)),
+        with_trigger(3, tc_trigger(1, 0, 10, 0)),
+    ]);
+    ws.cue_lists[0].timecode = synced();
+    ws.cue_lists[0].timecode.on_start = TimecodeStart::DoNotStart;
+    let list = ws.cue_lists.remove(0);
+    let mut cues = Cues::default();
+    for n in 1..=3 {
+        cues.spans.insert(cue_id(n), 0.0);
+    }
+    let mut fol = TimecodeFollower::new(false);
+    let from = f30("1:00:00:00");
+    let got = feed(&mut fol, &list, &cues, from..from + 400, &mut 0, false);
+    assert_eq!(ids(&got), vec![1, 2, 3]);
+    let s = starts(&got);
+    assert!((s[0].1 - 4.0 / 30.0).abs() < 1e-6, "{s:?}");
+    assert!((s[1].1 - 1.0 / 30.0).abs() < 1e-6, "{s:?}");
+    assert_eq!(s[2].1, 0.0);
+}
+
+/// A rehearsal locate back onto a cue's frame (LTC, no dropout): the cue starts again there.
+#[test]
+fn ltc_locate_back_to_a_cue_frame_starts_it_again() {
+    let list = three();
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let mut at = 0;
+    let got = feed(
+        &mut fol,
+        &list,
+        &cues,
+        f30("0:59:59:00")..f30("1:00:12:00"),
+        &mut at,
+        false,
+    );
+    assert_eq!(ids(&got), vec![1, 2]);
+    let back = f30("1:00:09:29");
+    let got = feed(&mut fol, &list, &cues, back..back + 30, &mut at, false);
+    assert_eq!(starts(&got), vec![(2, 0.0)]);
+}
+
+/// An MTC full frame onto a cue's frame: the cue starts again there, at once.
+#[test]
+fn mtc_full_frame_locate_to_a_cue_frame_starts_it_again() {
+    let list = three();
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(true);
+    let mut at = 0;
+    let got = feed(
+        &mut fol,
+        &list,
+        &cues,
+        f30("0:59:59:00")..f30("1:00:12:00"),
+        &mut at,
+        false,
+    );
+    assert_eq!(ids(&got), vec![1, 2]);
+    let to = f30("1:00:10:00");
+    let got = feed(&mut fol, &list, &cues, [to], &mut at, true);
+    assert_eq!(starts(&got), vec![(2, 0.0)]);
+    assert!(feed(&mut fol, &list, &cues, to + 1..to + 30, &mut at, false).is_empty());
+}
+
+/// Code that runs through midnight runs on: the cues after midnight lie ahead of it, not
+/// behind, and each starts on its frame; a lookback reaches back across midnight.
+#[test]
+fn code_running_through_midnight_starts_a_cue_at_0_00_00_00() {
+    let day = TimecodeRate::Fps30Nd.frames_per_day();
+    let mut ws = workspace(vec![
+        with_trigger(1, tc_trigger(23, 59, 59, 0)),
+        with_trigger(2, tc_trigger(0, 0, 0, 0)),
+        with_trigger(3, tc_trigger(0, 0, 1, 0)),
+    ]);
+    ws.cue_lists[0].timecode = synced();
+    let list = ws.cue_lists.remove(0);
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let from = f30("23:59:58:00");
+    let frames = (from..from + 120).map(|k| k % day);
+    let got = feed(&mut fol, &list, &cues, frames, &mut 0, false);
+    assert_eq!(starts(&got), vec![(1, 0.0), (2, 0.0), (3, 0.0)]);
+    // Locked just after midnight: the last minute reaches back to cue 1, 45 frames before.
+    let mut list = list;
+    list.timecode.on_start = TimecodeStart::RecentMinute;
+    let mut fol = TimecodeFollower::new(false);
+    let from = f30("0:00:00:15");
+    let got = feed(&mut fol, &list, &cues, from..from + 10, &mut 0, false);
+    let s = starts(&got);
+    assert_eq!(ids(&got), vec![1, 2]);
+    assert!((s[0].1 - 49.0 / 30.0).abs() < 1e-6, "{s:?}");
+}
+
+/// A cue still playing (or paused) when the code returns, relocks or passes its frame again
+/// is left as it is: a start would be its second trigger. It still follows the code's stop.
+#[test]
+fn a_cue_still_playing_is_not_started_again_by_the_code() {
+    let mut list = three();
+    list.timecode.on_stop = TimecodeStop::Nothing;
+    let mut cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let mut at = 0;
+    let got = feed(
+        &mut fol,
+        &list,
+        &cues,
+        f30("0:59:59:00")..f30("1:00:05:00"),
+        &mut at,
+        false,
+    );
+    assert_eq!(ids(&got), vec![1]);
+    cues.active.insert(cue_id(1));
+    // Out for longer than the freewheel, then back further on: cue 1 plays on.
+    at += SPF as SampleTime * 30;
+    assert!(quiet(&mut fol, &list, &cues, at).is_empty());
+    assert_eq!(fol.state(), FollowState::Waiting);
+    let back = f30("1:00:06:00");
+    let got = feed(&mut fol, &list, &cues, back..back + 10, &mut at, false);
+    assert_eq!(ids(&got), Vec::<u128>::new(), "{got:?}");
+    // Located back before it, and through its frame again: still left playing.
+    let back = f30("0:59:59:20");
+    let got = feed(&mut fol, &list, &cues, back..back + 30, &mut at, false);
+    assert_eq!(ids(&got), Vec::<u128>::new(), "{got:?}");
+    // A new follower (the list's source edited while the code runs) locks with it playing:
+    // not started, but its pass's on-stop choice still pauses it.
+    list.timecode.on_stop = TimecodeStop::Pause;
+    list.timecode.freewheel = 0.0;
+    let mut fol = TimecodeFollower::new(false);
+    let from = f30("1:00:03:00");
+    let got = feed(&mut fol, &list, &cues, from..from + 10, &mut at, false);
+    assert_eq!(ids(&got), Vec::<u128>::new(), "{got:?}");
+    at += SPF as SampleTime * 5;
+    let got = quiet(&mut fol, &list, &cues, at);
+    assert_eq!(got, vec![FollowAction::Pause { cue: cue_id(1) }]);
+}

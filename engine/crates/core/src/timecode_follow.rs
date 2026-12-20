@@ -19,9 +19,15 @@
 //! list stood at the lock: a trigger set while code runs counts from the next start, manual
 //! p. 129). A cue starts when the clock reaches its frame, at most once per pass through it,
 //! late by at most the time to the next wake and then from where it would be by then, so its
-//! sound lines up with the code. At the lock, and after a jump forward, the list's on-start
-//! choice decides which cues the clock has already passed start, each from where it would be;
-//! a jump back re-arms the cues after the new time and stops none. A dropout freewheels: the
+//! sound lines up with the code. The code's run is counted from its first frame, not from the
+//! lock or jump a few frames later: cues from that frame on start as the clock reaches them,
+//! and the list's on-start choice decides, measured from that frame, which cues before it
+//! start (at the lock and after a jump forward), each from where it would be; a jump back
+//! re-arms the cues from the frame it landed on and stops none. A cue already active (playing,
+//! paused, started by another) is never started again, as a start would be its second
+//! trigger: the pass takes it as its own. Code runs on through midnight: the day is cut in the
+//! middle of the longest stretch with no trigger, so cues after midnight lie ahead of code
+//! before it, and a lookback reaches back across it. A dropout freewheels: the
 //! clock runs on for the list's freewheel time, and code that returns within it changes
 //! nothing; once it has passed, the cues the pass started are paused, stopped or left as the
 //! on-stop choice says, and the list waits. Code that returns resumes the cues it paused when
@@ -114,6 +120,8 @@ pub trait FollowCues {
 enum Clock {
     Waiting,
     Locking {
+        /// The frame the run of readings began on.
+        first: u32,
         last: TimecodeReading,
         count: u32,
     },
@@ -124,28 +132,66 @@ enum Clock {
         frame_samples: f64,
         /// The last reading that agreed.
         agreed: SampleTime,
-        /// Readings off the clock in a row.
-        off: Option<(TimecodeReading, u32)>,
+        /// Readings off the clock in a row: the first's frame, the last, how many.
+        off: Option<(u32, TimecodeReading, u32)>,
     },
 }
 
-/// A pass of running code: from the lock until the freewheel after a dropout ends.
+/// A pass of running code: from the lock until the freewheel after a dropout ends. Its frames
+/// run on through midnight: `place` puts a frame of the day after `split`.
 #[derive(Clone, Debug, Default)]
 struct Pass {
-    /// Each enabled trigger of the list at the lock: frame and cue, in frame order.
-    triggers: Vec<(u32, CueId)>,
+    /// Each enabled trigger of the list at the lock: placed frame and cue, in frame order.
+    triggers: Vec<(f64, CueId)>,
     fired: BTreeSet<CueId>,
-    /// Cues the pass started.
+    /// Cues the pass started (or found already active at their trigger).
     started: BTreeSet<CueId>,
-    /// The furthest frame the clock has reached since the lock or the last jump.
+    /// The furthest placed frame the clock has reached since the lock or the last jump.
     reached: f64,
     freewheel: Option<SampleTime>,
+    /// Frames a day, and the frame the pass's day starts at.
+    day: f64,
+    split: f64,
+}
+
+impl Pass {
+    /// `frame` (of the day, or past its end) on the pass's run of frames.
+    fn place(&self, frame: f64) -> f64 {
+        let f = frame.rem_euclid(self.day);
+        if f < self.split { f + self.day } else { f }
+    }
+}
+
+/// The middle of the longest stretch of the day with no trigger (the stretch through midnight
+/// on a tie, so a list that does not cross midnight keeps its frames' order).
+fn split_of(frames: &[u32], day: u32) -> f64 {
+    let (Some(&first), Some(&last)) = (frames.first(), frames.last()) else {
+        return 0.0;
+    };
+    let day = f64::from(day);
+    let mut best = (f64::from(first) + day - f64::from(last), f64::from(last));
+    for pair in frames.windows(2) {
+        if let [a, b] = *pair {
+            let gap = f64::from(b) - f64::from(a);
+            if gap > best.0 {
+                best = (gap, f64::from(a));
+            }
+        }
+    }
+    (best.1 + best.0 / 2.0).rem_euclid(day)
+}
+
+/// `d` frames, wrapped to the nearest way round a day of `day`.
+fn nearest(d: f64, day: f64) -> f64 {
+    d - day * (d / day).round()
 }
 
 /// One list's follower.
 #[derive(Clone, Debug)]
 pub struct TimecodeFollower {
     lock_frames: u32,
+    /// Frames a day at the list's labels.
+    day: u32,
     clock: Clock,
     pass: Option<Pass>,
     /// Cues the code's stop paused, and the frames the code stopped at and the clock had
@@ -160,6 +206,7 @@ impl TimecodeFollower {
     pub fn new(mtc: bool) -> Self {
         Self {
             lock_frames: if mtc { MTC_LOCK_FRAMES } else { LOCK_FRAMES },
+            day: TimecodeFormat::default().labels().frames_per_day(),
             clock: Clock::Waiting,
             pass: None,
             paused: BTreeMap::new(),
@@ -182,9 +229,14 @@ impl TimecodeFollower {
         }
     }
 
-    /// The frame the clock reads at `now` (with its fraction), while a pass runs.
+    /// The frame of the day the clock reads at `now` (with its fraction), while a pass runs.
     pub fn position(&self, now: SampleTime) -> Option<f64> {
         self.pass.as_ref()?;
+        Some(self.clock_at(now)?.rem_euclid(f64::from(self.day.max(1))))
+    }
+
+    /// The running clock's frame at `now`, unwrapped (past the day's end after midnight).
+    fn clock_at(&self, now: SampleTime) -> Option<f64> {
         match &self.clock {
             Clock::Running {
                 frame,
@@ -220,23 +272,25 @@ impl TimecodeFollower {
         cues: &impl FollowCues,
     ) -> Vec<FollowAction> {
         let sync = &list.timecode;
+        self.day = sync.format.labels().frames_per_day().max(1);
         let mut members = Members::of(list);
         let mut out = Vec::new();
-        let mut jumped = false;
+        // The frame the code's run began on, when it locked or jumped in these readings.
+        let mut began = None;
         for r in readings {
             if r.stream.is_some() {
                 self.stream = r.stream;
             }
-            jumped |= self.read(*r);
+            began = self.read(*r).or(began);
         }
-        let running = matches!(self.clock, Clock::Running { .. });
-        if running && self.pass.is_none() {
-            self.begin(list, now, sample_rate, cues, &mut out);
-            return out;
-        }
-        let Some(p) = self.position(now) else {
+        let Some(raw) = self.clock_at(now) else {
             return out;
         };
+        if self.pass.is_none() {
+            let first = began.map_or(raw, f64::from);
+            self.begin(list, first, raw, sample_rate, cues, &mut out);
+            return out;
+        }
         let fps = self.fps(sample_rate);
         let agreed = match &self.clock {
             Clock::Running { agreed, .. } => *agreed,
@@ -245,31 +299,24 @@ impl TimecodeFollower {
         let Some(pass) = self.pass.as_mut() else {
             return out;
         };
-        if jumped {
-            if p < pass.reached {
-                // Back: the cues after the new time may start again; none is stopped.
-                pass.fired.retain(|cue| {
-                    pass.triggers
-                        .iter()
-                        .any(|&(f, c)| c == *cue && f64::from(f) <= p)
-                });
+        let p = pass.place(raw);
+        // Run on past the end of the pass's day: a new day, every cue ahead again.
+        let landing = match began {
+            Some(f) => Some(pass.place(f64::from(f))),
+            None if p < pass.reached - pass.day / 2.0 => Some(pass.split),
+            None => None,
+        };
+        if let Some(landing) = landing {
+            if landing < pass.reached {
+                // Back: the cues from the new time on may start again; none is stopped.
+                pass.fired
+                    .retain(|cue| (pass.triggers.iter()).any(|&(f, c)| c == *cue && f < landing));
             } else {
-                on_start(pass, sync, p, fps, &mut members, cues, &mut out);
+                on_start(pass, sync, landing, p, fps, &mut members, cues, &mut out);
             }
-            pass.reached = p;
+            pass.reached = landing;
         }
-        // The frames reached since the last step.
-        let due: Vec<(f64, CueId)> = (pass.triggers.iter())
-            .map(|&(f, cue)| (f64::from(f), cue))
-            .take_while(|&(f, _)| f <= p)
-            .filter(|&(f, cue)| f > pass.reached - 1e-9 && !pass.fired.contains(&cue))
-            .collect();
-        for (f, cue) in due {
-            if members.has(cue) {
-                fire(pass, cue, (p - f) / fps, &mut out);
-            }
-        }
-        pass.reached = pass.reached.max(p);
+        reach(pass, p, fps, &mut members, cues, &mut out);
         // A dropout: freewheel, then the on-stop choice.
         let frame_samples = f64::from(sample_rate.max(1)) / fps;
         let gap = LOSS_FRAMES * frame_samples;
@@ -285,7 +332,7 @@ impl TimecodeFollower {
             (lost_at + sync.freewheel * f64::from(sample_rate.max(1))) as SampleTime
         });
         if now >= until {
-            self.end(sync.on_stop, p, cues, &mut out);
+            self.end(sync.on_stop, raw, cues, &mut out);
         }
         out
     }
@@ -304,27 +351,35 @@ impl TimecodeFollower {
         }
     }
 
-    /// Takes one reading; whether it was a jump.
-    fn read(&mut self, r: TimecodeReading) -> bool {
+    /// Takes one reading; when the clock locked or jumped on it, the frame the code's run
+    /// began on (the first reading of the run that locked it, or the first off the clock).
+    fn read(&mut self, r: TimecodeReading) -> Option<u32> {
         if !(r.frame_samples.is_finite() && r.frame_samples >= 1.0) {
-            return false;
+            return None;
         }
+        let day = u64::from(self.day.max(1));
         let follows = |last: &TimecodeReading| {
             let gap = r.at as f64 - last.at as f64;
-            r.frame == last.frame.wrapping_add(1)
+            u64::from(r.frame) % day == (u64::from(last.frame) + 1) % day
                 && (gap - r.frame_samples).abs() < r.frame_samples / 2.0
         };
         match &mut self.clock {
             Clock::Waiting => {
-                self.clock = Clock::Locking { last: r, count: 1 };
-                self.lock_if_ready();
-                false
+                self.clock = Clock::Locking {
+                    first: r.frame,
+                    last: r,
+                    count: 1,
+                };
+                self.lock_if_ready()
             }
-            Clock::Locking { last, count } => {
-                *count = if follows(last) { *count + 1 } else { 1 };
+            Clock::Locking { first, last, count } => {
+                if follows(last) {
+                    *count += 1;
+                } else {
+                    (*first, *count) = (r.frame, 1);
+                }
                 *last = r;
-                self.lock_if_ready();
-                false
+                self.lock_if_ready()
             }
             Clock::Running {
                 frame,
@@ -334,25 +389,26 @@ impl TimecodeFollower {
                 off,
             } => {
                 let predicted = *frame + (r.at as f64 - *at as f64) / *frame_samples;
-                let error = f64::from(r.frame) - predicted;
+                // Through midnight the next frame is the day's first.
+                let error = nearest(f64::from(r.frame) - predicted, day as f64);
                 if r.jump && error.abs() > AGREE_FRAMES {
                     *frame = f64::from(r.frame);
                     *at = r.at;
                     *agreed = r.at;
                     *off = None;
-                    return true;
+                    return Some(r.frame);
                 }
                 if error.abs() <= AGREE_FRAMES {
-                    *frame = predicted + error * PULL;
+                    *frame = (predicted + error * PULL).rem_euclid(day as f64);
                     *at = r.at;
                     *frame_samples += (r.frame_samples - *frame_samples) * PULL;
                     *agreed = r.at;
                     *off = None;
-                    return false;
+                    return None;
                 }
-                let count = match off {
-                    Some((last, n)) if follows(last) => *n + 1,
-                    _ => 1,
+                let (from, count) = match off {
+                    Some((from, last, n)) if follows(last) => (*from, *n + 1),
+                    _ => (r.frame, 1),
                 };
                 if count >= JUMP_FRAMES {
                     *frame = f64::from(r.frame);
@@ -360,78 +416,101 @@ impl TimecodeFollower {
                     *frame_samples = r.frame_samples;
                     *agreed = r.at;
                     *off = None;
-                    true
+                    Some(from)
                 } else {
-                    *off = Some((r, count));
-                    false
+                    *off = Some((from, r, count));
+                    None
                 }
             }
         }
     }
 
-    fn lock_if_ready(&mut self) {
-        if let Clock::Locking { last, count } = &self.clock
-            && *count >= self.lock_frames
-        {
-            self.clock = Clock::Running {
-                frame: f64::from(last.frame),
-                at: last.at,
-                frame_samples: last.frame_samples,
-                agreed: last.at,
-                off: None,
-            };
+    /// Locks the clock once enough readings run in a row; the frame the run began on.
+    fn lock_if_ready(&mut self) -> Option<u32> {
+        let Clock::Locking { first, last, count } = &self.clock else {
+            return None;
+        };
+        if *count < self.lock_frames {
+            return None;
         }
+        let first = *first;
+        self.clock = Clock::Running {
+            frame: f64::from(last.frame),
+            at: last.at,
+            frame_samples: last.frame_samples,
+            agreed: last.at,
+            off: None,
+        };
+        Some(first)
     }
 
-    /// The code locked: a pass begins at the clock's frame now. Cues the last stop paused
-    /// resume where the code returns to where they stood, and stop otherwise; then the
-    /// on-start choice.
+    /// The code locked: a pass begins, its run counted from frame `first`, the clock at frame
+    /// `raw` now. Cues the last stop paused resume where the code returns to where they stood,
+    /// and stop otherwise; then the on-start choice, and the cues from `first` on.
     fn begin(
         &mut self,
         list: &CueList,
-        now: SampleTime,
+        first: f64,
+        raw: f64,
         sample_rate: u32,
         cues: &impl FollowCues,
         out: &mut Vec<FollowAction>,
     ) {
         let fps = self.fps(sample_rate);
         let mut members = Members::of(list);
-        let Some(p) = (match &self.clock {
-            Clock::Running {
-                frame,
-                at,
-                frame_samples,
-                ..
-            } => Some(frame + (now as f64 - *at as f64) / frame_samples.max(1.0)),
-            _ => None,
-        }) else {
-            return;
-        };
         let format = list.timecode.format;
-        let mut triggers: Vec<(u32, CueId)> = crate::tree::descendants(&list.cues)
+        let mut frames: Vec<(u32, CueId)> = crate::tree::descendants(&list.cues)
             .filter(|c| c.triggers.timecode.enabled)
             .map(|c| (c.triggers.timecode.frame(format), c.id))
             .collect();
-        triggers.sort_by_key(|&(f, _)| f);
+        frames.sort_by_key(|&(f, _)| f);
+        let sorted: Vec<u32> = frames.iter().map(|&(f, _)| f).collect();
         let mut pass = Pass {
-            triggers,
-            reached: p,
+            day: f64::from(self.day.max(1)),
+            split: split_of(&sorted, self.day.max(1)),
             ..Pass::default()
         };
+        let mut triggers: Vec<(f64, CueId)> = (frames.iter())
+            .map(|&(f, cue)| (pass.place(f64::from(f)), cue))
+            .collect();
+        triggers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pass.triggers = triggers;
+        let mut stopped = BTreeSet::new();
         for (cue, stood) in std::mem::take(&mut self.paused) {
             if !cues.paused(cue) || !members.has(cue) {
                 continue;
             }
             let (code, clock) = stood;
-            if p >= code - RESUME_FRAMES && p <= clock + RESUME_FRAMES {
+            if nearest(raw - code, pass.day) >= -RESUME_FRAMES
+                && nearest(raw - clock, pass.day) <= RESUME_FRAMES
+            {
                 out.push(FollowAction::Resume { cue });
                 pass.fired.insert(cue);
                 pass.started.insert(cue);
             } else {
                 out.push(FollowAction::Stop { cue });
+                stopped.insert(cue);
             }
         }
-        on_start(&mut pass, &list.timecode, p, fps, &mut members, cues, out);
+        let cues = After {
+            cues,
+            stopped: &stopped,
+        };
+        let (first, p) = (pass.place(first), pass.place(raw));
+        // A clock pulled a little back from its first reading starts from there.
+        let first = first.min(p);
+        on_start(
+            &mut pass,
+            &list.timecode,
+            first,
+            p,
+            fps,
+            &mut members,
+            &cues,
+            out,
+        );
+        pass.reached = first;
+        reach(&mut pass, p, fps, &mut members, &cues, out);
         self.pass = Some(pass);
     }
 
@@ -444,8 +523,9 @@ impl TimecodeFollower {
         out: &mut Vec<FollowAction>,
     ) {
         // The last frame the code agreed on: where a source that stopped starts again.
+        let day = f64::from(self.day.max(1));
         let code = match &self.clock {
-            Clock::Running { frame, .. } => frame.min(p),
+            Clock::Running { frame, .. } if nearest(p - frame, day) >= 0.0 => *frame,
             _ => p,
         };
         if let Some(pass) = self.pass.take() {
@@ -498,20 +578,75 @@ impl<'a> Members<'a> {
     }
 }
 
-fn fire(pass: &mut Pass, cue: CueId, offset: f64, out: &mut Vec<FollowAction>) {
+/// The cues as they stand once the stops just decided are carried out.
+struct After<'a, C> {
+    cues: &'a C,
+    stopped: &'a BTreeSet<CueId>,
+}
+
+impl<C: FollowCues> FollowCues for After<'_, C> {
+    fn span(&self, cue: CueId) -> Option<f64> {
+        self.cues.span(cue)
+    }
+
+    fn active(&self, cue: CueId) -> bool {
+        !self.stopped.contains(&cue) && self.cues.active(cue)
+    }
+
+    fn paused(&self, cue: CueId) -> bool {
+        !self.stopped.contains(&cue) && self.cues.paused(cue)
+    }
+}
+
+/// The cue's trigger is taken. One already active is left as it is (a start would be its
+/// second trigger), and the pass takes it as its own for the code's stop.
+fn fire(
+    pass: &mut Pass,
+    cue: CueId,
+    offset: f64,
+    cues: &impl FollowCues,
+    out: &mut Vec<FollowAction>,
+) {
     pass.fired.insert(cue);
     pass.started.insert(cue);
+    if cues.active(cue) {
+        return;
+    }
     // Under a twentieth of a millisecond late is on time.
     let offset = if offset > 5e-5 { offset } else { 0.0 };
     out.push(FollowAction::Start { cue, offset });
 }
 
-/// The on-start choice at frame `p`: each cue not yet started whose trigger the clock has
-/// passed starts, from where it would be, when the choice reaches back to it or its run would
-/// still be going at the lookback (a cue whose run would have ended before it never starts).
+/// The cues whose frames the clock has reached since `pass.reached`, up to frame `p`.
+fn reach(
+    pass: &mut Pass,
+    p: f64,
+    fps: f64,
+    members: &mut Members<'_>,
+    cues: &impl FollowCues,
+    out: &mut Vec<FollowAction>,
+) {
+    let due: Vec<(f64, CueId)> = (pass.triggers.iter().copied())
+        .take_while(|&(f, _)| f <= p)
+        .filter(|&(f, cue)| f > pass.reached - 1e-9 && !pass.fired.contains(&cue))
+        .collect();
+    for (f, cue) in due {
+        if members.has(cue) {
+            fire(pass, cue, (p - f) / fps, cues, out);
+        }
+    }
+    pass.reached = pass.reached.max(p);
+}
+
+/// The on-start choice for code whose run began at frame `start`, the clock now at `p`: each
+/// cue not yet started whose trigger lies before `start` starts, from where it would be, when
+/// the choice reaches back to it from `start` or its run would still be going there (a cue
+/// whose run would have ended before it never starts).
+#[allow(clippy::too_many_arguments)]
 fn on_start(
     pass: &mut Pass,
     sync: &TimecodeSync,
+    start: f64,
     p: f64,
     fps: f64,
     members: &mut Members<'_>,
@@ -525,23 +660,18 @@ fn on_start(
         TimecodeStart::Lookback => Some(sync.lookback),
         TimecodeStart::AllEarlier => None,
     };
-    let from = back.map(|secs| p - secs * fps);
-    let passed: Vec<(u32, CueId)> = pass
-        .triggers
-        .iter()
-        .copied()
-        .take_while(|&(f, _)| f64::from(f) <= p)
+    let from = back.map(|secs| start - secs * fps);
+    let passed: Vec<(f64, CueId)> = (pass.triggers.iter().copied())
+        .take_while(|&(f, _)| f < start)
         .filter(|(_, c)| !pass.fired.contains(c))
         .collect();
     for (f, cue) in passed {
-        let f = f64::from(f);
         let reaches = match from {
             None => true,
-            Some(from) if f >= from && f < p => true,
-            Some(from) => f >= p || cues.span(cue).is_none_or(|s| f + s * fps > from),
+            Some(from) => f >= from || cues.span(cue).is_none_or(|s| f + s * fps > from),
         };
         if reaches && members.has(cue) {
-            fire(pass, cue, (p - f) / fps, out);
+            fire(pass, cue, (p - f) / fps, cues, out);
         }
     }
 }
