@@ -976,3 +976,61 @@ fn unplugged_input_device_needs_two_missed_lists() {
     r.run(SECOND / 4);
     assert!(r.s.control().engine().is_lost(id(1)), "missed twice: lost");
 }
+
+/// Different input and output devices: the output device comes back with buffers four times
+/// the input's: the Mic cue started after plays without gaps (its ring holds enough for the
+/// output's larger blocks).
+#[test]
+fn different_input_and_output_devices_with_larger_output_buffers() {
+    use crate::show::device::{DeviceShow, listed};
+    const DEV: &str = "fake:1";
+    const DEV_NAME: &str = "Fake 1";
+    let inputs = VirtualInputs::default();
+    inputs.plug(DEVICE, 1);
+    let mut ws = workspace(vec![mic(1, Some(1), 1, 1)]);
+    ws.input_patches = vec![input_patch(1, DEVICE)];
+    let mut c = openlab_engine::control::ControlConfig::new(RATE, BLOCK);
+    c.seed = 7;
+    c.watch.mode = openlab_engine::control::watch::WatchMode::Manual;
+    let mut machine = openlab_core::MachineSettings::default();
+    machine
+        .set_patch_mapping(
+            ws.id,
+            patch_id(),
+            openlab_core::PatchMapping {
+                device: DEV_NAME.into(),
+                channels: vec![0, 1],
+                system: false,
+            },
+        )
+        .unwrap();
+    c.machine = machine;
+    c.mixer_patches = 2;
+    c.inputs = InputConfig::Virtual(inputs.clone());
+    let mut s = DeviceShow::new(ws, vec![listed(DEV, DEV_NAME, 2)], c);
+    s.wait_until(|c| c.inputs_settled());
+    // The output device comes back with four times the buffer.
+    s.fake.unplug(DEV, true);
+    s.settle_devices();
+    s.fake.set_block(4 * BLOCK as u32);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert_eq!(s.control().block_frames(), 4 * BLOCK);
+    s.wait_until(|c| c.inputs_settled());
+    s.transport(TransportAction::Start { cue: id(1) });
+    // Each output block, four input callbacks of the old block.
+    let callback = vec![level(DEVICE, 0); BLOCK as usize];
+    for _ in 0..(SECOND / (4 * BLOCK)) {
+        for _ in 0..4 {
+            assert!(inputs.write(DEVICE, &callback));
+        }
+        s.step();
+    }
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    let out = s.channel(0);
+    steady(
+        &out[out.len() - SECOND as usize / 2..],
+        heard(DEVICE, 0),
+        "no gaps",
+    );
+}

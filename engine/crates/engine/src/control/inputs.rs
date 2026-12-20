@@ -248,6 +248,16 @@ impl InputTable {
         self.block.max(1)
     }
 
+    /// The engine's block is now `block` frames: every open input's rings hold as much.
+    pub(super) fn set_block(&mut self, block: u64) {
+        self.block = usize::try_from(block)
+            .unwrap_or(usize::MAX)
+            .min(MAX_INPUT_CALLBACK);
+        for open in self.open.values() {
+            open.taps.set_block(self.block);
+        }
+    }
+
     /// The device `device` reads now and its open stream, if open.
     pub fn get(&self, device: &InputDevice) -> Option<(&str, &OpenInput)> {
         let name = device.resolve(self.default.as_deref())?;
@@ -793,6 +803,7 @@ impl Control {
                 match result {
                     Ok(opened) => {
                         let callbacks = opened.taps.monitor().callbacks();
+                        opened.taps.set_block(inputs.table.max_fill());
                         inputs.table.open.insert(
                             name.clone(),
                             OpenInput {

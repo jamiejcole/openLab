@@ -19,7 +19,7 @@
 //! mixer) and plays on from the next block. Neither is ever waited for.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -91,6 +91,9 @@ struct InputCounts {
     refused_taps: AtomicU64,
     /// Taps that could not be sent back and were leaked rather than freed here (expected 0).
     leaked_taps: AtomicU64,
+    /// The block the voices' output devices read in, in frames (the control thread sets it as
+    /// it changes): a ring holds at least this before a callback adds to it.
+    block: AtomicUsize,
 }
 
 /// The audio-thread side of one input stream: the device callback calls [`InputHost::write`].
@@ -251,7 +254,8 @@ impl InputHost {
         for (k, slot) in self.taps.iter().enumerate() {
             let Some(tap) = slot.as_deref() else { continue };
             let held = tap.producer.buffer().capacity() - tap.producer.slots();
-            if held > tap.max_fill {
+            let block = self.counts.block.load(Ordering::Relaxed);
+            if held > tap.max_fill.max(block.saturating_mul(tap.channels)) {
                 self.counts
                     .dropped_frames
                     .fetch_add(frames as u64, Ordering::Relaxed);
@@ -357,6 +361,11 @@ impl InputTaps {
         while q.back.pop().is_ok() {}
         q.adds.push(tap).map_err(|_| TapError::Full)?;
         Ok(consumer)
+    }
+
+    /// The block, in frames, the output devices of the voices it feeds read in now.
+    pub fn set_block(&self, frames: usize) {
+        self.counts.block.store(frames, Ordering::Relaxed);
     }
 
     /// Whether `other` is a handle on the same stream.
