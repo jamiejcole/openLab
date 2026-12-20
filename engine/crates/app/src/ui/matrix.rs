@@ -52,8 +52,9 @@ pub fn knob(painter: &egui::Painter, look: &Look, at: egui::Pos2) {
     }
 }
 
-/// The least height a fader has; a shorter tab scrolls. Small, so the boxes below stay whole at the least window.
-pub const LEAST_FADER: f32 = 20.0;
+/// The least height a fader has, room for its knob to travel; a shorter tab scrolls. Low enough
+/// that two input rows stay whole under the faders at the least window.
+pub const LEAST_FADER: f32 = 48.0;
 const FADER_W: f32 = 22.0;
 const GROOVE_W: f32 = 4.0;
 /// The fader's knob, as AppKit's small vertical slider draws it.

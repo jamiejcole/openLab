@@ -455,6 +455,21 @@ impl Screen {
         self.settle();
     }
 
+    /// Moves device time on without waiting for the answer: the frames after it take in what
+    /// came of it, one at a time. Asks nothing while an answer is still awaited.
+    pub fn nudge(&mut self, seconds: f64) {
+        if self.h.state().client.waiting() > 0 {
+            return;
+        }
+        let frames = (seconds * RATE as f64) as u64;
+        self.asked += frames;
+        let _ = self
+            .h
+            .state_mut()
+            .client
+            .app_request(Request::Advance { frames });
+    }
+
     /// The app's client counts real time, and a slow machine can take it past its answer
     /// deadline while the engine is still rendering the advance: that is the machine, not a
     /// fault. The engine refuses a second advance until the first is done, so a zero advance it

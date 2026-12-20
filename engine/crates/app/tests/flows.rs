@@ -2593,21 +2593,29 @@ fn peaks(s: &Screen, id: CueId) -> Vec<f32> {
         .unwrap_or_default()
 }
 
-/// The engine meters `level` (linear) on a cue's first `outputs`, and the Levels tab's bars show
-/// it: at it just after a meter message, falling from it between (on the app's own clock).
-fn metered(s: &mut Screen, id: CueId, outputs: u32, level: f32) {
-    let near = |p: f32| (p - level).abs() < level * 0.1;
-    s.until("the engine meters the level", |s| {
+/// The engine meters `levels` (linear) on a cue's first outputs, and the Levels tab's bars show
+/// them: at it just after a meter message, falling from it between (on the app's own clock).
+fn metered(s: &mut Screen, id: CueId, levels: &[f32]) {
+    let near = |p: f32, level: f32| (p - level).abs() < level * 0.1;
+    s.until("the engine meters the levels", |s| {
         s.advance(0.1);
         let peaks = peaks(s, id);
-        peaks.len() >= outputs as usize && peaks.iter().take(outputs as usize).all(|p| near(*p))
+        peaks.len() >= levels.len() && peaks.iter().zip(levels).all(|(p, l)| near(*p, *l))
     });
-    // The bars hold what came and fall from a louder level on the app's own clock.
-    let db = 20.0 * level.log10();
-    let top = fill_of(db) + 0.01;
-    s.until("the bars show the level", |s| {
-        (1..=outputs).all(|o| {
-            let fill = meter_fill(s, o);
+    // A bar holds what came and falls from a louder level a frame at a time, so it is looked at
+    // in the frame that takes in a meter message, and device time moves on until one shows the
+    // levels.
+    let mut seen = s.store().meters.count;
+    s.until("the bars show the levels", |s| {
+        let count = s.store().meters.count;
+        if count == seen {
+            s.nudge(0.02);
+            return false;
+        }
+        seen = count;
+        levels.iter().enumerate().all(|(o, level)| {
+            let top = fill_of(20.0 * level.log10()) + 0.01;
+            let fill = meter_fill(s, o as u32 + 1);
             fill <= top && fill > top - 0.1
         })
     });
@@ -2817,7 +2825,7 @@ fn start_a_mic_cue_and_hear_it() {
     // GO moved the selection past the one cue: the operator goes back to it.
     select_row(&mut s, id);
     tab(&mut s, "Levels");
-    metered(&mut s, id, 2, 0.25);
+    metered(&mut s, id, &[0.25, 0.25]);
 }
 
 /// Stop, panic and a set duration: Stop and Panic end it and the row goes back to idle; with 5 s
@@ -2889,7 +2897,8 @@ fn stop_panic_and_a_set_duration() {
 }
 
 /// Levels, trims and routing while playing: an input row per channel, the second routed to the
-/// second output; a main level moved is heard at once and the meters follow; Trim has the outputs.
+/// second output; a crosspoint, an input level and a trim typed in their boxes are heard at once,
+/// each on the output it feeds, and the meters follow; Trim has the outputs.
 #[test]
 fn levels_trims_and_routing_while_playing() {
     let (mut s, id) = mic_on(2);
@@ -2906,27 +2915,47 @@ fn levels_trims_and_routing_while_playing() {
     s.key(NONE, Key::Space);
     play_until(&mut s, "playing", |s| playing(s, id));
     select_row(&mut s, id);
-    metered(&mut s, id, 2, 0.25);
-    let level =
-        s.h.get_by_role_and_label(Role::SpinButton, "Main level")
-            .rect();
-    s.double_click_at(level.center());
-    s.key(CTRL, Key::A);
-    s.type_text("-6");
-    s.key(NONE, Key::Enter);
-    s.settle();
-    s.until("the main level is stored", |s| {
-        s.store().cue(id).unwrap().kind.levels().unwrap().master_db == -6.0
+    metered(&mut s, id, &[0.25, 0.25]);
+    let levels = |s: &Screen| s.store().cue(id).unwrap().kind.levels().unwrap().clone();
+    // Channel 1's crosspoint to output 1, 6 dB down: output 1 at half, output 2 as it was.
+    type_level(&mut s, &strings::level_route(1, 1), "-6");
+    s.until("the crosspoint is stored", |s| {
+        levels(s)
+            .crosspoints
+            .iter()
+            .any(|c| c.input == 0 && c.output == 0 && c.db == -6.0)
     });
-    // Heard at once: 6 dB down is half the amplitude.
-    metered(&mut s, id, 2, 0.125);
-    assert!(playing(&s, id));
+    metered(&mut s, id, &[0.125, 0.25]);
+    // Channel 2's input level, 6 dB down: output 2 at half.
+    type_level(&mut s, &strings::level_input(2), "-6");
+    s.until("the input level is stored", |s| {
+        levels(s).input_db.get(1) == Some(&-6.0)
+    });
+    metered(&mut s, id, &[0.125, 0.125]);
+    // Output 1's trim, 6 dB down: output 1 at a quarter.
     tab(&mut s, "Trim");
     assert!(
         s.h.query_all_by_label_contains("Meter, output 2")
             .next()
             .is_some()
     );
+    type_level(&mut s, &strings::level_output(1), "-6");
+    s.until("the trim is stored", |s| {
+        levels(s).output_trim_db.first() == Some(&-6.0)
+    });
+    metered(&mut s, id, &[0.0625, 0.125]);
+    assert!(playing(&s, id));
+}
+
+/// Types `text` in a level's box as the operator does: a double-click opens it, the old text is
+/// selected and replaced, Enter takes it.
+fn type_level(s: &mut Screen, name: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::SpinButton, name).rect();
+    s.double_click_at(at.center());
+    s.key(CTRL, Key::A);
+    s.type_text(text);
+    s.key(NONE, Key::Enter);
+    s.settle();
 }
 
 /// Broken reasons: no input patch, no output patch, more channels than the device has, the
@@ -3041,6 +3070,98 @@ fn levels_tab_at_the_least_window_shows_both_input_rows() {
             s.h.get_by_role_and_label(Role::SpinButton, &strings::level_input(input))
                 .rect();
         assert!(rect.bottom() <= foot, "input {input} {rect:?} under {foot}");
+    }
+}
+
+/// A Mic cue of six, then eight, inputs at the least window: every fader keeps its least height,
+/// so it can still be dragged, and the wheel scrolls the board until each input row has been
+/// shown whole inside its scroll bar's span, the last at the foot.
+#[test]
+fn a_tall_levels_board_scrolls_to_its_last_row_at_the_least_window() {
+    let (mut s, id) = mic_on(8);
+    resize(&mut s, openlab_app::ui::window::MIN_SIZE);
+    for n in [6_u32, 8] {
+        tab(&mut s, "I/O");
+        choose_in(&mut s, strings::MIC_CHANNELS, &[&n.to_string()]);
+        s.until("the channels", |s| u32::from(mic(s, id).1) == n);
+        select_row(&mut s, id);
+        tab(&mut s, "Levels");
+        let faders: Vec<_> =
+            s.h.get_all_by_role(Role::Slider)
+                .filter(|f| {
+                    f.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.ends_with("level fader"))
+                })
+                .map(|f| f.rect())
+                .collect();
+        assert_eq!(
+            faders.len(),
+            3,
+            "{n} inputs: the main fader and two outputs'"
+        );
+        for f in &faders {
+            // The least fader height, room for the knob to travel.
+            assert!(f.height() >= 48.0, "{n} inputs: a fader of {f:?}");
+        }
+        let right = faders.iter().map(|f| f.right()).fold(f32::MIN, f32::max);
+        let span = |s: &Screen| {
+            s.h.get_all_by_role(Role::ScrollBar)
+                .map(|b| b.rect())
+                .find(|b| b.height() > b.width() && b.left() > right)
+                .map(|b| b.y_range())
+        };
+        let shown =
+            span(&s).unwrap_or_else(|| panic!("{n} inputs: no scroll bar beside the board"));
+        let row = |s: &Screen, i: u32| {
+            s.h.get_by_role_and_label(Role::SpinButton, &strings::level_input(i))
+                .rect()
+        };
+        // Over the board, inside what it shows.
+        let over = eframe::egui::pos2(faders[0].center().x, shown.center());
+        let wheel = |s: &mut Screen, dy: f32| {
+            s.h.event(eframe::egui::Event::PointerMoved(over));
+            let phase = if dy == 0.0 {
+                eframe::egui::TouchPhase::End
+            } else {
+                eframe::egui::TouchPhase::Move
+            };
+            s.h.event(eframe::egui::Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta: eframe::egui::vec2(0.0, dy),
+                phase,
+                source: eframe::egui::MouseWheelSource::Wheel,
+                modifiers: NONE,
+            });
+            s.frame();
+        };
+        // Back to the top, where the last board was left scrolled.
+        for _ in 0..40 {
+            wheel(&mut s, 10.0);
+        }
+        wheel(&mut s, 0.0);
+        s.settle();
+        let mut whole = std::collections::BTreeSet::new();
+        for _ in 0..200 {
+            for i in 1..=n {
+                let r = row(&s, i);
+                if r.top() >= shown.min - 0.5 && r.bottom() <= shown.max + 0.5 {
+                    whole.insert(i);
+                }
+            }
+            if whole.contains(&n) {
+                break;
+            }
+            wheel(&mut s, -10.0);
+        }
+        wheel(&mut s, 0.0);
+        s.settle();
+        assert_eq!(
+            whole,
+            (1..=n).collect(),
+            "{n} inputs: every row shown whole in {shown:?}"
+        );
+        assert_eq!(span(&s), Some(shown), "{n} inputs: the board's span stays");
     }
 }
 
