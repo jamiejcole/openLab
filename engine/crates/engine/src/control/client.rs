@@ -597,6 +597,12 @@ impl Control {
                 #[cfg(feature = "test-support")]
                 Request::InputAccess { access } => return Ok(self.input_access(id, access, to)),
                 #[cfg(feature = "test-support")]
+                Request::InputLtc {
+                    name,
+                    channel,
+                    code,
+                } => return Ok(self.input_ltc(id, &name, channel, code, to)),
+                #[cfg(feature = "test-support")]
                 Request::DisplayProbe { display, points } => {
                     self.display_probe(id, display, points, to);
                 }

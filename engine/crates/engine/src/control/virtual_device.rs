@@ -831,6 +831,41 @@ impl Control {
         self.stepped_outcome(id, result, to)
     }
 
+    /// `input_ltc`: a channel of a virtual input plugged by `input_plug` carries LTC (or, with
+    /// no `code`, its steady level again) from the next `advance` on, at the engine's rate.
+    pub(super) fn input_ltc(
+        &mut self,
+        id: RequestId,
+        name: &str,
+        channel: u16,
+        code: Option<openlab_core::protocol::InputLtcCode>,
+        to: &ReplyTx,
+    ) -> Flow {
+        let Some(inputs) = self.virtual_inputs() else {
+            return not_virtual(id, "input_ltc", to);
+        };
+        let ltc = code.map(|c| {
+            let spec = openlab_audio::LtcSpec {
+                rate: c.rate,
+                start_frame: c.start_frame,
+                end_frame: None,
+                sample_rate: self.eng.rate.get(),
+            };
+            (openlab_audio::LtcSignal::new(spec), c.level)
+        });
+        if inputs.feed_ltc(name, channel, ltc) {
+            reply(to, ok(id, None));
+        } else {
+            fail(
+                to,
+                id,
+                ErrorCode::NotFound,
+                format!("no virtual input {name:?} plugged by input_plug with input {channel}"),
+            );
+        }
+        Flow::Continue
+    }
+
     /// Ticks until `done` holds and the input thread has answered everything asked of it.
     fn wait_inputs(&mut self, done: impl Fn(&Self) -> bool) -> Result<(), Stop> {
         let Some(inbox) = self.virtual_device().and_then(|vd| vd.inbox.clone()) else {
@@ -1380,14 +1415,32 @@ mod tests {
         let (_, o) = ask(&mut r, Request::Advance { frames: 4_800 });
         assert_eq!(code(&o), None, "{o:?}");
         assert_eq!((inputs.clock())() - before, frames_to_duration(4_800));
+        let ltc = |name: &str, channel| Request::InputLtc {
+            name: name.into(),
+            channel,
+            code: Some(openlab_core::protocol::InputLtcCode {
+                rate: openlab_core::TimecodeRate::Fps25,
+                start_frame: 0,
+                level: 0.5,
+            }),
+        };
+        let (_, o) = ask(&mut r, ltc("USB", 2));
+        assert_eq!(code(&o), None, "{o:?}");
+        for request in [ltc("USB", 3), ltc("Other", 1)] {
+            let (_, o) = ask(&mut r, request);
+            assert_eq!(code(&o), Some(ErrorCode::NotFound), "{o:?}");
+        }
         let (_, o) = ask(&mut r, Request::InputUnplug { name: "USB".into() });
         assert_eq!(code(&o), None, "{o:?}");
         assert!(r.control.eng.inputs.listed_entries().0.is_empty());
         assert!(inputs.listed().is_empty());
+        let (_, o) = ask(&mut r, ltc("USB", 2));
+        assert_eq!(code(&o), Some(ErrorCode::NotFound), "unplugged: {o:?}");
 
         let mut off = rig(VirtualMode::Stepped);
         for request in [
             plug,
+            ltc("USB", 1),
             Request::InputUnplug { name: "USB".into() },
             Request::InputAccess {
                 access: MicrophoneAccess::Granted,

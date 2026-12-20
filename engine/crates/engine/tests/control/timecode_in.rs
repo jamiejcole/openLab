@@ -499,7 +499,11 @@ fn an_unlockable_ltc_input_shows_a_warning_and_not_a_cue_start() {
                 && s.problem != Some(TimecodeInputProblem::Unreadable)),
             "silence {callback}: {seen:?}"
         );
-        assert_eq!(seen.last().map(|s| s.problem), Some(None), "silence {callback}");
+        assert_eq!(
+            seen.last().map(|s| s.problem),
+            Some(None),
+            "silence {callback}"
+        );
     }
 }
 

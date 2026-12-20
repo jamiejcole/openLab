@@ -31,6 +31,7 @@ A build without the feature has no such option: a usage error, exit 2. Test-only
 - `restore_device { device? }`: the device is listed (again); the next list read opens it at once.
 - `drop_out { device?, count }`: the device's stream reports `count` dropouts (`HostError::Xrun`) at the top of its next block (stepped: the next `advance`), from an atomic the render thread swaps; the engine counts them as xruns and raises its dropout warning.
 - `set_default_device { device }`: the list marks that device as the system's output from the next list read. An unknown id is `not_found`.
+- Virtual inputs (`input_plug`) carry a steady 0.25 on every channel at each `advance`; `input_ltc` puts LTC (`openlab_audio::LtcSignal` at the engine's rate, scaled to its level) on one channel instead, moving on with device time even while the input is closed (`VirtualInputs::feed_ltc`). `tests/net/session.rs` `a_list_follows_ltc_fed_to_a_virtual_input_and_fires_its_cue`.
 
 ## Differences from a show engine (on purpose)
 

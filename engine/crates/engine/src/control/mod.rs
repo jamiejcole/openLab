@@ -1726,6 +1726,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::InputUnplug { .. } => "input_unplug",
         #[cfg(feature = "test-support")]
         Request::InputAccess { .. } => "input_access",
+        #[cfg(feature = "test-support")]
+        Request::InputLtc { .. } => "input_ltc",
     }
 }
 
