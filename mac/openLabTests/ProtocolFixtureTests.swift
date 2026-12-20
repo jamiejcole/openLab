@@ -497,7 +497,6 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(edit?["command"], Command.setOscControl(.panicAll, "/btn/7").json)
     }
 
-    /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     /// TRG-04: a list's timecode status decodes from the engine's fixture, and the settings command the app
     /// builds is the engine's.
     func testTimecodeInputStatusAndTheListTimecodeCommandMatchTheFixtures() throws {
@@ -521,6 +520,8 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(built.json, golden)
     }
 
+
+    /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
         else {
