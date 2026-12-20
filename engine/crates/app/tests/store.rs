@@ -516,6 +516,25 @@ mod timecode_rules {
         assert_eq!(parse_trigger("10:00", false, NDF), Some([0, 0, 10, 0]));
         assert_eq!(parse_trigger("1:02:03;04", false, NDF), Some([1, 2, 3, 4]));
         assert_eq!(parse_trigger("1:00:00.99", true, NDF), Some([1, 0, 0, 99]));
+        // Real time reads a decimal point as the other time fields do: half a second, not five
+        // hundredths; digits alone still fill from the right, and frames take a point as a mark.
+        assert_eq!(parse_trigger("1:00:00.5", true, NDF), Some([1, 0, 0, 50]));
+        assert_eq!(parse_trigger("1:00:00.05", true, NDF), Some([1, 0, 0, 5]));
+        assert_eq!(parse_trigger("10.25", true, NDF), Some([0, 0, 10, 25]));
+        assert_eq!(parse_trigger(".5", true, NDF), Some([0, 0, 0, 50]));
+        assert_eq!(parse_trigger("59.999", true, NDF), Some([0, 1, 0, 0]));
+        assert_eq!(parse_trigger("1000050", true, NDF), Some([1, 0, 0, 50]));
+        assert_eq!(parse_trigger("1:00:00.05", false, NDF), Some([1, 0, 0, 5]));
+        for bad in [
+            "23:59:59.999",
+            "1:60:00.5",
+            "1:00:00.",
+            "1:00:00.5x",
+            "1:00:00:00.5",
+            "1:00:00.-5",
+        ] {
+            assert_eq!(parse_trigger(bad, true, NDF), None, "{bad:?}");
+        }
         // Frames below the list's rate; hundredths below 100.
         assert_eq!(parse_trigger("1:00:00:30", false, NDF), None);
         assert_eq!(

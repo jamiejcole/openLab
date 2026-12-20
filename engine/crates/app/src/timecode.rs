@@ -32,12 +32,16 @@ pub fn trigger_text(t: &TimecodeTrigger, format: TimecodeFormat) -> String {
 
 /// The hours, minutes, seconds and frames (or hundredths) of a time typed in a trigger's field,
 /// read from the right as the other time fields read: `10:00` is ten seconds, `5` five frames;
-/// digits alone fill from the right two at a time (`1000000` is 1:00:00:00). `None` for anything
-/// else, or a part out of range (frames below the list's rate, hundredths below 100).
+/// digits alone fill from the right two at a time (`1000000` is 1:00:00:00). In real time a decimal
+/// point is the seconds' (`1:00:00.5` is half a second past the hour). `None` for anything else, or
+/// a part out of range (frames below the list's rate, hundredths below 100).
 pub fn parse_trigger(text: &str, real_time: bool, format: TimecodeFormat) -> Option<[u8; 4]> {
     let t = text.trim();
     if t.is_empty() || t.chars().count() > 16 {
         return None;
+    }
+    if real_time && let Some((whole, fraction)) = t.rsplit_once('.') {
+        return decimal_time(whole, fraction);
     }
     let parts: Vec<String> = if t.bytes().all(|b| b.is_ascii_digit()) {
         if t.len() > 8 {
@@ -76,6 +80,43 @@ pub fn parse_trigger(text: &str, real_time: bool, format: TimecodeFormat) -> Opt
         format.labels().nominal_fps()
     };
     (h < 24 && m < 60 && s < 60 && u32::from(f) < fraction_max).then_some([h, m, s, f])
+}
+
+/// A real time with a decimal point, as the other time fields read one: `h:mm:ss` from the right
+/// before it, a decimal fraction of a second after it, rounded to a hundredth.
+fn decimal_time(whole: &str, fraction: &str) -> Option<[u8; 4]> {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if !digits(fraction) {
+        return None;
+    }
+    let lead: Vec<&str> = if whole.is_empty() {
+        Vec::new()
+    } else {
+        whole.split([':', ';']).collect()
+    };
+    if lead.len() > 3 || !lead.iter().all(|p| digits(p) && p.len() <= 2) {
+        return None;
+    }
+    let mut values: Vec<u32> = lead.iter().filter_map(|p| p.parse().ok()).collect();
+    while values.len() < 3 {
+        values.insert(0, 0);
+    }
+    let [h, m, s] = <[u32; 3]>::try_from(values).ok()?;
+    let thousandths: u32 = format!("{fraction}00").get(..3)?.parse().ok()?;
+    if m >= 60 || s >= 60 {
+        return None;
+    }
+    let total = ((h * 60 + m) * 60 + s) * 100 + (thousandths + 5) / 10;
+    if total >= 24 * 360_000 {
+        return None;
+    }
+    let part = |v: u32| u8::try_from(v).ok();
+    Some([
+        part(total / 360_000)?,
+        part(total / 6000 % 60)?,
+        part(total / 100 % 60)?,
+        part(total % 100)?,
+    ])
 }
 
 /// Sets the trigger's time to frame `frame` (an index at `format`'s labels, as the engine reports

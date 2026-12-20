@@ -3526,6 +3526,11 @@ fn set_a_timecode_trigger_on_a_cue() {
     choose_in(&mut s, tc::TRIGGER_FORMAT, &[tc::TRIGGER_REAL_TIME]);
     assert_eq!(trigger_of(&s, id).format, TriggerTimeFormat::RealTime);
     assert_eq!(field_text(&s, tc::TRIGGER_TIME), "1:00:05.00");
+    // A decimal point is the seconds', as in the other time fields: half a second.
+    type_in(&mut s, tc::TRIGGER_TIME, "1:00:00.5");
+    assert_eq!(field_text(&s, tc::TRIGGER_TIME), "1:00:00.50");
+    let t = trigger_of(&s, id);
+    assert_eq!((t.hours, t.minutes, t.seconds, t.fraction), (1, 0, 0, 50));
 
     // A cue added after it starts off again.
     s.add_waits(&[5.0]);
