@@ -3998,3 +3998,385 @@ fn show_mode_and_the_engine_under_stress() {
     assert!(playing(&s, first));
     assert!(!playing(&s, second));
 }
+
+// LTC in, fed to a virtual input through the test-support `input_ltc` request.
+
+use openlab_core::TimecodeStart;
+use openlab_core::protocol::{TimecodeInputProblem, TimecodeInputState};
+
+const DESK_IN: &str = "Desk In";
+
+/// LTC at 30 fps non-drop from `from` on `channel` of `DESK_IN` from now on, running on with
+/// device time; `None`: the steady level again, which carries no code.
+fn ltc(s: &mut Screen, channel: u16, from: Option<&str>) {
+    let rate = openlab_core::TimecodeRate::Fps30Nd;
+    let code = from.map(|label| openlab_core::protocol::InputLtcCode {
+        rate,
+        start_frame: rate.parse(label).unwrap(),
+        level: 0.5,
+    });
+    s.request(Request::InputLtc {
+        name: DESK_IN.to_owned(),
+        channel,
+        code,
+    })
+    .unwrap();
+}
+
+/// A new workspace made with `DESK_IN` (two channels) plugged in, so it has an input patch on
+/// it, and Wait cues of `waits` (trigger label, seconds) in its first list.
+fn ltc_workspace(waits: &[(&str, f64)]) -> Screen {
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK_IN, 2);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    let list = s.window().list;
+    let commands = waits.iter().enumerate().map(|(i, (at, secs))| {
+        let mut cue = common::cue(i as u128 + 1, CueKind::Wait { duration: *secs });
+        cue.triggers.timecode = trigger_at(at);
+        Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent: None,
+                index: i,
+            },
+            cue,
+            auto_number: true,
+        }
+    });
+    let key = key_of(&s);
+    let commands = commands.collect();
+    s.h.state_mut()
+        .client
+        .edit(key, Command::Transaction { commands }, None);
+    s.settle();
+    s
+}
+
+/// `list` follows LTC on `channel` of the workspace's input patch at 30 fps non-drop.
+fn follow_ltc(s: &mut Screen, list: openlab_core::CueListId, channel: u16, start: TimecodeStart) {
+    let patch = s.store().workspace().input_patches[0].id;
+    let timecode = TimecodeSync {
+        sync: true,
+        kind: TimecodeKind::Ltc,
+        input_patch: Some(patch),
+        channel,
+        on_start: start,
+        ..TimecodeSync::default()
+    };
+    let key = key_of(s);
+    s.h.state_mut().client.edit(
+        key,
+        Command::SetCueListTimecode { id: list, timecode },
+        None,
+    );
+    s.settle();
+}
+
+fn state_of(s: &Screen) -> Option<TimecodeInputState> {
+    status_of(s).map(|st| st.state)
+}
+
+fn elapsed(s: &Screen, id: CueId) -> f64 {
+    s.store().progress.get(&id).map_or(0.0, |p| p.elapsed)
+}
+
+#[test]
+fn play_ltc_in_and_see_the_cues_fire() {
+    let mut s = ltc_workspace(&[
+        ("1:00:00:00", 5.0),
+        ("1:00:10:00", 5.0),
+        ("1:00:20:00", 5.0),
+    ]);
+    let [first, second, third] = [cue_id(1), cue_id(2), cue_id(3)];
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 1, TimecodeStart::AllEarlier);
+    list_timecode_tab(&mut s);
+    s.key(CTRL | SHIFT, Key::E);
+    s.until("the status window", |s| s.h.state().timecode_status.open);
+    ltc(&mut s, 1, Some("0:59:58:00"));
+    s.advance(1.5);
+    assert!(!playing(&s, first), "not before its frame");
+    play_until(&mut s, "cue 1 starts on its frame", |s| playing(s, first));
+    // On the frame: at most a tenth of a second (one step) after 1:00:00:00.
+    let status = status_of(&s).unwrap();
+    assert_eq!(status.state, TimecodeInputState::Running);
+    let rate = TimecodeFormat::Fps30Nd.labels();
+    let frame = status.frame.unwrap();
+    let at = rate.parse("1:00:00:00").unwrap();
+    assert!(frame >= at && frame <= at + 4, "{}", rate.label(frame));
+    assert!(s.shows("cue 1, playing"), "drawn playing in the list");
+    assert!(!playing(&s, second) && !playing(&s, third));
+    // In sync with the code, on the tab and in the status window.
+    let code = openlab_app::timecode::frame_text(Some(&status), TimecodeFormat::Fps30Nd);
+    assert!(s.shows(&format!("{}  {code}", tc::RUNNING)));
+    assert!(s.h.query_all_by_label(tc::MARK_RUNNING).next().is_some());
+    s.advance(9.0);
+    play_until(&mut s, "cue 2 on its frame", |s| playing(s, second));
+    s.advance(9.0);
+    play_until(&mut s, "cue 3 on its frame", |s| playing(s, third));
+    assert!(!playing(&s, first), "cue 1 ran its five seconds");
+    // Active Cues lists the one the code started (the sidebar is shown with the list's tab).
+    s.h.state_mut().timecode_status.open = false;
+    s.settle();
+    s.click(&strings::active_count_tab(1));
+    assert!(s.shows(&format!("{}: 3 \u{b7} cue 3", strings::PAUSE)));
+}
+
+#[test]
+fn start_in_the_middle_on_start_rule() {
+    // A ends at 1:00:05, B still runs at 1:00:15, C lies ahead.
+    let mut s = ltc_workspace(&[
+        ("1:00:00:00", 5.0),
+        ("1:00:10:00", 20.0),
+        ("1:00:20:00", 5.0),
+    ]);
+    let list = s.store().workspace().cue_lists[0].id;
+    // A new list starts all earlier cues: the tab shows it.
+    follow_ltc(&mut s, list, 1, TimecodeStart::AllEarlier);
+    list_timecode_tab(&mut s);
+    assert_eq!(
+        shown_in(&s, tc::ON_START),
+        tc::on_start(TimecodeStart::AllEarlier)
+    );
+    // Do not start, chosen on the tab: only what would still be running.
+    choose_in(
+        &mut s,
+        tc::ON_START,
+        &[tc::on_start(TimecodeStart::DoNotStart)],
+    );
+    assert_eq!(list_timecode(&s).on_start, TimecodeStart::DoNotStart);
+    ltc(&mut s, 1, Some("1:00:15:00"));
+    play_until(&mut s, "B seeks in", |s| playing(s, cue_id(2)));
+    s.advance(0.3);
+    assert!(
+        elapsed(&s, cue_id(2)) > 5.0 && elapsed(&s, cue_id(2)) < 6.0,
+        "B from where it would be: {}",
+        elapsed(&s, cue_id(2))
+    );
+    assert!(
+        !s.store().played.contains(&cue_id(1)),
+        "A ended before: not started"
+    );
+    assert!(!playing(&s, cue_id(3)), "C waits for its frame");
+    play_until(&mut s, "C on its frame", |s| playing(s, cue_id(3)));
+
+    // All earlier: the same code starts A too (its run is over, so it ends at once).
+    let mut s = ltc_workspace(&[
+        ("1:00:00:00", 5.0),
+        ("1:00:10:00", 20.0),
+        ("1:00:20:00", 5.0),
+    ]);
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 1, TimecodeStart::AllEarlier);
+    ltc(&mut s, 1, Some("1:00:15:00"));
+    play_until(&mut s, "B seeks in", |s| playing(s, cue_id(2)));
+    s.until("A was started", |s| s.store().played.contains(&cue_id(1)));
+    assert!(!playing(&s, cue_id(3)));
+}
+
+#[test]
+fn timecode_jumps_and_runs_backward() {
+    let mut s = ltc_workspace(&[
+        ("1:00:00:00", 3.8),
+        ("1:00:10:00", 30.0),
+        ("1:00:40:00", 30.0),
+    ]);
+    let [first, second, third] = [cue_id(1), cue_id(2), cue_id(3)];
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 1, TimecodeStart::AllEarlier);
+    ltc(&mut s, 1, Some("0:59:59:00"));
+    play_until(&mut s, "cue 1 runs", |s| playing(s, first));
+    // Forward past cue 2: the on-start choice starts it at the new time; cue 1, run in this
+    // pass, is not run again.
+    ltc(&mut s, 1, Some("1:00:20:00"));
+    play_until(&mut s, "cue 2 started by the jump", |s| playing(s, second));
+    assert!(elapsed(&s, second) > 9.0, "{}", elapsed(&s, second));
+    s.advance(4.0);
+    assert!(!playing(&s, first), "cue 1 ran once and ended");
+    // Back before cue 1: nothing stops, and cue 1 starts again on its frame.
+    ltc(&mut s, 1, Some("0:59:59:00"));
+    s.advance(0.5);
+    assert!(
+        playing(&s, second),
+        "a playing cue after the new time plays on"
+    );
+    play_until(&mut s, "cue 1 again on its frame", |s| playing(s, first));
+    assert!(s.shows("cue 2, playing"));
+    assert!(!playing(&s, third));
+    assert_eq!(state_of(&s), Some(TimecodeInputState::Running));
+}
+
+#[test]
+fn timecode_returns_after_a_stop() {
+    let mut s = ltc_workspace(&[("1:00:00:00", 60.0), ("1:00:01:00", 60.0)]);
+    let [first, second] = [cue_id(1), cue_id(2)];
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 1, TimecodeStart::AllEarlier);
+    ltc(&mut s, 1, Some("0:59:59:00"));
+    s.advance(3.0);
+    assert!(playing(&s, first) && playing(&s, second));
+    // The code stops at 1:00:02:00: after the freewheel both are paused.
+    ltc(&mut s, 1, None);
+    play_until(&mut s, "paused by the stop", |s| {
+        s.store().state(first).state == WireCueState::Paused
+    });
+    let held = elapsed(&s, first);
+    // The operator stops cue 2 meanwhile.
+    select_row(&mut s, second);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(second).unwrap());
+    let at = s.row(&title).center();
+    s.right_click_at(at);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::StopSelected,
+    ));
+    s.settle();
+    play_until(&mut s, "cue 2 stopped", |s| {
+        s.store().state(second).state == WireCueState::Idle
+    });
+    // Back at the same time: cue 1 resumes where it was. The stopped cue is not resumed: its
+    // trigger lies behind the code, so the on-start choice starts it again from where it would be.
+    ltc(&mut s, 1, Some("1:00:02:01"));
+    play_until(&mut s, "cue 1 resumes", |s| playing(s, first));
+    assert!(
+        (elapsed(&s, first) - held).abs() < 1.0,
+        "resumed, not moved: {held} then {}",
+        elapsed(&s, first)
+    );
+    assert!(s.shows("cue 1, playing"));
+    play_until(&mut s, "cue 2 started by the on-start choice", |s| {
+        playing(s, second)
+    });
+    assert!(elapsed(&s, second) < 2.0, "{}", elapsed(&s, second));
+
+    // Stopped again, back at another time: cue 1 is seeked there, cue 2 (passed) starts by the
+    // on-start choice from where it would be.
+    ltc(&mut s, 1, None);
+    play_until(&mut s, "paused again", |s| {
+        s.store().state(first).state == WireCueState::Paused
+    });
+    ltc(&mut s, 1, Some("1:00:30:00"));
+    play_until(&mut s, "both run at the new time", |s| {
+        playing(s, first) && playing(s, second)
+    });
+    s.advance(0.3);
+    assert!(elapsed(&s, first) > 29.0, "{}", elapsed(&s, first));
+    assert!(elapsed(&s, second) > 28.0, "{}", elapsed(&s, second));
+}
+
+/// An input that carries sound but no code (a steady level, then noise): no cue starts, and the
+/// tab, the status window and the Warnings rows say the input cannot be read; good code then
+/// locks, fires the cue and clears it.
+#[test]
+fn an_unreadable_ltc_input_warns_and_starts_nothing() {
+    let mut s = ltc_workspace(&[("1:00:00:00", 5.0)]);
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 1, TimecodeStart::DoNotStart);
+    list_timecode_tab(&mut s);
+    s.advance(1.0);
+    s.until("unreadable", |s| {
+        status_of(s).and_then(|st| st.problem) == Some(TimecodeInputProblem::Unreadable)
+    });
+    let words = tc::problem(TimecodeInputProblem::Unreadable);
+    assert!(s.shows(words), "the tab says why");
+    assert!(!playing(&s, cue_id(1)));
+    let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(1)).unwrap());
+    let rows = openlab_app::ui::warnings::rows(s.store());
+    let row = rows.iter().find(|r| r.cue == Some(cue_id(1))).unwrap();
+    assert!(row.detail.contains(words), "{}", row.detail);
+    assert!(warnings_say(&mut s, &title));
+    s.key(CTRL | SHIFT, Key::E);
+    s.until("the status window", |s| s.h.state().timecode_status.open);
+    assert!(s.h.query_all_by_label_contains(words).next().is_some());
+    s.h.state_mut().timecode_status.open = false;
+    s.settle();
+
+    // Good code: it locks, the cue starts on its frame, the warning goes.
+    ltc(&mut s, 1, Some("0:59:59:15"));
+    play_until(&mut s, "the cue fires", |s| playing(s, cue_id(1)));
+    assert_eq!(status_of(&s).unwrap().problem, None);
+    assert!(!s.shows(words));
+    let rows = openlab_app::ui::warnings::rows(s.store());
+    assert!(rows.iter().all(|r| r.cue != Some(cue_id(1))));
+}
+
+/// The list's status after the app comes back: a list that cannot read its input says so in the
+/// new app's tab and Warnings rows, with nothing about it changing meanwhile.
+#[test]
+fn a_relaunched_app_shows_each_lists_timecode_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.ends_with_app = false;
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    plug_input(&mut s, DESK_IN, 2);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[5.0]);
+    let mut value = s.store().cue(cue_id(1)).unwrap().triggers.clone();
+    value.timecode = trigger_at("1:00:00:00");
+    let key = key_of(&s);
+    let set = openlab_app::cues::set(cue_id(1), openlab_core::CueProperty::Triggers { value });
+    s.h.state_mut().client.edit(key, set, None);
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 1, TimecodeStart::AllEarlier);
+    s.advance(1.0);
+    s.until("unreadable", |s| {
+        status_of(s).and_then(|st| st.problem) == Some(TimecodeInputProblem::Unreadable)
+    });
+    let dir = s.killed();
+
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.until("the show", |s| !s.h.state().windows().is_empty());
+    s.until("the new app has the list's status", |s| {
+        status_of(s).and_then(|st| st.problem) == Some(TimecodeInputProblem::Unreadable)
+    });
+    list_timecode_tab(&mut s);
+    assert!(s.shows(tc::problem(TimecodeInputProblem::Unreadable)));
+    let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(1)).unwrap());
+    assert!(warnings_say(&mut s, &title));
+}
+
+/// Set a timecode trigger, kept: the trigger and the list's settings come back from the file;
+/// a pasted copy of the cue has its trigger off at 0:00:00:00.
+#[test]
+fn a_timecode_trigger_and_the_lists_sync_survive_save_and_reopen() {
+    let mut s = ltc_workspace(&[("1:00:05:00", 5.0)]);
+    let id = cue_id(1);
+    let list = s.store().workspace().cue_lists[0].id;
+    follow_ltc(&mut s, list, 2, TimecodeStart::Lookback);
+    let synced = list_timecode(&s);
+    let file = s.dir.path().join("timecode.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL | SHIFT, Key::S);
+    s.until("saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    s.until("the cue is back", |s| s.store().cue(id).is_some());
+    assert_eq!(list_timecode(&s), synced, "every setting as saved");
+    select_row(&mut s, id);
+    tab(&mut s, "Triggers");
+    assert!(checked(&s, tc::TRIGGER_ON));
+    assert_eq!(field_text(&s, tc::TRIGGER_TIME), "1:00:05:00");
+    list_timecode_tab(&mut s);
+    assert_eq!(
+        shown_in(&s, tc::ON_START),
+        tc::on_start(TimecodeStart::Lookback)
+    );
+    assert_eq!(shown_in(&s, tc::CHANNEL), tc::channel(2));
+
+    // A pasted copy: its own trigger off at the start of the day, the original's kept.
+    select_row(&mut s, id);
+    s.copy();
+    s.paste();
+    s.until("a pasted copy", |s| s.row_names().len() == 2);
+    let copy = s.window().selection.one().unwrap();
+    assert_ne!(copy, id);
+    assert_eq!(trigger_of(&s, copy), TimecodeTrigger::default());
+    assert!(trigger_of(&s, id).enabled);
+    tab(&mut s, "Triggers");
+    assert!(!checked(&s, tc::TRIGGER_ON));
+    assert_eq!(field_text(&s, tc::TRIGGER_TIME), "0:00:00:00");
+}
