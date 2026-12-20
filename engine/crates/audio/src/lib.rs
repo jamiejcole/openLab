@@ -36,8 +36,9 @@ pub use decode::{
 };
 #[cfg(feature = "device")]
 pub use device::{
-    DeviceError, DeviceInfo, MixerPending, OpenError, OpenErrorKind, OpenRequest, OutputStream,
-    default_output_device_id, open_output, output_devices,
+    DeviceError, DeviceInfo, InputRequest, InputStream, MicAccess, MixerPending, OpenError,
+    OpenErrorKind, OpenRequest, OutputStream, default_output_device_id, input_devices, mic_access,
+    open_input, open_output, output_devices,
 };
 #[doc(hidden)]
 pub use fade_shape::{FadeShape, MAX_SHAPE_KNOTS, SHAPE_KNOT, ShapeDomain, ShapeKind, ShapeSide};

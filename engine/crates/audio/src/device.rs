@@ -106,6 +106,191 @@ pub fn output_devices() -> Result<Vec<DeviceInfo>, DeviceError> {
         .collect())
 }
 
+/// Lists input devices (AUD-20) on the platform's default host, with their input
+/// configurations. A device with no input channels is not listed. Zero devices is not an error.
+pub fn input_devices() -> Result<Vec<DeviceInfo>, DeviceError> {
+    let host = cpal::default_host();
+    let default = host.default_input_device().and_then(|d| d.id().ok());
+    let devices = host
+        .input_devices()
+        .map_err(|e| DeviceError::from_cpal(&e))?;
+    Ok(devices
+        .filter_map(|d| {
+            let id = d.id().ok()?;
+            let configs = input_configs_of(&d);
+            Some(DeviceInfo {
+                is_default: default.as_ref() == Some(&id),
+                id: id.to_string(),
+                name: device_name(&d),
+                configs,
+            })
+            .filter(|info| info.max_channels() > 0)
+        })
+        .collect())
+}
+
+/// What input stream to open (AUD-20).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputRequest {
+    /// A [`DeviceInfo::id`] from [`input_devices`].
+    pub device_id: String,
+    /// The rate it must run at: the rate of the output its voices play on (live input is
+    /// never resampled).
+    pub sample_rate: u32,
+    /// Frames per callback; `None` for the host's default.
+    pub buffer_frames: Option<u32>,
+}
+
+/// A running input stream. Keep it on the thread that opened it; dropping it stops the stream,
+/// and its taps' rings end (their voices see the end of their streams).
+pub struct InputStream {
+    _stream: cpal::Stream,
+    taps: crate::input::InputTaps,
+    negotiated: Negotiated,
+    device_name: String,
+}
+
+impl fmt::Debug for InputStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InputStream")
+            .field("device_name", &self.device_name)
+            .field("negotiated", &self.negotiated)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InputStream {
+    /// Where voices take their taps, and the stream's health.
+    pub fn taps(&self) -> crate::input::InputTaps {
+        self.taps.clone()
+    }
+
+    pub fn negotiated(&self) -> Negotiated {
+        self.negotiated
+    }
+
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+}
+
+/// Opens `req`'s input device at `req.sample_rate` with every input channel it has there (at
+/// most [`crate::MAX_INPUT_CHANNELS`] are read) and starts it.
+pub fn open_input(req: &InputRequest) -> Result<InputStream, DeviceError> {
+    let host = cpal::default_host();
+    let not_found = || DeviceError::new(OpenErrorKind::NotFound, "no such input device");
+    let parsed = cpal::DeviceId::from_str(&req.device_id).map_err(|_| not_found())?;
+    let device = host
+        .device_by_id(&parsed)
+        .filter(DeviceTrait::supports_input)
+        .ok_or_else(not_found)?;
+    let device_name = device_name(&device);
+    let configs = input_configs_of(&device);
+    let channels = configs
+        .iter()
+        .filter(|c| (c.min_rate..=c.max_rate).contains(&req.sample_rate))
+        .map(|c| c.channels)
+        .max()
+        .unwrap_or(0);
+    let request = Request {
+        sample_rate: req.sample_rate,
+        channels: channels.max(1),
+        buffer_frames: req.buffer_frames,
+    };
+    let negotiated = negotiate(&configs, request).map_err(|e| {
+        DeviceError::new(
+            OpenErrorKind::Negotiate(e),
+            "no matching input configuration",
+        )
+    })?;
+    let (mut host_side, taps) = crate::input::InputHost::new(negotiated.device_channels);
+    let reporter = taps.reporter();
+    let config = cpal::StreamConfig {
+        channels: negotiated.device_channels,
+        sample_rate: negotiated.sample_rate,
+        buffer_size: match negotiated.buffer {
+            BufferChoice::Fixed(f) => cpal::BufferSize::Fixed(f),
+            BufferChoice::Default => cpal::BufferSize::Default,
+        },
+    };
+    let stream = device
+        .build_input_stream_raw(
+            config,
+            cpal_format(negotiated.format),
+            move |data: &cpal::Data, _: &cpal::InputCallbackInfo| take(&mut host_side, data),
+            move |e: cpal::Error| reporter.report(map_error_kind(e.kind())),
+            None,
+        )
+        .map_err(|e| input_error(&e))?;
+    stream.play().map_err(|e| input_error(&e))?;
+    Ok(InputStream {
+        _stream: stream,
+        taps,
+        negotiated,
+        device_name,
+    })
+}
+
+/// The cpal input data callback: dispatch on the buffer's format to the input host.
+fn take(host: &mut crate::input::InputHost, data: &cpal::Data) {
+    let done = match data.sample_format() {
+        cpal::SampleFormat::F32 => data.as_slice::<f32>().map(|b| host.write(b)),
+        cpal::SampleFormat::F64 => data.as_slice::<f64>().map(|b| host.write(b)),
+        cpal::SampleFormat::I32 => data.as_slice::<i32>().map(|b| host.write(b)),
+        cpal::SampleFormat::I16 => data.as_slice::<i16>().map(|b| host.write(b)),
+        cpal::SampleFormat::U16 => data.as_slice::<u16>().map(|b| host.write(b)),
+        _ => None,
+    };
+    if done.is_none() {
+        host.reject_buffer();
+    }
+}
+
+/// An input open's error. A refusal of microphone access (Windows' privacy setting gives
+/// "access denied") is told apart from other failures, as the cue says why it cannot play.
+fn input_error(e: &cpal::Error) -> DeviceError {
+    let mut error = DeviceError::from_cpal(e);
+    let text = error.message.to_ascii_lowercase();
+    if text.contains("0x80070005") || text.contains("access is denied") {
+        error.kind = OpenErrorKind::PermissionDenied;
+    }
+    error
+}
+
+/// Whether this process may read audio inputs (macOS asks the user once per app; System
+/// Settings, Privacy & Security, Microphone changes it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicAccess {
+    Granted,
+    /// Not asked yet: opening an input asks.
+    Undetermined,
+    Denied,
+}
+
+/// This process's microphone access. Elsewhere than macOS access shows only as an open that
+/// fails ([`OpenErrorKind::PermissionDenied`]), so it reads granted.
+#[cfg(target_os = "macos")]
+pub fn mic_access() -> MicAccess {
+    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
+    // SAFETY: `AVMediaTypeAudio` is an immutable framework constant, read once.
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return MicAccess::Granted;
+    };
+    // SAFETY: called with the audio media type, one of the two the method accepts (any other
+    // raises); it only reads this process's privacy state.
+    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) };
+    match status {
+        AVAuthorizationStatus::Authorized => MicAccess::Granted,
+        AVAuthorizationStatus::NotDetermined => MicAccess::Undetermined,
+        _ => MicAccess::Denied,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mic_access() -> MicAccess {
+    MicAccess::Granted
+}
+
 /// The id of the current default output device, if there is one.
 pub fn default_output_device_id() -> Option<String> {
     cpal::default_host()
@@ -489,6 +674,12 @@ fn device_name(d: &cpal::Device) -> String {
 
 fn configs_of(d: &cpal::Device) -> Vec<ConfigRange> {
     d.supported_output_configs()
+        .map(|it| it.filter_map(|r| config_range(&r)).collect())
+        .unwrap_or_default()
+}
+
+fn input_configs_of(d: &cpal::Device) -> Vec<ConfigRange> {
+    d.supported_input_configs()
         .map(|it| it.filter_map(|r| config_range(&r)).collect())
         .unwrap_or_default()
 }
