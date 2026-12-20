@@ -362,7 +362,7 @@ extension Command {
         Command(.object(["type": .string("swap_cart_cues"), "a": .string(a.raw), "b": .string(b.raw)]))
     }
 
-    /// `RemoveCueList { id }`: the engine refuses a list that holds cues and the only list.
+    /// `RemoveCueList { id }`: a list or cart with its cues; the engine refuses the last list that is not a cart.
     static func removeCueList(id: ModelID) -> Command {
         Command(.object(["type": .string("remove_cue_list"), "id": .string(id.raw)]))
     }
