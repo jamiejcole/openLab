@@ -388,6 +388,11 @@ impl State {
         self.chosen.insert(self.kind, tab);
     }
 
+    /// The tab a cue of type `kind` shows next, as when one was last chosen for it.
+    pub fn open_for(&mut self, kind: &'static str, tab: Tab) {
+        self.chosen.insert(kind, tab);
+    }
+
     /// The cue `name` is being typed for: its field stays on it until typing ends.
     pub fn typing_for(&self, name: &str) -> Option<CueId> {
         let draft = self.draft.as_ref()?;

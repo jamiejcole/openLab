@@ -225,6 +225,28 @@ pub fn rows(store: &Store) -> Vec<Row> {
         });
     }
 
+    // A list that cannot read its timecode (its source not here, no readable code, code running
+    // backwards): each of its cues with a timecode trigger on will not start, one row each.
+    for list in &store.workspace().cue_lists {
+        let Some(problem) = store.timecode_inputs.get(&list.id).and_then(|s| s.problem) else {
+            continue;
+        };
+        let mut walk: Vec<&openlab_core::Cue> = list.cues.iter().rev().collect();
+        while let Some(cue) = walk.pop() {
+            walk.extend(cue.children().iter().rev());
+            if cue.triggers.timecode.enabled {
+                rows.push(Row {
+                    key: format!("{TIMECODE_ROW}{}", cue.id),
+                    cue: Some(cue.id),
+                    broken: false,
+                    title: cue_title(store, cue),
+                    detail: strings::timecode::warning(&list.name, problem),
+                    relink: false,
+                });
+            }
+        }
+    }
+
     // The other warnings, by key in the order each first came, the latest words and the count.
     let mut order: Vec<(String, Slot)> = Vec::new();
     let mut latest: HashMap<String, (&WireWarning, usize)> = HashMap::new();
@@ -399,6 +421,24 @@ pub fn rows(store: &Store) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// A timecode row's key starts so; choosing one shows its cue's Triggers tab.
+const TIMECODE_ROW: &str = "t:";
+
+/// Shows the row's cue, on the tab its row is about.
+fn choose(view: &mut View<'_>, row: &Row) {
+    let Some(cue) = row.cue else {
+        return;
+    };
+    if row.key.starts_with(TIMECODE_ROW)
+        && let Some(kind) = view.doc.store.cue(cue).map(|c| c.kind.type_name())
+    {
+        view.win
+            .inspector
+            .open_for(kind, super::inspector::Tab::Triggers);
+    }
+    view.out.push(Do::Reveal(cue));
 }
 
 /// The most of a device's name a row's title shows, and of a stage's or route's.
@@ -777,12 +817,10 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
 
     if let Some(row) = picked.and_then(|i| rows.get(i)) {
         view.win.status.chosen = Some(row.key.clone());
-        if let Some(cue) = row.cue {
-            view.out.push(Do::Reveal(cue));
-        }
+        choose(view, &row.clone());
     }
-    if inspect && let Some(cue) = selected_row.and_then(|r| r.cue) {
-        view.out.push(Do::Reveal(cue));
+    if inspect && let Some(row) = selected_row {
+        choose(view, &row.clone());
     }
     if hide && let Some(row) = selected_row {
         let key = row.hide_key();
