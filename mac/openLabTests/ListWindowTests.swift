@@ -622,6 +622,36 @@ final class CartTests: ListWindowHarness {
         XCTAssertGreaterThanOrEqual(wc.inspector.view.frame.height, WorkspaceWindowController.minInspectorHeight)
     }
 
+    /// Showing a cart at the least window, then the list again, never changes the window's size: the cart's
+    /// whole row of tiles takes its room from the inspector and masthead, not from a taller window.
+    func testSwitchingListsAtTheLeastWindowNeverResizesIt() async throws {
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        wc.cueList.showList(list)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let least = window.frame.size
+        let listLeast = try XCTUnwrap(wc.cueListMinHeight).constant
+        let preferred = try XCTUnwrap(wc.inspectorHeightConstraint).constant
+        wc.cueList.showList(cart)
+        await assertEventually { self.wc.cueList.showsCart && self.grid.tiles.count == 16 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.frame.size, least, "the cart does not grow the window")
+        // A shown window grows to what its required constraints ask: the cart asks no more than the list.
+        XCTAssertEqual(try XCTUnwrap(wc.cueListMinHeight).constant, listLeast, "the cart's row is not a minimum")
+        wc.cueList.cartScroll.tile()
+        let visible = wc.cueList.cartScroll.contentView.documentVisibleRect
+        XCTAssertTrue(visible.contains(try tile(1, 1).frame), "a whole row of tiles")
+        wc.cueList.showList(list)
+        await assertEventually { !self.wc.cueList.showsCart }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.frame.size, least, "back on the list the window is as it was")
+        XCTAssertEqual(try XCTUnwrap(wc.cueListMinHeight).constant, listLeast)
+        XCTAssertEqual(
+            try XCTUnwrap(wc.inspectorHeightConstraint).constant, preferred, "the inspector's height is back")
+    }
+
     /// The continue key with a tile selected sends nothing: a cue in a cart does not continue, and the
     /// operator gets no refusal.
     func testTheContinueKeyInACartDoesNothing() async throws {
@@ -932,7 +962,7 @@ final class CartTests: ListWindowHarness {
         XCTAssertEqual(wc.cueList.shownCart, CartGrid(rows: 15, columns: 15))
         let refusal = view.gridMessage.stringValue
         let c15: ModelID = "00000000-0000-0000-0000-000000000205"
-        XCTAssertTrue(refusal.contains("cue 15 \"Note to self\""), refusal)
+        XCTAssertTrue(refusal.contains("cue 15 “Note to self”"), refusal)
         XCTAssertFalse(refusal.contains(c15.raw), "no internal id: \(refusal)")
         XCTAssertTrue(refusal.hasSuffix("."), refusal)
         let window = try XCTUnwrap(wc.window)

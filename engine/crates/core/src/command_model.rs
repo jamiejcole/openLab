@@ -2225,7 +2225,7 @@ fn set_cart_grid(
     Ok(Command::SetCartGrid { id, grid: old })
 }
 
-/// A cue as a refusal names it to the operator: `cue 3 "Name"`, the number or the name alone, or its
+/// A cue as a refusal names it to the operator: `cue 3 “Name”`, the number or the name alone, or its
 /// type when it has neither.
 fn cue_label(cue: &crate::cue::Cue) -> String {
     let name = cue.display_name();
@@ -2233,9 +2233,9 @@ fn cue_label(cue: &crate::cue::Cue) -> String {
         cue.number.as_deref().filter(|n| !n.is_empty()),
         name.is_empty(),
     ) {
-        (Some(number), false) => format!("cue {number} \"{name}\""),
+        (Some(number), false) => format!("cue {number} “{name}”"),
         (Some(number), true) => format!("cue {number}"),
-        (None, false) => format!("cue \"{name}\""),
+        (None, false) => format!("cue “{name}”"),
         (None, true) => format!(
             "a {} cue with no number or name",
             cue.kind.type_name().replace('_', " ")

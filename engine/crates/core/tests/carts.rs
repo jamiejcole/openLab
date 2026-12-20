@@ -454,7 +454,7 @@ fn a_refused_grid_names_the_cue_by_its_number_and_name_in_a_whole_sentence() {
         .unwrap_err();
     assert_eq!(
         refusal.to_string(),
-        "the cart's grid would leave cue 16 \"Applause\" off it. Move or delete that cue first."
+        "the cart's grid would leave cue 16 “Applause” off it. Move or delete that cue first."
     );
     assert!(!refusal.to_string().contains(&id(2).to_string()), "no id");
     // Only a number, or only a name.
@@ -471,7 +471,7 @@ fn a_refused_grid_names_the_cue_by_its_number_and_name_in_a_whole_sentence() {
         grid: grid(1, 2),
     });
     assert!(
-        matches!(refusal, Err(CommandError::CartTooSmall { label, .. }) if label == "cue \"Applause\"")
+        matches!(refusal, Err(CommandError::CartTooSmall { label, .. }) if label == "cue “Applause”")
     );
 }
 

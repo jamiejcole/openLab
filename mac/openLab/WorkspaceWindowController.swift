@@ -222,6 +222,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var layoutObservers: [NSObjectProtocol] = []
     /// The cue list's least height; it grows with the row size so a large row is never cut at the least window.
     var cueListMinHeight: NSLayoutConstraint?
+    /// The inspector's preferred height while a cart has lowered it for its row of tiles.
+    var inspectorHeightBeforeCart: CGFloat?
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -806,17 +808,39 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     func syncToolbox() { toolbox.show(store.toolboxOrder) }
 
     /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
-    /// A cart keeps one whole row of tiles in view (up to the medium tile's height, with room for a sideways
-    /// scroller): the room comes out of the inspector's, which keeps its least at the least window.
+    /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
+    /// A cart wants one whole row of tiles in view (up to the medium tile's height, with room for a sideways
+    /// scroller). That is not a minimum, which would make the window taller the first time a cart is shown at
+    /// the least size: the divider moves up instead, the room coming out of the inspector above its least.
     private func syncRowSizeMinimums() {
         let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
-        var least = Self.minCueListHeight + extra
-        if cueList.showsCart {
-            let tile = min(store.cartTileSize.tileHeight, RowSize.medium.tileHeight)
-            least = max(least, tile + 2 * CartGridView.inset + Self.sidewaysScrollerHeight)
-        }
+        let least = Self.minCueListHeight + extra
         if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra)
+        if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
+    }
+
+    /// The inspector's preferred height is what the divider follows, so the cart's room is taken by lowering
+    /// it for as long as the cart shows (the inspector's own content keeps what it needs); the grid fits its
+    /// one row of tiles to what is left (`CartGridView.fit`). A list gets the preferred height back, and
+    /// layout saves keep it meanwhile.
+    private func makeRoomForCartRow() {
+        guard !inspector.view.isHidden, let content = window?.contentView,
+            let preferred = inspectorHeightConstraint
+        else { return }
+        content.layoutSubtreeIfNeeded()
+        let tile = min(store.cartTileSize.tileHeight, RowSize.medium.tileHeight)
+        let wanted = tile + 2 * CartGridView.inset + Self.sidewaysScrollerHeight
+        let give = min(wanted - cueList.view.frame.height, inspector.view.frame.height - Self.minInspectorHeight)
+        guard give > 0 else { return }
+        if inspectorHeightBeforeCart == nil { inspectorHeightBeforeCart = preferred.constant }
+        preferred.constant = inspector.view.frame.height - give
+    }
+
+    func restoreInspectorHeightAfterCart() {
+        guard let before = inspectorHeightBeforeCart else { return }
+        inspectorHeightBeforeCart = nil
+        inspectorHeightConstraint?.constant = before
     }
 
     /// The cue list has applied a change: the syncs that read its shown list and tree run now.

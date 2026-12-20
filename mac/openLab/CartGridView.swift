@@ -150,7 +150,7 @@ final class CartGridView: NSView, NSDraggingSource {
     }
 
     /// Lays the tiles out for the scroll view's visible width: the columns share it, down to the size's
-    /// least width (then the grid scrolls sideways); rows keep their height (it scrolls down).
+    /// least width (then the grid scrolls sideways); rows keep their height (it scrolls down) unless one row does not fit the height.
     func fit() {
         guard let clip = enclosingScrollView?.contentView else { return }
         let room = clip.bounds.width
@@ -158,7 +158,8 @@ final class CartGridView: NSView, NSDraggingSource {
         let rows = CGFloat(grid.rows)
         let width = max(
             size.tileMinWidth, ((room - 2 * Self.inset - Self.gap * (columns - 1)) / columns).rounded(.down))
-        let height = size.tileHeight
+        // A view too short for one row of tiles shrinks them (to the small size's height) rather than cut the row.
+        let height = max(RowSize.small.tileHeight, min(size.tileHeight, clip.bounds.height - 2 * Self.inset))
         for tile in tiles {
             let x = Self.inset + CGFloat(tile.position.column - 1) * (width + Self.gap)
             let y = Self.inset + CGFloat(tile.position.row - 1) * (height + Self.gap)
