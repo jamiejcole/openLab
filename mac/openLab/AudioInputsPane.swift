@@ -145,11 +145,10 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate {
         let devices = store.inputDevices?.devices
         switch store.inputDevices?.access {
         case .denied?:
+            // Plain grey as the page's other notes; the cues' red marks and Warnings carry the fault.
             accessLabel.stringValue = loc("settings.inputs.access.denied")
-            accessLabel.textColor = .systemRed
         case .undetermined?:
             accessLabel.stringValue = loc("settings.inputs.access.undetermined")
-            accessLabel.textColor = .secondaryLabelColor
         case .granted?, nil:
             accessLabel.stringValue = ""
         }

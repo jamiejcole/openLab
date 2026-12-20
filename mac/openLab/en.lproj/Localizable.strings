@@ -1126,7 +1126,7 @@
 "problem.input_unavailable.device_missing" = "“{device}” (input patch {patch}) is not connected. The cue plays again once the device is back.";
 "problem.input_unavailable.permission_denied" = "openLab may not use the microphone or other audio inputs. Allow it in System Settings > Privacy & Security > Microphone; no restart is needed.";
 "problem.input_unavailable.unusable" = "“{device}” (input patch {patch}) cannot be used: {reason}.";
-"problem.input_channels_missing" = "Input patch {patch} has {available} inputs, but the cue reads up to input {needed}. Take fewer channels or start at an earlier one on the I/O tab.";
+"problem.input_channels_missing" = "The cue reads up to input {needed}, but input patch {patch} has only {available}. Take fewer channels or start at an earlier one on the I/O tab.";
 "problem.midi_patch_unset" = "No MIDI patch is chosen. Choose one on the Settings tab.";
 "problem.midi_patch_missing" = "Its MIDI patch was deleted. Choose another patch on the Settings tab.";
 "problem.midi_device_missing" = "The device of MIDI patch {patch}, {device}, is not connected. It sends again once the device is back.";
@@ -1397,7 +1397,7 @@
 "inspector.io.mic.from" = "from input";
 "inspector.io.mic.ofOne" = "of 1 input";
 "inspector.io.mic.ofMany" = "of %d inputs";
-"inspector.io.mic.patchItem" = "%@ (%@)";
+"inspector.io.mic.patchItem" = "%@ – %@";
 "inspector.io.mic.newPatch" = "New Input Patch On";
 "inspector.io.mic.settings" = "Audio Inputs Settings…";
 "inspector.io.mic.patchGone" = "Deleted patch";
