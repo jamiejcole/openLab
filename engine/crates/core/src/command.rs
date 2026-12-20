@@ -433,6 +433,13 @@ pub enum Command {
         id: CueListId,
         number: Option<String>,
     },
+    /// Sets a cue list's timecode settings, whole (TRG-04). A value load would put right (a
+    /// channel, freewheel or lookback time out of range, a MIDI device name that cannot be
+    /// stored) is refused. Undoable; two of one list coalesce.
+    SetCueListTimecode {
+        id: CueListId,
+        timecode: crate::TimecodeSync,
+    },
     /// Sets the template of one cue type (CUE-10) to `template`, or back to the app's built-in
     /// default (`None`). `kind` is a cue type name (`audio`, `go_to`, ...); the template is a cue of
     /// that type with no number, no hotkey and, for a Group, no children, judged as a cue of the
@@ -948,6 +955,13 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 /// - Targets (and a Target cue's new target) inside the copied set follow to the copies; other
 ///   targets are kept if the cue exists in `workspace` and cleared if not.
 /// - Numbers already used in `workspace` (or earlier in the copy) are cleared.
+/// - A cue whose id is not in `workspace` (and not earlier in the copy) keeps it: it was cut
+///   and is gone, so pasting it moves it, with its timecode trigger. Every other cue gets a
+///   fresh id (the original is still there, or a copy of it already was pasted) and its
+///   timecode trigger is off with a start of 0:00:00:00, as a new cue's (CUE-09): two cues on
+///   one frame would start together. Reusing the id makes the next paste of the same clipboard
+///   see the cue present, so it is a copy; undoing the paste removes the cue, so a paste after
+///   the undo moves it again.
 /// - An Audio cue's patch, a Mic cue's patches or a Network cue's destination missing from
 ///   `workspace` becomes the workspace's first one, if it has any. A Network cue with no patch
 ///   (the nil id) keeps none, as a Mic or Video cue with none does.
@@ -961,14 +975,6 @@ pub fn prepare_paste(
     if height(clipboard, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
         return Err(CommandError::NestingTooDeep);
     }
-    let mut cues = clipboard.to_vec();
-    let mut renamed = HashMap::new();
-    walk_mut(&mut cues, &mut |cue| {
-        let fresh = new_id();
-        renamed.insert(cue.id, fresh);
-        cue.id = fresh;
-    });
-
     let mut existing = HashSet::new();
     let mut used_numbers = HashSet::new();
     for list in &workspace.cue_lists {
@@ -979,6 +985,21 @@ pub fn prepare_paste(
             }
         });
     }
+    let mut cues = clipboard.to_vec();
+    let mut renamed = HashMap::new();
+    // Ids a moved cue keeps; `taken` also holds them, so a clipboard that repeats an id moves one.
+    let mut moved = HashSet::new();
+    let mut taken = existing.clone();
+    walk_mut(&mut cues, &mut |cue| {
+        let id = if taken.insert(cue.id) {
+            moved.insert(cue.id);
+            cue.id
+        } else {
+            new_id()
+        };
+        renamed.insert(cue.id, id);
+        cue.id = id;
+    });
     let patches: HashSet<PatchId> = workspace.patches.iter().map(|p| p.id).collect();
     let network_patches: HashSet<NetworkPatchId> =
         workspace.network_patches.iter().map(|p| p.id).collect();
@@ -993,6 +1014,9 @@ pub fn prepare_paste(
             && (number.is_empty() || !used_numbers.insert(number.clone()))
         {
             cue.number = None;
+        }
+        if !moved.contains(&cue.id) {
+            cue.triggers.timecode = crate::TimecodeTrigger::default();
         }
         if let Some(target) = cue.kind.target() {
             let kept = renamed

@@ -49,6 +49,11 @@ fn example_older() -> Workspace {
     }
     for list in &mut ws.cue_lists {
         plain_network(&mut list.cues);
+        // Timecode settings and triggers are keys only the current example has.
+        list.timecode = TimecodeSync::default();
+        for cue in list.cues.iter_mut() {
+            cue.triggers.timecode = TimecodeTrigger::default();
+        }
     }
     ws.settings.cue_templates.clear();
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
@@ -1577,6 +1582,7 @@ fn triggers() -> impl Strategy<Value = Triggers> {
             hotkey,
             hotkey_enabled,
             wall_clock,
+            timecode: Default::default(),
         },
     )
 }
@@ -1940,6 +1946,7 @@ fn any_workspace() -> impl Strategy<Value = Workspace> {
                         id: list_id(i as u128),
                         name,
                         cues,
+                        timecode: Default::default(),
                     }
                 })
                 .collect();

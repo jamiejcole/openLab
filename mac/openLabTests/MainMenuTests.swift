@@ -175,6 +175,16 @@ final class MainMenuTests: XCTestCase {
         XCTAssertEqual(toggles.map(\.keyEquivalent), ["i", "", "", "k", "l"])
     }
 
+    /// The Window menu holds Timecode Status after Override Controls, on Shift-Cmd-E, in a group of its own.
+    func testTimecodeStatusFollowsOverrideControlsInTheWindowMenu() throws {
+        let items = MainMenu.make().windows.items
+        let overrides = try XCTUnwrap(items.firstIndex { $0.action == #selector(AppDelegate.showOverrideControls(_:)) })
+        let timecode = try XCTUnwrap(items.firstIndex { $0.action == #selector(AppDelegate.showTimecodeStatus(_:)) })
+        XCTAssertEqual(timecode, overrides + 2)
+        XCTAssertTrue(items[timecode - 1].isSeparatorItem && items[timecode + 1].isSeparatorItem)
+        XCTAssertEqual(items[timecode].keyEquivalent, "E")
+    }
+
     func testFileAndWindowMenusHaveCloseAllAndTheLauncher() throws {
         let menus = MainMenu.make()
         let file = try XCTUnwrap(menus.bar.items[1].submenu)

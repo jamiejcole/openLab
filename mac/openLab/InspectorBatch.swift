@@ -119,6 +119,7 @@ extension InspectorViewController {
         hotkeyField.textColor = .controlTextColor
         renderBatchWallClock(cues)
         renderBatchMidiTrigger(cues)
+        renderBatchTimecodeTrigger(cues)
         showChoice(continuePopup, Self.continueModes, modes)
         showChoice(
             secondTriggerPopup, Self.secondTriggers, cues.map { $0.raw["second_trigger"]?.stringValue ?? "nothing" })

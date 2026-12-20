@@ -278,6 +278,7 @@ fn blank_cue(id: CueId) -> Cue {
             hotkey_enabled: false,
             wall_clock: Default::default(),
             midi: Default::default(),
+            timecode: Default::default(),
         },
         second_trigger: SecondTrigger::Nothing,
         second_trigger_on_release: false,

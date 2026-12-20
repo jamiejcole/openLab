@@ -51,6 +51,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
             hotkey: None,
             hotkey_enabled: true,
             wall_clock: Default::default(),
+            timecode: Default::default(),
         },
         second_trigger: SecondTrigger::Nothing,
         second_trigger_on_release: false,
@@ -298,6 +299,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             id: list_id(1),
             name: "Main".into(),
             cues,
+            timecode: Default::default(),
         }],
     }
 }

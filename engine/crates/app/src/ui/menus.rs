@@ -281,6 +281,9 @@ fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
     ui.separator();
     items.item(ui, Action::Log, words::STATUS, true);
     items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, true);
+    ui.separator();
+    items.item(ui, Action::TimecodeStatus, words::TIMECODE_STATUS, true);
+    ui.separator();
     items.item(ui, Action::BringAllToFront, words::BRING_ALL, true);
 }
 

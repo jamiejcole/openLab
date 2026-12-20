@@ -52,6 +52,7 @@ mod reports;
 pub mod runner;
 mod stages;
 mod tick;
+mod timecode_in;
 mod transport;
 #[cfg(feature = "test-support")]
 pub mod virtual_device;
@@ -692,6 +693,8 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
+    /// The cue lists following incoming timecode (TRG-04): runtime only.
+    timecode_in: timecode_in::TimecodeIn,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -1434,6 +1437,7 @@ impl Doc {
             midi_capture_serial: 0,
             active_list: None,
             midi_reports: midi::MidiReports::default(),
+            timecode_in: timecode_in::TimecodeIn::default(),
         }
     }
 
@@ -1722,6 +1726,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::InputUnplug { .. } => "input_unplug",
         #[cfg(feature = "test-support")]
         Request::InputAccess { .. } => "input_access",
+        #[cfg(feature = "test-support")]
+        Request::InputLtc { .. } => "input_ltc",
     }
 }
 
@@ -1964,6 +1970,7 @@ mod tests {
                         hotkey: None,
                         hotkey_enabled: true,
                         wall_clock: Default::default(),
+                        timecode: Default::default(),
                     },
                     second_trigger: openlab_core::SecondTrigger::Nothing,
                     second_trigger_on_release: false,
@@ -1971,6 +1978,7 @@ mod tests {
                     duck_others: openlab_core::DuckOthers::default(),
                     kind: CueKind::Memo,
                 }],
+                timecode: Default::default(),
             }],
         }
     }

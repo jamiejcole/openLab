@@ -32,6 +32,11 @@ final class AppController {
     /// VID-12: black on the output displays of keep-black stages while no stage host draws them.
     let backstop: BlackBackstop
     var statusSubs: [ObjectIdentifier: AnyCancellable] = [:]
+    /// The Timecode Status window and what feeds it (`AppController+TimecodeStatus`).
+    let timecodeStatus = TimecodeStatusWindowController()
+    var timecodeSubs: [ObjectIdentifier: AnyCancellable] = [:]
+    /// When each Timecode cue now sending was first seen running (`TimecodeInputOrder`), by row id.
+    var outgoingSince: [String: UInt64] = [:]
 
     // Seams for tests (no modal loops, no panels, no real recents list or key window).
     /// The questions the app asks; each stands the stage on the display with the menu bar back

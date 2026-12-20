@@ -375,6 +375,55 @@ final class CueClipboardTests: XCTestCase {
 
     // MARK: Delete numbers
 
+    /// Cut then Paste moves a cue and it keeps its timecode trigger; the same Cut pasted again, a Copy pasted, and a
+    /// Paste after the Cut was undone make copies whose trigger is off.
+    func testPasteOfACutKeepsTheTimecodeTriggerAndEveryOtherPasteTurnsItOff() async throws {
+        let (h, editor, _) = try await harness()
+        let name = try XCTUnwrap(h.vc.node(H.fade)?.cue.name)
+        var triggers = try XCTUnwrap(h.vc.node(H.fade)?.cue.raw["triggers"])
+        let on: JSONValue = .object([
+            "enabled": .bool(true), "format": .string("real_time"), "hours": .int(1), "minutes": .int(2),
+            "seconds": .int(3), "fraction": .int(4),
+        ])
+        triggers.set("timecode", on)
+        let set = await h.store.send(
+            command: Command(
+                .object([
+                    "type": .string("set_cue_property"), "id": .string(H.fade.raw),
+                    "property": .object(["type": .string("triggers"), "value": triggers]),
+                ])))
+        guard case .success = set else { return XCTFail("the trigger was not set: \(set)") }
+        func timecodes() -> [Bool] {
+            h.vc.roots.filter { $0.cue.name == name }.map {
+                if case .bool(true)? = $0.cue.raw["triggers"]?["timecode"]?["enabled"] { return true }
+                return false
+            }
+        }
+        await assertEventually { timecodes() == [true] }
+        // Cut, Undo, Paste: the cue is back, so the paste is a copy.
+        h.vc.select([H.fade])
+        await editor.cutSelection()
+        await assertEventually { h.vc.node(H.fade) == nil }
+        await editor.undo()
+        await assertEventually { h.vc.node(H.fade) != nil }
+        h.vc.select([H.intro])
+        await editor.paste()
+        await assertEventually { timecodes().count == 2 && timecodes().filter { $0 }.count == 1 }
+        // Cut both, Paste: one moves back with its trigger; the next Paste is a copy.
+        h.vc.select(h.vc.roots.filter { $0.cue.name == name }.map(\.cue.id))
+        await editor.cutSelection()
+        await assertEventually { timecodes().isEmpty }
+        h.vc.select([H.intro])
+        await editor.paste()
+        await assertEventually { timecodes().count == 2 && timecodes().filter { $0 }.count == 1 }
+        await editor.paste()
+        await assertEventually { timecodes().count == 4 && timecodes().filter { $0 }.count == 1 }
+        h.vc.select(h.vc.roots.filter { $0.cue.name == name }.map(\.cue.id))
+        _ = await editor.copySelection()
+        await editor.paste()
+        await assertEventually { timecodes().filter { $0 }.count == 1 && timecodes().count == 8 }
+    }
+
     func testDeleteNumbersClearsTheSelectedCuesNumbers() async throws {
         let (h, editor, log) = try await harness()
         h.vc.select([H.door, H.radio])

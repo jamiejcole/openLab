@@ -77,12 +77,14 @@ fn sample() -> Workspace {
         id: list_id(4),
         name: "Empty".into(),
         cues: vec![],
+        timecode: Default::default(),
     });
     ws.cue_lists.push(CueList {
         number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(20)],
+        timecode: Default::default(),
     });
     ws.apply(Command::AddOscPasscode {
         index: 0,

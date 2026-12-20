@@ -543,6 +543,18 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 access: openlab_core::MicrophoneAccess::Denied,
             },
         ),
+        (
+            "input_ltc",
+            Request::InputLtc {
+                name: "USB Interface".into(),
+                channel: 2,
+                code: Some(openlab_core::protocol::InputLtcCode {
+                    rate: openlab_core::TimecodeRate::Fps30Nd,
+                    start_frame: 107_970,
+                    level: 0.5,
+                }),
+            },
+        ),
     ]
 }
 
@@ -614,6 +626,14 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::DropOut {
                 device: None,
                 count: 3,
+            },
+        ),
+        (
+            "input_ltc_steady",
+            Request::InputLtc {
+                name: "USB Interface".into(),
+                channel: 2,
+                code: None,
             },
         ),
     ]
@@ -1148,6 +1168,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         days: Weekdays::EVERY_DAY.with(Weekday::Sunday, false),
                         twelve_hour: true,
                     },
+                    timecode: Default::default(),
                 },
             },
         ),
@@ -1503,6 +1524,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     name: "Main".into(),
                     number: Some("A".into()),
                     index: 0,
+                    timecode: Default::default(),
                 },
                 Upsert::Patch {
                     index: 0,
@@ -1738,6 +1760,48 @@ fn fixtures() -> Vec<(String, Sample)> {
                         state: WireCueState::Running,
                     },
                 },
+            ],
+        }),
+    );
+    // A list following timecode: running at a frame with the stream's format, freewheeling,
+    // waiting on a missing source, and no longer following.
+    add(
+        "runtime_timecode_input",
+        server(ServerMessage::Runtime {
+            seq: 45,
+            changes: vec![
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Running,
+                    frame: Some(108_000),
+                    freewheel_left: None,
+                    format_seen: Some(TimecodeFormat::Fps30Nd),
+                    problem: None,
+                }),
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Freewheel,
+                    frame: Some(108_030),
+                    freewheel_left: Some(0.125),
+                    format_seen: Some(TimecodeFormat::Fps25),
+                    problem: Some(TimecodeInputProblem::Unreadable),
+                }),
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Waiting,
+                    frame: None,
+                    freewheel_left: None,
+                    format_seen: None,
+                    problem: Some(TimecodeInputProblem::SourceMissing),
+                }),
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Off,
+                    frame: None,
+                    freewheel_left: None,
+                    format_seen: None,
+                    problem: Some(TimecodeInputProblem::Backwards),
+                }),
             ],
         }),
     );
@@ -2981,7 +3045,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 53);
+    assert_eq!(all_requests().len(), 54);
 }
 
 #[test]
@@ -3404,6 +3468,59 @@ fn a_virtual_input_needs_a_name_and_one_to_sixty_four_channels() {
     assert_eq!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL + 1), channels);
     assert!(plug("Mic", openlab_core::MAX_INPUT_CHANNEL).is_ok());
     assert!(plug(&"x".repeat(255), 1).is_ok());
+}
+
+/// `input_ltc` names a virtual input as `input_plug` does, a channel of 1 to 64, and code
+/// whose start is a label of its rate and whose level is 0 to 1.
+#[cfg(feature = "test-support")]
+#[test]
+fn virtual_input_ltc_needs_a_channel_a_start_of_its_rate_and_a_level_to_one() {
+    use openlab_core::TimecodeRate;
+    use openlab_core::protocol::InputLtcCode;
+    let decode = |name: &str, channel: u16, code: Option<InputLtcCode>| {
+        let text = serde_json::to_string(&ClientMessage::Request {
+            id: rid(1),
+            request: Request::InputLtc {
+                name: name.into(),
+                channel,
+                code,
+            },
+        })
+        .unwrap();
+        decode_client(&text)
+    };
+    let code = |rate, start_frame, level| {
+        Some(InputLtcCode {
+            rate,
+            start_frame,
+            level,
+        })
+    };
+    let ok = code(TimecodeRate::Fps25, TimecodeRate::Fps25.max_frame(), 1.0);
+    assert!(decode("In", 1, ok).is_ok());
+    assert!(decode("In", openlab_core::MAX_INPUT_CHANNEL, None).is_ok());
+    let err = |field| Err(ProtocolError::OutOfRange { field });
+    assert_eq!(decode("", 1, None), err("request.name"));
+    assert_eq!(decode("In", 0, None), err("request.channel"));
+    assert_eq!(
+        decode("In", openlab_core::MAX_INPUT_CHANNEL + 1, None),
+        err("request.channel")
+    );
+    let past = TimecodeRate::Fps25.max_frame() + 1;
+    assert_eq!(
+        decode("In", 1, code(TimecodeRate::Fps25, past, 0.5)),
+        err("request.code.start_frame")
+    );
+    // Past the last label at 25 frames a second is still one at 30.
+    assert!(decode("In", 1, code(TimecodeRate::Fps30Nd, past, 0.5)).is_ok());
+    for level in [-0.1, 1.01] {
+        assert_eq!(
+            decode("In", 1, code(TimecodeRate::Fps30Nd, 0, level)),
+            err("request.code.level")
+        );
+    }
+    // NaN is not JSON: serde writes null, which is no number.
+    assert!(decode("In", 1, code(TimecodeRate::Fps30Nd, 0, f32::NAN)).is_err());
 }
 
 #[test]
@@ -5128,6 +5245,24 @@ fn model_commands() -> Vec<(String, Command)> {
             },
         ),
         (
+            "set_cue_list_timecode",
+            Command::SetCueListTimecode {
+                id: list_id(5),
+                timecode: TimecodeSync {
+                    sync: true,
+                    kind: TimecodeKind::Ltc,
+                    format: TimecodeFormat::Fps25,
+                    input_patch: Some(input_id(1)),
+                    channel: 2,
+                    midi_device: Some("Timecode In".into()),
+                    on_start: TimecodeStart::Lookback,
+                    lookback: 5.0,
+                    on_stop: TimecodeStop::Stop,
+                    freewheel: 0.5,
+                },
+            },
+        ),
+        (
             "set_cue_template",
             Command::SetCueTemplate {
                 kind: "wait".into(),
@@ -5604,7 +5739,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 39;
+const MODEL_COMMAND_COUNT: usize = 40;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5659,6 +5794,7 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::RemoveInputPatch { .. } => 36,
         Command::MoveInputPatch { .. } => 37,
         Command::SetInputPatchProperty { .. } => 38,
+        Command::SetCueListTimecode { .. } => 39,
     })
 }
 

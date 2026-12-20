@@ -200,6 +200,7 @@ impl Workspace {
                 name: "Main Cue List".to_owned(),
                 number: None,
                 cues: Vec::new(),
+                timecode: Default::default(),
             }],
         }
     }
@@ -254,6 +255,9 @@ pub struct CueList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<String>,
     pub cues: Vec<Cue>,
+    /// Following incoming timecode (TRG-04). Left out when it is a new list's; absent: that.
+    #[serde(default, skip_serializing_if = "crate::TimecodeSync::is_default")]
+    pub timecode: crate::TimecodeSync,
 }
 
 /// A named set of logical outputs (AUD-07). Mapping to device channels is per machine (WS-07),

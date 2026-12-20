@@ -64,6 +64,7 @@ impl Rig {
                 id: list_id(i as u128 + 1),
                 name: format!("List {i}"),
                 cues,
+                timecode: Default::default(),
             })
             .collect();
         Self::on(ws, EngineConfig::new(RATE, lookahead, 1).unwrap())

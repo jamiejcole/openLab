@@ -201,6 +201,20 @@ impl FrameSource for LtcSource {
     }
 }
 
+/// A Timecode cue's LTC as plain samples: what a reader is tried on, or a virtual input feeds.
+pub struct LtcSignal(LtcSource);
+
+impl LtcSignal {
+    pub fn new(spec: LtcSpec) -> Self {
+        Self(LtcSource::new(spec))
+    }
+
+    /// The next samples into `out`; how many there were (fewer at the stream's end).
+    pub fn read(&mut self, out: &mut [f32]) -> usize {
+        self.0.read(out).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

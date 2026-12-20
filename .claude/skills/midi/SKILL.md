@@ -25,7 +25,8 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 - Every path that makes MIDI data validates it the same way: show-file load repairs with warnings (core `validate.rs`), commands and paste refuse what load would repair, through that same validation (a refusal naming the field: `MIDI trigger`, `MIDI controls`, `MIDI channel` and the other MIDI cue fields), and a patch's device name through `midi_device_problem`. A SysEx text that does not parse is accepted and shows the cue broken (`midi_sysex_invalid`), as QLab keeps it.
 
 ## Shape
-- Core (`openlab-core`, pure): `midi.rs` has the byte reader (`parse_midi` into `MidiEvent::Voice`, `Msc` or `SysEx { malformed_msc }`), `VoiceMessage`, `MscMessage` (bytes and parse; formats answered 01 lighting, 10 sound, 30 video, 7F all), `ByteMatch` (`any`, `n`, `>n`, `<n`), `MidiTrigger::fires` / `released_by`, `MidiControls::actions_for` / `hears_msc`, `MidiPatch`, `MidiCue` (`single_message`, `value_at` for fades, `repair`, `problem`), `MidiOverrides`.
+- Core (`openlab-core`, pure): `midi.rs` has the byte reader (`parse_midi` into `MidiEvent::Voice`, `Msc`, `SysEx { malformed_msc }` or `Quarter`), `VoiceMessage`, `MscMessage` (bytes and parse; formats answered 01 lighting, 10 sound, 30 video, 7F all), `ByteMatch` (`any`, `n`, `>n`, `<n`), `MidiTrigger::fires` / `released_by`, `MidiControls::actions_for` / `hears_msc`, `MidiPatch`, `MidiCue` (`single_message`, `value_at` for fades, `repair`, `problem`), `MidiOverrides`.
+  - `MidiEvent::Quarter` is an MTC quarter frame's data byte (TRG-04); every other system common message is dropped.
 - Cue engine: a MIDI cue's message is `Action::SendMidi { cue, at, patch, bytes }` (on start; a preview sends too, without moving the playhead). A fade runs as the Network cue's resend does (`cue_engine/send.rs`, `Payload::Midi`): at most `MIDI_FADE_RATE` (30) messages a second, a value only when it changed, the end value always; pause holds it, stop, panic and reset end it. `Input::MidiOutputs { devices }` tells it the output devices; until the first, no cue reads `midi_device_missing`.
 - Engine (`control/midi/`): `io.rs` the MIDI thread and its `Backend` trait; `virtual_midi.rs` (test-support only) devices a test plugs, unplugs, plays into and reads; `mod.rs` the control side. An input opens every port of its name.
   - `mac.rs` the CoreMIDI backend: one client, an input port per source, one output port, SysEx split over packets held up to 4 KiB; `Backend::pump` runs the run loop, `replaced` names devices that changed under the same name.
@@ -35,6 +36,7 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 
 ## Received messages (control side, `Control::midi_news`)
 Each event goes to every open doc, in open order (`DocCx::midi_event`):
+0. MTC (TRG-04): a `Quarter`, and every SysEx, also go to the doc's cue lists that follow MTC from that input (`control/timecode_in.rs`; `MtcReader` in core `timecode_follow.rs` reads quarter-frame sets and full frames). A quarter frame is never logged and does nothing else; overrides do not apply to it (no timecode input override is built, Q1619).
 1. Log: a `midi_in` record while the doc's `log_midi_in` is on, marked when that input kind is overridden (rate-limited as OSC).
 2. Overrides: an overridden kind stops here.
 3. Voice: a capture wait (`set_midi_capture`) takes the message, on any channel, and it does nothing else; the app judges the channel (a trigger keeps it; a controls row wants the workspace's, else keeps waiting and says why).

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, the
-//! workspace's MIDI controls, a region's edge blend), held from when they are sent until the
+//! workspace's MIDI controls, a region's edge blend, a cue list's timecode settings), held from when they are sent until the
 //! engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
@@ -11,8 +11,8 @@
 use std::borrow::Cow;
 
 use openlab_core::{
-    Command, Cue, CueProperty, EdgeBlend, MidiControls, RegionId, RegionProperty, StageId,
-    WorkspaceSetting,
+    Command, Cue, CueListId, CueProperty, EdgeBlend, MidiControls, RegionId, RegionProperty,
+    StageId, TimecodeSync, WorkspaceSetting,
 };
 
 use super::window::Do;
@@ -100,6 +100,18 @@ impl Sent {
     }
 }
 
+impl Sent {
+    /// The list's timecode settings as the last edit sent or made leaves them, if there is one.
+    pub fn list_timecode<'a>(&'a self, out: &'a [Do], list: CueListId) -> Option<&'a TimecodeSync> {
+        self.commands(out)
+            .filter_map(|command| match command {
+                Command::SetCueListTimecode { id, timecode } if *id == list => Some(timecode),
+                _ => None,
+            })
+            .last()
+    }
+}
+
 /// Whether the edit sends a whole value, alone or in a transaction.
 pub fn whole(command: &Command) -> bool {
     match command {
@@ -116,6 +128,7 @@ pub fn whole(command: &Command) -> bool {
             property: RegionProperty::Blend { .. },
             ..
         } => true,
+        Command::SetCueListTimecode { .. } => true,
         Command::Transaction { commands } => commands.iter().any(whole),
         _ => false,
     }

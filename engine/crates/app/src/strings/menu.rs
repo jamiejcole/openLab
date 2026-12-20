@@ -73,6 +73,7 @@ pub const ZOOM: &str = "Zoom";
 pub const LAUNCHER: &str = "Launcher Window";
 pub const STATUS: &str = "Workspace Status";
 pub const OVERRIDES: &str = "Output Overrides";
+pub const TIMECODE_STATUS: &str = "Timecode Status";
 pub const BRING_ALL: &str = "Bring All to Front";
 
 pub const ABOUT: &str = "About openLab";

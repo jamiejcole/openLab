@@ -49,6 +49,8 @@ extension AppController {
                 if let document { MainActor.assumeIsolated { wc?.window?.isDocumentEdited = document.dirty } }
             }
             watchOverride(of: store)
+            watchTimecode(of: store)
+            wc.onShowTimecodeStatus = { [weak self] in self?.showTimecodeStatus() }
             // Hotkey warnings are logged when the settings arrive, not at the first key press.
             _ = keys(for: store)
             // Only model changes can move keys (runtime ticks must not walk every cue).
@@ -88,9 +90,11 @@ extension AppController {
         keySubs[id] = nil
         editedSubs[id] = nil
         statusSubs[id] = nil
+        timecodeSubs[id] = nil
         mediaCopyFollowers[id] = nil
         wc.window?.close()
         syncOverridePanel()
+        syncTimecodeStatus()
     }
 
     func updateTitles(_ list: [WorkspaceInfo]) {

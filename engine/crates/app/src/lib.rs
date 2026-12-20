@@ -33,5 +33,6 @@ pub mod slices;
 pub mod store;
 pub mod strings;
 pub mod supervisor;
+pub mod timecode;
 pub mod times;
 pub mod ui;

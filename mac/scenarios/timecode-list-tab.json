@@ -1,0 +1,31 @@
+{
+  "about": "A cue list's Timecode tab (#995): synced to MTC from an input not plugged in (kept, named as not connected, the status line saying why), then plugged in (not in sync), code arriving (in sync with the code shown, cue 1 started on its frame), the code stopped (freewheel ran out, the cue paused) and 25 fps code into a 30 fps list (the warning under the format). Then the LTC list: an input patch whose device is missing, then a device carrying no code. Then the least window and Show Mode.",
+  "show": "Timecode",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"list": "Main"},
+    {"click": "inspector-tab-list-timecode"},
+    {"advance": 0.5},
+    {"shot": "mtc-source-missing"},
+    {"midi": "plug", "name": "TC In"},
+    {"advance": 0.5},
+    {"shot": "mtc-waiting"},
+    {"mtc": "TC In", "from": "0:59:58:00", "seconds": 3},
+    {"shot": "mtc-running"},
+    {"advance": 0.6},
+    {"shot": "mtc-stopped-paused"},
+    {"mtc": "TC In", "from": "1:00:05:00", "seconds": 1, "rate": "fps_25"},
+    {"shot": "mtc-format-mismatch"},
+    {"list": "Second"},
+    {"advance": 0.5},
+    {"shot": "ltc-device-missing"},
+    {"input": "plug", "name": "Desk In", "channels": 2},
+    {"advance": 1},
+    {"shot": "ltc-no-code"},
+    {"resize": [800, 500]},
+    {"shot": "ltc-least-window"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"shot": "ltc-least-show-mode"}
+  ]
+}

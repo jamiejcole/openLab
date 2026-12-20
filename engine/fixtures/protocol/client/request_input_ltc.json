@@ -1,0 +1,14 @@
+{
+  "type": "request",
+  "id": 93,
+  "request": {
+    "type": "input_ltc",
+    "name": "USB Interface",
+    "channel": 2,
+    "code": {
+      "rate": "fps_30_nd",
+      "start_frame": 107970,
+      "level": 0.5
+    }
+  }
+}

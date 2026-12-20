@@ -106,7 +106,7 @@ impl App {
 
     /// Carries out something a list window asked for, on its own selection and list: they stand
     /// in for the workspace window's while it is done, so it is done by the same code.
-    fn in_list_window(
+    pub(super) fn in_list_window(
         &mut self,
         ctx: &Context,
         key: DocKey,
@@ -611,6 +611,7 @@ impl App {
             Action::NewFromQlab => return self.new_from_qlab(),
             Action::Panic => return self.client.panic(),
             Action::Preferences => return self.preferences.open(ctx, key),
+            Action::TimecodeStatus => return self.timecode_status.open(ctx),
             Action::Launcher => {
                 self.launcher_open = true;
                 return;

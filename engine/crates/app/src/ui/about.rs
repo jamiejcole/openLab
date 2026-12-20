@@ -41,6 +41,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         |ui| contents(ui, view.look),
     );
     view.win.tools = frames;
+    if shown.focused {
+        view.win.front = Some(tool_window::Front::Keyless);
+    }
     // Drawn inside the workspace window (the test harness), the window stands in front, so Esc
     // that reaches it is its own.
     let escape =

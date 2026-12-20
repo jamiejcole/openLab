@@ -414,6 +414,8 @@ pub enum MidiEvent {
         malformed_msc: Option<u8>,
         bytes: Vec<u8>,
     },
+    /// An MTC quarter-frame message (`F1`): its data byte.
+    Quarter(u8),
 }
 
 /// Whether `code` is a command the MSC standard defines (1.0 and its two-phase commands), so a
@@ -450,7 +452,8 @@ fn cut_off_msc(raw: &[u8]) -> Option<u8> {
 
 /// Reads the messages in `bytes` (one packet from a device: whole messages, running status
 /// allowed) into `out`, at most `max` of them; returns how many were left out. Real-time bytes
-/// are skipped wherever they are; system common messages and stray data bytes are dropped. A
+/// are skipped wherever they are; an MTC quarter frame is read, other system common messages
+/// and stray data bytes are dropped. A
 /// SysEx ends at `F7`; another status byte or the packet's end cuts it short, and it is dropped
 /// (one with MSC's framing so far is read as malformed MSC). Never panics, whatever the bytes.
 pub fn parse_midi(bytes: &[u8], out: &mut Vec<MidiEvent>, max: usize) -> usize {
@@ -513,8 +516,25 @@ pub fn parse_midi(bytes: &[u8], out: &mut Vec<MidiEvent>, max: usize) -> usize {
             i += len;
             continue;
         }
-        if b >= 0xF1 {
-            // System common: cancels running status; its data bytes are skipped as strays.
+        if b == 0xF1 {
+            // An MTC quarter frame: one data byte (real-time bytes may come between). Cancels
+            // running status; cut short by a status byte or the packet's end, it is dropped.
+            running = None;
+            let mut j = i + 1;
+            while bytes.get(j).is_some_and(|&d| d >= 0xF8) {
+                j += 1;
+            }
+            match bytes.get(j) {
+                Some(&d) if d < 0x80 => {
+                    push(out, MidiEvent::Quarter(d));
+                    i = j + 1;
+                }
+                _ => i = j,
+            }
+            continue;
+        }
+        if b >= 0xF2 {
+            // Other system common: cancels running status; its data bytes are skipped as strays.
             running = None;
             i += 1;
             continue;

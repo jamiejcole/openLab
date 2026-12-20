@@ -377,7 +377,7 @@ extension InspectorEdit {
     /// switched, whatever is not named kept as the cue has it (a show without the switch has it on).
     static func setTriggers(
         _ cue: Cue, hotkey: JSONValue?? = nil, enabled: Bool? = nil, wallClock: WallClockTrigger? = nil,
-        midi: MidiTriggerSpec? = nil
+        midi: MidiTriggerSpec? = nil, timecode: TimecodeTriggerSpec? = nil
     ) -> Command {
         let current = cue.raw["triggers"]
         let kept: JSONValue? = current?["hotkey"].flatMap { $0 == .null ? nil : $0 }
@@ -386,7 +386,18 @@ extension InspectorEdit {
         let clock = wallClock.map(\.json) ?? current?["wall_clock"].flatMap { $0 == .null ? nil : $0 }
         // So does the MIDI trigger.
         let note = midi.map(\.json) ?? current?["midi"].flatMap { $0 == .null ? nil : $0 }
-        return .setProperty(cue.id, .triggers(hotkey: hotkey ?? kept, enabled: on, wallClock: clock, midi: note))
+        // And the timecode trigger.
+        let code = timecode.map(\.json) ?? current?["timecode"].flatMap { $0 == .null ? nil : $0 }
+        return .setProperty(
+            cue.id, .triggers(hotkey: hotkey ?? kept, enabled: on, wallClock: clock, midi: note, timecode: code))
+    }
+
+    /// The cue's timecode trigger changed by `change`; nil when that changes nothing.
+    static func setTimecodeTrigger(_ cue: Cue, _ change: (inout TimecodeTriggerSpec) -> Void) -> Command? {
+        let old = TimecodeTriggerSpec(json: cue.raw["triggers"]?["timecode"])
+        var new = old
+        change(&new)
+        return new == old ? nil : setTriggers(cue, timecode: new)
     }
 
     /// The cue's MIDI trigger changed by `change`; nil when that changes nothing.

@@ -1422,6 +1422,7 @@ fn two_lists() -> Workspace {
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(4)],
+        timecode: Default::default(),
     });
     ws
 }
@@ -1614,6 +1615,7 @@ fn every_common_property_can_be_set_and_undone() {
                 hotkey: Some(hotkey),
                 hotkey_enabled: false,
                 wall_clock: Default::default(),
+                timecode: Default::default(),
             },
         },
         CueProperty::Triggers {
@@ -1629,6 +1631,7 @@ fn every_common_property_can_be_set_and_undone() {
                     days: Weekdays::NONE.with(Weekday::Saturday, true),
                     twelve_hour: true,
                 },
+                timecode: Default::default(),
             },
         },
     ];
@@ -2018,6 +2021,7 @@ fn set_property_refuses_non_finite_and_out_of_range_values() {
                         }),
                         hotkey_enabled: true,
                         wall_clock: Default::default(),
+                        timecode: Default::default(),
                     },
                 }
             )
@@ -2051,6 +2055,7 @@ fn set_property_refuses_non_finite_and_out_of_range_values() {
                             hotkey: None,
                             hotkey_enabled: false,
                             wall_clock,
+                            timecode: Default::default(),
                         },
                     }
                 )
@@ -2472,6 +2477,167 @@ fn paste_copies_nested_groups_with_fresh_ids() {
     assert_clean(&ws);
 }
 
+/// Set a timecode trigger on a cue (CUE-09): a pasted copy, a group's children too, has the
+/// trigger off with a start of 0:00:00:00; the cue copied keeps its own.
+#[test]
+fn a_pasted_copy_has_its_timecode_trigger_off_at_zero() {
+    let mut ws = sample();
+    let set = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::RealTime,
+        hours: 1,
+        minutes: 2,
+        seconds: 3,
+        fraction: 4,
+    };
+    fn set_all(cues: &mut [Cue], set: TimecodeTrigger) {
+        for c in cues {
+            c.triggers.timecode = set;
+            if let CueKind::Group { children, .. } = &mut c.kind {
+                set_all(children, set);
+            }
+        }
+    }
+    set_all(&mut ws.cue_lists[0].cues, set);
+    let clipboard = vec![
+        ws.cue_lists[0].cues[0].clone(),
+        ws.cue_lists[0].cues[1].clone(),
+    ];
+    assert_eq!(descendants(&clipboard).count(), 5);
+    let copy = prepare_paste(&ws, &clipboard, fresh_ids(1000)).unwrap();
+    for c in descendants(&copy) {
+        assert_eq!(
+            c.triggers.timecode,
+            TimecodeTrigger::default(),
+            "{:?}",
+            c.id
+        );
+    }
+    assert!(!TimecodeTrigger::default().enabled);
+    assert_eq!(
+        TimecodeTrigger::default().format,
+        TriggerTimeFormat::Timecode
+    );
+    round_trip(
+        &mut ws,
+        Command::Paste {
+            at: pos(None, 3),
+            cues: copy,
+        },
+    );
+    assert_eq!(ws.find_cue(cue_id(1)).unwrap().triggers.timecode, set);
+    assert_eq!(
+        ws.find_cue(cue_id(1001)).unwrap().triggers.timecode,
+        TimecodeTrigger::default()
+    );
+}
+
+const CUT_TIMECODE: TimecodeTrigger = TimecodeTrigger {
+    enabled: true,
+    format: TriggerTimeFormat::RealTime,
+    hours: 1,
+    minutes: 2,
+    seconds: 3,
+    fraction: 4,
+};
+
+/// The cue with id 1 holds a timecode trigger; it is copied to the clipboard.
+fn timecoded() -> (Workspace, Vec<Cue>) {
+    let mut ws = sample();
+    ws.find_cue_mut(cue_id(1)).unwrap().triggers.timecode = CUT_TIMECODE;
+    let clipboard = vec![ws.find_cue(cue_id(1)).unwrap().clone()];
+    (ws, clipboard)
+}
+
+fn paste_clipboard(ws: &mut Workspace, history: &mut History, clipboard: &[Cue], next: u128) {
+    let cues = prepare_paste(ws, clipboard, fresh_ids(next)).unwrap();
+    history
+        .execute(
+            ws,
+            Command::Paste {
+                at: pos(None, 0),
+                cues,
+            },
+        )
+        .unwrap();
+}
+
+fn with_trigger(ws: &Workspace) -> usize {
+    let mut n = 0;
+    for list in &ws.cue_lists {
+        n += descendants(&list.cues)
+            .filter(|c| c.triggers.timecode.enabled)
+            .count();
+    }
+    n
+}
+
+/// A Cut cue is gone from the workspace: its paste moves it (same id, trigger kept), the next
+/// paste of that clipboard is a copy with the trigger off, and undo and redo of the move keep
+/// one cue with the trigger.
+#[test]
+fn pasting_a_cut_cue_moves_it_and_a_second_paste_is_a_copy() {
+    let (mut ws, clipboard) = timecoded();
+    let mut history = History::new();
+    history
+        .execute(&mut ws, Command::RemoveCue { id: cue_id(1) })
+        .unwrap();
+    paste_clipboard(&mut ws, &mut history, &clipboard, 1000);
+    assert_eq!(
+        ws.find_cue(cue_id(1)).unwrap().triggers.timecode,
+        CUT_TIMECODE
+    );
+    assert_eq!(with_trigger(&ws), 1);
+    paste_clipboard(&mut ws, &mut history, &clipboard, 2000);
+    assert_eq!(with_trigger(&ws), 1);
+    assert_eq!(
+        ws.find_cue(cue_id(2001)).unwrap().triggers.timecode,
+        TimecodeTrigger::default()
+    );
+    assert_clean(&ws);
+    // Undo the copy, then the move, redo the move: still one trigger, no duplicate ids.
+    history.undo(&mut ws).unwrap();
+    history.undo(&mut ws).unwrap();
+    assert!(ws.find_cue(cue_id(1)).is_none());
+    history.redo(&mut ws).unwrap();
+    assert_eq!(with_trigger(&ws), 1);
+    assert_clean(&ws);
+}
+
+/// Copy then paste, and Cut, Undo, Paste: the original is in the workspace, so the paste is a
+/// copy with a fresh id and the trigger off.
+#[test]
+fn pasting_while_the_original_is_present_is_a_copy() {
+    let (mut ws, clipboard) = timecoded();
+    let mut history = History::new();
+    paste_clipboard(&mut ws, &mut history, &clipboard, 1000);
+    assert_eq!(with_trigger(&ws), 1);
+    assert!(!ws.find_cue(cue_id(1001)).unwrap().triggers.timecode.enabled);
+
+    let (mut ws, clipboard) = timecoded();
+    history = History::new();
+    history
+        .execute(&mut ws, Command::RemoveCue { id: cue_id(1) })
+        .unwrap();
+    history.undo(&mut ws).unwrap();
+    paste_clipboard(&mut ws, &mut history, &clipboard, 1000);
+    assert_eq!(with_trigger(&ws), 1);
+}
+
+/// The cue was removed some other way (deleted, not cut): the id is absent, so the paste moves
+/// it back with its trigger; a clipboard that repeats an id moves only one of them.
+#[test]
+fn a_cue_gone_from_the_workspace_keeps_its_trigger_once() {
+    let (mut ws, clipboard) = timecoded();
+    ws.apply(Command::RemoveCue { id: cue_id(1) }).unwrap();
+    let twice = vec![clipboard[0].clone(), clipboard[0].clone()];
+    let copy = prepare_paste(&ws, &twice, fresh_ids(1000)).unwrap();
+    assert_eq!(copy[0].id, cue_id(1));
+    assert_eq!(copy[0].triggers.timecode, CUT_TIMECODE);
+    assert_eq!(copy[1].id, cue_id(1001));
+    assert_eq!(copy[1].triggers.timecode, TimecodeTrigger::default());
+}
+
 #[test]
 fn paste_several_cues_into_a_group_is_one_undo_step() {
     let mut ws = sample();
@@ -2579,6 +2745,9 @@ fn paste_points_a_target_cues_new_target_at_the_copy_or_keeps_or_clears_it() {
     let ws = workspace(vec![
         numbered(1, "1", CueKind::Start { target: None }),
         numbered(2, "2", CueKind::Memo),
+        // The copied cues are still here, so the paste is a copy with new ids.
+        cue(10, CueKind::Memo),
+        cue(11, CueKind::Memo),
     ]);
     let retarget = |new: u128| {
         cue(
@@ -2642,7 +2811,8 @@ fn paste_into_another_workspace_drops_what_it_does_not_have() {
     assert_clean(&target);
 
     // A fade copied without its target loses the target; it is not left dangling.
-    let alone = vec![source.cue_lists[0].cues[2].clone()];
+    let mut alone = vec![source.cue_lists[0].cues[2].clone()];
+    alone[0].kind.set_target(Some(cue_id(77)));
     let copy = prepare_paste(&target, &alone, fresh_ids(2000)).unwrap();
     assert_eq!(copy[0].kind.target(), None);
     round_trip(

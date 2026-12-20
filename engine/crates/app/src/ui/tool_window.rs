@@ -21,7 +21,7 @@ use eframe::egui::{
 use super::actions::{self, Action};
 use super::keys::{self, Press};
 use super::window::{Do, SCREEN_RESERVE, View};
-use crate::client::Doc;
+use crate::client::{Doc, DocKey};
 
 /// The windows a workspace window opens beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,6 +37,8 @@ pub enum Tool {
     About,
     Inspector,
     List,
+    TimecodeStatus,
+    TimecodeMonitor,
 }
 
 /// How a window opens: its inside the first time, the least it can be made, and whether the
@@ -85,6 +87,8 @@ impl Tool {
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
+            Self::TimecodeStatus => Spec::sized(520.0, 560.0, 360.0, 300.0),
+            Self::TimecodeMonitor => Spec::sized(640.0, 240.0, 240.0, 100.0),
         }
     }
 
@@ -184,6 +188,10 @@ pub struct Shown<R> {
     pub escape: bool,
     /// Undo or Redo asked for by its key, where the window [undoes](Tool::undoes).
     pub undo: Option<Action>,
+    /// The window, a window of its own, had the system's keys.
+    pub focused: bool,
+    /// A field in it was being typed in as the pass began.
+    pub typing: bool,
 }
 
 /// Draws `which` as a window of its own while `open`, titled `title`, with `add` drawing its
@@ -233,23 +241,26 @@ pub fn show_in<R>(
     // The system calls a window's drawing once a pass; `add` is taken by that call.
     let mut add = Some(add);
     let undoes = which.tool.undoes();
-    let (inner, escape, undo, close, seen) = ctx.show_viewport_immediate(id, builder, |ui, _| {
-        let (escape, undo) = own_keys(ui.ctx(), undoes);
-        let (close, seen) = ui.input_mut(|i| {
-            let close = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W))
-                || i.viewport().close_requested();
-            let v = i.viewport();
-            let seen = v.inner_rect.map(|inner| Place {
-                corner: v.outer_rect.map(|o| o.min),
-                size: inner.size(),
+    let (inner, escape, undo, close, seen, focused, typing) =
+        ctx.show_viewport_immediate(id, builder, |ui, _| {
+            let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
+            let typing = ui.ctx().text_edit_focused();
+            let (escape, undo) = own_keys(ui.ctx(), undoes);
+            let (close, seen) = ui.input_mut(|i| {
+                let close = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W))
+                    || i.viewport().close_requested();
+                let v = i.viewport();
+                let seen = v.inner_rect.map(|inner| Place {
+                    corner: v.outer_rect.map(|o| o.min),
+                    size: inner.size(),
+                });
+                (close, seen)
             });
-            (close, seen)
+            let inner = add
+                .take()
+                .map(|add| egui::CentralPanel::default().show(ui, add).inner);
+            (inner, escape, undo, close, seen, focused, typing)
         });
-        let inner = add
-            .take()
-            .map(|add| egui::CentralPanel::default().show(ui, add).inner);
-        (inner, escape, undo, close, seen)
-    });
     if let Some(seen) = seen.filter(|s| s.size.x > 1.0 && s.size.y > 1.0) {
         frames.seen.insert(which, seen);
     }
@@ -261,6 +272,8 @@ pub fn show_in<R>(
         inner,
         escape,
         undo,
+        focused,
+        typing,
     }
 }
 
@@ -270,6 +283,8 @@ impl<R> Default for Shown<R> {
             inner: None,
             escape: false,
             undo: None,
+            focused: false,
+            typing: false,
         }
     }
 }
@@ -346,6 +361,148 @@ fn hotkey_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
     presses.into_iter().filter(wanted).collect()
 }
 
+/// Which of a workspace's windows had the system's keys, and what was being typed there: what a
+/// key pressed in a window that never has them (the Timecode Status window and its monitor, the
+/// Mac's non-key panels) does, since on the Mac the key goes to the key window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Front {
+    /// The workspace window; `list`: no inspector field has its keys, so the list's work.
+    Main {
+        typing: bool,
+        list: bool,
+    },
+    /// The list window of this id.
+    List {
+        id: u64,
+        typing: bool,
+    },
+    Inspector {
+        typing: bool,
+    },
+    /// The settings window: the cue hotkeys, or any key while the Keyboard page waits for one.
+    Settings {
+        typing: bool,
+    },
+    /// The patch or stage editor: the cue hotkeys.
+    Editor {
+        typing: bool,
+    },
+    /// A window where GO and the hotkeys do nothing (the status, missing files, overrides,
+    /// preferences and about windows).
+    Keyless,
+}
+
+/// What a workspace is doing now that its windows' keys depend on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Doing {
+    /// A question waits over the workspace window.
+    pub question: bool,
+    /// That question is a sheet that takes the keys itself.
+    pub sheet: bool,
+    /// The inspector waits for a cue's hotkey.
+    pub recording: bool,
+    /// The settings window's Keyboard page waits for a command's key.
+    pub capture: bool,
+}
+
+impl Front {
+    /// The window for a tool window of a workspace that is in front.
+    fn of(which: Which, typing: bool) -> Self {
+        match which.tool {
+            Tool::List => Self::List {
+                id: u64::try_from(which.part).unwrap_or(0),
+                typing,
+            },
+            Tool::Inspector => Self::Inspector { typing },
+            Tool::Settings => Self::Settings { typing },
+            Tool::PatchEditor | Tool::StageEditor => Self::Editor { typing },
+            _ => Self::Keyless,
+        }
+    }
+
+    /// How the window takes the workspace's keys while the workspace is `doing` that: as all of
+    /// them in this place, as the cue hotkeys only in it, or not at all.
+    pub fn place(self, doing: Doing) -> Option<(keys::Place, bool)> {
+        let place = |typing, list, sheet, recording| keys::Place {
+            typing,
+            list,
+            question: doing.question,
+            sheet,
+            recording,
+            page_takes_new: false,
+        };
+        Some(match self {
+            Self::Main { typing, list } => (
+                place(
+                    typing,
+                    list && !doing.question,
+                    doing.sheet,
+                    doing.recording || doing.capture,
+                ),
+                false,
+            ),
+            Self::List { typing, .. } => (place(typing, true, false, false), false),
+            Self::Inspector { typing } => (place(typing, false, false, doing.recording), false),
+            Self::Settings { .. } if doing.capture => (
+                keys::Place {
+                    question: false,
+                    ..place(false, false, false, true)
+                },
+                false,
+            ),
+            Self::Settings { typing } | Self::Editor { typing } => {
+                (place(typing, false, false, false), true)
+            }
+            Self::Keyless => return None,
+        })
+    }
+}
+
+/// The workspaces' windows that had the system's keys, one for each workspace, the one most
+/// recently in front last.
+#[derive(Debug, Default)]
+pub struct Fronts(Vec<(DocKey, Front)>);
+
+impl Fronts {
+    /// `front` of `doc` had the system's keys in this pass.
+    pub fn note(&mut self, doc: DocKey, front: Front) {
+        self.0.retain(|(d, _)| *d != doc);
+        self.0.push((doc, front));
+    }
+
+    /// The window the keys are with: the one most recently in front of the workspaces still
+    /// `open` (a closed one gives them to the window in front before it, as the system does), or
+    /// the `first` workspace's window while none has been in front.
+    pub fn now(
+        &mut self,
+        open: impl Fn(DocKey) -> bool,
+        first: Option<DocKey>,
+    ) -> Option<(DocKey, Front)> {
+        self.0.retain(|(d, _)| open(*d));
+        self.0.last().copied().or_else(|| {
+            first.map(|d| {
+                (
+                    d,
+                    Front::Main {
+                        typing: false,
+                        list: true,
+                    },
+                )
+            })
+        })
+    }
+}
+
+/// The workspace's keys pressed in a window of its own, taken as `front` takes them while the
+/// workspace is `doing` that. Esc is left out: [`show_in`] made it a panic already.
+pub fn keys_as(ctx: &Context, doc: &Doc, front: Front, doing: Doing) -> Vec<Press> {
+    match front.place(doing) {
+        Some((place, false)) => workspace_keys(ctx, doc, place),
+        Some((place, true)) => hotkey_keys(ctx, doc, place),
+        None => Vec::new(),
+    }
+}
+
 /// [`show_in`] for a workspace window: its frames, viewport and room are the view's, and Esc
 /// in the window panics as it does everywhere.
 pub fn show<R>(
@@ -378,30 +535,22 @@ pub fn show<R>(
         room,
         open,
         |ui| {
-            if capturing && !ui.ctx().embed_viewports() {
-                let place = keys::Place {
-                    typing: false,
-                    list: false,
-                    question: false,
-                    sheet: false,
-                    recording: true,
-                    page_takes_new: false,
-                };
-                let presses = workspace_keys(ui.ctx(), view.doc, place);
-                view.out.extend(presses.into_iter().map(Do::Press));
-            }
-            if hotkeys_only && !capturing && !ui.ctx().embed_viewports() {
-                view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
-                let place = keys::Place {
-                    typing: ui.ctx().text_edit_focused(),
-                    list: false,
-                    question: view.win.asking,
-                    sheet: false,
-                    recording: false,
-                    page_takes_new: false,
-                };
-                let presses = hotkey_keys(ui.ctx(), view.doc, place);
-                view.out.extend(presses.into_iter().map(Do::Press));
+            if !ui.ctx().embed_viewports() {
+                let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
+                let front = Front::of(which, ui.ctx().text_edit_focused());
+                if focused {
+                    view.win.front = Some(front);
+                }
+                if hotkeys_only {
+                    view.win.tool_has_keys |= focused && !capturing;
+                    let doing = Doing {
+                        question: view.win.asking,
+                        capture: capturing,
+                        ..Doing::default()
+                    };
+                    let presses = keys_as(ui.ctx(), view.doc, front, doing);
+                    view.out.extend(presses.into_iter().map(Do::Press));
+                }
             }
             add(ui, view)
         },
@@ -671,6 +820,86 @@ pub(crate) mod tests {
                 .any(|d| matches!(d, Do::PressIn(_, Press::GoKey))),
             "GO in the list window"
         );
+    }
+
+    /// Each window of a workspace that is in front says so, with what it takes the keys for: the
+    /// windows where GO and the hotkeys do nothing are noted too, so a key pressed in the
+    /// Timecode Status window after one of them was in front does nothing, as on the Mac.
+    #[test]
+    fn a_workspace_window_in_front_is_noted_with_how_it_takes_the_keys() {
+        use super::super::{about, missing_files, settings, show_tools, status};
+        type Draw = fn(&Context, &mut View<'_>);
+        type Set = fn(&mut super::super::window::Window);
+        let keyless: [(&str, Set, Draw); 4] = [
+            ("status", |w| w.warnings_open = true, status::window),
+            (
+                "missing files",
+                |w| w.settings.missing = Some(missing_files::State::default()),
+                missing_files::window,
+            ),
+            (
+                "overrides",
+                |w| w.settings.overrides_open = true,
+                show_tools::windows,
+            ),
+            ("about", |w| w.about_open = true, about::window),
+        ];
+        for (name, set, draw) in keyless {
+            let (_, win) = drawn(Vec::new(), set, |ui, view| draw(ui.ctx(), view));
+            assert_eq!(win.front, Some(Front::Keyless), "{name}");
+        }
+        let (_, win) = drawn(
+            Vec::new(),
+            |w| w.settings_open = true,
+            |ui, view| settings::window(ui.ctx(), view),
+        );
+        assert_eq!(win.front, Some(Front::Settings { typing: false }));
+        let (_, win) = drawn(
+            Vec::new(),
+            |w| {
+                let list = w.list;
+                w.open_list_window(list);
+            },
+            |ui, view| super::super::list_window::windows(ui.ctx(), view),
+        );
+        let id = win.list_windows.first().map(|l| l.id).unwrap();
+        assert_eq!(win.front, Some(Front::List { id, typing: false }));
+    }
+
+    const MAIN: Front = Front::Main {
+        typing: false,
+        list: true,
+    };
+
+    /// Workspace B's window was in front, then one of A's that takes no keys: the keys are with
+    /// A's, not B's.
+    #[test]
+    fn the_keys_are_with_the_window_most_recently_in_front() {
+        let (a, b) = (DocKey(1), DocKey(2));
+        let mut fronts = Fronts::default();
+        fronts.note(b, MAIN);
+        fronts.note(a, Front::Keyless);
+        assert_eq!(fronts.now(|_| true, Some(a)), Some((a, Front::Keyless)));
+        // Before any window has been in front: the first workspace's.
+        assert_eq!(Fronts::default().now(|_| true, Some(a)), Some((a, MAIN)));
+        assert_eq!(Fronts::default().now(|_| true, None), None);
+    }
+
+    /// Workspaces A, C and B were in front in that order and B closes: the keys go to C, the one
+    /// in front before it, not to A, the first opened.
+    #[test]
+    fn a_closed_workspace_gives_the_keys_to_the_one_in_front_before_it() {
+        let (a, b, c) = (DocKey(1), DocKey(2), DocKey(3));
+        let mut fronts = Fronts::default();
+        fronts.note(a, MAIN);
+        fronts.note(c, Front::Inspector { typing: false });
+        fronts.note(b, MAIN);
+        assert_eq!(
+            fronts.now(|k| k != b, Some(a)),
+            Some((c, Front::Inspector { typing: false }))
+        );
+        // Every one closed: none.
+        assert_eq!(fronts.now(|_| false, None), None);
     }
 
     fn settings_in_front(events: Vec<Event>) -> (Vec<Do>, super::super::window::Window) {

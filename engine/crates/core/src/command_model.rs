@@ -2068,6 +2068,7 @@ fn add_cue_list(
             id,
             name: name.to_owned(),
             cues: Vec::new(),
+            timecode: Default::default(),
         },
     );
     Ok(Command::RemoveCueList { id })
@@ -2091,6 +2092,12 @@ fn remove_cue_list(ws: &mut Workspace, id: CueListId) -> Result<Inverse, Command
         commands.push(Command::SetCueListNumber {
             id,
             number: list.number,
+        });
+    }
+    if !list.timecode.is_default() {
+        commands.push(Command::SetCueListTimecode {
+            id,
+            timecode: list.timecode,
         });
     }
     if !list.cues.is_empty() {
@@ -2128,6 +2135,33 @@ fn rename_cue_list(
     }
     let old = std::mem::replace(&mut list.name, name.to_owned());
     Ok(Command::RenameCueList { id, name: old })
+}
+
+fn set_cue_list_timecode(
+    ws: &mut Workspace,
+    id: CueListId,
+    timecode: &crate::TimecodeSync,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    if !restoring {
+        let mut checked = timecode.clone();
+        if !checked.repair().is_empty() || checked != *timecode {
+            return Err(CommandError::InvalidValue(
+                "a cue list's timecode channel is 1 to 64, its freewheel time 0 to 2 seconds, \
+                 its lookback time 0 to a day, and its MIDI input a name that can be stored",
+            ));
+        }
+    }
+    let list = ws
+        .cue_lists
+        .iter_mut()
+        .find(|l| l.id == id)
+        .ok_or(CommandError::CueListNotFound(id))?;
+    if list.timecode == *timecode {
+        return Ok(no_change());
+    }
+    let old = std::mem::replace(&mut list.timecode, timecode.clone());
+    Ok(Command::SetCueListTimecode { id, timecode: old })
 }
 
 fn set_cue_list_number(
@@ -2359,6 +2393,9 @@ pub(crate) fn apply_model(
         }),
         Command::RenameCueList { id, name } => rename_cue_list(ws, *id, name, restoring),
         Command::SetCueListNumber { id, number } => set_cue_list_number(ws, *id, number, restoring),
+        Command::SetCueListTimecode { id, timecode } => {
+            set_cue_list_timecode(ws, *id, timecode, restoring)
+        }
         Command::RenameWorkspace { name } => rename_workspace(ws, name, restoring),
         _ => return None,
     })
@@ -2437,6 +2474,7 @@ impl Command {
             ),
             Self::RenameCueList { id, .. } => (4, id.0, 0),
             Self::SetCueListNumber { id, .. } => (4, id.0, 1),
+            Self::SetCueListTimecode { id, .. } => (4, id.0, 2),
             Self::SetStageProperty { id, property } => {
                 (6, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
@@ -2500,7 +2538,8 @@ impl Command {
             ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
             (Self::MoveRoute { id: a, .. }, Self::MoveRoute { id: b, .. }) => a == b,
             (Self::RenameCueList { id: a, .. }, Self::RenameCueList { id: b, .. })
-            | (Self::SetCueListNumber { id: a, .. }, Self::SetCueListNumber { id: b, .. }) => {
+            | (Self::SetCueListNumber { id: a, .. }, Self::SetCueListNumber { id: b, .. })
+            | (Self::SetCueListTimecode { id: a, .. }, Self::SetCueListTimecode { id: b, .. }) => {
                 a == b
             }
             (Self::RenameWorkspace { .. }, Self::RenameWorkspace { .. }) => true,

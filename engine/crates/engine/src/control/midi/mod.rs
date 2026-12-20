@@ -325,10 +325,12 @@ impl DocCx<'_> {
                     self.msc(message, &source);
                 }
             }
+            MidiEvent::Quarter(data) => self.timecode_quarter(device, *data),
             MidiEvent::SysEx {
                 malformed_msc,
                 bytes,
             } => {
+                self.timecode_sysex(device, bytes);
                 let ours = malformed_msc.is_some_and(|id| controls.answers_msc_device(id));
                 if ours && !overrides.msc_input_disabled {
                     let text = format!("a malformed MSC message was ignored: {}", hex(bytes));

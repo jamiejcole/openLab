@@ -335,6 +335,7 @@ fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
                     },
                     twelve_hour: p.d.is_multiple_of(3),
                 },
+                timecode: Default::default(),
             },
         },
         9 => CueProperty::Target {
@@ -1306,6 +1307,7 @@ fn base() -> Workspace {
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],
+        timecode: Default::default(),
     });
     ws.settings.auto_number_increment = 1.0;
     // Two stages, so stage edits find one to change.

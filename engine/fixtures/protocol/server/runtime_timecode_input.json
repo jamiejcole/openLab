@@ -1,0 +1,34 @@
+{
+  "type": "runtime",
+  "seq": 45,
+  "changes": [
+    {
+      "type": "timecode_input",
+      "list": "00000000-0000-0000-0000-000000000001",
+      "state": "running",
+      "frame": 108000,
+      "format_seen": "fps_30_nd"
+    },
+    {
+      "type": "timecode_input",
+      "list": "00000000-0000-0000-0000-000000000001",
+      "state": "freewheel",
+      "frame": 108030,
+      "freewheel_left": 0.125,
+      "format_seen": "fps_25",
+      "problem": "unreadable"
+    },
+    {
+      "type": "timecode_input",
+      "list": "00000000-0000-0000-0000-000000000001",
+      "state": "waiting",
+      "problem": "source_missing"
+    },
+    {
+      "type": "timecode_input",
+      "list": "00000000-0000-0000-0000-000000000001",
+      "state": "off",
+      "problem": "backwards"
+    }
+  ]
+}

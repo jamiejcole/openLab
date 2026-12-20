@@ -6,20 +6,21 @@
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, UiBuilder, vec2};
 use openlab_core::{
     ByteMatch, Command, Cue, CueId, CueKind, CueProperty, DuckOthers, FadeAndStopOthers, GroupMode,
-    Hotkey, MidiCommand, MidiTrigger, OthersScope, SecondTrigger, TriggerChannel, Triggers,
-    VoiceMessage, WallClockTrigger, Weekday, Weekdays,
+    Hotkey, MidiCommand, MidiTrigger, OthersScope, SecondTrigger, TriggerChannel,
+    TriggerTimeFormat, Triggers, VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
 use super::{
     Chosen, Entry, entry, label_at, label_sized, pick_sized, popup_width, set, tick_sized,
 };
 use crate::store::Store;
+use crate::strings::timecode as words;
 use crate::ui::actions;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi::{self, Wait};
 use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
-use crate::{cues, strings, times};
+use crate::{cues, strings, timecode, times};
 
 /// The height of a row's line: a regular control's.
 const LINE: f32 = 24.0;
@@ -44,6 +45,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         strings::TRIGGERS_HOTKEY,
         strings::TRIGGERS_MIDI,
         strings::TRIGGERS_CLOCK,
+        words::TRIGGER,
     ]
     .iter()
     .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
@@ -68,6 +70,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 hotkey(ui, view, chosen, &plan);
                 midi_row(ui, view, chosen, &plan);
                 clock(ui, view, chosen, &plan);
+                timecode_row(ui, view, chosen, &plan);
             })
             .response
             .rect;
@@ -250,9 +253,11 @@ fn left_width(ui: &Ui, view: &View<'_>, chosen: Chosen<'_>, plan: &Plan) -> f32 
     let hotkey = 100.0 + GAP + ctl::Button::new(strings::HOTKEY_CLEAR_BUTTON).fitting(ui).x;
     let (head, tail) = midi_widths(ui, view, chosen);
     let (clock_head, clock_tail) = clock_widths(ui, chosen);
+    let (code_head, code_tail) = timecode_widths(ui);
     lead + hotkey
         .max(head + GAP + tail)
         .max(clock_head + GAP + clock_tail)
+        .max(code_head + GAP + code_tail)
 }
 
 fn right_width(ui: &Ui, chosen: Chosen<'_>, _plan: &Plan) -> f32 {
@@ -1100,5 +1105,166 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         set(view, chosen, |_| CueProperty::SecondTriggerOnRelease {
             value,
         });
+    }
+}
+
+// The timecode trigger (CUE-09, TRG-04; QLab 5 manual p. 129): a box, the time (frames at the
+// cue list's format, or real time in hundredths), the pop-up that chooses between the two, and
+// Capture, which takes the code the cue's list reads now.
+
+/// The time field's width, as the Mac's.
+const TIMECODE_FIELD: f32 = 96.0;
+
+fn timecode_formats() -> [(TriggerTimeFormat, String); 2] {
+    [
+        (
+            TriggerTimeFormat::Timecode,
+            words::TRIGGER_FRAMES.to_owned(),
+        ),
+        (
+            TriggerTimeFormat::RealTime,
+            words::TRIGGER_REAL_TIME.to_owned(),
+        ),
+    ]
+}
+
+fn timecode_capture() -> ctl::Button<'static> {
+    ctl::Button::new(words::CAPTURE)
+        .size(Size::Small)
+        .bezel(ctl::Bezel::RoundRect)
+}
+
+/// The row's head (box and time) and tail (the pop-up and Capture), wide.
+fn timecode_widths(ui: &Ui) -> (f32, f32) {
+    let formats = timecode_formats();
+    let format = popup_width(ui, formats.iter().map(|(_, t)| t.as_str()), Size::Small);
+    (
+        TIMECODE_FIELD,
+        format + GAP + timecode_capture().fitting(ui).x,
+    )
+}
+
+/// The edit a typed time makes: the time read from the right, refused out of range.
+fn timecode_command(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
+    let now = cue.triggers.timecode;
+    let real_time = now.format == TriggerTimeFormat::RealTime;
+    let format = timecode::format_of(store, cue.id);
+    let Some([hours, minutes, seconds, fraction]) =
+        timecode::parse_trigger(text, real_time, format)
+    else {
+        return Err(if real_time {
+            words::TRIGGER_REFUSED_REAL_TIME
+        } else {
+            words::TRIGGER_REFUSED
+        });
+    };
+    let typed = openlab_core::TimecodeTrigger {
+        hours,
+        minutes,
+        seconds,
+        fraction,
+        ..now
+    };
+    if typed == now {
+        return Ok(None);
+    }
+    Ok(Some(set_triggers(cue, |t| t.timecode = typed)))
+}
+
+fn timecode_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
+    let doc = view.doc;
+    let enabled = chosen.same(|c| c.triggers.timecode.enabled);
+    let indent = plan.labels + GAP + 16.0 + COLUMN_GAP;
+    wrapping(
+        ui,
+        view,
+        plan.wrapped,
+        indent,
+        |ui, view| {
+            label_at(ui, plan.labels, words::TRIGGER, LINE, false);
+            if bare_check(ui, tick_of(enabled), words::TRIGGER_ON).clicked() {
+                let on = enabled != Some(true);
+                set(view, chosen, |cue| {
+                    triggers(cue, |t| t.timecode.enabled = on)
+                });
+            }
+            cell(ui, TIMECODE_FIELD, Size::Small.field_height(), |ui| {
+                entry(
+                    ui,
+                    view,
+                    chosen,
+                    words::TRIGGER_TIME,
+                    |cue| {
+                        let format = timecode::format_of(&doc.store, cue.id);
+                        timecode::trigger_text(&cue.triggers.timecode, format)
+                    },
+                    timecode_command,
+                    Entry::new(TIMECODE_FIELD)
+                        .small()
+                        .faint(enabled != Some(true)),
+                );
+            });
+        },
+        |ui, view| {
+            let formats = timecode_formats();
+            let width = popup_width(ui, formats.iter().map(|(_, t)| t.as_str()), Size::Small);
+            let now = chosen.same(|c| c.triggers.timecode.format);
+            let picked = cell(ui, width, Size::Small.height(), |ui| {
+                pick_sized(
+                    ui,
+                    words::TRIGGER_FORMAT,
+                    width,
+                    Size::Small,
+                    now.as_ref(),
+                    &formats,
+                )
+            });
+            // Written the other way, each trigger keeps the moment it names.
+            if let Some(to) = picked {
+                set(view, chosen, |cue| {
+                    let format = timecode::format_of(&doc.store, cue.id);
+                    triggers(cue, |t| timecode::rewrite(&mut t.timecode, to, format))
+                });
+            }
+            let button = timecode_capture();
+            let width = button.fitting(ui).x;
+            let response = cell(ui, width, Size::Small.height(), |ui| button.show(ui));
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, words::CAPTURE_NAME)
+            });
+            if response.clicked() {
+                response.surrender_focus();
+                capture_timecode(view, chosen);
+            }
+        },
+    );
+}
+
+/// Capture: each cue shown takes the code its list reads now, the box ticked, as one undo step.
+/// With no code arriving for a cue's list nothing changes and the footer says why.
+fn capture_timecode(view: &mut View<'_>, chosen: Chosen<'_>) {
+    let store = &view.doc.store;
+    let mut commands = Vec::new();
+    for cue in chosen.iter() {
+        let Some(list) = store.index().list_of(cue.id).and_then(|l| store.list(l)) else {
+            continue;
+        };
+        let status = store.timecode_inputs.get(&list.id);
+        match timecode::capture_frame(&list.timecode, status, &list.name) {
+            Err(why) => {
+                view.out.push(Do::Say(why));
+                return;
+            }
+            Ok(frame) => {
+                let format = list.timecode.format;
+                commands.push(set_triggers(&view.win.sent.cue(view.out, cue), |t| {
+                    t.timecode.enabled = true;
+                    timecode::take(&mut t.timecode, frame, format);
+                }));
+            }
+        }
+    }
+    if let Some(command) = cues::all(commands) {
+        view.edit(command);
     }
 }

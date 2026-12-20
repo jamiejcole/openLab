@@ -3,12 +3,12 @@
 //! The MIDI input fuzz body: arbitrary bytes as one packet from a MIDI device (running status,
 //! real-time bytes anywhere, SysEx cut short, MSC) and as a SysEx cue's text. Never a panic;
 //! the event cap holds and counts what it left out; what is read re-encodes to something that
-//! reads back the same; a SysEx is held to the packet. Shared with openlab-core's `fuzz_midi`
-//! test.
+//! reads back the same; a SysEx is held to the packet; MIDI timecode read from the packet (quarter
+//! and full frames) is a time in range. Shared with openlab-core's `fuzz_midi` test.
 
 use openlab_core::{
-    MAX_MSC_FIELD, MAX_SYSEX_BYTES, MidiEvent, MscMessage, midi_device_problem, msc_field_problem,
-    parse_midi, parse_sysex,
+    MAX_MSC_FIELD, MAX_SYSEX_BYTES, MidiEvent, MscMessage, MtcFrame, MtcReader,
+    midi_device_problem, msc_field_problem, parse_midi, parse_sysex,
 };
 
 pub fn run(data: &[u8]) -> Result<(), String> {
@@ -22,8 +22,17 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     if all.len() > data.len() {
         return Err(format!("{} events from {} bytes", all.len(), data.len()));
     }
+    let mut mtc = MtcReader::default();
     for event in &all {
         check_event(event, data.len())?;
+        let read = match event {
+            MidiEvent::Quarter(d) => mtc.quarter(*d),
+            MidiEvent::SysEx { bytes, .. } => mtc.full(bytes),
+            _ => None,
+        };
+        if let Some(frame) = read {
+            check_mtc(&frame)?;
+        }
     }
 
     for max in [0usize, 1, 3] {
@@ -83,6 +92,11 @@ fn check_event(event: &MidiEvent, packet: usize) -> Result<(), String> {
             }
             let _ = m.to_string();
         }
+        MidiEvent::Quarter(d) => {
+            if *d >= 0x80 {
+                return Err(format!("a quarter frame holding {d:#04x}"));
+            }
+        }
         MidiEvent::SysEx { bytes, .. } => {
             if bytes.first() != Some(&0xF0) || bytes.len() > packet {
                 return Err(format!("a SysEx of {} bytes from {packet}", bytes.len()));
@@ -93,4 +107,18 @@ fn check_event(event: &MidiEvent, packet: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn check_mtc(f: &MtcFrame) -> Result<(), String> {
+    let in_range = f.hours < 24
+        && f.minutes < 60
+        && f.seconds < 60
+        && matches!(f.nominal, 24 | 25 | 30)
+        && u32::from(f.frames) < f.nominal
+        && f.ahead <= 3;
+    if in_range {
+        Ok(())
+    } else {
+        Err(format!("MIDI timecode read as {f:?}"))
+    }
 }

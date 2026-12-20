@@ -497,6 +497,29 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(edit?["command"], Command.setOscControl(.panicAll, "/btn/7").json)
     }
 
+    /// TRG-04: a list's timecode status decodes from the engine's fixture, and the settings command the app
+    /// builds is the engine's.
+    func testTimecodeInputStatusAndTheListTimecodeCommandMatchTheFixtures() throws {
+        guard
+            case .runtime(let seq, let changes) = try ServerMessage.decode(
+                try Fixtures.text("server", "runtime_timecode_input"))
+        else { return XCTFail("runtime") }
+        XCTAssertEqual(seq, 45)
+        let statuses: [TimecodeInputStatus] = changes.compactMap {
+            if case .timecodeInput(let s) = $0 { return s }
+            return nil
+        }
+        XCTAssertEqual(statuses.map(\.state), [.running, .freewheel, .waiting, .off])
+        XCTAssertEqual(statuses.map(\.frame), [108_000, 108_030, nil, nil])
+        XCTAssertEqual(statuses.map(\.freewheelLeft), [nil, 0.125, nil, nil])
+        XCTAssertEqual(statuses.map(\.formatSeen), ["fps_30_nd", "fps_25", nil, nil])
+        XCTAssertEqual(statuses.map(\.problem), [nil, .unreadable, .sourceMissing, .backwards])
+        let golden = try XCTUnwrap(Fixtures.json("client", "command_set_cue_list_timecode")["command"])
+        let built = Command.setCueListTimecode(
+            id: ModelID(try XCTUnwrap(golden["id"]?.stringValue)), timecode: try XCTUnwrap(golden["timecode"]))
+        XCTAssertEqual(built.json, golden)
+    }
+
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))

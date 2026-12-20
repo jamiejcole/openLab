@@ -744,6 +744,7 @@ fn new_and_removed_lists_get_and_lose_playheads() {
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(7)],
+        timecode: Default::default(),
     });
     assert_eq!(
         rig.tick(1),

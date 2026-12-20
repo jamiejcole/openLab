@@ -25,6 +25,8 @@ pub enum Action {
     FindMissing,
     Preferences,
     Overrides,
+    /// The Timecode Status window, one for the app.
+    TimecodeStatus,
     About,
     Close,
     CloseAll,
@@ -137,6 +139,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::LoadToTime, CTRL, Key::T),
     (Action::JumpToTargets, CTRL_ALT, Key::J),
     (Action::Overrides, CTRL_SHIFT, Key::O),
+    (Action::TimecodeStatus, CTRL_SHIFT, Key::E),
     (Action::Launcher, CTRL_SHIFT, Key::Num1),
     (Action::SwitchSidebar, CTRL_SHIFT, Key::L),
     (Action::FullScreen, CTRL_SHIFT, Key::F),

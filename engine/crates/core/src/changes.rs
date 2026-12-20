@@ -234,7 +234,8 @@ impl Command {
             }
             Self::AddCueList { id, .. }
             | Self::RenameCueList { id, .. }
-            | Self::SetCueListNumber { id, .. } => {
+            | Self::SetCueListNumber { id, .. }
+            | Self::SetCueListTimecode { id, .. } => {
                 fp.lists.changed.insert(*id);
             }
             Self::RemoveCueList { id } => {
@@ -328,6 +329,7 @@ fn model_parts(
             name: l.name.clone(),
             number: l.number.clone(),
             index,
+            timecode: l.timecode.clone(),
         },
         upserts,
         deletes,
@@ -573,6 +575,7 @@ impl Workspace {
                     name,
                     number,
                     index,
+                    timecode,
                 } => {
                     let cues = match self.cue_lists.iter().position(|l| l.id == *id) {
                         Some(at) => self.cue_lists.remove(at).cues,
@@ -583,6 +586,7 @@ impl Workspace {
                         id: *id,
                         name: name.clone(),
                         cues,
+                        timecode: timecode.clone(),
                     };
                     insert_at(&mut self.cue_lists, *index, list)?;
                 }

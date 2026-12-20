@@ -3,13 +3,14 @@
 import AppKit
 
 /// What the inspector shows for a cue list chosen in the sidebar's Lists tab (the list itself, not a cue
-/// in it): the Basics and Triggers tabs a QLab 5 cue list has. A list has a name and a number in the
-/// model, so those are the fields that edit (undoable, saved with the show); the others are drawn as
-/// QLab 5 draws a list's, off, and the Triggers tab says it has none.
+/// in it): the Basics, Triggers and Timecode tabs a QLab 5 cue list has. A list has a name, a number and
+/// its timecode settings in the model, so those are the fields that edit (undoable, saved with the show);
+/// the others are drawn as QLab 5 draws a list's, off, and the Triggers tab says it has none.
 @MainActor
 final class CueListInspectorView: NSView, NSTextFieldDelegate {
     static let basics = "basics"
     static let triggers = "triggers"
+    static let timecode = "list-timecode"
 
     let tabBar = InspectorTabBar()
     let nameField = NSTextField()
@@ -28,6 +29,8 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     let triggersNote = NSTextField(wrappingLabelWithString: loc("inspector.cueList.noTriggers"))
     private let basicsPane = NSView()
     private let triggersPane = NSView()
+    /// The Timecode tab (`CueListTimecodePane`); the inspector draws it from the list and the store.
+    let timecodePane = CueListTimecodePane()
     private(set) var shownTab = CueListInspectorView.basics
     private(set) var listID: ModelID?
     private var listName = ""
@@ -62,7 +65,10 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         nameField.isEnabled = !locked
         numberField.isEnabled = !locked
         tabBar.show(
-            [(Self.basics, loc("inspector.tab.basics")), (Self.triggers, loc("inspector.tab.triggers"))],
+            [
+                (Self.basics, loc("inspector.tab.basics")), (Self.triggers, loc("inspector.tab.triggers")),
+                (Self.timecode, loc("inspector.cueList.tab.timecode")),
+            ],
             selected: shownTab)
         choose(shownTab)
     }
@@ -71,6 +77,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         shownTab = id
         basicsPane.isHidden = id != Self.basics
         triggersPane.isHidden = id != Self.triggers
+        timecodePane.isHidden = id != Self.timecode
         tabBar.select(id)
     }
 
@@ -258,12 +265,17 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
 
         tabBar.setAccessibilityIdentifier(AX.cueListInspectorTabs + "-bar")
         tabBar.onChoose = { [weak self] id in self?.choose(id) }
-        for v in [tabBar, basicsPane, triggersPane] {
+        for v in [tabBar, basicsPane, triggersPane, timecodePane] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         triggersPane.isHidden = true
+        timecodePane.isHidden = true
         NSLayoutConstraint.activate([
+            timecodePane.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            timecodePane.leadingAnchor.constraint(equalTo: leadingAnchor),
+            timecodePane.trailingAnchor.constraint(equalTo: trailingAnchor),
+            timecodePane.bottomAnchor.constraint(equalTo: bottomAnchor),
             tabBar.topAnchor.constraint(equalTo: topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             tabBar.trailingAnchor.constraint(equalTo: trailingAnchor),

@@ -33,6 +33,7 @@ mod real_audio;
 mod seek;
 mod shutdown;
 mod timecode;
+mod timecode_in;
 mod timing;
 mod undo_active;
 mod wall_clock;

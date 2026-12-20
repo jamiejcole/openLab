@@ -127,6 +127,7 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             id: CueListId(Uuid::from_u128(2)),
             name: String::new(),
             cues: vec![],
+            timecode: Default::default(),
         }],
     }
 }

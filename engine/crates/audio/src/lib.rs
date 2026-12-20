@@ -11,6 +11,7 @@ mod fuzzing;
 mod gain;
 mod input;
 mod ltc;
+mod ltc_read;
 mod meter;
 mod mixer;
 mod mp4_check;
@@ -51,7 +52,8 @@ pub use input::{
     INPUT_SCRATCH_FRAMES, InputHost, InputMonitor, InputReporter, InputSample, InputTaps,
     MAX_CALLBACK_FRAMES, MAX_CORRECTION, MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
 };
-pub use ltc::{LTC_LEVEL, LtcSpec, frame_word};
+pub use ltc::{LTC_LEVEL, LtcSignal, LtcSpec, frame_word};
+pub use ltc_read::{LtcFrame, LtcReader, LtcTap};
 pub use meter::XrunNotifier;
 pub use mixer::{
     COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, Event, FAULT_LIMIT, FAULT_WINDOW,

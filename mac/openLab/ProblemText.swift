@@ -319,6 +319,27 @@ enum WarningRows {
             }
         }
         for list in model?.cueLists ?? [] { walk(list.cues) }
+        // A list that cannot read its timecode (its source not here, no readable code, code running
+        // backwards): each of its cues with a timecode trigger on will not start, one entry each.
+        for list in model?.cueLists ?? [] {
+            guard let problem = store.timecodeInputs[list.id]?.problem else { continue }
+            func timed(_ cues: [Cue]) {
+                for cue in cues {
+                    if TimecodeTriggerSpec(json: cue.raw["triggers"]?["timecode"]).enabled {
+                        rows.append(
+                            WarningRow(
+                                id: "t:\(cue.id.raw)", cue: cue.id,
+                                title: cueTitle(
+                                    cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                                detail: String(
+                                    format: loc("warnings.timecode"), list.name, TimecodeInputText.problem(problem)),
+                                canRelink: false, inspectorTab: "triggers"))
+                    }
+                    timed(cue.children)
+                }
+            }
+            timed(list.cues)
+        }
         // Entries by key in the order each first came, with the latest warning and how many came.
         var order: [String] = []
         var latest: [String: (warning: WireWarning, count: Int)] = [:]

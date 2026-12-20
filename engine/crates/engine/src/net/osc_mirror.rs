@@ -905,6 +905,7 @@ mod tests {
                 hotkey: None,
                 hotkey_enabled: true,
                 wall_clock: Default::default(),
+                timecode: Default::default(),
             },
             second_trigger: SecondTrigger::Nothing,
             second_trigger_on_release: false,
@@ -974,6 +975,7 @@ mod tests {
                 id: list_id(),
                 name: "Main".into(),
                 cues: (1..=cues).map(cue).collect(),
+                timecode: Default::default(),
             }],
         };
         Mirror::from_snapshot(Snapshot {
@@ -1325,6 +1327,7 @@ mod tests {
             id: CueListId(Uuid::from_u128(901)),
             name: "Second".into(),
             cues: vec![cue(20)],
+            timecode: Default::default(),
         });
         m
     }

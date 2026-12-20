@@ -31,9 +31,9 @@ final class CueListInspectorTests: XCTestCase {
         wc.inspector.cueListView.tabBar.buttons.map(\.tabID)
     }
 
-    /// Lists tab, click a cue list: the inspector shows that list's name on Basics, and Basics and
-    /// Triggers, no Timecode, no cue's tabs.
-    func testChoosingACueListInTheSidebarShowsItsBasicsAndTriggersTabs() throws {
+    /// Lists tab, click a cue list: the inspector shows that list's name on Basics, and Basics, Triggers
+    /// and Timecode, no cue's tabs.
+    func testChoosingACueListInTheSidebarShowsItsBasicsTriggersAndTimecodeTabs() throws {
         let wc = try make()
         let inspector = wc.inspector
         XCTAssertTrue(inspector.cueListView.isHidden, "a cue is shown first")
@@ -42,7 +42,7 @@ final class CueListInspectorTests: XCTestCase {
         XCTAssertFalse(inspector.cueListView.isHidden)
         XCTAssertTrue(inspector.tabView.isHidden)
         XCTAssertTrue(inspector.tabBar.isHidden)
-        XCTAssertEqual(tabs(wc), ["basics", "triggers"])
+        XCTAssertEqual(tabs(wc), ["basics", "triggers", CueListInspectorView.timecode])
         XCTAssertEqual(inspector.cueListView.nameField.stringValue, "Second")
         XCTAssertTrue(inspector.cueListView.nameField.isEnabled)
         pick(wc, row: 0)

@@ -19,11 +19,13 @@ enum CueProperty: Hashable, Sendable {
     case postWait(Double)
     case continueMode(String)
     case target(ModelID?)
-    /// `triggers { hotkey, hotkey_enabled, wall_clock, midi }`; the hotkey is a show-file hotkey object
-    /// (`KeyChord.hotkeyJSON`). With `enabled` false the key is kept but starts nothing. The triggers
-    /// are replaced whole: `wallClock` or `midi` nil sends none, which is a new cue's (off), so an edit of
-    /// one trigger passes the cue's own others on (`InspectorEdit.setTriggers`).
-    case triggers(hotkey: JSONValue?, enabled: Bool, wallClock: JSONValue? = nil, midi: JSONValue? = nil)
+    /// `triggers { hotkey, hotkey_enabled, wall_clock, midi, timecode }`; the hotkey is a show-file hotkey
+    /// object (`KeyChord.hotkeyJSON`). With `enabled` false the key is kept but starts nothing. The
+    /// triggers are replaced whole: `wallClock`, `midi` or `timecode` nil sends none, which is a new cue's
+    /// (off), so an edit of one trigger passes the cue's own others on (`InspectorEdit.setTriggers`).
+    case triggers(
+        hotkey: JSONValue?, enabled: Bool, wallClock: JSONValue? = nil, midi: JSONValue? = nil,
+        timecode: JSONValue? = nil)
     case secondTrigger(String)
     case secondTriggerOnRelease(Bool)
     /// "Fade and stop others": on, `scope` (`peers`, `list`, `all`) and the fade time in seconds
@@ -75,10 +77,11 @@ enum CueProperty: Hashable, Sendable {
         case .postWait(let v): return p("post_wait", .double(v))
         case .continueMode(let v): return p("continue_mode", .string(v))
         case .target(let v): return p("target", v.map { .string($0.raw) } ?? .null)
-        case .triggers(let hotkey, let enabled, let wallClock, let midi):
+        case .triggers(let hotkey, let enabled, let wallClock, let midi, let timecode):
             var value: [String: JSONValue] = ["hotkey": hotkey ?? .null, "hotkey_enabled": .bool(enabled)]
             if let wallClock { value["wall_clock"] = wallClock }
             if let midi { value["midi"] = midi }
+            if let timecode { value["timecode"] = timecode }
             return p("triggers", .object(value))
         case .secondTrigger(let v): return p("second_trigger", .string(v))
         case .secondTriggerOnRelease(let v): return p("second_trigger_on_release", .bool(v))
@@ -324,6 +327,13 @@ extension Command {
                 "type": .string("set_cue_list_number"), "id": .string(id.raw),
                 "number": number.map { .string($0) } ?? .null,
             ]))
+    }
+
+    /// `SetCueListTimecode { id, timecode }`: the list's whole timecode settings (show-file `timecode`
+    /// object, docs/file-format.md). Undoable; the engine refuses a value out of range.
+    static func setCueListTimecode(id: ModelID, timecode: JSONValue) -> Command {
+        Command(
+            .object(["type": .string("set_cue_list_timecode"), "id": .string(id.raw), "timecode": timecode]))
     }
 
     /// `RemoveCueList { id }`: the engine refuses a list that holds cues and the only list.

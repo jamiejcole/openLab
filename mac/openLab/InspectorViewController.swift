@@ -45,6 +45,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var shownCueList: ModelID?
     /// The list's name and number when an edit of it was refused: the refusal stays until one of them changes.
     var cueListRefusal: (id: ModelID, name: String, number: String?)?
+    /// Each list's timecode settings last sent and not yet answered: a change made meanwhile is built on them,
+    /// not on the model, or it would send the first change's field back.
+    var timecodeSent: [ModelID: (settings: TimecodeSyncSettings, serial: Int)] = [:]
+    var timecodeSerial = 0
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
     let cueListView = CueListInspectorView()
@@ -70,6 +74,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var videoOutputsSub: AnyCancellable?
     private var midiRedrawSub: AnyCancellable?
     private var inputsRedrawSub: AnyCancellable?
+    /// A list's Timecode tab follows what the list reads and the sources this Mac has.
+    private var timecodeSub: AnyCancellable?
+    /// The Timecode tab's status button: the app opens the Timecode Status window.
+    var onShowTimecodeStatus: (() -> Void)?
     var patchReading: Task<Void, Never>?
     var patchReadAgain = false
     /// The patches the last read of their devices was for: the I/O tab reads again only when the
@@ -170,6 +178,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var onOpenInputSettings: (() -> Void)?
     /// The list of audio inputs was asked for once (the engine sends its changes after that).
     var askedInputDevices = false
+    var askedMidiDevices = false
     let geometry = GeometryControls()
     /// The Text cue's Text tab.
     let textPanel = TextPanel()
@@ -178,6 +187,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The MIDI cue's Settings tab, and the Triggers tab's MIDI trigger.
     let midiPanel = MidiCuePanel()
     let midiTrigger = MidiTriggerRow()
+    let timecodeTrigger = TimecodeTriggerRow()
     var midiCaptureSub: AnyCancellable?
     /// The cues a MIDI capture started from this inspector is for.
     var midiCaptureCues: [ModelID] = []
@@ -803,6 +813,17 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 }
             }
         }
+        // willSet: drawn on the next turn, once the store holds the new value.
+        timecodeSub = store.$timecodeInputs.map { _ in () }
+            .merge(with: store.$midiDevices.map { _ in () }, store.$inputDevices.map { _ in () })
+            .dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.shownCueList != nil else { return }
+                        _ = self.renderCueList()
+                    }
+                }
+            }
         readPatchDevices()
         render()
     }
@@ -851,8 +872,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let hotkeyLabel = label("inspector.hotkey")
         let midiLabel = label("inspector.midiTrigger")
         let clockLabel = label("inspector.wallClock")
-        let labelWidth = [hotkeyLabel, midiLabel, clockLabel].map(\.fittingSize.width).max() ?? 0
-        for l in [hotkeyLabel, midiLabel, clockLabel] {
+        let timecodeLabel = label("timecodeTrigger")
+        let labelWidth = [hotkeyLabel, midiLabel, clockLabel, timecodeLabel].map(\.fittingSize.width).max() ?? 0
+        for l in [hotkeyLabel, midiLabel, clockLabel, timecodeLabel] {
             l.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
         }
         let boxWidth = hotkeyEnableCheck.fittingSize.width
@@ -861,7 +883,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let midiRow = midiTrigger.makeRow(label: midiLabel, indent: labelWidth + boxWidth + 12)
         wireMidiTrigger()
         let clockRow = wallClockRow(label: clockLabel, indent: labelWidth + boxWidth + 12)
-        let left = NSStackView(views: [hotkeyRow.view, midiRow.view, clockRow.view])
+        let timecodeRow = timecodeTrigger.makeRow(label: timecodeLabel, indent: labelWidth + boxWidth + 12)
+        wireTimecodeTrigger()
+        let left = NSStackView(views: [hotkeyRow.view, midiRow.view, clockRow.view, timecodeRow.view])
         left.orientation = .vertical
         left.alignment = .leading
         left.spacing = 10
@@ -870,7 +894,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         right.addArrangedSubview(Self.columnFiller())
         let divider = SeparatorLine()
         let columns = TriggersColumns(views: [left, divider, right])
-        columns.rows = [hotkeyRow, midiRow, clockRow] + rightRows
+        columns.rows = [hotkeyRow, midiRow, clockRow, timecodeRow] + rightRows
         columns.alignment = .height
         columns.spacing = 12
         Self.clipsAtTheBottom(columns)
@@ -885,7 +909,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let order: [NSView] = [
             hotkeyEnableCheck, hotkeyField, hotkeyClear, midiTrigger.check, midiTrigger.commandPopup,
             midiTrigger.byte1Field, midiTrigger.byte2Field, midiTrigger.captureButton, midiTrigger.channelPopup,
-            wallClockCheck, wallClockField, wallClockFormatPopup, wallClockDaysPopup, fadeOthersCheck,
+            wallClockCheck, wallClockField, wallClockFormatPopup, wallClockDaysPopup, timecodeTrigger.check,
+            timecodeTrigger.field, timecodeTrigger.formatPopup, timecodeTrigger.captureButton, fadeOthersCheck,
             fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,
             duckTimeField, secondTriggerPopup, onReleaseCheck,
         ]
@@ -1310,6 +1335,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         hotkeyField.textColor = hotkeyOn ? .controlTextColor : .disabledControlTextColor
         renderWallClock(cueForEdit ?? cue)
         renderMidiTrigger(cueForEdit ?? cue)
+        renderTimecodeTrigger(cueForEdit ?? cue)
         renderOthers(cueForEdit ?? cue)
         onReleaseCheck.state = cue.raw["second_trigger_on_release"] == .bool(true) ? .on : .off
         let secondTrigger = cue.raw["second_trigger"]?.stringValue ?? "nothing"
@@ -1417,6 +1443,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         timecodePanel.isLocked = isLocked
         midiPanel.isLocked = isLocked
         midiTrigger.isLocked = isLocked
+        timecodeTrigger.isLocked = isLocked
         if isLocked { endMidiCapture() }
         if shownCueList != nil { _ = renderCueList() }
         if isLocked, !stale.isEmpty { render(force: stale) }

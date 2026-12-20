@@ -417,6 +417,10 @@ pub struct Triggers {
     /// is a new cue's (off); absent in a file: that.
     #[serde(default, skip_serializing_if = "crate::midi::MidiTrigger::is_default")]
     pub midi: crate::midi::MidiTrigger,
+    /// Starts the cue when its list's incoming timecode reaches a time (CUE-09, TRG-04; QLab 5
+    /// manual p. 129). Left out when it is a new cue's (off, at 0:00:00:00); absent: that.
+    #[serde(default, skip_serializing_if = "crate::TimecodeTrigger::is_default")]
+    pub timecode: crate::TimecodeTrigger,
 }
 
 fn enabled() -> bool {
