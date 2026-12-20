@@ -174,6 +174,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var onOpenInputSettings: (() -> Void)?
     /// The list of audio inputs was asked for once (the engine sends its changes after that).
     var askedInputDevices = false
+    var askedMidiDevices = false
     let geometry = GeometryControls()
     /// The Text cue's Text tab.
     let textPanel = TextPanel()

@@ -112,6 +112,11 @@ extension InspectorViewController {
                 askedInputDevices = true
                 Task { [store] in await store.refreshInputDevices() }
             }
+            // The MIDI inputs are asked for once: the engine sends changes by itself after that.
+            if store.midiDevices == nil, !askedMidiDevices {
+                askedMidiDevices = true
+                Task { [store] in await store.refreshMidiDevices() }
+            }
             cueListView.timecodePane.show(
                 settings: list.timecodeSettings, sources: timecodeSources(model), status: store.timecodeInputs[id],
                 locked: isLocked)

@@ -1,0 +1,29 @@
+{
+  "about": "A cue's timecode trigger on the Triggers tab (#995): off at 0:00:00:00 on a new cue, typed (read from the right), switched to real time, captured from the code its list reads, refused when typed out of range, at the least window, and in Show Mode.",
+  "show": "Timecode",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "4"},
+    {"tab": "triggers"},
+    {"shot": "timecode-cue-trigger-off"},
+    {"select": "2"},
+    {"tab": "triggers"},
+    {"shot": "trigger-on"},
+    {"type": "inspector-timecode-trigger-time", "text": "1000500"},
+    {"shot": "trigger-typed"},
+    {"type": "inspector-timecode-trigger-time", "text": "1:00:00:45"},
+    {"shot": "trigger-refused"},
+    {"choose": "inspector-timecode-trigger-format", "item": "Real time"},
+    {"shot": "trigger-real-time"},
+    {"click": "inspector-timecode-trigger-capture"},
+    {"shot": "capture-no-code"},
+    {"midi": "plug", "name": "TC In"},
+    {"mtc": "TC In", "from": "1:00:30:00", "seconds": 1},
+    {"click": "inspector-timecode-trigger-capture"},
+    {"shot": "captured"},
+    {"resize": [800, 500]},
+    {"shot": "trigger-least-window"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"shot": "trigger-show-mode"}
+  ]
+}

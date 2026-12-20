@@ -1,0 +1,29 @@
+{
+  "about": "The Timecode Status window (#995): both lists listed (the MTC one with its input missing, the LTC one with no device), then MTC arriving (running, the code shown), the code stopped (a pause disc), a Timecode cue sending (outgoing), and the warnings in the workspace's Warnings list.",
+  "show": "Timecode",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"advance": 0.5},
+    {"focus": "timecode-status"},
+    {"shot": "status-sources-missing"},
+    {"focus": "workspace"},
+    {"midi": "plug", "name": "TC In"},
+    {"mtc": "TC In", "from": "0:59:59:00", "seconds": 2},
+    {"focus": "timecode-status"},
+    {"shot": "status-running"},
+    {"focus": "workspace"},
+    {"advance": 0.1},
+    {"focus": "timecode-status"},
+    {"shot": "status-freewheel"},
+    {"focus": "workspace"},
+    {"select": "4"},
+    {"key": " "},
+    {"advance": 1},
+    {"focus": "timecode-status"},
+    {"shot": "status-outgoing"},
+    {"focus": "workspace"},
+    {"shot": "workspace-while-following"},
+    {"focus": "status"},
+    {"shot": "warnings-list"}
+  ]
+}

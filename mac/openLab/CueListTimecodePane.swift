@@ -110,6 +110,8 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
             mismatchLabel.stringValue = ""
             mismatchLabel.isHidden = true
         }
+        // Its whole line goes, so the rows below keep their spacing.
+        mismatchLabel.superview?.isHidden = mismatchLabel.isHidden
     }
 
     // MARK: Menus
@@ -367,6 +369,7 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
             rows.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         mismatchLabel.isHidden = true
+        mismatchRow.isHidden = true
         channelPopup.isHidden = true
         lookbackField.isHidden = true
         lookbackUnit.isHidden = true
