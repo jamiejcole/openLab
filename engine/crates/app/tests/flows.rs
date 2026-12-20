@@ -4374,7 +4374,9 @@ fn a_timecode_trigger_and_the_lists_sync_survive_save_and_reopen() {
     );
     assert_eq!(shown_in(&s, tc::CHANNEL), tc::channel(2));
     // As wide for this two-input device as for 64 inputs, so nothing beside it moves.
-    let channel = s.h.get_by_role_and_label(Role::ComboBox, tc::CHANNEL).rect();
+    let channel =
+        s.h.get_by_role_and_label(Role::ComboBox, tc::CHANNEL)
+            .rect();
     assert!((channel.width() - 104.0).abs() < 1.0, "{channel:?}");
 
     // A pasted copy: its own trigger off at the start of the day, the original's kept.

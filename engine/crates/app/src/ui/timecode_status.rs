@@ -20,9 +20,9 @@ use openlab_core::protocol::TimecodeInputState;
 use openlab_core::{CueId, TimecodeStop};
 
 use super::controls::{self as ctl, Size};
+use super::keys::{self, Press};
 use super::theme::Look;
 use super::tool_window::{self, Frames, Tool, Which};
-use super::keys::{self, Press};
 use super::window::{Do, View};
 use crate::client::{Doc, DocKey};
 use crate::strings::timecode as words;
@@ -457,7 +457,10 @@ fn name_first(ui: &Ui, title: &str, name: &str, room: f32) -> String {
         return title.to_owned();
     }
     let chars: Vec<char> = name.chars().collect();
-    let cut = |n: usize| format!("{}\u{2026}{tail}", chars[..n].iter().collect::<String>());
+    let cut = |n: usize| {
+        let head: String = chars.iter().take(n).collect();
+        format!("{head}\u{2026}{tail}")
+    };
     if !fits(&cut(0)) {
         return title.to_owned();
     }
