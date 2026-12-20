@@ -1540,9 +1540,10 @@ fn a_live_stream_plays_its_input_channels_after_a_cushion_and_ends_when_its_inpu
         no_alloc(|| host.write(&block));
         heard.extend(render(&mut r, BLOCK));
     }
-    // Two blocks of silence (the cushion; the first callback's own frames are not written),
-    // then the input from two frames before the second callback's, frame for frame.
-    let (cushion, played) = heard.split_at(2 * BLOCK * 2);
+    // Three blocks of silence (the cushion, the first callback's own frames not written, and
+    // the block that tops up a first read after a skipped callback), then the input from two
+    // frames before the second callback's, frame for frame.
+    let (cushion, played) = heard.split_at(3 * BLOCK * 2);
     assert!(cushion.iter().all(|&v| v == 0.0));
     let fed: Vec<f32> = (0..8).flat_map(input_block).collect();
     for (f, pair) in played.chunks(2).enumerate() {
