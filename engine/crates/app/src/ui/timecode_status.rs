@@ -401,10 +401,15 @@ fn row(ui: &mut Ui, look: &Look, band: Rect, columns: &[(f32, f32)], line: Line<
         pos2(mark_col.0 + MARK_INSET + MARK / 2.0, band.center().y),
         vec2(MARK_SIDE, MARK_SIDE),
     );
+    let name_room = name_col.1 - name_col.0 - CELL_INSET;
+    let fitted;
     let (kind, top, under, code, detail, warn) = match line {
         Line::In(r) => (
             mark_kind(r),
-            r.title.as_str(),
+            {
+                fitted = name_first(ui, &r.title, &r.name, name_room);
+                fitted.as_str()
+            },
             r.source.as_str(),
             r.code.as_str(),
             r.detail.as_str(),
@@ -429,7 +434,7 @@ fn row(ui: &mut Ui, look: &Look, band: Rect, columns: &[(f32, f32)], line: Line<
     let said = mark_words(kind);
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, said));
     two_lines(ui, look, band, *name_col, top, under, look.label_dim);
-    let second = if warn { look.yellow } else { look.label_dim };
+    let second = if warn { look.caution } else { look.label_dim };
     two_lines(
         ui,
         look,
@@ -439,6 +444,34 @@ fn row(ui: &mut Ui, look: &Look, band: Rect, columns: &[(f32, f32)], line: Line<
         detail,
         second,
     );
+}
+
+/// A list's title (`name` and its workspace) fitted to `room`: a long name is cut first, so the
+/// workspace stays readable; a workspace too long for that is cut at the tail as any title is.
+fn name_first(ui: &Ui, title: &str, name: &str, room: f32) -> String {
+    let fits = |text: &str| ctl::text_width(ui, text, Size::Regular) <= room;
+    let Some(tail) = title.strip_prefix(name).filter(|t| !t.is_empty()) else {
+        return title.to_owned();
+    };
+    if fits(title) {
+        return title.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let cut = |n: usize| format!("{}\u{2026}{tail}", chars[..n].iter().collect::<String>());
+    if !fits(&cut(0)) {
+        return title.to_owned();
+    }
+    // The most of the name that fits before the ellipsis and the workspace.
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&cut(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    cut(lo)
 }
 
 /// A table cell of one line over a second, smaller and fainter one, each cut to the column.
@@ -636,5 +669,26 @@ mod tests {
             ..Shared::default()
         };
         assert!(pressed_in(&mut shared, false).is_empty());
+    }
+
+    /// A long list name is cut before its workspace is, so the row still says which workspace.
+    #[test]
+    fn a_long_list_name_gives_way_before_its_workspace() {
+        let name = "The very long list of the second act's storm and the finale after it";
+        let title = format!("{name} \u{2013} Show");
+        let mut got = (String::new(), String::new());
+        drawn(
+            Vec::new(),
+            |_| {},
+            |ui, _| {
+                got = (
+                    name_first(ui, &title, name, 200.0),
+                    name_first(ui, "Main \u{2013} Show", "Main", 200.0),
+                );
+            },
+        );
+        assert!(got.0.ends_with("\u{2026} \u{2013} Show"), "{}", got.0);
+        assert!(got.0.starts_with("The very"), "{}", got.0);
+        assert_eq!(got.1, "Main \u{2013} Show", "a title that fits is whole");
     }
 }

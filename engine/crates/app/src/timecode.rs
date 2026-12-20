@@ -286,6 +286,9 @@ pub struct Incoming {
     pub list: CueListId,
     /// The list and its workspace.
     pub title: String,
+    /// The list's name alone, which `title` begins with: a long one gives way before the
+    /// workspace's.
+    pub name: String,
     pub source: String,
     pub state: Option<TimecodeInputState>,
     pub problem: bool,
@@ -333,6 +336,7 @@ pub fn incoming(store: &Store, workspace: &str) -> Vec<Incoming> {
             Some(Incoming {
                 list: list.id,
                 title: words::list_in(&list.name, workspace),
+                name: list.name.clone(),
                 source: source_text(store, settings),
                 state: status.map(|s| s.state),
                 problem: status.is_some_and(|s| s.problem.is_some()),

@@ -346,6 +346,9 @@ fn off_field(ui: &mut Ui, view: &View<'_>, text: &str, width: f32) {
 /// narrower where the tab is.
 const SOURCE_WIDTH: f32 = 230.0;
 const RULE_WIDTH: f32 = 330.0;
+/// The LTC channel pop-up's width, as the Mac's: as wide for a device of two inputs as for 64 while
+/// it is not known, so nothing beside it moves.
+const CHANNEL_WIDTH: f32 = 104.0;
 const SECONDS_FIELD: f32 = 60.0;
 const ROW_GAP: f32 = 6.0;
 
@@ -511,7 +514,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             let channel_items: Vec<(u16, String)> =
                 (1..=channels).map(|n| (n, words::channel(n))).collect();
             let channel_width = if settings.kind == TimecodeKind::Ltc {
-                popup_width(ui, [words::channel(channels).as_str()], Size::Small) + ROW_GAP
+                CHANNEL_WIDTH + ROW_GAP
             } else {
                 0.0
             };
@@ -589,8 +592,9 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             line.push_str("  ");
             line.push_str(&timecode::frame_text(status.as_ref(), settings.format));
         }
+        // A problem reads in the Warnings rows' caution colour, as in the status window.
         let colour = if status.as_ref().is_some_and(|s| s.problem.is_some()) && settings.follows() {
-            look.red
+            look.caution
         } else {
             look.label_dim
         };
@@ -608,7 +612,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
                 words::WARNING_MARK,
                 words::mismatch(seen, settings.format)
             );
-            words_in(ui, &text, look.yellow, ui.available_width());
+            words_in(ui, &text, look.caution, ui.available_width());
         });
         ui.add_space(-3.0);
     }

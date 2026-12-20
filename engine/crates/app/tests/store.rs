@@ -625,6 +625,7 @@ mod timecode_rules {
         let row = |title: &str, order: u64| Incoming {
             list: CueListId(uuid::Uuid::from_u128(u128::from(order) + 1)),
             title: title.into(),
+            name: title.into(),
             source: String::new(),
             state: Some(TimecodeInputState::Running),
             problem: false,
