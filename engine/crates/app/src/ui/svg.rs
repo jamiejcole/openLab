@@ -129,16 +129,52 @@ pub fn drawing(name: &str) -> &'static [Part] {
     parsed().get(name).map_or(&[], Vec::as_slice)
 }
 
-/// Reads an SVG's `path`, `circle` and `rect` elements.
+/// A group's paint, which the elements inside it take unless they name their own.
+#[derive(Clone, Copy)]
+struct Paint<'t> {
+    fill: Option<&'t str>,
+    stroke: Option<&'t str>,
+    width: Option<f32>,
+}
+
+impl<'t> Paint<'t> {
+    fn within(self, tag: &'t str) -> Self {
+        Self {
+            fill: attribute(tag, "fill").or(self.fill),
+            stroke: attribute(tag, "stroke").or(self.stroke),
+            width: number_attribute(tag, "stroke-width").or(self.width),
+        }
+    }
+}
+
+/// Reads an SVG's `path`, `circle` and `rect` elements, with the paint of the `g` groups round
+/// them.
 pub fn parse(text: &str) -> Drawing {
     let mut parts = Vec::new();
     let mut rest = text;
+    let none = Paint {
+        fill: None,
+        stroke: None,
+        width: None,
+    };
+    let mut groups: Vec<Paint<'_>> = Vec::new();
     while let Some(open) = rest.find('<') {
         rest = &rest[open + 1..];
         let end = rest.find('>').unwrap_or(rest.len());
         let tag = &rest[..end];
         rest = &rest[end..];
         let name = tag.split_whitespace().next().unwrap_or("");
+        let around = groups.last().copied().unwrap_or(none);
+        if name == "g" {
+            if !tag.ends_with('/') {
+                groups.push(around.within(tag));
+            }
+            continue;
+        }
+        if name == "/g" {
+            groups.pop();
+            continue;
+        }
         let outline = match name {
             "path" => attribute(tag, "d").map(path).unwrap_or_default(),
             "circle" => {
@@ -162,9 +198,10 @@ pub fn parse(text: &str) -> Drawing {
             _ => continue,
         };
         // SVG's defaults: filled black, not stroked.
-        let fill = attribute(tag, "fill").is_none_or(|f| f != "none");
-        let stroke = attribute(tag, "stroke").is_some_and(|s| s != "none");
-        let width = number_attribute(tag, "stroke-width").unwrap_or(1.0);
+        let paint = around.within(tag);
+        let fill = paint.fill.is_none_or(|f| f != "none");
+        let stroke = paint.stroke.is_some_and(|s| s != "none");
+        let width = paint.width.unwrap_or(1.0);
         parts.push(Part {
             fill: if fill {
                 outline.iter().filter(|o| o.len() > 2).cloned().collect()
@@ -727,6 +764,19 @@ mod tests {
             let alpha = coverage(d, 16);
             assert!(alpha.iter().any(|a| *a > 0), "{name} covers nothing");
         }
+    }
+
+    /// A group's fill and stroke reach the shapes in it: the cart's mark is four outlined
+    /// squares, not four filled ones.
+    #[test]
+    fn a_groups_paint_reaches_its_shapes() {
+        let d = drawing("list-cart");
+        assert_eq!(d.len(), 4);
+        assert!(d.iter().all(|p| p.fill.is_empty() && !p.stroke.is_empty()));
+        let own = parse(
+            r##"<g fill="none"><rect width="2" height="2" fill="#000"/></g><rect width="1" height="1"/>"##,
+        );
+        assert!(own.iter().all(|p| !p.fill.is_empty()));
     }
 
     #[test]

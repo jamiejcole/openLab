@@ -375,13 +375,15 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     let locked = view.doc.show_mode();
     let look = view.look;
     ui.spacing_mut().item_spacing.y = 10.0;
-    ctl::label(
-        ui,
-        strings::GRID_SIZE,
-        ctl::font(Size::Small),
+    // Its words start at the fields' edge, with no label inset.
+    let galley = ui.painter().layout_no_wrap(
+        strings::GRID_SIZE.to_owned(),
+        crate::ui::theme::semibold(Size::Small.font()),
         look.label,
-        None,
     );
+    let (title, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, strings::GRID_SIZE));
+    ui.painter().galley(title.min.round(), galley, look.label);
     let mut wanted = grid;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -401,7 +403,7 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             let now = if part == 0 { grid.rows } else { grid.columns };
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                ui.horizontal(|ui| {
+                let row = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     ui.add_enabled_ui(!locked, |ui| {
                         let shape = Shape {
@@ -437,13 +439,16 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
                         }
                     });
                 });
-                ctl::label(
-                    ui,
-                    name,
-                    egui::FontId::proportional(10.0),
-                    look.label_dim,
-                    None,
-                );
+                // The caption is centred under its field and stepper, as the Mac's.
+                let width = row.response.rect.width();
+                let font = egui::FontId::proportional(10.0);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(name.to_owned(), font, look.label_dim);
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+                let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top());
+                ui.painter().galley(at.round(), galley, look.label_dim);
             });
         }
     });

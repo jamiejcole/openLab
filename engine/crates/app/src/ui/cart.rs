@@ -300,7 +300,14 @@ fn draw_tile(
     } else {
         start_button(ui, view, &cue, &title, button, id);
     }
-    tile_press(ui, view, &cue, &response, editable);
+    tile_press(
+        ui,
+        view,
+        &cue,
+        &response,
+        (!broken).then_some(button),
+        editable,
+    );
     None
 }
 
@@ -362,15 +369,25 @@ fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: 
 /// A press on a cue's tile (not its start button) selects it, as a click on a row: Shift adds it,
 /// Ctrl toggles it. A right press keeps a selection it is in and opens the tile's menu, the row
 /// menu less what a cart has no use for.
-fn tile_press(ui: &Ui, view: &mut View<'_>, cue: &Cue, response: &Response, editable: bool) {
-    let (primary, secondary, modifiers) = ui.input(|i| {
+/// A press on the start button (`button`) only starts the cue: the selection stays as it was.
+fn tile_press(
+    ui: &Ui,
+    view: &mut View<'_>,
+    cue: &Cue,
+    response: &Response,
+    button: Option<Rect>,
+    editable: bool,
+) {
+    let (primary, secondary, modifiers, at) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.secondary_pressed(),
             i.modifiers,
+            i.pointer.press_origin(),
         )
     });
-    if response.is_pointer_button_down_on() && (primary || secondary) {
+    let on_button = button.zip(at).is_some_and(|(b, at)| b.contains(at));
+    if response.is_pointer_button_down_on() && (primary || secondary) && !on_button {
         view.win.chosen_tile = None;
         let selected = view.win.selection.contains(cue.id);
         let crate::ui::window::Window {
@@ -389,7 +406,7 @@ fn tile_press(ui: &Ui, view: &mut View<'_>, cue: &Cue, response: &Response, edit
         }
         view.out.push(Do::Choose);
     }
-    if response.drag_started_by(PointerButton::Primary) && editable {
+    if response.drag_started_by(PointerButton::Primary) && editable && !on_button {
         view.win.drag = Some(vec![cue.id]);
     }
     response.context_menu(|ui| row_menu(ui, view, editable));

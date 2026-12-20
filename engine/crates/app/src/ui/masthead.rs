@@ -90,14 +90,20 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let area = egui::Rect::from_min_size(whole.min, vec2(whole.width(), m.height));
     ui.allocate_rect(area, Sense::hover());
     let go_rect = egui::Rect::from_min_size(area.min + vec2(SIDE, TOP), m.go);
+    // A cart has no playhead: its GO reads Preview and starts the selected tiles; in Show Mode
+    // there is no such button (QLab 5, manual p. 136), and the boxes take its room, as the Mac's.
+    let cart = store.list(view.win.list).is_some_and(|l| l.is_cart());
+    let no_go = cart && show_mode;
+    let left = if no_go {
+        go_rect.left()
+    } else {
+        go_rect.right() + GAP
+    };
     let right = egui::Rect::from_min_max(
-        egui::pos2(go_rect.right() + GAP, go_rect.top()),
+        egui::pos2(left, go_rect.top()),
         egui::pos2(area.right() - SIDE, go_rect.bottom()),
     );
-    // A cart has no playhead: its GO reads Preview and starts the selected tiles; in Show Mode
-    // there is no such button (QLab 5, manual p. 136).
-    let cart = store.list(view.win.list).is_some_and(|l| l.is_cart());
-    if !(cart && show_mode) {
+    if !no_go {
         go(ui, view, go_rect, m.go_font, cart);
     }
     if right.width() < 1.0 {

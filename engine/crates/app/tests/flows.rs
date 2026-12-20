@@ -4617,7 +4617,11 @@ fn fire_a_tile_by_click() {
     let mut s = with_cart();
     drop_sound(&mut s, "one", 10.0, 1, 1);
     drop_sound(&mut s, "two", 10.0, 1, 2);
+    // The start button starts its cue and leaves the selection as it was.
+    s.click_at(tile(&s, 1, 2).center(), NONE);
+    s.settle();
     start_tile(&mut s, 1, 1);
+    assert_eq!(s.selected(), [tile_title(&s, 1, 2)]);
     s.advance(1.0);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
     assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
@@ -4710,6 +4714,8 @@ fn fire_by_key_preview_and_space() {
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.settle();
     assert!(!s.shows(strings::PREVIEW));
+    // The standing-by box takes the button's room.
+    assert!(s.at(strings::NOTHING_STANDING_BY).left() < 40.0);
     start_tile(&mut s, 1, 2);
     s.advance(0.5);
     assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);

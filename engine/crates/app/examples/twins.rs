@@ -139,6 +139,7 @@ impl<'a> Run<'a> {
                 "drag",
                 "engine",
                 "find_missing_files",
+                "tile_menu",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -275,6 +276,35 @@ impl<'a> Run<'a> {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
+            "tile_menu" => {
+                let at = value.as_str().and_then(tile_at);
+                match at.and_then(|(row, column)| self.tile(row, column)) {
+                    Some(rect) => {
+                        self.s.right_click_at(rect.center());
+                        self.note(format!("tile menu {value}"));
+                    }
+                    None => self.skip(step, "no such tile drawn"),
+                }
+            }
+            "type" if value == "inspector-cart-rows" || value == "inspector-cart-columns" => {
+                let name = if value == "inspector-cart-rows" {
+                    strings::GRID_ROWS
+                } else {
+                    strings::GRID_COLUMNS
+                };
+                let at = (self.s.h)
+                    .query_by_role_and_label(Role::TextInput, name)
+                    .map(|n| n.rect().center());
+                let Some(at) = at else {
+                    return self.skip(step, "the Grid Size tab is not shown");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.key_down(Modifiers::COMMAND, Key::A, false);
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.s.settle();
+                self.note(format!("type {name} {}", step["text"]));
+            }
             _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
@@ -334,18 +364,31 @@ impl<'a> Run<'a> {
     }
 
     /// A cue list chosen in the sidebar by its name: the inspector shows the list.
+    /// With the sidebar hidden, as the Mac's runner picks a list without it, the sidebar is
+    /// shown for the pick and hidden again.
     fn choose_list(&mut self, step: &Value, name: &str) {
-        let at = self
-            .s
-            .h
-            .query_by_role_and_label(Role::ListItem, name)
-            .map(|n| n.rect().center());
-        let Some(at) = at else {
-            return self.skip(step, "no such list in the sidebar");
+        let find = |s: &Screen| {
+            (s.h)
+                .query_by_role_and_label(Role::ListItem, name)
+                .map(|n| n.rect().center())
         };
-        self.s.click_at(at, Modifiers::NONE);
-        self.s.settle();
-        self.note(format!("list {name}"));
+        let mut shown = false;
+        if find(&self.s).is_none() {
+            self.act(Action::ToggleSidebar);
+            shown = true;
+        }
+        let at = find(&self.s);
+        if let Some(at) = at {
+            self.s.click_at(at, Modifiers::NONE);
+            self.s.settle();
+        }
+        if shown {
+            self.act(Action::ToggleSidebar);
+        }
+        match at {
+            Some(_) => self.note(format!("list {name}")),
+            None => self.skip(step, "no such list in the sidebar"),
+        }
     }
 
     /// MIDI timecode from a virtual input, as the Mac's runner sends it.
@@ -788,6 +831,34 @@ impl<'a> Run<'a> {
     }
 
     /// Clicks the first thing drawn with this whole name (the menu bar's comes first).
+    /// The cue on a tile of the cart shown, by its title.
+    fn tile_title(&self, row: u16, column: u16) -> Option<String> {
+        let store = self.s.store();
+        let at = openlab_core::CartPosition { row, column };
+        let cue = openlab_app::cues::cart_cue(store, self.s.window().list, at)?;
+        Some(openlab_app::cues::title(store, cue))
+    }
+
+    /// Where a tile of the cart shown is drawn, empty or holding a cue.
+    fn tile(&self, row: u16, column: u16) -> Option<egui::Rect> {
+        match self.tile_title(row, column) {
+            Some(title) => {
+                let state = format!("{title}, ");
+                (self.s.h)
+                    .query_all_by_role(Role::ListItem)
+                    .find(|n| {
+                        n.accesskit_node()
+                            .label()
+                            .is_some_and(|l| l == title || l.starts_with(&state))
+                    })
+                    .map(|n| n.rect())
+            }
+            None => (self.s.h)
+                .query_by_label(&strings::empty_tile(row, column))
+                .map(|n| n.rect()),
+        }
+    }
+
     fn click_first(&mut self, name: &str) -> bool {
         let at = self
             .s
@@ -1093,6 +1164,96 @@ impl<'a> Run<'a> {
             "new-list-button" => {
                 self.click_first(strings::NEW_LIST);
                 self.note("click New List".into());
+            }
+            "new-cart-button" => {
+                self.click_first(strings::NEW_CART);
+                self.s.until("the cart shown", |s| {
+                    s.store().list(s.window().list).is_some_and(|l| l.is_cart())
+                });
+                self.note("click New Cart".into());
+            }
+            "inspector-tab-cart-grid-size" => {
+                let at = (self.s.h)
+                    .query_by_role_and_label(Role::Tab, strings::GRID_TAB)
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note("the cart's Grid Size tab".into());
+                    }
+                    None => self.skip(step, "no Grid Size tab"),
+                }
+            }
+            tile if tile.starts_with("cart-tile-") => {
+                let start = tile.starts_with("cart-tile-start-");
+                let place = tile
+                    .trim_start_matches("cart-tile-start-")
+                    .trim_start_matches("cart-tile-")
+                    .replace('-', ",");
+                let Some((row, column)) = tile_at(&place) else {
+                    return self.skip(step, "not a tile");
+                };
+                let at = if start {
+                    self.tile_title(row, column).and_then(|title| {
+                        (self.s.h)
+                            .query_by_label(&strings::start_tile(&title))
+                            .map(|n| n.rect())
+                    })
+                } else {
+                    self.tile(row, column)
+                };
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at.center(), Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click {tile}"));
+                    }
+                    None => self.skip(step, "the tile or its button is not drawn"),
+                }
+            }
+            "cue-toolbar" => {
+                // The Mac's step names a place along the toolbar's cue buttons: the button there.
+                let doc = &self.s.store().workspace().settings.toolbox_order;
+                let kinds = openlab_app::ui::actions::toolbox(doc);
+                let rects: Vec<egui::Rect> = kinds
+                    .iter()
+                    .filter_map(|k| {
+                        (self.s.h)
+                            .query_by_role_and_label(Role::Button, strings::kind(k))
+                            .map(|n| n.rect())
+                    })
+                    .collect();
+                let (Some(first), Some(last)) = (rects.first(), rects.last()) else {
+                    return self.skip(step, "the cue toolbar is not drawn");
+                };
+                let at = pos2(
+                    first.left() + (last.right() - first.left()) * x as f32,
+                    first.center().y,
+                );
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.settle();
+                self.note(format!("click the cue toolbar at {x}"));
+            }
+            size if size.starts_with("settings-cart-tile-size-") => {
+                let value = match &size["settings-cart-tile-size-".len()..] {
+                    "small" => openlab_core::RowSize::Small,
+                    "medium" => openlab_core::RowSize::Medium,
+                    _ => openlab_core::RowSize::Large,
+                };
+                // The row size's buttons come first, the cart tile size's after them.
+                let at = (self.s.h)
+                    .query_all_by_role_and_label(Role::RadioButton, strings::row_size(value))
+                    .last()
+                    .map(|n| n.rect().center());
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note(format!("click {size}"));
+                    }
+                    None => self.skip(step, "the General page is not shown"),
+                }
             }
             "inspector-pop-in" | "inspector-pop-out" => {
                 let name = if id == "inspector-pop-in" {
@@ -1754,4 +1915,10 @@ mod tool_shots {
         png.write_header().ok()?.write_image_data(&cut).ok()?;
         Some(inside.size())
     }
+}
+
+/// A tile as the Mac's steps name it: "row,column".
+fn tile_at(text: &str) -> Option<(u16, u16)> {
+    let (row, column) = text.split_once(',')?;
+    Some((row.trim().parse().ok()?, column.trim().parse().ok()?))
 }
