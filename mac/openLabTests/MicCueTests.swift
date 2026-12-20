@@ -473,7 +473,8 @@ final class MicCueTests: XCTestCase {
     }
 
     /// Levels, trims and routing while playing: the tabs are the Audio cue's, an input row per
-    /// channel, and an edit reaches the sound at once.
+    /// channel, and a crosspoint, an input level and a trim typed in their boxes reach the sound at
+    /// once, each on the output it feeds.
     func testLevelsTrimsAndRoutingWhilePlaying() async throws {
         let id = try await micOn("Desk", channels: 2)
         choose(io.channelsPopup, "2")
@@ -483,22 +484,64 @@ final class MicCueTests: XCTestCase {
                 && crosspoints.contains { $0["input"] == .int(1) && $0["output"] == .int(1) }
         }
         await show(id, tab: "levels")
-        XCTAssertEqual(wc.inspector.audioLevels.matrix.inputs, 2)
+        let levels = wc.inspector.audioLevels
+        XCTAssertEqual(levels.matrix.inputs, 2)
         try await go()
         await soon("playing") { self.running(id) }
         await showMeters(id)
         let first = try await metered(id, channel: 0)
         XCTAssertEqual(first, 0.25, accuracy: 0.02)
-        // The main level down 6 dB, sent as the panel sends a fader's move.
-        var set = try XCTUnwrap(LevelSet(kind: try XCTUnwrap(kind(id))))
-        set.master = -6
-        wc.inspector.audioLevels.onEdit?(set, nil)
-        await soon("the main level is stored") { self.kind(id)?["levels"]?["master_db"]?.doubleValue == -6 }
-        let lower = try await metered(id, channel: 0)
-        XCTAssertEqual(lower, 0.125, accuracy: 0.02, "heard at once")
+        // Channel 1's crosspoint to output 1, 6 dB down: output 1 at half, output 2 as it was.
+        try typeInBox(levels, .cross(input: 0, output: 0), "-6")
+        await soon("the crosspoint is stored") {
+            (self.kind(id)?["levels"]?["crosspoints"]?.arrayValue ?? []).contains {
+                $0["input"] == .int(0) && $0["output"] == .int(0) && $0["db"]?.doubleValue == -6
+            }
+        }
+        let routed = try await metered(id, channel: 0)
+        XCTAssertEqual(routed, 0.125, accuracy: 0.01, "heard at once")
+        let other = try await metered(id, channel: 1)
+        XCTAssertEqual(other, 0.25, accuracy: 0.02, "output 2 as it was")
+        // Channel 2's input level, 6 dB down: output 2 at half.
+        try typeInBox(levels, .input(1), "-6")
+        await soon("the input level is stored") {
+            self.kind(id)?["levels"]?["input_db"]?.arrayValue?.dropFirst().first?.doubleValue == -6
+        }
+        let input = try await metered(id, channel: 1)
+        XCTAssertEqual(input, 0.125, accuracy: 0.01, "heard at once")
+        // Output 1's trim on the Trim tab, which has the Levels tab's outputs, 6 dB down: output 1
+        // at a quarter.
         await show(id, tab: "trim")
-        XCTAssertEqual(
-            wc.inspector.trimLevels.matrix.outputNames.count, wc.inspector.audioLevels.matrix.outputNames.count)
+        let trims = wc.inspector.trimLevels
+        XCTAssertEqual(trims.matrix.outputNames.count, levels.matrix.outputNames.count)
+        try typeInBox(trims, .output(0), "-6")
+        await soon("the trim is stored") {
+            self.kind(id)?["levels"]?["output_trim_db"]?.arrayValue?.first?.doubleValue == -6
+        }
+        await showMeters(id)
+        let trimmed = try await metered(id, channel: 0)
+        XCTAssertEqual(trimmed, 0.0625, accuracy: 0.008, "heard at once")
+        XCTAssertTrue(running(id), "still playing")
+    }
+
+    /// Types `text` in the box of `slot` as the operator does: a double-click where the box is
+    /// drawn opens it for typing, then the text and Return.
+    func typeInBox(_ panel: LevelsPanel, _ slot: LevelSet.Slot, _ text: String, line: UInt = #line) throws {
+        let window = try XCTUnwrap(panel.matrix.window, line: line)
+        window.layoutIfNeeded()
+        panel.board.scrollToVisible(panel.board.convert(panel.matrix.rect(of: slot), from: panel.matrix))
+        let box = panel.matrix.rect(of: slot)
+        let at = panel.matrix.convert(NSPoint(x: box.midX, y: box.midY), to: nil)
+        let under = window.contentView?.hitTest(window.contentView?.superview?.convert(at, from: nil) ?? at)
+        XCTAssertTrue(under === panel.matrix, "the box is under the pointer, not \(String(describing: under))", line: line)
+        let doubleClick = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown, location: at, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1))
+        panel.matrix.mouseDown(with: doubleClick)
+        XCTAssertFalse(panel.levelField.isHidden, "the box opens for typing", line: line)
+        try type(text, in: panel.levelField)
+        XCTAssertTrue(panel.levelField.isHidden, "Return closes the box", line: line)
     }
 
     /// Broken reasons: no input patch, no output patch, more channels than the device has, the device
@@ -676,6 +719,50 @@ final class MicCueTests: XCTestCase {
         XCTAssertTrue(
             panel.scroll.documentVisibleRect.insetBy(dx: -0.5, dy: -0.5).contains(last),
             "the boxes \(last) are cut off in \(panel.scroll.documentVisibleRect)")
+    }
+
+    /// A Mic cue of six, then eight, inputs at the least window: every fader keeps its least height,
+    /// so it can still be dragged, and the board scrolls a wheel's step at a time until each input
+    /// row has been shown whole, the last at the foot.
+    func testATallLevelsBoardScrollsToItsLastRowAtTheLeastWindow() async throws {
+        let id = try await micOn("Desk", channels: 8)
+        wc.window?.setFrame(NSRect(x: 0, y: 0, width: 800, height: 500), display: true)
+        for n in [6, 8] {
+            await show(id, tab: "io")
+            choose(io.channelsPopup, "\(n)")
+            await soon("\(n) channels") { self.kind(id)?["channels"] == .int(Int64(n)) }
+            await show(id, tab: "levels")
+            wc.window?.layoutIfNeeded()
+            let p = wc.inspector.audioLevels
+            XCTAssertEqual(p.matrix.inputs, n)
+            XCTAssertFalse(p.faders.isEmpty)
+            for f in p.faders {
+                XCTAssertGreaterThanOrEqual(f.frame.height, LevelsPanel.minFaderHeight, "\(n) inputs: a fader to drag")
+            }
+            let clip = p.scroll.contentView
+            XCTAssertGreaterThan(p.board.frame.height, clip.bounds.height, "\(n) inputs: taller than the tab")
+            XCTAssertEqual(p.scroll.verticalScroller?.isHidden, false, "\(n) inputs: a scroller")
+            XCTAssertEqual(p.scroll.verticalScroller?.isEnabled, true, "\(n) inputs: a scroller")
+            // From the top, as a wheel moves the clip view, a step at a time.
+            p.scroll.scroll(clip, to: .zero)
+            var whole = Set<Int>()
+            for _ in 0..<200 {
+                let shown = p.scroll.documentVisibleRect.insetBy(dx: -0.5, dy: -0.5)
+                for i in 0..<n where shown.contains(p.board.convert(p.matrix.rect(of: .input(i)), from: p.matrix)) {
+                    whole.insert(i)
+                }
+                let before = clip.bounds.origin
+                let next = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: before.x, y: before.y + 10), size: clip.bounds.size))
+                if next.origin == before { break }
+                p.scroll.scroll(clip, to: next.origin)
+                p.scroll.reflectScrolledClipView(clip)
+            }
+            XCTAssertEqual(whole, Set(0..<n), "\(n) inputs: every row shown whole")
+            let last = p.board.convert(p.matrix.rect(of: .input(n - 1)), from: p.matrix)
+            XCTAssertTrue(
+                p.scroll.documentVisibleRect.insetBy(dx: -0.5, dy: -0.5).contains(last),
+                "\(n) inputs: scrolled to the foot, the last row \(last) is in \(p.scroll.documentVisibleRect)")
+        }
     }
 
     /// Save, reopen, copy and paste: the input patch, channels, first input and levels come back from

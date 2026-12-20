@@ -234,6 +234,8 @@ enum AX {
     static let patchEditorUnmute = "patch-editor-unmute"
     static let inspectorEditPatch = "inspector-edit-patch"
     static let levelsEditPatch = "levels-edit-patch"
+    /// The scroll view over a Levels tab's faders and boxes; `trim-board` and `fade-levels-board` for the others.
+    static let levelsBoard = "levels-board"
     static let toggleMasthead = "toggle-masthead"
     static let toggleInspector = "toggle-inspector"
     static let toggleSidebar = "toggle-sidebar"
