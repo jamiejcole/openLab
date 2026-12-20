@@ -641,6 +641,55 @@ fn unplugged_input_device() {
     steady(&r.tail(0, 256), heard(DEVICE, 1), "GO plays it again");
 }
 
+/// Microphone permission refused after the input opened (the system's prompt answered no, or
+/// the setting changed while the show runs): the input closes, a playing Mic cue stops as on
+/// a lost input, and the others show the access problem before GO.
+#[test]
+fn microphone_access_refused_after_the_input_opened() {
+    let mut r = Rig::new(
+        vec![mic(1, Some(1), 1, 1), mic(2, Some(1), 1, 2)],
+        |_, _| {},
+    );
+    go(&mut r.s);
+    r.run(SECOND / 2);
+    assert_eq!(r.state(1), CueState::Running);
+    assert!(r.problems(2).is_empty(), "{:?}", r.problems(2));
+    r.inputs.set_access(MicAccess::Denied);
+    r.inputs.advance(Duration::from_secs(1));
+    r.settle();
+    r.run(SECOND / 4);
+    assert!(
+        r.s.control().engine().is_lost(id(1)),
+        "stopped as on a loss"
+    );
+    assert!(!r.inputs.is_open(DEVICE), "closed");
+    assert!(
+        matches!(
+            r.problems(2).as_slice(),
+            [CueProblem::InputUnavailable {
+                resolution: InputResolution::PermissionDenied { .. },
+                ..
+            }]
+        ),
+        "{:?}",
+        r.problems(2)
+    );
+}
+
+/// The engine not watching its inputs for a while (the process frozen, its thread starved)
+/// is no evidence that an input stopped: a Mic cue plays on, as an output's watchdog has it.
+#[test]
+fn a_frozen_engine_stops_no_mic_cue() {
+    let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, _| {});
+    go(&mut r.s);
+    r.run(SECOND / 2);
+    r.inputs.advance(Duration::from_secs(4));
+    r.settle();
+    r.run(SECOND / 2);
+    assert_eq!(r.state(1), CueState::Running);
+    steady(&r.tail(0, 256), heard(DEVICE, 0), "plays on");
+}
+
 /// Microphone permission: access refused gives the "no microphone access" reason and opens
 /// nothing; once given the cue plays without a restart.
 #[test]
@@ -717,12 +766,19 @@ fn different_input_and_output_devices() {
         "{:?}",
         r.device_log()
     );
-    // Stalled: no callbacks for long enough is a loss; the output goes on.
+    // Stalled: no callbacks for long enough, watched as it goes, is a loss; the output goes
+    // on.
     r.devices.clear();
     let before = r.s.rendered();
-    r.inputs.advance(Duration::from_secs(4));
-    r.run(SECOND);
-    assert_eq!(r.s.rendered(), before + SECOND, "the output renders on");
+    for _ in 0..50 {
+        r.inputs.advance(Duration::from_millis(80));
+        r.run(BLOCK * 2);
+    }
+    assert_eq!(
+        r.s.rendered(),
+        before + 100 * BLOCK,
+        "the output renders on"
+    );
     assert!(r.s.control().engine().is_lost(id(1)));
     assert!(
         r.device_log()

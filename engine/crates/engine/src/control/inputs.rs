@@ -30,7 +30,10 @@ use openlab_core::{
     SampleTime,
 };
 
-use super::devices::{DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, WallClock, system_clock};
+use super::devices::{
+    DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, STALL_MAX_GAP, STALL_MIN_SAMPLES,
+    STALL_WARN_MIN, WallClock, system_clock,
+};
 use super::{Control, DocCx, DocId, Inbox, device_notice};
 
 /// Device lists in a row an open input may be missing from before it is lost (one alone, when
@@ -263,11 +266,14 @@ impl InputTable {
 enum DevState {
     /// An open job is on its way.
     Opening,
-    /// Open; `callbacks` as of `seen` (the stall check); `listed_callbacks` as of the last
-    /// device list, which `missing` lists in a row have left it out of.
+    /// Open; `callbacks` as of `seen` (the stall check: `samples` ticks have watched it since
+    /// at their usual pace, the last at `sampled`); `listed_callbacks` as of the last device
+    /// list, which `missing` lists in a row have left it out of.
     Open {
         callbacks: u64,
         seen: Instant,
+        sampled: Instant,
+        samples: u32,
         opened: Instant,
         listed_callbacks: u64,
         missing: u32,
@@ -568,12 +574,15 @@ impl Control {
                 &mut patches,
             );
         }
-        // Lost or stalled devices first: they close, and are reopened below when due.
-        let mut lost: Vec<(String, String)> = Vec::new();
+        // Lost, stalled or refused devices first: they close, and are reopened below when due.
+        let denied = self.eng.inputs.denied();
+        let mut lost: Vec<(String, String, Option<Down>)> = Vec::new();
         for (name, state) in &mut self.eng.inputs.states {
             let DevState::Open {
                 callbacks,
                 seen,
+                sampled,
+                samples,
                 opened,
                 missing,
                 ..
@@ -586,27 +595,49 @@ impl Control {
             };
             let monitor = open.taps.monitor();
             let now_callbacks = monitor.callbacks();
+            let gap = now.saturating_duration_since(*sampled);
+            *sampled = now;
             if now_callbacks != *callbacks {
-                (*callbacks, *seen) = (now_callbacks, now);
+                (*callbacks, *seen, *samples) = (now_callbacks, now, 0);
+            } else if gap > STALL_MAX_GAP.max(STALL_WARN_MIN / 8) {
+                // The control thread was not watching (the process frozen, a thread starved):
+                // no evidence of silence, as the outputs' watchdog has it.
+                (*seen, *samples) = (now, 0);
+            } else {
+                *samples = samples.saturating_add(1);
             }
-            let why = if monitor.needs_reopen() {
-                Some("it reported an error".to_owned())
+            let why = if denied {
+                // Access refused after it opened (the system's prompt answered no, or the
+                // setting changed): what it delivers now is silence.
+                Some((
+                    "microphone access was refused".to_owned(),
+                    Some(Down::Denied),
+                ))
+            } else if monitor.needs_reopen() {
+                Some(("it reported an error".to_owned(), None))
             } else if *missing >= MISSED_LISTS {
-                Some("it is no longer connected".to_owned())
+                Some(("it is no longer connected".to_owned(), None))
             } else if now.saturating_duration_since(*seen) >= STALL_LOSS_MIN
+                && *samples >= STALL_MIN_SAMPLES
                 && now.saturating_duration_since(*opened) >= STALL_LOSS_MIN
             {
-                Some("it stopped delivering audio".to_owned())
+                Some(("it stopped delivering audio".to_owned(), None))
             } else {
                 None
             };
-            if let Some(why) = why {
-                lost.push((name.clone(), why));
+            if let Some((why, down)) = why {
+                lost.push((name.clone(), why, down));
             }
         }
-        for (name, why) in lost {
-            let missing = self.eng.inputs.listed(&name).is_none();
-            self.input_lost(&name, &why, missing, now);
+        for (name, why, down) in lost {
+            let down = down.unwrap_or_else(|| {
+                if self.eng.inputs.listed(&name).is_none() {
+                    Down::Missing
+                } else {
+                    Down::Unusable(why.clone())
+                }
+            });
+            self.input_lost(&name, &why, down, now);
         }
         // Wanted devices not open: opened when listed and due.
         let names: Vec<String> = wanted.iter().cloned().collect();
@@ -702,7 +733,7 @@ impl Control {
 
     /// `name` was lost (`why`): its stream closes, its Mic cues that play stop as on a lost
     /// output device, and it is tried again after the backoff.
-    fn input_lost(&mut self, name: &str, why: &str, missing: bool, now: Instant) {
+    fn input_lost(&mut self, name: &str, why: &str, down: Down, now: Instant) {
         let inputs = &mut self.eng.inputs;
         let attempt = match inputs.states.get(name) {
             Some(DevState::Open { opened, .. })
@@ -715,11 +746,7 @@ impl Control {
         inputs.states.insert(
             name.to_owned(),
             DevState::Down {
-                why: if missing {
-                    Down::Missing
-                } else {
-                    Down::Unusable(why.to_owned())
-                },
+                why: down,
                 retry_at: now
                     + Duration::from_millis(u64::from(openlab_audio::reopen_delay_ms(attempt))),
                 attempt: attempt.saturating_add(1),
@@ -808,6 +835,8 @@ impl Control {
                             DevState::Open {
                                 callbacks,
                                 seen: now,
+                                sampled: now,
+                                samples: 0,
                                 opened: now,
                                 listed_callbacks: callbacks,
                                 missing: 0,
