@@ -120,6 +120,9 @@ pub fn rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32, f
     if let Some(problem) = view.doc.store.problems(cue.id).first() {
         let label = crate::ui::warnings::labeler(&view.doc.store);
         let words = strings::problem(problem, "mic", &label);
+        // As the Mac's grid: 3 points under the channel row, and the rule 2 points under it
+        // (the tab's rows are 8 apart).
+        ui.add_space(3.0 - 8.0);
         ui.horizontal(|ui| {
             ui.add_space(labels + 8.0);
             let look = Look::from(ui);
@@ -136,6 +139,7 @@ pub fn rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32, f
                 look.orange,
             );
         });
+        ui.add_space(-6.0);
     }
 }
 
@@ -198,7 +202,7 @@ fn input_popup(
         if ui.button(strings::MIC_SETTINGS).clicked() {
             chose = Some(Chose::Settings);
         }
-        ui.menu_button(strings::MIC_NEW_PATCH, |ui| {
+        ctl::submenu(ui, strings::MIC_NEW_PATCH, |ui| {
             for device in &offered {
                 if ui.button(inputs::title(device, devices)).clicked() {
                     chose = Some(Chose::New(device.clone()));

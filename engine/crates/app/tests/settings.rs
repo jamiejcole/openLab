@@ -494,10 +494,10 @@ fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
 #[test]
 fn a_cue_template_gives_new_cues_its_values() {
     let mut s = settings(words::PAGE_TEMPLATES);
-    // Every type of the toolbox shows whole inside the list's border, which ends 8 points above
-    // Reset Template.
+    // The toolbox's first six types show whole inside the list's border, which ends 8 points
+    // above Reset Template; the list scrolls to the rest.
     let reset = s.at(words::TEMPLATE_RESET);
-    for kind in ["group", "audio", "video", "text", "fade", "network"] {
+    for kind in ["group", "audio", "mic", "video", "text", "fade"] {
         // The list's row, right of the sidebar's categories of the same names.
         let row =
             s.h.query_all_by_role_and_label(Role::ListItem, strings::kind(kind))

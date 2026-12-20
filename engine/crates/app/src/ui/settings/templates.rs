@@ -24,7 +24,7 @@ use crate::ui::window::View;
 /// gap, and the editor under them: its label column, fields and row step, its middle and right
 /// columns, and the room under the notes.
 const GAP: f32 = 8.0;
-/// Six rows inside the list's one-point border, so the toolbox's six types show whole.
+/// Six whole rows inside the list's one-point border, as the Mac's; the list scrolls to the rest.
 const LIST_HEIGHT: f32 = 6.0 * ROW + 2.0;
 const ROW: f32 = 22.0;
 const ROW_INSET: f32 = 10.0;

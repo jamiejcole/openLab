@@ -122,6 +122,7 @@ impl<'a> Run<'a> {
                 "row_menu",
                 "list_menu",
                 "midi",
+                "input",
                 "device",
                 "cue_prompt",
                 "delete_list",
@@ -225,6 +226,15 @@ impl<'a> Run<'a> {
                 self.s.advance(0.1);
                 self.note(format!("midi {value} {name}"));
             }
+            "input" => self.input(step, value.as_str().unwrap_or("")),
+            "hover" if value == "cue-list" => self.hover_row(step),
+            "open_menu"
+                if value.as_str().is_some_and(|v| {
+                    v.starts_with("inspector-mic-") || v.starts_with("settings-inputs-device-")
+                }) =>
+            {
+                self.open_mic_menu(step, value.as_str().unwrap_or(""));
+            }
             "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
                 if value.as_str().is_some_and(|v| {
                     v.starts_with("time-loops-") || v == "inspector-midi-patch"
@@ -235,6 +245,107 @@ impl<'a> Run<'a> {
             _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
+    }
+
+    /// A virtual audio input plugged in or out, or the microphone access the system gives.
+    fn input(&mut self, step: &Value, what: &str) {
+        use openlab_core::protocol::Request;
+        let name = step["name"].as_str().unwrap_or("Input").to_owned();
+        let asked = match what {
+            "plug" => Request::InputPlug {
+                name: name.clone(),
+                channels: step["channels"].as_u64().unwrap_or(2) as u16,
+            },
+            "unplug" => Request::InputUnplug { name: name.clone() },
+            "access" => {
+                let access = match step["access"].as_str() {
+                    Some("denied") => openlab_core::MicrophoneAccess::Denied,
+                    Some("undetermined") => openlab_core::MicrophoneAccess::Undetermined,
+                    _ => openlab_core::MicrophoneAccess::Granted,
+                };
+                Request::InputAccess { access }
+            }
+            _ => return self.skip(step, "no such input step"),
+        };
+        if let Err(e) = self.s.request(asked) {
+            return self.skip(step, &format!("refused: {e:?}"));
+        }
+        self.s.advance(0.1);
+        self.note(format!("input {what} {name}"));
+    }
+
+    /// The pointer rests on a row of the list, at a fraction of its width and height, until its
+    /// tooltip shows.
+    fn hover_row(&mut self, step: &Value) {
+        let wanted = step["row"].as_str().unwrap_or("");
+        let row = self
+            .s
+            .row_names()
+            .into_iter()
+            .find(|t| t.split(" \u{b7} ").next() == Some(wanted));
+        let Some(title) = row else {
+            return self.skip(step, "no such row");
+        };
+        let rect = self.s.row(&title);
+        let at = &step["at"];
+        let x = at[0].as_f64().unwrap_or(0.5) as f32;
+        let y = at[1].as_f64().unwrap_or(0.5) as f32;
+        let over = egui::pos2(
+            rect.left() + rect.width() * x,
+            rect.top() + rect.height() * y,
+        );
+        self.s.h.hover_at(over);
+        // egui's tooltip waits half a second of the app's clock.
+        for _ in 0..45 {
+            self.s.frame();
+        }
+        self.note(format!("hover row {title}"));
+    }
+
+    /// Opens one of the Mic cue's pop-ups (and a submenu of it), or a device pop-up of the Audio
+    /// Inputs page.
+    fn open_mic_menu(&mut self, step: &Value, id: &str) {
+        let name = match id {
+            "inspector-mic-input" => strings::MIC_INPUT.to_owned(),
+            "inspector-mic-channels" => strings::MIC_CHANNELS.to_owned(),
+            "inspector-mic-first-channel" => strings::MIC_FROM.to_owned(),
+            _ => match id
+                .strip_prefix("settings-inputs-device-")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                Some(n) if n > 0 => words::row_field(words::COL_INPUT_DEVICE, n - 1),
+                _ => return self.skip(step, "no such pop-up here"),
+            },
+        };
+        let combo = self
+            .s
+            .h
+            .query_by_role_and_label(egui::Role::ComboBox, &name)
+            .map(|n| n.rect().center());
+        let Some(at) = combo else {
+            return self.skip(step, "the pop-up is not drawn");
+        };
+        self.s.click_at(at, Modifiers::NONE);
+        self.s.settle();
+        if let Some(sub) = step["submenu"].as_str() {
+            // The Mac's word for the submenu is ours too.
+            let item = self
+                .s
+                .h
+                .query_all_by_label(sub)
+                .next()
+                .map(|n| n.rect().center());
+            match item {
+                Some(item) => {
+                    self.s.h.hover_at(item);
+                    for _ in 0..10 {
+                        self.s.frame();
+                    }
+                }
+                None => return self.skip(step, "the submenu is not drawn"),
+            }
+        }
+        self.note(format!("open {name}"));
     }
 
     // The inspector's Timing & Loops tab.
@@ -1276,6 +1387,7 @@ mod tool_shots {
                 "midi" => Page::MidiOutputs,
                 "video" => Page::Video,
                 "videoRouting" => Page::VideoOutputs,
+                "audioInputs" => Page::AudioInputs,
                 "videoDevices" => Page::VideoDevices,
                 "network" => Page::Network,
                 "osc" => Page::Osc,
