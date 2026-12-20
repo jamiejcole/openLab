@@ -177,7 +177,10 @@ fn draw_tile(
     editable: bool,
 ) -> Option<CartPosition> {
     let look = view.look;
-    let id = Id::unique(("cart-tile", list.0, tile.row, tile.column));
+    // Of this window's grid: a cart shown in two windows draws a tile in each.
+    let id = ui
+        .scope_id()
+        .with(("cart-tile", list.0, tile.row, tile.column));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
