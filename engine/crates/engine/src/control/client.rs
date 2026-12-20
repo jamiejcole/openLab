@@ -850,6 +850,7 @@ impl DocCx<'_> {
                     // next progress pass, for this client and any other.
                     self.doc.last_loaded.clear();
                     self.doc.last_patch_levels.clear();
+                    self.doc.timecode_in.resend();
                     reply(
                         to,
                         ServerMessage::Snapshot {

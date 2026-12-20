@@ -270,6 +270,16 @@ pub(super) struct TimecodeIn {
     lists: BTreeMap<CueListId, Follow>,
 }
 
+impl TimecodeIn {
+    /// A snapshot went out: each list's status goes out again at the next wake, so a client
+    /// that just connected sees it even while nothing about it changes.
+    pub(super) fn resend(&mut self) {
+        for follow in self.lists.values_mut() {
+            follow.sent = None;
+        }
+    }
+}
+
 /// The cue engine's view of the cues, for the follower.
 struct Look<'a> {
     ws: &'a Workspace,
@@ -454,6 +464,11 @@ impl DocCx<'_> {
         let at = frame.map_or_else(String::new, |f| format.labels().label(f));
         match action {
             FollowAction::Start { cue, offset } => {
+                // An earlier start of this wake may have started it (a chain, a group): a start
+                // now would be its second trigger.
+                if self.doc.model.engine().state(cue).is_active() {
+                    return;
+                }
                 let label = self.cue_label(cue);
                 self.record(
                     LogKind::Trigger,
@@ -462,8 +477,7 @@ impl DocCx<'_> {
                     Some(cue),
                     Some(SOURCE.to_owned()),
                 );
-                let active = self.doc.model.engine().state(cue).is_active();
-                if offset > 0.0 && !active {
+                if offset > 0.0 {
                     self.transport(TransportAction::Load { cue, at: offset }, now);
                 }
                 self.transport(TransportAction::Start { cue }, now);
