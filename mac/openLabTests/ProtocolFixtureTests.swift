@@ -520,6 +520,27 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(built.json, golden)
     }
 
+    /// CL-04: the app's cart edits are the engine's own fixtures, key for key.
+    func testCartCommandsMatchTheEngineFixtures() throws {
+        func golden(_ name: String) throws -> JSONValue {
+            try XCTUnwrap(Fixtures.json("client", name)["command"])
+        }
+        let cart = ModelID("00000000-0000-0000-0000-000000000006")
+        let a = ModelID("00000000-0000-0000-0000-00000000000a")
+        let b = ModelID("00000000-0000-0000-0000-00000000000b")
+        XCTAssertEqual(
+            Command.addCart(id: cart, name: "Cue Cart", index: 1, grid: CartGrid(rows: 4, columns: 4)).json,
+            try golden("command_add_cart"))
+        XCTAssertEqual(
+            Command.setCartGrid(id: cart, grid: CartGrid(rows: 15, columns: 2)).json,
+            try golden("command_set_cart_grid"))
+        XCTAssertEqual(
+            Command.moveCartCue(a, to: CartPosition(row: 2, column: 3)).json, try golden("command_move_cart_cue"))
+        XCTAssertEqual(Command.swapCartCues(a, b).json, try golden("command_swap_cart_cues"))
+        XCTAssertEqual(
+            Command.setCartTileSize(.small).json, try golden("command_set_workspace_setting_cart_tile_size"))
+    }
+
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))

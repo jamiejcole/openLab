@@ -1,0 +1,27 @@
+{
+  "about": "A cart (CL-04) in light appearance: the tiles at the least window, then a 15 by 15 grid set in the Grid Size tab (it scrolls both ways at the large tile size), the small tile size, and a tile playing at the small size.",
+  "show": "Cart",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 800, "height": 500},
+  "appearance": "light",
+  "steps": [
+    {"list": "Cue Cart"},
+    {"shot": "cart-least-light"},
+    {"click": "inspector-tab-cart-grid-size"},
+    {"type": "inspector-cart-rows", "text": "15", "enter": true},
+    {"type": "inspector-cart-columns", "text": "15", "enter": true},
+    {"shot": "cart-15x15-least-light"},
+    {"focus": "settings", "tab": "general"},
+    {"click": "settings-cart-tile-size-large"},
+    {"shot": "settings-cart-tile-size"},
+    {"focus": "workspace"},
+    {"shot": "cart-15x15-large-light"},
+    {"focus": "settings", "tab": "general"},
+    {"click": "settings-cart-tile-size-small"},
+    {"focus": "workspace"},
+    {"click": "cart-tile-start-1-2"},
+    {"click": "cart-tile-1-1"},
+    {"advance": 2},
+    {"shot": "cart-15x15-small-playing-light"}
+  ]
+}

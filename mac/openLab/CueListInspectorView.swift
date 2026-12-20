@@ -196,7 +196,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
 
     private func buildGrid() {
         let title = NSTextField(labelWithString: loc("inspector.cart.gridSize"))
-        title.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        title.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         func part(_ field: NSTextField, _ stepper: NSStepper, id: String, caption: String) -> NSView {
             field.setAX("inspector-cart-\(id)", label: caption)
             field.delegate = self

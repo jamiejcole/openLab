@@ -153,11 +153,17 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// Preview, and is gone in Show Mode.
     private func applyGoTitle() {
         let title = loc(showsCart ? "masthead.preview" : "masthead.go")
+        // A longer word than GO is set smaller until it fits inside the button's edge.
+        var size = metrics.goFontSize
+        let room = metrics.goSize.width - 16
+        while size > 9,
+            (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width > room
+        {
+            size -= 1
+        }
         goButton.attributedTitle = NSAttributedString(
             string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: metrics.goFontSize, weight: .regular), .foregroundColor: Self.goText,
-            ])
+            attributes: [.font: NSFont.systemFont(ofSize: size, weight: .regular), .foregroundColor: Self.goText])
         goButton.setAccessibilityLabel(loc(showsCart ? "masthead.preview" : "masthead.go.label"))
         goButton.isHidden = showsCart && isShowMode
     }

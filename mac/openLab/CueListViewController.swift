@@ -171,6 +171,14 @@ final class TargetDropOutline: NSView {
 /// columns and header, and one more child there leaves a UI test's view of the list empty.
 final class CueListScrollView: NSScrollView {
     weak var openCellEditor: NSView?
+    /// A view laid over the whole list (a cart's tiles). A scroll view lays out its parts in `tile` and does
+    /// not autoresize other subviews, so it is sized here.
+    weak var overlay: NSView?
+
+    override func tile() {
+        super.tile()
+        overlay?.frame = bounds
+    }
 
     override func accessibilityChildren() -> [Any]? {
         let own = super.accessibilityChildren()

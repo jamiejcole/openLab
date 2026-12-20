@@ -12,7 +12,7 @@ extension CueListViewController {
     var showsCart: Bool { shownCart != nil }
 
     /// Lays the cart's scroll view over the list's, filling it; hidden while a cue list is shown.
-    func installCart(over scroll: NSScrollView) {
+    func installCart(over scroll: CueListScrollView) {
         cartScroll.documentView = cartGrid
         cartScroll.hasVerticalScroller = true
         cartScroll.hasHorizontalScroller = true
@@ -25,6 +25,7 @@ extension CueListViewController {
         cartScroll.setAccessibilityIdentifier("cart-scroll")
         cartScroll.isHidden = true
         scroll.addSubview(cartScroll)
+        scroll.overlay = cartScroll
         cartGrid.onPress = { [weak self] at, flags in self?.cartPressed(at, flags) }
         cartGrid.onStart = { [weak self] id in self?.onCommand?(.startSelected, [id]) }
         cartGrid.onRelease = { [weak self] id in
@@ -170,13 +171,5 @@ extension WorkspaceStore {
     /// The workspace's cart tile size; medium while the show has no word on it (or one this app does not know).
     var cartTileSize: RowSize {
         model?.settings["cart_tile_size"]?.stringValue.flatMap(RowSize.init(rawValue:)) ?? .medium
-    }
-}
-
-extension Command {
-    /// `SetWorkspaceSetting { cart_tile_size }`: undoable like every setting.
-    static func setCartTileSize(_ size: RowSize) -> Command {
-        let setting = JSONValue.object(["type": .string("cart_tile_size"), "value": .string(size.rawValue)])
-        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
     }
 }

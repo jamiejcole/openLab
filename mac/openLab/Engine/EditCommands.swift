@@ -209,6 +209,12 @@ extension Command {
         let setting = JSONValue.object(["type": .string("cue_list_row_size"), "value": .string(size.rawValue)])
         return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
     }
+
+    /// `SetWorkspaceSetting { cart_tile_size }`: the size of every cart's tiles; undoable like every setting.
+    static func setCartTileSize(_ size: RowSize) -> Command {
+        let setting = JSONValue.object(["type": .string("cart_tile_size"), "value": .string(size.rawValue)])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
 }
 
 extension WorkspaceStore {

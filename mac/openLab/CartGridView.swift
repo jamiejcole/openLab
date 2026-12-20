@@ -67,7 +67,10 @@ final class CartGridView: NSView, NSDraggingSource {
     /// The tile the operator chose that holds no cue (a click or right-click on it): where Paste and a new
     /// cue go. Drawn with the selection's outline.
     var chosenEmpty: CartPosition? {
-        didSet { if chosenEmpty != oldValue { tiles.forEach { $0.isChosen = $0.position == chosenEmpty } } }
+        didSet {
+            guard chosenEmpty != oldValue else { return }
+            for tile in tiles { tile.isChosen = tile.position == chosenEmpty }
+        }
     }
     /// Show Mode: no drag starts and nothing is dropped; the start buttons still fire.
     var isLocked = false
@@ -85,9 +88,12 @@ final class CartGridView: NSView, NSDraggingSource {
     var onDropKind: ((NewCueKind, CartPosition) -> Void)?
     /// Files from Finder dropped on an empty tile.
     var onDropFiles: (([URL], CartPosition) -> Void)?
-    /// Whether a drop of this kind may land on `tile` (it is empty, the files are media).
+    /// The tile a drag over the grid would land on, outlined while it is.
     private var dropTile: CartPosition? {
-        didSet { if dropTile != oldValue { tiles.forEach { $0.isDropTarget = $0.position == dropTile } } }
+        didSet {
+            guard dropTile != oldValue else { return }
+            for tile in tiles { tile.isDropTarget = tile.position == dropTile }
+        }
     }
 
     override init(frame: NSRect) {
@@ -108,7 +114,7 @@ final class CartGridView: NSView, NSDraggingSource {
         let rebuilt = grid != self.grid || tiles.count != grid.rows * grid.columns
         if rebuilt {
             self.grid = grid
-            tiles.forEach { $0.removeFromSuperview() }
+            for tile in tiles { tile.removeFromSuperview() }
             tiles = (0..<(grid.rows * grid.columns)).map { i in
                 let tile = CartTileView(position: CartPosition(row: i / grid.columns + 1, column: i % grid.columns + 1))
                 tile.grid = self
@@ -201,7 +207,7 @@ final class CartGridView: NSView, NSDraggingSource {
 
     // MARK: Drops
 
-    private enum Dropped {
+    enum Dropped {
         case cue(ModelID)
         case kind(NewCueKind)
         case files([URL])
@@ -220,17 +226,33 @@ final class CartGridView: NSView, NSDraggingSource {
     /// The tile a drop at the dragging point would go to: an empty one, and for a cue one of this cart's.
     /// An occupied tile takes nothing (no swap, no file replaced).
     private func target(_ info: NSDraggingInfo) -> (CartPosition, Dropped)? {
-        guard !isLocked, let what = dropped(info) else { return nil }
-        let point = convert(info.draggingLocation, from: nil)
-        guard let at = position(at: point), let tile = tile(at: at), tile.content.id == nil else { return nil }
-        switch what {
-        case .cue(let id):
-            guard tiles.contains(where: { $0.content.id == id }) else { return nil }
-        case .files(let urls):
-            guard CueEditor.mediaFiles(urls) != nil else { return nil }
-        case .kind: break
-        }
+        guard let what = dropped(info), let at = position(at: convert(info.draggingLocation, from: nil)),
+            accepts(what, at: at)
+        else { return nil }
         return (at, what)
+    }
+
+    /// Whether `what` may be dropped on the tile at `at`: an empty tile of an unlocked cart; a cue only one of
+    /// this cart's, files only when one is media.
+    func accepts(_ what: Dropped, at: CartPosition) -> Bool {
+        guard !isLocked, let tile = tile(at: at), tile.content.id == nil else { return false }
+        switch what {
+        case .cue(let id): return tiles.contains { $0.content.id == id }
+        case .files(let urls): return !CueEditor.mediaExtensionFiles(urls).isEmpty
+        case .kind: return true
+        }
+    }
+
+    /// Drops `what` on the tile at `at` when it is taken there, as a drag released over it does.
+    @discardableResult
+    func drop(_ what: Dropped, at: CartPosition) -> Bool {
+        guard accepts(what, at: at) else { return false }
+        switch what {
+        case .cue(let id): onMoveCue?(id, at)
+        case .kind(let kind): onDropKind?(kind, at)
+        case .files(let urls): onDropFiles?(urls, at)
+        }
+        return true
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
@@ -252,12 +274,7 @@ final class CartGridView: NSView, NSDraggingSource {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         defer { dropTile = nil }
         guard let (at, what) = target(sender) else { return false }
-        switch what {
-        case .cue(let id): onMoveCue?(id, at)
-        case .kind(let kind): onDropKind?(kind, at)
-        case .files(let urls): onDropFiles?(urls, at)
-        }
-        return true
+        return drop(what, at: at)
     }
 
     override func draw(_ dirtyRect: NSRect) {
