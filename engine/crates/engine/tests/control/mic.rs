@@ -123,7 +123,7 @@ pub(crate) struct Rig {
     devices: BTreeMap<String, u16>,
     /// Per device: how many parts per million its clock runs faster than the output's
     /// (slower when negative), and the frames of each of its callbacks (the block if none).
-    clock: BTreeMap<String, (i64, usize)>,
+    pub(crate) clock: BTreeMap<String, (i64, usize)>,
     /// Input frames each device's clock owes but has not delivered yet (less than a callback).
     due: BTreeMap<String, f64>,
     /// Frames each device has delivered.

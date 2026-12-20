@@ -11,7 +11,9 @@
 //! a time); from then on the clock runs on the audio clock between readings, each reading
 //! pulling it gently towards itself, so the time read between frames is smooth. A reading
 //! more than a frame and a half off the clock is not followed; [`JUMP_FRAMES`] consecutive such
-//! readings are a jump. No reading that agrees for [`LOSS_FRAMES`] frames is a dropout.
+//! readings are a jump. No reading that agrees for [`LOSS_FRAMES`] frames of what the source
+//! has delivered is a dropout, and neither for that and [`STALL_SECONDS`] more of the audio
+//! clock (a source that stopped delivering at all).
 //!
 //! **A pass.** From the lock until the code stops, each cue's trigger is taken once (as the
 //! list stood at the lock: a trigger set while code runs counts from the next start, manual
@@ -41,6 +43,9 @@ pub const MTC_LOCK_FRAMES: u32 = 2;
 pub const JUMP_FRAMES: u32 = 2;
 /// Frames without a reading that agrees that are a dropout.
 pub const LOSS_FRAMES: f64 = 3.0;
+/// How far behind the audio clock a source's delivery may run before its silence is a dropout
+/// whatever it delivered: more than an input's largest callback twice over.
+pub const STALL_SECONDS: f64 = 0.25;
 /// A paused cue is resumed when the code returns within this many frames of where it stood.
 pub const RESUME_FRAMES: f64 = 2.0;
 /// How far a reading may be from the clock and still agree, frames.
@@ -202,16 +207,20 @@ impl TimecodeFollower {
             .is_some_and(|(n, df)| TimecodeFormat::of_stream(n, df) != Some(format))
     }
 
-    /// Takes `readings` (oldest first) and works out what the list does at `now`.
+    /// Takes `readings` (oldest first) and works out what the list does at `now`. `heard`: the
+    /// audio clock's sample up to which the source has delivered what it carries (an input
+    /// comes a callback at a time; `now` for MIDI), so a frame still on its way is no dropout.
     pub fn step(
         &mut self,
         list: &CueList,
         readings: &[TimecodeReading],
         now: SampleTime,
+        heard: SampleTime,
         sample_rate: u32,
         cues: &impl FollowCues,
     ) -> Vec<FollowAction> {
         let sync = &list.timecode;
+        let mut members = Members::of(list);
         let mut out = Vec::new();
         let mut jumped = false;
         for r in readings {
@@ -245,7 +254,7 @@ impl TimecodeFollower {
                         .any(|&(f, c)| c == *cue && f64::from(f) <= p)
                 });
             } else {
-                on_start(pass, sync, p, fps, list, cues, &mut out);
+                on_start(pass, sync, p, fps, &mut members, cues, &mut out);
             }
             pass.reached = p;
         }
@@ -256,14 +265,17 @@ impl TimecodeFollower {
             .filter(|&(f, cue)| f > pass.reached - 1e-9 && !pass.fired.contains(&cue))
             .collect();
         for (f, cue) in due {
-            if in_list(list, cue) {
+            if members.has(cue) {
                 fire(pass, cue, (p - f) / fps, &mut out);
             }
         }
         pass.reached = pass.reached.max(p);
         // A dropout: freewheel, then the on-stop choice.
         let frame_samples = f64::from(sample_rate.max(1)) / fps;
-        let lost = now as f64 - agreed as f64 > LOSS_FRAMES * frame_samples;
+        let gap = LOSS_FRAMES * frame_samples;
+        let stall = STALL_SECONDS * f64::from(sample_rate.max(1));
+        let since = |t: SampleTime| t as f64 - agreed as f64;
+        let lost = since(heard.min(now)) > gap || since(now) > gap + stall;
         if !lost {
             pass.freewheel = None;
             return out;
@@ -383,6 +395,7 @@ impl TimecodeFollower {
         out: &mut Vec<FollowAction>,
     ) {
         let fps = self.fps(sample_rate);
+        let mut members = Members::of(list);
         let Some(p) = (match &self.clock {
             Clock::Running {
                 frame,
@@ -406,7 +419,7 @@ impl TimecodeFollower {
             ..Pass::default()
         };
         for (cue, stood) in std::mem::take(&mut self.paused) {
-            if !cues.paused(cue) || !in_list(list, cue) {
+            if !cues.paused(cue) || !members.has(cue) {
                 continue;
             }
             let (code, clock) = stood;
@@ -418,7 +431,7 @@ impl TimecodeFollower {
                 out.push(FollowAction::Stop { cue });
             }
         }
-        on_start(&mut pass, &list.timecode, p, fps, list, cues, out);
+        on_start(&mut pass, &list.timecode, p, fps, &mut members, cues, out);
         self.pass = Some(pass);
     }
 
@@ -465,8 +478,24 @@ impl TimecodeFollower {
     }
 }
 
-fn in_list(list: &CueList, cue: CueId) -> bool {
-    crate::tree::descendants(&list.cues).any(|c| c.id == cue)
+/// Which cues are in the list now (one moved out or removed since the lock is not started),
+/// found once per step and only when a cue is to start.
+struct Members<'a> {
+    list: &'a CueList,
+    ids: Option<BTreeSet<CueId>>,
+}
+
+impl<'a> Members<'a> {
+    fn of(list: &'a CueList) -> Self {
+        Self { list, ids: None }
+    }
+
+    fn has(&mut self, cue: CueId) -> bool {
+        let list = self.list;
+        self.ids
+            .get_or_insert_with(|| crate::tree::descendants(&list.cues).map(|c| c.id).collect())
+            .contains(&cue)
+    }
 }
 
 fn fire(pass: &mut Pass, cue: CueId, offset: f64, out: &mut Vec<FollowAction>) {
@@ -485,7 +514,7 @@ fn on_start(
     sync: &TimecodeSync,
     p: f64,
     fps: f64,
-    list: &CueList,
+    members: &mut Members<'_>,
     cues: &impl FollowCues,
     out: &mut Vec<FollowAction>,
 ) {
@@ -511,7 +540,7 @@ fn on_start(
             Some(from) if f >= from && f < p => true,
             Some(from) => f >= p || cues.span(cue).is_none_or(|s| f + s * fps > from),
         };
-        if reaches && in_list(list, cue) {
+        if reaches && members.has(cue) {
             fire(pass, cue, (p - f) / fps, out);
         }
     }

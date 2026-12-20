@@ -685,7 +685,7 @@ fn run(
             stream: Some((30, false)),
             jump: false,
         };
-        for a in fol.step(list, &[r], at, SR, cues) {
+        for a in fol.step(list, &[r], at, at, SR, cues) {
             out.push((k, a));
         }
     }
@@ -698,7 +698,7 @@ fn quiet(
     cues: &Cues,
     at: SampleTime,
 ) -> Vec<FollowAction> {
-    fol.step(list, &[], at, SR, cues)
+    fol.step(list, &[], at, at, SR, cues)
 }
 
 #[test]
@@ -823,7 +823,7 @@ fn timecode_jumps_and_runs_backward() {
             stream: Some((30, false)),
             jump: false,
         };
-        let out = fol.step(&list, &[r], *at, SR, &cues);
+        let out = fol.step(&list, &[r], *at, *at, SR, &cues);
         *at += SPF as u64;
         out
     };
@@ -1032,7 +1032,10 @@ fn noisy_readings_never_lock_and_a_reset_forgets_everything() {
             stream: None,
             jump: k % 7 == 0,
         };
-        assert!(fol.step(&list, &[r], k * 1600, SR, &cues).is_empty());
+        assert!(
+            fol.step(&list, &[r], k * 1600, k * 1600, SR, &cues)
+                .is_empty()
+        );
         assert_eq!(fol.state(), FollowState::Waiting);
     }
     run(
@@ -1149,7 +1152,7 @@ fn an_mtc_full_frame_moves_a_running_clock_at_once() {
         stream: Some((30, false)),
         jump: true,
     };
-    let got = fol.step(&list, &[r], at, SR, &cues);
+    let got = fol.step(&list, &[r], at, at, SR, &cues);
     assert_eq!(
         got,
         vec![
@@ -1163,4 +1166,53 @@ fn an_mtc_full_frame_moves_a_running_clock_at_once() {
             },
         ]
     );
+}
+
+/// An input delivers its code a callback at a time: the last frame it gave may be a callback
+/// old without the code having stopped. Only a source silent for the loss time of what it
+/// delivered, or one that has delivered nothing for the stall time on top, is a dropout.
+#[test]
+fn code_still_on_its_way_is_no_dropout_and_a_stalled_source_is() {
+    let mut list = three();
+    list.timecode.freewheel = 0.0;
+    let mut cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let origin = f30("0:59:59:00");
+    let spf = SPF as u64;
+    let reading = |k: u64| TimecodeReading {
+        frame: origin + k as u32,
+        at: k * spf,
+        frame_samples: SPF,
+        stream: Some((30, false)),
+        jump: false,
+    };
+    for k in 0..40 {
+        for a in fol.step(&list, &[reading(k)], k * spf, k * spf, SR, &cues) {
+            if let FollowAction::Start { cue, .. } = a {
+                cues.active.insert(cue);
+            }
+        }
+    }
+    assert!(cues.active.contains(&cue_id(1)));
+    // The input's last callback carried frame 39; 4 frames of the clock later it has delivered
+    // no more yet: still running.
+    let last = 39 * spf;
+    let out = fol.step(&list, &[], last + 4 * spf, last + spf, SR, &cues);
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(fol.state(), FollowState::Running);
+    // It delivered 4 frames of silence: a dropout, and with no freewheel the on-stop at once.
+    let out = fol.step(&list, &[], last + 5 * spf, last + 4 * spf, SR, &cues);
+    assert_eq!(out, vec![FollowAction::Pause { cue: cue_id(1) }]);
+
+    // A source that stopped delivering at all is a dropout once the stall time has passed.
+    let mut fol = TimecodeFollower::new(false);
+    for k in 0..10 {
+        fol.step(&list, &[reading(k)], k * spf, k * spf, SR, &cues);
+    }
+    let stuck = 9 * spf;
+    let stall = (STALL_SECONDS * f64::from(SR)) as u64;
+    fol.step(&list, &[], stuck + 3 * spf + stall - spf, stuck, SR, &cues);
+    assert_eq!(fol.state(), FollowState::Running);
+    fol.step(&list, &[], stuck + 3 * spf + stall + spf, stuck, SR, &cues);
+    assert_eq!(fol.state(), FollowState::Waiting);
 }

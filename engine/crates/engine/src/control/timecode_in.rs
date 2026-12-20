@@ -106,6 +106,8 @@ struct LtcIn {
     /// Since which input sample it has carried sound without reading a frame.
     sound_since: Option<u64>,
     backwards: u64,
+    /// The audio clock's sample up to which the input has delivered.
+    heard: SampleTime,
 }
 
 impl LtcIn {
@@ -121,6 +123,7 @@ impl LtcIn {
             rate: rate.max(1),
             sound_since: None,
             backwards: 0,
+            heard: 0,
         }
     }
 
@@ -147,6 +150,7 @@ impl LtcIn {
             _ => candidate,
         };
         self.anchor = Some((anchor, self.fed));
+        self.heard = (anchor + self.fed as f64 * self.ratio).clamp(0.0, now as f64) as SampleTime;
         for f in &frames {
             if out.len() >= MAX_PENDING {
                 break;
@@ -385,7 +389,10 @@ impl DocCx<'_> {
             engine: doc.model.engine(),
         };
         let readings = std::mem::take(&mut follow.pending);
-        let actions = follow.follower.step(cue_list, &readings, now, rate, &look);
+        // An input delivers a callback at a time: a frame still on its way is no dropout. With no
+        // stream (its device gone) the code is not coming.
+        let heard = follow.ltc.as_ref().map_or(now, |l| l.heard);
+        let actions = (follow.follower).step(cue_list, &readings, now, heard, rate, &look);
         let format = follow.source.format();
         let state = follow.follower.state();
         let frame = follow.follower.position(now).map(|p| p.max(0.0) as u32);

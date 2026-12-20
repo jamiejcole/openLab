@@ -432,6 +432,37 @@ fn a_damaged_ltc_stream_never_starts_a_cue_and_says_why() {
     }
 }
 
+/// An input that delivers in big callbacks, its clock off the outputs' both ways, is followed
+/// without a dropout even with no freewheel, and its cues keep the code's spacing.
+#[test]
+fn an_input_with_big_callbacks_and_its_own_clock_is_followed_without_a_dropout() {
+    let rate = TimecodeRate::Fps30Nd;
+    for ppm in [150, -150] {
+        let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+        sync.freewheel = 0.0;
+        let mut r = ltc_rig(three(), sync, ltc(rate, "0:59:58:00", 7.0));
+        r.clock.insert(DEVICE.to_owned(), (ppm, 4096));
+        run_secs(&mut r, 6.5);
+        assert_eq!(fired(&r), vec![id(1), id(2), id(3)], "{ppm}");
+        let out = r.take_out();
+        assert!(
+            !statuses(&out)
+                .iter()
+                .skip_while(|s| s.state != TimecodeInputState::Running)
+                .any(|s| s.state != TimecodeInputState::Running),
+            "{ppm}: no dropout"
+        );
+        for n in 1..=3 {
+            assert_eq!(r.state(n), CueState::Running, "{ppm}: cue {n}");
+        }
+        let e = elapsed(&out, &[1, 2, 3]);
+        // A callback is 85 ms: the frames in one are dated by where they lie in it.
+        for (a, b) in [(e[0], e[1]), (e[1], e[2])] {
+            assert!(((a - b) - 2.0).abs() < 0.002, "{ppm}: {a} and {b}");
+        }
+    }
+}
+
 /// Input device lost while locked: the list freewheels and its on-stop choice applies; it says
 /// its source is missing; once the device is back and code plays, it follows again.
 #[test]
