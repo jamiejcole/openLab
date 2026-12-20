@@ -171,6 +171,7 @@ impl LtcIn {
                 frame_samples: samples,
                 stream: Some((nominal, f.drop_frame)),
                 jump: false,
+                ahead: 1,
             });
         }
         let backwards = self.tap.reader().backwards_words();
@@ -273,6 +274,7 @@ impl Follow {
             frame_samples: f64::from(rate) / fps,
             stream: Some((f.nominal, f.drop_frame)),
             jump: f.full,
+            ahead: f.ahead,
         });
     }
 }
