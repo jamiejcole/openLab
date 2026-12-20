@@ -357,6 +357,30 @@ mod tests {
         }
     }
 
+    /// An LTC tap reads what a plain tap carried, a ring's worth at a time, stops at `max`
+    /// (leaving the rest for the next read), and a non-finite sample does not make its peak.
+    #[test]
+    fn a_tap_reads_its_ring_in_bounded_steps_and_skips_non_finite_in_the_peak() {
+        let rate = TimecodeRate::Fps30Nd;
+        let mut x = wave(rate, 1000, 30, 48_000);
+        x[10] = f32::NAN;
+        x[11] = f32::INFINITY;
+        let (mut prod, cons) = rtrb::RingBuffer::<f32>::new(x.len());
+        for v in &x {
+            prod.push(*v).unwrap();
+        }
+        let mut tap = LtcTap::new(cons, 48_000);
+        let mut got = Vec::new();
+        let (taken, peak) = tap.read(5000, |f| got.push(f));
+        // It reads whole chunks of its buffer, so it may pass `max` by less than one.
+        assert!((5000..5000 + 4096).contains(&taken), "{taken}");
+        assert!(peak.is_finite() && peak > 0.1 && peak <= 1.0, "{peak}");
+        let (rest, _) = tap.read(usize::MAX, |f| got.push(f));
+        assert_eq!(taken + rest, x.len());
+        assert!(got.len() >= 28, "{}", got.len());
+        assert_eq!(tap.read(usize::MAX, |_| {}), (0, 0.0));
+    }
+
     #[test]
     fn code_played_backwards_reads_no_frame_and_is_counted() {
         let rate = TimecodeRate::Fps25;
