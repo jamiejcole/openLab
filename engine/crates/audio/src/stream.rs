@@ -209,6 +209,9 @@ struct Status {
     primed: bool,
     finished: bool,
     error: Option<MediaError>,
+    /// After `error`: the worker has let go of the ring, so a voice reading it ends once the
+    /// ring is empty (until then it waits for more, as on a slow disk).
+    released: bool,
     written: u64,
     /// Devamp cuts made: the loop's stale frames are cut off and the continuation is queued.
     cuts: u64,
@@ -364,22 +367,40 @@ impl StreamHandle {
     /// devamp cut the ring also holds the stale loop frames the voice skips, so the count of
     /// frames written runs ahead of the voice by those: a driver that renders faster than real
     /// time waits with this, not [`Self::wait_written`].
+    /// A failed stream's error is returned once its worker has let go of the ring: the voice
+    /// ends only then, and a render before it would play that wait as an underrun.
     pub fn wait_fed(&self, frames: u64, timeout: Duration) -> Result<bool, MediaError> {
         let frames = i64::try_from(frames).unwrap_or(i64::MAX);
-        self.wait(timeout, |s| {
-            i64::try_from(s.written).unwrap_or(i64::MAX) >= frames.saturating_add(s.offset)
-                || (s.finished && s.end.is_none())
-        })
+        self.wait_failed(
+            timeout,
+            |s| {
+                i64::try_from(s.written).unwrap_or(i64::MAX) >= frames.saturating_add(s.offset)
+                    || (s.finished && s.end.is_none())
+            },
+            |s| s.released,
+        )
     }
 
     fn wait(&self, timeout: Duration, done: impl Fn(&Status) -> bool) -> Result<bool, MediaError> {
+        self.wait_failed(timeout, done, |_| true)
+    }
+
+    /// As [`Self::wait`], a failure returned only once `failed` holds too (`Ok(false)` at the
+    /// timeout before it does).
+    fn wait_failed(
+        &self,
+        timeout: Duration,
+        done: impl Fn(&Status) -> bool,
+        failed: impl Fn(&Status) -> bool,
+    ) -> Result<bool, MediaError> {
         let deadline = Instant::now() + timeout;
         let mut s = self.shared.lock();
         loop {
             if let Some(e) = &s.error {
-                return Err(e.clone());
-            }
-            if done(&s) {
+                if failed(&s) {
+                    return Err(e.clone());
+                }
+            } else if done(&s) {
                 return Ok(true);
             }
             let now = Instant::now();
@@ -1127,6 +1148,7 @@ fn run_worker(rx: Receiver<Msg>, #[cfg(any(test, feature = "test-support"))] aft
                     #[cfg(any(test, feature = "test-support"))]
                     after_failure();
                     drop(tasks.swap_remove(i));
+                    shared.update(|s| s.released = true);
                 }
             }
         }

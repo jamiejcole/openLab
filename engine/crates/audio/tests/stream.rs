@@ -1016,6 +1016,48 @@ fn play_until_failure(media: Media, info: MediaInfo, device_rate: u32) -> MediaE
     failed
 }
 
+/// Held by a test; a worker that has published a failure waits on it before it lets go of the
+/// stream's ring.
+static FAILED_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn hold_failed() -> std::sync::MutexGuard<'static, ()> {
+    FAILED_HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A driver that renders faster than real time is told a failed stream is fed (its error) only
+/// once the worker has let go of the ring, when its voice can end: before, the voice waits for
+/// more, and a render then plays that wait as an underrun, the cue breaking late.
+#[test]
+fn a_failed_stream_reads_as_fed_only_once_its_worker_lets_go_of_the_ring() {
+    let held = hold_failed();
+    let mut c = StreamerConfig::new(SR);
+    c.buffer_ms = 100;
+    c.after_failure = || drop(hold_failed());
+    let mut d = DiskStreamer::new(c).unwrap();
+    let bytes = wav(&markers(20_000), 1, SR, Pcm::F32);
+    let info = probe(&temp_file("held-failure.wav", &bytes)).unwrap().info;
+    let reader = FailingReader::new(bytes, 44 + 1_000 * 4, Failure::Error);
+    let p = d
+        .prepare(StreamRequest {
+            media: Media::Reader(Box::new(reader), Some("wav".into())),
+            info,
+            seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
+            slices: plan(0..20_000, &[], &[], 0).unwrap(),
+        })
+        .unwrap();
+    let h = p.handle;
+    spin::spin_until("the stream's failure", || h.error().is_some());
+    assert_eq!(d.open_streams(), 1, "the worker still holds the ring");
+    assert_eq!(h.wait_fed(u64::MAX, Duration::from_millis(20)), Ok(false));
+    drop(held);
+    let failed = h.wait_fed(u64::MAX, FAILSAFE);
+    assert!(matches!(failed, Err(MediaError::Io(_))), "{failed:?}");
+    assert_eq!(d.open_streams(), 0, "let go of before it reads as fed");
+}
+
 #[test]
 fn read_error_mid_stream_ends_the_voice() {
     let frames = 200_000;
