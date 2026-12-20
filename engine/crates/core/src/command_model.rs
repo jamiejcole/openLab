@@ -23,13 +23,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, CommandError, Inverse, Position};
 use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
+use crate::mic::{InputDevice, InputPatch, MAX_INPUT_PATCHES, input_device_problem};
 use crate::midi::{MAX_MIDI_PATCHES, MidiPatch, midi_device_problem};
 use crate::model::{
     CueId, CueListId, DeviceOutputLevel, NetworkPatch, NetworkPatchId, NetworkProtocol,
     OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RowSize, StageId, TransportHotkeys,
     Workspace, WorkspaceSettings, hotkey_field, is_reserved_key,
 };
-use crate::model::{MidiPatchId, RegionId, RouteId};
+use crate::model::{InputPatchId, MidiPatchId, RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
 use crate::validate::{
     host_problem, interface_problem, name_problem, patch_problems, settings_problems, visit,
@@ -1110,8 +1111,10 @@ fn remove_patch(
     let at = patch_index(ws, id)?;
     if !even_if_used
         && let Some(cue) = first_cue(ws, |k| {
-            matches!(k, CueKind::Audio { .. } | CueKind::Video { .. })
-                && k.sound_patch() == Some(id)
+            matches!(
+                k,
+                CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Mic { .. }
+            ) && k.sound_patch() == Some(id)
         })
     {
         return Err(CommandError::PatchInUse { patch: id, cue });
@@ -1458,6 +1461,126 @@ fn midi_index(ws: &Workspace, id: MidiPatchId) -> Result<usize, CommandError> {
         .iter()
         .position(|p| p.id == id)
         .ok_or(CommandError::MidiPatchNotFound(id))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Audio input patches
+
+/// One editable property of an audio input patch (CT-02).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InputPatchProperty {
+    Name {
+        value: String,
+    },
+    /// The input device it reads.
+    Device {
+        value: InputDevice,
+    },
+}
+
+impl InputPatchProperty {
+    fn current(&self, patch: &InputPatch) -> Self {
+        match self {
+            Self::Name { .. } => Self::Name {
+                value: patch.name.clone(),
+            },
+            Self::Device { .. } => Self::Device {
+                value: patch.device.clone(),
+            },
+        }
+    }
+
+    fn write(&self, patch: &mut InputPatch) {
+        match self {
+            Self::Name { value } => patch.name.clone_from(value),
+            Self::Device { value } => patch.device.clone_from(value),
+        }
+    }
+
+    fn check(&self) -> Result<(), CommandError> {
+        match self {
+            Self::Name { value } => check_name(value),
+            Self::Device { value } => check_input_device(value),
+        }
+    }
+}
+
+fn check_input_device(device: &InputDevice) -> Result<(), CommandError> {
+    input_device_problem(device).map_or(Ok(()), |why| Err(CommandError::InvalidValue(why)))
+}
+
+fn add_input_patch(
+    ws: &mut Workspace,
+    index: usize,
+    patch: &InputPatch,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    if ws.input_patches.iter().any(|p| p.id == patch.id) {
+        return Err(CommandError::DuplicateInputPatchId(patch.id));
+    }
+    check_index(index, ws.input_patches.len(), true)?;
+    if !restoring {
+        if ws.input_patches.len() >= MAX_INPUT_PATCHES {
+            return Err(CommandError::InvalidValue(
+                "a workspace has at most 256 input patches",
+            ));
+        }
+        check_name(&patch.name)?;
+        check_input_device(&patch.device)?;
+    }
+    ws.input_patches.insert(index, patch.clone());
+    Ok(Command::RemoveInputPatch {
+        id: patch.id,
+        even_if_used: true,
+    })
+}
+
+fn remove_input_patch(
+    ws: &mut Workspace,
+    id: InputPatchId,
+    even_if_used: bool,
+) -> Result<Inverse, CommandError> {
+    let at = input_index(ws, id)?;
+    if !even_if_used
+        && let Some(cue) = first_cue(
+            ws,
+            |k| matches!(k, CueKind::Mic { input_patch: Some(p), .. } if *p == id),
+        )
+    {
+        return Err(CommandError::InputPatchInUse { patch: id, cue });
+    }
+    let patch = ws.input_patches.remove(at);
+    Ok(Command::AddInputPatch { index: at, patch })
+}
+
+fn set_input_patch_property(
+    ws: &mut Workspace,
+    id: InputPatchId,
+    property: &InputPatchProperty,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    let patch = ws
+        .input_patches
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or(CommandError::InputPatchNotFound(id))?;
+    let old = property.current(patch);
+    if old == *property {
+        return Ok(no_change());
+    }
+    if !restoring {
+        property.check()?;
+    }
+    property.write(patch);
+    Ok(Command::SetInputPatchProperty { id, property: old })
+}
+
+fn input_index(ws: &Workspace, id: InputPatchId) -> Result<usize, CommandError> {
+    ws.input_patches
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or(CommandError::InputPatchNotFound(id))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2156,6 +2279,24 @@ pub(crate) fn apply_model(
         Command::SetMidiPatchProperty { id, property } => {
             set_midi_patch_property(ws, *id, property, restoring)
         }
+        Command::AddInputPatch { index, patch } => add_input_patch(ws, *index, patch, restoring),
+        Command::RemoveInputPatch { id, even_if_used } => {
+            remove_input_patch(ws, *id, *even_if_used)
+        }
+        Command::MoveInputPatch { id, index } => input_index(ws, *id).and_then(|from| {
+            let moved = reposition(&mut ws.input_patches, from, *index)?;
+            Ok(if moved {
+                Command::MoveInputPatch {
+                    id: *id,
+                    index: from,
+                }
+            } else {
+                no_change()
+            })
+        }),
+        Command::SetInputPatchProperty { id, property } => {
+            set_input_patch_property(ws, *id, property, restoring)
+        }
         Command::AddStage { index, stage } => add_stage(ws, *index, stage, restoring),
         Command::RemoveStage { id } => remove_stage(ws, *id),
         Command::MoveStage { id, index } => stage_index(ws, *id).and_then(|from| {
@@ -2289,6 +2430,11 @@ impl Command {
             Self::SetMidiPatchProperty { id, property } => {
                 (9, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
+            Self::SetInputPatchProperty { id, property } => (
+                10,
+                id.0,
+                hash(&|h| std::mem::discriminant(property).hash(h)),
+            ),
             Self::RenameCueList { id, .. } => (4, id.0, 0),
             Self::SetCueListNumber { id, .. } => (4, id.0, 1),
             Self::SetStageProperty { id, property } => {
@@ -2330,6 +2476,11 @@ impl Command {
                 Self::SetMidiPatchProperty { id: b, property: q },
             ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
             (Self::MoveMidiPatch { id: a, .. }, Self::MoveMidiPatch { id: b, .. }) => a == b,
+            (
+                Self::SetInputPatchProperty { id: a, property: p },
+                Self::SetInputPatchProperty { id: b, property: q },
+            ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
+            (Self::MoveInputPatch { id: a, .. }, Self::MoveInputPatch { id: b, .. }) => a == b,
             (
                 Self::SetStageProperty { id: a, property: p },
                 Self::SetStageProperty { id: b, property: q },

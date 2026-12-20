@@ -1041,6 +1041,11 @@ pub enum Upsert {
         index: u64,
         patch: crate::midi::MidiPatch,
     },
+    /// An audio input patch (CT-02).
+    InputPatch {
+        index: u64,
+        patch: crate::mic::InputPatch,
+    },
     /// A video stage (VID-01), with its regions.
     Stage {
         index: u64,
@@ -1067,6 +1072,7 @@ pub enum Delete {
     Patch { id: PatchId },
     NetworkPatch { id: NetworkPatchId },
     MidiPatch { id: crate::model::MidiPatchId },
+    InputPatch { id: crate::model::InputPatchId },
     Stage { id: crate::StageId },
     Route { id: crate::RouteId },
 }

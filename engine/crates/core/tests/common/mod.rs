@@ -101,6 +101,54 @@ pub fn audio() -> CueKind {
     }
 }
 
+pub fn input_id(n: u128) -> InputPatchId {
+    InputPatchId(Uuid::from_u128(n))
+}
+
+/// A Mic cue on input patch 1's channels 1 and 2, through output patch 1, until stopped.
+pub fn mic() -> CueKind {
+    CueKind::Mic {
+        input_patch: Some(input_id(1)),
+        channels: 2,
+        first_channel: 1,
+        patch: Some(patch_id(1)),
+        duration: 0.0,
+        levels: Box::new(CueLevels {
+            master_db: 0.0,
+            outputs: vec![out(0.0), out(0.0)],
+            crosspoints: vec![
+                Crosspoint {
+                    input: 0,
+                    output: 0,
+                    db: 0.0,
+                    mute: false,
+                },
+                Crosspoint {
+                    input: 1,
+                    output: 1,
+                    db: 0.0,
+                    mute: false,
+                },
+            ],
+            gangs: vec![],
+            input_db: vec![],
+            trim_db: 0.0,
+            output_trim_db: vec![],
+        }),
+    }
+}
+
+/// Input patch 1, "Band", on the input device "USB Interface".
+pub fn input_patch() -> InputPatch {
+    InputPatch {
+        id: input_id(1),
+        name: "Band".into(),
+        device: InputDevice::Named {
+            name: "USB Interface".into(),
+        },
+    }
+}
+
 pub fn stage_id(n: u128) -> StageId {
     StageId(Uuid::from_u128(n))
 }
@@ -195,6 +243,7 @@ pub fn group(children: Vec<Cue>) -> CueKind {
 pub fn workspace(cues: Vec<Cue>) -> Workspace {
     Workspace {
         midi_patches: Vec::new(),
+        input_patches: Vec::new(),
         id: WorkspaceId(Uuid::from_u128(1)),
         name: "Test".into(),
         settings: WorkspaceSettings {

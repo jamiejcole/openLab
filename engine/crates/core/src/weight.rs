@@ -119,6 +119,8 @@ fn cue_room(cue: &Cue) -> usize {
     let (more, texts) = match &cue.kind {
         // A file's reason (unplayable, or its slices) and its patch's device.
         K::Audio { .. } => (0, 2),
+        // Its input patch's device and reason, and its output patch's device.
+        K::Mic { .. } => (0, 3),
         K::Video { .. } => (WEIGHT_PER_VIDEO, 2),
         // Its destination's host and its message.
         K::Network { .. } => (0, 2),

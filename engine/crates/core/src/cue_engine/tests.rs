@@ -47,6 +47,7 @@ fn cue(n: u128, kind: CueKind, pre_wait: f64) -> Cue {
 fn workspace(cues: Vec<Cue>) -> Workspace {
     Workspace {
         midi_patches: Vec::new(),
+        input_patches: Vec::new(),
         id: WorkspaceId(Uuid::from_u128(1)),
         name: String::new(),
         settings: WorkspaceSettings {

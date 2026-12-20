@@ -1882,6 +1882,7 @@ mod tests {
     pub(super) fn memo_workspace(pre_wait: f64) -> Workspace {
         Workspace {
             midi_patches: Vec::new(),
+            input_patches: Vec::new(),
             id: openlab_core::WorkspaceId(uuid_zero()),
             name: String::new(),
             settings: openlab_core::WorkspaceSettings {

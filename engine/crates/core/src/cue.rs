@@ -797,7 +797,7 @@ impl CueKind {
             }
         };
         match self {
-            Self::Audio { .. } | Self::Video { .. } => {
+            Self::Audio { .. } | Self::Video { .. } | Self::Mic { .. } => {
                 if let Some(levels) = self.levels_mut() {
                     levels.each_level_mut(&mut set);
                 }
@@ -1128,6 +1128,21 @@ pub enum CueKind {
         /// `None`: it runs until it is stopped. Never before `start_frame`.
         end_frame: Option<u32>,
     },
+    /// Plays live audio from an input patch through the cue's levels and output patch (CT-02,
+    /// AUD-20; QLab 5 manual pp. 186-188), until it is stopped or its duration ends.
+    Mic {
+        /// `None`: unpatched, and the cue is broken.
+        input_patch: Option<crate::model::InputPatchId>,
+        /// Input channels it takes, 1 to [`MAX_MIC_CHANNELS`](crate::MAX_MIC_CHANNELS).
+        channels: u16,
+        /// The first of them (1-based), 1 to [`MAX_INPUT_CHANNEL`](crate::MAX_INPUT_CHANNEL).
+        first_channel: u16,
+        /// `None`: unpatched, and the cue is broken.
+        patch: Option<PatchId>,
+        /// Seconds, 0 to [`MAX_TIME`]; 0 runs until stopped.
+        duration: f64,
+        levels: Box<CueLevels>,
+    },
     /// Sends a MIDI voice message (a value faded over a duration for a fadeable command), a MIDI
     /// Show Control message or a SysEx message through a MIDI patch (CT-31; QLab 5 manual pp.
     /// 373-375).
@@ -1141,8 +1156,8 @@ pub enum CueKind {
 }
 
 /// The cue types, by the `type` tag they carry in a file (the keys a workspace's cue templates may have).
-pub const CUE_TYPES: [&str; 20] = [
-    "audio", "video", "text", "timecode", "group", "memo", "wait", "fade", "start", "stop",
+pub const CUE_TYPES: [&str; 21] = [
+    "audio", "mic", "video", "text", "timecode", "group", "memo", "wait", "fade", "start", "stop",
     "pause", "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "network", "midi",
 ];
 
@@ -1151,6 +1166,7 @@ impl CueKind {
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Audio { .. } => "audio",
+            Self::Mic { .. } => "mic",
             Self::Video { .. } => "video",
             Self::Text { .. } => "text",
             Self::Timecode { .. } => "timecode",
@@ -1185,7 +1201,7 @@ impl CueKind {
     /// file has an audio track).
     pub fn levels(&self) -> Option<&CueLevels> {
         match self {
-            Self::Audio { levels, .. } => Some(levels),
+            Self::Audio { levels, .. } | Self::Mic { levels, .. } => Some(levels),
             Self::Video { sound, .. } => Some(&sound.levels),
             _ => None,
         }
@@ -1203,18 +1219,19 @@ impl CueKind {
     /// [`Self::levels`], to change.
     pub fn levels_mut(&mut self) -> Option<&mut CueLevels> {
         match self {
-            Self::Audio { levels, .. } => Some(levels),
+            Self::Audio { levels, .. } | Self::Mic { levels, .. } => Some(levels),
             Self::Video { sound, .. } => Some(&mut sound.levels),
             _ => None,
         }
     }
 
     /// The output patch a cue that can sound plays on: an Audio or Timecode cue's, or a Video
-    /// cue's when it has one set.
+    /// or Mic cue's when it has one set.
     pub fn sound_patch(&self) -> Option<PatchId> {
         match self {
             Self::Audio { patch, .. } | Self::Timecode { patch, .. } => Some(*patch),
             Self::Video { sound, .. } => sound.patch,
+            Self::Mic { patch, .. } => *patch,
             _ => None,
         }
     }
@@ -1245,6 +1262,7 @@ impl CueKind {
                 true
             }
             Self::Audio { .. }
+            | Self::Mic { .. }
             | Self::Group { .. }
             | Self::Wait { .. }
             | Self::Memo
@@ -1261,6 +1279,7 @@ impl CueKind {
         !matches!(
             self,
             Self::Audio { .. }
+                | Self::Mic { .. }
                 | Self::Group { .. }
                 | Self::Wait { .. }
                 | Self::Memo
@@ -1321,6 +1340,7 @@ impl CueKind {
             | Self::Disarm { target }
             | Self::Target { target, .. } => *target,
             Self::Audio { .. }
+            | Self::Mic { .. }
             | Self::Group { .. }
             | Self::Wait { .. }
             | Self::Memo

@@ -122,9 +122,10 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         without_fade_shapes(&mut list.cues);
     }
-    // MIDI (patches, controls, triggers and the MIDI cue) is only in the current example.
+    // MIDI (patches, controls, triggers and the MIDI cue) and live input (input patches and
+    // the Mic cue) are only in the current example.
     fn without_midi(cues: &mut Vec<Cue>) {
-        cues.retain(|c| !matches!(c.kind, CueKind::Midi { .. }));
+        cues.retain(|c| !matches!(c.kind, CueKind::Midi { .. } | CueKind::Mic { .. }));
         for cue in cues {
             cue.triggers.midi = Default::default();
             if let CueKind::Group { children, .. } = &mut cue.kind {
@@ -136,6 +137,7 @@ fn example_older() -> Workspace {
         without_midi(&mut list.cues);
     }
     ws.midi_patches.clear();
+    ws.input_patches.clear();
     ws.settings.midi_controls = Default::default();
     ws
 }
@@ -192,6 +194,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Text { .. } => "text",
         CueKind::Timecode { .. } => "timecode",
         CueKind::Midi { .. } => "midi",
+        CueKind::Mic { .. } => "mic",
     }
 }
 
@@ -216,7 +219,7 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
             }
         });
     }
-    assert_eq!(kinds.len(), 20, "{kinds:?}");
+    assert_eq!(kinds.len(), 21, "{kinds:?}");
     modes.sort_by_key(|d| format!("{d:?}"));
     modes.dedup();
     assert_eq!(modes.len(), 5);

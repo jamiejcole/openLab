@@ -230,6 +230,7 @@ impl Mirror {
                 Delete::Patch { .. }
                 | Delete::NetworkPatch { .. }
                 | Delete::MidiPatch { .. }
+                | Delete::InputPatch { .. }
                 | Delete::Stage { .. }
                 | Delete::Route { .. } => {}
             }
@@ -241,6 +242,7 @@ impl Mirror {
                 Upsert::Patch { .. }
                 | Upsert::NetworkPatch { .. }
                 | Upsert::MidiPatch { .. }
+                | Upsert::InputPatch { .. }
                 | Upsert::Stage { .. }
                 | Upsert::Route { .. }
                 | Upsert::Settings { .. } => {}
@@ -544,6 +546,8 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
         } else {
             0.0
         }),
+        // Its typed duration; none while it runs until stopped.
+        CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
         // A Video cue's: its movie's length or its still's typed duration, as the engine
         // reports it (none while unknown, or for a still shown until stopped).
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
@@ -595,6 +599,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Text { .. } => "Text",
         CueKind::Timecode { .. } => "Timecode",
         CueKind::Midi { .. } => "MIDI",
+        CueKind::Mic { .. } => "Mic",
     }
 }
 
@@ -921,6 +926,7 @@ mod tests {
     fn mirror(cues: u128) -> Mirror {
         let workspace = Workspace {
             midi_patches: Vec::new(),
+            input_patches: Vec::new(),
             id: WorkspaceId(Uuid::from_u128(1)),
             name: "t".into(),
             settings: WorkspaceSettings {

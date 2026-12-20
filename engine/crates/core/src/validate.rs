@@ -162,6 +162,11 @@ pub enum IssueKind {
     /// More than [`MAX_MIDI_PATCHES`](crate::MAX_MIDI_PATCHES) MIDI patches: the rest were removed.
     TooManyMidiPatches,
     /// Error.
+    DuplicateInputPatchId { id: crate::model::InputPatchId },
+    /// More than [`MAX_INPUT_PATCHES`](crate::MAX_INPUT_PATCHES) input patches: the rest were
+    /// removed.
+    TooManyInputPatches,
+    /// Error.
     DuplicateStageId { id: StageId },
     /// The stage's size was outside 1 to [`MAX_STAGE_PIXELS`] a side; it was clamped.
     StageSize { stage: StageId },
@@ -418,6 +423,8 @@ fn subject(field: &str, of_cue: bool) -> (String, bool) {
         "network_patches.interface" => owned("a network destination's network interface"),
         "midi_patches.name" => owned("a MIDI patch's name"),
         "midi_patches.device" => owned("a MIDI patch's device name"),
+        "input_patches.name" => owned("an input patch's name"),
+        "input_patches.device" => owned("an input patch's device name"),
         "stages.name" => owned("a stage's name"),
         "routes.name" => owned("an output route's name"),
         _ => {
@@ -603,6 +610,14 @@ impl ValidationIssue {
                 f,
                 "more than {} MIDI patches, so the rest were removed",
                 crate::MAX_MIDI_PATCHES
+            ),
+            IssueKind::DuplicateInputPatchId { id } => {
+                write!(f, "duplicate input patch id {}", id.0)
+            }
+            IssueKind::TooManyInputPatches => write!(
+                f,
+                "more than {} input patches, so the rest were removed",
+                crate::MAX_INPUT_PATCHES
             ),
             IssueKind::NestingTooDeep => {
                 write!(f, "nested deeper than {MAX_GROUP_DEPTH} levels")
@@ -957,6 +972,13 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     }
     for id in duplicates(workspace.midi_patches.iter().map(|p| p.id)) {
         checker.error(None, IssueKind::DuplicateMidiPatchId { id });
+    }
+    if workspace.input_patches.len() > crate::MAX_INPUT_PATCHES {
+        workspace.input_patches.truncate(crate::MAX_INPUT_PATCHES);
+        checker.warn(None, IssueKind::TooManyInputPatches);
+    }
+    for id in duplicates(workspace.input_patches.iter().map(|p| p.id)) {
+        checker.error(None, IssueKind::DuplicateInputPatchId { id });
     }
     checker.list_numbers(&mut workspace.cue_lists);
     checker.routes(&mut workspace.routes);
@@ -1829,6 +1851,35 @@ impl Checker {
                 self.time_in(id, "load_to_time", load_to_time, -MAX_TIME, MAX_TIME);
             }
             CueKind::Wait { duration } => self.time(id, "duration", duration),
+            // Channels and the first channel within range, with a warning each; its levels as
+            // an Audio cue's.
+            CueKind::Mic {
+                channels,
+                first_channel,
+                patch,
+                duration,
+                levels,
+                ..
+            } => {
+                self.time(id, "duration", duration);
+                if !(1..=crate::MAX_MIC_CHANNELS).contains(channels) {
+                    *channels = (*channels).clamp(1, crate::MAX_MIC_CHANNELS);
+                    self.warn(id, IssueKind::InvalidValue { field: "channels" });
+                }
+                if !(1..=crate::MAX_INPUT_CHANNEL).contains(first_channel) {
+                    *first_channel = (*first_channel).clamp(1, crate::MAX_INPUT_CHANNEL);
+                    self.warn(
+                        id,
+                        IssueKind::InvalidValue {
+                            field: "first_channel",
+                        },
+                    );
+                }
+                let outputs = (*patch)
+                    .and_then(|p| self.patch_outputs.get(&p).copied())
+                    .unwrap_or(MAX_CUE_OUTPUTS as usize);
+                self.cue_levels(id, levels, outputs);
+            }
             CueKind::Video {
                 duration,
                 geometry,
@@ -2297,6 +2348,17 @@ impl Checker {
                 }),
             ),
             (
+                "input_patches.name",
+                bad(workspace.input_patches.iter().map(|p| p.name.as_str())),
+            ),
+            (
+                "input_patches.device",
+                workspace
+                    .input_patches
+                    .iter()
+                    .any(|p| crate::input_device_problem(&p.device).is_some()),
+            ),
+            (
                 "stages.name",
                 bad(workspace.stages.iter().map(|s| s.name.as_str())),
             ),
@@ -2436,6 +2498,11 @@ impl Checker {
                         if let Some(stage) = stage.filter(|s| !stages.contains(s)) {
                             self.warn(id, IssueKind::StageMissing { stage });
                         }
+                    }
+                    CueKind::Mic {
+                        patch: Some(patch), ..
+                    } if !patches.contains(patch) => {
+                        self.warn(id, IssueKind::PatchMissing { patch: *patch });
                     }
                     CueKind::Video { stage, sound, .. } => {
                         if let Some(stage) = stage.filter(|s| !stages.contains(s)) {
@@ -2579,6 +2646,7 @@ pub(crate) fn can_target(source: &CueKind, target: &CueKind) -> bool {
         CueKind::Fade { .. } => matches!(
             target,
             CueKind::Audio { .. }
+                | CueKind::Mic { .. }
                 | CueKind::Video { .. }
                 | CueKind::Text { .. }
                 | CueKind::Group { .. }

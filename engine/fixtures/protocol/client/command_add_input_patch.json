@@ -1,0 +1,16 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "add_input_patch",
+    "index": 0,
+    "patch": {
+      "id": "00000000-0000-0000-0000-000000000061",
+      "name": "Band",
+      "device": {
+        "type": "named",
+        "name": "USB Interface"
+      }
+    }
+  }
+}

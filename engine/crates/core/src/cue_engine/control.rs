@@ -85,6 +85,7 @@ impl CueEngine {
             CueKind::Disarm { .. } => self.set_armed(target, false, cx),
             CueKind::Target { new_target, .. } => self.retarget(cue, target, *new_target, cx),
             CueKind::Audio { .. }
+            | CueKind::Mic { .. }
             | CueKind::Fade { .. }
             | CueKind::Group { .. }
             | CueKind::Wait { .. }

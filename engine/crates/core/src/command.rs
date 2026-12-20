@@ -169,8 +169,9 @@ pub enum CueProperty {
     Args {
         value: Vec<OscArg>,
     },
-    /// Only for Wait and Fade cues: how long the action lasts, in seconds (CUE-02, CT-20, CT-10).
-    /// Finite, from 0 to `MAX_TIME`. A running Wait or Fade takes the new duration from its start.
+    /// For Wait, Fade, Network, MIDI, Timecode and Mic cues: how long the action lasts, in
+    /// seconds (CUE-02, CT-20, CT-10, CT-02). Finite, from 0 to `MAX_TIME`; a Mic cue's 0 runs
+    /// until it is stopped. A running Wait or Fade takes the new duration from its start.
     Duration {
         value: f64,
     },
@@ -328,6 +329,25 @@ pub enum Command {
     SetMidiPatchProperty {
         id: crate::model::MidiPatchId,
         property: crate::command_model::MidiPatchProperty,
+    },
+    /// Adds an audio input patch at `index` (at most `MAX_INPUT_PATCHES`; CT-02).
+    AddInputPatch {
+        index: usize,
+        patch: crate::mic::InputPatch,
+    },
+    /// As [`Command::RemovePatch`], for the Mic cues' input patches.
+    RemoveInputPatch {
+        id: crate::model::InputPatchId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        even_if_used: bool,
+    },
+    MoveInputPatch {
+        id: crate::model::InputPatchId,
+        index: usize,
+    },
+    SetInputPatchProperty {
+        id: crate::model::InputPatchId,
+        property: crate::command_model::InputPatchProperty,
     },
     /// Adds a stage at `index` (0 to the current count; at most `MAX_STAGES`).
     AddStage {
@@ -513,6 +533,15 @@ pub enum CommandError {
     #[error("MIDI patch {patch} is used by cue {cue}")]
     MidiPatchInUse {
         patch: crate::model::MidiPatchId,
+        cue: CueId,
+    },
+    #[error("input patch {0} does not exist")]
+    InputPatchNotFound(crate::model::InputPatchId),
+    #[error("input patch id {0} is already in use")]
+    DuplicateInputPatchId(crate::model::InputPatchId),
+    #[error("input patch {patch} is used by cue {cue}")]
+    InputPatchInUse {
+        patch: crate::model::InputPatchId,
         cue: CueId,
     },
     #[error("cue list id {0} is already in use")]
@@ -919,8 +948,9 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 /// - Targets (and a Target cue's new target) inside the copied set follow to the copies; other
 ///   targets are kept if the cue exists in `workspace` and cleared if not.
 /// - Numbers already used in `workspace` (or earlier in the copy) are cleared.
-/// - An Audio cue's patch or a Network cue's destination missing from `workspace` becomes the
-///   workspace's first one, if it has any. A Network cue with no patch (the nil id) keeps none.
+/// - An Audio cue's patch, a Mic cue's patches or a Network cue's destination missing from
+///   `workspace` becomes the workspace's first one, if it has any. A Network cue with no patch
+///   (the nil id) keeps none, as a Mic or Video cue with none does.
 ///
 /// Fails only if the clipboard is nested deeper than [`MAX_GROUP_DEPTH`].
 pub fn prepare_paste(
@@ -954,6 +984,9 @@ pub fn prepare_paste(
         workspace.network_patches.iter().map(|p| p.id).collect();
     let first_patch = workspace.patches.first().map(|p| p.id);
     let first_network = workspace.network_patches.first().map(|p| p.id);
+    let input_patches: HashSet<crate::model::InputPatchId> =
+        workspace.input_patches.iter().map(|p| p.id).collect();
+    let first_input = workspace.input_patches.first().map(|p| p.id);
 
     walk_mut(&mut cues, &mut |cue| {
         if let Some(number) = &cue.number
@@ -980,6 +1013,19 @@ pub fn prepare_paste(
             CueKind::Audio { patch, .. } if !patches.contains(patch) => {
                 if let Some(first) = first_patch {
                     *patch = first;
+                }
+            }
+            // A Mic cue's "none" stays none, for each of its patches; one this workspace lacks
+            // becomes its first.
+            CueKind::Mic {
+                patch, input_patch, ..
+            } => {
+                if patch.is_some_and(|p| !patches.contains(&p)) && first_patch.is_some() {
+                    *patch = first_patch;
+                }
+                if input_patch.is_some_and(|p| !input_patches.contains(&p)) && first_input.is_some()
+                {
+                    *input_patch = first_input;
                 }
             }
             // A Video cue's "none" stays none; a patch this workspace lacks becomes its first.

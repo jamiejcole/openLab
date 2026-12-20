@@ -203,7 +203,7 @@ impl InputHost {
         self.take_taps();
         let ch = self.channels;
         let frames = data.len() / ch;
-        if data.len() % ch != 0 {
+        if !data.len().is_multiple_of(ch) {
             self.reject_buffer();
         }
         self.device

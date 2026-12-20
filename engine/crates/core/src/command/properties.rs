@@ -114,9 +114,9 @@ impl CueProperty {
                 _ => return None,
             },
             Self::Duration { .. } => match &cue.kind {
-                CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
-                    Self::Duration { value: *duration }
-                }
+                CueKind::Wait { duration }
+                | CueKind::Fade { duration, .. }
+                | CueKind::Mic { duration, .. } => Self::Duration { value: *duration },
                 CueKind::Network { send, .. } => Self::Duration {
                     value: send.duration,
                 },
@@ -200,7 +200,10 @@ impl CueProperty {
                 _ => return false,
             },
             Self::Duration { value } => match &mut cue.kind {
-                CueKind::Wait { duration } | CueKind::Fade { duration, .. } => *duration = *value,
+                // A Mic cue's 0 runs until it is stopped (QLab 5 manual p. 186).
+                CueKind::Wait { duration }
+                | CueKind::Fade { duration, .. }
+                | CueKind::Mic { duration, .. } => *duration = *value,
                 // No fade with a duration is the resend (QLab 5 manual p. 366): nothing else
                 // changes.
                 CueKind::Network { send, .. } => send.duration = *value,

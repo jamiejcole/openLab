@@ -608,6 +608,8 @@ fn reopen(media: &Media) -> Option<Media> {
         Media::Preloaded(p) => Some(Media::Preloaded(Arc::clone(p))),
         Media::Track(t) => Some(Media::Track(t.clone())),
         Media::Timecode(s) => Some(Media::Timecode(*s)),
+        // Another tap on the same input.
+        Media::Live(spec) => Some(Media::Live(spec.clone())),
         Media::Reader(..) => None,
     }
 }

@@ -1,0 +1,9 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "move_input_patch",
+    "id": "00000000-0000-0000-0000-000000000061",
+    "index": 1
+  }
+}

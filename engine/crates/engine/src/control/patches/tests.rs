@@ -72,6 +72,7 @@ fn pid() -> PatchId {
 fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
     Workspace {
         midi_patches: Vec::new(),
+        input_patches: Vec::new(),
         id: WorkspaceId(Uuid::from_u128(1)),
         name: String::new(),
         settings: WorkspaceSettings {
