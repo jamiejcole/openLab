@@ -116,6 +116,13 @@ impl Shared {
 const HEAD: f32 = 44.0;
 const ROW: f32 = 34.0;
 const MARK: f32 = 34.0;
+/// The mark's column, the mark inset in it, and the name column of each table, as the Mac's.
+const MARK_COLUMN: f32 = 42.0;
+const MARK_INSET: f32 = 8.0;
+const LIST_COLUMN: f32 = 260.0;
+const CUE_COLUMN: f32 = 280.0;
+/// A cell's words start this far into its column.
+const CELL_INSET: f32 = 4.0;
 const MARK_SIDE: f32 = 14.0;
 const FLOAT_STRIP: f32 = 24.0;
 /// AppKit's `systemGray`.
@@ -241,7 +248,7 @@ fn contents(
         &look,
         top,
         words::INCOMING,
-        words::COLUMN_LIST,
+        (words::COLUMN_LIST, LIST_COLUMN),
         &incoming,
         words::SHOW_INCOMING,
     ) {
@@ -252,7 +259,7 @@ fn contents(
         &look,
         bottom,
         words::OUTGOING,
-        words::COLUMN_CUE,
+        (words::COLUMN_CUE, CUE_COLUMN),
         &outgoing,
         words::SHOW_OUTGOING,
     ) {
@@ -275,7 +282,7 @@ fn section(
     look: &Look,
     rect: Rect,
     title: &str,
-    column: &str,
+    (column, name_width): (&str, f32),
     lines: &[Line<'_>],
     show_name: &str,
 ) -> bool {
@@ -283,11 +290,11 @@ fn section(
     let painter = ui.painter_at(rect);
     let title_font = FontId::proportional(17.0);
     painter.text(
-        pos2(head.left() + 12.0, head.center().y),
+        pos2(head.left() + 10.0, head.center().y + 2.0),
         Align2::LEFT_CENTER,
         title,
         title_font,
-        look.text,
+        look.label,
     );
     let mut button = ui.new_child(
         egui::UiBuilder::new()
@@ -306,9 +313,9 @@ fn section(
     // The table: its header, then the rows, banded to the section's foot.
     let table = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     let header = Rect::from_min_size(table.min, vec2(table.width(), ctl::HEADER_HEIGHT));
-    let rest = (table.width() - MARK - 2.0 * ctl::CELL_SPACING).max(120.0);
-    let first = (rest * 0.58).round();
-    let columns = ctl::table_columns(table.left(), &[MARK, first, rest - first]);
+    let lead = ctl::TABLE_LEAD + MARK_COLUMN + name_width + 2.0 * ctl::CELL_SPACING;
+    let code = (table.width() - lead).max(60.0);
+    let columns = ctl::table_columns(table.left(), &[MARK_COLUMN, name_width, code]);
     let painter = ui.painter_at(table);
     for (i, (name, col)) in ["", column, words::COLUMN_CODE]
         .iter()
@@ -344,7 +351,7 @@ fn row(ui: &mut Ui, look: &Look, band: Rect, columns: &[(f32, f32)], line: Line<
         return;
     };
     let mark = Rect::from_center_size(
-        pos2((mark_col.0 + mark_col.1) / 2.0, band.center().y),
+        pos2(mark_col.0 + MARK_INSET + MARK / 2.0, band.center().y),
         vec2(MARK_SIDE, MARK_SIDE),
     );
     let (kind, top, under, code, detail, warn) = match line {
@@ -397,6 +404,7 @@ fn two_lines(
     second: &str,
     second_colour: Color32,
 ) {
+    let left = left + CELL_INSET;
     let room = (right - left).max(0.0);
     let top = ctl::truncated(ui, first, Size::Regular, room, look.text);
     let under = ctl::truncated(ui, second, Size::Small, room, second_colour);
