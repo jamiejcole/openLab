@@ -533,7 +533,8 @@ final class MicCueTests: XCTestCase {
         let box = panel.matrix.rect(of: slot)
         let at = panel.matrix.convert(NSPoint(x: box.midX, y: box.midY), to: nil)
         let under = window.contentView?.hitTest(window.contentView?.superview?.convert(at, from: nil) ?? at)
-        XCTAssertTrue(under === panel.matrix, "the box is under the pointer, not \(String(describing: under))", line: line)
+        XCTAssertTrue(
+            under === panel.matrix, "the box is under the pointer, not \(String(describing: under))", line: line)
         let doubleClick = try XCTUnwrap(
             NSEvent.mouseEvent(
                 with: .leftMouseDown, location: at, modifierFlags: [], timestamp: 0,
@@ -752,7 +753,8 @@ final class MicCueTests: XCTestCase {
                     whole.insert(i)
                 }
                 let before = clip.bounds.origin
-                let next = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: before.x, y: before.y + 10), size: clip.bounds.size))
+                let next = clip.constrainBoundsRect(
+                    NSRect(origin: NSPoint(x: before.x, y: before.y + 10), size: clip.bounds.size))
                 if next.origin == before { break }
                 p.scroll.scroll(clip, to: next.origin)
                 p.scroll.reflectScrolledClipView(clip)
