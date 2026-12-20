@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
 use openlab_core::protocol::Request;
-use openlab_core::{CartPosition, Command, CueId, CueListId, Position};
+use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId, Position};
 
 use super::actions::Action;
 use super::questions::Question;
@@ -34,6 +34,8 @@ pub enum Do {
     Edit(Command, Option<String>),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
+    /// A cart's grid size asked for in its Grid Size tab: a refusal is said in that tab.
+    CartGrid(CueListId, CartGrid),
     Transport(Vec<TransportAction>),
     /// Files were dropped on the window.
     Files(Vec<std::path::PathBuf>),
@@ -67,6 +69,14 @@ pub type Then = Box<dyn FnOnce(&mut App, DocKey, Answer)>;
 
 /// What to do with a file or folder chosen for a window.
 pub type PathThen = Box<dyn FnOnce(&mut App, DocKey, std::path::PathBuf)>;
+
+/// A refused grid size of a cart: the cart, the size it kept and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridRefusal {
+    pub list: CueListId,
+    pub grid: Option<CartGrid>,
+    pub text: String,
+}
 
 /// Text being typed in a cell of the list.
 #[derive(Clone, Debug)]
@@ -164,6 +174,11 @@ pub struct Window {
     pub select_when_made: Vec<CueId>,
     /// Where cues were pasted and how many: they are selected once they are there.
     pub select_pasted: Option<(Call, Position, usize)>,
+    /// A cart's grid size asked for and not answered yet, and of which cart.
+    pub grid_asked: Option<(Call, CueListId)>,
+    /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
+    /// next changes or another list is shown there.
+    pub grid_refusal: Option<GridRefusal>,
     /// The clipboard asked for is for Paste Properties.
     pub paste_properties: bool,
     /// The playhead the selection was last brought to.
@@ -235,6 +250,8 @@ impl Window {
             show_list_when_made: None,
             select_when_made: Vec::new(),
             select_pasted: None,
+            grid_asked: None,
+            grid_refusal: None,
             paste_properties: false,
             followed: None,
             playhead_asked: None,
@@ -286,6 +303,22 @@ impl Window {
             self.select(doc, &made);
             chose = true;
         }
+        if let Some((call, list)) = self.grid_asked.take() {
+            match call.take() {
+                None => self.grid_asked = Some((call, list)),
+                Some(Ok(_)) => {}
+                Some(Err(failure)) => {
+                    self.grid_refusal = Some(GridRefusal {
+                        list,
+                        grid: store.list(list).and_then(|l| l.cart),
+                        text: crate::strings::failure(&failure),
+                    });
+                }
+            }
+        }
+        // A refusal goes once the cart's size changes (an accepted size, an undo) or the cart goes.
+        self.grid_refusal
+            .take_if(|r| store.list(r.list).and_then(|l| l.cart) != r.grid);
         if let Some((call, at, count)) = self.select_pasted.take() {
             match call.take() {
                 None => self.select_pasted = Some((call, at, count)),
@@ -373,6 +406,9 @@ impl Window {
 
     /// Shows the list in the inspector, as a list chosen in the sidebar is.
     pub fn inspect_list(&mut self, list: CueListId) {
+        if self.inspected_list() != Some(list) {
+            self.grid_refusal = None;
+        }
         self.inspected_list = Some((list, None));
     }
 
@@ -418,7 +454,9 @@ impl Window {
     /// Opens the editor on a cell, if that cell takes typing.
     pub fn edit_cell(&mut self, doc: &Doc, cue: CueId, field: Field) {
         let Some(c) = doc.store.cue(cue) else { return };
-        if doc.show_mode() || !field.is_typed(&doc.store, c) {
+        // A cart draws no cells: an edit opened there would be unseen.
+        let cart = doc.store.list(self.list).is_some_and(|l| l.is_cart());
+        if doc.show_mode() || cart || !field.is_typed(&doc.store, c) {
             return;
         }
         self.editing = Some(CellEdit {
@@ -453,6 +491,8 @@ pub struct View<'a> {
     /// Whether the engine can be reached through this window.
     pub bound: bool,
     pub recent: &'a [String],
+    /// Cues were copied by this app since it started.
+    pub copied: bool,
     pub now: f64,
 }
 
@@ -512,7 +552,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     // height as the window grows and leaves the list its least height.
     if !show_mode && view.win.layout.inspector && !view.win.inspector.popped {
         let room = ui.available_height();
-        let most = (room - ABOVE_LIST - LIST_LEAST_HEIGHT).max(INSPECTOR_LEAST);
+        let most = (room - ABOVE_LIST - list_least(view)).max(INSPECTOR_LEAST);
         // As the Mac's soft height: what was dragged is what the inspector asks for, a short
         // window squeezes it, and it is that again once there is room. The panel keeps the size
         // it was last drawn at, so a squeezed size is let go of to be asked for again.
@@ -554,7 +594,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
-    if view.win.layout.masthead {
+    if masthead::shown(view) {
         Panel::top("masthead")
             .frame(plain)
             .show_separator_line(false)
@@ -635,6 +675,18 @@ pub const INSPECTOR_LEAST: f32 = 180.0;
 /// sideways scroll bar under it, under the header.
 pub const LIST_LEAST_WIDTH: f32 = 200.0;
 pub const LIST_LEAST_HEIGHT: f32 = 71.0;
+/// The least height the shown list keeps above the inspector: a cart's one whole row of tiles,
+/// a cue list's [`LIST_LEAST_HEIGHT`].
+fn list_least(view: &View<'_>) -> f32 {
+    let store = &view.doc.store;
+    if store.list(view.win.list).is_some_and(|l| l.is_cart()) {
+        let size = store.workspace().settings.cart_tile_size;
+        super::cart::least_height(size).max(LIST_LEAST_HEIGHT)
+    } else {
+        LIST_LEAST_HEIGHT
+    }
+}
+
 /// The cue toolbar's and the find bar's height.
 pub const BAR_HEIGHT: f32 = 36.0;
 /// What stands over the list at the least: the GO area (56 points and its margins), the cue

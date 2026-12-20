@@ -71,6 +71,17 @@ impl Metrics {
     }
 }
 
+/// Whether the window shows the masthead: as its toggle asks, and never over a cart in Show Mode (a
+/// cart has no playhead to stand by; QLab 5, manual p. 136).
+pub fn shown(view: &View<'_>) -> bool {
+    let cart = view
+        .doc
+        .store
+        .list(view.win.list)
+        .is_some_and(|l| l.is_cart());
+    view.win.layout.masthead && !(cart && view.doc.show_mode())
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let show_mode = view.doc.show_mode();
     // The window's inside below its menu bar, as the Mac's content view.
@@ -90,22 +101,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let area = egui::Rect::from_min_size(whole.min, vec2(whole.width(), m.height));
     ui.allocate_rect(area, Sense::hover());
     let go_rect = egui::Rect::from_min_size(area.min + vec2(SIDE, TOP), m.go);
-    // A cart has no playhead: its GO reads Preview and starts the selected tiles; in Show Mode
-    // there is no such button (QLab 5, manual p. 136), and the boxes take its room, as the Mac's.
+    // A cart has no playhead: its GO reads Preview and starts the selected tiles (in Show Mode the
+    // window shows no masthead over a cart: `shown`).
     let cart = store.list(view.win.list).is_some_and(|l| l.is_cart());
-    let no_go = cart && show_mode;
-    let left = if no_go {
-        go_rect.left()
-    } else {
-        go_rect.right() + GAP
-    };
     let right = egui::Rect::from_min_max(
-        egui::pos2(left, go_rect.top()),
+        egui::pos2(go_rect.right() + GAP, go_rect.top()),
         egui::pos2(area.right() - SIDE, go_rect.bottom()),
     );
-    if !no_go {
-        go(ui, view, go_rect, m.go_font, cart);
-    }
+    go(ui, view, go_rect, m.go_font, cart);
     if right.width() < 1.0 {
         return;
     }

@@ -45,6 +45,14 @@ impl App {
                 }),
                 Do::Press(press) => self.press(ctx, key, press),
                 Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
+                Do::CartGrid(list, grid) => {
+                    let call = self
+                        .client
+                        .edit_call(key, Command::SetCartGrid { id: list, grid });
+                    if let Some(window) = self.window_mut(key) {
+                        window.grid_asked = Some((call, list));
+                    }
+                }
                 Do::Settings(command) => {
                     let held = sent::whole(&command).then(|| command.clone());
                     let call = self.client.edit_settings(key, command, None);
@@ -523,6 +531,7 @@ impl App {
         let copied = text.is_some();
         if let Some(text) = text {
             ctx.copy_text(text);
+            self.copied = true;
         }
         copied
     }
@@ -612,6 +621,7 @@ impl App {
                 look: Look::of(ctx.theme() == eframe::egui::Theme::Dark),
                 bound: self.client.is_bound(key),
                 recent: &[],
+                copied: self.copied,
                 now: 0.0,
             });
         }
@@ -759,6 +769,7 @@ impl App {
                         look: Look::of(ctx.theme() == eframe::egui::Theme::Dark),
                         bound: self.client.is_bound(key),
                         recent: &[],
+                        copied: self.copied,
                         now: 0.0,
                     };
                     super::show_tools::start_copy(&mut view);
@@ -808,13 +819,21 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Action::CycleContinue => self.set_selected(key, |cue| CueProperty::ContinueMode {
-                value: match cue.continue_mode {
-                    ContinueMode::DoNotContinue => ContinueMode::AutoContinue,
-                    ContinueMode::AutoContinue => ContinueMode::AutoFollow,
-                    ContinueMode::AutoFollow => ContinueMode::DoNotContinue,
-                },
-            }),
+            Action::CycleContinue => {
+                // A cue in a cart does not continue (the engine refuses the edit): the key does nothing.
+                let cart = self.with(key, |doc, window| {
+                    Some(doc.store.list(window.list).is_some_and(|l| l.is_cart()))
+                });
+                if cart != Some(true) {
+                    self.set_selected(key, |cue| CueProperty::ContinueMode {
+                        value: match cue.continue_mode {
+                            ContinueMode::DoNotContinue => ContinueMode::AutoContinue,
+                            ContinueMode::AutoContinue => ContinueMode::AutoFollow,
+                            ContinueMode::AutoFollow => ContinueMode::DoNotContinue,
+                        },
+                    });
+                }
+            }
             Action::ToggleFlag => self.set_selected(key, |cue| CueProperty::Flagged {
                 value: !cue.flagged,
             }),

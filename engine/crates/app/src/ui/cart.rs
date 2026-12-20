@@ -37,6 +37,16 @@ pub fn tile_height(size: RowSize) -> f32 {
     }
 }
 
+/// The least height a cart's area keeps, as the Mac's: one whole row of its tiles, of medium ones
+/// where its tiles are large, so the least window still shows a row whole.
+pub fn least_height(size: RowSize) -> f32 {
+    let size = match size {
+        RowSize::Large => RowSize::Medium,
+        other => other,
+    };
+    tile_height(size) + 2.0 * INSET
+}
+
 pub fn tile_least_width(size: RowSize) -> f32 {
     match size {
         RowSize::Small => 104.0,
@@ -407,7 +417,7 @@ fn tile_press(
 }
 
 /// A press on an empty tile chooses it as where a paste or a new cue goes, and the cues are no
-/// longer selected; its menu holds Paste.
+/// longer selected; its menu holds Paste, greyed while this app has copied no cues.
 fn empty_press(
     ui: &Ui,
     view: &mut View<'_>,
@@ -429,7 +439,7 @@ fn empty_press(
     }
     response.context_menu(|ui| {
         let paste = egui::Button::new(strings::action(Action::Paste));
-        if ui.add_enabled(editable, paste).clicked() {
+        if ui.add_enabled(editable && view.copied, paste).clicked() {
             view.win.chosen_tile = Some(tile);
             view.act(Action::Paste);
             ui.close();

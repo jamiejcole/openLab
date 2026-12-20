@@ -109,7 +109,10 @@ pub fn failure(failure: &Failure) -> String {
                 "It was saved by a newer version of openLab. Update openLab, then open it again."
             }
             // The engine says why in words meant to be read.
-            ErrorCode::CommandRefused => return format!("That was refused: {}.", body.message),
+            ErrorCode::CommandRefused => {
+                let stop = if body.message.ends_with('.') { "" } else { "." };
+                return format!("That was refused: {}{stop}", body.message);
+            }
             _ => {
                 "Something unexpected went wrong. Try again; if it keeps happening, check the log."
             }

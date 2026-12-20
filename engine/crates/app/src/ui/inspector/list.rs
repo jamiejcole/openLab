@@ -26,7 +26,7 @@ use crate::times;
 use crate::ui::actions::Action;
 use crate::ui::audio_inputs as inputs;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::window::{Do, View};
+use crate::ui::window::{Do, GridRefusal, View};
 
 /// The list's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -420,7 +420,13 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
                                     .contains(n)
                             }) {
                                 Some(n) => to = Some(n),
-                                None => view.out.push(Do::Say(strings::GRID_RANGE.to_owned())),
+                                None => {
+                                    view.win.grid_refusal = Some(GridRefusal {
+                                        list: list.id,
+                                        grid: Some(grid),
+                                        text: strings::GRID_RANGE.to_owned(),
+                                    });
+                                }
                             }
                         }
                         if step != 0 {
@@ -452,11 +458,19 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             });
         }
     });
+    // Why the last size was refused, wrapped at the tab's width.
+    if let Some(refusal) = view.win.grid_refusal.as_ref().filter(|r| r.list == list.id) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&refusal.text)
+                    .font(ctl::font(Size::Small))
+                    .color(look.red),
+            )
+            .wrap(),
+        );
+    }
     if wanted != grid {
-        view.edit(Command::SetCartGrid {
-            id: list.id,
-            grid: wanted,
-        });
+        view.out.push(Do::CartGrid(list.id, wanted));
     }
 }
 
