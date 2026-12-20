@@ -222,6 +222,10 @@ pub enum Command {
         /// the files still play when pasted into a show in another folder (ED-05, WS-03).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_dir: Option<String>,
+        /// The clipboard came from a Cut and this is its first paste: the cues are moved, so
+        /// they keep their timecode triggers. Every other paste is a copy (see [`prepare_paste`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_timecode: bool,
     },
     /// Removes a cue and its children.
     RemoveCue {
@@ -956,7 +960,7 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 ///   targets are kept if the cue exists in `workspace` and cleared if not.
 /// - Numbers already used in `workspace` (or earlier in the copy) are cleared.
 /// - A copy's timecode trigger is off with a start of 0:00:00:00, as a new cue's (CUE-09): two
-///   cues on one frame would start together.
+///   cues on one frame would start together. [`prepare_paste_with`] keeps it for a moved cue.
 /// - An Audio cue's patch, a Mic cue's patches or a Network cue's destination missing from
 ///   `workspace` becomes the workspace's first one, if it has any. A Network cue with no patch
 ///   (the nil id) keeps none, as a Mic or Video cue with none does.
@@ -965,6 +969,17 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 pub fn prepare_paste(
     workspace: &Workspace,
     clipboard: &[Cue],
+    new_id: impl FnMut() -> CueId,
+) -> Result<Vec<Cue>, CommandError> {
+    prepare_paste_with(workspace, clipboard, false, new_id)
+}
+
+/// [`prepare_paste`], where `keep_timecode` leaves the cues' timecode triggers as copied: the
+/// paste of a Cut moves the cues, it does not duplicate them.
+pub fn prepare_paste_with(
+    workspace: &Workspace,
+    clipboard: &[Cue],
+    keep_timecode: bool,
     mut new_id: impl FnMut() -> CueId,
 ) -> Result<Vec<Cue>, CommandError> {
     if height(clipboard, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
@@ -1003,7 +1018,9 @@ pub fn prepare_paste(
         {
             cue.number = None;
         }
-        cue.triggers.timecode = crate::TimecodeTrigger::default();
+        if !keep_timecode {
+            cue.triggers.timecode = crate::TimecodeTrigger::default();
+        }
         if let Some(target) = cue.kind.target() {
             let kept = renamed
                 .get(&target)

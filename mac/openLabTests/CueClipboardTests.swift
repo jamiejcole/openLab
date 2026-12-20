@@ -161,6 +161,14 @@ final class CueClipboardTests: XCTestCase {
                     index: 2),
                 cues: try XCTUnwrap(paste["cues"]?.arrayValue)
             ).json, paste)
+        let moved = try XCTUnwrap(Fixtures.json("client", "command_paste_clipboard_moved")["command"])
+        XCTAssertEqual(
+            Command.pasteClipboard(
+                at: Command.position(
+                    list: "00000000-0000-0000-0000-000000000001", parent: "00000000-0000-0000-0000-00000000000a",
+                    index: 2),
+                cues: try XCTUnwrap(moved["cues"]?.arrayValue), keepTimecode: true
+            ).json, moved)
         let fromFolder = try XCTUnwrap(Fixtures.json("client", "command_paste_clipboard_from_folder")["command"])
         XCTAssertEqual(
             Command.pasteClipboard(
@@ -348,6 +356,45 @@ final class CueClipboardTests: XCTestCase {
         h.vc.select([H.intro])
         await editor.paste()
         await assertEventually { h.vc.roots.map(\.cue.name).contains("Door slam") }
+    }
+
+    /// Cut then Paste moves a cue and it keeps its timecode trigger; the same Cut pasted again, and a Copy pasted,
+    /// make copies whose trigger is off.
+    func testPasteOfACutKeepsTheTimecodeTriggerAndEveryOtherPasteTurnsItOff() async throws {
+        let (h, editor, _) = try await harness()
+        let name = try XCTUnwrap(h.vc.node(H.fade)?.cue.name)
+        var triggers = try XCTUnwrap(h.vc.node(H.fade)?.cue.raw["triggers"])
+        let on: JSONValue = .object([
+            "enabled": .bool(true), "format": .string("real_time"), "hours": .int(1), "minutes": .int(2),
+            "seconds": .int(3), "fraction": .int(4),
+        ])
+        triggers.set("timecode", on)
+        let set = await h.store.send(
+            command: Command(
+                .object([
+                    "type": .string("set_cue_property"), "id": .string(H.fade.raw),
+                    "property": .object(["type": .string("triggers"), "value": triggers]),
+                ])))
+        guard case .success = set else { return XCTFail("the trigger was not set: \(set)") }
+        func timecodes() -> [Bool] {
+            h.vc.roots.filter { $0.cue.name == name }.map {
+                if case .bool(true)? = $0.cue.raw["triggers"]?["timecode"]?["enabled"] { return true }
+                return false
+            }
+        }
+        await assertEventually { timecodes() == [true] }
+        h.vc.select([H.fade])
+        await editor.cutSelection()
+        await assertEventually { h.vc.node(H.fade) == nil }
+        h.vc.select([H.intro])
+        await editor.paste()
+        await assertEventually { timecodes() == [true] }
+        await editor.paste()
+        await assertEventually { timecodes().count == 2 && timecodes().filter { $0 }.count == 1 }
+        h.vc.select(h.vc.roots.filter { $0.cue.name == name }.map(\.cue.id))
+        _ = await editor.copySelection()
+        await editor.paste()
+        await assertEventually { timecodes().filter { $0 }.count == 1 && timecodes().count == 4 }
     }
 
     /// An editor whose cue list is released before this returns (its window is gone).

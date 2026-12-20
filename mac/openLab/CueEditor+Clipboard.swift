@@ -151,8 +151,8 @@ extension CueEditor {
         return writePasteboard(Self.topLevel(selectedNodes(of: cues)))
     }
 
-    private func writePasteboard(_ nodes: [CueNode]) -> Bool {
-        Self.write(nodes.map(Self.fullJSON), showPath: store.document?.path, to: pasteboard)
+    private func writePasteboard(_ nodes: [CueNode], cut: Bool = false) -> Bool {
+        Self.write(nodes.map(Self.fullJSON), showPath: store.document?.path, cut: cut, to: pasteboard)
     }
 
     /// `cues` (and their children) on `pasteboard` as a copy of them would put them there.
@@ -168,12 +168,15 @@ extension CueEditor {
         return write(cues.map(full), showPath: showPath, to: pasteboard)
     }
 
-    private static func write(_ cues: [JSONValue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
+    private static func write(
+        _ cues: [JSONValue], showPath: String?, cut: Bool = false, to pasteboard: NSPasteboard
+    ) -> Bool {
         var payload: JSONValue = .object([
             "version": .int(Int64(clipboardVersion)), "cues": .array(cues),
         ])
         // Relative media paths mean the folder of the show they were copied from.
         if let dir = sourceDir(showPath: showPath) { payload.set("source_dir", .string(dir)) }
+        if cut { payload.set("cut", .string(UUID().uuidString)) }
         guard !cues.isEmpty, let text = try? payload.text() else { return false }
         pasteboard.clearContents()
         return pasteboard.setString(text, forType: pasteType)
@@ -183,8 +186,18 @@ extension CueEditor {
     func cutSelection(of cues: [ModelID]? = nil) async {
         guard await begin() else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
-        guard writePasteboard(nodes) else { return }
+        guard writePasteboard(nodes, cut: true) else { return }
         await deleteSelection(of: cues)
+    }
+
+    /// The Cut whose cues were last pasted, in any window: they moved then, and pasting them again copies.
+    @MainActor private static var movedCut: String?
+
+    /// Whether pasting `text` moves its cues: it is the clipboard of a Cut not pasted before. Records the Cut.
+    @MainActor static func takesCutMove(_ text: String) -> Bool {
+        guard let cut = JSONValue.parse(text)?["cut"]?.stringValue, cut != movedCut else { return false }
+        movedCut = cut
+        return true
     }
 
     /// Pastes after `cues` (nil: the selection; see `insertion`) as one undo step, with fresh ids and
@@ -196,10 +209,12 @@ extension CueEditor {
         }
         let place = Self.insertion(selected: selectedNodes(of: cues), roots: cueList?.roots ?? [])
         let at = Command.position(list: list, parent: place.parent, index: place.index)
+        let moves = Self.takesCutMove(text)
         guard
             report(
                 await store.send(
-                    command: .pasteClipboard(at: at, cues: clipboard, sourceDir: Self.clipboardSourceDir(text))))
+                    command: .pasteClipboard(
+                        at: at, cues: clipboard, sourceDir: Self.clipboardSourceDir(text), keepTimecode: moves)))
         else { return }
         // The engine made the ids; the cues it added are the ones now at the place pasted to (its
         // `model_changed` arrives before the result).

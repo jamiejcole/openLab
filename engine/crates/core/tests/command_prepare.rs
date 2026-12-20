@@ -201,6 +201,7 @@ fn a_raw_clipboard_becomes_a_paste_of_fresh_ids_with_converted_media() {
         at: pos(),
         cues: vec![audio_at(1, "/Show/a.wav"), cue(2, CueKind::Memo)],
         source_dir: None,
+        keep_timecode: false,
     };
     let Command::Paste { cues, .. } = prepared(command, Some("/Show"), POSIX) else {
         panic!("paste");
@@ -219,6 +220,7 @@ fn a_prepared_paste_applies_and_an_unprepared_one_is_refused() {
         at: pos(),
         cues: vec![cue(1, CueKind::Memo)],
         source_dir: None,
+        keep_timecode: false,
     };
     assert_eq!(ws.apply(raw.clone()), Err(CommandError::NotPrepared));
     assert!(ws.cue_lists[0].cues.is_empty());
@@ -273,6 +275,7 @@ fn a_nested_clipboard_from_another_workspace_is_repaired_for_this_one() {
         at: pos(),
         cues: clipboard,
         source_dir: None,
+        keep_timecode: false,
     };
     let mut next = 1000;
     let Command::Paste { cues, .. } = command
@@ -326,6 +329,7 @@ fn a_relative_path_leaving_the_show_folder_is_kept_when_pasted_or_edited() {
         at: pos(),
         cues: vec![audio_at(1, "../Audio/x.wav")],
         source_dir: None,
+        keep_timecode: false,
     };
     let Command::Paste { cues, .. } = prepared(paste, Some("/Show"), POSIX) else {
         panic!("paste");
@@ -368,6 +372,7 @@ fn paste_from(source: Option<&str>, file: &str, dest: Option<&str>, style: PathS
         at: pos(),
         cues: vec![audio_at(1, file)],
         source_dir: source.map(str::to_owned),
+        keep_timecode: false,
     };
     let Command::Paste { cues, .. } = prepared(command, dest, style) else {
         panic!("paste");

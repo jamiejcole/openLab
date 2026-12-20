@@ -7,7 +7,7 @@
 //!
 //! [`Paste`]: Command::Paste
 
-use crate::command::{Command, CommandError, CueProperty, prepare_paste};
+use crate::command::{Command, CommandError, CueProperty, prepare_paste_with};
 use crate::command_model::WorkspaceSetting;
 use crate::cue::{Cue, CueKind, MediaRef, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE};
 use crate::media_path::{
@@ -131,8 +131,9 @@ impl Command {
                 at,
                 cues,
                 source_dir,
+                keep_timecode,
             } => {
-                let mut cues = prepare_paste(workspace, &cues, &mut *new_id)?;
+                let mut cues = prepare_paste_with(workspace, &cues, keep_timecode, &mut *new_id)?;
                 paths.resolve_from_source(source_dir.as_deref(), &mut cues);
                 paths.store_cues(&mut cues);
                 Self::Paste { at, cues }

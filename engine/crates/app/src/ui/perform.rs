@@ -439,12 +439,16 @@ impl App {
         if self.locked(key) {
             return;
         }
+        let moved = self.moved_cut.clone();
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            cues::paste(&doc.store, window.list, &selected, text)
+            cues::paste(&doc.store, window.list, &selected, text, moved.as_deref())
         });
         match made {
             Some((command, at, count)) => {
+                if let Some(cut) = cues::cut_of(text) {
+                    self.moved_cut = Some(cut);
+                }
                 let call = self.client.edit_call(key, command);
                 if let Some(window) = self.window_mut(key) {
                     window.select_pasted = Some((call, at, count));
@@ -491,11 +495,11 @@ impl App {
         }
     }
 
-    fn copy(&mut self, ctx: &Context, key: DocKey) -> bool {
+    fn copy(&mut self, ctx: &Context, key: DocKey, cut: bool) -> bool {
         let selected = self.selected(key);
         let text = self
             .doc(key)
-            .and_then(|doc| cues::copy(&doc.store, &selected));
+            .and_then(|doc| cues::copy(&doc.store, &selected, cut));
         let copied = text.is_some();
         if let Some(text) = text {
             ctx.copy_text(text);
@@ -684,10 +688,10 @@ impl App {
                 }
             }
             Action::Copy => {
-                self.copy(ctx, key);
+                self.copy(ctx, key, false);
             }
             Action::Cut => {
-                if self.copy(ctx, key) {
+                if self.copy(ctx, key, true) {
                     self.delete(key);
                 }
             }

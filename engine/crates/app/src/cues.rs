@@ -854,11 +854,15 @@ struct Clipboard {
     cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_dir: Option<String>,
+    /// Marks the clipboard of a Cut; its first paste moves the cues and keeps their timecode
+    /// triggers, later pastes are copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut: Option<String>,
 }
 
 /// The cues as clipboard text. Their relative media paths mean the folder of the show they are
-/// from.
-pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
+/// from. `cut` marks a Cut, so its first paste is a move.
+pub fn copy(store: &Store, ids: &[CueId], cut: bool) -> Option<String> {
     let cues: Vec<Cue> = top_level(store, ids)
         .into_iter()
         .filter_map(|id| store.cue(id).cloned())
@@ -877,16 +881,38 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         openlab_cues: CLIPBOARD_VERSION,
         cues,
         source_dir,
+        cut: cut.then(cut_token),
     })
     .ok()
 }
 
+/// A name for one Cut, unlike any other Cut's.
+fn cut_token() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos:x}-{n:x}")
+}
+
+/// The name of the Cut that clipboard text holds; `None` for a copy or text that is not cues.
+pub fn cut_of(text: &str) -> Option<String> {
+    if text.len() > MAX_CLIPBOARD {
+        return None;
+    }
+    serde_json::from_str::<Clipboard>(text).ok()?.cut
+}
+
 /// The edit that pastes clipboard text, where a new cue would go; `None` when it is not cues.
+/// `moved` is the Cut whose cues were last pasted: pasting that Cut again is a copy, but its
+/// first paste keeps the cues' timecode triggers.
 pub fn paste(
     store: &Store,
     list: CueListId,
     selected: &[CueId],
     text: &str,
+    moved: Option<&str>,
 ) -> Option<(Command, Position, usize)> {
     if text.len() > MAX_CLIPBOARD {
         return None;
@@ -901,6 +927,7 @@ pub fn paste(
         at: at.clone(),
         cues: clipboard.cues,
         source_dir: clipboard.source_dir,
+        keep_timecode: clipboard.cut.as_deref().is_some_and(|c| Some(c) != moved),
     };
     Some((command, at, count))
 }

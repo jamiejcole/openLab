@@ -3984,3 +3984,26 @@ fn a_fades_input_levels_are_edited_saved_and_checked_on_every_path() {
     ));
     assert_eq!(ws, before);
 }
+
+/// A Cut then Paste moves the cues: the first paste of a cut clipboard keeps the timecode
+/// triggers, so the cue still fires; any other paste is a copy (CUE-09).
+#[test]
+fn the_paste_of_a_cut_keeps_the_timecode_trigger_and_a_copy_turns_it_off() {
+    let mut ws = sample();
+    let set = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::RealTime,
+        hours: 1,
+        minutes: 2,
+        seconds: 3,
+        fraction: 4,
+    };
+    ws.cue_lists[0].cues[0].triggers.timecode = set;
+    let clipboard = vec![ws.cue_lists[0].cues[0].clone()];
+    let moved = prepare_paste_with(&ws, &clipboard, true, fresh_ids(1000)).unwrap();
+    assert_eq!(moved[0].triggers.timecode, set);
+    let copy = prepare_paste_with(&ws, &clipboard, false, fresh_ids(2000)).unwrap();
+    assert_eq!(copy[0].triggers.timecode, TimecodeTrigger::default());
+    let plain = prepare_paste(&ws, &clipboard, fresh_ids(3000)).unwrap();
+    assert_eq!(plain[0].triggers.timecode, TimecodeTrigger::default());
+}

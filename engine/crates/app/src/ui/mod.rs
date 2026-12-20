@@ -134,6 +134,8 @@ pub struct App {
     launcher_listed: Vec<(String, bool)>,
     /// The recent workspace whose disk did not answer when it was opened from the launcher.
     pub(super) launcher_notice: Option<String>,
+    /// The Cut whose cues were last pasted: they moved then, and pasting them again copies.
+    moved_cut: Option<String>,
     /// What the first window last was made for: the launcher (true) or a workspace.
     root_launcher: bool,
     /// The Preferences window, one for the app.
@@ -191,6 +193,7 @@ impl App {
             launcher_checked: None,
             launcher_listed: Vec::new(),
             launcher_notice: None,
+            moved_cut: None,
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
             launched: false,

@@ -42,6 +42,7 @@ A client that sees a gap in `revision` or `seq` (section 4) sends `request: snap
 Fields: `ClientMessage` in `protocol/client.rs`. Behaviour notes:
 
 - **`command`** (`id`, `command`, `coalesce?`): `command` is core's `Command`, one undo step.
+  - `paste_clipboard { at, cues, source_dir?, keep_timecode? }` pastes cues copied anywhere, with fresh ids; a copy's timecode trigger is off at 0:00:00:00. `keep_timecode: true` (absent: false) is sent by the client only for the first paste of a Cut, which moves the cues, and leaves their triggers as copied.
   - Reply order: `model_changed`, then `result { ok: { revision } }`. A refused command changes nothing and replies `command_refused`.
   - Exception: if a transaction's rollback itself fails (`RollbackFailed`, only a wrong inverse can cause it) the workspace is partly changed. The engine logs an error, bumps the revision (dirty), clears undo and redo, sends `document` and a whole `snapshot` instead of `model_changed`, then replies `command_refused` saying the workspace is partly changed.
   - A command that changes nothing replies `ok` with the current revision, sends no `model_changed`, and is no undo step.

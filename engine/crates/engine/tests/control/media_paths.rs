@@ -262,6 +262,7 @@ fn raw_paste_gives_fresh_ids_follows_targets_and_repairs_what_the_show_lacks() {
             at: at(1),
             cues: clipboard(),
             source_dir: None,
+            keep_timecode: false,
         },
     ));
     let ws = s.control().workspace();
@@ -292,6 +293,7 @@ fn pasting_the_same_clipboard_twice_never_repeats_an_id() {
                 at: at(0),
                 cues: clipboard(),
                 source_dir: None,
+                keep_timecode: false,
             },
         ));
     }
@@ -313,6 +315,7 @@ fn raw_paste_stores_absolute_media_inside_the_show_folder_relative() {
             at: at(0),
             cues: vec![audio(500, &inside, 0)],
             source_dir: None,
+            keep_timecode: false,
         },
     ));
     let pasted = &s.control().workspace().cue_lists[0].cues[0];
@@ -341,6 +344,7 @@ fn a_clipboard_nested_too_deep_is_refused_and_changes_nothing() {
             at: at(0),
             cues: vec![deepest],
             source_dir: None,
+            keep_timecode: false,
         },
     );
     assert_eq!(error_code(&replies), ErrorCode::CommandRefused);
@@ -355,6 +359,7 @@ fn a_paste_clipboard_that_reaches_apply_unprepared_is_refused_not_a_panic() {
             at: at(0),
             cues: clipboard(),
             source_dir: None,
+            keep_timecode: false,
         })
         .unwrap_err();
     assert!(matches!(error, openlab_core::CommandError::NotPrepared));
@@ -375,6 +380,7 @@ fn paste_media(s: &mut OfflineShow, media: &str, source_dir: Option<&Path>) {
             at: at(0),
             cues: vec![c],
             source_dir: source_dir.map(portable),
+            keep_timecode: false,
         },
     ));
 }
@@ -442,4 +448,35 @@ fn a_hostile_source_folder_is_ignored_not_trusted() {
     assert_eq!(first_media(&s), "a.wav");
     paste_media(&mut s, "../../x.wav", Some(Path::new("/")));
     assert_eq!(first_media(&s), "/x.wav");
+}
+
+/// The request an app sends for the first paste after a Cut carries `keep_timecode`: the cue
+/// keeps its timecode trigger; the same clipboard pasted again, sent without it, does not.
+#[test]
+fn a_paste_of_a_cut_keeps_the_timecode_trigger_and_the_next_paste_does_not() {
+    use openlab_core::{TimecodeTrigger, TriggerTimeFormat};
+    let mut s = show(workspace(vec![]));
+    let set = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::RealTime,
+        hours: 1,
+        minutes: 2,
+        seconds: 3,
+        fraction: 4,
+    };
+    let mut cut = cue(1, CueKind::Memo);
+    cut.triggers.timecode = set;
+    let cues = serde_json::to_string(&[cut]).unwrap();
+    for (index, flag) in [(0, r#","keep_timecode":true"#), (1, "")] {
+        let json = format!(
+            r#"{{"type":"command","id":{},"command":{{"type":"paste_clipboard","at":{{"list":"{}","parent":null,"index":{index}}},"cues":{cues}{flag}}}}}"#,
+            s.request_id().0,
+            list_id().0
+        );
+        ok(&s.send(openlab_core::protocol::decode_client(&json).unwrap()));
+    }
+    let pasted = &s.control().workspace().cue_lists[0].cues;
+    assert_eq!(pasted.len(), 2);
+    assert_eq!(pasted[0].triggers.timecode, set);
+    assert_eq!(pasted[1].triggers.timecode, TimecodeTrigger::default());
 }

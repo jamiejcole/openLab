@@ -270,9 +270,14 @@ extension Command {
     /// and repairs targets, numbers and patches for this workspace (core's `prepare_paste`).
     /// `sourceDir` is the folder of the show the cues were copied from (nil for a show never saved): the
     /// engine reads their relative media paths against it so the files still play here.
-    static func pasteClipboard(at: JSONValue, cues: [JSONValue], sourceDir: String? = nil) -> Command {
+    /// `keepTimecode` is set for the first paste of a Cut, which moves the cues: they keep their timecode triggers,
+    /// where a copy's are off.
+    static func pasteClipboard(
+        at: JSONValue, cues: [JSONValue], sourceDir: String? = nil, keepTimecode: Bool = false
+    ) -> Command {
         var json: JSONValue = .object(["type": .string("paste_clipboard"), "at": at, "cues": .array(cues)])
         if let sourceDir { json.set("source_dir", .string(sourceDir)) }
+        if keepTimecode { json.set("keep_timecode", .bool(true)) }
         return Command(json)
     }
 

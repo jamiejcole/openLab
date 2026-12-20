@@ -167,6 +167,7 @@ fn every_path_that_makes_a_video_cue_refuses_a_bad_duration() {
         at,
         cues: vec![bad()],
         source_dir: None,
+        keep_timecode: false,
     }
     .prepare(
         &ws,
@@ -261,6 +262,7 @@ fn a_video_cues_file_is_stored_as_an_audio_cues_is() {
         },
         cues: vec![c],
         source_dir: Some("/Shows/Other".into()),
+        keep_timecode: false,
     })
     .prepare(&ws, &paths, &mut || cue_id(602))
     .unwrap() else {
@@ -462,6 +464,7 @@ fn every_path_that_makes_a_video_cue_refuses_bad_geometry() {
         at,
         cues: vec![bad()],
         source_dir: None,
+        keep_timecode: false,
     }
     .prepare(
         &ws,
@@ -754,6 +757,7 @@ fn a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_and_a_file_without
         at: at.clone(),
         cues: vec![copy],
         source_dir: None,
+        keep_timecode: false,
     }
     .prepare(
         &ws,
@@ -845,6 +849,7 @@ fn a_video_cues_patch_keeps_it_from_removal_and_a_paste_repairs_it() {
             sounding(31, |s| s.patch = None),
         ],
         source_dir: None,
+        keep_timecode: false,
     })
     .prepare(&ws, &paths, &mut || {
         next += 1;
@@ -1133,6 +1138,7 @@ fn every_path_refuses_a_fade_cues_picture_values_out_of_range() {
         at,
         cues: vec![bad()],
         source_dir: None,
+        keep_timecode: false,
     }
     .prepare(
         &ws,
@@ -1424,6 +1430,7 @@ fn every_path_that_makes_a_text_cue_refuses_a_bad_text_or_style() {
             at: at.clone(),
             cues: vec![bad()],
             source_dir: None,
+            keep_timecode: false,
         }
         .prepare(
             &ws,
@@ -1605,6 +1612,7 @@ fn every_path_that_makes_a_text_cue_refuses_bad_styled_parts() {
             at: at.clone(),
             cues: vec![bad()],
             source_dir: None,
+            keep_timecode: false,
         }
         .prepare(
             &ws,

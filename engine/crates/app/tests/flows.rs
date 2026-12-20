@@ -3388,3 +3388,59 @@ fn save_reopen_copy_and_paste() {
     });
     assert_eq!(mic(&s, id).1, 2, "its channels stay");
 }
+
+/// Cut then Paste moves a cue and it keeps its timecode trigger; pasting the same Cut again, and
+/// pasting a Copy, make copies whose trigger is off.
+#[test]
+fn a_cut_cue_keeps_its_timecode_trigger_when_pasted_and_a_copy_does_not() {
+    use openlab_core::{CueProperty, TimecodeTrigger, TriggerTimeFormat};
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let set = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::RealTime,
+        hours: 1,
+        minutes: 2,
+        seconds: 3,
+        fraction: 4,
+    };
+    let key = s.window().key;
+    let mut triggers = s.store().cue(cue_id(1)).unwrap().triggers.clone();
+    triggers.timecode = set;
+    let edit = Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::Triggers { value: triggers },
+    };
+    s.h.state_mut().client.edit(key, edit, None);
+    s.settle();
+    let timecodes = |s: &Screen| -> Vec<bool> {
+        let w = s.store().workspace();
+        w.cue_lists[0]
+            .cues
+            .iter()
+            .map(|c| c.triggers.timecode.enabled)
+            .collect()
+    };
+    assert_eq!(timecodes(&s), [true, false]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.cut();
+    assert_eq!(timecodes(&s), [false]);
+    // The first paste moves it back with its trigger; the second is a copy.
+    s.paste();
+    assert_eq!(timecodes(&s).iter().filter(|t| **t).count(), 1);
+    s.paste();
+    assert_eq!(timecodes(&s).len(), 3);
+    assert_eq!(timecodes(&s).iter().filter(|t| **t).count(), 1);
+    // A Copy of the moved cue pastes with the trigger off.
+    let moved = s.store().workspace().cue_lists[0]
+        .cues
+        .iter()
+        .position(|c| c.triggers.timecode.enabled)
+        .unwrap();
+    let name = s.row_names()[moved].clone();
+    s.click_at(s.row(&name).center(), NONE);
+    s.copy();
+    s.paste();
+    assert_eq!(timecodes(&s).len(), 4);
+    assert_eq!(timecodes(&s).iter().filter(|t| **t).count(), 1);
+}
