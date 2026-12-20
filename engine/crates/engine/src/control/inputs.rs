@@ -9,10 +9,10 @@
 //! may not leave the thread that opened it, so the device calls run on one input thread
 //! (`openlab-input`), which owns the streams and answers through the control inbox
 //! ([`Inbox::Input`]); the control thread never calls the device layer. A device is opened at
-//! the rate of the master clock (live input is never resampled) with every input channel it has
-//! there; each Mic cue's voice takes a tap of the channels it plays. A device that reports an
-//! error, stops calling back, or leaves the list is closed and reopened with the output
-//! devices' backoff.
+//! the rate of the master clock with every input channel it has there (up to 64 read); each
+//! Mic cue's voice takes a tap of the channels it plays, resampled to its output device's rate
+//! and clock. A device that reports an error, stops calling back, leaves the list or is refused
+//! microphone access is closed and reopened with the output devices' backoff.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -405,7 +405,7 @@ impl Inputs {
     }
 
     /// A new workspace's input patches: one per input device listed, named after it and reading
-    /// it (QLab 5 manual p. 105); none before the first survey.
+    /// it (QLab 5 manual p. 107); none before the first survey.
     pub(super) fn default_patches(&self) -> Vec<openlab_core::InputPatch> {
         let (devices, _) = self.listed_entries();
         devices

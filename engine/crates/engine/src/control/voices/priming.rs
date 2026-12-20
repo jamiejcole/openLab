@@ -355,11 +355,11 @@ fn gliding(line: &RateLine, fades: Option<&Fades>, table: &[Slice], scale: Scale
     }
 }
 
-/// The file `c` names now, to make its voice's stream from: its probe and what to read.
 /// The length a Mic cue with no duration is planned for: longer than any show (it runs until
 /// stopped, its plan looping).
 const LIVE_FRAMES: u64 = 1 << 40;
 
+/// The file `c` names now, to make its voice's stream from: its probe and what to read.
 pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Media), PrepError> {
     match &c.kind {
         CueKind::Audio {

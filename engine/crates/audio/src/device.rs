@@ -134,8 +134,8 @@ pub fn input_devices() -> Result<Vec<DeviceInfo>, DeviceError> {
 pub struct InputRequest {
     /// A [`DeviceInfo::id`] from [`input_devices`].
     pub device_id: String,
-    /// The rate it must run at: the rate of the output its voices play on (live input is
-    /// never resampled).
+    /// The rate it must run at: the engine's clock's (each voice's tap resamples it to its
+    /// own output device's rate).
     pub sample_rate: u32,
     /// Frames per callback; `None` for the host's default.
     pub buffer_frames: Option<u32>,

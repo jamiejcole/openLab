@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Live audio input (CT-02, AUD-20; QLab 5 manual pp. 105-108, 186-188): the workspace's audio
+//! Live audio input (CT-02, AUD-20; QLab 5 manual pp. 107, 186-188): the workspace's audio
 //! input patches, each naming the input device it reads, and what the engine reports about one
 //! on this machine. The Mic cue itself is [`crate::CueKind::Mic`].
 
@@ -47,7 +47,7 @@ pub enum MicrophoneAccess {
     Denied,
 }
 
-/// An audio input patch: the input device Mic cues on it read (QLab 5 manual p. 105). Its
+/// An audio input patch: the input device Mic cues on it read (QLab 5 manual p. 107). Its
 /// channels are the device's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputPatch {
