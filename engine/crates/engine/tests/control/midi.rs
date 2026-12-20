@@ -592,6 +592,62 @@ fn msc_go_stop_resume_and_the_playhead_answer_their_device_id() {
     assert_eq!(warnings(&s), 3);
 }
 
+/// A cart first in the list order is not the list a MIDI GO, playhead next or MSC GO falls back
+/// to once the list they acted on is deleted: a cart has no playhead, so they act on the main
+/// list.
+#[test]
+fn midi_go_and_msc_go_with_a_cart_first_fire_the_main_list() {
+    let midi = devices();
+    let second = CueListId(Uuid::from_u128(901));
+    let mut s = midi_show(vec![wait(1), wait(2), wait(3)], &midi, |ws| {
+        let mut tile = memo(30);
+        tile.cart_position = Some(openlab_core::CartPosition { row: 1, column: 1 });
+        ws.cue_lists.insert(
+            0,
+            CueList {
+                id: CueListId(Uuid::from_u128(950)),
+                name: "Cue Cart".into(),
+                number: None,
+                cues: vec![tile],
+                timecode: Default::default(),
+                cart: Some(openlab_core::CartGrid::default()),
+            },
+        );
+        ws.cue_lists.push(CueList {
+            id: second,
+            name: "Second".into(),
+            number: None,
+            cues: vec![wait(20)],
+            timecode: Default::default(),
+            cart: None,
+        });
+        ws.settings.midi_controls.msc = true;
+        ws.settings.midi_controls.musical = true;
+        ws.settings.midi_controls.controls = vec![
+            control(OscControlAction::Go, MidiCommand::NoteOn, 60),
+            control(OscControlAction::PlayheadNext, MidiCommand::NoteOn, 61),
+        ];
+    });
+    // The operator works in the second list, then deletes it.
+    s.transport(TransportAction::SetPlayhead {
+        list: second,
+        cue: Some(id(20)),
+    });
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::RemoveCueList { id: second }),
+        coalesce: None,
+    });
+    assert!(s.control().workspace().cue_lists.iter().all(|l| l.id != second));
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(state(&s, 1), CueState::Running, "MIDI GO with a cart first");
+    play(&mut s, &midi, &[0x90, 61, 100]);
+    assert_eq!(playhead(&s), Some(id(3)), "MIDI playhead next with a cart first");
+    play(&mut s, &midi, &msc(0, 0x01, &[]));
+    assert_eq!(state(&s, 3), CueState::Running, "MSC GO with a cart first");
+}
+
 /// QLab 5 manual p. 103: SEQUENCE+ and - move the playhead one cue sequence (a cue and the cues
 /// its auto-continue or auto-follow chain starts), not one cue.
 #[test]

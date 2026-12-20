@@ -5398,3 +5398,65 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     assert_eq!(lists[1]["type"], json!("Cart"));
     real.stop();
 }
+
+/// The main list's playhead reaching `next` (its playback position update) after a `/go`, within
+/// the guard; `what` names the step that failed.
+async fn wait_for_playhead(real: &RealLoop, next: u128, what: &str) {
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let m = real.recv().await;
+            if m.addr.ends_with("/playbackPosition") && m.args == vec![text(&id(next).to_string())]
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "{what}");
+}
+
+/// A cart first in the list order (moved to the top, added at the top or imported so) is not
+/// the list `/go` acts on: a cart has no playhead. Nor does a `/go` or `/playhead` naming a cart's
+/// cue make the cart the active list: a plain `/go` after either still fires the main list.
+#[tokio::test]
+async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_list() {
+    let mut ws = test_workspace();
+    for n in [3, 4] {
+        let mut c = ws.cue_lists[0].cues[0].clone();
+        c.id = id(n);
+        c.number = Some(n.to_string());
+        ws.cue_lists[0].cues.push(c);
+    }
+    let mut tile = cue(30, CueKind::Memo);
+    tile.number = Some("C1".into());
+    tile.cart_position = Some(openlab_core::CartPosition { row: 1, column: 1 });
+    ws.cue_lists.insert(
+        0,
+        openlab_core::CueList {
+            id: openlab_core::CueListId(uuid::Uuid::from_u128(950)),
+            name: "Cue Cart".into(),
+            number: None,
+            cues: vec![tile],
+            timecode: Default::default(),
+            cart: Some(openlab_core::CartGrid::default()),
+        },
+    );
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/version", vec![])).await;
+    assert_eq!(real.recv_at("/reply/version").await.addr, "/reply/version");
+    real.send(msg("/go", vec![])).await;
+    wait_for_playhead(
+        &real,
+        2,
+        "OSC /go with a cart first in the list order started nothing",
+    )
+    .await;
+    real.send(msg("/go", vec![text("C1")])).await;
+    real.send(msg("/go", vec![])).await;
+    wait_for_playhead(&real, 3, "OSC /go after /go \"C1\" (a cart's cue) started nothing").await;
+    real.send(msg("/playhead/C1", vec![])).await;
+    real.send(msg("/go", vec![])).await;
+    wait_for_playhead(&real, 4, "OSC /go after /playhead/C1 (a cart's cue) started nothing").await;
+    real.stop();
+}
