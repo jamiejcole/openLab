@@ -1230,7 +1230,7 @@ fn timecode_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Pla
             let width = button.fitting(ui).x;
             let response = cell(ui, width, Size::Small.height(), |ui| button.show(ui));
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, words::CAPTURE)
+                egui::WidgetInfo::labeled(egui::Role::Button, true, words::CAPTURE_NAME)
             });
             if response.clicked() {
                 response.surrender_focus();

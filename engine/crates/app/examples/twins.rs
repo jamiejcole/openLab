@@ -370,7 +370,7 @@ impl<'a> Run<'a> {
         let (role, name) = match id {
             "inspector-timecode-trigger-time" => (Role::TextInput, tc::TRIGGER_TIME),
             "inspector-timecode-trigger-format" => (Role::ComboBox, tc::TRIGGER_FORMAT),
-            "inspector-timecode-trigger-capture" => (Role::Button, tc::CAPTURE),
+            "inspector-timecode-trigger-capture" => (Role::Button, tc::CAPTURE_NAME),
             "inspector-timecode-trigger-enabled" => (Role::CheckBox, tc::TRIGGER_ON),
             _ => return self.skip(step, "no counterpart for this control"),
         };

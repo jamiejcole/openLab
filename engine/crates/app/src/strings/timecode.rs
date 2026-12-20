@@ -118,6 +118,8 @@ pub const TRIGGER_FORMAT: &str = "How the time is written";
 pub const TRIGGER_FRAMES: &str = "Frames";
 pub const TRIGGER_REAL_TIME: &str = "Real time";
 pub const CAPTURE: &str = "Capture";
+/// The Capture button's name for screen readers: the MIDI trigger's beside it has its own.
+pub const CAPTURE_NAME: &str = "Capture timecode";
 pub const TRIGGER_REFUSED: &str =
     "Type a time as hours:minutes:seconds:frames, with frames below the list's frame rate.";
 pub const TRIGGER_REFUSED_REAL_TIME: &str = "Type a time as hours:minutes:seconds.hundredths.";
