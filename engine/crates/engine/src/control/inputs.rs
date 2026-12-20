@@ -148,9 +148,11 @@ impl InputLayer for CpalInputs {
             sample_rate: rate,
             buffer_frames: None,
         })?;
+        // The channels a Mic cue can read: a wider device's first ones.
+        let taps = stream.taps();
         let opened = Opened {
-            taps: stream.taps(),
-            channels: stream.negotiated().device_channels,
+            channels: taps.channels(),
+            taps,
         };
         self.streams.insert(device.name.clone(), stream);
         Ok(opened)

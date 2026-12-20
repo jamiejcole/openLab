@@ -421,19 +421,22 @@ pub enum TapError {
 impl InputHost {
     /// A host for a stream of `channels` interleaved channels (1 to [`MAX_INPUT_CHANNELS`] are
     /// read). Allocates everything; call on the control thread.
+    /// `channels`: the stream's channels a frame, all of them; only the first
+    /// [`MAX_INPUT_CHANNELS`] can be tapped.
     pub fn new(channels: u16) -> (InputHost, InputTaps) {
-        let channels = channels.clamp(1, MAX_INPUT_CHANNELS as u16);
+        let stride = channels.max(1);
+        let channels = stride.min(MAX_INPUT_CHANNELS as u16);
         let (adds_tx, adds_rx) = RingBuffer::new(MAX_TAPS);
         // Every tap the host can hold, plus every one waiting to be taken in.
         let (back_tx, back_rx) = RingBuffer::new(2 * MAX_TAPS);
         let device = Arc::new(DeviceShared::new());
         let counts = Arc::new(InputCounts::default());
         let host = InputHost {
-            channels: usize::from(channels),
+            channels: usize::from(stride),
             adds: adds_rx,
             back: back_tx,
             taps: (0..MAX_TAPS).map(|_| None).collect(),
-            scratch: vec![0.0; INPUT_SCRATCH_FRAMES * usize::from(channels)],
+            scratch: vec![0.0; INPUT_SCRATCH_FRAMES * usize::from(stride)],
             device: Arc::clone(&device),
             counts: Arc::clone(&counts),
             #[cfg(test)]
@@ -588,7 +591,7 @@ impl Drop for InputHost {
 }
 
 impl InputTaps {
-    /// Device channels the stream delivers (at most [`MAX_INPUT_CHANNELS`]).
+    /// Device channels that can be tapped: the stream's, at most [`MAX_INPUT_CHANNELS`].
     pub fn channels(&self) -> u16 {
         self.channels
     }
@@ -877,6 +880,33 @@ mod tests {
         }
         assert_eq!(taps.input_monitor().repeated_frames(), 0);
         assert_eq!(taps.input_monitor().dropped_frames(), 0);
+    }
+
+    #[test]
+    fn a_stream_wider_than_can_be_tapped_is_read_at_its_own_width() {
+        let (mut host, taps) = InputHost::new(128);
+        assert_eq!(taps.channels(), MAX_INPUT_CHANNELS as u16);
+        assert_eq!(taps.tap(64, 1, 1.0).err(), Some(TapError::Channels));
+        taps.set_block(4);
+        let mut ring = taps.tap(63, 1, 1.0).unwrap();
+        // Channel 63 of each frame holds the frame's number: read 128 samples a frame apart.
+        let block = |b: usize| -> Vec<f32> {
+            (0..4 * 128)
+                .map(|k| {
+                    if k % 128 == 63 {
+                        (b * 4 + k / 128) as f32 / 100.0
+                    } else {
+                        -1.0
+                    }
+                })
+                .collect()
+        };
+        let got = play(&mut host, &mut ring, &[block(0), block(1), block(2)], 4, 1);
+        // After the cushion: frames 2, 3, 4 ... from two before the second callback.
+        assert_eq!(got.len(), 12);
+        for (i, &v) in got[8..].iter().enumerate() {
+            assert!((v - (i + 2) as f32 / 100.0).abs() < 1e-5, "{got:?}");
+        }
     }
 
     #[test]

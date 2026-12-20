@@ -194,7 +194,7 @@ pub fn open_input(req: &InputRequest) -> Result<InputStream, DeviceError> {
         .unwrap_or(0);
     let request = Request {
         sample_rate: req.sample_rate,
-        channels: channels.max(1),
+        channels: input_request_channels(channels),
         buffer_frames: req.buffer_frames,
     };
     let negotiated = negotiate(&configs, request).map_err(|e| {
@@ -229,6 +229,13 @@ pub fn open_input(req: &InputRequest) -> Result<InputStream, DeviceError> {
         negotiated,
         device_name,
     })
+}
+
+/// Channels to ask an input with at most `channels` for: all of them, up to what can be read
+/// ([`crate::MAX_INPUT_CHANNELS`]). A wider device opens at its own width (the negotiation picks
+/// a configuration with at least this many), and the input host reads only the first.
+fn input_request_channels(channels: u16) -> u16 {
+    channels.clamp(1, crate::MAX_INPUT_CHANNELS as u16)
 }
 
 /// The cpal input data callback: dispatch on the buffer's format to the input host.
@@ -721,6 +728,27 @@ fn cpal_format(f: SampleFormat) -> cpal::SampleFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An input of 128 channels opens (at its own width) instead of being refused.
+    #[test]
+    fn an_input_wider_than_can_be_read_opens() {
+        let configs = [ConfigRange {
+            channels: 128,
+            min_rate: 48_000,
+            max_rate: 48_000,
+            buffer: crate::BufferRange::Unknown,
+            format: crate::SampleFormat::F32,
+        }];
+        let request = Request {
+            sample_rate: 48_000,
+            channels: input_request_channels(128),
+            buffer_frames: None,
+        };
+        let n = negotiate(&configs, request).unwrap();
+        assert_eq!(n.device_channels, 128);
+        assert_eq!(input_request_channels(0), 1);
+        assert_eq!(input_request_channels(8), 8);
+    }
 
     #[test]
     fn host_error_kinds_map() {
