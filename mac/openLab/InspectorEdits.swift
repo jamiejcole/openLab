@@ -386,7 +386,10 @@ extension InspectorEdit {
         let clock = wallClock.map(\.json) ?? current?["wall_clock"].flatMap { $0 == .null ? nil : $0 }
         // So does the MIDI trigger.
         let note = midi.map(\.json) ?? current?["midi"].flatMap { $0 == .null ? nil : $0 }
-        return .setProperty(cue.id, .triggers(hotkey: hotkey ?? kept, enabled: on, wallClock: clock, midi: note))
+        // And the timecode trigger, which no edit here changes.
+        let timecode = current?["timecode"].flatMap { $0 == .null ? nil : $0 }
+        return .setProperty(
+            cue.id, .triggers(hotkey: hotkey ?? kept, enabled: on, wallClock: clock, midi: note, timecode: timecode))
     }
 
     /// The cue's MIDI trigger changed by `change`; nil when that changes nothing.

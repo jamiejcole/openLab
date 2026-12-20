@@ -64,6 +64,8 @@ enum RuntimeChange: Sendable, Decodable {
     case warning(WireWarning)
     /// Every field nil: the cue's lengths are not known now (drop what is held).
     case mediaDuration(CueMediaDuration)
+    /// TRG-04: what a cue list following timecode reads now.
+    case timecodeInput(TimecodeInputStatus)
     case unknown(String)
 
     init(from decoder: Decoder) throws {
@@ -100,9 +102,49 @@ enum RuntimeChange: Sendable, Decodable {
             self = .warning(try c.decode(WireWarning.self, forKey: "warning"))
         case "media_duration":
             self = .mediaDuration(try CueMediaDuration(from: decoder))
+        case "timecode_input":
+            self = .timecodeInput(try TimecodeInputStatus(from: decoder))
         case let other:
             self = .unknown(other)
         }
+    }
+}
+
+/// A cue list's incoming timecode (`timecode_input`): its state, the frame now (an index at the list's
+/// format's labels; nil while waiting), the freewheel time left, the format the stream says it has (nil:
+/// not known) and why no code locks (nil: no problem). An unknown state or problem reads as nil.
+struct TimecodeInputStatus: Hashable, Sendable, Decodable {
+    enum State: String, Hashable, Sendable, Decodable {
+        case off, waiting, running, freewheel
+    }
+
+    enum Problem: String, Hashable, Sendable, Decodable {
+        case sourceMissing = "source_missing"
+        case unreadable, backwards
+    }
+
+    let list: ModelID
+    let state: State?
+    let frame: UInt32?
+    let freewheelLeft: Double?
+    /// `fps_24`, `fps_25`, `fps_30_df` or `fps_30_nd`.
+    let formatSeen: String?
+    let problem: Problem?
+
+    enum CodingKeys: String, CodingKey {
+        case list, state, frame, problem
+        case freewheelLeft = "freewheel_left"
+        case formatSeen = "format_seen"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        list = try c.decode(ModelID.self, forKey: .list)
+        state = (try c.decodeIfPresent(String.self, forKey: .state)).flatMap(State.init(rawValue:))
+        frame = try c.decodeIfPresent(UInt32.self, forKey: .frame)
+        freewheelLeft = try c.decodeIfPresent(Double.self, forKey: .freewheelLeft)
+        formatSeen = try c.decodeIfPresent(String.self, forKey: .formatSeen)
+        problem = (try c.decodeIfPresent(String.self, forKey: .problem)).flatMap(Problem.init(rawValue:))
     }
 }
 

@@ -1743,6 +1743,48 @@ fn fixtures() -> Vec<(String, Sample)> {
             ],
         }),
     );
+    // A list following timecode: running at a frame with the stream's format, freewheeling,
+    // waiting on a missing source, and no longer following.
+    add(
+        "runtime_timecode_input",
+        server(ServerMessage::Runtime {
+            seq: 45,
+            changes: vec![
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Running,
+                    frame: Some(108_000),
+                    freewheel_left: None,
+                    format_seen: Some(TimecodeFormat::Fps30Nd),
+                    problem: None,
+                }),
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Freewheel,
+                    frame: Some(108_030),
+                    freewheel_left: Some(0.125),
+                    format_seen: Some(TimecodeFormat::Fps25),
+                    problem: Some(TimecodeInputProblem::Unreadable),
+                }),
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Waiting,
+                    frame: None,
+                    freewheel_left: None,
+                    format_seen: None,
+                    problem: Some(TimecodeInputProblem::SourceMissing),
+                }),
+                RuntimeChange::TimecodeInput(TimecodeInputStatus {
+                    list: list(),
+                    state: TimecodeInputState::Off,
+                    frame: None,
+                    freewheel_left: None,
+                    format_seen: None,
+                    problem: Some(TimecodeInputProblem::Backwards),
+                }),
+            ],
+        }),
+    );
     // A probed cue whose last slice loops for ever (no `duration`), and a cue whose file
     // went missing (every field absent: not known).
     add(

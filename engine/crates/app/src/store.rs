@@ -589,6 +589,9 @@ impl Store {
             RuntimeChange::MediaDuration(duration) => {
                 self.durations.insert(duration.cue, duration);
             }
+            // For the Timecode Status window and a list's Timecode tab, not built here yet
+            // (#995).
+            RuntimeChange::TimecodeInput(_) => {}
         }
     }
 

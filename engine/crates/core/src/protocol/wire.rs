@@ -698,6 +698,56 @@ pub enum RuntimeChange {
     /// relinked, its trims or slices were edited, the cue went away): all fields absent = not
     /// known now.
     MediaDuration(CueMediaDuration),
+    /// What a cue list following incoming timecode reads now (TRG-04; the Timecode Status
+    /// window, QLab 5 manual p. 167): sent when it starts or stops following, as its state or
+    /// problem changes, and at each new frame it reads while the code runs.
+    TimecodeInput(TimecodeInputStatus),
+}
+
+/// A cue list's incoming timecode, as the apps show it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimecodeInputStatus {
+    pub list: CueListId,
+    pub state: TimecodeInputState,
+    /// The frame now, an index at the list's format's labels; absent while waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
+    /// Seconds of freewheel left; absent unless freewheeling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freewheel_left: Option<f64>,
+    /// The labels the stream says it has, when it says (MTC's rate bits; LTC's drop-frame
+    /// flag and frame length); absent: not known. Another than the list's is a mismatch:
+    /// the list still follows its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_seen: Option<crate::TimecodeFormat>,
+    /// Why no code locks now; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<TimecodeInputProblem>,
+}
+
+/// What a following list is doing with its code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimecodeInputState {
+    /// It no longer follows (sync off, no source, the list gone): the last message for it.
+    Off,
+    /// No code, or not locked yet ("not synced").
+    Waiting,
+    Running,
+    /// The code dropped out; the list rides through for `freewheel_left`.
+    Freewheel,
+}
+
+/// Why a following list reads no code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimecodeInputProblem {
+    /// Its input patch, audio device or MIDI device is not there or cannot be read.
+    SourceMissing,
+    /// The input carries sound but no frame of code reads (noise, another signal).
+    Unreadable,
+    /// The code runs backwards.
+    Backwards,
 }
 
 /// What an audio cue's file gives it to play, in seconds rounded down to the millisecond

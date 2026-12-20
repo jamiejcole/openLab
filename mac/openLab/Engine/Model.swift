@@ -271,6 +271,9 @@ struct CueList: Hashable, Sendable, Decodable {
     /// The list's number (a cue list has one as a cue does); nil: none.
     var number: String?
     var cues: [Cue]
+    /// TRG-04: how the list follows incoming timecode, the show-file `timecode` object as sent; nil: a
+    /// new list's (not synced).
+    var timecode: JSONValue? = nil
 }
 
 /// The mirrored show: what `snapshot.workspace` holds.
@@ -404,7 +407,7 @@ struct FadeSpec: Hashable, Sendable, Codable {
 
 enum Upsert: Sendable, Decodable {
     case cue(list: ModelID, parent: ModelID?, index: Int, cue: Cue)
-    case cueList(id: ModelID, name: String, number: String?, index: Int)
+    case cueList(id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil)
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
     case midiPatch(index: Int, patch: ModelObject)
@@ -427,7 +430,8 @@ enum Upsert: Sendable, Decodable {
             self = .cueList(
                 id: try c.decode(ModelID.self, forKey: "id"), name: try c.decode(String.self, forKey: "name"),
                 number: try c.decodeIfPresent(String.self, forKey: "number"),
-                index: try c.decode(Int.self, forKey: "index"))
+                index: try c.decode(Int.self, forKey: "index"),
+                timecode: try c.decodeIfPresent(JSONValue.self, forKey: "timecode"))
         case "patch":
             self = .patch(
                 index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))

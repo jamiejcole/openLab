@@ -768,8 +768,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 } else {
                     m.cueLists[li].cues.insert(cue, at: min(max(index, 0), m.cueLists[li].cues.count))
                 }
-            case .cueList(let id, let name, let number, let index):
-                var list = CueList(id: id, name: name, number: number, cues: [])
+            case .cueList(let id, let name, let number, let index, let timecode):
+                var list = CueList(id: id, name: name, number: number, cues: [], timecode: timecode)
                 if let old = m.cueLists.firstIndex(where: { $0.id == id }) {
                     list.cues = m.cueLists.remove(at: old).cues
                 }
@@ -938,6 +938,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 // The Time & Loops tab draws the file once its length is known (AUD-14).
                 mediaDurations[d.cue] = d
                 cues.insert(d.cue)
+            case .timecodeInput:
+                // For the Timecode Status window and a list's Timecode tab, not built yet (#995).
+                break
             case .unknown(let type):
                 engineLog.notice("ignoring unknown runtime change \(type, privacy: .public)")
             }

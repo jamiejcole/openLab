@@ -221,6 +221,14 @@ final class BasicsTriggersRuleTests: XCTestCase {
         )
         let hotkey = InspectorEdit.setTriggers(cue, hotkey: .some(nil))
         XCTAssertEqual(hotkey.json["property"]?["value"]?["wall_clock"], t.json)
+        // A cue's timecode trigger (TRG-04) rides along with every edit of the others.
+        let timecode: JSONValue = .object(["enabled": .bool(true), "hours": .int(1), "fraction": .int(12)])
+        let timed = try Cue(
+            json: memo("b", ["triggers": .object(["hotkey": .null, "hotkey_enabled": .bool(true), "timecode": timecode])]))
+        XCTAssertEqual(
+            InspectorEdit.setTriggers(timed, hotkey: .some(k)).json["property"]?["value"]?["timecode"], timecode)
+        XCTAssertEqual(
+            InspectorEdit.setWallClock(timed) { $0.enabled = true }?.json["property"]?["value"]?["timecode"], timecode)
         let clock = try XCTUnwrap(InspectorEdit.setWallClock(cue) { $0.minutes = 5 })
         XCTAssertEqual(clock.json["property"]?["value"]?["hotkey"], k)
         XCTAssertEqual(clock.json["property"]?["value"]?["wall_clock"]?["minutes"], .int(5))
