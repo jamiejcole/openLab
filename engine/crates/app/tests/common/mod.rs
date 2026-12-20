@@ -822,6 +822,12 @@ impl Screen {
         self.frame();
     }
 
+    pub fn cut(&mut self) {
+        self.h.event(Event::Cut);
+        self.frame();
+        self.settle();
+    }
+
     pub fn paste(&mut self) {
         let text = self.clipboard.clone();
         self.h.event(Event::Paste(text));

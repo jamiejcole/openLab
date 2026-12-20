@@ -4381,3 +4381,73 @@ fn a_timecode_trigger_and_the_lists_sync_survive_save_and_reopen() {
     assert!(!checked(&s, tc::TRIGGER_ON));
     assert_eq!(field_text(&s, tc::TRIGGER_TIME), "0:00:00:00");
 }
+
+/// Cut, Paste moves a cue and it keeps its timecode trigger; a second Paste, a Copy's Paste, and
+/// a Paste after the Cut was Undone are copies whose trigger is off, so no frame has two cues.
+#[test]
+fn a_cut_cue_keeps_its_timecode_trigger_when_pasted_and_a_copy_does_not() {
+    use openlab_core::{CueProperty, TimecodeTrigger, TriggerTimeFormat};
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let set = TimecodeTrigger {
+        enabled: true,
+        format: TriggerTimeFormat::RealTime,
+        hours: 1,
+        minutes: 2,
+        seconds: 3,
+        fraction: 4,
+    };
+    let key = s.window().key;
+    let mut triggers = s.store().cue(cue_id(1)).unwrap().triggers.clone();
+    triggers.timecode = set;
+    let edit = Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::Triggers { value: triggers },
+    };
+    s.h.state_mut().client.edit(key, edit, None);
+    s.settle();
+    let timecodes = |s: &Screen| -> Vec<bool> {
+        let w = s.store().workspace();
+        w.cue_lists[0]
+            .cues
+            .iter()
+            .map(|c| c.triggers.timecode.enabled)
+            .collect()
+    };
+    let on = |s: &Screen| timecodes(s).iter().filter(|t| **t).count();
+    assert_eq!(timecodes(&s), [true, false]);
+    // Cut, Undo, Paste: the cue is back, so the paste is a copy.
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.cut();
+    assert_eq!(timecodes(&s), [false]);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(timecodes(&s), [true, false]);
+    s.paste();
+    assert_eq!((timecodes(&s).len(), on(&s)), (3, 1));
+    // Cut that cue, Paste: it moves back with its trigger; the next Paste is a copy.
+    let moved = s.store().workspace().cue_lists[0]
+        .cues
+        .iter()
+        .position(|c| c.triggers.timecode.enabled)
+        .unwrap();
+    let name = s.row_names()[moved].clone();
+    s.click_at(s.row(&name).center(), NONE);
+    s.cut();
+    assert_eq!((timecodes(&s).len(), on(&s)), (2, 0));
+    s.paste();
+    assert_eq!((timecodes(&s).len(), on(&s)), (3, 1));
+    s.paste();
+    assert_eq!((timecodes(&s).len(), on(&s)), (4, 1));
+    // A Copy of the moved cue pastes with the trigger off.
+    let moved = s.store().workspace().cue_lists[0]
+        .cues
+        .iter()
+        .position(|c| c.triggers.timecode.enabled)
+        .unwrap();
+    let name = s.row_names()[moved].clone();
+    s.click_at(s.row(&name).center(), NONE);
+    s.copy();
+    s.paste();
+    assert_eq!((timecodes(&s).len(), on(&s)), (5, 1));
+}
