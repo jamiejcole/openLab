@@ -58,7 +58,7 @@ pub fn format(format: TimecodeFormat) -> &'static str {
 
 pub fn on_start(start: TimecodeStart) -> &'static str {
     match start {
-        TimecodeStart::DoNotStart => "Start no cue whose time has passed",
+        TimecodeStart::DoNotStart => "Start a passed cue only if still running",
         TimecodeStart::RecentMinute => "Start cues from the last minute of code",
         TimecodeStart::RecentHour => "Start cues from the last hour of code",
         TimecodeStart::Lookback => "Start cues from the last few seconds of code",
