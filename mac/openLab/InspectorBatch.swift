@@ -121,6 +121,7 @@ extension InspectorViewController {
         renderBatchMidiTrigger(cues)
         renderBatchTimecodeTrigger(cues)
         showChoice(continuePopup, Self.continueModes, modes)
+        continuePopup.isEnabled = !isLocked && !cues.contains { $0.cartPosition != nil }
         showChoice(
             secondTriggerPopup, Self.secondTriggers, cues.map { $0.raw["second_trigger"]?.stringValue ?? "nothing" })
         hotkeyField.stringValue = ""

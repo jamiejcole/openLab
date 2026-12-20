@@ -82,7 +82,9 @@ extension CueEditor {
     /// One cue per file, in drop order, at child `index` of `parent`; one undo step. A sound file
     /// makes an Audio cue, a movie or still a Video cue on the workspace's first stage.
     @discardableResult
-    func addFiles(_ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0) async -> [ModelID] {
+    func addFiles(_ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil) async
+        -> [ModelID]
+    {
         // The inspector commit below can take a while and the list can change meanwhile: remember the cue
         // the drop landed before and find its place again afterwards.
         let anchor = children(of: parent).dropFirst(max(0, index)).first?.id
@@ -109,6 +111,8 @@ extension CueEditor {
             }
             kind.set("media", .string(Self.mediaPath(url)))
             cue.set("kind", kind)
+            // In a cart the first file takes the tile it was dropped on, the others the first free ones.
+            if n == 0, let tile { cue.set("cart_position", tile.json) }
             // The template's name, if it has one; else none, so the cue follows its file and a renamed file shows at once.
             commands.append(.addCue(cue, list: list, parent: parent, index: index + n))
             ids.append(id)
@@ -191,10 +195,18 @@ extension CueEditor {
     /// automatic numbers.
     func paste(after cues: [ModelID]? = nil) async {
         guard await begin(), let list = cueList?.listID else { return }
-        guard let text = pasteboard.string(forType: Self.pasteType), let clipboard = Self.decodeClipboard(text) else {
+        guard let text = pasteboard.string(forType: Self.pasteType), var clipboard = Self.decodeClipboard(text) else {
             return NSSound.beep()
         }
-        let place = Self.insertion(selected: selectedNodes(of: cues), roots: cueList?.roots ?? [])
+        let place: (parent: ModelID?, index: Int)
+        if cueList?.showsCart == true {
+            // A cart pastes at its end, the first cue on the empty tile chosen (else its own tile if free,
+            // else the first free one, as the engine places it); the others on the first free tiles.
+            place = (nil, cueList?.roots.count ?? 0)
+            clipboard = Self.cartPaste(clipboard, onto: cueList?.cartGrid.chosenEmpty)
+        } else {
+            place = Self.insertion(selected: selectedNodes(of: cues), roots: cueList?.roots ?? [])
+        }
         let at = Command.position(list: list, parent: place.parent, index: place.index)
         guard
             report(
@@ -205,6 +217,23 @@ extension CueEditor {
         // `model_changed` arrives before the result).
         let pasted = children(of: place.parent).dropFirst(place.index).prefix(clipboard.count).map(\.id)
         if !pasted.isEmpty { cueList?.selectAsUser(Array(pasted)) }
+    }
+
+    /// Copied cues as a paste into a cart lays them out: the first on `tile` when one is chosen, the others
+    /// with no tile of their own, so the engine puts them on the first free tiles in order.
+    static func cartPaste(_ cues: [JSONValue], onto tile: CartPosition?) -> [JSONValue] {
+        guard let tile else { return cues }
+        return cues.enumerated().map { n, cue in
+            var cue = cue
+            if n == 0 { cue.set("cart_position", tile.json) } else { cue.set("cart_position", .null) }
+            return cue
+        }
+    }
+
+    /// A cart's cue to an empty tile of its cart (a drag); the engine refuses a tile another cue holds.
+    func moveCartCue(_ id: ModelID, to tile: CartPosition) async {
+        guard await begin() else { return }
+        _ = report(await store.send(command: .moveCartCue(id, to: tile)))
     }
 
     // MARK: Paste Cue Properties

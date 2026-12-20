@@ -262,6 +262,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         labels: [loc("sidebar.tab.cueLists"), loc("sidebar.tab.activeCues")],
         trackingMode: .selectOne, target: nil, action: nil)
     let newListButton = NSButton(title: loc("sidebar.newList"), target: nil, action: nil)
+    /// Adds an empty cart (CL-04), beside New List.
+    let newCartButton = NSButton(title: loc("sidebar.newCart"), target: nil, action: nil)
     /// Opens the list that is shown in a window of its own; at the right of New List.
     let openInWindowButton = NSButton(title: loc("sidebar.openInWindow"), target: nil, action: nil)
     /// The row under the tables that holds New List; only the Cue Lists tab has it.
@@ -283,7 +285,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// list menu are off. A stray New List mid-show would also switch the window to an empty list
     /// where GO fires nothing. Choosing an existing list stays on.
     var listEditLocked = false {
-        didSet { newListButton.isEnabled = !listEditLocked }
+        didSet {
+            newListButton.isEnabled = !listEditLocked
+            newCartButton.isEnabled = !listEditLocked
+        }
     }
     /// Why a list edit was refused (the window shows it as a sheet).
     var onNotice: ((String) -> Void)?
@@ -322,7 +327,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         func title(_ key: String, _ n: Int) -> String {
             n == 1 ? loc("\(key).one") : String(format: loc("\(key).count"), n)
         }
-        tabs.setLabel(title("sidebar.tab.cueLists", lists.count), forSegment: 0)
+        let carts = lists.filter(\.isCart).count
+        if carts == 0 {
+            tabs.setLabel(title("sidebar.tab.cueLists", lists.count), forSegment: 0)
+        } else {
+            // "1 List and 1 Cart", as QLab's tab names both.
+            tabs.setLabel(
+                String(
+                    format: loc("sidebar.tab.listsAndCarts"), title("sidebar.tab.lists", lists.count - carts),
+                    title("sidebar.tab.carts", carts)), forSegment: 0)
+        }
         tabs.setLabel(title("sidebar.tab.activeCues", activeCues.count), forSegment: 1)
     }
     /// The list the window shows; asked for whenever the selection is drawn, never cached.
@@ -420,18 +434,21 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         newListButton.bezelStyle = .rounded
         newListButton.target = self
         newListButton.action = #selector(newListClicked)
-        // Carts are not built, so there is no New Cart button.
+        newCartButton.setAX(AX.newCartButton)
+        newCartButton.bezelStyle = .rounded
+        newCartButton.target = self
+        newCartButton.action = #selector(newCartClicked)
         openInWindowButton.setAX(AX.openListWindowButton)
         openInWindowButton.bezelStyle = .rounded
         openInWindowButton.target = self
         openInWindowButton.action = #selector(openInWindowClicked)
         // Small buttons, as QLab draws its sidebar's: at regular size the two titles need more than the
         // column has at the sidebar's least width and would hold it wider.
-        for button in [newListButton, openInWindowButton] {
+        for button in [newListButton, newCartButton, openInWindowButton] {
             button.controlSize = .small
             button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
         }
-        bottom.setViews([newListButton], in: .leading)
+        bottom.setViews([newListButton, newCartButton], in: .leading)
         bottom.setViews([openInWindowButton], in: .trailing)
         bottom.distribution = .gravityAreas
 
@@ -524,6 +541,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Adds an empty list after the last one and shows it. The id is the client's; the engine
     /// may refuse; then nothing changes and no list is selected.
     @objc private func newListClicked() { addList() }
+    @objc private func newCartClicked() { addCart() }
 
     /// The button opens the list the window shows, which is the one picked here.
     @objc private func openInWindowClicked() {
@@ -548,6 +566,33 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 onChooseList?(id)
             }
         }
+    }
+
+    /// Adds an empty cart of 4 by 4 tiles after the last list and shows it once the engine accepts (the
+    /// sidebar's New Cart, QLab 5 manual p. 136); nothing in Show Mode.
+    func addCart() {
+        guard !listEditLocked else { return }
+        let id = ModelID(UUID().uuidString.lowercased())
+        let index = lists.count
+        let carts = lists.filter(\.isCart).count
+        let name = carts == 0 ? loc("sidebar.newCart.name") : String(format: loc("sidebar.newCart.numbered"), carts + 1)
+        Task { [weak self] in
+            guard let self else { return }
+            let sent = await store.send(
+                command: .addCart(id: id, name: name, index: index, grid: CartGrid(rows: 4, columns: 4)))
+            if case .success = sent {
+                onSelectList?(id)
+                onChooseList?(id)
+            } else {
+                report(sent)
+            }
+        }
+    }
+
+    /// Whether `list` may be deleted or cut: a cart always, a cue list while another cue list stays (the
+    /// engine keeps one list that is not a cart).
+    func canRemove(_ list: CueList) -> Bool {
+        list.isCart || lists.contains { !$0.isCart && $0.id != list.id }
     }
 
     // MARK: List menu (right-click a list row)
@@ -724,13 +769,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         switch item {
         case .rename: return !listEditLocked
         case .copy: return !list.cues.isEmpty
-        case .cut: return !listEditLocked && !list.cues.isEmpty && lists.count > 1
+        case .cut: return !listEditLocked && !list.cues.isEmpty && canRemove(list)
         case .paste:
             return !listEditLocked
                 && pasteboard.string(forType: CueEditor.pasteType).flatMap(CueEditor.decodeClipboard) != nil
         // A list has no cue properties of its own to paste onto.
         case .pasteProperties: return false
-        case .delete: return !listEditLocked && lists.count > 1
+        case .delete: return !listEditLocked && canRemove(list)
         case .warnings, .openInWindow: return true
         }
     }
@@ -783,7 +828,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Delete in the list menu: asks first, for an empty list too, then deletes the list with its cues
     /// as one undo step. Cancel changes nothing.
     func confirmAndDelete(list id: ModelID) async {
-        guard !listEditLocked, lists.count > 1, let list = current(list: id) else { return }
+        guard !listEditLocked, let list = current(list: id), canRemove(list) else { return }
         let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
         guard await presentAlert(alert) == .alertFirstButtonReturn else { return }
         await delete(list: id)
@@ -791,7 +836,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Deletes a list and its cues, one undo step; a cue playing in it stops. The only list stays.
     func delete(list id: ModelID) async {
-        guard !listEditLocked, lists.count > 1, lists.contains(where: { $0.id == id }) else { return }
+        guard !listEditLocked, let list = lists.first(where: { $0.id == id }), canRemove(list) else { return }
         report(await store.send(command: .removeCueList(id: id)))
     }
 
@@ -805,7 +850,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Cut in the list menu: asks as Delete does, then copies the cues and deletes the list.
     func cut(list id: ModelID) async {
-        guard !listEditLocked, lists.count > 1, let list = current(list: id),
+        guard !listEditLocked, let list = current(list: id), canRemove(list),
             !list.cues.isEmpty
         else { return }
         let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
@@ -1078,7 +1123,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name
                 cell.name.textColor = .labelColor
-                cell.showState(nil)
+                // A cart's row carries the grid mark where a cue row has its state.
+                cell.showState(
+                    lists[i].isCart ? CueStateStyle(icon: .listCart, labelKey: "sidebar.cart", tint: .labelColor) : nil)
             case .cue(_, let id, let depth):
                 let cue = store.model?.cue(id)
                 cell.indent = CGFloat(depth) * 12

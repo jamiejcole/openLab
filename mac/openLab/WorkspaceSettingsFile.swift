@@ -23,8 +23,8 @@ enum SettingsGroup: String, CaseIterable, Hashable {
             return [
                 "panic_duration", "min_go_interval", "auto_number_increment",
                 "new_cues_auto_load", "auto_number_new_cues", "lock_playhead", "go_needs_key_up",
-                "copy_media_on_add", "cue_list_row_size", "autosave", "backup_automatically", "backup_before_saving",
-                "rotate_backups", "active_cues_newest_top",
+                "copy_media_on_add", "cue_list_row_size", "cart_tile_size", "autosave", "backup_automatically",
+                "backup_before_saving", "rotate_backups", "active_cues_newest_top",
             ]
         case .keys: return ["hotkeys"]
         case .oscControls: return ["osc_controls"]
@@ -148,7 +148,8 @@ struct SettingsFile: Equatable {
             "panic_duration": .double(1), "min_go_interval": .double(0),
             "auto_number_increment": .double(1), "new_cues_auto_load": .bool(false),
             "auto_number_new_cues": .bool(true), "lock_playhead": .bool(true), "go_needs_key_up": .bool(false),
-            "copy_media_on_add": .bool(true), "cue_list_row_size": .string("medium"), "autosave": .bool(true),
+            "copy_media_on_add": .bool(true), "cue_list_row_size": .string("medium"),
+            "cart_tile_size": .string("medium"), "autosave": .bool(true),
             "backup_automatically": .bool(true), "backup_before_saving": .bool(true), "rotate_backups": .bool(true),
             "active_cues_newest_top": .bool(false), "osc_port": .int(53000), "osc_text_port": .int(53535),
             "osc_controls": .object([:]), "cue_templates": .object([:]),
@@ -305,7 +306,7 @@ struct SettingsFile: Equatable {
                 "copy_media_on_add", "osc_enabled", "autosave", "backup_automatically", "backup_before_saving",
                 "rotate_backups", "active_cues_newest_top":
                 if case .bool = value { settings[key] = value } else { drop(key) }
-            case "cue_list_row_size":
+            case "cue_list_row_size", "cart_tile_size":
                 if let s = value.stringValue, RowSize(rawValue: s) != nil { settings[key] = value } else { drop(key) }
             case "hotkeys": keepKeys(value)
             case "osc_access": keepAccess(value)

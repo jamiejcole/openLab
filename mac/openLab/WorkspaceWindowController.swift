@@ -784,6 +784,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     func syncMasthead() {
         let id = cueList.listID.flatMap { store.playheads[$0] }
         let cue = id.flatMap { store.model?.cue($0) }
+        masthead.showsCart = cueList.showsCart
         masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
         syncLoadBar()
     }
@@ -808,7 +809,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     func syncFooterCount() {
         let model = store.model
-        footer.showCount(cues: model?.cueCount ?? 0, lists: model?.cueLists.count ?? 0)
+        let carts = model?.cueLists.filter(\.isCart).count ?? 0
+        footer.showCount(cues: model?.cueCount ?? 0, lists: (model?.cueLists.count ?? 0) - carts, carts: carts)
         syncFooterWarnings()
     }
 

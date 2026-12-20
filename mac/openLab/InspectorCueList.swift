@@ -12,6 +12,8 @@ extension InspectorViewController {
             self?.sendCueListEdit(.setCueListNumber(id: id, number: number))
         }
         cueListView.onEndTyping = { [weak self] in self?.view.window?.makeFirstResponder(nil) }
+        cueListView.onGrid = { [weak self] id, grid in self?.sendCueListEdit(.setCartGrid(id: id, grid: grid)) }
+        cueListView.onGridRefused = { [weak self] message in self?.showRefusal(message) }
         let pane = cueListView.timecodePane
         pane.onChange = { [weak self] settings in
             guard let self, let id = self.shownCueList else { return }
@@ -116,7 +118,7 @@ extension InspectorViewController {
         emptyLabel.isHidden = true
         messageLabel.isHidden = false
         setCueListShown(true)
-        cueListView.show(name: list.name, number: list.number, id: id, locked: isLocked)
+        cueListView.show(name: list.name, number: list.number, id: id, locked: isLocked, cart: list.cart)
         if let model = store.model {
             if store.inputDevices == nil, !askedInputDevices {
                 askedInputDevices = true

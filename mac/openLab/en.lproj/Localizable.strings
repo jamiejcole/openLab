@@ -2233,3 +2233,28 @@
 "timecodeStatus.monitor" = "Timecode";
 "menu.window.timecodeStatus" = "Timecode Status";
 "warnings.timecode" = "Will not start on timecode: the list “%@” says: %@.";
+
+/* Carts (CL-04) */
+"sidebar.newCart" = "New Cart";
+"sidebar.newCart.name" = "Cue Cart";
+"sidebar.newCart.numbered" = "Cue Cart %d";
+"sidebar.cart" = "Cart";
+"sidebar.tab.listsAndCarts" = "%1$@ and %2$@";
+"sidebar.tab.lists.one" = "1 List";
+"sidebar.tab.lists.count" = "%d Lists";
+"sidebar.tab.carts.one" = "1 Cart";
+"sidebar.tab.carts.count" = "%d Carts";
+"footer.count.cart.one" = "1 cart";
+"footer.count.cart.many" = "%ld carts";
+"footer.count.listsAndCarts" = "%1$@ and %2$@";
+"masthead.preview" = "Preview";
+"cart.grid.label" = "Cart tiles";
+"cart.tile.empty" = "Empty tile";
+"cart.tile.start" = "Start this cue";
+"edit.error.groupInCart" = "A cart cannot hold a Group cue. Put the group in a cue list and start it from the cart with a Start cue.";
+"inspector.cart.tab.grid" = "Grid Size";
+"inspector.cart.gridSize" = "Tiles in this cart:";
+"inspector.cart.rows" = "Rows";
+"inspector.cart.columns" = "Columns";
+"inspector.cart.range" = "A cart has 1 to 15 rows and 1 to 15 columns.";
+"settings.general.cartTileSize" = "Cart tile size";
