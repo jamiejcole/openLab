@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use openlab_core::protocol::{
     CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry, MediaCopyReport, OutputMeter,
     PatchLiveLevel, ProgressItem, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
-    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored, WireProblem,
-    WireWait, WireWarning,
+    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
+    WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, VoiceMessage,
@@ -25,6 +25,11 @@ const MAX_LOG_ENTRIES: usize = 1000;
 /// A count every workspace's store shares, so the stream that began running last can be found
 /// among all of them (the Timecode Status window's monitor).
 static TIMECODE_RUN_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next place in the order streams began in.
+pub fn next_timecode_order() -> u64 {
+    TIMECODE_RUN_ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
 
 /// What came of a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -629,8 +634,7 @@ impl Store {
             Some(TimecodeInputState::Running | TimecodeInputState::Freewheel)
         );
         if status.state == TimecodeInputState::Running && !carried {
-            let order = TIMECODE_RUN_ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            self.timecode_run_since.insert(list, order);
+            self.timecode_run_since.insert(list, next_timecode_order());
         }
         self.timecode_inputs.insert(list, status);
     }

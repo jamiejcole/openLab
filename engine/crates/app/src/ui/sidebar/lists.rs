@@ -212,6 +212,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             );
             if response.clicked() && !on_disclosure {
                 view.win.show_list(id);
+                view.win.inspect_list(id);
             }
             response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
         }
@@ -249,6 +250,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 colour,
             );
             if response.clicked() {
+                view.win.leave_list();
                 view.out.push(Do::Reveal(cue));
             }
         }

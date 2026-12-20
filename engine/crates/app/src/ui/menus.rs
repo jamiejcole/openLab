@@ -280,6 +280,7 @@ fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::Launcher, words::LAUNCHER, true);
     ui.separator();
     items.item(ui, Action::Log, words::STATUS, true);
+    items.item(ui, Action::TimecodeStatus, words::TIMECODE_STATUS, true);
     items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, true);
     items.item(ui, Action::BringAllToFront, words::BRING_ALL, true);
 }

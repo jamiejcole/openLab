@@ -37,6 +37,8 @@ pub enum Tool {
     About,
     Inspector,
     List,
+    TimecodeStatus,
+    TimecodeMonitor,
 }
 
 /// How a window opens: its inside the first time, the least it can be made, and whether the
@@ -85,6 +87,8 @@ impl Tool {
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
+            Self::TimecodeStatus => Spec::sized(520.0, 560.0, 360.0, 300.0),
+            Self::TimecodeMonitor => Spec::sized(640.0, 240.0, 240.0, 100.0),
         }
     }
 

@@ -43,7 +43,7 @@ pub fn parse_trigger(text: &str, real_time: bool, format: TimecodeFormat) -> Opt
         if t.len() > 8 {
             return None;
         }
-        let padded = if t.len() % 2 == 0 {
+        let padded = if t.len().is_multiple_of(2) {
             t.to_owned()
         } else {
             format!("0{t}")

@@ -13,6 +13,7 @@ mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
+mod list;
 mod mic;
 mod midi;
 mod network;
@@ -322,6 +323,10 @@ pub struct State {
     /// The docked inspector's size when last drawn, and the window's when it is popped out.
     docked: egui::Vec2,
     popped_size: egui::Vec2,
+    /// The tab shown for a cue list chosen in the sidebar.
+    pub list_page: list::Page,
+    /// What is typed in one of that list's fields.
+    list_draft: Option<list::Draft>,
     /// What the I/O tab's output-format line reads from: this machine's devices and where each
     /// patch plays, as last answered, and what the devices and warnings were when last asked.
     devices: io::Devices,
@@ -336,6 +341,7 @@ impl State {
     /// Esc: what was typed is thrown away.
     pub fn cancel_typing(&mut self) {
         self.draft = None;
+        self.list_draft = None;
     }
 
     /// The tab beside the one shown, round the ends.
@@ -919,6 +925,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if !view.win.inspector.popped {
         view.win.inspector.docked = whole.size();
     }
+    if let Some(shown) = view.win.inspected_list() {
+        list::show(ui, view, whole, shown);
+        ui.advance_cursor_after_rect(whole);
+        return;
+    }
     let Some(chosen) = chosen else {
         // Nothing chosen: no tabs, the one sentence in the middle.
         let galley = ui.painter().layout(
@@ -934,14 +945,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         ui.painter().galley(rect.min, galley, look.faint);
         return;
     };
-    // The strip, then the button that moves the inspector to a window of its own and back.
-    let strip = egui::Rect::from_min_max(
-        whole.min + egui::vec2(EDGE, EDGE),
-        egui::pos2(
-            whole.right() - POP_RIGHT - POP_WIDTH - EDGE,
-            whole.top() + EDGE + ctl::TAB_HEIGHT,
-        ),
-    );
     let shown = tabs.iter().position(|t| *t == view.win.inspector.tab);
     // Levels is marked while the cue sends a channel anywhere, as on the Mac.
     let routed = !chosen.many() && routed(chosen.first());
@@ -952,6 +955,34 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             marked: *t == Tab::Levels && routed,
         })
         .collect();
+    let (picked, room) = strip(ui, view, whole, &parts, shown);
+    if let Some(tab) = picked.and_then(|i| tabs.get(i)) {
+        view.win.inspector.open(*tab);
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+        ui.set_clip_rect(room.intersect(ui.clip_rect()));
+        tab(ui, view, chosen);
+    });
+    ui.advance_cursor_after_rect(whole);
+}
+
+/// The tab strip 4 points in from the top left, the button that moves the inspector to a window
+/// of its own and back at the right, and the room under them for the tab: the tab picked, and
+/// that room.
+fn strip(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    whole: egui::Rect,
+    parts: &[ctl::Tab<'_>],
+    shown: Option<usize>,
+) -> (Option<usize>, egui::Rect) {
+    let strip = egui::Rect::from_min_max(
+        whole.min + egui::vec2(EDGE, EDGE),
+        egui::pos2(
+            whole.right() - POP_RIGHT - POP_WIDTH - EDGE,
+            whole.top() + EDGE + ctl::TAB_HEIGHT,
+        ),
+    );
     let picked = ui
         .scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
             ScrollArea::horizontal()
@@ -960,16 +991,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ctl::tab_strip(ui, "inspector tab strip", &parts, shown)
+                        ctl::tab_strip(ui, "inspector tab strip", parts, shown)
                     })
                     .inner
                 })
                 .inner
         })
         .inner;
-    if let Some(tab) = picked.and_then(|i| tabs.get(i)) {
-        view.win.inspector.open(*tab);
-    }
     let pop = egui::Rect::from_min_size(
         egui::pos2(whole.right() - POP_RIGHT - POP_WIDTH, whole.top() + EDGE),
         egui::vec2(POP_WIDTH, ctl::TAB_HEIGHT),
@@ -1004,11 +1032,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             (whole.bottom() - FOOT).max(strip.bottom()),
         ),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-        ui.set_clip_rect(room.intersect(ui.clip_rect()));
-        tab(ui, view, chosen);
-    });
-    ui.advance_cursor_after_rect(whole);
+    (picked, room)
 }
 
 /// The chosen tab's contents, in the room under the strip.

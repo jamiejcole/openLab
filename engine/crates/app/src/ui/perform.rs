@@ -611,6 +611,7 @@ impl App {
             Action::NewFromQlab => return self.new_from_qlab(),
             Action::Panic => return self.client.panic(),
             Action::Preferences => return self.preferences.open(ctx, key),
+            Action::TimecodeStatus => return self.timecode_status.open(ctx),
             Action::Launcher => {
                 self.launcher_open = true;
                 return;

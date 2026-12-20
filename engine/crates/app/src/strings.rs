@@ -281,6 +281,7 @@ pub fn action(action: Action) -> &'static str {
         Action::FindMissing => "Find Missing Files...",
         Action::Preferences => "Preferences...",
         Action::Overrides => "Output Overrides",
+        Action::TimecodeStatus => menu::TIMECODE_STATUS,
         Action::About => "About openLab",
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",

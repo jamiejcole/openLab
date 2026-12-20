@@ -40,6 +40,7 @@ mod sidebar;
 pub mod status;
 pub mod svg;
 pub mod theme;
+pub mod timecode_status;
 pub mod tool_window;
 mod toolbar;
 mod toolbox;
@@ -138,6 +139,8 @@ pub struct App {
     root_launcher: bool,
     /// The Preferences window, one for the app.
     pub preferences: preferences::Shared,
+    /// The Timecode Status window and its monitor, one for the app.
+    pub timecode_status: timecode_status::Shared,
     /// The launch choice has been carried out, once an engine answered.
     launched: bool,
     /// Saved workspaces the launch is reopening, and why those that could not be were not.
@@ -193,6 +196,7 @@ impl App {
             launcher_notice: None,
             root_launcher: launcher_first,
             preferences: preferences::Shared::default(),
+            timecode_status: timecode_status::Shared::default(),
             launched: false,
             restoring: Vec::new(),
             not_restored: Vec::new(),
@@ -665,6 +669,9 @@ impl App {
             .host(|k| self.windows.iter().any(|w| w.key == k), first)
             == Some(key);
         let mut tool_has_keys = false;
+        // The Timecode Status window lists every workspace's lists: drawn with the first window.
+        let timecode_rows =
+            (first == Some(key) && self.timecode_status.live()).then(|| self.timecode_rows());
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
             window.asking = question;
             window.tool_has_keys = false;
@@ -684,6 +691,9 @@ impl App {
                     ask_open_cue: self.prefs.ask_open_cue(),
                 };
                 preferences::window(&ctx, &mut view, &mut self.preferences);
+            }
+            if let Some(rows) = &timecode_rows {
+                timecode_status::window(&ctx, &mut view, &mut self.timecode_status, rows);
             }
             take_dropped(&ctx, &mut view);
             let title = window::title(doc, view.win);
@@ -712,6 +722,28 @@ impl App {
                 if last { Action::Quit } else { Action::Close },
             );
         }
+    }
+
+    /// Every open workspace's timecode rows, in window order.
+    fn timecode_rows(&self) -> timecode_status::Rows {
+        let mut rows = timecode_status::Rows::default();
+        for window in &self.windows {
+            let Some(doc) = self.client.doc(window.key) else {
+                continue;
+            };
+            let name = doc.name();
+            rows.incoming.extend(
+                crate::timecode::incoming(&doc.store, name)
+                    .into_iter()
+                    .map(|r| (doc.key, r)),
+            );
+            rows.outgoing.extend(
+                crate::timecode::outgoing(&doc.store, name)
+                    .into_iter()
+                    .map(|r| (doc.key, r)),
+            );
+        }
+        rows
     }
 
     /// Keeps the keys held in the window being drawn, when it is in front: each window has its own

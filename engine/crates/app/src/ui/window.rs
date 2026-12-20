@@ -167,6 +167,10 @@ pub struct Window {
     pub flash_until: f64,
     /// The playhead's cue was selected when the list was shown.
     placed: bool,
+    /// The cue list chosen in the sidebar, shown in the inspector in place of the selected cues
+    /// until a cue is chosen again, and the selection it was chosen over (noted once the list
+    /// shown has selected its playhead's cue).
+    inspected_list: Option<(CueListId, Option<Vec<CueId>>)>,
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
@@ -228,6 +232,7 @@ impl Window {
             blocked_seen: doc.store.go_blocked,
             flash_until: 0.0,
             placed: false,
+            inspected_list: None,
             notices_seen: 0,
             notice_at: 0.0,
             notice: None,
@@ -306,6 +311,16 @@ impl Window {
             }
         }
 
+        // Another selection shows its cues again; a list gone leaves.
+        if let Some((list, since)) = &mut self.inspected_list {
+            let now = self.selection.in_order(store);
+            if store.list(*list).is_none() || since.as_ref().is_some_and(|s| *s != now) {
+                self.inspected_list = None;
+            } else if since.is_none() {
+                *since = Some(now);
+            }
+        }
+
         if store.go_blocked != self.blocked_seen {
             self.blocked_seen = store.go_blocked;
             self.flash_until = now + 0.25;
@@ -345,6 +360,21 @@ impl Window {
             self.list_windows_made,
             list,
         ));
+    }
+
+    /// Shows the list in the inspector, as a list chosen in the sidebar is.
+    pub fn inspect_list(&mut self, list: CueListId) {
+        self.inspected_list = Some((list, None));
+    }
+
+    /// The list the inspector shows in place of the selected cues.
+    pub fn inspected_list(&self) -> Option<CueListId> {
+        self.inspected_list.as_ref().map(|(list, _)| *list)
+    }
+
+    /// A press in the cue list, or a cue chosen: the inspector shows the selected cues again.
+    pub fn leave_list(&mut self) {
+        self.inspected_list = None;
     }
 
     pub fn show_list(&mut self, list: CueListId) {

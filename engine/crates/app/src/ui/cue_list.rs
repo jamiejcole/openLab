@@ -261,6 +261,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let height = row_height(size);
     let count = view.win.rows.all().len();
     let area = ui.available_rect_before_wrap();
+    // A press in the list shows its cues in the inspector again, also on the row already
+    // selected, after a cue list was chosen in the sidebar.
+    let pressed = ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(area);
+    if pressed && !view.win.in_list_window {
+        view.win.leave_list();
+    }
     let mut scroll = ScrollArea::vertical()
         .id_salt(("cue-list", view.win.list.0))
         .auto_shrink(false);
