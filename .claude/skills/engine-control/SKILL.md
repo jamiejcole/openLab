@@ -45,6 +45,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
 | document worker | show reads, recovery scans, `settings.json` writes | answers via `Inbox::Doc` |
 | writer `SaveWriter` | serialising/writing saves and autosaves | polled each tick |
 | device, device list | the cpal layer and its stream | via `Inbox::Device`; control never calls the device layer |
+| input `openlab-input` | the audio input streams (Mic cues) and the input list | via `Inbox::Input`; one job at a time, timed out as a device job is (skill `devices`, "Audio inputs") |
 | disk workers (2), openers (4) | decoders, resamplers, rings; openers only open files | `prepare` does no I/O; a hung open stalls only its stream |
 
 While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms::partial` turns each into a `waveform_partial` for every request waiting on that ticket, only when it holds more columns than that request last had, and drops it for a ticket no longer waited on (reset, given up, answered).
@@ -152,6 +153,9 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 - **A stream that never opens** (volume hangs after the probe): the voice starts cold, plays silence, and holds one opener, never a disk worker.
   Still not primed `STREAM_START_LIMIT` after its start (paused time excluded): stopped at once with `stream_timeout`, and its run fails when the mixer reports the end (`StartFailed` if nothing was written), so it never plays late if the volume answers. A shorter cue has already completed on its planned end; its silent voice gets the same stop.
 - Probe order, stuck-worker replacement and the stalled-volume gate: skill `media-files`. A re-probe keeps the last answer (primes, preloads) until the new one arrives.
+
+- **Mic cues** (`control/inputs.rs`, skill `devices` "Audio inputs"). Priming a Mic voice (`priming.rs`) taps the open input its patch reads (`InputTable::get`) instead of opening a file: a live source is never reopened (`Source::open` is `None`), so a seek, loop or device move cannot replay it. A live voice's end of stream is a lost input (`device_lost`), and its underruns are no `underrun` notice: they are drift gaps, counted by the input.
+- Editing what a playing Mic cue reads moves it (`DocCx::follow_inputs`, called from `follow_devices`); its loss stops it through `fail_as_lost`, as an output device's loss does.
 
 ## Patches and levels
 - Each patch uses the mixer slot allocated to its id (reference `patch-slots`), on its device's mixer. Each is resolved with `resolve_patch` against machine settings and the **playable** devices (the open devices that play, each with its output) and sent as `Availability` on open and on every change (edits, device list, loss, reopen, a device opening). A patch mapped to a device that is absent, away or not open yet resolves `device_missing`.

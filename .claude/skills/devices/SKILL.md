@@ -1,6 +1,6 @@
 ---
 name: devices
-description: "Load when changing or reviewing audio devices: listing, negotiation, callback, loss and reopen, stall watchdog, xruns, engine load, default patch mapping (audio/src/device.rs, output.rs, negotiate.rs; engine control/devices.rs, virtual_device.rs)."
+description: "Load when changing or reviewing audio devices: listing, negotiation, callback, loss and reopen, stall watchdog, xruns, default patch mapping, Mic cue inputs and microphone access (audio/src/device.rs, output.rs, input.rs, negotiate.rs; engine control/devices.rs, inputs.rs, virtual_device.rs)."
 ---
 
 # Audio devices
@@ -185,6 +185,24 @@ Decided from measuring QLab 5; there is no grace period and no exact-sample resu
 - Mixer stage faults are each device's: its mixer's disabled units are its own (a rebuild clears only them), and with several devices their logs and warnings name the device.
 - Engine load, xruns and underruns are summed or the worst over every device. `status.device` is the primary; `status.outputs` lists every output opened since start with its state (`Output::state`: up, opening, lost, reconfiguring, closed when parked, failed when unrecoverable), its own rate, channels and buffer (channels 0 and buffer none before its first open), and which is the primary.
 - `list_devices` marks each listed device the engine has an output on with that state and the primary, matched by host id (two interfaces can share a name); `list_patch_mappings` gives each patch's current resolution (`Patches::resolution`).
+
+## Audio inputs (Mic cues; CT-02, AUD-20)
+
+**Mechanism** (`openlab-audio`). `device.rs`: `input_devices()` lists the inputs (name, channels, default), `open_input(name, rate)` opens one at the given rate with f32 samples, `mic_access()` reads the macOS microphone permission (`AVCaptureDevice`; granted elsewhere).
+- `input.rs`: `InputHost::write` is the input callback. It copies each callback into one preallocated `rtrb` ring per tap (one per playing Mic voice), with no locks and no allocation, and counts dropped, overflowed, refused and leaked blocks in atomics.
+- A Mic voice is an ordinary ring-fed mixer voice (`Media::Live(LiveSpec)`), read as a disk stream is; the mixer never waits on it, and an empty ring plays silence.
+- **Latency bound.** The callback drops a whole callback when its ring already holds more than `max_fill`, one output block. So a voice is at most one input callback (capped at `MAX_INPUT_CALLBACK`, 4096 frames) plus one output block behind the input: two device buffers, about 10 ms at 256 frames and 48 kHz.
+- **Drift** (Q1600). Nothing resamples. An input faster than its output drops a callback now and then; a slower one leaves the ring short and the voice plays a gap of silence, which refills the cushion. Both are counted; the engine logs the counts on each survey.
+- **Rate** (Q1601). Inputs open at the master clock's (primary output's) rate; an input that cannot run at it fails to open and its Mic cues are broken.
+
+**Policy** (`control/inputs.rs`). One thread, `openlab-input`, owns the input streams (cpal streams must stay on the thread that made them) and answers on the inbox (`Inbox::Input`); a panic in it is caught and is a failed job.
+- Each `DEVICE_POLL` (1 s), or at once when the virtual inputs change, `inputs_tick` asks it for a survey (devices, default, access), opens each device a Mic cue of any doc reads and closes those none reads.
+- A device state is opening, open or down (missing, access denied, or unusable with a reason). Down retries after `reopen_delay_ms`, the outputs' backoff. A patch's state is told to the cue engine as `Input::InputStatus`, so Mic cues show `input_unavailable` with the reason.
+- **Loss.** An input is lost when its stream reports an error, it leaves the list, or it makes no callback for 3 s (`STALL_LOSS_MIN`). Its playing Mic cues stop as on a lost output (`fail_as_lost`: paused, `device_lost`) with an `input_lost` notice and a device log line; other cues play on. GO plays them again once it reopens.
+- An input a Mic cue reads that is missing, refused or unusable is a workspace warning (`input_missing`, `microphone_denied`, `input_unusable`), so the pre-show check and Show Mode list it.
+- Editing a playing cue's input patch, its channels or the patch's device relocates the voice to the input it now reads (`follow_inputs`, via `Input::DeviceMoved`); a live voice has no file to reopen.
+- A new workspace gets one input patch per listed input device (Q1603). Allocations counted on the input callbacks join the outputs' real-time violation count.
+- **Tests never touch a real input.** `InputConfig::Off` is the default; the real host uses `System`; the test-support host and `tests/control/mic.rs` use `Virtual(VirtualInputs)` (`control/inputs/virtual_input.rs`): `plug`, `unplug`, `set_access`, `fail_opens`, `write` (feeds the open stream's callback), `advance` (its clock).
 
 ## System output (QLab 5 manual p. 7)
 - A patch mapping with `system` plays on the device the last list read marks `is_default` (`Engine::system_output`; none for the offline driver): `PatchMapping::device_for` gives the device name every user of a mapping goes by (resolution, which devices to open, a loss's cues, refits).

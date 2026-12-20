@@ -5,6 +5,7 @@
 # cites the open issue (#N) that fixes it. check-repo fails on a closed issue, on quoted code that is
 # gone from the file, and on a file that no longer names debug_assertions. Delete an entry with its fix.
 engine/crates/audio/src/output.rs | permanent: detector: debug builds run the callback under assert_no_alloc and count violations (`assert_no_alloc::violation_count()`); the rendered audio is the same
+engine/crates/audio/src/input.rs | permanent: detector: debug builds run the input callback under assert_no_alloc and count violations (`assert_no_alloc::violation_count()`); what it writes to the taps is the same
 engine/crates/engine/src/main.rs | permanent: debug global allocator (`assert_no_alloc::AllocDisabler`) so the callback guard can count allocations; no effect on behaviour, plus its test
 engine/crates/audio/tests/cpu_budget.rs | permanent: test skips the wall-clock CPU gate in a debug build (`cfg!(debug_assertions)`), where it is meaningless
 engine/crates/engine/tests/perf.rs | permanent: test skips the wall-clock performance gate in a debug build (`cfg!(debug_assertions)`), where it is meaningless

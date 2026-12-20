@@ -31,6 +31,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | objc2-metal | stage drawing (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-quartz-core | `CAMetalLayer` of each output window (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-av-foundation, objc2-core-media | reading movies: the probe (codec, size, frame rate, length, first frame) and test-support test movies (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
+| objc2-av-foundation (in `openlab-audio` too) | the microphone access the system gives openLab (`AVCaptureDevice` authorization status), read before an audio input opens for a Mic cue (`crates/audio` feature `device`, macOS only); already in the tree for the stage host, with only the `AVCaptureDevice` and `AVMediaFormat` headers | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-video | pixel buffers of movie frames (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-image-io | still images: the probe, test-support test stills (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | windows | Win32 windows and displays, Direct3D 11, DXGI, DirectComposition, Media Foundation, the imaging component and DirectWrite for the stage host (`crates/video`, Windows only); already in the tree through cpal, only the features used are built | MIT OR Apache-2.0 |
@@ -43,7 +44,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | egui_kittest (dev) | drives and draws the Windows app without a screen in its tests and pictures (`crates/app`) | MIT/Apache-2.0 |
 | cargo-fuzz's LLVM harness binding crate (named in `engine/fuzz/Cargo.toml`; fuzz crate only) | fuzz harness; not in shipped binaries | MIT/Apache-2.0 (the LLVM library: Apache-2.0 WITH LLVM-exception) |
 
-Video crates approved by the user (2026-11-13) and added with the code that uses them: objc2-av-foundation, objc2-core-media, objc2-core-video, objc2-image-io and snap (in the table above). Each is used with default features off and only the headers it needs; the stage host is the only crate that links them.
+Video crates approved by the user (2026-11-13) and added with the code that uses them: objc2-av-foundation, objc2-core-media, objc2-core-video, objc2-image-io and snap (in the table above). Each is used with default features off and only the headers it needs; the stage host is the only crate that links them, except objc2-av-foundation, which `openlab-audio` also links for the microphone access (row above).
 
 ## Hand-declared system calls
 Calls std lacks are declared next to their one use, each with a `// SAFETY:` comment and a test, not pulled in through a crate:
