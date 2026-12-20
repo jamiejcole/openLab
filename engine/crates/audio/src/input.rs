@@ -1041,9 +1041,9 @@ mod tests {
                 (lo as f64 - want).abs() <= 20.0 && (hi as f64 - want).abs() <= 20.0,
                 "{ppm} ppm: corrected by {lo}..{hi}"
             );
-            let (least, most) = late.iter().fold((usize::MAX, 0), |(lo, hi), s| {
-                (lo.min(s.1), hi.max(s.1))
-            });
+            let (least, most) = late
+                .iter()
+                .fold((usize::MAX, 0), |(lo, hi), s| (lo.min(s.1), hi.max(s.1)));
             assert!(
                 least >= 512 && most <= 1536 && most - least <= 768,
                 "{ppm} ppm: held {least}..{most}"
@@ -1109,7 +1109,10 @@ mod tests {
                 take(&mut ring, 64, 1);
             }
         }
-        assert!(least >= 64, "the voice's next block is always there: {least}");
+        assert!(
+            least >= 64,
+            "the voice's next block is always there: {least}"
+        );
         assert_eq!(taps.input_monitor().repeated_frames(), 0);
         assert_eq!(taps.input_monitor().dropped_frames(), 0);
     }
