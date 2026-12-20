@@ -7,7 +7,9 @@ use openlab_core::protocol::{
     WireBrokenReason, WireCueState, WireGoIgnored, WirePreviewIgnored, WireProblem, WireResolution,
     WireWarning,
 };
-use openlab_core::{CueId, CueListId, MidiPatchId, NetworkPatchId, PatchId, SysExProblem};
+use openlab_core::{
+    CueId, CueListId, InputResolution, MidiPatchId, NetworkPatchId, PatchId, SysExProblem,
+};
 
 /// What an id names in a sentence.
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +157,36 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             SysExProblem::TooLong => "Its SysEx message is longer than 1024 bytes.",
         }
         .into(),
+        WireProblem::NoInputPatch => {
+            "No input patch is chosen. Choose one on the I/O tab.".into()
+        }
+        WireProblem::InputPatchMissing { .. } => {
+            "Its input patch was deleted. Choose another input patch on the I/O tab.".into()
+        }
+        WireProblem::InputUnavailable { resolution, .. } => match resolution {
+            InputResolution::Available { device, .. } => format!(
+                "The input \u{201c}{device}\u{201d} is still being opened. If this stays, check Workspace Settings > Audio Inputs."
+            ),
+            InputResolution::NoDevice => {
+                "Its input patch has no input device. Choose one in Workspace Settings > Audio Inputs."
+                    .into()
+            }
+            InputResolution::DeviceMissing { device } => format!(
+                "The input \u{201c}{device}\u{201d} is not connected. Connect it, or choose another input device in Workspace Settings > Audio Inputs."
+            ),
+            InputResolution::PermissionDenied { .. } => {
+                "openLab is not allowed to use the microphone. Allow it in the system's privacy settings for the microphone."
+                    .into()
+            }
+            InputResolution::Unusable { device, reason } => format!(
+                "The input \u{201c}{device}\u{201d} cannot be used ({reason})."
+            ),
+        },
+        WireProblem::InputChannelsMissing {
+            needed, available, ..
+        } => format!(
+            "Its input device has {available} inputs but the cue reads up to input {needed}. Choose fewer channels or an earlier first channel on the I/O tab."
+        ),
         WireProblem::SlicesUnplayable { .. } => {
             "Its slices and loops cannot be played with this file. Check them on the Timing & Loops tab."
                 .into()

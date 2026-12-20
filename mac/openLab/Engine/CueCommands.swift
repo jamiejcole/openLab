@@ -185,6 +185,33 @@ extension Command {
             ]))
     }
 
+    /// CT-02: `AddInputPatch` at `index`: `{id, name, device}`, `device` `{type: none}`,
+    /// `{type: system}` or `{type: named, name}`.
+    static func addInputPatch(_ patch: JSONValue, index: Int) -> Command {
+        Command(.object(["type": .string("add_input_patch"), "index": .int(Int64(index)), "patch": patch]))
+    }
+
+    /// `RemoveInputPatch`: refused while a Mic cue still reads it, unless `evenIfUsed`.
+    static func removeInputPatch(_ id: ModelID, evenIfUsed: Bool = false) -> Command {
+        var fields: [String: JSONValue] = ["type": .string("remove_input_patch"), "id": .string(id.raw)]
+        if evenIfUsed { fields["even_if_used"] = .bool(true) }
+        return Command(.object(fields))
+    }
+
+    /// `MoveInputPatch` to `index` among the input patches.
+    static func moveInputPatch(_ id: ModelID, to index: Int) -> Command {
+        Command(.object(["type": .string("move_input_patch"), "id": .string(id.raw), "index": .int(Int64(index))]))
+    }
+
+    /// `SetInputPatchProperty`: `property` is `name` or `device`.
+    static func setInputPatch(_ id: ModelID, _ property: String, _ value: JSONValue) -> Command {
+        Command(
+            .object([
+                "type": .string("set_input_patch_property"), "id": .string(id.raw),
+                "property": .object(["type": .string(property), "value": value]),
+            ]))
+    }
+
     /// `AddMidiPatch` at `index`: `{id, name, device}`, `device` a MIDI output's name or null.
     static func addMidiPatch(_ patch: JSONValue, index: Int) -> Command {
         Command(.object(["type": .string("add_midi_patch"), "index": .int(Int64(index)), "patch": patch]))

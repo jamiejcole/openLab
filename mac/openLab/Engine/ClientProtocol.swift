@@ -263,6 +263,8 @@ enum Request: Hashable, Sendable, Codable {
         networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
     /// TRG-02: the MIDI input and output devices this machine has. App-scope.
     case listMidiDevices
+    /// CT-02: the audio input devices this machine has and the microphone access. App-scope.
+    case listInputDevices
     /// Starts or ends a wait for the next MIDI voice message on the workspace's MIDI channel
     /// (Controls, MIDI, Capture); refused in Show Mode.
     case setMidiCapture(on: Bool)
@@ -408,6 +410,7 @@ enum Request: Hashable, Sendable, Codable {
             if !midi.isOff { f.append(("midi", midi)) }
             return ("set_output_overrides", f)
         case .listMidiDevices: return ("list_midi_devices", [])
+        case .listInputDevices: return ("list_input_devices", [])
         case .setMidiCapture(let on): return ("set_midi_capture", [("on", on)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
@@ -526,6 +529,7 @@ enum Request: Hashable, Sendable, Codable {
                 timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false,
                 midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
         case "list_midi_devices": self = .listMidiDevices
+        case "list_input_devices": self = .listInputDevices
         case "set_midi_capture": self = .setMidiCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))

@@ -794,26 +794,28 @@ impl Control {
                 m.leaked_taps(),
             ];
             let was = inputs.counted.insert(name.clone(), now).unwrap_or([0; 4]);
-            let d = |i: usize| now[i].saturating_sub(was[i]);
-            if d(0) > 0 {
+            let mut d = [0u64; 4];
+            for (d, (now, was)) in d.iter_mut().zip(now.iter().zip(was)) {
+                *d = now.saturating_sub(was);
+            }
+            let [dropped, overflowed, refused, leaked] = d;
+            if dropped > 0 {
                 lines.push((
                     LogLevel::Info,
                     format!(
                         "audio input \"{name}\": {} frames dropped to keep Mic cues' delay \
                          bounded (its clock runs faster than the output's)",
-                        d(0)
+                        dropped
                     ),
                 ));
             }
-            if d(1) + d(2) + d(3) > 0 {
+            if overflowed + refused + leaked > 0 {
                 lines.push((
                     LogLevel::Warn,
                     format!(
                         "audio input \"{name}\": {} frames found no room, {} Mic voices found \
                          no tap, {} taps were not freed",
-                        d(1),
-                        d(2),
-                        d(3)
+                        overflowed, refused, leaked
                     ),
                 ));
             }

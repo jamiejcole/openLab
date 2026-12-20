@@ -101,6 +101,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The MIDI devices this machine has (TRG-02), by name, as the engine last listed them; nil until the
     /// first list, so a patch's device is not called missing before the engine has looked.
     @Published private(set) var midiDevices: (inputs: [String], outputs: [String])?
+    /// CT-02: the audio input devices and the microphone access; nil until the engine has said.
+    @Published private(set) var inputDevices: (devices: [InputDeviceEntry], access: MicrophoneAccess)?
     /// Workspace-level notices in force (replaced by each `warnings` message).
     @Published private(set) var warnings: [WireWarning] = []
     /// Notices the app raises itself for this workspace (a key-map key that took a menu command's
@@ -470,6 +472,21 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// CT-02: asks for the audio input devices and the microphone access.
+    func refreshInputDevices() async {
+        if case .success(let ok) = await client.send({ .request(id: $0, .listInputDevices) }),
+            case .inputDevices(let devices, let access)? = ok.data
+        {
+            setInputDevices(devices, access: access)
+        }
+    }
+
+    private func setInputDevices(_ devices: [InputDeviceEntry], access: MicrophoneAccess) {
+        if inputDevices?.devices != devices || inputDevices?.access != access {
+            inputDevices = (devices, access)
+        }
+    }
+
     private func setMidiDevices(inputs: [String], outputs: [String]) {
         if midiDevices?.inputs != inputs || midiDevices?.outputs != outputs { midiDevices = (inputs, outputs) }
     }
@@ -672,6 +689,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             midiCaptured.send(message)
         case .midiDevices(let inputs, let outputs):
             setMidiDevices(inputs: inputs, outputs: outputs)
+        case .inputDevices(let devices, let access):
+            setInputDevices(devices, access: access)
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
@@ -727,6 +746,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .patch(let id): m.patches.removeAll { $0.id == id }
             case .networkPatch(let id): m.networkPatches.removeAll { $0.id == id }
             case .midiPatch(let id): m.midiPatches.removeAll { $0.id == id }
+            case .inputPatch(let id): m.inputPatches.removeAll { $0.id == id }
             case .stage(let id):
                 if let name = m.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue {
                     m.formerStageNames[id] = name
@@ -763,6 +783,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .midiPatch(let index, let patch):
                 m.midiPatches.removeAll { $0.id == patch.id }
                 m.midiPatches.insert(patch, at: min(max(index, 0), m.midiPatches.count))
+            case .inputPatch(let index, let patch):
+                m.inputPatches.removeAll { $0.id == patch.id }
+                m.inputPatches.insert(patch, at: min(max(index, 0), m.inputPatches.count))
             case .stage(let index, let stage):
                 m.stages.removeAll { $0.id == stage.id }
                 m.stages.insert(stage, at: min(max(index, 0), m.stages.count))

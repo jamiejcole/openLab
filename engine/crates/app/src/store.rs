@@ -397,6 +397,8 @@ impl Store {
             ServerMessage::MidiDevices { inputs, outputs } => {
                 self.midi_devices = Some(MidiDevices { inputs, outputs });
             }
+            // No view lists the input devices yet (#994).
+            ServerMessage::InputDevices { .. } => return Applied::Ignored,
             // The client's own.
             ServerMessage::Log { .. }
             | ServerMessage::Workspaces { .. }

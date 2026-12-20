@@ -519,6 +519,31 @@ struct StageEntry: Hashable, Sendable, Decodable {
     }
 }
 
+/// CT-02: an audio input device this machine lists.
+struct InputDeviceEntry: Hashable, Sendable, Decodable {
+    let name: String
+    /// Input channels openLab can read from it.
+    let channels: Int
+    /// The system's input device.
+    let isDefault: Bool
+    enum CodingKeys: String, CodingKey {
+        case name, channels
+        case isDefault = "is_default"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        channels = try c.decode(Int.self, forKey: .channels)
+        isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+    }
+}
+
+/// CT-02: whether the engine may use the microphone and other audio inputs.
+enum MicrophoneAccess: String, Hashable, Sendable, Decodable {
+    case granted, undetermined, denied
+}
+
 struct DeviceEntry: Hashable, Sendable, Decodable {
     let name: String
     let outputChannels: Int
@@ -991,6 +1016,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     case devices([DeviceEntry], selected: String?)
     /// `listMidiDevices`: the MIDI input and output devices by name.
     case midiDevices(inputs: [String], outputs: [String])
+    /// `listInputDevices`: the audio input devices and the microphone access.
+    case inputDevices([InputDeviceEntry], access: MicrophoneAccess)
     case patchMappings([PatchMappingEntry])
     /// `osc_state`: the workspace's OSC listening port (the one in use while open), whether its
     /// sockets are open, and why the last start or change failed; `text` is its plain-text UDP port
@@ -1035,6 +1062,10 @@ enum ResultData: Sendable, Equatable, Decodable {
             self = .midiDevices(
                 inputs: try c.decode([String].self, forKey: "inputs"),
                 outputs: try c.decode([String].self, forKey: "outputs"))
+        case "input_devices":
+            self = .inputDevices(
+                try c.decode([InputDeviceEntry].self, forKey: "devices"),
+                access: try c.decode(MicrophoneAccess.self, forKey: "access"))
         case "devices":
             self = .devices(
                 try c.decode([DeviceEntry].self, forKey: "devices"),
@@ -1244,6 +1275,8 @@ enum ServerMessage: Sendable, Decodable {
     case midiCaptured(MidiVoiceMessage)
     /// TRG-02: the MIDI devices, whenever the list changes.
     case midiDevices(inputs: [String], outputs: [String])
+    /// CT-02: the audio input devices and the microphone access, whenever they change.
+    case inputDevices([InputDeviceEntry], access: MicrophoneAccess)
     /// AUD-14: the start of a `waveform` answer, sent while its file is still being read.
     case waveformPartial(WaveformPartial)
     /// A `type` this client does not know: logged and dropped by the client.
@@ -1295,6 +1328,7 @@ enum ServerMessage: Sendable, Decodable {
         case "osc_captured": self = .oscCaptured(address: try d("address"))
         case "midi_captured": self = .midiCaptured(try d("message"))
         case "midi_devices": self = .midiDevices(inputs: try d("inputs"), outputs: try d("outputs"))
+        case "input_devices": self = .inputDevices(try d("devices"), access: try d("access"))
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         default: self = .unknown(type: type)
         }

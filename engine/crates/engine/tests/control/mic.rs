@@ -647,7 +647,7 @@ fn different_input_and_output_devices() {
     r.counter = true;
     go(&mut r.s);
     r.run(SECOND / 2);
-    let block = BLOCK as u64;
+    let block = BLOCK;
     // How far behind its input the output plays now: input frames written less the frame
     // index output 1 plays (the counter, through the master).
     // How far behind its input the output plays now: input frames written less the newest
