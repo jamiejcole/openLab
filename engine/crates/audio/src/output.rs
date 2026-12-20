@@ -258,18 +258,18 @@ impl AnchorCell {
     }
 }
 
-struct DeviceShared {
+pub(crate) struct DeviceShared {
     errors: [AtomicU64; KINDS],
     needs_reopen: AtomicBool,
     host_xruns: AtomicU64,
     gap_xruns: AtomicU64,
-    callbacks: AtomicU64,
-    frames_delivered: AtomicU64,
-    last_frames: AtomicU32,
+    pub(crate) callbacks: AtomicU64,
+    pub(crate) frames_delivered: AtomicU64,
+    pub(crate) last_frames: AtomicU32,
     device_latency_ns: AtomicU64,
     anchor: AnchorCell,
-    callback_faults: AtomicU64,
-    alloc_violations: AtomicU64,
+    pub(crate) callback_faults: AtomicU64,
+    pub(crate) alloc_violations: AtomicU64,
     leaked_mixers: AtomicU64,
     /// Worst callback load since the last [`DeviceMonitor::take_engine_load`], encoded by
     /// [`LoadMeter`].
@@ -314,7 +314,7 @@ impl LoadMeter {
 }
 
 impl DeviceShared {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         DeviceShared {
             errors: Default::default(),
             needs_reopen: AtomicBool::new(false),
@@ -332,7 +332,7 @@ impl DeviceShared {
         }
     }
 
-    fn count(&self, error: HostError) {
+    pub(crate) fn count(&self, error: HostError) {
         match error.slot() {
             Some(k) => {
                 if let Some(c) = self.errors.get(k) {
@@ -373,6 +373,10 @@ pub struct DeviceMonitor {
 }
 
 impl DeviceMonitor {
+    pub(crate) fn of(shared: Arc<DeviceShared>) -> Self {
+        DeviceMonitor { shared }
+    }
+
     /// A monitor of no stream: every count stays 0 and nothing needs a reopen. It stands in for
     /// a stream that has not been opened yet.
     pub fn idle() -> Self {
@@ -743,7 +747,7 @@ impl OutputHost {
 }
 
 /// `f` under `assert_no_alloc` in debug builds; just `f` in release.
-fn no_alloc_in_debug<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn no_alloc_in_debug<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(debug_assertions)]
     return assert_no_alloc::assert_no_alloc(f);
     #[cfg(not(debug_assertions))]

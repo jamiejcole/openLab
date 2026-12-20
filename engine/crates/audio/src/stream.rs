@@ -181,6 +181,8 @@ impl PreparedStream {
 
 /// Longer than any show: what a run that loops until something stops it plays.
 const FOR_EVER: u64 = 1 << 50;
+/// What a live stream reads as having written: more than any voice plays.
+const LIVE_WRITTEN: u64 = 1 << 52;
 
 /// The frames a run along `table` by `gliding` plays, as one slice: up to the first one past the
 /// table's end.
@@ -599,6 +601,13 @@ impl DiskStreamer {
         if device_rate == 0 {
             return Err(MediaError::Worker);
         }
+        if let Media::Live(spec) = &req.media {
+            if gliding.is_some() {
+                return Err(MediaError::BadSlices);
+            }
+            let spec = spec.clone();
+            return self.live(req, &spec);
+        }
         let worker = self
             .workers
             .get(self.next % self.workers.len())
@@ -611,6 +620,56 @@ impl DiskStreamer {
             .send(Msg::Add(task))
             .map_err(|_| MediaError::Worker)?;
         Ok(prepared)
+    }
+
+    /// A live voice's stream (AUD-20): a tap of an input stream, fed by its callback. No
+    /// worker reads it and no open-stream slot is taken; it is primed at once and reads as
+    /// written through (a driver that renders faster than real time does not wait for it: the
+    /// input it reads runs on the same rendered clock).
+    fn live(
+        &self,
+        req: StreamRequest,
+        spec: &crate::decode::LiveSpec,
+    ) -> Result<PreparedStream, MediaError> {
+        let slices = req.slices;
+        let fits = |s: &Slice| s.frames > 0 && s.plays != Plays::Times(0);
+        if slices.is_empty() || slices.len() > MAX_SLICES || !slices.iter().all(fits) {
+            return Err(MediaError::BadSlices);
+        }
+        if req.info.channels != spec.channels {
+            return Err(MediaError::Changed);
+        }
+        let wake = self
+            .workers
+            .first()
+            .map(|w| w.tx.clone())
+            .ok_or(MediaError::Worker)?;
+        let source = spec
+            .taps
+            .tap(spec.first, spec.channels, spec.max_fill, spec.capacity)
+            .map_err(|e| match e {
+                crate::input::TapError::Channels => {
+                    MediaError::Unsupported("the input has no such channels".into())
+                }
+                crate::input::TapError::Full => MediaError::Worker,
+            })?;
+        let shared = Arc::new(Shared::default());
+        shared.update(|s| {
+            s.primed = true;
+            s.written = LIVE_WRITTEN;
+        });
+        let link = Arc::new(StreamLink::with_entries(slices.len(), 0));
+        Ok(PreparedStream {
+            source,
+            channels: spec.channels,
+            slices,
+            handle: StreamHandle {
+                shared,
+                link: Arc::clone(&link),
+                wake,
+            },
+            link,
+        })
     }
 
     /// [`Self::task_at`] at the configured device rate.
@@ -983,7 +1042,7 @@ fn run_opener(queue: &Arc<OpenQueue>, extra: bool) {
         match &job.media {
             Media::Path(path) => (job.before_open)(path),
             Media::Track(t) => (job.before_open)(&t.path),
-            Media::Reader(..) | Media::Preloaded(_) | Media::Timecode(_) => {}
+            Media::Reader(..) | Media::Preloaded(_) | Media::Timecode(_) | Media::Live(_) => {}
         }
         let OpenJob {
             volume,

@@ -1483,3 +1483,95 @@ fn flac_lpc_overflow_panic_fails_the_stream_and_the_worker_lives() {
         .unwrap();
     assert!(p.handle.wait_written(u64::MAX, FAILSAFE).unwrap());
 }
+
+/// A live stream on input channels 2..3 of a four-channel input (AUD-20).
+fn live_stream(
+    d: &mut DiskStreamer,
+    taps: &openlab_audio::InputTaps,
+    max_fill: usize,
+) -> openlab_audio::PreparedStream {
+    let frames = 1u64 << 40;
+    d.prepare(StreamRequest {
+        media: Media::Live(openlab_audio::LiveSpec {
+            taps: taps.clone(),
+            first: 1,
+            channels: 2,
+            max_fill,
+            capacity: 4 * max_fill,
+        }),
+        info: MediaInfo {
+            channels: 2,
+            sample_rate: SR,
+            frames,
+            duration: Duration::from_secs(1),
+        },
+        seeking: Seeking::Direct,
+        speed: openlab_audio::Speed::ONE,
+        slices: vec![Slice {
+            index: 0,
+            start: 0,
+            frames,
+            plays: Plays::Times(1),
+        }],
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_live_stream_plays_its_input_channels_at_once_and_ends_when_its_input_goes() {
+    let (mut host, taps) = openlab_audio::InputHost::new(4);
+    let mut d = streamer(100);
+    let p = live_stream(&mut d, &taps, BLOCK);
+    assert!(p.handle.is_primed(), "a live stream needs no worker");
+    let (mut ctl, mut r) = setup(config(2));
+    let (mut v, _handle) = p.into_voice(VoiceId(1), ctl.cue_outputs());
+    v.set_crosspoint(0, 0, 1.0);
+    v.set_crosspoint(1, 1, 1.0);
+    ctl.send(0, CommandKind::StartVoice(Box::new(v)));
+    let mut heard = Vec::new();
+    let mut fed = Vec::new();
+    for b in 0..8usize {
+        let block: Vec<f32> = (0..BLOCK * 4)
+            .map(|k| ((b * BLOCK * 4 + k) as f32) * 1e-6)
+            .collect();
+        no_alloc(|| host.write(&block));
+        fed.extend(block.chunks(4).flat_map(|f| [f[1], f[2]]));
+        heard.extend(render(&mut r, BLOCK));
+    }
+    // Input written before a block is rendered plays in that block: no added delay.
+    assert_eq!(heard, fed);
+    // The input stream closes: its taps go back, the ring ends and the voice with it.
+    drop(host);
+    taps.collect();
+    render(&mut r, BLOCK);
+    assert!(events(&mut ctl).iter().any(|e| matches!(
+        e,
+        Event::VoiceFinished {
+            voice: VoiceId(1),
+            reason: FinishReason::EndOfStream,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_live_stream_drops_input_beyond_its_bound_so_the_delay_never_grows() {
+    let (mut host, taps) = openlab_audio::InputHost::new(4);
+    let mut d = streamer(100);
+    let p = live_stream(&mut d, &taps, BLOCK);
+    let (mut ctl, mut r) = setup(config(2));
+    let (mut v, _handle) = p.into_voice(VoiceId(1), ctl.cue_outputs());
+    v.set_crosspoint(0, 0, 1.0);
+    ctl.send(0, CommandKind::StartVoice(Box::new(v)));
+    // An input clock running a block ahead every four: the ring stays within its bound.
+    for b in 0..64usize {
+        let n = if b % 4 == 0 { 2 } else { 1 };
+        for _ in 0..n {
+            host.write(&vec![0.25f32; BLOCK * 4]);
+        }
+        render(&mut r, BLOCK);
+    }
+    let dropped = taps.input_monitor().dropped_frames();
+    assert!(dropped > 0 && dropped <= 16 * BLOCK as u64, "{dropped}");
+    assert_eq!(taps.input_monitor().overflow_frames(), 0);
+}

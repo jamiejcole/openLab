@@ -1043,3 +1043,46 @@ fn shaped_ramps_follow_their_curve_without_allocating_and_a_fifth_curve_is_count
     ctl.collect_returns();
     assert_eq!(ctl.leaked_returns(), 0);
 }
+
+/// The live input path (AUD-20): the input callback filling a Mic voice's ring, the voice
+/// playing, pausing and stopping, and its tap going back once it is gone, allocate nothing on
+/// either audio thread.
+#[test]
+fn no_allocation_on_the_live_input_path() {
+    let (mut host, taps) = openlab_audio::InputHost::new(2);
+    let (mut ctl, mut r) = setup(config(2));
+    let rx = taps.tap(0, 2, 256, 1024).unwrap();
+    let mut v = voice(&ctl, 1, rx, 2);
+    v.play_frames = None;
+    send_start(&mut ctl, 0, v);
+    ctl.send(1024, CommandKind::PauseVoice { voice: VoiceId(1) });
+    ctl.send(
+        2048,
+        CommandKind::ResumeVoice {
+            voice: VoiceId(1),
+            new_id: VoiceId(2),
+        },
+    );
+    ctl.send(
+        3072,
+        CommandKind::StopVoice {
+            voice: VoiceId(2),
+            fade: Fade::new(64, Curve::Linear),
+        },
+    );
+    let block = vec![0.5f32; 256 * 2];
+    let mut out = vec![0.0f32; 256 * 2];
+    for _ in 0..20 {
+        no_alloc(|| {
+            host.write(&block);
+            r.render_into(&mut out, &[256]);
+        });
+    }
+    // The voice's ring was freed on the control thread; its tap comes back on the next input
+    // callback, without freeing there.
+    while ctl.poll_event().is_some() {}
+    no_alloc(|| host.write(&block));
+    taps.collect();
+    assert_eq!(taps.input_monitor().leaked_taps(), 0);
+    assert_eq!(taps.monitor().alloc_violations(), 0);
+}

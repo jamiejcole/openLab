@@ -9,6 +9,7 @@ mod device;
 mod fade_shape;
 mod fuzzing;
 mod gain;
+mod input;
 mod ltc;
 mod meter;
 mod mixer;
@@ -29,9 +30,9 @@ mod waveform;
 
 pub use controller::{BatchTooLarge, MixerController};
 pub use decode::{
-    DEFAULT_PRELOAD_BUDGET, Fit, INDEX_SPACING, MAX_MOVIE_SOUND_TRACKS, Media, MediaError,
-    MediaInfo, MediaRead, MediaWarning, MovieSound, MovieTrack, Preloaded, Probed, SeekIndex,
-    Seeking, WarningKind, preload, preload_within, probe, probe_media, probe_movie,
+    DEFAULT_PRELOAD_BUDGET, Fit, INDEX_SPACING, LiveSpec, MAX_MOVIE_SOUND_TRACKS, Media,
+    MediaError, MediaInfo, MediaRead, MediaWarning, MovieSound, MovieTrack, Preloaded, Probed,
+    SeekIndex, Seeking, WarningKind, preload, preload_within, probe, probe_media, probe_movie,
 };
 #[cfg(feature = "device")]
 pub use device::{
@@ -44,6 +45,10 @@ pub use fuzzing::{fuzz_decode, fuzz_init};
 pub use gain::{
     Curve, Fade, MAX_GAIN, MAX_GAIN_DB, RAMP_TOLERANCE, SILENCE_DB, db_to_linear, linear_to_db,
     ramp_value, sanitize_gain,
+};
+pub use input::{
+    INPUT_SCRATCH_FRAMES, InputHost, InputMonitor, InputReporter, InputSample, InputTaps,
+    MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
 };
 pub use ltc::{LTC_LEVEL, LtcSpec, frame_word};
 pub use meter::XrunNotifier;
