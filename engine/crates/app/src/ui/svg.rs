@@ -75,6 +75,7 @@ const FILES: &[(&str, &str)] = drawings![
     "layout-masthead",
     "layout-sidebar",
     "layout-toolbox",
+    "list-cart",
     "output-overridden",
     "playhead",
     "preview",

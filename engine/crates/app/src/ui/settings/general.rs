@@ -2,7 +2,7 @@
 
 //! The General page, laid out as the macOS app's grid: the time between GOs and the key-up rule,
 //! the panic fade, the cues run at open and close, saving and backups, numbering and loading new
-//! cues, the playhead lock, copying media, and the cue list's row size. Labels and boxes down the
+//! cues, the playhead lock, copying media, the cue list's row size and a cart's tile size. Labels and boxes down the
 //! left, number boxes in a column of their own with their units beside them, a rule between groups.
 
 use std::ffi::OsString;
@@ -37,6 +37,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         label_width(ui, words::GO_INTERVAL),
         label_width(ui, words::PANIC_TIME),
         label_width(ui, words::ROW_SIZE),
+        label_width(ui, words::CART_TILE_SIZE),
         check_width(ui, words::KEY_UP),
         check_width(ui, words::OPEN_CUE_NUMBER),
         check_width(ui, words::CLOSE_CUE_NUMBER),
@@ -208,19 +209,33 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.note(ui, words::COPY_MEDIA_NOTE, note_width, 0.0);
     form.rule(ui, width);
 
-    label_at(&mut form, ui, 0.0, words::ROW_SIZE, colour);
-    let mut x = box_x;
-    for value in sizes {
-        let name = strings::row_size(value);
-        let w = check_width(ui, name);
-        let mut cell = form.cell(ui, x, w, line);
-        let on = settings.cue_list_row_size == value;
-        if controls::radio(&mut cell, on, name).clicked() && !on {
-            out.push(WorkspaceSetting::CueListRowSize { value });
+    // The cue list's row size, then a cart's tile size (QLab 5, General: Display), each a row of
+    // the three sizes.
+    for (label, now, setting) in [
+        (
+            words::ROW_SIZE,
+            settings.cue_list_row_size,
+            (|value| WorkspaceSetting::CueListRowSize { value }) as fn(RowSize) -> WorkspaceSetting,
+        ),
+        (words::CART_TILE_SIZE, settings.cart_tile_size, |value| {
+            WorkspaceSetting::CartTileSize { value }
+        }),
+    ] {
+        label_at(&mut form, ui, 0.0, label, colour);
+        let mut x = box_x;
+        for value in sizes {
+            let name = strings::row_size(value);
+            let w = check_width(ui, name);
+            let mut cell = form.cell(ui, x, w, line);
+            let on = now == value;
+            let response = controls::radio(&mut cell, on, name);
+            if response.clicked() && !on {
+                out.push(setting(value));
+            }
+            x += w + RADIO_GAP;
         }
-        x += w + RADIO_GAP;
+        form.next(line, 0.0);
     }
-    form.next(line, 0.0);
     if tick(
         &mut form,
         ui,

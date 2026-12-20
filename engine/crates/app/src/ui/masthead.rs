@@ -94,7 +94,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         egui::pos2(go_rect.right() + GAP, go_rect.top()),
         egui::pos2(area.right() - SIDE, go_rect.bottom()),
     );
-    go(ui, view, go_rect, m.go_font);
+    // A cart has no playhead: its GO reads Preview and starts the selected tiles; in Show Mode
+    // there is no such button (QLab 5, manual p. 136).
+    let cart = store.list(view.win.list).is_some_and(|l| l.is_cart());
+    if !(cart && show_mode) {
+        go(ui, view, go_rect, m.go_font, cart);
+    }
     if right.width() < 1.0 {
         return;
     }
@@ -110,11 +115,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 /// The notes field here: apart from the inspector's, which may be open on the same cue.
 const NOTES_FIELD: &str = "Notes of the cue standing by";
 
-fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32) {
+fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool) {
     let look = view.look;
     let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
     let on = view.bound;
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, strings::action(Action::Go)));
+    let title = if cart {
+        strings::PREVIEW
+    } else {
+        strings::action(Action::Go)
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, title));
     let blocked = view.win.flash_until > view.now;
     let protected = view.doc.store.go_protected;
     let painter = ui.painter();
@@ -142,11 +152,23 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32) {
         StrokeKind::Inside,
     );
     let text = if on { look.on_go } else { look.dim };
+    // A longer word than GO is set smaller until it fits inside the button's edge, as the Mac's.
+    let mut size = font;
+    let room = rect.width() - 16.0;
+    while size > 9.0
+        && painter
+            .layout_no_wrap(title.to_owned(), FontId::proportional(size), text)
+            .size()
+            .x
+            > room
+    {
+        size -= 1.0;
+    }
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
-        strings::action(Action::Go),
-        FontId::proportional(font),
+        title,
+        FontId::proportional(size),
         text,
     );
     // On the press, not the release: GO is when the finger goes down.

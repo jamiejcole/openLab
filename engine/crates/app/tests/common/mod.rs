@@ -846,6 +846,14 @@ impl Screen {
         self.settle();
     }
 
+    /// Drops files with the pointer at `at`, as when they are let go over that place (a cart's
+    /// tile).
+    pub fn drop_files_at(&mut self, at: Pos2, files: &[PathBuf]) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        self.drop_files(files);
+    }
+
     /// Adds Wait cues `lengths` seconds long after the list's last cue.
     pub fn add_waits(&mut self, lengths: &[f64]) {
         let key = self.window().key;

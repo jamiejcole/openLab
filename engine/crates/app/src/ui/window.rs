@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
 use openlab_core::protocol::Request;
-use openlab_core::{Command, CueId, CueListId, Position};
+use openlab_core::{CartPosition, Command, CueId, CueListId, Position};
 
 use super::actions::Action;
 use super::questions::Question;
@@ -135,6 +135,12 @@ pub struct Window {
     /// Where this window's tool windows are, so each opens again where it was left.
     pub tools: super::tool_window::Frames,
     pub drag: Option<Vec<CueId>>,
+    /// The empty tile of the cart shown that was chosen: where a new or pasted cue goes.
+    pub chosen_tile: Option<CartPosition>,
+    /// The tile of the cart shown under the pointer, empty or not: where dropped files go.
+    pub tile_under: Option<CartPosition>,
+    /// The cue whose tile's start button is held down: its release is the second trigger's.
+    pub tile_held: Option<CueId>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
     /// The workspace status window is open; `status` is what it keeps.
@@ -183,12 +189,9 @@ pub struct Window {
 
 impl Window {
     pub fn new(doc: &Doc, layout: Layout) -> Self {
-        let lists = &doc.store.workspace().cue_lists;
         Self {
             key: doc.key,
-            list: lists
-                .first()
-                .map_or(CueListId(uuid::Uuid::nil()), |list| list.id),
+            list: first_list(doc).unwrap_or(CueListId(uuid::Uuid::nil())),
             rows: Rows::default(),
             selection: Selection::default(),
             editing: None,
@@ -215,6 +218,9 @@ impl Window {
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),
             drag: None,
+            chosen_tile: None,
+            tile_under: None,
+            tile_held: None,
             dropped: Vec::new(),
             warnings_open: false,
             status: super::status::State::default(),
@@ -256,9 +262,9 @@ impl Window {
             self.show_list(made);
         }
         if store.list(self.list).is_none()
-            && let Some(first) = store.workspace().cue_lists.first()
+            && let Some(first) = first_list(doc)
         {
-            self.show_list(first.id);
+            self.show_list(first);
         }
         self.rows.update(store, self.list);
         self.selection.keep_existing(store);
@@ -385,6 +391,7 @@ impl Window {
             self.list = list;
             self.selection.clear();
             self.editing = None;
+            self.chosen_tile = None;
             // The next sync selects its playhead's cue.
             self.placed = false;
         }
@@ -426,6 +433,15 @@ impl Window {
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
         self.selection.in_order(&doc.store)
     }
+}
+
+/// The list a window shows when it has none of its own: the first cue list, never a cart (a cart
+/// has no playhead, so GO would fire nothing), unless the workspace holds carts alone.
+fn first_list(doc: &Doc) -> Option<CueListId> {
+    let workspace = doc.store.workspace();
+    workspace
+        .main_list()
+        .or_else(|| workspace.cue_lists.first().map(|l| l.id))
 }
 
 /// What every part of the window is given.

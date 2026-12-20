@@ -940,7 +940,7 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     assert!(!s.store().is_playing());
     s.until("none is left", |s| s.shows(strings::NO_ACTIVE_CUES));
 
-    s.click(&strings::lists_tab(1));
+    s.click(&strings::lists_tab(1, 0));
     s.click(strings::NEW_LIST);
     s.settle();
     s.until("a second list", |s| {
@@ -1231,7 +1231,7 @@ fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows()
     );
     // The inspector's tabs are its top row.
     let inspector_top = basics.top();
-    let footer = height - s.at(&strings::cue_count(1, 1)).top();
+    let footer = height - s.at(&strings::cue_count(1, 1, 0)).top();
     let inspector = height - footer - inspector_top;
     assert!(
         (inspector - INSPECTOR_HEIGHT).abs() < 12.0,
@@ -1256,7 +1256,7 @@ fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows()
 
 /// The inspector's height: from its tab row, which is its top row, to the footer.
 fn inspector_height(s: &Screen) -> f32 {
-    let footer_top = s.at(&strings::cue_count(1, 1)).top();
+    let footer_top = s.at(&strings::cue_count(1, 1, 0)).top();
     footer_top - s.at("Basics").top()
 }
 
@@ -3065,7 +3065,7 @@ fn levels_tab_at_the_least_window_shows_both_input_rows() {
     resize(&mut s, openlab_app::ui::window::MIN_SIZE);
     select_row(&mut s, id);
     tab(&mut s, "Levels");
-    let foot = s.h.get_by_label(&strings::cue_count(1, 1)).rect().top();
+    let foot = s.h.get_by_label(&strings::cue_count(1, 1, 0)).rect().top();
     for input in [1, 2] {
         let rect =
             s.h.get_by_role_and_label(Role::SpinButton, &strings::level_input(input))

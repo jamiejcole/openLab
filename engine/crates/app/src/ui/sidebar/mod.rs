@@ -42,7 +42,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     strip(ui, view, strip_rect);
 
     let active = active::cues(&view.doc.store);
-    let lists = view.doc.store.workspace().cue_lists.len();
+    let all = &view.doc.store.workspace().cue_lists;
+    let carts = all.iter().filter(|l| l.is_cart()).count();
+    let lists = all.len() - carts;
     let tabs = Rect::from_min_size(
         pos2(area.left(), strip_rect.bottom() + GAP),
         vec2(area.width(), TABS),
@@ -52,7 +54,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         SidebarTab::Active => 1,
     };
     let names = [
-        strings::lists_tab(lists),
+        strings::lists_tab(lists, carts),
         strings::active_count_tab(active.len()),
     ];
     let picked = ui

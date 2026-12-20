@@ -248,6 +248,10 @@ pub fn column(row: Rect, field: Field) -> Rect {
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
+    // A cart is drawn as its grid of tiles in the list's place.
+    if let Some(grid) = view.doc.store.list(view.win.list).and_then(|l| l.cart) {
+        return super::cart::show(ui, view, grid);
+    }
     let look = view.look;
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
@@ -632,7 +636,7 @@ fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     cues::duration(cue, media).or(still.then_some(0.0))
 }
 
-fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
+pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
     let store = &view.doc.store;
     let resting = cues::duration(cue, store.durations.get(&cue.id));
     let gone = view.win.elapsed[1];
@@ -991,7 +995,7 @@ fn draw_row(
 }
 
 /// The type's picture: a group's says its mode.
-fn kind_icon(cue: &Cue) -> Icon {
+pub(super) fn kind_icon(cue: &Cue) -> Icon {
     match &cue.kind {
         CueKind::Group { mode, .. } => match mode {
             GroupMode::Timeline => Icon::Kind("group"),
@@ -1468,7 +1472,7 @@ fn press(
 
 use super::window::Window;
 
-fn row_menu(ui: &mut Ui, view: &mut View<'_>, editable: bool) {
+pub(super) fn row_menu(ui: &mut Ui, view: &mut View<'_>, editable: bool) {
     for action in [
         Action::StartSelected,
         Action::PreviewSelected,
@@ -1506,17 +1510,25 @@ fn edit_menu(ui: &mut Ui, view: &mut View<'_>) {
         .filter_map(|id| view.doc.store.cue(*id))
         .collect();
     let mut set = None;
-    for mode in [
-        ContinueMode::DoNotContinue,
-        ContinueMode::AutoContinue,
-        ContinueMode::AutoFollow,
-    ] {
-        let on = chosen.iter().all(|c| c.continue_mode == mode);
-        if ui.radio(on, strings::continue_mode(mode)).clicked() {
-            set = Some(CueProperty::ContinueMode { value: mode });
+    // A cart's cues never continue (CL-04), so a tile's menu has no continue modes.
+    let cart = view
+        .doc
+        .store
+        .list(view.win.list)
+        .is_some_and(|l| l.is_cart());
+    if !cart {
+        for mode in [
+            ContinueMode::DoNotContinue,
+            ContinueMode::AutoContinue,
+            ContinueMode::AutoFollow,
+        ] {
+            let on = chosen.iter().all(|c| c.continue_mode == mode);
+            if ui.radio(on, strings::continue_mode(mode)).clicked() {
+                set = Some(CueProperty::ContinueMode { value: mode });
+            }
         }
+        ui.separator();
     }
-    ui.separator();
     let mut flagged = chosen.iter().all(|c| c.flagged);
     if ui.checkbox(&mut flagged, strings::FLAGGED).clicked() {
         set = Some(CueProperty::Flagged { value: flagged });

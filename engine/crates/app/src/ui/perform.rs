@@ -291,7 +291,13 @@ impl App {
 
     fn playhead(&mut self, key: DocKey, to: Option<CueId>) {
         let Some(cue) = to else { return };
-        let Some(list) = self.with(key, |_, window| Some(window.list)) else {
+        // A cart has no playhead: choosing a tile moves none.
+        let Some(list) = self.with(key, |doc, window| {
+            doc.store
+                .workspace()
+                .has_playhead(window.list)
+                .then_some(window.list)
+        }) else {
             return;
         };
         let action = TransportAction::SetPlayhead {
@@ -416,9 +422,27 @@ impl App {
             return;
         }
         let made = self.with(key, |doc, window| {
-            let selected = window.selected(doc);
-            let at = cues::insertion(&doc.store, window.list, &selected);
-            Some(cues::add_files(&doc.store, &media, at))
+            let store = &doc.store;
+            if !store.list(window.list).is_some_and(|l| l.is_cart()) {
+                let selected = window.selected(doc);
+                let at = cues::insertion(store, window.list, &selected);
+                return Some(cues::add_files(store, &media, at, None));
+            }
+            // In a cart the files go on the tile they were dropped on, else the empty tile
+            // chosen, else the first free one; a tile that holds a cue takes nothing.
+            let tile = match window.tile_under {
+                Some(at) if cues::cart_cue(store, window.list, at).is_some() => {
+                    return Some(Err(strings::TILE_TAKEN));
+                }
+                Some(at) => Some(at),
+                None => window.chosen_tile,
+            };
+            Some(cues::add_files(
+                store,
+                &media,
+                cues::end_of(store, window.list),
+                tile,
+            ))
         });
         match made {
             Some(Ok((command, ids, left_out))) => {
@@ -441,7 +465,7 @@ impl App {
         }
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            cues::paste(&doc.store, window.list, &selected, text)
+            cues::paste(&doc.store, window.list, &selected, text, window.chosen_tile)
         });
         match made {
             Some((command, at, count)) => {
@@ -524,7 +548,15 @@ impl App {
     fn add(&mut self, key: DocKey, kind: &str) {
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            Some(cues::add(&doc.store, window.list, &selected, kind, None))
+            let tile = window.chosen_tile;
+            Some(cues::add(
+                &doc.store,
+                window.list,
+                &selected,
+                kind,
+                None,
+                tile,
+            ))
         });
         match made {
             Some(Ok((command, id))) => {
