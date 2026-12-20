@@ -115,8 +115,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     /// The levels Set Default Levels gives (the workspace's Audio cue template's, CUE-10); nil: the built-in ones.
     var templateLevels: (() -> LevelSet?)?
     static let sideWidth: CGFloat = 170
-    /// The least height a fader has; a shorter tab scrolls.
-    static let minFaderHeight: CGFloat = 70
+    /// The least height a fader has; a shorter tab scrolls. Small, so the boxes below stay whole at the least window.
+    static let minFaderHeight: CGFloat = 20
     static let faderWidth: CGFloat = 22
     /// A cue output's meter bar beside its fader, and how far its ends sit inside the fader's.
     static let meterWidth: CGFloat = 4

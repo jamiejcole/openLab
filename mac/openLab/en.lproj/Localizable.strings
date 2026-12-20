@@ -1123,13 +1123,13 @@
 "problem.input_patch_missing" = "Its audio input patch was deleted. Choose another on the I/O tab.";
 "problem.input_unavailable" = "Audio input patch {patch} cannot be read now.";
 "problem.input_unavailable.no_device" = "Audio input patch {patch} has no input device. Choose one in Workspace Settings > Audio > Audio Inputs.";
-"problem.input_unavailable.device_missing" = "“{device}” (input patch {patch}) is not connected. The cue plays again once the device is back.";
+"problem.input_unavailable.device_missing" = "“{device}” (input patch {patch}) is not connected. Once it is connected, GO plays the cue.";
 "problem.input_unavailable.permission_denied" = "openLab may not use the microphone or other audio inputs. Allow it in System Settings > Privacy & Security > Microphone; no restart is needed.";
 "problem.input_unavailable.unusable" = "“{device}” (input patch {patch}) cannot be used: {reason}.";
 "problem.input_channels_missing" = "The cue reads up to input {needed}, but input patch {patch} has only {available}. Take fewer channels or start at an earlier one on the I/O tab.";
 "problem.midi_patch_unset" = "No MIDI patch is chosen. Choose one on the Settings tab.";
 "problem.midi_patch_missing" = "Its MIDI patch was deleted. Choose another patch on the Settings tab.";
-"problem.midi_device_missing" = "The device of MIDI patch {patch}, {device}, is not connected. It sends again once the device is back.";
+"problem.midi_device_missing" = "The device of MIDI patch {patch}, {device}, is not connected. Once it is connected, GO sends it.";
 "problem.midi_device_missing.none" = "MIDI patch {patch} has no output device. Choose one in Workspace Settings > MIDI.";
 "problem.midi_sysex_invalid" = "Its SysEx message cannot be sent. Fix it on the Settings tab.";
 "problem.midi_sysex_invalid.empty" = "Its SysEx message is empty. Type its bytes on the Settings tab.";
@@ -1145,6 +1145,7 @@
 "problem.new_target_unnumbered" = "Its new target, {target}, has no cue number. Give that cue a number, or choose another.";
 "problem.no_stage" = "No stage is chosen. Choose one on the I/O tab.";
 "problem.no_patch" = "Its file has sound but no output patch is chosen. Choose one on the I/O tab.";
+"problem.no_patch.mic" = "No output patch is chosen, so the input is not sent anywhere. Choose one on the I/O tab.";
 "problem.stage_missing" = "Its stage was deleted. Choose another stage on the I/O tab.";
 "problem.missing_font" = "Its font, {font}, is not installed on this Mac. Install it, or choose another font on the Text tab; saving the workspace before then makes the cue use the default font.";
 "problem.invalid_size" = "The picture its text makes is too large to draw. Make the font smaller, the width narrower or the text shorter on the Text tab.";

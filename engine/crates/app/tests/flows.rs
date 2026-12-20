@@ -2991,6 +2991,59 @@ fn broken_reasons() {
     });
 }
 
+/// A Mic cue with no output patch says so without a word of a file: it has none.
+#[test]
+fn no_output_patch_reason_is_the_mic_cues_own() {
+    let (mut s, id) = mic_on(1);
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::PATCH_NONE]);
+    play_until(&mut s, "broken with no output patch", |s| {
+        !s.store().problems(id).is_empty()
+    });
+    let words = problem_words(&s, id)[0].clone();
+    assert!(
+        words.contains("No output patch is chosen") && !words.to_lowercase().contains("file"),
+        "{words}"
+    );
+    assert!(s.shows(&words), "the I/O tab says it");
+    assert!(tip_says(&mut s, id, &words), "the tooltip says it");
+    assert!(warnings_say(&mut s, &words), "Warnings says it");
+}
+
+/// The reason for an input device that is not connected says GO plays the cue once it is, as the
+/// paused cue's tooltip does: nothing restarts by itself.
+#[test]
+fn gone_input_device_reason_says_go_plays_it() {
+    let (mut s, id) = mic_on(1);
+    unplug_input(&mut s, DESK);
+    play_until(&mut s, "broken with the device gone", |s| {
+        !s.store().problems(id).is_empty()
+    });
+    let words = problem_words(&s, id)[0].clone();
+    assert!(words.contains("GO plays the cue"), "{words}");
+    assert!(!words.contains("plays again"), "{words}");
+    assert!(s.shows(&words), "the I/O tab says it");
+    assert!(warnings_say(&mut s, &words), "Warnings says it");
+}
+
+/// At the least window the Levels tab's two input rows lie whole above the window's foot: the
+/// second is not cut off under it.
+#[test]
+fn levels_tab_at_the_least_window_shows_both_input_rows() {
+    let (mut s, id) = mic_on(2);
+    choose_in(&mut s, strings::MIC_CHANNELS, &["2"]);
+    s.until("two channels", |s| mic(s, id).1 == 2);
+    resize(&mut s, openlab_app::ui::window::MIN_SIZE);
+    select_row(&mut s, id);
+    tab(&mut s, "Levels");
+    let foot = s.h.get_by_label(&strings::cue_count(1, 1)).rect().top();
+    for input in [1, 2] {
+        let rect =
+            s.h.get_by_role_and_label(Role::SpinButton, &strings::level_input(input))
+                .rect();
+        assert!(rect.bottom() <= foot, "input {input} {rect:?} under {foot}");
+    }
+}
+
 /// Unplugged input device: the playing cue stops and shows paused by the loss, another cue plays
 /// on, Warnings names the input; plugged back, nothing starts by itself and GO plays it again.
 #[test]

@@ -142,7 +142,7 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             patch,
             device: Some(device),
         } => format!(
-            "The device of MIDI patch {}, {device}, is not connected. It sends again once the device is back.",
+            "The device of MIDI patch {}, {device}, is not connected. Once it is connected, GO sends it.",
             label(Item::MidiPatch(*patch))
         ),
         WireProblem::MidiSysexInvalid { problem } => match problem {
@@ -175,7 +175,7 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
                     "Audio input patch {patch} has no input device. Choose one in Workspace Settings > Audio > Audio Inputs."
                 ),
                 InputResolution::DeviceMissing { device } => format!(
-                    "\u{201c}{device}\u{201d} (input patch {patch}) is not connected. The cue plays again once the device is back."
+                    "\u{201c}{device}\u{201d} (input patch {patch}) is not connected. Once it is connected, GO plays the cue."
                 ),
                 InputResolution::PermissionDenied { .. } => {
                     "openLab may not use the microphone or other audio inputs. Allow it in Windows Settings > Privacy & security > Microphone; no restart is needed."
@@ -217,6 +217,10 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             cue(*target)
         ),
         WireProblem::NoStage => "No stage is chosen. Choose one on the I/O tab.".into(),
+        WireProblem::NoPatch if kind == "mic" => {
+            "No output patch is chosen, so the input is not sent anywhere. Choose one on the I/O tab."
+                .into()
+        }
         WireProblem::NoPatch => {
             "Its file has sound but no output patch is chosen. Choose one on the I/O tab.".into()
         }

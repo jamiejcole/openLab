@@ -541,6 +541,33 @@ final class MicCueTests: XCTestCase {
         await soon("playable once it is back", advancing: 0.5) { self.brokenTip(id) == nil }
     }
 
+    /// A Mic cue with no output patch says so without a word of a file: it has none.
+    func testNoOutputPatchReasonIsTheMicCuesOwn() async throws {
+        let id = try await micOn("Desk", channels: 1)
+        await show(id, tab: "io")
+        choose(wc.inspector.outputPatchPopup, loc("inspector.io.patchNone"))
+        await soon("broken with no output patch", advancing: 0.25) { self.brokenTip(id) != nil }
+        let words = io.problemLabel.stringValue
+        XCTAssertTrue(words.hasPrefix("No output patch is chosen"), words)
+        XCTAssertFalse(words.lowercased().contains("file"), words)
+        XCTAssertTrue(brokenTip(id)?.contains(words) == true, "the tooltip says it")
+        XCTAssertTrue(warnings.contains { $0.contains(words) }, "Warnings says it: \(warnings)")
+    }
+
+    /// The reason for an input device that is not connected says GO plays the cue once it is, as
+    /// the paused cue's tooltip does: nothing restarts by itself.
+    func testGoneInputDeviceReasonSaysGoPlaysIt() async throws {
+        let id = try await micOn("Desk", channels: 1)
+        await unplug("Desk")
+        await soon("broken with the device gone", advancing: 0.25) { self.brokenTip(id) != nil }
+        await show(id, tab: "io")
+        let words = io.problemLabel.stringValue
+        XCTAssertTrue(words.contains("GO plays the cue"), words)
+        XCTAssertFalse(words.contains("plays again"), words)
+        XCTAssertTrue(brokenTip(id)?.contains(words) == true, "the tooltip says it")
+        XCTAssertTrue(warnings.contains { $0.contains(words) }, "Warnings says it: \(warnings)")
+    }
+
     /// Unplugged input device: the playing cue stops and shows paused by the loss, other cues play on,
     /// Warnings names the input; plugged back, nothing starts by itself and GO plays it again.
     func testUnpluggedInputDevice() async throws {
@@ -634,6 +661,21 @@ final class MicCueTests: XCTestCase {
                 XCTAssertFalse(frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j]), "\(i) and \(j) overlap")
             }
         }
+    }
+
+    /// At the least window the Levels tab's second input row is drawn whole, not cut off under the
+    /// tab's edge: the faders give up height before the boxes lose theirs.
+    func testLevelsTabAtTheLeastWindowShowsBothInputRows() async throws {
+        let id = try await micOn("Desk", channels: 2)
+        wc.window?.setFrame(NSRect(x: 0, y: 0, width: 800, height: 500), display: true)
+        await show(id, tab: "levels")
+        wc.window?.layoutIfNeeded()
+        let panel = wc.inspector.audioLevels
+        let matrix = panel.matrix
+        let last = matrix.frame  // the boxes, rows and all, are the matrix
+        XCTAssertTrue(
+            panel.scroll.documentVisibleRect.insetBy(dx: -0.5, dy: -0.5).contains(last),
+            "the boxes \(last) are cut off in \(panel.scroll.documentVisibleRect)")
     }
 
     /// Save, reopen, copy and paste: the input patch, channels, first input and levels come back from

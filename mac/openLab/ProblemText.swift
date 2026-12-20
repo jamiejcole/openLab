@@ -38,6 +38,8 @@ enum ProblemText {
         if p.type == "midi_device_missing", (p.json["device"] ?? .null) == .null { specific = "none" }
         // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
         if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }
+        // A Mic cue has no file: its missing output patch has words of its own.
+        if p.type == "no_patch", kind == "mic" { specific = "mic" }
         // A Fade or Reset cue's patch is its target, chosen on the Basics tab.
         if p.type == "patch_missing", kind == "fade" || kind == "reset" { specific = "target" }
         return render("problem", p.type, specific: specific, fields: fields, label: label)
