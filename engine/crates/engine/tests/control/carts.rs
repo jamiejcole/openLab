@@ -654,3 +654,20 @@ fn playing_and_looping_cues_in_a_cart() {
     // Reset All leaves the cart without a playhead.
     assert_eq!(s.control().engine().playhead(cart()), None);
 }
+
+/// A cart's cues have no playhead to be primed near, so they are kept primed for themselves (as
+/// a cue with a hotkey is): a tile click plays from the prime, not from a cold open of the file.
+#[test]
+fn a_carts_cues_are_kept_primed_so_a_tile_plays_from_the_prime() {
+    let path = tone();
+    let mut s = show(with_cart(
+        vec![cue(1, CueKind::Memo)],
+        vec![on(audio(2, &path, 0), 1, 1)],
+    ));
+    s.run(BLOCK * 40);
+    assert_eq!(s.control().primed(), vec![id(2)]);
+    let hits = s.control().prime_hits();
+    start(&mut s, 2);
+    s.run(BLOCK * 4);
+    assert_eq!(s.control().prime_hits(), hits + 1, "the tile played from its prime");
+}
