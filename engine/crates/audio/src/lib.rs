@@ -49,7 +49,7 @@ pub use gain::{
 };
 pub use input::{
     INPUT_SCRATCH_FRAMES, InputHost, InputMonitor, InputReporter, InputSample, InputTaps,
-    MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
+    MAX_CALLBACK_FRAMES, MAX_CORRECTION, MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
 };
 pub use ltc::{LTC_LEVEL, LtcSpec, frame_word};
 pub use meter::XrunNotifier;

@@ -164,6 +164,8 @@ pub struct PreparedStream {
     pub slices: Vec<Slice>,
     pub link: Arc<StreamLink>,
     pub handle: StreamHandle,
+    /// A live input's ring (a Mic cue's), not a disk stream's.
+    pub live: bool,
 }
 
 impl PreparedStream {
@@ -175,6 +177,7 @@ impl PreparedStream {
         v.slices = self.slices;
         v.held = vec![0.0; self.link.blend() * usize::from(self.channels)];
         v.link = Some(self.link);
+        v.live = self.live;
         (v, self.handle)
     }
 }
@@ -646,11 +649,14 @@ impl DiskStreamer {
             .ok_or(MediaError::Worker)?;
         let source = spec
             .taps
-            .tap(spec.first, spec.channels, spec.max_fill, spec.capacity)
+            .tap(spec.first, spec.channels, spec.ratio)
             .map_err(|e| match e {
                 crate::input::TapError::Channels => {
                     MediaError::Unsupported("the input has no such channels".into())
                 }
+                crate::input::TapError::Rate => MediaError::Unsupported(
+                    "the output device's rate is too far from the input's".into(),
+                ),
                 crate::input::TapError::Full => MediaError::Worker,
             })?;
         let shared = Arc::new(Shared::default());
@@ -669,6 +675,7 @@ impl DiskStreamer {
                 wake,
             },
             link,
+            live: true,
         })
     }
 
@@ -811,6 +818,7 @@ impl DiskStreamer {
                     wake,
                 },
                 link,
+                live: false,
             },
         ))
     }

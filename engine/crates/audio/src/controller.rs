@@ -292,9 +292,14 @@ impl MixerController {
         self.shared.disabled.read()
     }
 
-    /// Frames of silence output because a source ring was empty.
+    /// Frames of silence output because a disk stream's ring was empty.
     pub fn underrun_frames(&self) -> u64 {
         self.shared.underrun_frames.load(Ordering::Relaxed)
+    }
+
+    /// Frames of silence live voices (Mic cues) played because their input's ring was empty.
+    pub fn live_underrun_frames(&self) -> u64 {
+        self.shared.live_underrun_frames.load(Ordering::Relaxed)
     }
 
     /// Events lost because the event queue was full.

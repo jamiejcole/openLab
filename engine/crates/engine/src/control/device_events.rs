@@ -652,6 +652,7 @@ impl Control {
                     format!("audio devices: scheduling {b} frames ahead (was {old})"),
                 );
                 self.eng.block = b;
+                self.eng.inputs.table.set_block(b);
             }
             Some(e) => {
                 for doc in &mut self.docs {

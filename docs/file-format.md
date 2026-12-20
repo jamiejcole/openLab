@@ -293,7 +293,7 @@ Where MIDI cues send (CT-31). A new workspace starts with one per MIDI output de
 
 ### 4.11 Audio input patches
 
-What Mic cues read (CT-02, AUD-20; QLab 5 manual p. 105). A new workspace starts with one per audio input device the engine lists, named after it; a file loads with the patches it has, none included. At most 256 (`MAX_INPUT_PATCHES`): more load with the rest dropped and a warning (`TooManyInputPatches`); two with one id refuse the file.
+What Mic cues read (CT-02, AUD-20; QLab 5 manual p. 107). A new workspace starts with one per audio input device the engine lists, named after it; a file loads with the patches it has, none included. At most 256 (`MAX_INPUT_PATCHES`): more load with the rest dropped and a warning (`TooManyInputPatches`); two with one id refuse the file.
 
 | Field | Type | Meaning |
 |---|---|---|

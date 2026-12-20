@@ -9,10 +9,10 @@
 //! may not leave the thread that opened it, so the device calls run on one input thread
 //! (`openlab-input`), which owns the streams and answers through the control inbox
 //! ([`Inbox::Input`]); the control thread never calls the device layer. A device is opened at
-//! the rate of the master clock (live input is never resampled) with every input channel it has
-//! there; each Mic cue's voice takes a tap of the channels it plays. A device that reports an
-//! error, stops calling back, or leaves the list is closed and reopened with the output
-//! devices' backoff.
+//! the rate of the master clock with every input channel it has there (up to 64 read); each
+//! Mic cue's voice takes a tap of the channels it plays, resampled to its output device's rate
+//! and clock. A device that reports an error, stops calling back, leaves the list or is refused
+//! microphone access is closed and reopened with the output devices' backoff.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -30,13 +30,23 @@ use openlab_core::{
     SampleTime,
 };
 
-use super::devices::{DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, WallClock, system_clock};
+use super::devices::{
+    DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, STALL_MAX_GAP, STALL_MIN_SAMPLES,
+    STALL_WARN_MIN, WallClock, system_clock,
+};
 use super::{Control, DocCx, DocId, Inbox, device_notice};
 
-/// Frames an input callback may add to a live voice's ring beyond the output block it may
-/// already hold: rings are sized for callbacks up to this long (a longer one is counted as
-/// overflow).
-pub const MAX_INPUT_CALLBACK: usize = 4096;
+/// Device lists in a row an open input may be missing from before it is lost (one alone, when
+/// it has not called back since the list before).
+const MISSED_LISTS: u32 = 2;
+
+/// The engine's block as a tap's cushion is sized: at least a frame, at most what its ring is
+/// sized for.
+fn block_frames(block: u64) -> usize {
+    usize::try_from(block)
+        .unwrap_or(usize::MAX)
+        .clamp(1, openlab_audio::MAX_CALLBACK_FRAMES)
+}
 
 /// Which audio inputs the control loop uses.
 #[derive(Clone, Debug, Default)]
@@ -138,9 +148,11 @@ impl InputLayer for CpalInputs {
             sample_rate: rate,
             buffer_frames: None,
         })?;
+        // The channels a Mic cue can read: a wider device's first ones.
+        let taps = stream.taps();
         let opened = Opened {
-            taps: stream.taps(),
-            channels: stream.negotiated().device_channels,
+            channels: taps.channels(),
+            taps,
         };
         self.streams.insert(device.name.clone(), stream);
         Ok(opened)
@@ -230,18 +242,18 @@ pub struct OpenInput {
 pub struct InputTable {
     default: Option<String>,
     open: BTreeMap<String, OpenInput>,
-    /// The engine's block: the most a live voice's ring holds before an input callback adds
-    /// to it (see [`Self::max_fill`]).
+    /// The engine's block, in frames: what a live voice's ring holds a cushion for, beside
+    /// the input's callback (see [`openlab_audio::InputTaps::set_block`]).
     block: usize,
 }
 
 impl InputTable {
-    /// The most a live voice's ring may hold before an input callback adds to it: one output
-    /// block, enough for the output callback to find a block ready; a callback that finds
-    /// more is dropped, so the input is heard at most one input buffer and one output buffer
-    /// late, and drift between the two clocks never builds up.
-    pub fn max_fill(&self) -> usize {
-        self.block.max(1)
+    /// The engine's block is now `block` frames: every open input's taps hold a cushion for it.
+    pub(super) fn set_block(&mut self, block: u64) {
+        self.block = block_frames(block);
+        for open in self.open.values() {
+            open.taps.set_block(self.block);
+        }
     }
 
     /// The device `device` reads now and its open stream, if open.
@@ -256,11 +268,17 @@ impl InputTable {
 enum DevState {
     /// An open job is on its way.
     Opening,
-    /// Open; `callbacks` as of `seen` (the stall check).
+    /// Open; `callbacks` as of `seen` (the stall check: `samples` ticks have watched it since
+    /// at their usual pace, the last at `sampled`); `listed_callbacks` as of the last device
+    /// list, which `missing` lists in a row have left it out of.
     Open {
         callbacks: u64,
         seen: Instant,
+        sampled: Instant,
+        samples: u32,
         opened: Instant,
+        listed_callbacks: u64,
+        missing: u32,
     },
     /// Cannot be read now: why, and when it may be tried again (`attempt` sizes the backoff).
     Down {
@@ -296,7 +314,7 @@ pub(super) struct Inputs {
     rescan: Arc<AtomicU64>,
     rescanned: u64,
     /// Each open device's input counts as last logged: dropped, overflowed, refused, leaked.
-    counted: BTreeMap<String, [u64; 4]>,
+    counted: BTreeMap<String, [u64; 5]>,
 }
 
 impl Inputs {
@@ -327,9 +345,7 @@ impl Inputs {
             survey: None,
             states: BTreeMap::new(),
             table: InputTable {
-                block: usize::try_from(block)
-                    .unwrap_or(usize::MAX)
-                    .min(MAX_INPUT_CALLBACK),
+                block: block_frames(block),
                 ..InputTable::default()
             },
             told: BTreeMap::new(),
@@ -389,7 +405,7 @@ impl Inputs {
     }
 
     /// A new workspace's input patches: one per input device listed, named after it and reading
-    /// it (QLab 5 manual p. 105); none before the first survey.
+    /// it (QLab 5 manual p. 107); none before the first survey.
     pub(super) fn default_patches(&self) -> Vec<openlab_core::InputPatch> {
         let (devices, _) = self.listed_entries();
         devices
@@ -418,6 +434,40 @@ impl Inputs {
     fn listed(&self, name: &str) -> Option<&DeviceInfo> {
         let devices = self.survey.as_ref()?.devices.as_ref().ok()?;
         devices.iter().find(|d| d.name == name)
+    }
+
+    /// Counts, for each open device, the lists in a row that left it out: a device the new
+    /// list `survey` misses counts as gone at once if it has not called back since the last
+    /// list, else only when the next list misses it too (one read can miss a device the host
+    /// is reconfiguring), as for the output devices.
+    fn count_missing(&mut self, survey: &Survey) {
+        let Ok(devices) = &survey.devices else { return };
+        for (name, state) in &mut self.states {
+            let DevState::Open {
+                listed_callbacks,
+                missing,
+                ..
+            } = state
+            else {
+                continue;
+            };
+            let callbacks = self
+                .table
+                .open
+                .get(name)
+                .map_or(*listed_callbacks, |o| o.taps.monitor().callbacks());
+            let stalled = callbacks == *listed_callbacks;
+            *listed_callbacks = callbacks;
+            if devices.iter().any(|d| &d.name == name) {
+                *missing = 0;
+            } else {
+                *missing = if stalled {
+                    MISSED_LISTS
+                } else {
+                    missing.saturating_add(1)
+                };
+            }
+        }
     }
 
     fn denied(&self) -> bool {
@@ -526,13 +576,18 @@ impl Control {
                 &mut patches,
             );
         }
-        // Lost or stalled devices first: they close, and are reopened below when due.
-        let mut lost: Vec<(String, String)> = Vec::new();
+        // Lost, stalled or refused devices first: they close, and are reopened below when due.
+        let denied = self.eng.inputs.denied();
+        let mut lost: Vec<(String, String, Option<Down>)> = Vec::new();
         for (name, state) in &mut self.eng.inputs.states {
             let DevState::Open {
                 callbacks,
                 seen,
+                sampled,
+                samples,
                 opened,
+                missing,
+                ..
             } = state
             else {
                 continue;
@@ -542,34 +597,49 @@ impl Control {
             };
             let monitor = open.taps.monitor();
             let now_callbacks = monitor.callbacks();
+            let gap = now.saturating_duration_since(*sampled);
+            *sampled = now;
             if now_callbacks != *callbacks {
-                (*callbacks, *seen) = (now_callbacks, now);
+                (*callbacks, *seen, *samples) = (now_callbacks, now, 0);
+            } else if gap > STALL_MAX_GAP.max(STALL_WARN_MIN / 8) {
+                // The control thread was not watching (the process frozen, a thread starved):
+                // no evidence of silence, as the outputs' watchdog has it.
+                (*seen, *samples) = (now, 0);
+            } else {
+                *samples = samples.saturating_add(1);
             }
-            let why = if monitor.needs_reopen() {
-                Some("it reported an error".to_owned())
-            } else if !self
-                .eng
-                .inputs
-                .survey
-                .as_ref()
-                .and_then(|s| s.devices.as_ref().ok())
-                .is_some_and(|d| d.iter().any(|d| &d.name == name))
-            {
-                Some("it is no longer connected".to_owned())
+            let why = if denied {
+                // Access refused after it opened (the system's prompt answered no, or the
+                // setting changed): what it delivers now is silence.
+                Some((
+                    "microphone access was refused".to_owned(),
+                    Some(Down::Denied),
+                ))
+            } else if monitor.needs_reopen() {
+                Some(("it reported an error".to_owned(), None))
+            } else if *missing >= MISSED_LISTS {
+                Some(("it is no longer connected".to_owned(), None))
             } else if now.saturating_duration_since(*seen) >= STALL_LOSS_MIN
+                && *samples >= STALL_MIN_SAMPLES
                 && now.saturating_duration_since(*opened) >= STALL_LOSS_MIN
             {
-                Some("it stopped delivering audio".to_owned())
+                Some(("it stopped delivering audio".to_owned(), None))
             } else {
                 None
             };
-            if let Some(why) = why {
-                lost.push((name.clone(), why));
+            if let Some((why, down)) = why {
+                lost.push((name.clone(), why, down));
             }
         }
-        for (name, why) in lost {
-            let missing = self.eng.inputs.listed(&name).is_none();
-            self.input_lost(&name, &why, missing, now);
+        for (name, why, down) in lost {
+            let down = down.unwrap_or_else(|| {
+                if self.eng.inputs.listed(&name).is_none() {
+                    Down::Missing
+                } else {
+                    Down::Unusable(why.clone())
+                }
+            });
+            self.input_lost(&name, &why, down, now);
         }
         // Wanted devices not open: opened when listed and due.
         let names: Vec<String> = wanted.iter().cloned().collect();
@@ -665,7 +735,7 @@ impl Control {
 
     /// `name` was lost (`why`): its stream closes, its Mic cues that play stop as on a lost
     /// output device, and it is tried again after the backoff.
-    fn input_lost(&mut self, name: &str, why: &str, missing: bool, now: Instant) {
+    fn input_lost(&mut self, name: &str, why: &str, down: Down, now: Instant) {
         let inputs = &mut self.eng.inputs;
         let attempt = match inputs.states.get(name) {
             Some(DevState::Open { opened, .. })
@@ -678,11 +748,7 @@ impl Control {
         inputs.states.insert(
             name.to_owned(),
             DevState::Down {
-                why: if missing {
-                    Down::Missing
-                } else {
-                    Down::Unusable(why.to_owned())
-                },
+                why: down,
                 retry_at: now
                     + Duration::from_millis(u64::from(openlab_audio::reopen_delay_ms(attempt))),
                 attempt: attempt.saturating_add(1),
@@ -715,6 +781,13 @@ impl Control {
                     self.eng.log_device(LogLevel::Warn, text);
                 }
                 self.log_input_counts();
+                // A list that could not be read is no news: the devices, default and access
+                // stay as last read.
+                if survey.devices.is_err() && self.eng.inputs.survey.is_some() {
+                    self.after_input_answer();
+                    return;
+                }
+                self.eng.inputs.count_missing(&survey);
                 // Access given since it was refused: every device is tried again now.
                 let was_denied = self.eng.inputs.denied();
                 let before = self.eng.inputs.listed_entries();
@@ -750,6 +823,7 @@ impl Control {
                 match result {
                     Ok(opened) => {
                         let callbacks = opened.taps.monitor().callbacks();
+                        opened.taps.set_block(inputs.table.block);
                         inputs.table.open.insert(
                             name.clone(),
                             OpenInput {
@@ -763,7 +837,11 @@ impl Control {
                             DevState::Open {
                                 callbacks,
                                 seen: now,
+                                sampled: now,
+                                samples: 0,
                                 opened: now,
+                                listed_callbacks: callbacks,
+                                missing: 0,
                             },
                         );
                     }
@@ -793,6 +871,10 @@ impl Control {
             }
             InputAnswer::Closed => {}
         }
+        self.after_input_answer();
+    }
+
+    fn after_input_answer(&mut self) {
         self.inputs_tick();
         // A Mic cue whose input was edited to this one while it played moves to it now.
         self.each_doc(|cx| {
@@ -816,23 +898,27 @@ impl Control {
             let m = open.taps.input_monitor();
             let now = [
                 m.dropped_frames(),
+                m.repeated_frames(),
                 m.overflow_frames(),
                 m.refused_taps(),
                 m.leaked_taps(),
             ];
-            let was = inputs.counted.insert(name.clone(), now).unwrap_or([0; 4]);
-            let mut d = [0u64; 4];
+            let was = inputs.counted.insert(name.clone(), now).unwrap_or([0; 5]);
+            let mut d = [0u64; 5];
             for (d, (now, was)) in d.iter_mut().zip(now.iter().zip(was)) {
                 *d = now.saturating_sub(was);
             }
-            let [dropped, overflowed, refused, leaked] = d;
-            if dropped > 0 {
+            let [dropped, repeated, overflowed, refused, leaked] = d;
+            // Drift the resampling follows is not told: only a clock further off than it can
+            // follow, which Mic cues hear as a skip or a stutter.
+            if dropped + repeated > 0 {
                 lines.push((
-                    LogLevel::Info,
+                    LogLevel::Warn,
                     format!(
-                        "audio input \"{name}\": {} frames dropped to keep Mic cues' delay \
-                         bounded (its clock runs faster than the output's)",
-                        dropped
+                        "audio input \"{name}\": its clock is further from the output's than \
+                         Mic cues can follow ({} ppm at most): {dropped} frames dropped, \
+                         {repeated} played twice",
+                        (openlab_audio::MAX_CORRECTION * 1e6).round()
                     ),
                 ));
             }

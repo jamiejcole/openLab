@@ -27,7 +27,8 @@ Values: levels are linear gains (1.0 is 0 dB), converted to dB to a thousandth (
 | Audio `audioOutputPatches` | patches, below | cue-types |
 | Network `networkPatches` | network patches, below | cue-types |
 | Video `routes`, `stages` | routes and stages, below | cue-types |
-| Light, MIDI, Mic, Camera, Templates, Audio Maps, Collaboration, Events, Audition | not read | |
+| Mic `audioInputPatches` | input patches, below | cue-types (Patch 1, the system input) |
+| Light, MIDI, Camera, Templates, Audio Maps, Collaboration, Events, Audition | not read | |
 
 ## Keys (cue hotkeys and the key map)
 `keyCharacter` is the character macOS reports ignoring modifiers: 32 `space`, 13 or 3 `return`, 9 `tab`, 27 `escape`, 0xF700-0xF703 `up` `down` `left` `right`, 0xF704 + n `f(n+1)`, any other printable character lower-cased (`1` for shift-1). 0 is no key.
@@ -44,6 +45,14 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `patchOutputEffects`, `cueOutputEffects` with effects | dropped | |
 | `cueOutputNames`, `muteChannels`, `soloChannels` | not read | |
 | No patches | the new workspace's one stereo patch | |
+
+## Audio input patch (`AudioInputPatch`, manual p. 107)
+| QLab | openLab | Fixture |
+|---|---|---|
+| `uniqueID`, `name` | an input patch of that name (the Mic cues' `audioInputPatchID`) | cue-types; built-in test `a_mic_cue_imports_with_its_input_patch_channels_and_levels` |
+| `useSystemDevice` | the system's input | cue-types |
+| `deviceDescription` `name` | the device by name (empty: none) | built-in test |
+| None listed | the workspace has none | |
 
 ## Network patch (`networkPatches` entry: `data` dictionary)
 | QLab | openLab | Fixture |
@@ -96,6 +105,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | QLab class | openLab kind | Fixture |
 |---|---|---|
 | `AudioCue` | Audio, below | cue-types 1, audio-levels |
+| `MicCue` | Mic, below | cue-types; built-in test |
 | `VideoCue` | Video, below | cue-types 16 |
 | `FadeCue` (`targetMode` 0) | Fade, below | fades |
 | `FadeCue` or `ResetCue` with `targetMode` 1 (an output patch) | aimed at the patch `uniqueIDForSettingsTargetMode` became (`target_type` patch); not found: no patch, a `target` note. A Fade's live level cells become `patch_levels`: row 0 column 0 the master, row r column 0 cue output r-1, row 0 column c device output c-1, the rest crosspoints (`patch_fade_cell`) | synthetic archive test |
@@ -114,7 +124,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `OSCCue` with no OSC text, or on a non-OSC patch | unsupported, `network_message` | assumed |
 | `OSCCue` `allParameterValues` `com.figure53.oscmessage` `f53.custom.fadeEnabled` | dropped (parameter fades) | |
 | `OSCCue` `duration`, `fadeType` 0 / 1 / 2, `fps`, `startValue`, `endValue`, `fadingFloats`, `fade` `shapes` `upShape` | Network `duration`, `fade_type` none / 1D / 2D, `fps`, `fade_from`, `fade_to`, `number_type`, `fade_curve` (Linear or Custom; another shape: straight, noted). A 2D fade keeps its X values; its path is noted as not kept. A fade whose message lacks its token becomes a resend, noted. Ranges are clamped, noted (Q1493) | synthetic archive tests |
-| `LightCue`, `MIDICue` (openLab has MIDI cues; converting QLab's is not built), `MIDIFileCue`, `TimecodeCue`, `ScriptCue`, `CameraCue`, `MicCue`, `TitlesCue` (Text), any other class | unsupported, `cue_type` | cue-types 20-27, 30 |
+| `LightCue`, `MIDICue` (openLab has MIDI cues; converting QLab's is not built), `MIDIFileCue`, `TimecodeCue`, `ScriptCue`, `CameraCue`, `TitlesCue` (Text), any other class | unsupported, `cue_type` | cue-types 20-27, 30 |
 
 ## Audio cue
 | QLab | openLab | Fixture |
@@ -131,6 +141,16 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `rate`, `doPitchShift` | `rate` (out of 0.03 to 33: clamped, noted), `preserve_pitch` (none: off) | audio-levels 3; built-in test `a_playback_rate_preserve_pitch_and_a_rate_fade_import` |
 | `effects`, `doFade` (integrated fade), `audioMapID`, `audioObjects`, `muteChannels`, `soloChannels` | dropped | |
 | `track`, `waveformVisibleChannel`, `lockFadeToCue`, `fade` (the integrated envelope) | not read | |
+
+## Mic cue (manual pp. 186-187)
+| QLab | openLab | Fixture |
+|---|---|---|
+| `audioInputPatchID` | `input_patch` (empty or not listed: none, so the cue is broken until patched) | cue-types; built-in test |
+| `channels`, `channelOffset` (from 0) | `channels`, `first_channel` (offset + 1); past 24 channels or channel 64: put within them, noted | built-in test (2 from 3; 30 from 71 noted) |
+| `audioOutputPatchID`, `levels` | `patch`, `levels`, as an Audio cue's (its input rows the Mic cue's channels) | built-in test |
+| `duration` (0: until stopped) | `duration` | built-in test (5) |
+| `effects`, `audioMapID`, `audioObjects`, `muteChannels`, `soloChannels` | dropped, as an Audio cue's | |
+| `inputNames`, `lastSeenAudioInputPatchInfo` | not read | |
 
 ## Fade cue
 | QLab | openLab | Fixture |

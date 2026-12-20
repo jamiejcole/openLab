@@ -1488,7 +1488,6 @@ fn flac_lpc_overflow_panic_fails_the_stream_and_the_worker_lives() {
 fn live_stream(
     d: &mut DiskStreamer,
     taps: &openlab_audio::InputTaps,
-    max_fill: usize,
 ) -> openlab_audio::PreparedStream {
     let frames = 1u64 << 40;
     d.prepare(StreamRequest {
@@ -1496,8 +1495,7 @@ fn live_stream(
             taps: taps.clone(),
             first: 1,
             channels: 2,
-            max_fill,
-            capacity: 4 * max_fill,
+            ratio: 1.0,
         }),
         info: MediaInfo {
             channels: 2,
@@ -1517,11 +1515,19 @@ fn live_stream(
     .unwrap()
 }
 
+/// Input block `b` of a four-channel input: each sample its index (/ 10^6).
+fn input_block(b: usize) -> Vec<f32> {
+    (0..BLOCK * 4)
+        .map(|k| ((b * BLOCK * 4 + k) as f32) * 1e-6)
+        .collect()
+}
+
 #[test]
-fn a_live_stream_plays_its_input_channels_at_once_and_ends_when_its_input_goes() {
+fn a_live_stream_plays_its_input_channels_after_a_cushion_and_ends_when_its_input_goes() {
     let (mut host, taps) = openlab_audio::InputHost::new(4);
+    taps.set_block(BLOCK);
     let mut d = streamer(100);
-    let p = live_stream(&mut d, &taps, BLOCK);
+    let p = live_stream(&mut d, &taps);
     assert!(p.handle.is_primed(), "a live stream needs no worker");
     let (mut ctl, mut r) = setup(config(2));
     let (mut v, _handle) = p.into_voice(VoiceId(1), ctl.cue_outputs());
@@ -1529,21 +1535,28 @@ fn a_live_stream_plays_its_input_channels_at_once_and_ends_when_its_input_goes()
     v.set_crosspoint(1, 1, 1.0);
     ctl.send(0, CommandKind::StartVoice(Box::new(v)));
     let mut heard = Vec::new();
-    let mut fed = Vec::new();
     for b in 0..8usize {
-        let block: Vec<f32> = (0..BLOCK * 4)
-            .map(|k| ((b * BLOCK * 4 + k) as f32) * 1e-6)
-            .collect();
+        let block = input_block(b);
         no_alloc(|| host.write(&block));
-        fed.extend(block.chunks(4).flat_map(|f| [f[1], f[2]]));
         heard.extend(render(&mut r, BLOCK));
     }
-    // Input written before a block is rendered plays in that block: no added delay.
-    assert_eq!(heard, fed);
+    // Two blocks of silence (the cushion; the first callback's own frames are not written),
+    // then the input from two frames before the second callback's, frame for frame.
+    let (cushion, played) = heard.split_at(2 * BLOCK * 2);
+    assert!(cushion.iter().all(|&v| v == 0.0));
+    let fed: Vec<f32> = (0..8).flat_map(input_block).collect();
+    for (f, pair) in played.chunks(2).enumerate() {
+        let frame = BLOCK - 2 + f;
+        for (c, &v) in pair.iter().enumerate() {
+            let want = fed[frame * 4 + 1 + c];
+            assert!((v - want).abs() < 1e-6, "frame {f}: {v} for {want}");
+        }
+    }
+    assert_eq!(ctl.underrun_frames(), 0);
     // The input stream closes: its taps go back, the ring ends and the voice with it.
     drop(host);
     taps.collect();
-    render(&mut r, BLOCK);
+    render(&mut r, 4 * BLOCK);
     assert!(events(&mut ctl).iter().any(|e| matches!(
         e,
         Event::VoiceFinished {
@@ -1554,24 +1567,54 @@ fn a_live_stream_plays_its_input_channels_at_once_and_ends_when_its_input_goes()
     )));
 }
 
+/// A live voice whose input stops a while: silence, counted as the input's and not as a slow
+/// disk; paused, it goes on taking its input so a resume plays what comes in then.
 #[test]
-fn a_live_stream_drops_input_beyond_its_bound_so_the_delay_never_grows() {
+fn a_live_voice_runs_dry_apart_from_the_disk_and_reads_on_while_paused() {
     let (mut host, taps) = openlab_audio::InputHost::new(4);
+    taps.set_block(BLOCK);
     let mut d = streamer(100);
-    let p = live_stream(&mut d, &taps, BLOCK);
+    let p = live_stream(&mut d, &taps);
     let (mut ctl, mut r) = setup(config(2));
     let (mut v, _handle) = p.into_voice(VoiceId(1), ctl.cue_outputs());
     v.set_crosspoint(0, 0, 1.0);
     ctl.send(0, CommandKind::StartVoice(Box::new(v)));
-    // An input clock running a block ahead every four: the ring stays within its bound.
-    for b in 0..64usize {
-        let n = if b % 4 == 0 { 2 } else { 1 };
-        for _ in 0..n {
-            host.write(&vec![0.25f32; BLOCK * 4]);
-        }
+    for b in 0..4 {
+        host.write(&input_block(b));
         render(&mut r, BLOCK);
     }
-    let dropped = taps.input_monitor().dropped_frames();
-    assert!(dropped > 0 && dropped <= 16 * BLOCK as u64, "{dropped}");
-    assert_eq!(taps.input_monitor().overflow_frames(), 0);
+    render(&mut r, 4 * BLOCK);
+    assert_eq!(ctl.underrun_frames(), 0, "no disk underrun");
+    assert!(ctl.live_underrun_frames() > 0);
+    let now = 8 * BLOCK as u64;
+    ctl.send(now, CommandKind::PauseVoice { voice: VoiceId(1) });
+    // Paused for a long while, the input going on: nothing builds up and nothing is dropped.
+    for b in 4..200 {
+        host.write(&input_block(b));
+        render(&mut r, BLOCK);
+    }
+    assert_eq!(taps.input_monitor().dropped_frames(), 0);
+    let now = 200 * BLOCK as u64 + 4 * BLOCK as u64;
+    ctl.send(
+        now,
+        CommandKind::ResumeVoice {
+            voice: VoiceId(1),
+            new_id: VoiceId(2),
+        },
+    );
+    let mut heard = Vec::new();
+    for b in 200..210 {
+        host.write(&input_block(b));
+        heard.extend(render(&mut r, BLOCK));
+    }
+    // What plays after the resume is what came in just before it, not what came in when the
+    // voice paused.
+    let newest = heard.chunks(2).map(|f| f[0]).fold(0.0f32, f32::max);
+    let input_newest = input_block(209)[(BLOCK - 1) * 4 + 1];
+    assert!(
+        newest > input_newest - 4.0 * (BLOCK * 4) as f32 * 1e-6,
+        "{newest}"
+    );
+    assert_eq!(taps.input_monitor().dropped_frames(), 0);
+    assert_eq!(taps.input_monitor().repeated_frames(), 0);
 }

@@ -55,7 +55,7 @@ pub struct QlabUnsupported {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QlabUnsupportedReason {
-    /// A cue type openLab does not have (Light, MIDI, MIDI File, Timecode, Script, Camera, Mic,
+    /// A cue type openLab does not have (Light, MIDI, MIDI File, Timecode, Script, Camera,
     /// Text, or a class this reader does not know).
     CueType,
     /// A cart: openLab has cue lists only. Its cues convert into a cue list as a placeholder.

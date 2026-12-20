@@ -35,6 +35,10 @@ struct State {
     fed: BTreeMap<String, f32>,
     /// A block [`VirtualInputs::feed`] reuses.
     scratch: Vec<f32>,
+    /// Devices the next surveys leave out though they stay plugged, and for how many surveys.
+    hidden: BTreeMap<String, u32>,
+    /// The next surveys fail to read the list.
+    failing_surveys: u32,
 }
 
 /// Virtual input devices, shared by the test and the engine's input thread.
@@ -164,6 +168,19 @@ impl VirtualInputs {
         s.devices.iter().map(|(n, _)| n.clone()).collect()
     }
 
+    /// The next `surveys` surveys leave `name` out of the list (a host busy reconfiguring it),
+    /// though it stays plugged and its stream calls back.
+    pub fn hide_from_surveys(&self, name: &str, surveys: u32) {
+        self.with(|s| {
+            s.hidden.insert(name.to_owned(), surveys);
+        });
+    }
+
+    /// The next `surveys` surveys cannot read the device list.
+    pub fn fail_surveys(&self, surveys: u32) {
+        self.with(|s| s.failing_surveys = surveys);
+    }
+
     /// Moves the supervisor's clock on.
     pub fn advance(&self, by: Duration) {
         self.with(|s| s.elapsed += by);
@@ -197,10 +214,30 @@ impl VirtualInputs {
 
 impl InputLayer for VirtualInputs {
     fn survey(&mut self) -> Survey {
-        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let access = s.access.unwrap_or(MicAccess::Granted);
+        if s.failing_surveys > 0 {
+            s.failing_surveys -= 1;
+            return Survey {
+                devices: Err(DeviceError {
+                    kind: OpenErrorKind::Backend,
+                    message: "the virtual inputs could not be listed".into(),
+                }),
+                default: None,
+                access,
+            };
+        }
+        let hidden: Vec<String> = s.hidden.keys().cloned().collect();
+        for name in &hidden {
+            if let Some(n) = s.hidden.get_mut(name) {
+                *n = n.saturating_sub(1);
+            }
+        }
+        s.hidden.retain(|_, n| *n > 0);
         let devices = s
             .devices
             .iter()
+            .filter(|(name, _)| !hidden.contains(name))
             .map(|(name, channels)| DeviceInfo {
                 id: format!("virtual-input:{name}"),
                 name: name.clone(),
@@ -217,7 +254,7 @@ impl InputLayer for VirtualInputs {
         Survey {
             devices: Ok(devices),
             default: s.default.clone(),
-            access: s.access.unwrap_or(MicAccess::Granted),
+            access,
         }
     }
 
