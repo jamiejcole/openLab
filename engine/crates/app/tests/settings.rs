@@ -1434,6 +1434,36 @@ fn a_close_cue_whose_start_fails_as_the_engine_restarts_keeps_the_window_and_say
     close_cue_start_fails_as_the_engine_restarts(true);
 }
 
+/// Quit, Run Cue, and the engine goes before it answers: the quit goes on and the app ends, as the
+/// Mac's does (AppController+Lifecycle.swift prepareToQuit), with no "not closed" alert.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_quit_whose_close_cue_fails_as_the_engine_restarts_still_quits() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let key = s.window().key;
+    saved_as(&mut s, key, "alpha");
+    let title = strings::close_cue_title("2", "alpha");
+    s.key(CTRL, Key::Q);
+    s.until("the question", |s| s.shows(&title));
+    let paused = s.pause_engine();
+    s.click(strings::CLOSE_CUE_RUN);
+    s.frame();
+    use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch.clone()).end(info.pid);
+    drop(paused);
+    s.wait_unframed("a new engine is up", |_| {
+        read_info(&launch.info_path()).is_ok_and(|i| i.pid != info.pid && !i.stopping)
+    });
+    s.until("the quit ends or is refused", |s| {
+        s.h.state().has_ended() || s.shows(strings::NOT_CLOSED)
+    });
+    assert!(!s.shows(strings::NOT_CLOSED), "no not-closed alert");
+    assert!(s.h.state().has_ended(), "the app quits");
+}
+
 /// Show Mode: a workspace with a close cue says so in that question, which stands in for the Show
 /// Mode one; without one, closing and quitting ask first, Cancel the default (as the Mac's
 /// AppController+Lifecycle.swift:99-110, :160-166).
