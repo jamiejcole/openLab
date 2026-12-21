@@ -46,6 +46,7 @@ final class CueEditor {
     init(store: WorkspaceStore, cueList: CueListViewController) {
         self.store = store
         self.cueList = cueList
+        wireCart(cueList)
     }
 
     // MARK: Pure rules (tested without a window)
@@ -172,10 +173,19 @@ final class CueEditor {
     }
 
     @discardableResult
-    func add(_ kind: NewCueKind, after cues: [ModelID]? = nil, at place: (parent: ModelID?, index: Int)? = nil)
+    func add(
+        _ kind: NewCueKind, after cues: [ModelID]? = nil, at place: (parent: ModelID?, index: Int)? = nil,
+        tile: CartPosition? = nil
+    )
         async -> ModelID?
     {
         guard await begin(), let list = cueList?.listID else { return nil }
+        // A cart holds no Group cue (QLab 5, manual p. 136); the engine refuses one too.
+        let cart = cueList?.showsCart == true
+        if cart, kind == .group {
+            notify(loc("edit.error.groupInCart"))
+            return nil
+        }
         let id = ModelID(UUID().uuidString.lowercased())
         // A Network cue needs a destination. A workspace with none gets a default one in the same
         // undo step (the workspace settings edit it; the inspector picks among them).
@@ -194,7 +204,7 @@ final class CueEditor {
                 && InspectorEdit.targetRejection(ofKind: kind.wireType, target: selected[0].cue) == nil
             ? selected[0].id : nil
         guard
-            let cue = kind.cueJSON(
+            var cue = kind.cueJSON(
                 id: id, patch: store.model?.patches.first, networkPatch: network, target: target,
                 stage: store.model?.stages.first?.id, model: store.model)
         else {
@@ -203,7 +213,11 @@ final class CueEditor {
         }
         let roots = cueList?.roots ?? []
         let command: Command
-        if let place {
+        if cart {
+            // On the tile asked for, else the empty tile chosen, else the engine's first free tile.
+            if let tile = tile ?? cueList?.cartGrid.chosenEmpty { cue.set("cart_position", tile.json) }
+            command = Command.addCue(cue, list: list, parent: nil, index: roots.count)
+        } else if let place {
             command = Command.addCue(cue, list: list, parent: place.parent, index: place.index)
         } else if kind == .group,
             let wrap = Self.groupCommands(list: list, group: cue, groupID: id, selected: selected, roots: roots),

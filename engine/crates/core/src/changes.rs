@@ -127,9 +127,10 @@ impl Command {
             Self::MoveCue { id, .. } | Self::ReparentCue { id, .. } => {
                 fp.moved.insert(*id);
             }
-            Self::SetCueProperty { id, .. } => {
+            Self::SetCueProperty { id, .. } | Self::MoveCartCue { id, .. } => {
                 fp.edited.insert(*id);
             }
+            Self::SwapCartCues { a, b } => fp.edited.extend([*a, *b]),
             Self::BatchSet { ids, .. } | Self::Renumber { ids, .. } => {
                 fp.edited.extend(ids.iter().copied());
             }
@@ -233,6 +234,8 @@ impl Command {
                 fp.stages.changed.insert(*stage);
             }
             Self::AddCueList { id, .. }
+            | Self::AddCart { id, .. }
+            | Self::SetCartGrid { id, .. }
             | Self::RenameCueList { id, .. }
             | Self::SetCueListNumber { id, .. }
             | Self::SetCueListTimecode { id, .. } => {
@@ -330,6 +333,7 @@ fn model_parts(
             number: l.number.clone(),
             index,
             timecode: l.timecode.clone(),
+            cart: l.cart,
         },
         upserts,
         deletes,
@@ -576,6 +580,7 @@ impl Workspace {
                     number,
                     index,
                     timecode,
+                    cart,
                 } => {
                     let cues = match self.cue_lists.iter().position(|l| l.id == *id) {
                         Some(at) => self.cue_lists.remove(at).cues,
@@ -587,6 +592,7 @@ impl Workspace {
                         name: name.clone(),
                         cues,
                         timecode: timecode.clone(),
+                        cart: *cart,
                     };
                     insert_at(&mut self.cue_lists, *index, list)?;
                 }

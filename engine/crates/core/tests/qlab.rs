@@ -198,7 +198,7 @@ fn peak_mib<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (out, (peak - start) >> 20)
 }
 
-use common::qlab_archive::{Archive, V, cue as qcue, qlab_file};
+use common::qlab_archive::{Archive, V, cue as qcue, qlab_file, qlab_file_with};
 
 fn memo(a: &mut Archive, id: &str, fields: &[(&str, V)]) -> V {
     qcue(a, "MemoCue", id, fields)
@@ -658,23 +658,163 @@ fn deleting_a_groups_child_leaves_the_group_and_targets_to_it_become_none() {
     assert_eq!(ws.find_cue(cue_id(20)).unwrap().kind.target(), None);
 }
 
+/// Flow "OSC and show-file round trip": a QLab cart opens as a cart with its grid, each cue on
+/// the tile the file gives it, in either order of the pair; a cue with no tile, one off the grid
+/// or on a taken tile goes to the first free one; continue modes are cleared.
 #[test]
-fn deleting_a_cart_removes_its_list_and_keeps_one_list() {
-    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
-    let cart = ws.cue_lists[0].id;
-    apply_qlab_choices(
-        &mut ws,
-        &[QlabPlaceholder {
-            qlab_id: "C".into(),
-            at: Placeholder::List(cart),
-        }],
-        &[choice("C", QlabCueAction::Delete)],
-        QlabCueAction::Placeholder,
-        list_id(99),
+fn osc_and_show_file_round_trip_a_qlab_cart_imports_as_a_cart() {
+    let mut cues = Archive::new();
+    let a = memo(&mut cues, "a", &[]);
+    let b = memo(&mut cues, "b", &[("continueMode", V::Int(2))]);
+    let c = memo(&mut cues, "c", &[]);
+    let d = memo(&mut cues, "d", &[]);
+    let pairs = [
+        ("{2, 3}", "a"),
+        ("b", "1,2"),
+        // Off the 2 x 3 grid, and a's tile again.
+        ("{9, 9}", "c"),
+        ("{2, 3}", "d"),
+    ];
+    let pairs: Vec<(V, V)> = pairs
+        .iter()
+        .map(|(k, v)| (cues.string(k), cues.string(v)))
+        .collect();
+    let tiles = cues.dict(&pairs);
+    let listed = memo(&mut cues, "in-list", &[]);
+    let file = qlab_file_with(
+        "carts",
+        Archive::new(),
+        None,
+        cues,
+        vec![
+            ("Main", vec![("groupMode", V::Int(0))], vec![listed]),
+            (
+                "Cue Cart",
+                vec![
+                    ("groupMode", V::Int(5)),
+                    ("cartRows", V::Int(2)),
+                    ("cartColumns", V::Int(3)),
+                    ("cartUniqueIDs", tiles),
+                ],
+                vec![a, b, c, d],
+            ),
+        ],
     );
-    assert_eq!(ws.cue_lists.len(), 1);
+    let import = read(&file).unwrap();
+    assert!(import.report.unsupported.is_empty());
+    assert!(import.placeholders.is_empty());
+    let (ws, warnings) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let cart = &ws.cue_lists[1];
+    assert_eq!(
+        cart.cart,
+        Some(CartGrid {
+            rows: 2,
+            columns: 3
+        })
+    );
+    let tiles: Vec<_> = cart
+        .cues
+        .iter()
+        .map(|c| c.cart_position.map(|t| (t.row, t.column)))
+        .collect();
+    assert_eq!(
+        tiles,
+        [Some((2, 3)), Some((1, 2)), Some((1, 1)), Some((1, 3))]
+    );
+    assert!(
+        cart.cues
+            .iter()
+            .all(|c| c.continue_mode == ContinueMode::DoNotContinue)
+    );
+    assert_eq!(ws.cue_lists[0].cart, None);
+    assert_eq!(ws.cue_lists[0].cues[0].cart_position, None);
+    let text = save_show(&ws).unwrap();
+    assert_eq!(load_show(&text).unwrap().workspace, ws);
+}
+
+/// A QLab cart with no grid in the file is 4 x 4; one with sizes out of range is held at 1 to
+/// 15; one with more cues than tiles grows; one holding a Group (QLab never writes one) opens
+/// as a cue list with a warning, its cues kept. A file of carts alone gets an empty list.
+#[test]
+fn rules_for_what_a_cart_holds_hold_on_import() {
+    let cart_of = |fields: Vec<(&'static str, V)>, make: &dyn Fn(&mut Archive) -> Vec<V>| {
+        let mut cues = Archive::new();
+        let members = make(&mut cues);
+        let mut all = vec![("groupMode", V::Int(5))];
+        all.extend(fields);
+        let file = qlab_file_with(
+            "carts",
+            Archive::new(),
+            None,
+            cues,
+            vec![("Cart", all, members)],
+        );
+        read(&file)
+            .unwrap()
+            .finish(&[], QlabCueAction::Placeholder, list_id(99))
+    };
+    let memos = |n: usize| {
+        move |a: &mut Archive| -> Vec<V> {
+            (0..n).map(|i| memo(a, &format!("m{i}"), &[])).collect()
+        }
+    };
+    let (ws, warnings) = cart_of(vec![], &memos(2));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // The file's lists were all carts: an empty list comes first.
     assert_eq!(ws.cue_lists[0].id, list_id(99));
-    assert!(ws.cue_lists[0].cues.is_empty());
+    assert!(!ws.cue_lists[0].is_cart());
+    assert_eq!(
+        ws.cue_lists[1].cart,
+        Some(CartGrid {
+            rows: 4,
+            columns: 4
+        })
+    );
+    let (ws, _) = cart_of(
+        vec![("cartRows", V::Int(0)), ("cartColumns", V::Int(99))],
+        &memos(1),
+    );
+    assert_eq!(
+        ws.cue_lists[1].cart,
+        Some(CartGrid {
+            rows: 1,
+            columns: 15
+        })
+    );
+    let (ws, warnings) = cart_of(
+        vec![("cartRows", V::Int(1)), ("cartColumns", V::Int(1))],
+        &memos(3),
+    );
+    assert_eq!(
+        ws.cue_lists[1].cart,
+        Some(CartGrid {
+            rows: 3,
+            columns: 1
+        })
+    );
+    assert!(!warnings.is_empty());
+    assert!(validate(&ws).is_empty());
+    let (ws, warnings) = cart_of(vec![], &|a: &mut Archive| {
+        let child = memo(a, "child", &[]);
+        let children = a.array(&[child]);
+        let group = qcue(
+            a,
+            "GroupCue",
+            "g",
+            &[("groupMode", V::Int(0)), ("cues", children)],
+        );
+        vec![memo(a, "m", &[]), group]
+    });
+    assert!(
+        warnings
+            .iter()
+            .any(|w| matches!(w.kind, IssueKind::CartOpenedAsList { .. }))
+    );
+    let list = &ws.cue_lists[1];
+    assert!(!list.is_cart());
+    assert_eq!(list.cues.len(), 2);
+    assert!(validate(&ws).is_empty());
 }
 
 // ---- Conversion of QLab-saved workspaces (local only) ----------------------------------------

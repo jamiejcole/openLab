@@ -1,0 +1,14 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "add_cart",
+    "index": 1,
+    "id": "00000000-0000-0000-0000-000000000006",
+    "name": "Cue Cart",
+    "grid": {
+      "rows": 4,
+      "columns": 4
+    }
+  }
+}

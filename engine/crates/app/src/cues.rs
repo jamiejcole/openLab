@@ -8,11 +8,11 @@ use std::collections::HashSet;
 
 use openlab_core::protocol::CueMediaDuration;
 use openlab_core::{
-    Command, ContinueMode, Crosspoint, Cue, CueContainer, CueId, CueKind, CueLevels, CueListId,
-    CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers, FadeCurve, FadeLevels,
-    FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef, NetworkPatch, NetworkPatchId,
-    NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger, StageId,
-    TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
+    CartPosition, Command, ContinueMode, Crosspoint, Cue, CueContainer, CueId, CueKind, CueLevels,
+    CueList, CueListId, CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers,
+    FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef, NetworkPatch,
+    NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger,
+    StageId, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -365,6 +365,7 @@ pub fn new_cue(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId
         second_trigger_on_release: false,
         fade_and_stop_others: FadeAndStopOthers::default(),
         duck_others: DuckOthers::default(),
+        cart_position: None,
         kind: new_kind(kind, workspace, network)?,
     })
 }
@@ -435,14 +436,21 @@ fn by_id(workspace: &Workspace, id: CueId) -> Option<&Cue> {
 /// The edit that adds a cue of type `kind`, and the new cue. `at`: where it was dropped; else it
 /// goes after the last of `selected` (into it, when that is a group). A new group takes two or
 /// more selected cues in; a cue that can act on the one selected cue starts out aimed at it.
+/// In a cart it goes at the end, on `tile` when one is given, else on the first free tile the
+/// engine finds; a cart holds no Group cue (QLab 5, manual p. 136; the engine refuses one too).
 pub fn add(
     store: &Store,
     list: CueListId,
     selected: &[CueId],
     kind: &str,
     at: Option<Position>,
+    tile: Option<CartPosition>,
 ) -> Result<(Command, CueId), &'static str> {
     let workspace = store.workspace();
+    let cart = store.list(list).is_some_and(CueList::is_cart);
+    if cart && kind == "group" {
+        return Err(strings::GROUP_IN_CART);
+    }
     let mut commands = Vec::new();
     let mut network = workspace.network_patches.first().map(|p| p.id);
     if kind == "network" && network.is_none() {
@@ -459,6 +467,7 @@ pub fn add(
     }
     let mut cue = new_cue(kind, workspace, network).ok_or(strings::NO_PATCH)?;
     let id = cue.id;
+    cue.cart_position = if cart { tile } else { None };
     if let [only] = selected
         && let Some(target) = store.cue(*only)
         && target_problem(&cue, target).is_none()
@@ -471,6 +480,7 @@ pub fn add(
         Vec::new()
     };
     let at = match (at, wrapped.first()) {
+        _ if cart => end_of(store, list),
         (Some(at), _) => at,
         (None, Some(first)) if wrapped.len() >= 2 => {
             place(store, *first).unwrap_or_else(|| end_of(store, list))
@@ -517,11 +527,13 @@ pub fn file_kind(path: &std::path::Path) -> Option<FileKind> {
 }
 
 /// The edit that adds a cue for each file, in order, and the new cues. Files openLab does not play
-/// are left out: the count says how many.
+/// are left out: the count says how many. In a cart the first cue goes on `tile` when one is
+/// given, the others on the first free tiles.
 pub fn add_files(
     store: &Store,
     files: &[std::path::PathBuf],
     at: Position,
+    tile: Option<CartPosition>,
 ) -> Result<(Command, Vec<CueId>, usize), &'static str> {
     let mut commands = Vec::new();
     let mut ids = Vec::new();
@@ -542,6 +554,9 @@ pub fn add_files(
                 *media = Some(MediaRef::new(path));
             }
             _ => {}
+        }
+        if commands.is_empty() {
+            cue.cart_position = tile;
         }
         ids.push(cue.id);
         commands.push(Command::AddCue {
@@ -673,6 +688,15 @@ pub fn place(store: &Store, id: CueId) -> Option<Position> {
         parent,
         index: index.position(id)?,
     })
+}
+
+/// The cue on a cart's tile, if one is there.
+pub fn cart_cue(store: &Store, list: CueListId, tile: CartPosition) -> Option<&Cue> {
+    store
+        .list(list)?
+        .cues
+        .iter()
+        .find(|c| c.cart_position == Some(tile))
 }
 
 pub fn end_of(store: &Store, list: CueListId) -> Position {
@@ -882,21 +906,33 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
 }
 
 /// The edit that pastes clipboard text, where a new cue would go; `None` when it is not cues.
+/// A cart takes them at its end: the first on `tile` when an empty tile was chosen (else its own
+/// tile if free), the others on the first free tiles, as the engine places them.
 pub fn paste(
     store: &Store,
     list: CueListId,
     selected: &[CueId],
     text: &str,
+    tile: Option<CartPosition>,
 ) -> Option<(Command, Position, usize)> {
     if text.len() > MAX_CLIPBOARD {
         return None;
     }
-    let clipboard: Clipboard = serde_json::from_str(text).ok()?;
+    let mut clipboard: Clipboard = serde_json::from_str(text).ok()?;
     let count = clipboard.cues.len();
     if clipboard.openlab_cues != CLIPBOARD_VERSION || count == 0 {
         return None;
     }
-    let at = insertion(store, list, selected);
+    let at = if store.list(list).is_some_and(CueList::is_cart) {
+        if let Some(tile) = tile {
+            for (n, cue) in clipboard.cues.iter_mut().enumerate() {
+                cue.cart_position = (n == 0).then_some(tile);
+            }
+        }
+        end_of(store, list)
+    } else {
+        insertion(store, list, selected)
+    };
     let command = Command::PasteClipboard {
         at: at.clone(),
         cues: clipboard.cues,

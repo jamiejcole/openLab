@@ -1156,6 +1156,7 @@ fn the_pre_show_list_is_in_workspace_order() {
         name: "Two".into(),
         cues: vec![start_cue(2, None)],
         timecode: Default::default(),
+        cart: None,
     });
     rig.tick(10);
     let listed: Vec<CueId> = rig

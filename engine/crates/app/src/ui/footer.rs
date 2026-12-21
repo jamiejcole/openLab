@@ -280,7 +280,14 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     let store = &view.doc.store;
     let workspace = store.workspace();
     let mut parts = vec![Part {
-        text: strings::cue_count(store.index().len(), workspace.cue_lists.len()),
+        text: {
+            let carts = workspace.cue_lists.iter().filter(|l| l.is_cart()).count();
+            strings::cue_count(
+                store.index().len(),
+                workspace.cue_lists.len() - carts,
+                carts,
+            )
+        },
         // A secondary label's words, as the Mac's (FooterBar.swift:85).
         colour: look.label_dim,
         icon: None,

@@ -11,6 +11,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     static let basics = "basics"
     static let triggers = "triggers"
     static let timecode = "list-timecode"
+    static let grid = "cart-grid-size"
 
     let tabBar = InspectorTabBar()
     let nameField = NSTextField()
@@ -31,6 +32,21 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     private let triggersPane = NSView()
     /// The Timecode tab (`CueListTimecodePane`); the inspector draws it from the list and the store.
     let timecodePane = CueListTimecodePane()
+    /// A cart's Grid Size tab (CL-04): rows and columns, each a field with a stepper, 1 to 15.
+    let gridPane = NSView()
+    let rowsField = NSTextField()
+    let rowsStepper = NSStepper()
+    let columnsField = NSTextField()
+    let columnsStepper = NSStepper()
+    /// Why the last grid size was refused (out of range, or the engine's reason), wrapping at the tab's
+    /// width; it goes when the cart's size next changes or another list is shown.
+    let gridMessage = NSTextField(wrappingLabelWithString: "")
+    /// The list and grid a refusal was shown for.
+    private var gridRefusedAt: (id: ModelID?, grid: CartGrid?)?
+    /// The grid the cart shown has, put back after a refused size.
+    private(set) var grid: CartGrid?
+    /// The user asked for a grid size for the cart shown.
+    var onGrid: ((ModelID, CartGrid) -> Void)?
     private(set) var shownTab = CueListInspectorView.basics
     private(set) var listID: ModelID?
     private var listName = ""
@@ -51,7 +67,9 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Shows `list`: its name in the field (unless it is being typed in), the tab the user last chose.
-    func show(name: String, number: String? = nil, id: ModelID, locked: Bool, force: Bool = false) {
+    func show(
+        name: String, number: String? = nil, id: ModelID, locked: Bool, force: Bool = false, cart: CartGrid? = nil
+    ) {
         let changed = listID != id
         listID = id
         listName = name
@@ -64,10 +82,24 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         }
         nameField.isEnabled = !locked
         numberField.isEnabled = !locked
+        grid = cart
+        if let refused = gridRefusedAt, refused.id != id || refused.grid != cart { showGridRefusal(nil) }
+        if let cart {
+            if changed || force || rowsField.currentEditor() == nil { rowsField.integerValue = cart.rows }
+            if changed || force || columnsField.currentEditor() == nil { columnsField.integerValue = cart.columns }
+            rowsStepper.integerValue = cart.rows
+            columnsStepper.integerValue = cart.columns
+        }
+        for c in [rowsField, rowsStepper, columnsField, columnsStepper] as [NSControl] { c.isEnabled = !locked }
+        // A cart has a Grid Size tab where a list has Timecode (QLab 5, manual p. 137).
+        let third = cart == nil ? Self.timecode : Self.grid
+        if shownTab == Self.timecode || shownTab == Self.grid { shownTab = third }
         tabBar.show(
             [
                 (Self.basics, loc("inspector.tab.basics")), (Self.triggers, loc("inspector.tab.triggers")),
-                (Self.timecode, loc("inspector.cueList.tab.timecode")),
+                cart == nil
+                    ? (Self.timecode, loc("inspector.cueList.tab.timecode"))
+                    : (Self.grid, loc("inspector.cart.tab.grid")),
             ],
             selected: shownTab)
         choose(shownTab)
@@ -78,6 +110,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         basicsPane.isHidden = id != Self.basics
         triggersPane.isHidden = id != Self.triggers
         timecodePane.isHidden = id != Self.timecode
+        gridPane.isHidden = id != Self.grid
         tabBar.select(id)
     }
 
@@ -85,14 +118,26 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
 
     func controlTextDidEndEditing(_ notification: Notification) {
         let field = notification.object as? NSTextField
-        if field === nameField { commitName() } else if field === numberField { commitNumber() }
+        if field === nameField {
+            commitName()
+        } else if field === numberField {
+            commitNumber()
+        } else if field === rowsField || field === columnsField {
+            commitGrid()
+        }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard control === nameField || control === numberField else { return false }
+        guard [nameField, numberField, rowsField, columnsField].contains(where: { $0 === control }) else {
+            return false
+        }
         if selector == #selector(NSResponder.cancelOperation(_:)) {
             nameField.stringValue = listName
             numberField.stringValue = listNumber
+            if let grid {
+                rowsField.integerValue = grid.rows
+                columnsField.integerValue = grid.columns
+            }
             window?.makeFirstResponder(nil)
             onEndTyping?()
             return true
@@ -122,6 +167,102 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         let text = numberField.stringValue
         if text == listNumber { return }
         onNumber?(id, text.isEmpty ? nil : text)
+    }
+
+    // MARK: Grid size
+
+    static let gridRange = 1...15
+
+    /// Sends the typed rows and columns when they differ from the cart's; a size that is not a whole
+    /// number from 1 to 15 is refused here with the range, and the fields go back to the cart's.
+    private func commitGrid() {
+        guard let id = listID, let grid else { return }
+        let typed = [rowsField, columnsField].map { Int($0.stringValue.trimmingCharacters(in: .whitespaces)) }
+        guard let rows = typed[0], let columns = typed[1], Self.gridRange.contains(rows),
+            Self.gridRange.contains(columns)
+        else {
+            rowsField.integerValue = grid.rows
+            columnsField.integerValue = grid.columns
+            showGridRefusal(loc("inspector.cart.range"))
+            return
+        }
+        let wanted = CartGrid(rows: rows, columns: columns)
+        if wanted != grid { onGrid?(id, wanted) }
+    }
+
+    /// Shows why a grid size was refused, or clears it (nil).
+    func showGridRefusal(_ message: String?) {
+        gridMessage.stringValue = message ?? ""
+        gridMessage.isHidden = message == nil
+        gridRefusedAt = message == nil ? nil : (listID, grid)
+    }
+
+    @objc private func stepped(_ sender: NSStepper) {
+        guard let id = listID, var wanted = grid else { return }
+        if sender === rowsStepper { wanted.rows = sender.integerValue } else { wanted.columns = sender.integerValue }
+        rowsField.integerValue = wanted.rows
+        columnsField.integerValue = wanted.columns
+        if wanted != grid { onGrid?(id, wanted) }
+    }
+
+    private func buildGrid() {
+        let title = NSTextField(labelWithString: loc("inspector.cart.gridSize"))
+        title.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        func part(_ field: NSTextField, _ stepper: NSStepper, id: String, caption: String) -> NSView {
+            field.setAX("inspector-cart-\(id)", label: caption)
+            field.delegate = self
+            field.alignment = .center
+            field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            field.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            stepper.setAX("inspector-cart-\(id)-stepper", label: caption)
+            stepper.minValue = Double(Self.gridRange.lowerBound)
+            stepper.maxValue = Double(Self.gridRange.upperBound)
+            stepper.increment = 1
+            stepper.valueWraps = false
+            stepper.controlSize = .small
+            stepper.target = self
+            stepper.action = #selector(stepped(_:))
+            let pair = NSStackView(views: [field, stepper])
+            pair.spacing = 2
+            let label = NSTextField(labelWithString: caption)
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize - 1)
+            label.textColor = .secondaryLabelColor
+            let stack = NSStackView(views: [pair, label])
+            stack.orientation = .vertical
+            stack.spacing = 3
+            return stack
+        }
+        let times = NSTextField(labelWithString: "\u{00D7}")
+        times.textColor = .secondaryLabelColor
+        let row = NSStackView(views: [
+            part(rowsField, rowsStepper, id: "rows", caption: loc("inspector.cart.rows")), times,
+            part(columnsField, columnsStepper, id: "columns", caption: loc("inspector.cart.columns")),
+        ])
+        row.alignment = .top
+        row.spacing = 8
+        times.topAnchor.constraint(equalTo: row.topAnchor, constant: 3).isActive = true
+        let column = NSStackView(views: [title, row])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 10
+        column.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 8, right: 12)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        gridPane.addSubview(column)
+        gridMessage.setAX("inspector-cart-grid-message")
+        gridMessage.textColor = .systemRed
+        gridMessage.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        gridMessage.isSelectable = false
+        gridMessage.isHidden = true
+        gridMessage.translatesAutoresizingMaskIntoConstraints = false
+        gridPane.addSubview(gridMessage)
+        // Pinned at both sides, so a long reason wraps at the tab's width, at the least window too.
+        NSLayoutConstraint.activate([
+            column.topAnchor.constraint(equalTo: gridPane.topAnchor),
+            column.leadingAnchor.constraint(equalTo: gridPane.leadingAnchor),
+            gridMessage.topAnchor.constraint(equalTo: column.bottomAnchor, constant: 2),
+            gridMessage.leadingAnchor.constraint(equalTo: gridPane.leadingAnchor, constant: 18),
+            gridMessage.trailingAnchor.constraint(equalTo: gridPane.trailingAnchor, constant: -12),
+        ])
     }
 
     // MARK: Layout
@@ -265,13 +406,19 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
 
         tabBar.setAccessibilityIdentifier(AX.cueListInspectorTabs + "-bar")
         tabBar.onChoose = { [weak self] id in self?.choose(id) }
-        for v in [tabBar, basicsPane, triggersPane, timecodePane] {
+        buildGrid()
+        for v in [tabBar, basicsPane, triggersPane, timecodePane, gridPane] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         triggersPane.isHidden = true
         timecodePane.isHidden = true
+        gridPane.isHidden = true
         NSLayoutConstraint.activate([
+            gridPane.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            gridPane.leadingAnchor.constraint(equalTo: leadingAnchor),
+            gridPane.trailingAnchor.constraint(equalTo: trailingAnchor),
+            gridPane.bottomAnchor.constraint(equalTo: bottomAnchor),
             timecodePane.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             timecodePane.leadingAnchor.constraint(equalTo: leadingAnchor),
             timecodePane.trailingAnchor.constraint(equalTo: trailingAnchor),

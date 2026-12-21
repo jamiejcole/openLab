@@ -1,0 +1,14 @@
+{
+  "about": "New Cart in the sidebar (CL-04) on the demo show: the new empty 4 by 4 cart chosen and shown, its row's mark, the tab and footer counts, the Preview button; then the cue toolbar's Audio added on a chosen empty tile.",
+  "show": "Demo",
+  "media": {"media/a.wav": 5},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"click": "new-cart-button"},
+    {"shot": "cart-new"},
+    {"click": "cart-tile-2-3"},
+    {"click": "cue-toolbar", "at": [0.978, 0.5]},
+    {"shot": "cart-new-memo-on-tile"}
+  ]
+}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the inspector shows for a cue list chosen in the sidebar (the list itself, not a cue in
-//! it), as the macOS app's: the Basics, Triggers and Timecode tabs a QLab 5 cue list has. A list
+//! it), as the macOS app's: the Basics, Triggers and Timecode tabs a QLab 5 cue list has, and for
+//! a cart Basics, Triggers and Grid Size. A list
 //! has a name, a number and its timecode settings, so those are the fields that edit; the others
 //! are drawn off, as a list's are, and the Triggers tab says it has none.
 //!
@@ -25,7 +26,7 @@ use crate::times;
 use crate::ui::actions::Action;
 use crate::ui::audio_inputs as inputs;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::window::{Do, View};
+use crate::ui::window::{Do, GridRefusal, View};
 
 /// The list's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,15 +35,19 @@ pub enum Page {
     Basics,
     Triggers,
     Timecode,
+    /// A cart's, where a list has Timecode (QLab 5, manual p. 137).
+    GridSize,
 }
 
 const PAGES: [Page; 3] = [Page::Basics, Page::Triggers, Page::Timecode];
+const CART_PAGES: [Page; 3] = [Page::Basics, Page::Triggers, Page::GridSize];
 
 fn title(page: Page) -> &'static str {
     match page {
         Page::Basics => strings::tab(super::Tab::Basics),
         Page::Triggers => strings::tab(super::Tab::Triggers),
         Page::Timecode => words::TAB,
+        Page::GridSize => strings::GRID_TAB,
     }
 }
 
@@ -59,18 +64,24 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, whole: egui::Rect, list: CueListId
         return;
     };
     let shown = shown.clone();
-    let parts: Vec<ctl::Tab<'_>> = PAGES
+    let pages = if shown.is_cart() { CART_PAGES } else { PAGES };
+    // The third tab is the list's or the cart's, whichever is shown.
+    let page = &mut view.win.inspector.list_page;
+    if !pages.contains(page) {
+        *page = pages[2];
+    }
+    let parts: Vec<ctl::Tab<'_>> = pages
         .iter()
         .map(|p| ctl::Tab {
             title: title(*p),
             marked: false,
         })
         .collect();
-    let at = PAGES
+    let at = pages
         .iter()
         .position(|p| *p == view.win.inspector.list_page);
     let (picked, room) = super::strip(ui, view, whole, &parts, at);
-    if let Some(page) = picked.and_then(|i| PAGES.get(i)) {
+    if let Some(page) = picked.and_then(|i| pages.get(i)) {
         view.win.inspector.list_page = *page;
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
@@ -95,6 +106,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, whole: egui::Rect, list: CueListId
                         .auto_shrink(false)
                         .show(ui, |ui| timecode_tab(ui, view, &shown));
                 }),
+            Page::GridSize => egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 18,
+                    right: 12,
+                    top: 14,
+                    bottom: 8,
+                })
+                .show(ui, |ui| grid_tab(ui, view, &shown)),
         };
     });
 }
@@ -338,6 +357,121 @@ fn off_field(ui: &mut Ui, view: &View<'_>, text: &str, width: f32) {
         galley,
         look.faint,
     );
+}
+
+// Grid Size
+
+/// A grid field's width, and the room between its parts, as the Mac's.
+const GRID_FIELD: f32 = 44.0;
+
+/// A cart's Grid Size tab (CL-04): rows and columns, each a small field with its stepper and its
+/// caption under it, 1 to 15. A typed size out of range is refused here with the range and the
+/// field shows the cart's again; the engine refuses a size that leaves a cue off the grid, and
+/// the fields keep the cart's.
+fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
+    let Some(grid) = list.cart else {
+        return;
+    };
+    let locked = view.doc.show_mode();
+    let look = view.look;
+    ui.spacing_mut().item_spacing.y = 10.0;
+    // Its words start at the fields' edge, with no label inset.
+    let galley = ui.painter().layout_no_wrap(
+        strings::GRID_SIZE.to_owned(),
+        ctl::font(Size::Small),
+        look.label,
+    );
+    let (title, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, strings::GRID_SIZE));
+    ui.painter().galley(title.min.round(), galley, look.label);
+    let mut wanted = grid;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (part, name) in [(0, strings::GRID_ROWS), (1, strings::GRID_COLUMNS)] {
+            if part == 1 {
+                let galley = ctl::truncated(ui, "\u{00D7}", Size::Regular, 20.0, look.label_dim);
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(galley.size().x, Size::Small.field_height()),
+                    Sense::hover(),
+                );
+                ui.painter().galley(
+                    egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    look.label_dim,
+                );
+            }
+            let now = if part == 0 { grid.rows } else { grid.columns };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                let row = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.add_enabled_ui(!locked, |ui| {
+                        let shape = Shape {
+                            width: GRID_FIELD,
+                            size: Size::Small,
+                            centred: true,
+                        };
+                        let typed = field(ui, view, name, list.id, &now.to_string(), shape);
+                        let step = ctl::stepper_sized(ui, ("cart-grid", part), name, Size::Small);
+                        let mut to = None;
+                        if let Some(text) = typed {
+                            match text.trim().parse::<u16>().ok().filter(|n| {
+                                (openlab_core::MIN_CART_SIZE..=openlab_core::MAX_CART_SIZE)
+                                    .contains(n)
+                            }) {
+                                Some(n) => to = Some(n),
+                                None => {
+                                    view.win.grid_refusal = Some(GridRefusal {
+                                        list: list.id,
+                                        grid: Some(grid),
+                                        text: strings::GRID_RANGE.to_owned(),
+                                    });
+                                }
+                            }
+                        }
+                        if step != 0 {
+                            let n = i32::from(now) + step;
+                            to = u16::try_from(n).ok().filter(|n| {
+                                (openlab_core::MIN_CART_SIZE..=openlab_core::MAX_CART_SIZE)
+                                    .contains(n)
+                            });
+                        }
+                        if let Some(n) = to {
+                            if part == 0 {
+                                wanted.rows = n;
+                            } else {
+                                wanted.columns = n;
+                            }
+                        }
+                    });
+                });
+                // The caption is centred under its field and stepper, as the Mac's.
+                let width = row.response.rect.width();
+                let font = egui::FontId::proportional(10.0);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(name.to_owned(), font, look.label_dim);
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+                let at = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top());
+                ui.painter().galley(at.round(), galley, look.label_dim);
+            });
+        }
+    });
+    // Why the last size was refused, wrapped at the tab's width.
+    if let Some(refusal) = view.win.grid_refusal.as_ref().filter(|r| r.list == list.id) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&refusal.text)
+                    .font(ctl::font(Size::Small))
+                    .color(look.red),
+            )
+            .wrap(),
+        );
+    }
+    if wanted != grid {
+        view.out.push(Do::CartGrid(list.id, wanted));
+    }
 }
 
 // Timecode

@@ -94,6 +94,7 @@ extension WorkspaceWindowController {
         guard !isRestoringLayout else { return }
         if byDrag {
             if vertical, !isInspectorPoppedOut, isVisible(.inspector), !isShowMode, inspector.view.frame.height > 0 {
+                inspectorHeightBeforeCart = nil
                 inspectorHeightConstraint?.constant = inspector.view.frame.height
             }
             if !vertical, isVisible(.sidebar), sidebar.view.frame.width > 0 {
@@ -111,7 +112,8 @@ extension WorkspaceWindowController {
         var layout = store.layout(forEntry: entry)
         if !window.isMiniaturized, !window.styleMask.contains(.fullScreen) { layout.frame = window.frame }
         for area in LayoutArea.allCases { layout.shown[area] = wanted[area] ?? area.shownByDefault }
-        if let h = inspectorHeightConstraint?.constant, h > 0 { layout.inspectorHeight = h }
+        let height = inspectorHeightBeforeCart ?? inspectorHeightConstraint?.constant
+        if let h = height, h > 0 { layout.inspectorHeight = h }
         if let w = sidebarWidthConstraint?.constant, w > 0 { layout.sidebarWidth = w }
         layout.sidebarTab = sidebar.tabs.selectedSegment
         store.save(layout, forEntry: entry)

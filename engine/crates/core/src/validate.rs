@@ -12,7 +12,12 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
-use crate::cue::{Cue, FadeLevels, FadeSpec, GroupMode, Hotkey, PatchFadeLevels, TargetType};
+use crate::cart::{
+    CartGrid, CartPosition, MAX_CART_CUES, MAX_CART_SIZE, MIN_CART_SIZE, allowed_in_cart,
+};
+use crate::cue::{
+    ContinueMode, Cue, FadeLevels, FadeSpec, GroupMode, Hotkey, PatchFadeLevels, TargetType,
+};
 use crate::cue::{
     CueKind, CueLevels, LevelLimits, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_DB, MAX_DEVICE_OUTPUTS,
     MAX_SLICE_MARKERS, MAX_TIME, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscArg, PlayCount,
@@ -231,6 +236,9 @@ pub enum IssueKind {
     /// The open cue (`open`) or the close cue of the settings was turned off: it named a cue the
     /// workspace does not have (`missing`; the id was cleared too) or was ticked without a cue.
     StartCueOff { open: bool, missing: bool },
+    /// A cart held a Group cue or more cues than its largest grid has tiles: it opened as a cue
+    /// list, its cues kept.
+    CartOpenedAsList { list: CueListId },
     /// An Audio cue's end time was not after its start time; it was cleared (play to end).
     InvalidEndTime,
     /// An Audio cue's end time was less than [`MIN_SLICE_SECONDS`] after its start time; it was
@@ -367,6 +375,8 @@ fn field_words(field: &str) -> (String, bool) {
         "triggers.wall_clock" => ("time-of-day trigger", false),
         "triggers.midi" => ("MIDI trigger", false),
         "triggers.timecode" => ("timecode trigger", false),
+        "cart_position" => ("tile in its cart", false),
+        "continue_mode" => ("continue mode (a cue in a cart does not continue)", false),
         "timecode.channel" => ("timecode input channel (1 to 64)", false),
         "timecode.freewheel" => ("timecode freewheel time (0 to 2 seconds)", false),
         "timecode.lookback" => ("timecode lookback time", false),
@@ -421,6 +431,8 @@ fn subject(field: &str, of_cue: bool) -> (String, bool) {
     let owned = |s: &str| (s.to_owned(), false);
     match field {
         "cue_lists.name" => owned("a cue list's name"),
+        "cart.rows" => owned("a cart's number of rows (1 to 15, room for its cues)"),
+        "cart.columns" => owned("a cart's number of columns (1 to 15, room for its cues)"),
         "patches.name" => owned("an audio patch's name"),
         "patches.outputs.name" => owned("the name of an audio patch's output"),
         "network_patches.name" => owned("a network destination's name"),
@@ -855,6 +867,11 @@ impl ValidationIssue {
                 "some levels in this show were at or below the workspace's minimum volume limit, \
                  so they are now silent: lower the limit and set them again if you need them"
             ),
+            IssueKind::CartOpenedAsList { .. } => write!(
+                f,
+                "a cart held a Group cue or more than {MAX_CART_CUES} cues, which a cart cannot, \
+                 so it was opened as a cue list with all its cues"
+            ),
             IssueKind::ShowModeUnreadable => write!(
                 f,
                 "the workspace's Show Mode setting is damaged, so it opened in Edit Mode"
@@ -1000,6 +1017,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
             checker.warn(None, IssueKind::InvalidValue { field });
         }
         checker.cues(&mut list.cues, 1);
+        checker.cart(list);
     }
     checker.fades_within_limits(&mut workspace.cue_lists);
     checker.references(workspace);
@@ -1720,6 +1738,90 @@ impl Checker {
         }
     }
 
+    /// A cart's grid and its cues' tiles (CL-04), or a list's cues with no tile. Sizes out of
+    /// range are clamped; a cart too small for its cues grows, rows first; a cue with no tile, a
+    /// tile off the grid or another cue's moves to the first free tile; a cue that continues
+    /// stops. A cart that holds a Group cue or more cues than [`MAX_CART_CUES`] opens as a cue
+    /// list, so nothing is lost.
+    fn cart(&mut self, list: &mut CueList) {
+        let Some(mut grid) = list.cart else {
+            for cue in &mut list.cues {
+                if cue.cart_position.take().is_some() {
+                    self.warn(
+                        Some(cue.id),
+                        IssueKind::InvalidValue {
+                            field: "cart_position",
+                        },
+                    );
+                }
+            }
+            return;
+        };
+        if list.cues.len() > MAX_CART_CUES || !list.cues.iter().all(allowed_in_cart) {
+            list.cart = None;
+            for cue in &mut list.cues {
+                cue.cart_position = None;
+            }
+            self.warn(None, IssueKind::CartOpenedAsList { list: list.id });
+            return;
+        }
+        let size = |n: u16| n.clamp(MIN_CART_SIZE, MAX_CART_SIZE);
+        let (rows, columns) = (size(grid.rows), size(grid.columns));
+        grid = CartGrid { rows, columns };
+        while grid.tile_count() < list.cues.len() {
+            if grid.rows < MAX_CART_SIZE {
+                grid.rows += 1;
+            } else {
+                grid.columns += 1;
+            }
+        }
+        if grid.rows != list.cart.map_or(0, |g| g.rows) {
+            self.warn(None, IssueKind::InvalidValue { field: "cart.rows" });
+        }
+        if grid.columns != list.cart.map_or(0, |g| g.columns) {
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "cart.columns",
+                },
+            );
+        }
+        list.cart = Some(grid);
+        let mut taken: Vec<CartPosition> = Vec::with_capacity(list.cues.len());
+        let mut homeless = Vec::new();
+        for (index, cue) in list.cues.iter_mut().enumerate() {
+            if cue.continue_mode != ContinueMode::DoNotContinue {
+                cue.continue_mode = ContinueMode::DoNotContinue;
+                self.warn(
+                    Some(cue.id),
+                    IssueKind::InvalidValue {
+                        field: "continue_mode",
+                    },
+                );
+            }
+            match cue.cart_position {
+                Some(tile) if grid.holds(tile) && !taken.contains(&tile) => taken.push(tile),
+                _ => homeless.push(index),
+            }
+        }
+        for index in homeless {
+            let Some(cue) = list.cues.get_mut(index) else {
+                continue;
+            };
+            // The grid has a tile for every cue, so one is always free.
+            cue.cart_position = grid.first_free(&taken);
+            if let Some(tile) = cue.cart_position {
+                taken.push(tile);
+            }
+            self.warn(
+                Some(cue.id),
+                IssueKind::InvalidValue {
+                    field: "cart_position",
+                },
+            );
+        }
+    }
+
     fn cues(&mut self, cues: &mut [Cue], depth: usize) {
         for cue in cues {
             let id = Some(cue.id);
@@ -1736,6 +1838,15 @@ impl Checker {
                     self.numbers.insert(number.clone(), cue.id);
                     cue.number = Some(number);
                 }
+            }
+            // Only a cue on a cart's tile has one (`Checker::cart`); a group's child never does.
+            if depth > 1 && cue.cart_position.take().is_some() {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "cart_position",
+                    },
+                );
             }
             self.too_large(id, "name", cue.name.len(), MAX_CUE_NAME_BYTES);
             self.too_large(id, "notes", cue.notes.len(), MAX_CUE_NOTES_BYTES);

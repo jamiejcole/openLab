@@ -193,6 +193,7 @@
       "log_osc_in": false,
       "log_osc_out": false,
       "cue_list_row_size": "medium",
+      "cart_tile_size": "large",
       "toolbox_order": [],
       "open_cue": null,
       "open_cue_on": false,
@@ -2327,6 +2328,125 @@
             }
           }
         ]
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000f3",
+        "name": "Cue Cart",
+        "cues": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000f1",
+            "number": "C1",
+            "name": "Cart doorbell",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "cart_position": {
+              "row": 1,
+              "column": 2
+            },
+            "kind": {
+              "type": "audio",
+              "media": "media/walkin/01.mp3",
+              "patch": "00000000-0000-0000-0000-000000000001",
+              "start_time": 0.0,
+              "end_time": null,
+              "fade_in": {
+                "duration": 0.0,
+                "curve": "linear"
+              },
+              "fade_out": {
+                "duration": 0.0,
+                "curve": "linear"
+              },
+              "fade_shape": null,
+              "slices": [],
+              "last_slice_play_count": 1,
+              "levels": {
+                "master_db": 0.0,
+                "outputs": [
+                  {
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
+                "crosspoints": [],
+                "gangs": []
+              },
+              "preload": false,
+              "rate": 1.0,
+              "preserve_pitch": false
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000000f2",
+            "number": "C2",
+            "name": "Cart phone",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "stop",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "cart_position": {
+              "row": 3,
+              "column": 1
+            },
+            "kind": {
+              "type": "memo"
+            }
+          }
+        ],
+        "cart": {
+          "rows": 3,
+          "columns": 5
+        }
       }
     ]
   }

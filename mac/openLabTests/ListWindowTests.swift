@@ -20,6 +20,12 @@ class ListWindowHarness: XCTestCase {
     let quitScheduler = ManualScheduler()
     var infoURL: URL!
 
+    /// The bundled test show the workspace opens on.
+    var showName: String { "Demo" }
+
+    /// Changes the copy of the test show (its folder) before it is opened; nothing by default.
+    func editShow(_ folder: URL) throws {}
+
     let list: ModelID = "00000000-0000-0000-0000-000000000001"
     let intro: ModelID = "00000000-0000-0000-0000-00000000000a"
     let fade: ModelID = "00000000-0000-0000-0000-00000000000b"
@@ -32,7 +38,7 @@ class ListWindowHarness: XCTestCase {
         NotesKeeper.folder = real.folder.appendingPathComponent("kept-notes", isDirectory: true)
         let scratch = try await real.open("Second")
         _ = await real.app.send({ .close(id: $0, doc: scratch, discardChanges: true) })
-        _ = try await real.open("Demo")
+        _ = try await real.open(showName, edit: { [unowned self] in try editShow($0) })
         let session = EngineSession(
             transport: WireTap(),
             infoProvider: { [unowned self] in EngineConnectionInfo.load(from: infoURL) }, scheduler: sessionScheduler)
@@ -422,5 +428,756 @@ final class ListWindowTests: ListWindowHarness {
         let saved = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
         XCTAssertEqual(saved["workspace"]?["settings"]?["cue_list_row_size"]?.stringValue, "large")
         settings.close()
+    }
+}
+
+/// CL-04: carts, against the real engine with the app's controller, on the bundled show "Cart" (a list "Main"
+/// with three Audio cues, and a 4 by 4 cart holding: 11 at 1,1, 12 looping at 1,2, 13 at 2,3 with a K hotkey that
+/// stops it on release, 14 broken (its file is missing) at 2,1, 15 a Memo at 3,4, 16 a Start cue of list cue 1
+/// at 4,2). Each test is one acceptance flow of the cart issue, named after it.
+@MainActor
+final class CartTests: ListWindowHarness {
+    let cart: ModelID = "00000000-0000-0000-0000-000000000002"
+    let one: ModelID = "00000000-0000-0000-0000-000000000101"
+    let c11: ModelID = "00000000-0000-0000-0000-000000000201"
+    let c12: ModelID = "00000000-0000-0000-0000-000000000202"
+    let c13: ModelID = "00000000-0000-0000-0000-000000000203"
+    let c14: ModelID = "00000000-0000-0000-0000-000000000204"
+    let c16: ModelID = "00000000-0000-0000-0000-000000000206"
+    private var pasteboard: NSPasteboard!
+
+    override var showName: String { name.contains("CreateACart") ? "Demo" : "Cart" }
+
+    /// The cart moved ahead of the cue list in the file, for the test that needs it.
+    override func editShow(_ folder: URL) throws {
+        guard name.contains("CartFirst") else { return }
+        let url = folder.appendingPathComponent("Cart.openlab")
+        var show = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+        let lists = show["workspace"]?["cue_lists"]?.arrayValue ?? []
+        show["workspace"]?.set("cue_lists", .array(Array(lists.reversed())))
+        try show.text().write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private var grid: CartGridView { wc.cueList.cartGrid }
+
+    private func at(_ row: Int, _ column: Int) -> CartPosition { CartPosition(row: row, column: column) }
+
+    private func tile(_ row: Int, _ column: Int) throws -> CartTileView {
+        try XCTUnwrap(grid.tile(at: at(row, column)))
+    }
+
+    private func place(_ id: ModelID) -> CartPosition? { store.model?.cue(id)?.cartPosition }
+
+    private var cartCues: [Cue] { store.model?.cueLists.first { $0.id == cart }?.cues ?? [] }
+
+    private func cue(on tile: CartPosition) -> Cue? { cartCues.first { $0.cartPosition == tile } }
+
+    private func state(_ id: ModelID) -> WireCueState { store.cueStates[id]?.state ?? .idle }
+
+    /// The cart shown in the main window, which is the key window, with a clipboard of the test's own.
+    private func showCart() async throws {
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        pasteboard = NSPasteboard(name: NSPasteboard.Name("dev.openlab.test.\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        wc.editor.pasteboard = pasteboard
+        wc.cueList.pasteboard = pasteboard
+        wc.sidebar.pasteboard = pasteboard
+        wc.cueList.showList(cart)
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        await assertEventually { self.wc.cueList.showsCart && self.grid.tiles.count == 16 }
+        await assertEventually { self.grid.tiles.contains { $0.content.id != nil } }
+    }
+
+    /// The cart chosen in the sidebar's Lists tab, as a click on its row: the inspector shows the cart.
+    private func chooseCartInSidebar() async throws {
+        let side = wc.sidebar
+        side.listTable.selectRowIndexes(IndexSet(integer: try sidebarRow(list)), byExtendingSelection: false)
+        side.listTable.selectRowIndexes(IndexSet(integer: try sidebarRow(cart)), byExtendingSelection: false)
+        let view = wc.inspector.cueListView
+        await assertEventually { !view.isHidden && view.listID == self.cart }
+    }
+
+    private func advance(_ seconds: Double) async throws { try await real.advance(seconds: seconds) }
+
+    /// The sidebar's Lists row of `id`.
+    private func sidebarRow(_ id: ModelID) throws -> Int {
+        let side = wc.sidebar
+        return try XCTUnwrap(
+            side.listRows.firstIndex {
+                if case .list(let i) = $0 { return side.lists.indices.contains(i) && side.lists[i].id == id }
+                return false
+            })
+    }
+
+    private func keyEvent(_ chars: String, code: UInt16 = 40) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+    }
+
+    /// A stray cell-editing key with a tile selected opens no field under the tiles: Space still starts the
+    /// tile, a cue hotkey still fires, and the next press on a tile names no cue with what was typed.
+    func testACellKeyInACartOpensNoFieldAndTheKeysStillFire() async throws {
+        try await showCart()
+        wc.cueList.cartPressed(at(1, 1), [])
+        XCTAssertTrue(wc.window?.firstResponder === wc.cueList.outlineView)
+        let name = store.model?.cue(c11)?.name
+        for key in ["q", "n", "w"] {
+            XCTAssertNil(app.handleKeyDown(try keyEvent(key)), "the edit key \(key) is taken")
+            XCTAssertNil(wc.cueList.cellEditor.superview, "no field under the tiles after \(key)")
+            XCTAssertNil(wc.cueList.editingCell)
+            XCTAssertTrue(wc.window?.firstResponder === wc.cueList.outlineView, "the tiles keep the keys")
+        }
+        XCTAssertNil(app.handleKeyDown(try keyEvent(" ", code: 49)), "Space is GO")
+        try await advance(0.2)
+        await assertEventually { self.state(self.c11) == .running }
+        XCTAssertNil(app.handleKeyDown(try keyEvent("k")), "the hotkey is taken")
+        try await advance(0.2)
+        await assertEventually { self.state(self.c13) == .running }
+        wc.cueList.cartPressed(at(1, 2), [])
+        try await advance(0.1)
+        XCTAssertEqual(store.model?.cue(c11)?.name, name, "the name is unchanged")
+    }
+
+    /// Show Mode over a cart shows no masthead (no standby line, no notes, no button): a cart has no playhead.
+    /// Edit Mode keeps it, with Preview; a cue list in Show Mode keeps it.
+    func testInShowModeACartShowsNoMasthead() async throws {
+        try await showCart()
+        XCTAssertFalse(wc.masthead.isHidden)
+        wc.setShowMode(true)
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(wc.masthead.isHidden, "no masthead over a cart in Show Mode")
+        XCTAssertGreaterThan(wc.cueList.cartScroll.frame.height, 0)
+        XCTAssertTrue(try tile(1, 1).startButton.accessibilityPerformPress())
+        try await advance(0.2)
+        await assertEventually { self.state(self.c11) == .running }
+        // A cue list in Show Mode has its masthead.
+        wc.cueList.showList(list)
+        await assertEventually { !self.wc.cueList.showsCart }
+        XCTAssertFalse(wc.masthead.isHidden)
+        try await showCart()
+        XCTAssertTrue(wc.masthead.isHidden)
+        wc.setShowMode(false)
+        XCTAssertFalse(wc.masthead.isHidden, "Edit Mode has it back")
+        XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.preview"))
+        // The footer's toggle still hides it in Edit Mode, and Show Mode does not bring it back.
+        wc.setVisible(.masthead, false)
+        wc.setShowMode(true)
+        wc.cueList.showList(list)
+        await assertEventually { !self.wc.cueList.showsCart }
+        XCTAssertTrue(wc.masthead.isHidden, "hidden as the operator asked")
+        wc.setShowMode(false)
+        wc.setVisible(.masthead, true)
+        XCTAssertFalse(wc.masthead.isHidden)
+    }
+
+    /// A cart holds no Group cue: the cue toolbar's Group button is off while one is shown, and on again with
+    /// a cue list.
+    func testTheGroupButtonIsOffOverACart() async throws {
+        let toolbar = wc.cueToolbar
+        let group = try XCTUnwrap(toolbar.segmentedControls.first)
+        XCTAssertTrue(group.isEnabled)
+        try await showCart()
+        await assertEventually { !group.isEnabled }
+        XCTAssertTrue(toolbar.segmentedControls.dropFirst().allSatisfy(\.isEnabled), "the other buttons stay on")
+        let count = cartCues.count
+        toolbar.add(group: 0, segment: 0)
+        XCTAssertNil(toolbar.dragItem(group: 0, segment: 0))
+        try await advance(0.1)
+        XCTAssertEqual(cartCues.count, count, "nothing added")
+        wc.cueList.showList(list)
+        await assertEventually { group.isEnabled }
+        // Show Mode still locks every button, and leaving it puts Group back as the list allows.
+        wc.setShowMode(true)
+        XCTAssertFalse(group.isEnabled)
+        wc.setShowMode(false)
+        XCTAssertTrue(group.isEnabled)
+    }
+
+    /// The cart chosen in the sidebar shows its settings; a press on an empty tile then shows no cue selected.
+    func testAPressOnAnEmptyTileShowsNoCueInTheInspector() async throws {
+        try await showCart()
+        try await chooseCartInSidebar()
+        XCTAssertFalse(wc.inspector.cueListView.isHidden)
+        wc.cueList.cartPressed(at(3, 3), [])
+        await assertEventually { self.wc.inspector.cueListView.isHidden }
+        XCTAssertFalse(wc.inspector.emptyLabel.isHidden, "no cue selected")
+        XCTAssertTrue(try tile(3, 3).isChosen)
+    }
+
+    /// At the least window a cart shows one whole row of tiles (medium size); the inspector keeps its least
+    /// and the window does not grow.
+    func testAtTheLeastWindowACartShowsAWholeRowOfTiles() async throws {
+        try await showCart()
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        wc.cueList.cartScroll.tile()
+        XCTAssertEqual(window.frame.size, window.minSize, "the window keeps its least size")
+        XCTAssertEqual(grid.size, .medium)
+        let visible = wc.cueList.cartScroll.contentView.documentVisibleRect
+        let first = try tile(1, 1).frame
+        XCTAssertTrue(visible.contains(first), "tile 1,1 \(first) whole in \(visible)")
+        XCTAssertGreaterThanOrEqual(wc.inspector.view.frame.height, WorkspaceWindowController.minInspectorHeight)
+    }
+
+    /// Showing a cart at the least window, then the list again, never changes the window's size: the cart's
+    /// whole row of tiles takes its room from the inspector and masthead, not from a taller window.
+    func testSwitchingListsAtTheLeastWindowNeverResizesIt() async throws {
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        wc.cueList.showList(list)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let least = window.frame.size
+        let listLeast = try XCTUnwrap(wc.cueListMinHeight).constant
+        let preferred = try XCTUnwrap(wc.inspectorHeightConstraint).constant
+        wc.cueList.showList(cart)
+        await assertEventually { self.wc.cueList.showsCart && self.grid.tiles.count == 16 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.frame.size, least, "the cart does not grow the window")
+        // A shown window grows to what its required constraints ask: the cart asks no more than the list.
+        XCTAssertEqual(try XCTUnwrap(wc.cueListMinHeight).constant, listLeast, "the cart's row is not a minimum")
+        wc.cueList.cartScroll.tile()
+        let visible = wc.cueList.cartScroll.contentView.documentVisibleRect
+        XCTAssertTrue(visible.contains(try tile(1, 1).frame), "a whole row of tiles")
+        wc.cueList.showList(list)
+        await assertEventually { !self.wc.cueList.showsCart }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.frame.size, least, "back on the list the window is as it was")
+        XCTAssertEqual(try XCTUnwrap(wc.cueListMinHeight).constant, listLeast)
+        XCTAssertEqual(
+            try XCTUnwrap(wc.inspectorHeightConstraint).constant, preferred, "the inspector's height is back")
+    }
+
+    /// The continue key with a tile selected sends nothing: a cue in a cart does not continue, and the
+    /// operator gets no refusal.
+    func testTheContinueKeyInACartDoesNothing() async throws {
+        try await showCart()
+        var said: [String] = []
+        wc.editor.notify = { said.append($0) }
+        wc.cueList.cartPressed(at(1, 1), [])
+        let before = store.model?.cue(c11)?.raw["continue_mode"]
+        let revision = store.revision
+        XCTAssertNil(app.handleKeyDown(try keyEvent("c")), "the key is taken")
+        try await advance(0.1)
+        XCTAssertEqual(said, [])
+        XCTAssertEqual(store.revision, revision, "no edit was made")
+        XCTAssertEqual(store.model?.cue(c11)?.raw["continue_mode"], before)
+        // The flag key still works on a tile.
+        XCTAssertNil(app.handleKeyDown(try keyEvent("f")))
+        await assertEventually { self.store.model?.cue(self.c11)?.raw["flagged"] == .bool(true) }
+        XCTAssertEqual(said, [])
+    }
+
+    /// A cart first in the list order: the workspace opens on the cue list, and GO and Space fire the list's
+    /// cue, never a tile.
+    func testWithACartFirstTheWorkspaceOpensOnTheCueListAndGoFiresIt() async throws {
+        XCTAssertEqual(store.model?.cueLists.first?.id, cart, "the cart comes first")
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        await assertEventually { self.wc.cueList.listID == self.list }
+        XCTAssertFalse(wc.cueList.showsCart)
+        XCTAssertTrue(wc.cueList.cartScroll.isHidden)
+        XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.go"))
+        wc.sidebar.syncSelection()
+        XCTAssertEqual(wc.sidebar.listTable.selectedRow, try sidebarRow(list))
+        await app.perform(.go)
+        try await advance(0.1)
+        await assertEventually { self.state(self.one) == .running }
+        let space = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+        XCTAssertNil(app.handleKeyDown(space), "Space is GO")
+        try await advance(0.1)
+        let second: ModelID = "00000000-0000-0000-0000-000000000102"
+        await assertEventually { self.state(second) == .running }
+        XCTAssertTrue(cartCues.allSatisfy { state($0.id) != .running }, "no tile fired")
+    }
+
+    func testCreateACartFromTheSidebar() async throws {
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        let side = wc.sidebar
+        side.view.layoutSubtreeIfNeeded()
+        let lists = store.model?.cueLists.count ?? 0
+        XCTAssertFalse(side.newCartButton.isHidden)
+        XCTAssertTrue(side.newCartButton.isEnabled)
+        side.newCartButton.performClick(nil)
+        await assertEventually { self.store.model?.cueLists.count == lists + 1 }
+        let made = try XCTUnwrap(store.model?.cueLists.last)
+        XCTAssertEqual(made.name, loc("sidebar.newCart.name"))
+        XCTAssertEqual(made.cart, CartGrid(rows: 4, columns: 4))
+        XCTAssertTrue(made.cues.isEmpty)
+        await assertEventually("the new cart is shown and selected") {
+            self.wc.cueList.listID == made.id && self.wc.cueList.showsCart
+                && (try? self.sidebarRow(made.id)) == side.listTable.selectedRow
+        }
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertFalse(wc.cueList.cartScroll.isHidden)
+        XCTAssertGreaterThan(wc.cueList.cartScroll.frame.height, 0, "the grid fills the list's place")
+        XCTAssertEqual(grid.tiles.count, 16)
+        XCTAssertTrue(
+            grid.tiles.allSatisfy { $0.content.id == nil && $0.accessibilityLabel() == loc("cart.tile.empty") })
+        XCTAssertTrue(wc.window?.title.contains(made.name) == true, "\(wc.window?.title ?? "")")
+        XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.preview"))
+        XCTAssertFalse(wc.masthead.goButton.isHidden)
+        XCTAssertEqual(wc.masthead.standbyField.stringValue, loc("masthead.standby.none"))
+        XCTAssertEqual(
+            wc.footer.countLabel.stringValue,
+            FooterBar.countText(cues: store.model?.cueCount ?? 0, lists: lists, carts: 1))
+        XCTAssertTrue(wc.footer.countLabel.stringValue.contains("1 cart"), wc.footer.countLabel.stringValue)
+        XCTAssertTrue(side.tabs.label(forSegment: 0)?.contains("1 Cart") == true)
+        let cell = try XCTUnwrap(
+            side.listTable.view(atColumn: 0, row: try sidebarRow(made.id), makeIfNecessary: true) as? CueListNameCell)
+        XCTAssertFalse(cell.stateMark.isHidden, "a cart's row carries its own mark")
+        XCTAssertEqual(cell.stateMark.accessibilityLabel(), loc("sidebar.cart"))
+        // Show Mode: no new cart, and no Preview button over the tiles.
+        wc.setShowMode(true)
+        XCTAssertFalse(side.newCartButton.isEnabled)
+        XCTAssertTrue(wc.masthead.goButton.isHidden)
+        wc.setShowMode(false)
+        XCTAssertFalse(wc.masthead.goButton.isHidden)
+        // A cue list shown again has GO back.
+        wc.cueList.showList(list)
+        await assertEventually { self.wc.masthead.goButton.attributedTitle.string == loc("masthead.go") }
+    }
+
+    func testAddACueToATile() async throws {
+        try await showCart()
+        // The empty tile's menu: Paste, off with nothing copied, and Help; the tile is chosen.
+        let menu = try XCTUnwrap(wc.cueList.cartMenu(at(3, 3)))
+        let items = menu.items.filter { !$0.isSeparatorItem }
+        XCTAssertEqual(items.map(\.title), [loc("menu.edit.paste"), loc("menu.help.openLabHelp")])
+        XCTAssertFalse(items[0].isEnabled)
+        XCTAssertTrue(try tile(3, 3).isChosen)
+        // A cue from the toolbox goes on the chosen tile.
+        let added = await wc.editor.add(.memo)
+        let memo = try XCTUnwrap(added)
+        await assertEventually { self.place(memo) == self.at(3, 3) }
+        await assertEventually { (try? self.tile(3, 3).content.id) == memo }
+        let shown = try tile(3, 3).content
+        XCTAssertTrue(shown.title.hasPrefix(store.model?.cue(memo)?.number ?? "-"), shown.title)
+        XCTAssertNotNil(shown.kindIcon, "the tile names its type")
+        XCTAssertFalse(try tile(3, 3).isChosen, "the choice went with the cue")
+        XCTAssertNotNil(try tile(1, 1).content.tint, "a coloured cue's tile is in its colour")
+        // A cue type dragged from the toolbox onto an empty tile.
+        XCTAssertTrue(grid.drop(.kind(.memo), at: at(4, 4)))
+        await assertEventually { self.cue(on: self.at(4, 4))?.kindType == "memo" }
+        // An audio file dropped on an empty tile is an Audio cue of that file.
+        let show = URL(fileURLWithPath: try XCTUnwrap(store.document?.path)).deletingLastPathComponent()
+        let media = show.appendingPathComponent("media/a.wav")
+        XCTAssertTrue(grid.drop(.files([media]), at: at(1, 3)))
+        await assertEventually { self.cue(on: self.at(1, 3))?.kindType == "audio" }
+        XCTAssertTrue(
+            cue(on: at(1, 3))?.raw["kind"]?["media"]?.stringValue?.hasSuffix("a.wav") == true,
+            "\(String(describing: cue(on: at(1, 3))?.raw["kind"]))")
+        // On an occupied tile nothing is taken: no change.
+        let count = cartCues.count
+        XCTAssertFalse(grid.drop(.files([media]), at: at(1, 1)))
+        XCTAssertFalse(grid.drop(.kind(.memo), at: at(1, 1)))
+        XCTAssertFalse(grid.drop(.files([show.appendingPathComponent("notes.txt")]), at: at(4, 1)), "not media")
+        try await advance(0)
+        XCTAssertEqual(cartCues.count, count)
+        XCTAssertEqual(cue(on: at(1, 1))?.id, c11)
+    }
+
+    func testFireATileByClick() async throws {
+        try await showCart()
+        let walkIn = try tile(1, 1)
+        XCTAssertFalse(walkIn.startButton.isHidden)
+        XCTAssertTrue(walkIn.startButton.accessibilityPerformPress())
+        try await advance(0.1)
+        await assertEventually { self.state(self.c11) == .running }
+        for _ in 0..<5 where store.progress[c11] == nil { try await advance(0.1) }
+        await assertEventually(
+            "the tile shows it playing: \(walkIn.content.stateLabel) \(walkIn.content.progress != nil) \(walkIn.content.stateIcon != nil) \(state(c11))"
+        ) {
+            walkIn.content.progress != nil && walkIn.content.stateIcon != nil
+                && walkIn.content.stateLabel == CueStateStyle.style(for: .running).label
+        }
+        XCTAssertFalse(walkIn.content.time.isEmpty)
+        XCTAssertEqual(state(c13), .idle, "other tiles are unaffected")
+        XCTAssertNil(try tile(2, 3).content.progress)
+        XCTAssertTrue(store.cueStates.keys.contains(c11), "Active Cues lists it")
+        // A second press does what its second trigger says: nothing here.
+        XCTAssertTrue(walkIn.startButton.accessibilityPerformPress())
+        try await advance(0.1)
+        XCTAssertEqual(state(c11), .running)
+        // A broken cue's tile is marked, with the reason as its tooltip, and has no start button.
+        let broken = try tile(2, 1)
+        await assertEventually { broken.content.broken != nil }
+        XCTAssertFalse(broken.brokenMark.isHidden)
+        XCTAssertTrue(broken.startButton.isHidden)
+        XCTAssertFalse((broken.toolTip ?? "").isEmpty)
+        XCTAssertEqual(broken.brokenMark.toolTip, broken.content.broken)
+    }
+
+    func testFireByKeyPreviewAndSpace() async throws {
+        try await showCart()
+        let headBefore = store.playheads[cart]
+        // Space (GO) starts the selected tile; no playhead moves.
+        wc.cueList.cartPressed(at(1, 1), [])
+        XCTAssertEqual(wc.cueList.selectedIDs(), [c11])
+        await app.perform(.go)
+        try await advance(0.2)
+        await assertEventually { self.state(self.c11) == .running }
+        XCTAssertEqual(store.playheads[cart], headBefore)
+        XCTAssertNil(store.playheads[cart] ?? nil, "a cart has no playhead")
+        // The masthead's Preview button does the same for the tile selected.
+        wc.cueList.cartPressed(at(1, 2), [])
+        wc.masthead.goButton.performClick(nil)
+        try await advance(0.2)
+        await assertEventually { self.state(self.c12) == .running }
+        XCTAssertEqual(state(c13), .idle)
+        // V previews the selected tile.
+        wc.cueList.cartPressed(at(2, 3), [])
+        await app.perform(.previewSelected)
+        try await advance(0.1)
+        await assertEventually { self.store.previewing.contains(self.c13) }
+        _ = await store.transport(.stopPreview(cue: c13))
+        // A cue hotkey fires the cart's cue with a cue list shown.
+        wc.cueList.showList(list)
+        await assertEventually { !self.wc.cueList.showsCart }
+        _ = await store.transport(.hardStop(cue: c13))
+        try await advance(0.1)
+        XCTAssertNil(app.handleKeyDown(try keyEvent("k")), "the hotkey is taken")
+        try await advance(0.2)
+        await assertEventually { self.state(self.c13) == .running }
+        // Show Mode: no Preview button, and the tiles still fire.
+        try await showCart()
+        wc.setShowMode(true)
+        XCTAssertTrue(wc.masthead.goButton.isHidden)
+        XCTAssertTrue(try tile(4, 2).startButton.accessibilityPerformPress())
+        try await advance(0.2)
+        await assertEventually("the Start cue on the tile started the list's cue") { self.state(self.one) == .running }
+    }
+
+    func testSecondTriggerOnRelease() async throws {
+        try await showCart()
+        // 13 stops when the press that started it is released.
+        let applause = try tile(2, 3)
+        applause.startButton.onPress?()
+        try await advance(0.2)
+        await assertEventually { self.state(self.c13) == .running }
+        applause.startButton.onRelease?()
+        try await advance(0.2)
+        await assertEventually { self.state(self.c13) == .idle }
+        // 11 has the box off: its release does nothing.
+        let walkIn = try tile(1, 1)
+        walkIn.startButton.onPress?()
+        try await advance(0.2)
+        await assertEventually { self.state(self.c11) == .running }
+        walkIn.startButton.onRelease?()
+        try await advance(0.2)
+        XCTAssertEqual(state(c11), .running)
+    }
+
+    func testMoveCopyPasteAndDeleteTiles() async throws {
+        try await showCart()
+        // A tile dragged to an empty tile moves there; one dragged onto a cue is refused (no swap, no loss).
+        XCTAssertTrue(grid.drop(.cue(c11), at: at(3, 3)))
+        await assertEventually { self.place(self.c11) == self.at(3, 3) }
+        await assertEventually {
+            (try? self.tile(3, 3).content.id) == self.c11 && (try? self.tile(1, 1).content.id) == nil
+        }
+        XCTAssertFalse(grid.drop(.cue(c12), at: at(2, 3)))
+        XCTAssertFalse(grid.drop(.cue(one), at: at(3, 1)), "a cue of a cue list is not dragged in")
+        await wc.editor.undo()
+        await assertEventually { self.place(self.c11) == self.at(1, 1) }
+        // Copy, then paste onto the empty tile clicked.
+        wc.cueList.cartPressed(at(1, 2), [])
+        let copied = await wc.editor.copySelection()
+        XCTAssertTrue(copied)
+        wc.cueList.cartPressed(at(4, 4), [])
+        XCTAssertEqual(wc.cueList.selectedIDs(), [])
+        await wc.editor.paste()
+        await assertEventually { self.cue(on: self.at(4, 4))?.name == "Loop bed" }
+        // With no empty tile clicked, the first free one.
+        wc.cueList.cartPressed(at(1, 2), [])
+        await wc.editor.paste()
+        await assertEventually { self.cue(on: self.at(1, 3))?.name == "Loop bed" }
+        let pasted = try XCTUnwrap(cue(on: at(1, 3))?.id)
+        // Cut takes the cue off its tile; Undo brings it back on the same tile with its number.
+        let number = store.model?.cue(pasted)?.number
+        wc.cueList.cartPressed(at(1, 3), [])
+        await wc.editor.cutSelection()
+        await assertEventually { self.cue(on: self.at(1, 3)) == nil }
+        await wc.editor.undo()
+        await assertEventually { self.cue(on: self.at(1, 3))?.id == pasted }
+        XCTAssertEqual(store.model?.cue(pasted)?.number, number)
+        // Delete (the key's command) removes the selected tile's cue; Undo puts it back in place.
+        wc.cueList.cartPressed(at(2, 3), [])
+        await wc.editor.deleteSelection()
+        await assertEventually { self.store.model?.cue(self.c13) == nil }
+        await assertEventually { (try? self.tile(2, 3).content.id) == nil }
+        await wc.editor.undo()
+        await assertEventually { self.place(self.c13) == self.at(2, 3) }
+        XCTAssertEqual(store.model?.cue(c13)?.number, "13")
+    }
+
+    func testCartInspectorGridSize() async throws {
+        try await showCart()
+        try await chooseCartInSidebar()
+        let view = wc.inspector.cueListView
+        XCTAssertEqual(view.tabBar.buttons.map(\.tabID), ["basics", "triggers", CueListInspectorView.grid])
+        try XCTUnwrap(view.tabBar.buttons.first { $0.tabID == CueListInspectorView.grid }).performClick(nil)
+        XCTAssertFalse(view.gridPane.isHidden)
+        XCTAssertEqual([view.rowsField.integerValue, view.columnsField.integerValue], [4, 4])
+        XCTAssertEqual([view.rowsStepper.minValue, view.rowsStepper.maxValue], [1, 15])
+        // The columns stepper: one more column, drawn at once.
+        view.columnsStepper.integerValue = 5
+        XCTAssertTrue(view.columnsStepper.sendAction(view.columnsStepper.action, to: view.columnsStepper.target))
+        await assertEventually {
+            self.wc.cueList.shownCart == CartGrid(rows: 4, columns: 5) && self.grid.tiles.count == 20
+        }
+        func type(rows: String, columns: String) {
+            view.rowsField.stringValue = rows
+            view.columnsField.stringValue = columns
+            view.controlTextDidEndEditing(
+                Notification(name: NSControl.textDidEndEditingNotification, object: view.rowsField))
+        }
+        // The largest grid: it scrolls when it does not fit.
+        type(rows: "15", columns: "15")
+        await assertEventually {
+            self.wc.cueList.shownCart == CartGrid(rows: 15, columns: 15) && self.grid.tiles.count == 225
+        }
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(grid.frame.height, wc.cueList.cartScroll.contentView.bounds.height, "it scrolls down")
+        // Out of range: refused here with the range; the fields show the cart's size again.
+        for bad in ["16", "0", "x"] {
+            view.showGridRefusal(nil)
+            type(rows: bad, columns: "15")
+            XCTAssertEqual(view.gridMessage.stringValue, loc("inspector.cart.range"))
+            XCTAssertFalse(view.gridMessage.isHidden)
+            XCTAssertEqual(view.rowsField.integerValue, 15)
+        }
+        // A size that would leave a cue off the grid (15 is on row 3) is refused with the engine's reason,
+        // naming the cue by its number and name in a whole sentence, wrapped inside the tab at the least window.
+        view.showGridRefusal(nil)
+        type(rows: "2", columns: "15")
+        await assertEventually { !view.gridMessage.stringValue.isEmpty }
+        await assertEventually { view.rowsField.integerValue == 15 }
+        XCTAssertEqual(wc.cueList.shownCart, CartGrid(rows: 15, columns: 15))
+        let refusal = view.gridMessage.stringValue
+        let c15: ModelID = "00000000-0000-0000-0000-000000000205"
+        XCTAssertTrue(refusal.contains("cue 15 “Note to self”"), refusal)
+        XCTAssertFalse(refusal.contains(c15.raw), "no internal id: \(refusal)")
+        XCTAssertTrue(refusal.hasSuffix("."), refusal)
+        let window = try XCTUnwrap(wc.window)
+        let size = window.contentLayoutRect.size
+        window.setContentSize(NSSize(width: 800, height: 500))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let shown = view.gridPane.convert(view.gridMessage.frame, from: view.gridMessage.superview)
+        XCTAssertTrue(view.gridPane.bounds.contains(shown), "\(shown) inside \(view.gridPane.bounds)")
+        XCTAssertGreaterThanOrEqual(
+            shown.height, view.gridMessage.cell?.cellSize(forBounds: shown.insetBy(dx: 0, dy: -1000)).height ?? 0,
+            "every line is shown")
+        window.setContentSize(size)
+        // The next change taken clears the refusal.
+        type(rows: "14", columns: "15")
+        await assertEventually { self.wc.cueList.shownCart == CartGrid(rows: 14, columns: 15) }
+        await assertEventually { view.gridMessage.stringValue.isEmpty && view.gridMessage.isHidden }
+        type(rows: "15", columns: "15")
+        await assertEventually { self.wc.cueList.shownCart == CartGrid(rows: 15, columns: 15) }
+        // Saved with the show.
+        let url = URL(fileURLWithPath: try XCTUnwrap(store.document?.path))
+        saveURL = url
+        _ = await app.saveWorkspace(store)
+        await assertEventually { self.store.document?.dirty == false }
+        let saved = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+        let lists = saved["workspace"]?["cue_lists"]?.arrayValue ?? []
+        let stored = lists.first { $0["id"]?.stringValue == cart.raw }?["cart"]
+        XCTAssertEqual(stored?["rows"], .int(15))
+        XCTAssertEqual(stored?["columns"], .int(15))
+    }
+
+    func testCartInspectorBasicsAndTriggers() async throws {
+        try await showCart()
+        try await chooseCartInSidebar()
+        let view = wc.inspector.cueListView
+        XCTAssertEqual(view.shownTab, "basics")
+        XCTAssertEqual(view.nameField.stringValue, "Cue Cart")
+        XCTAssertTrue(view.nameField.isEnabled)
+        XCTAssertFalse(
+            view.tabBar.buttons.map(\.tabID).contains(CueListInspectorView.timecode), "a cart has no timecode")
+        try XCTUnwrap(view.tabBar.buttons.first { $0.tabID == "triggers" }).performClick(nil)
+        XCTAssertEqual(view.shownTab, "triggers")
+        // A tile's cue: its continue mode reads "do not continue" and cannot be changed.
+        wc.cueList.cartPressed(at(2, 3), [])
+        await assertEventually { self.wc.inspector.cueListView.isHidden }
+        let popup = wc.inspector.continuePopup
+        XCTAssertFalse(popup.isEnabled)
+        XCTAssertEqual(
+            popup.indexOfSelectedItem, InspectorViewController.continueModes.firstIndex(of: "do_not_continue"))
+        // Several tiles at once: the same.
+        wc.cueList.cartPressed(at(1, 1), [.shift])
+        await assertEventually { self.wc.cueList.selectedIDs().count == 2 }
+        XCTAssertFalse(wc.inspector.continuePopup.isEnabled)
+        // A list's cue still chooses its own.
+        wc.cueList.showList(list)
+        wc.cueList.select([one])
+        await assertEventually { self.wc.inspector.continuePopup.isEnabled }
+    }
+
+    func testRulesForWhatACartHolds() async throws {
+        try await showCart()
+        var said: [String] = []
+        wc.editor.notify = { said.append($0) }
+        let count = cartCues.count
+        let group = await wc.editor.add(.group)
+        XCTAssertNil(group)
+        XCTAssertEqual(said, [loc("edit.error.groupInCart")])
+        XCTAssertEqual(cartCues.count, count)
+        // A cue that auto-continues, pasted in from the list, lands as do not continue.
+        var listCue = try XCTUnwrap(store.model?.cue(one))
+        listCue.raw.set("continue_mode", .string("auto_continue"))
+        XCTAssertTrue(CueEditor.copyCues([listCue], showPath: store.document?.path, to: pasteboard))
+        wc.cueList.cartPressed(at(3, 3), [])
+        await wc.editor.paste()
+        await assertEventually { self.cue(on: self.at(3, 3)) != nil }
+        XCTAssertEqual(cue(on: at(3, 3))?.raw["continue_mode"]?.stringValue, "do_not_continue")
+        // A Start cue on a tile runs the list's cue.
+        XCTAssertTrue(try tile(4, 2).startButton.accessibilityPerformPress())
+        try await advance(0.2)
+        await assertEventually { self.state(self.one) == .running }
+    }
+
+    func testSwitchAndOrganiseCartsAndLists() async throws {
+        try await showCart()
+        let side = wc.sidebar
+        // Each chosen in the sidebar shows in the main area.
+        side.listTable.selectRowIndexes(IndexSet(integer: try sidebarRow(list)), byExtendingSelection: false)
+        await assertEventually { self.wc.cueList.listID == self.list && !self.wc.cueList.showsCart }
+        XCTAssertTrue(wc.cueList.cartScroll.isHidden)
+        side.listTable.selectRowIndexes(IndexSet(integer: try sidebarRow(cart)), byExtendingSelection: false)
+        await assertEventually { self.wc.cueList.listID == self.cart && self.wc.cueList.showsCart }
+        XCTAssertFalse(wc.cueList.cartScroll.isHidden)
+        // The cart in a window of its own: its tiles, which fire there.
+        let opened = try XCTUnwrap(wc.openListWindow(cart))
+        await assertEventually { opened.cueList.showsCart && opened.cueList.cartGrid.tiles.count == 16 }
+        XCTAssertNotNil(opened.cueList.cartGrid.tile(at: at(1, 1))?.content.id)
+        opened.cueList.cartGrid.tile(at: at(1, 2))?.startButton.onPress?()
+        try await advance(0.2)
+        await assertEventually { self.state(self.c12) == .running }
+        _ = await store.transport(.hardStop(cue: c12))
+        // The last cue list cannot go; a cart can, after a question naming it.
+        let mainList = try XCTUnwrap(store.model?.cueLists.first { $0.id == list })
+        let theCart = try XCTUnwrap(store.model?.cueLists.first { $0.id == cart })
+        XCTAssertFalse(side.isEnabled(.delete, list: mainList))
+        XCTAssertTrue(side.isEnabled(.delete, list: theCart))
+        var asked: [NSAlert] = []
+        side.presentAlert = { alert in
+            asked.append(alert)
+            return .alertFirstButtonReturn
+        }
+        await side.confirmAndDelete(list: cart)
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertTrue(asked.first?.messageText.contains("Cue Cart") == true)
+        await assertEventually { self.store.model?.cueLists.contains { $0.id == self.cart } == false }
+        await assertEventually { !self.wc.cueList.showsCart }
+        _ = await store.undo()
+        await assertEventually { self.store.model?.cueLists.first { $0.id == self.cart }?.cues.count == 6 }
+        XCTAssertEqual(place(c13), at(2, 3), "undo brings the cues back on their tiles")
+        XCTAssertEqual(store.model?.cueLists.first { $0.id == cart }?.cart, CartGrid(rows: 4, columns: 4))
+    }
+
+    func testTileSizeScrollingAndNarrowWindow() async throws {
+        try await showCart()
+        let settings = wc.settingsWindow
+        await settings.present().value
+        settings.show(page: .general)
+        XCTAssertEqual(store.cartTileSize, .medium)
+        XCTAssertEqual(settings.cartTileSizeButtons[.medium]?.state, .on)
+        for size in [RowSize.small, .large, .medium] {
+            try XCTUnwrap(settings.cartTileSizeButtons[size]).performClick(nil)
+            await assertEventually { self.store.cartTileSize == size && self.grid.size == size }
+            wc.window?.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(try tile(1, 1).frame.height, size.tileHeight)
+        }
+        XCTAssertEqual(store.cueListRowSize, .medium, "the list's rows keep their own size")
+        settings.close()
+        // A full 15 by 15 cart in the least window, at the largest size.
+        guard case .success = await store.send(command: .setCartGrid(id: cart, grid: CartGrid(rows: 15, columns: 15)))
+        else { return XCTFail("grid") }
+        guard case .success = await store.send(command: .setCartTileSize(.large)) else { return XCTFail("size") }
+        await assertEventually { self.grid.tiles.count == 225 && self.grid.size == .large }
+        let window = try XCTUnwrap(wc.window)
+        window.setContentSize(NSSize(width: 800, height: 500))
+        window.contentView?.layoutSubtreeIfNeeded()
+        wc.cueList.cartScroll.tile()
+        let clip = wc.cueList.cartScroll.contentView.bounds
+        XCTAssertGreaterThan(grid.frame.width, clip.width, "it scrolls sideways")
+        XCTAssertGreaterThan(grid.frame.height, clip.height, "and down")
+        XCTAssertTrue(wc.cueList.cartScroll.hasHorizontalScroller && wc.cueList.cartScroll.hasVerticalScroller)
+        XCTAssertEqual(wc.cueList.cartScroll.frame.size, wc.cueList.outlineView.enclosingScrollView?.bounds.size)
+        for t in grid.tiles {
+            XCTAssertTrue(grid.bounds.contains(t.frame), "tile \(t.position) inside the grid")
+            XCTAssertGreaterThanOrEqual(t.frame.width, RowSize.large.tileMinWidth)
+        }
+        let first = try tile(1, 1).frame
+        let right = try tile(1, 2).frame
+        let below = try tile(2, 1).frame
+        XCTAssertLessThan(first.maxX, right.minX, "no tile overlaps the next")
+        XCTAssertLessThan(first.maxY, below.minY)
+        // The start button stays inside its tile at the smallest size.
+        guard case .success = await store.send(command: .setCartTileSize(.small)) else { return XCTFail("size") }
+        await assertEventually { self.grid.size == .small }
+        let small = try tile(1, 1)
+        XCTAssertTrue(small.bounds.contains(small.startButton.frame))
+    }
+
+    func testPlayingAndLoopingCuesInACart() async throws {
+        try await showCart()
+        let walkIn = try tile(1, 1)
+        let loop = try tile(1, 2)
+        walkIn.startButton.onPress?()
+        loop.startButton.onPress?()
+        try await advance(0.3)
+        await assertEventually { self.state(self.c11) == .running && self.state(self.c12) == .running }
+        // The one-second file ends; the looping one plays on.
+        try await advance(2.5)
+        await assertEventually { self.state(self.c11) == .idle }
+        XCTAssertEqual(state(c12), .running)
+        await assertEventually { walkIn.content.progress == nil && loop.content.progress != nil }
+        XCTAssertEqual(walkIn.content.stateLabel, CueStateStyle.style(for: .idle).label)
+        // Pause All and Resume All reach the cart's cue.
+        await app.perform(.pauseAll)
+        try await advance(0.1)
+        await assertEventually { self.state(self.c12) == .paused }
+        await assertEventually { loop.content.stateLabel == CueStateStyle.style(for: .paused).label }
+        await app.perform(.resumeAll)
+        try await advance(0.1)
+        await assertEventually { self.state(self.c12) == .running }
+        // Panic stops it.
+        await app.perform(.panic)
+        try await advance(3)
+        await assertEventually { self.state(self.c12) == .idle }
+        await assertEventually { loop.content.progress == nil }
+    }
+
+    func testOscAndShowFileRoundTrip() async throws {
+        try await showCart()
+        XCTAssertTrue(grid.drop(.cue(c11), at: at(3, 3)))
+        await assertEventually { self.place(self.c11) == self.at(3, 3) }
+        let url = URL(fileURLWithPath: try XCTUnwrap(store.document?.path))
+        saveURL = url
+        _ = await app.saveWorkspace(store)
+        await assertEventually { self.store.document?.dirty == false }
+        let closed = await app.closeWorkspace(store)
+        XCTAssertTrue(closed)
+        await app.openWorkspace(url: url)
+        await assertEventually { self.app.windows.count == 1 && self.store.model != nil }
+        try await advance(0)  // the engine takes in the media probes
+        try await showCart()
+        await assertEventually { (try? self.tile(3, 3).content.id) == self.c11 }
+        XCTAssertNil(try tile(1, 1).content.id)
+        XCTAssertEqual(store.model?.cueLists.first { $0.id == cart }?.cart, CartGrid(rows: 4, columns: 4))
+        await assertEventually(
+            "a missing file in a tile is marked as in a list: \(String(describing: try? tile(2, 1).content.id)) \(state(c14))"
+        ) {
+            (try? self.tile(2, 1).content.broken) != nil
+        }
     }
 }

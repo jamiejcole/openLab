@@ -16,6 +16,14 @@ final class MastheadView: NSView, NSTextViewDelegate {
     var onCommitNotes: ((ModelID, String) -> Void)?
     /// Show Mode: bigger GO, standby and notes (SM-01), the same colours.
     private(set) var isShowMode = false
+    /// A cart is shown (CL-04): it has no playhead, so the GO button reads Preview and starts the selected
+    /// tiles; in Show Mode there is no such button (QLab 5, manual p. 136).
+    var showsCart = false {
+        didSet {
+            guard showsCart != oldValue else { return }
+            applyGoTitle()
+        }
+    }
     private(set) var metrics = MastheadMetrics.make(showMode: false, window: NSSize(width: 1200, height: 800))
     private var heightConstraint: NSLayoutConstraint!
     private var goWidth: NSLayoutConstraint!
@@ -132,18 +140,32 @@ final class MastheadView: NSView, NSTextViewDelegate {
         heightConstraint.constant = m.height
         goWidth.constant = m.goSize.width
         goHeight.constant = m.goSize.height
-        // Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger.
-        goButton.attributedTitle = NSAttributedString(
-            string: loc("masthead.go"),
-            attributes: [
-                .font: NSFont.systemFont(ofSize: m.goFontSize, weight: .regular), .foregroundColor: Self.goText,
-            ])
+        applyGoTitle()
         standbyField.font = .systemFont(ofSize: m.standbyFontSize)
         standbyField.textColor = .labelColor
         // Plain notes in the field's size and colour; styled parts scale with it.
         notesView.baseSize = Double(m.notesFontSize)
         applyColours()
         needsLayout = true
+    }
+
+    /// Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger. A cart's GO reads
+    /// Preview, and is gone in Show Mode.
+    private func applyGoTitle() {
+        let title = loc(showsCart ? "masthead.preview" : "masthead.go")
+        // A longer word than GO is set smaller until it fits inside the button's edge.
+        var size = metrics.goFontSize
+        let room = metrics.goSize.width - 16
+        while size > 9,
+            (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width > room
+        {
+            size -= 1
+        }
+        goButton.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [.font: NSFont.systemFont(ofSize: size, weight: .regular), .foregroundColor: Self.goText])
+        goButton.setAccessibilityLabel(loc(showsCart ? "masthead.preview" : "masthead.go.label"))
+        goButton.isHidden = showsCart && isShowMode
     }
 
     /// Double-GO protection (QLab 5, manual p. 100): a red border around the GO button while a GO

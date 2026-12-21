@@ -69,6 +69,7 @@ fn duplicate_cue_id_across_lists_is_refused() {
         name: "B".into(),
         cues: vec![cue(1, CueKind::Memo)],
         timecode: Default::default(),
+        cart: None,
     });
     assert_eq!(
         refused(&ws),
@@ -123,6 +124,7 @@ fn duplicate_cue_number_clears_the_later_cue_in_tree_order() {
         name: "B".into(),
         cues: vec![numbered(5, "3", CueKind::Memo)],
         timecode: Default::default(),
+        cart: None,
     });
     let loaded = load_show(&show_text(&ws)).unwrap();
     assert_eq!(
@@ -1637,6 +1639,7 @@ fn find_cue_searches_every_list_and_depth() {
         name: "B".into(),
         cues: vec![cue(4, CueKind::Memo)],
         timecode: Default::default(),
+        cart: None,
     });
     for n in 1..=4 {
         assert_eq!(ws.find_cue(cue_id(n)).unwrap().id, cue_id(n));

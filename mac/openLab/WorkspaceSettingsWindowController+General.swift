@@ -49,9 +49,10 @@ extension WorkspaceSettingsWindowController {
         let label = { (key: String) in NSTextField(labelWithString: loc(key)) }
         let unit = { NSTextField(labelWithString: loc("settings.seconds")) }
         let grid = NSGridView()
-        // Spaced so every row fits the window's least height (552 pt) without scrolling.
+        // Spaced so every row fits the window's least height without scrolling, and the window with its
+        // title bar fits a 1024 x 768 screen under the menu bar.
         grid.columnSpacing = 10
-        grid.rowSpacing = 6
+        grid.rowSpacing = 5
         var rules: [NSGridRow] = []
         func rule() {
             let line = NSBox()
@@ -111,6 +112,15 @@ extension WorkspaceSettingsWindowController {
             button.action = #selector(rowSizeClicked(_:))
         }
         let sizeRow = grid.addRow(with: [label("settings.general.rowSize"), sizes])
+        let tileSizes = NSStackView(views: RowSize.allCases.compactMap { cartTileSizeButtons[$0] })
+        tileSizes.orientation = .horizontal
+        tileSizes.spacing = 12
+        for (size, button) in cartTileSizeButtons {
+            button.setAX("settings-cart-tile-size-\(size.rawValue)")
+            button.target = self
+            button.action = #selector(cartTileSizeClicked(_:))
+        }
+        let tileRow = grid.addRow(with: [label("settings.general.cartTileSize"), tileSizes])
         grid.addRow(with: [activeTopCheck])
         // A rule and the note run the whole width: their cells are merged once every column exists.
         let notes = [backupAutoNote, rotateNote]
@@ -120,7 +130,9 @@ extension WorkspaceSettingsWindowController {
         // The row sizes and the backups' size take the box and unit columns together, and the box column
         // is the boxes' width: the sizes in the box column alone widened it, which put the units far from
         // their boxes and made the page wider than the least window.
-        for row in [sizeRow, backupsRow] { row.mergeCells(in: NSRange(location: 1, length: grid.numberOfColumns - 1)) }
+        for row in [sizeRow, tileRow, backupsRow] {
+            row.mergeCells(in: NSRange(location: 1, length: grid.numberOfColumns - 1))
+        }
         grid.column(at: 1).width = Self.generalBoxWidth
         return grid
     }
@@ -168,6 +180,7 @@ extension WorkspaceSettingsWindowController {
         copyMediaCheck.isEnabled = copy != nil && !model.store.showMode
         renderAutoLoad()
         renderRowSize()
+        renderCartTileSize()
         renderBackups()
     }
 
@@ -193,6 +206,21 @@ extension WorkspaceSettingsWindowController {
             if !edits.isWaiting("settings-row-size") { button.state = item == size ? .on : .off }
             button.isEnabled = model.store.model != nil
         }
+    }
+
+    /// The cart tile size the show has, drawn as the row size is.
+    func renderCartTileSize() {
+        let size = model.store.cartTileSize
+        for (item, button) in cartTileSizeButtons {
+            if !edits.isWaiting("settings-cart-tile-size") { button.state = item == size ? .on : .off }
+            button.isEnabled = model.store.model != nil
+        }
+    }
+
+    @objc private func cartTileSizeClicked(_ sender: NSButton) {
+        guard let size = cartTileSizeButtons.first(where: { $0.value === sender })?.key else { return }
+        for (item, button) in cartTileSizeButtons { button.state = item == size ? .on : .off }
+        act("settings-cart-tile-size") { [model] in await model.setCartTileSize(size) }
     }
 
     @objc private func rowSizeClicked(_ sender: NSButton) {
@@ -335,6 +363,10 @@ extension WorkspaceSettingsModel {
 
     func setRowSize(_ size: RowSize) async -> Bool {
         store.cueListRowSize == size ? true : await sendSwitch(.setCueListRowSize(size))
+    }
+
+    func setCartTileSize(_ size: RowSize) async -> Bool {
+        store.cartTileSize == size ? true : await sendSwitch(.setCartTileSize(size))
     }
 
     func setSwitch(_ item: WorkspaceSwitch, _ on: Bool) async -> Bool {

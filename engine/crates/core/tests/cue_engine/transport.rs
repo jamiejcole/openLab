@@ -65,6 +65,7 @@ impl Rig {
                 name: format!("List {i}"),
                 cues,
                 timecode: Default::default(),
+                cart: None,
             })
             .collect();
         Self::on(ws, EngineConfig::new(RATE, lookahead, 1).unwrap())

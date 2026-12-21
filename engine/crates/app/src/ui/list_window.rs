@@ -34,6 +34,9 @@ pub struct ListWindow {
     scrolled: f32,
     list_room: Option<f32>,
     elapsed: [bool; 3],
+    chosen_tile: Option<openlab_core::CartPosition>,
+    tile_under: Option<openlab_core::CartPosition>,
+    tile_held: Option<CueId>,
     /// The list's playhead as last seen here: the selection follows only a change of it, so the
     /// window opens on the selection it starts with.
     seen_head: Option<Option<CueId>>,
@@ -61,6 +64,9 @@ impl ListWindow {
             list_room: None,
             // As the workspace window's, the time columns start counting up.
             elapsed: [true; 3],
+            chosen_tile: None,
+            tile_under: None,
+            tile_held: None,
             seen_head: None,
             asked: None,
             select_when_made: Vec::new(),
@@ -79,6 +85,9 @@ impl ListWindow {
         std::mem::swap(&mut self.scrolled, &mut win.scrolled);
         std::mem::swap(&mut self.list_room, &mut win.list_room);
         std::mem::swap(&mut self.elapsed, &mut win.elapsed);
+        std::mem::swap(&mut self.chosen_tile, &mut win.chosen_tile);
+        std::mem::swap(&mut self.tile_under, &mut win.tile_under);
+        std::mem::swap(&mut self.tile_held, &mut win.tile_held);
     }
 
     pub fn selection(&self) -> &Selection {
@@ -256,8 +265,10 @@ fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
         match done {
             Do::Choose => {
                 let locked = view.doc.store.workspace().settings.lock_playhead;
+                // A cart has no playhead: choosing a tile moves none.
                 if let Some(lead) = lw.selection.lead()
                     && locked
+                    && view.doc.store.workspace().has_playhead(lw.list)
                     && view.doc.store.playhead(lw.list) != Some(lead)
                 {
                     lw.asked = Some((lead, view.now));

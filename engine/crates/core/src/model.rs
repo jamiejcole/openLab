@@ -164,6 +164,7 @@ impl Workspace {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: RowSize::Medium,
+                cart_tile_size: RowSize::Medium,
                 toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
@@ -201,8 +202,21 @@ impl Workspace {
                 number: None,
                 cues: Vec::new(),
                 timecode: Default::default(),
+                cart: None,
             }],
         }
+    }
+
+    /// The list GO and the playhead controls act on when no other has been chosen: the first that
+    /// is not a cart, since a cart has no playhead. `None` only for a workspace of carts alone,
+    /// which load and import repair never leave.
+    pub fn main_list(&self) -> Option<CueListId> {
+        self.cue_lists.iter().find(|l| !l.is_cart()).map(|l| l.id)
+    }
+
+    /// Whether `list` is a cue list here with a playhead (there, and not a cart).
+    pub fn has_playhead(&self, list: CueListId) -> bool {
+        self.cue_lists.iter().any(|l| l.id == list && !l.is_cart())
     }
 
     /// Finds a cue by id in any list, at any group depth.
@@ -245,7 +259,7 @@ impl Workspace {
     }
 }
 
-/// A cue list with its own playhead (CL-01).
+/// A cue list with its own playhead (CL-01), or a cart (CL-04), which has none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CueList {
     pub id: CueListId,
@@ -258,6 +272,17 @@ pub struct CueList {
     /// Following incoming timecode (TRG-04). Left out when it is a new list's; absent: that.
     #[serde(default, skip_serializing_if = "crate::TimecodeSync::is_default")]
     pub timecode: crate::TimecodeSync,
+    /// A cart's grid (CL-04): the list is a cart, its cues on tiles with no playhead. Absent: a
+    /// cue list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cart: Option<crate::cart::CartGrid>,
+}
+
+impl CueList {
+    /// Whether the list is a cart.
+    pub fn is_cart(&self) -> bool {
+        self.cart.is_some()
+    }
 }
 
 /// A named set of logical outputs (AUD-07). Mapping to device channels is per machine (WS-07),
@@ -489,6 +514,10 @@ pub struct WorkspaceSettings {
     /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub cue_list_row_size: RowSize,
+    /// How large the app draws a cart's tiles at the least (QLab 5, Workspace Settings, General,
+    /// Display; manual p. 137). Absent in a file: medium. The engine only stores it.
+    #[serde(default)]
+    pub cart_tile_size: RowSize,
     /// The order of the app's Toolbox rows (QLab 5 manual p. 98): cue type names (`audio`,
     /// `go_to`, ...). Empty: the default order. A type missing from the list follows the listed
     /// ones in the default order, so a cue type added later still has a row. The engine only
@@ -534,7 +563,8 @@ pub struct WorkspaceSettings {
     pub log_midi_out: bool,
 }
 
-/// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.
+/// The display size of a cue list's rows or a cart's tiles: small shows the most cues, large
+/// reads best at a distance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RowSize {

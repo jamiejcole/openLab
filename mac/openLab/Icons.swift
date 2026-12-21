@@ -42,6 +42,8 @@ enum Icon: CaseIterable {
     case videoRoute, videoStage
     // The inspector's button at the right of its tab bar: pop it out into its own window, or back in.
     case inspectorPopOut, inspectorPopIn
+    // A cart's row in the sidebar's Cue Lists tab (a grid of tiles).
+    case listCart
 
     /// The asset-catalog name of openLab's own drawing; nil for a concept shown as an SF Symbol.
     var drawing: String? {
@@ -115,6 +117,7 @@ enum Icon: CaseIterable {
         case .videoStage: return "video-stage"
         case .inspectorPopOut: return "inspector-pop-out"
         case .inspectorPopIn: return "inspector-pop-in"
+        case .listCart: return "list-cart"
         case .transportPanic, .activeCuePause, .activeCueResume, .targetFileMissing: return nil
         case .alignLeft, .alignCentre, .alignJustified, .alignRight: return nil
         }

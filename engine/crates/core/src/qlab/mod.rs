@@ -69,8 +69,6 @@ pub struct QlabFile {
 pub enum Placeholder {
     /// A red Memo cue.
     Cue(CueId),
-    /// A cart's cue list.
-    List(CueListId),
 }
 
 /// One unsupported cue and its placeholder in the converted workspace.
@@ -134,7 +132,7 @@ fn fits(value: &impl serde::Serialize, limit: usize) -> bool {
 impl QlabImport {
     /// Applies the operator's choices (`others` for an unsupported cue not named), then repairs
     /// the workspace as a load does. `list` is the id of an empty cue list, used
-    /// only if every list was deleted. The repairs are the load warnings.
+    /// only if the file has no list that is not a cart. The repairs are the load warnings.
     pub fn finish(
         mut self,
         choices: &[QlabCueChoice],
@@ -154,10 +152,9 @@ impl QlabImport {
 }
 
 /// Deletes the placeholders the operator chose to delete (`others`: what becomes of those
-/// `choices` does not name): a cue (a group keeps its other
-/// children), or a cart's cue list with its cues. A target that named a deleted cue becomes
-/// none. The workspace keeps at least one cue list (an empty one with id `list`). Returns the
-/// cues deleted.
+/// `choices` does not name): a cue (a group keeps its other children). A target that named a
+/// deleted cue becomes none. The workspace keeps at least one cue list that is not a cart (an
+/// empty one with id `list`, first). Returns the cues deleted.
 pub fn apply_qlab_choices(
     workspace: &mut Workspace,
     placeholders: &[QlabPlaceholder],
@@ -171,37 +168,29 @@ pub fn apply_qlab_choices(
             .find(|c| c.qlab_id == qlab)
             .map_or(others, |c| c.action)
     };
-    let mut cues: HashSet<CueId> = HashSet::new();
-    let mut lists: HashSet<CueListId> = HashSet::new();
-    for p in placeholders
+    let cues: HashSet<CueId> = placeholders
         .iter()
         .filter(|p| action(&p.qlab_id) == QlabCueAction::Delete)
-    {
-        match p.at {
-            Placeholder::Cue(id) => {
-                cues.insert(id);
-            }
-            Placeholder::List(id) => {
-                lists.insert(id);
-            }
-        }
-    }
+        .map(|p| match p.at {
+            Placeholder::Cue(id) => id,
+        })
+        .collect();
     let mut removed = Vec::new();
-    for l in workspace.cue_lists.iter().filter(|l| lists.contains(&l.id)) {
-        removed.extend(crate::tree::descendants(&l.cues).map(|c| c.id));
-    }
-    workspace.cue_lists.retain(|l| !lists.contains(&l.id));
     for l in &mut workspace.cue_lists {
         remove_cues(&mut l.cues, &cues, &mut removed);
     }
-    if workspace.cue_lists.is_empty() {
-        workspace.cue_lists.push(CueList {
-            number: None,
-            id: list,
-            name: "Main Cue List".to_owned(),
-            cues: Vec::new(),
-            timecode: Default::default(),
-        });
+    if workspace.cue_lists.iter().all(CueList::is_cart) {
+        workspace.cue_lists.insert(
+            0,
+            CueList {
+                number: None,
+                id: list,
+                name: "Main Cue List".to_owned(),
+                cues: Vec::new(),
+                timecode: Default::default(),
+                cart: None,
+            },
+        );
     }
     let gone: HashSet<CueId> = removed.iter().copied().collect();
     let mut stack: Vec<&mut Vec<crate::Cue>> = workspace

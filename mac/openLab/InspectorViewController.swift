@@ -1320,6 +1320,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         skipCheck.state = cue.raw["skip_if_disarmed"] == .bool(true) ? .on : .off
         let mode = cue.raw["continue_mode"]?.stringValue ?? "do_not_continue"
         continuePopup.selectItem(at: Self.continueModes.firstIndex(of: mode) ?? 0)
+        // A cart's cue never continues (CL-04): its mode reads "do not continue" and cannot be changed.
+        continuePopup.isEnabled = !isLocked && cue.cartPosition == nil
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
         postWaitField.isEnabled = mode != "auto_follow"
         let shownTriggers = (cueForEdit ?? cue).raw["triggers"]

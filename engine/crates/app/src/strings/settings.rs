@@ -993,6 +993,7 @@ pub const LOCK_PLAYHEAD: &str = "Lock the playhead to the selection";
 pub const COPY_MEDIA_ON_ADD: &str = "Copy media into the show folder when files are added";
 pub const COPY_MEDIA_NOTE: &str = "A file set as a cue's target is copied into the show folder's audio or video folder and the cue plays the copy, so the folder holds everything the show needs. A file the folder already has is not copied again. Not while the show has never been saved.";
 pub const ROW_SIZE: &str = "Cue list row size";
+pub const CART_TILE_SIZE: &str = "Cart tile size";
 pub const NEWEST_ON_TOP: &str = "Show the newest active cue at the top of Active Cues";
 pub const WAITING: &str = "Waiting\u{2026}";
 pub const ESC: &str = "Esc";

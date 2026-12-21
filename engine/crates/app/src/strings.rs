@@ -109,7 +109,10 @@ pub fn failure(failure: &Failure) -> String {
                 "It was saved by a newer version of openLab. Update openLab, then open it again."
             }
             // The engine says why in words meant to be read.
-            ErrorCode::CommandRefused => return format!("That was refused: {}.", body.message),
+            ErrorCode::CommandRefused => {
+                let stop = if body.message.ends_with('.') { "" } else { "." };
+                return format!("That was refused: {}{stop}", body.message);
+            }
             _ => {
                 "Something unexpected went wrong. Try again; if it keeps happening, check the log."
             }
@@ -395,10 +398,15 @@ pub fn window_title(name: &str, list: &str, dirty: bool, show: bool) -> String {
     format!("{mark}{name} - {list}{mode} - {APP_NAME}")
 }
 
-pub fn cue_count(cues: usize, lists: usize) -> String {
+/// "3 cues in 1 list", and with carts "3 cues in 1 list and 1 cart".
+pub fn cue_count(cues: usize, lists: usize, carts: usize) -> String {
     let cue = if cues == 1 { "cue" } else { "cues" };
     let list = if lists == 1 { "list" } else { "lists" };
-    format!("{cues} {cue} in {lists} {list}")
+    if carts == 0 {
+        return format!("{cues} {cue} in {lists} {list}");
+    }
+    let cart = if carts == 1 { "cart" } else { "carts" };
+    format!("{cues} {cue} in {lists} {list} and {carts} {cart}")
 }
 
 pub fn left_out(count: usize) -> String {
@@ -444,6 +452,32 @@ pub const PANIC_CUE: &str = "Fade out and stop";
 pub fn list_name(number: usize) -> String {
     format!("Cue List {number}")
 }
+
+// Carts
+pub const NEW_CART: &str = "New Cart";
+/// A new cart's name: the first is plain, the next ones are numbered from 2.
+pub fn cart_name(number: usize) -> String {
+    if number <= 1 {
+        "Cue Cart".to_owned()
+    } else {
+        format!("Cue Cart {number}")
+    }
+}
+/// An empty tile, as a screen reader names it: where it is.
+pub fn empty_tile(row: u16, column: u16) -> String {
+    format!("Empty tile, row {row}, column {column}")
+}
+/// A tile's start button, named by its cue.
+pub fn start_tile(title: &str) -> String {
+    format!("Start {title}")
+}
+pub const GROUP_IN_CART: &str = "A cart cannot hold a Group cue. Put the group in a cue list and start it from the cart with a Start cue.";
+pub const TILE_TAKEN: &str = "That tile already holds a cue.";
+pub const GRID_TAB: &str = "Grid Size";
+pub const GRID_SIZE: &str = "Tiles in this cart:";
+pub const GRID_ROWS: &str = "Rows";
+pub const GRID_COLUMNS: &str = "Columns";
+pub const GRID_RANGE: &str = "A cart has 1 to 15 rows and 1 to 15 columns.";
 
 pub fn elapsed(elapsed: &str, remaining: Option<&str>) -> String {
     match remaining {
@@ -1688,12 +1722,27 @@ pub fn active_times(gone: &str, left: Option<&str>) -> String {
 
 pub const NO_ACTIVE_CUES: &str = "No cues are running. Press GO to start one.";
 
-pub fn lists_tab(count: usize) -> String {
-    if count == 1 {
-        "1 Cue List".to_owned()
-    } else {
-        format!("{count} Cue Lists")
+/// The sidebar's first tab: "2 Cue Lists", and with carts "1 List and 1 Cart".
+pub fn lists_tab(lists: usize, carts: usize) -> String {
+    if carts == 0 {
+        return if lists == 1 {
+            "1 Cue List".to_owned()
+        } else {
+            format!("{lists} Cue Lists")
+        };
     }
+    let count = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    format!(
+        "{} and {}",
+        count(lists, "List", "Lists"),
+        count(carts, "Cart", "Carts")
+    )
 }
 
 pub const PANIC_ALL: &str = "Panic All";

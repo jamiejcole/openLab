@@ -57,6 +57,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
         second_trigger_on_release: false,
         fade_and_stop_others: openlab_core::FadeAndStopOthers::default(),
         duck_others: openlab_core::DuckOthers::default(),
+        cart_position: None,
         kind,
     }
 }
@@ -275,6 +276,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             log_osc_in: false,
             log_osc_out: false,
             cue_list_row_size: Default::default(),
+            cart_tile_size: Default::default(),
             toolbox_order: Vec::new(),
             open_cue: None,
             open_cue_on: false,
@@ -300,6 +302,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             name: "Main".into(),
             cues,
             timecode: Default::default(),
+            cart: None,
         }],
     }
 }

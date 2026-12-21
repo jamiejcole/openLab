@@ -241,7 +241,7 @@ pub struct Look {
 }
 
 /// AppKit's white or black at an alpha, as it gives its label and separator colours.
-fn ink(dark: bool, alpha: f32) -> Color32 {
+pub fn ink(dark: bool, alpha: f32) -> Color32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let a = (alpha * 255.0 + 0.5) as u8;
     if dark {

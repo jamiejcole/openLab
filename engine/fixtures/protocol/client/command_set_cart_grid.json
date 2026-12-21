@@ -1,0 +1,12 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_cart_grid",
+    "id": "00000000-0000-0000-0000-000000000006",
+    "grid": {
+      "rows": 15,
+      "columns": 2
+    }
+  }
+}

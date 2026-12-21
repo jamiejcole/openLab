@@ -287,7 +287,15 @@ extension AppController {
 
     @discardableResult
     func go(_ store: WorkspaceStore, list shown: CueListViewController? = nil) async -> Result<OkBody, EngineError>? {
-        guard let list = (shown ?? controllers[ObjectIdentifier(store)]?.keyList)?.listID else { return nil }
+        guard let cueList = shown ?? controllers[ObjectIdentifier(store)]?.keyList, let list = cueList.listID else {
+            return nil
+        }
+        // A cart has no playhead: its GO (the Preview button, Space) starts the selected tiles, and moves
+        // nothing (QLab 5, manual p. 136).
+        if cueList.showsCart {
+            await runAll(cueList.selectedIDs().map { .start(cue: $0) }, on: store)
+            return nil
+        }
         return await run(.go(list: list), on: store)
     }
 }

@@ -340,6 +340,7 @@ fn a_changed_set_of_cue_lists_rebuilds() {
         name: "B".into(),
         cues: vec![memo(10)],
         timecode: Default::default(),
+        cart: None,
     });
     assert_eq!(
         index.reconcile(&ws, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new()),
@@ -477,6 +478,7 @@ fn the_tree_walk_is_depth_first_in_order_and_finds_nested_cues() {
         name: "B".into(),
         cues: vec![memo(10)],
         timecode: Default::default(),
+        cart: None,
     });
     let order: Vec<CueId> = ws.cues().map(|c| c.id).collect();
     assert_eq!(order, [1, 2, 3, 4, 5, 6, 10].map(id));

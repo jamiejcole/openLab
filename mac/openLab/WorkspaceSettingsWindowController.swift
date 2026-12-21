@@ -55,6 +55,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
                 NSButton(radioButtonWithTitle: loc("settings.general.rowSize.\($0.rawValue)"), target: nil, action: nil)
             )
         })
+    /// Display size of a cart's tiles (QLab 5, General, Display): one radio button per size.
+    let cartTileSizeButtons: [RowSize: NSButton] = Dictionary(
+        uniqueKeysWithValues: RowSize.allCases.map {
+            (
+                $0,
+                NSButton(radioButtonWithTitle: loc("settings.general.rowSize.\($0.rawValue)"), target: nil, action: nil)
+            )
+        })
     /// The two start-cue rows (QLab 5, General): a tick and the cue's number each, and a line under the
     /// row that says what is wrong with the cue it names.
     let openCueCheck = NSButton(checkboxWithTitle: loc("settings.general.openCue"), target: nil, action: nil)

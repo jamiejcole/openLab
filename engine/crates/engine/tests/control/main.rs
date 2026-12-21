@@ -9,6 +9,7 @@ mod qlab_archive;
 #[path = "../show/mod.rs"]
 mod show;
 
+mod carts;
 mod default_mapping;
 mod devices;
 mod docs;

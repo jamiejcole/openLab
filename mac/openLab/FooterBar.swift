@@ -135,14 +135,20 @@ final class FooterBar: NSView {
     }
 
     /// The cue count text; the plural forms are separate strings (the app has no stringsdict).
-    static func countText(cues: Int, lists: Int) -> String {
+    /// "3 cues in 1 list", and with carts "in 1 list and 1 cart" (CL-04).
+    static func countText(cues: Int, lists: Int, carts: Int = 0) -> String {
         let cuesText = cues == 1 ? loc("footer.count.cue.one") : String(format: loc("footer.count.cue.many"), cues)
-        let listsText = lists == 1 ? loc("footer.count.list.one") : String(format: loc("footer.count.list.many"), lists)
+        var listsText = lists == 1 ? loc("footer.count.list.one") : String(format: loc("footer.count.list.many"), lists)
+        if carts > 0 {
+            let cartsText =
+                carts == 1 ? loc("footer.count.cart.one") : String(format: loc("footer.count.cart.many"), carts)
+            listsText = String(format: loc("footer.count.listsAndCarts"), listsText, cartsText)
+        }
         return String(format: loc("footer.count"), cuesText, listsText)
     }
 
-    func showCount(cues: Int, lists: Int) {
-        countLabel.stringValue = Self.countText(cues: cues, lists: lists)
+    func showCount(cues: Int, lists: Int, carts: Int = 0) {
+        countLabel.stringValue = Self.countText(cues: cues, lists: lists, carts: carts)
     }
 
     /// Shows the warnings button with `count` (a broken cue or a warning each count once), or hides it at 0.

@@ -72,14 +72,26 @@ pub trait OscShow {
     fn list_name(&self, _list: CueListId) -> Option<String> {
         None
     }
+    /// The cue list (a cart above all) with exactly this number, for `/cue/{number}/...` when
+    /// no cue has it.
+    fn list_by_number(&self, _number: &str) -> Option<CueListId> {
+        None
+    }
+    /// The list's number; `None` when it has none (or there is no such list).
+    fn list_number(&self, _list: CueListId) -> Option<String> {
+        None
+    }
+    /// The grid of the cart `list`; `None` for a cue list (or no such list).
+    fn cart_grid(&self, _list: CueListId) -> Option<openlab_core::CartGrid> {
+        None
+    }
     /// Cues that are running (any state but idle, loaded and paused; a broken cue is not), and
     /// with `include_paused` the paused ones too, in workspace order.
     fn running_cues(&self, _include_paused: bool) -> Vec<CueId> {
         Vec::new()
     }
     /// Calls `visit` with every cue list and every cue (lists in order, each followed by its cues
-    /// depth first) and its number text (empty for a list and a cue without a number), until it
-    /// breaks.
+    /// depth first) and its number text (empty for one without a number), until it breaks.
     fn visit_targets(&self, _visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {}
     /// Whether the workspace's live fade preview is on (what `/liveFadePreview` reads).
     fn live_fade_preview(&self) -> bool {
@@ -198,6 +210,12 @@ pub enum CueField {
     /// manual p. 512). A rate above 0 out of range is held at the nearest end.
     Rate,
     PreservePitch,
+    /// A cart's cue's tile, `[row, column]` from 1; `[0, 0]` for a cue not in a cart (QLab 5
+    /// manual pp. 458-461). Read-only.
+    CartPosition,
+    /// A cart's rows and columns; read-only, and answered only by a cart (pp. 478-481).
+    CartRows,
+    CartColumns,
 }
 
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
@@ -315,6 +333,9 @@ impl CueField {
             Self::Fps => "fps",
             Self::Rate => "rate",
             Self::PreservePitch => "preservePitch",
+            Self::CartPosition => "cartPosition",
+            Self::CartRows => "cartRows",
+            Self::CartColumns => "cartColumns",
         }
     }
 }
@@ -565,6 +586,9 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::Fps),
     Verb::Field(CueField::Rate),
     Verb::Field(CueField::PreservePitch),
+    Verb::Field(CueField::CartPosition),
+    Verb::Field(CueField::CartRows),
+    Verb::Field(CueField::CartColumns),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -947,14 +971,18 @@ fn cue_message(
     let mut out = Resolved::default();
     // The pseudo-cues take reads, writes and actions alike (measured in QLab 5.6.5).
     let targets: Vec<Target> = match cue {
-        CueRef::Id(id) => show
-            .cue_exists(*id)
-            .then_some(Target::Cue(*id))
+        // A cue list (a cart above all) is named by its id as a cue is.
+        CueRef::Id(id) if !show.cue_exists(*id) => show
+            .list_name(CueListId(id.0))
+            .map(|_| Target::List(CueListId(id.0)))
             .into_iter()
             .collect(),
+        CueRef::Id(id) => vec![Target::Cue(*id)],
+        // A cue first, then a list: QLab names a cart's grid by the cart's number.
         CueRef::Number(number) => show
             .cue_by_number(number)
             .map(Target::Cue)
+            .or_else(|| show.list_by_number(number).map(Target::List))
             .into_iter()
             .collect(),
         CueRef::Selected | CueRef::Playhead => show
@@ -993,7 +1021,14 @@ fn cue_message(
         let before = out.replies.len();
         match target {
             Target::Cue(id) => cue_verb(show, id, verb, args, &mut out),
-            Target::List(list) => list_verb(show, list, verb, args, &mut out),
+            Target::List(list) => {
+                list_verb(show, list, verb, args, &mut out);
+                // Named by its id or number, a list that has nothing to say is told so; one a
+                // pattern reached is skipped.
+                if matches!(cue, CueRef::Id(_) | CueRef::Number(_)) && out.replies.len() == before {
+                    out.replies.push(Reply::error());
+                }
+            }
         }
         if rewrite {
             let path = target_path(show, target, verb);
@@ -1035,12 +1070,15 @@ fn matching(
     found
 }
 
-/// The path QLab puts in the reply about a cue found indirectly: its number, or its id when it
-/// has none (a cue list never has one).
+/// The path QLab puts in the reply about a cue or list found indirectly: its number, or its id
+/// when it has none.
 fn target_path(show: &dyn OscShow, target: Target, verb: Verb) -> String {
     let verb = verb.name();
     match target {
-        Target::List(list) => format!("/cue_id/{}/{verb}", upper(list.0)),
+        Target::List(list) => match show.list_number(list) {
+            Some(number) if !number.is_empty() => format!("/cue/{number}/{verb}"),
+            _ => format!("/cue_id/{}/{verb}", upper(list.0)),
+        },
         Target::Cue(id) => match show.cue_property(id, CueField::Number) {
             Some(Value::String(number)) if !number.is_empty() => format!("/cue/{number}/{verb}"),
             _ => format!("/cue_id/{}/{verb}", upper(id)),
@@ -1048,8 +1086,8 @@ fn target_path(show: &dyn OscShow, target: Target, verb: Verb) -> String {
     }
 }
 
-/// A cue list answers for its name and number only; any other verb skips it, so `/cue/*/start`
-/// does not start lists and `/cue/*/armed` is not full of errors.
+/// A cue list answers for its name and number only, and a cart for its grid too; any other verb
+/// skips it, so `/cue/*/start` does not start lists and `/cue/*/armed` is not full of errors.
 fn list_verb(
     show: &dyn OscShow,
     list: CueListId,
@@ -1066,8 +1104,21 @@ fn list_verb(
                 out.replies.push(Reply::ok(json!(name)));
             }
         }
-        Verb::Field(CueField::Number) => out.replies.push(Reply::ok(json!(""))),
+        Verb::Field(CueField::Number) => {
+            let number = show.list_number(list).unwrap_or_default();
+            out.replies.push(Reply::ok(json!(number)));
+        }
         Verb::Field(CueField::UniqueId) => out.replies.push(Reply::ok(json!(upper(list.0)))),
+        Verb::Field(CueField::CartRows) => {
+            if let Some(grid) = show.cart_grid(list) {
+                out.replies.push(Reply::ok(json!(grid.rows)));
+            }
+        }
+        Verb::Field(CueField::CartColumns) => {
+            if let Some(grid) = show.cart_grid(list) {
+                out.replies.push(Reply::ok(json!(grid.columns)));
+            }
+        }
         _ => {}
     }
 }
@@ -1272,7 +1323,10 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::IsLoaded
         | CueField::IsRunning
         | CueField::IsPaused
-        | CueField::IsBroken => return None,
+        | CueField::IsBroken
+        | CueField::CartPosition
+        | CueField::CartRows
+        | CueField::CartColumns => return None,
     })
 }
 

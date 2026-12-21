@@ -20,8 +20,8 @@ pub struct QlabReport {
     pub qlab_version: String,
     /// Cues read, cue lists and carts not counted.
     pub cue_count: u32,
-    /// Cues openLab cannot convert (types it lacks) or could not (damaged data), and carts, in
-    /// workspace order. Each becomes a placeholder or is deleted (`import_qlab`).
+    /// Cues openLab cannot convert (types it lacks) or could not (damaged data), and carts inside
+    /// groups, in workspace order. Each becomes a placeholder or is deleted (`import_qlab`).
     pub unsupported: Vec<QlabUnsupported>,
     /// Properties dropped or changed, at most [`MAX_QLAB_NOTES`].
     pub notes: Vec<QlabNote>,
@@ -40,7 +40,7 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// One cue (or cart) openLab cannot convert.
+/// One cue (or cart inside a group) openLab cannot convert.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QlabUnsupported {
     /// QLab's unique id of the cue: what `import_qlab` names it by.
@@ -58,7 +58,8 @@ pub enum QlabUnsupportedReason {
     /// A cue type openLab does not have (Light, MIDI, MIDI File, Timecode, Script, Camera,
     /// Text, or a class this reader does not know).
     CueType,
-    /// A cart: openLab has cue lists only. Its cues convert into a cue list as a placeholder.
+    /// A cart inside a group: a cart here is a list, never a cue. It gets a placeholder; its cues
+    /// are not converted. (A cart at the top of the workspace opens as a cart.)
     Cart,
     /// A Network cue sending something other than an OSC message.
     NetworkMessage,
@@ -193,8 +194,7 @@ pub struct QlabCueChoice {
 #[serde(rename_all = "snake_case")]
 pub enum QlabCueAction {
     Delete,
-    /// A red Memo cue keeping its number, name, notes, waits and continue mode (a cart: a cue
-    /// list of its cues).
+    /// A red Memo cue keeping its number, name, notes, waits and continue mode.
     #[default]
     Placeholder,
 }

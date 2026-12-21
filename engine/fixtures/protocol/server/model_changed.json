@@ -177,6 +177,16 @@
       "index": 0
     },
     {
+      "type": "cue_list",
+      "id": "00000000-0000-0000-0000-000000000002",
+      "name": "Cue Cart",
+      "index": 1,
+      "cart": {
+        "rows": 4,
+        "columns": 6
+      }
+    },
+    {
       "type": "patch",
       "index": 0,
       "patch": {
@@ -432,6 +442,7 @@
         "log_osc_in": false,
         "log_osc_out": false,
         "cue_list_row_size": "medium",
+        "cart_tile_size": "medium",
         "toolbox_order": [],
         "open_cue": null,
         "open_cue_on": false,

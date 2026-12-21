@@ -940,7 +940,7 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     assert!(!s.store().is_playing());
     s.until("none is left", |s| s.shows(strings::NO_ACTIVE_CUES));
 
-    s.click(&strings::lists_tab(1));
+    s.click(&strings::lists_tab(1, 0));
     s.click(strings::NEW_LIST);
     s.settle();
     s.until("a second list", |s| {
@@ -1231,7 +1231,7 @@ fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows()
     );
     // The inspector's tabs are its top row.
     let inspector_top = basics.top();
-    let footer = height - s.at(&strings::cue_count(1, 1)).top();
+    let footer = height - s.at(&strings::cue_count(1, 1, 0)).top();
     let inspector = height - footer - inspector_top;
     assert!(
         (inspector - INSPECTOR_HEIGHT).abs() < 12.0,
@@ -1256,7 +1256,7 @@ fn the_window_opens_at_the_macs_size_and_its_parts_keep_their_size_as_it_grows()
 
 /// The inspector's height: from its tab row, which is its top row, to the footer.
 fn inspector_height(s: &Screen) -> f32 {
-    let footer_top = s.at(&strings::cue_count(1, 1)).top();
+    let footer_top = s.at(&strings::cue_count(1, 1, 0)).top();
     footer_top - s.at("Basics").top()
 }
 
@@ -3065,7 +3065,7 @@ fn levels_tab_at_the_least_window_shows_both_input_rows() {
     resize(&mut s, openlab_app::ui::window::MIN_SIZE);
     select_row(&mut s, id);
     tab(&mut s, "Levels");
-    let foot = s.h.get_by_label(&strings::cue_count(1, 1)).rect().top();
+    let foot = s.h.get_by_label(&strings::cue_count(1, 1, 0)).rect().top();
     for input in [1, 2] {
         let rect =
             s.h.get_by_role_and_label(Role::SpinButton, &strings::level_input(input))
@@ -4461,4 +4461,962 @@ fn a_cut_cue_keeps_its_timecode_trigger_when_pasted_and_a_copy_does_not() {
     s.copy();
     s.paste();
     assert_eq!((timecodes(&s).len(), on(&s)), (5, 1));
+}
+
+// Carts (CL-04): each flow of the cart's checklist, on the real engine.
+
+/// A new workspace with the sidebar open and a cart made with New Cart, shown.
+fn with_cart() -> Screen {
+    let mut s = Screen::workspace();
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart is shown", |s| shown_is_cart(s));
+    s
+}
+
+fn shown_is_cart(s: &Screen) -> bool {
+    s.store().list(s.window().list).is_some_and(|l| l.is_cart())
+}
+
+fn at_tile(row: u16, column: u16) -> openlab_core::CartPosition {
+    openlab_core::CartPosition { row, column }
+}
+
+/// The cue on a tile of the cart shown.
+fn tile_cue(s: &Screen, row: u16, column: u16) -> Option<openlab_core::Cue> {
+    openlab_app::cues::cart_cue(s.store(), s.window().list, at_tile(row, column)).cloned()
+}
+
+fn tile_title(s: &Screen, row: u16, column: u16) -> String {
+    let cue = tile_cue(s, row, column).unwrap();
+    openlab_app::cues::title(s.store(), &cue)
+}
+
+/// Where a tile is drawn, empty or holding a cue.
+fn tile(s: &Screen, row: u16, column: u16) -> eframe::egui::Rect {
+    match tile_cue(s, row, column) {
+        Some(_) => s.row(&tile_title(s, row, column)),
+        None => s.at(&strings::empty_tile(row, column)),
+    }
+}
+
+/// A sound dropped onto an empty tile: an Audio cue there, ready to play.
+fn drop_sound(s: &mut Screen, name: &str, seconds: f64, row: u16, column: u16) {
+    let file = sounds(s, &[name], seconds);
+    let at = tile(s, row, column).center();
+    s.drop_files_at(at, &file);
+    s.until("the tile's cue", |s| {
+        tile_cue(s, row, column).is_some_and(|c| s.store().state(c.id).state == WireCueState::Idle)
+    });
+}
+
+/// The start button of a tile, clicked.
+fn start_tile(s: &mut Screen, row: u16, column: u16) {
+    let title = tile_title(s, row, column);
+    s.click(&strings::start_tile(&title));
+    s.settle();
+}
+
+fn tile_state(s: &Screen, row: u16, column: u16) -> WireCueState {
+    s.store().state(tile_cue(s, row, column).unwrap().id).state
+}
+
+#[test]
+fn create_a_cart_from_the_sidebar() {
+    let mut s = with_cart();
+    let cart = s.store().list(s.window().list).unwrap().clone();
+    assert_eq!(cart.name, "Cue Cart");
+    assert_eq!(
+        cart.cart,
+        Some(openlab_core::CartGrid {
+            rows: 4,
+            columns: 4
+        })
+    );
+    // Its 16 tiles, all empty, in four rows of four.
+    for (row, column) in [(1, 1), (1, 4), (3, 1), (3, 4)] {
+        assert!(s.shows(&strings::empty_tile(row, column)));
+    }
+    assert!(!s.shows(&strings::empty_tile(1, 5)));
+    assert!(tile(&s, 1, 2).left() > tile(&s, 1, 1).right());
+    assert!(tile(&s, 2, 1).top() > tile(&s, 1, 1).bottom());
+    // The sidebar row, the tab, the footer, the title and the GO area say it is a cart.
+    let row = s.h.get_by_role_and_label(Role::ListItem, "Cue Cart");
+    let picked = row.accesskit_node().toggled();
+    assert_eq!(picked, Some(eframe::egui::accesskit::Toggled::True));
+    assert!(s.shows(&strings::lists_tab(1, 1)));
+    assert!(s.shows(&strings::cue_count(0, 1, 1)));
+    let app = s.h.state();
+    let doc = app.client.doc(s.window().key).unwrap();
+    assert!(openlab_app::ui::window::title(doc, s.window()).contains("Cue Cart"));
+    assert!(s.shows(strings::PREVIEW));
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+    assert_eq!(s.standby(), None);
+    // A second cart is numbered.
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the second cart", |s| {
+        s.store()
+            .list(s.window().list)
+            .is_some_and(|l| l.name == "Cue Cart 2")
+    });
+    assert!(s.shows(&strings::lists_tab(1, 2)));
+    // In Show Mode no cart is made.
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    let new = s.h.get_by_label(strings::NEW_CART);
+    assert!(new.accesskit_node().is_disabled());
+}
+
+#[test]
+fn add_a_cue_to_a_tile() {
+    let mut s = with_cart();
+    // A tile chosen takes the next new cue.
+    s.click_at(tile(&s, 2, 3).center(), NONE);
+    s.menu(strings::menu::CUES, "Memo");
+    s.until("the memo", |s| tile_cue(s, 2, 3).is_some());
+    assert!(s.shows(&tile_title(&s, 2, 3)));
+    // A file dropped on an empty tile is an Audio cue aimed at it there.
+    drop_sound(&mut s, "bell", 2.0, 1, 1);
+    let audio = tile_cue(&s, 1, 1).unwrap();
+    assert!(matches!(audio.kind, CueKind::Audio { .. }));
+    assert_eq!(audio.continue_mode, ContinueMode::DoNotContinue);
+    // On a tile that holds a cue it is refused, and nothing changes.
+    let before = s.store().list(s.window().list).unwrap().cues.len();
+    let file = sounds(&s, &["other"], 1.0);
+    let at = tile(&s, 2, 3).center();
+    s.drop_files_at(at, &file);
+    s.settle();
+    assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), before);
+    assert!(s.shows(strings::TILE_TAKEN));
+    // The empty tile's menu: Paste, which puts the copied cue on that tile.
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.copy();
+    s.right_click_at(tile(&s, 2, 4).center());
+    s.click(strings::action(openlab_app::ui::actions::Action::Paste));
+    // The system answers the app's ask for the clipboard with its text.
+    s.paste();
+    s.until("the pasted cue", |s| tile_cue(s, 2, 4).is_some());
+    assert!(matches!(
+        tile_cue(&s, 2, 4).unwrap().kind,
+        CueKind::Audio { .. }
+    ));
+    // A Group cue is refused in a cart, with why.
+    let before = s.store().list(s.window().list).unwrap().cues.len();
+    s.menu(strings::menu::CUES, "Group");
+    s.settle();
+    assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), before);
+    assert!(s.shows(strings::GROUP_IN_CART));
+}
+
+#[test]
+fn fire_a_tile_by_click() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    drop_sound(&mut s, "two", 10.0, 1, 2);
+    // The start button starts its cue and leaves the selection as it was.
+    s.click_at(tile(&s, 1, 2).center(), NONE);
+    s.settle();
+    start_tile(&mut s, 1, 1);
+    assert_eq!(s.selected(), [tile_title(&s, 1, 2)]);
+    s.advance(1.0);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+    // The tile says it plays, and the cue is among the active ones.
+    let playing = format!(
+        "{}, {}",
+        tile_title(&s, 1, 1),
+        strings::state(WireCueState::Running)
+    );
+    assert!(s.shows(&playing));
+    assert!(s.shows(&strings::active_count_tab(1)));
+    // Again while it plays: its second trigger, nothing by default.
+    start_tile(&mut s, 1, 1);
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    // A cue with no file is broken: its tile is marked and has no start button.
+    s.click_at(tile(&s, 2, 4).center(), NONE);
+    s.menu(strings::menu::CUES, "Audio");
+    s.until("the broken cue", |s| tile_cue(s, 2, 4).is_some());
+    s.settle();
+    let title = tile_title(&s, 2, 4);
+    assert_eq!(tile_state(&s, 2, 4), WireCueState::Broken);
+    assert!(s.shows(&format!(
+        "{title}, {}",
+        strings::state(WireCueState::Broken)
+    )));
+    assert!(!s.shows(&strings::start_tile(&title)));
+}
+
+#[test]
+fn fire_by_key_preview_and_space() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    drop_sound(&mut s, "two", 10.0, 1, 2);
+    // Space starts the selected tile and moves no playhead.
+    s.click_at(tile(&s, 1, 2).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+    assert_eq!(s.standby(), None);
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+    // The masthead's Preview button does the same.
+    s.click(strings::PREVIEW);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    // V previews the selected tile.
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    let first = tile_cue(&s, 1, 1).unwrap().id;
+    s.key(NONE, Key::V);
+    s.settle();
+    s.advance(0.2);
+    assert!(s.store().previewing.contains(&first), "V previews the tile");
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    assert!(s.store().previewing.is_empty());
+    // A cart cue's hotkey fires it with a cue list shown.
+    let id = tile_cue(&s, 1, 1).unwrap().id;
+    let mut triggers = tile_cue(&s, 1, 1).unwrap().triggers;
+    triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f6".to_owned(),
+        modifiers: Default::default(),
+    });
+    triggers.hotkey_enabled = true;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: openlab_core::CueProperty::Triggers { value: triggers },
+    });
+    let main = s.store().workspace().cue_lists[0].name.clone();
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &main)
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    assert!(!shown_is_cart(&s));
+    s.key(NONE, Key::F6);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(s.store().state(id).state, WireCueState::Running);
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    // In Show Mode the masthead has no Preview button, and a tile still fires.
+    let cart = s.store().workspace().cue_lists[1].name.clone();
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &cart)
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    assert!(!s.shows(strings::PREVIEW));
+    // Show Mode over a cart has no masthead at all (QLab 5, manual p. 136): no standby line, no notes.
+    assert!(!s.shows(strings::NOTHING_STANDING_BY));
+    start_tile(&mut s, 1, 2);
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    // A cue list in Show Mode keeps it, and Edit Mode over the cart has it back with Preview.
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &main)
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    assert!(s.shows(strings::action(openlab_app::ui::actions::Action::Go)));
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &cart)
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    s.click(strings::action(openlab_app::ui::actions::Action::EditMode));
+    s.settle();
+    assert!(s.shows(strings::PREVIEW));
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+}
+
+/// The start button pressed and held for `seconds`, then let go.
+fn hold_start(s: &mut Screen, row: u16, column: u16, seconds: f64) {
+    let title = tile_title(s, row, column);
+    let at = s.at(&strings::start_tile(&title)).center();
+    s.h.event(Event::PointerMoved(at));
+    s.frame();
+    for pressed in [true, false] {
+        s.h.event(Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+        s.frame();
+        s.settle();
+        if pressed {
+            s.advance(seconds);
+            assert_eq!(tile_state(s, row, column), WireCueState::Running);
+        }
+    }
+    s.frame();
+    s.settle();
+    s.advance(0.1);
+}
+
+#[test]
+fn second_trigger_on_release() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    let id = tile_cue(&s, 1, 1).unwrap().id;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: openlab_core::CueProperty::SecondTrigger {
+            value: openlab_core::SecondTrigger::Stop,
+        },
+    });
+    // With the box off, letting go does nothing.
+    hold_start(&mut s, 1, 1, 1.0);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    // On: pressing starts it, letting go is its second trigger, and it stops.
+    s.edit(Command::SetCueProperty {
+        id,
+        property: openlab_core::CueProperty::SecondTriggerOnRelease { value: true },
+    });
+    hold_start(&mut s, 1, 1, 1.0);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+}
+
+/// A Memo cue on an empty tile, made from the Cues menu with that tile chosen.
+fn memo_at(s: &mut Screen, row: u16, column: u16) {
+    s.click_at(tile(s, row, column).center(), NONE);
+    s.menu(strings::menu::CUES, "Memo");
+    s.until("the memo", |s| tile_cue(s, row, column).is_some());
+}
+
+fn tile_of(s: &Screen, id: openlab_core::CueId) -> Option<openlab_core::CartPosition> {
+    s.store().cue(id).and_then(|c| c.cart_position)
+}
+
+#[test]
+fn move_copy_paste_and_delete_tiles() {
+    let mut s = with_cart();
+    for column in 1..=3 {
+        memo_at(&mut s, 1, column);
+    }
+    let [a, b, c] = [1, 2, 3].map(|column| tile_cue(&s, 1, column).unwrap().id);
+    let number = s.store().cue(a).unwrap().number.clone();
+    // Dragged to an empty tile, it moves there; Undo puts it back.
+    s.drag(tile(&s, 1, 1).center(), tile(&s, 2, 2).center());
+    s.until("moved", |s| tile_of(s, a) == Some(at_tile(2, 2)));
+    s.key(CTRL, Key::Z);
+    s.until("put back", |s| tile_of(s, a) == Some(at_tile(1, 1)));
+    // Onto a tile another cue holds: refused, nothing swapped or lost.
+    s.drag(tile(&s, 1, 2).center(), tile(&s, 1, 3).center());
+    s.settle();
+    assert_eq!(tile_of(&s, b), Some(at_tile(1, 2)));
+    assert_eq!(tile_of(&s, c), Some(at_tile(1, 3)));
+    // Copied and pasted onto the empty tile chosen.
+    s.click_at(tile(&s, 1, 3).center(), NONE);
+    s.copy();
+    s.click_at(tile(&s, 2, 1).center(), NONE);
+    s.paste();
+    s.until("pasted on the tile", |s| tile_cue(s, 2, 1).is_some());
+    // With a cue selected and no tile chosen, the first free tile takes it.
+    s.click_at(tile(&s, 1, 3).center(), NONE);
+    s.paste();
+    s.until("pasted on the first free tile", |s| {
+        tile_cue(s, 1, 4).is_some()
+    });
+    let cues = |s: &Screen| s.store().list(s.window().list).unwrap().cues.len();
+    assert_eq!(cues(&s), 5);
+    // Cut, and Undo brings it back to its tile.
+    s.click_at(tile(&s, 1, 2).center(), NONE);
+    s.cut();
+    assert_eq!(tile_of(&s, b), None);
+    s.key(CTRL, Key::Z);
+    s.until("cut undone", |s| tile_of(s, b) == Some(at_tile(1, 2)));
+    // Deleted with the key, and Undo restores its tile and number.
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.key(NONE, Key::Delete);
+    s.until("deleted", |s| s.store().cue(a).is_none());
+    s.key(CTRL, Key::Z);
+    s.until("delete undone", |s| tile_of(s, a) == Some(at_tile(1, 1)));
+    assert_eq!(s.store().cue(a).unwrap().number, number);
+}
+
+#[test]
+fn cart_inspector_grid_size() {
+    let mut s = with_cart();
+    memo_at(&mut s, 2, 3);
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, "Cue Cart")
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.click(strings::GRID_TAB);
+    let grid = |s: &Screen| s.store().list(s.window().list).unwrap().cart.unwrap();
+    // The steppers: one more column, the grid redrawn at once.
+    s.click(&format!("{} +", strings::GRID_COLUMNS));
+    s.until("five columns", |s| grid(s).columns == 5);
+    assert!(s.shows(&strings::empty_tile(1, 5)));
+    s.click(&format!("{} \u{2212}", strings::GRID_COLUMNS));
+    s.until("four columns", |s| grid(s).columns == 4);
+    // Typed: out of range is refused with the range, and the field shows the cart's again.
+    type_in(&mut s, strings::GRID_ROWS, "16");
+    assert!(s.shows(strings::GRID_RANGE));
+    assert_eq!(grid(&s).rows, 4);
+    type_in(&mut s, strings::GRID_COLUMNS, "0");
+    assert_eq!(grid(&s).columns, 4);
+    // Up to 15 by 15: the grid scrolls, the last tile is off the window.
+    type_in(&mut s, strings::GRID_ROWS, "15");
+    type_in(&mut s, strings::GRID_COLUMNS, "15");
+    s.until("15 by 15", |s| {
+        grid(s)
+            == openlab_core::CartGrid {
+                rows: 15,
+                columns: 15,
+            }
+    });
+    assert!(s.shows(&strings::empty_tile(1, 1)));
+    assert!(!s.shows(&strings::empty_tile(15, 15)));
+    // Down to one row: the memo on row 2 is in the way, so the engine refuses and the size stays.
+    type_in(&mut s, strings::GRID_ROWS, "1");
+    assert_eq!(grid(&s).rows, 15);
+    let field =
+        s.h.get_by_role_and_label(Role::TextInput, strings::GRID_ROWS);
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("15"));
+    // The tab says why in a whole sentence naming the cue as the list does, never by its id,
+    // whole inside the tab at the least window.
+    let memo = tile_cue(&s, 2, 3).unwrap();
+    let said = "the cart's grid would leave";
+    let refusal = s.h.query_all_by_label_contains(said).next().unwrap();
+    let text = refusal.accesskit_node().value().unwrap().to_owned();
+    assert!(text.ends_with("first."), "{text}");
+    assert!(!text.contains(&memo.id.0.to_string()), "{text}");
+    assert!(
+        text.contains(&format!(
+            "leave cue {} off",
+            memo.number.as_deref().unwrap()
+        )),
+        "{text}"
+    );
+    resize(&mut s, openlab_app::ui::window::MIN_SIZE);
+    let refusal = s.h.query_all_by_label_contains(said).next().unwrap().rect();
+    assert!(
+        refusal.right() <= openlab_app::ui::window::MIN_SIZE.x,
+        "the refusal is cut at the window's edge: {refusal:?}"
+    );
+    resize(&mut s, openlab_app::ui::window::DEFAULT_SIZE);
+    // A size then taken clears it.
+    type_in(&mut s, strings::GRID_COLUMNS, "14");
+    s.until("14 columns", |s| grid(s).columns == 14);
+    assert!(!s.shows(said));
+    type_in(&mut s, strings::GRID_COLUMNS, "15");
+    s.until("15 columns", |s| grid(s).columns == 15);
+    // With the memo gone, 1 by 1 holds, and the stepper goes no lower.
+    s.edit(Command::RemoveCue {
+        id: tile_cue(&s, 2, 3).unwrap().id,
+    });
+    let row = s.h.get_by_role_and_label(Role::ListItem, "Cue Cart").rect();
+    s.click_at(row.center(), NONE);
+    type_in(&mut s, strings::GRID_ROWS, "1");
+    type_in(&mut s, strings::GRID_COLUMNS, "1");
+    s.until("1 by 1", |s| {
+        grid(s)
+            == openlab_core::CartGrid {
+                rows: 1,
+                columns: 1,
+            }
+    });
+    s.click(&format!("{} \u{2212}", strings::GRID_ROWS));
+    s.settle();
+    assert_eq!(grid(&s).rows, 1);
+}
+
+#[test]
+fn cart_inspector_basics_and_triggers() {
+    let mut s = with_cart();
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, "Cue Cart")
+            .rect()
+            .center(),
+        NONE,
+    );
+    let tabs = |s: &Screen| -> Vec<String> {
+        s.h.query_all_by_role(Role::Tab)
+            .filter_map(|n| n.accesskit_node().label())
+            .collect()
+    };
+    let shown = tabs(&s);
+    assert!(shown.iter().any(|t| t == strings::GRID_TAB));
+    assert!(!shown.iter().any(|t| t == strings::timecode::TAB));
+    s.click(strings::tab(openlab_app::ui::inspector::Tab::Triggers));
+    s.settle();
+    // A tile's cue: its continue mode off, at "do not continue".
+    memo_at(&mut s, 1, 1);
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.click(strings::tab(openlab_app::ui::inspector::Tab::Basics));
+    let pick = s.h.get_by_role_and_label(Role::ComboBox, strings::CONTINUE);
+    assert!(pick.accesskit_node().is_disabled());
+    let value = pick.accesskit_node().value();
+    assert_eq!(
+        value.as_deref(),
+        Some(strings::continue_mode(ContinueMode::DoNotContinue))
+    );
+}
+
+#[test]
+fn rules_for_what_a_cart_holds() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let wait = cue_id(1);
+    s.edit(Command::SetCueProperty {
+        id: wait,
+        property: openlab_core::CueProperty::ContinueMode {
+            value: ContinueMode::AutoContinue,
+        },
+    });
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.copy();
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart", |s| shown_is_cart(s));
+    // A Group is refused, with why.
+    s.menu(strings::menu::CUES, "Group");
+    s.settle();
+    assert!(s.store().list(s.window().list).unwrap().cues.is_empty());
+    assert!(s.shows(strings::GROUP_IN_CART));
+    // A cue that auto-continues lands as "do not continue".
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.paste();
+    s.until("pasted", |s| tile_cue(s, 1, 1).is_some());
+    assert_eq!(
+        tile_cue(&s, 1, 1).unwrap().continue_mode,
+        ContinueMode::DoNotContinue
+    );
+    // A Start cue in a tile, aimed at the list's cue, runs it.
+    memo_at(&mut s, 1, 2);
+    s.edit(Command::RemoveCue {
+        id: tile_cue(&s, 1, 2).unwrap().id,
+    });
+    s.click_at(tile(&s, 1, 2).center(), NONE);
+    s.menu(strings::menu::CUES, "Start");
+    s.until("the start cue", |s| tile_cue(s, 1, 2).is_some());
+    s.edit(Command::SetCueProperty {
+        id: tile_cue(&s, 1, 2).unwrap().id,
+        property: openlab_core::CueProperty::Target { value: Some(wait) },
+    });
+    start_tile(&mut s, 1, 2);
+    s.advance(0.5);
+    assert_eq!(s.store().state(wait).state, WireCueState::Running);
+}
+
+#[test]
+fn switch_and_organise_carts_and_lists() {
+    let mut s = with_cart();
+    memo_at(&mut s, 1, 1);
+    let cart = s.window().list;
+    let memo = tile_cue(&s, 1, 1).unwrap().id;
+    s.click(strings::NEW_LIST);
+    s.settle();
+    s.until("the second list", |s| {
+        s.store().workspace().cue_lists.len() == 3
+    });
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the second cart", |s| {
+        s.store().workspace().cue_lists.len() == 4
+    });
+    // Each shows when picked in the sidebar, the cart with its tile.
+    let pick = |s: &mut Screen, name: &str| {
+        let row = s.h.get_by_role_and_label(Role::ListItem, name).rect();
+        s.click_at(row.center(), NONE);
+        s.settle();
+    };
+    let main = s.store().workspace().cue_lists[0].name.clone();
+    pick(&mut s, &main);
+    assert!(!shown_is_cart(&s));
+    assert!(s.shows(strings::action(openlab_app::ui::actions::Action::Go)));
+    pick(&mut s, "Cue Cart");
+    assert_eq!(s.window().list, cart);
+    assert!(s.shows(&tile_title(&s, 1, 1)));
+    // In a window of its own the cart's tiles are there, and they fire.
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+    let title = tile_title(&s, 1, 1);
+    assert_eq!(all_at(&s, &strings::start_tile(&title)).len(), 2);
+    // The last cue list cannot be deleted while a cart stays; a cart can.
+    let second = s.store().workspace().cue_lists[2].name.clone();
+    let rows = |s: &Screen| s.store().workspace().cue_lists.len();
+    // Deleting a cart with cues asks first, and Undo brings it back with them.
+    s.right_click_at(
+        s.h.get_by_role_and_label(Role::ListItem, "Cue Cart")
+            .rect()
+            .center(),
+    );
+    s.click(strings::DELETE_LIST);
+    assert!(s.shows(&strings::delete_list_title("Cue Cart")));
+    s.click(strings::action(openlab_app::ui::actions::Action::Delete));
+    s.until("the cart is gone", |s| rows(s) == 3);
+    assert!(s.store().cue(memo).is_none());
+    s.key(CTRL, Key::Z);
+    s.until("the cart is back", |s| rows(s) == 4);
+    assert_eq!(tile_of(&s, memo), Some(at_tile(1, 1)));
+    // With one cue list left, it cannot be deleted.
+    s.right_click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &second)
+            .rect()
+            .center(),
+    );
+    s.click(strings::DELETE_LIST);
+    s.click(strings::action(openlab_app::ui::actions::Action::Delete));
+    s.until("the second list is gone", |s| rows(s) == 3);
+    s.right_click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &main)
+            .rect()
+            .center(),
+    );
+    let delete = s.h.get_by_label(strings::DELETE_LIST);
+    assert!(delete.accesskit_node().is_disabled());
+}
+
+#[test]
+fn tile_size_scrolling_and_narrow_window() {
+    let mut s = workspace_at(eframe::egui::vec2(800.0, 828.0));
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart", |s| shown_is_cart(s));
+    let list = s.window().list;
+    s.edit(Command::SetCartGrid {
+        id: list,
+        grid: openlab_core::CartGrid {
+            rows: 15,
+            columns: 15,
+        },
+    });
+    memo_at(&mut s, 1, 1);
+    s.edit(Command::SetCueProperty {
+        id: tile_cue(&s, 1, 1).unwrap().id,
+        property: openlab_core::CueProperty::Name {
+            value: "A very long name for a memo that cannot fit on one line of any tile".into(),
+        },
+    });
+    for (size, height) in [
+        (openlab_core::RowSize::Small, 56.0),
+        (openlab_core::RowSize::Medium, 110.0),
+        (openlab_core::RowSize::Large, 160.0),
+    ] {
+        s.edit(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::CartTileSize { value: size },
+        });
+        let first = tile(&s, 1, 1);
+        assert_eq!(first.height(), height);
+        assert!(first.width() >= openlab_app::ui::cart::tile_least_width(size));
+        // Its neighbours are beside and under it, none over another; past the window's edge
+        // the grid scrolls, so the far tiles are not drawn.
+        let right = tile(&s, 1, 2);
+        let under = tile(&s, 2, 1);
+        assert!(right.left() >= first.right() && under.top() >= first.bottom());
+        assert!(!s.shows(&strings::empty_tile(15, 15)));
+        let title = tile_title(&s, 1, 1);
+        let button = s.at(&strings::start_tile(&title));
+        assert!(first.contains_rect(button));
+    }
+}
+
+#[test]
+fn playing_and_looping_cues_in_a_cart() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 1.0, 1, 1);
+    drop_sound(&mut s, "sting", 10.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap();
+    let mut kind = bed.kind.clone();
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut kind
+    {
+        *last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    s.edit(Command::SetCueProperty {
+        id: bed.id,
+        property: openlab_core::CueProperty::Kind { value: kind },
+    });
+    start_tile(&mut s, 1, 1);
+    start_tile(&mut s, 1, 2);
+    // A one-second loop plays on past its length.
+    s.advance(3.0);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    let playing = format!(
+        "{}, {}",
+        tile_title(&s, 1, 1),
+        strings::state(WireCueState::Running)
+    );
+    assert!(s.shows(&playing));
+    // Pause All and Resume All reach the tiles.
+    s.key(NONE, Key::OpenBracket);
+    s.settle();
+    s.advance(0.2);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Paused);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Paused);
+    let paused = format!(
+        "{}, {}",
+        tile_title(&s, 1, 2),
+        strings::state(WireCueState::Paused)
+    );
+    assert!(s.shows(&paused));
+    s.key(NONE, Key::CloseBracket);
+    s.settle();
+    s.advance(0.2);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    // Panic stops them all.
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+}
+
+#[test]
+fn osc_and_show_file_round_trip() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bell", 2.0, 2, 3);
+    let list = s.window().list;
+    s.edit(Command::SetCartGrid {
+        id: list,
+        grid: openlab_core::CartGrid {
+            rows: 3,
+            columns: 5,
+        },
+    });
+    let file = s.dir.path().join("cart.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    std::fs::remove_file(s.dir.path().join("bell.wav")).unwrap();
+    s.hand_over(vec![file]);
+    s.until("open again", |s| !s.h.state().windows().is_empty());
+    if !s.shows(&strings::lists_tab(1, 1)) {
+        s.click(strings::action(
+            openlab_app::ui::actions::Action::ToggleSidebar,
+        ));
+    }
+    // It opens on its cue list; the cart comes back with its size and its tile.
+    assert!(!shown_is_cart(&s));
+    let cart = s.store().workspace().cue_lists[1].clone();
+    assert_eq!(
+        cart.cart,
+        Some(openlab_core::CartGrid {
+            rows: 3,
+            columns: 5
+        })
+    );
+    assert_eq!(cart.cues[0].cart_position, Some(at_tile(2, 3)));
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &cart.name)
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    // The tile's file is gone: it is marked as a list's row would be.
+    s.until("marked broken", |s| {
+        tile_state(s, 2, 3) == WireCueState::Broken
+    });
+    let title = tile_title(&s, 2, 3);
+    assert!(s.shows(&format!(
+        "{title}, {}",
+        strings::state(WireCueState::Broken)
+    )));
+}
+
+/// A show whose first list is a cart opens on its cue list, so GO and Space fire the list.
+#[test]
+fn with_a_cart_first_the_workspace_opens_on_the_cue_list_and_go_fires_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.edit(Command::AddCart {
+        index: 0,
+        id: openlab_core::CueListId(uuid::Uuid::from_u128(0xca)),
+        name: "Cue Cart".into(),
+        grid: openlab_core::CartGrid::default(),
+    });
+    let file = s.dir.path().join("first.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.hand_over(vec![file]);
+    s.until("open again", |s| !s.h.state().windows().is_empty());
+    assert!(s.store().workspace().cue_lists[0].is_cart());
+    assert!(!shown_is_cart(&s));
+    assert_eq!(s.standby(), Some("1 \u{b7} cue 1".to_owned()));
+    s.key(NONE, Key::Space);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+}
+
+/// How many notices the workspace has had.
+fn notices(s: &Screen) -> u64 {
+    let app = s.h.state();
+    app.client.doc(app.windows()[0].key).unwrap().notice_count
+}
+
+/// A cell key (N, Q, T, E, D, W) in a cart opens no field: the tiles would hide it, and it would
+/// take every key after it. Space then still fires the tile, and its name is as it was.
+#[test]
+fn a_cell_key_in_a_cart_opens_no_field_and_the_keys_still_fire() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    let name = tile_cue(&s, 1, 1).unwrap().name;
+    for key in [Key::N, Key::Q, Key::T, Key::E, Key::D, Key::W] {
+        s.key(NONE, key);
+        s.settle();
+        assert!(s.window().editing.is_none(), "{key:?} opened a field");
+    }
+    s.key(NONE, Key::Space);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    assert_eq!(tile_cue(&s, 1, 1).unwrap().name, name);
+}
+
+/// C with a tile chosen changes nothing and says nothing: a cart cue never continues.
+#[test]
+fn the_continue_key_in_a_cart_does_nothing() {
+    let mut s = with_cart();
+    memo_at(&mut s, 1, 1);
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    let before = notices(&s);
+    s.key(NONE, Key::C);
+    s.settle();
+    assert_eq!(notices(&s), before, "nothing is refused");
+    assert_eq!(
+        tile_cue(&s, 1, 1).unwrap().continue_mode,
+        ContinueMode::DoNotContinue
+    );
+}
+
+/// An empty tile's Paste is greyed until this app has copied cues, as the Mac's is with nothing
+/// on its clipboard.
+#[test]
+fn an_empty_tiles_paste_waits_for_copied_cues() {
+    let mut s = with_cart();
+    memo_at(&mut s, 1, 1);
+    let paste = strings::action(openlab_app::ui::actions::Action::Paste);
+    let greyed = |s: &Screen| s.h.get_by_label(paste).accesskit_node().is_disabled();
+    s.right_click_at(tile(&s, 1, 2).center());
+    assert!(greyed(&s), "nothing copied yet");
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.copy();
+    s.right_click_at(tile(&s, 1, 3).center());
+    assert!(!greyed(&s), "a cue copied");
+}
+
+/// The cue toolbar's Group button is off while a cart is shown (a cart holds no Group cue), and
+/// on again over a cue list.
+#[test]
+fn the_group_button_is_off_over_a_cart() {
+    let mut s = with_cart();
+    let group = strings::kind("group");
+    let off = |s: &Screen| s.h.get_by_label(group).accesskit_node().is_disabled();
+    assert!(off(&s));
+    assert!(
+        !s.h.get_by_label(strings::kind("audio"))
+            .accesskit_node()
+            .is_disabled()
+    );
+    let before = notices(&s);
+    s.click(group);
+    s.settle();
+    assert!(s.store().list(s.window().list).unwrap().cues.is_empty());
+    assert_eq!(notices(&s), before, "nothing is refused");
+    let main = s.store().workspace().cue_lists[0].name.clone();
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, &main)
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    assert!(!off(&s));
+}
+
+/// A press on an empty tile leaves the cart's settings: the inspector shows no cue, as a press on
+/// a cue list's empty rows does.
+#[test]
+fn a_press_on_an_empty_tile_shows_no_cue_in_the_inspector() {
+    let mut s = with_cart();
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, "Cue Cart")
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    assert!(s.shows(strings::GRID_TAB));
+    s.click_at(tile(&s, 2, 2).center(), NONE);
+    s.settle();
+    assert!(!s.shows(strings::GRID_TAB));
+    assert!(s.shows(strings::INSPECT_NONE));
+}
+
+/// At the least window, with the inspector shown, the cart keeps one whole row of tiles above it.
+#[test]
+fn at_the_least_window_a_cart_shows_a_whole_row_of_tiles() {
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = workspace_at(MIN_SIZE);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart", |s| shown_is_cart(s));
+    s.click_at(
+        s.h.get_by_role_and_label(Role::ListItem, "Cue Cart")
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    resize(&mut s, MIN_SIZE);
+    let first = tile(&s, 1, 1);
+    assert_eq!(first.height(), 110.0);
+    let inspector = s.at(strings::GRID_TAB).top();
+    assert!(
+        first.bottom() <= inspector,
+        "the tile ends at {} under the inspector at {inspector}",
+        first.bottom()
+    );
 }

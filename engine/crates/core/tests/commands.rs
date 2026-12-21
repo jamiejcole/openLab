@@ -1423,6 +1423,7 @@ fn two_lists() -> Workspace {
         name: "Second".into(),
         cues: vec![memo(4)],
         timecode: Default::default(),
+        cart: None,
     });
     ws
 }

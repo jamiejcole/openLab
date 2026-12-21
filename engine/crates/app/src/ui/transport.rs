@@ -26,6 +26,11 @@ pub fn messages(
     };
     let each = |make: fn(CueId) -> TransportAction| selected.iter().copied().map(make);
     match action {
+        // A cart has no playhead: its GO (Space, the GO area's Preview button) starts the selected
+        // tiles and moves nothing (QLab 5, manual p. 136).
+        Action::Go if store.list(list).is_some_and(|l| l.is_cart()) => {
+            each(|cue| TransportAction::Start { cue }).collect()
+        }
         Action::Go => vec![TransportAction::Go { list }],
         Action::PauseAll => vec![TransportAction::PauseAll],
         Action::ResumeAll => vec![TransportAction::ResumeAll],

@@ -171,6 +171,14 @@ final class TargetDropOutline: NSView {
 /// columns and header, and one more child there leaves a UI test's view of the list empty.
 final class CueListScrollView: NSScrollView {
     weak var openCellEditor: NSView?
+    /// A view laid over the whole list (a cart's tiles). A scroll view lays out its parts in `tile` and does
+    /// not autoresize other subviews, so it is sized here.
+    weak var overlay: NSView?
+
+    override func tile() {
+        super.tile()
+        overlay?.frame = bounds
+    }
 
     override func accessibilityChildren() -> [Any]? {
         let own = super.accessibilityChildren()
@@ -571,8 +579,19 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     private(set) var emptyLabel: NSTextField?
 
     private func updateEmptyState() {
-        emptyLabel?.isHidden = !(roots.isEmpty && store.model != nil)
+        emptyLabel?.isHidden = !(roots.isEmpty && store.model != nil) || showsCart
     }
+    /// A cart's grid, laid over the list while a cart is shown (`CueListViewController+Cart.swift`).
+    let cartScroll = CartScrollView()
+    let cartGrid = CartGridView()
+    /// A press on a tile of the cart (a cue's or an empty one).
+    var onCartPress: (() -> Void)?
+    /// A cart's cue dragged to an empty tile of its cart.
+    var onMoveCartCue: ((ModelID, CartPosition) -> Void)?
+    /// A cue type from the toolbar dropped on an empty tile.
+    var onCartKindDrop: ((NewCueKind, CartPosition) -> Void)?
+    /// Files from Finder dropped on an empty tile.
+    var onCartFileDrop: (([URL], CartPosition) -> Void)?
     private(set) var listID: ModelID?
     /// The list the sidebar picked. Once set it stays, so a reorder of lists never switches the view;
     /// when that list is deleted the first list takes over.
@@ -990,8 +1009,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         scroll.hasHorizontalScroller = true
         view = scroll
         emptyLabel = EmptyState.label(loc("cuelist.empty"), over: scroll, top: 56, identifier: "cuelist-empty")
+        installCart(over: scroll)
         outlineView.reloadData()
         updateEmptyState()
+        syncCart()
         // The tree was built before the table had a data source, so nothing is open yet.
         func open(_ nodes: [CueNode]) {
             for node in nodes where node.isGroup {
@@ -1059,10 +1080,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         rowClicked(outlineView.row(forItem: node))
     }
 
-    /// The list to show: the chosen one while it exists, else the first.
+    /// The list to show: the chosen one while it exists, else the first cue list (a workspace never opens on
+    /// a cart, nor falls back to one, even when a cart comes first: GO is for a cue list).
     private func shownList() -> CueList? {
         let lists = store.model?.cueLists ?? []
-        return lists.first { $0.id == chosenList } ?? lists.first
+        return lists.first { $0.id == chosenList } ?? lists.first { !$0.isCart } ?? lists.first
     }
 
     /// Shows another cue list (the sidebar's selection). Unknown ids are ignored.
@@ -1079,6 +1101,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var isEditLocked = false {
         didSet {
             if isEditLocked { cancelCellEdit() }
+            cartGrid.isLocked = isEditLocked
             guard isEditLocked != oldValue else { return }
             refresh(Set(nodes.keys), columns: ["target"])
         }
@@ -1152,6 +1175,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         refreshRelated()
+        if showsCart { syncCart() }
         // Programmatic restores (select, rebuild, batches) are not the user's choice.
         if !restoringSelection && !batching { onSelectionChange?(selectedIDs()) }
         let selected = selectedIDs()
@@ -1235,7 +1259,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// within one round trip must still end on A, and the store's playhead can be behind the engine's
     /// (a move on its way), where a click that sent nothing would leave GO on another cue.
     private func sendPlayhead(_ id: ModelID) {
-        guard let list = listID, sentPlayhead != id else { return }
+        // A cart has no playhead (CL-04): choosing a tile moves none.
+        guard let list = listID, sentPlayhead != id, !showsCart else { return }
         sentPlayhead = id
         lastSentHead = id
         playheadSends += 1
@@ -1389,7 +1414,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// is being typed in the window, or a `FollowHold` lasts, the selection stays, and follows once
     /// that ends.
     private func followPlayhead(force: Bool = false) {
-        guard playheadSends == 0, force || locksPlayhead, let list = listID else { return }
+        guard playheadSends == 0, force || locksPlayhead, let list = listID, !showsCart else { return }
         if isTextEditing || !followHolds.isEmpty {
             followHeld = true
             return
@@ -1429,9 +1454,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             applyModel(upserts: upserts, deletes: deletes)
             updateEmptyState()
             takeSuccessor(after: deletes)
+            syncCart()
             onModelApplied?()
         case .runtime(let cues, let heads):
             refresh(cues)
+            refreshCart(cues)
             refillPlayheadRows(heads.subtracting(cues))
             if !heads.isEmpty { playheadChanged() }
         case .progress(let ids):
@@ -1439,6 +1466,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             let waits = ids.filter { nodes[$0]?.cue.kindType == "wait" }
             refresh(ids.subtracting(waits), columns: ["duration"])
             if !waits.isEmpty { refresh(waits, columns: ["duration", "postWait"]) }
+            refreshCart(ids)
         case .waits(let ids): refresh(ids, columns: ["preWait", "postWait"])
         case .notices: break
         }
@@ -1478,6 +1506,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         loadHighlightRelated()
         refreshRelated()
         placeCellEditor()
+        syncCart()
     }
 
     private func makeNode(_ cue: Cue, parent: CueNode?) -> CueNode {
@@ -2021,13 +2050,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// several cues highlighted the pre-wait, duration and post-wait keys put the caret in the
     /// inspector's one field for them all (`onEditSeveral`), as QLab 5 does; the number, name and
     /// target keys open nothing. Only with the list itself focused. With the list focused the key is
-    /// always taken (it does nothing in Show Mode or on a cue with nothing to edit); false (not taken)
+    /// always taken (it does nothing in Show Mode, in a cart or on a cue with nothing to edit); false (not taken)
     /// only while text is being typed or the focus is elsewhere (the key is a letter then).
     @discardableResult
     func beginEditFromKey(_ column: String) -> Bool {
         guard view.window?.firstResponder === outlineView else { return false }
         // From here the key is an edit key of the list: taken even when it does nothing (Show Mode, several
-        // cues, a cue with nothing to edit), so it never goes on as a letter to the list.
+        // cues, a cue with nothing to edit), so it never goes on as a letter to the list. A cart draws no
+        // cells: a field opened under its tiles would be unseen and take every key after it.
+        guard !showsCart else { return true }
         let selected = selectedIDs()
         if selected.count > 1 {
             if !isEditLocked, let field = Self.editableColumns[column], Self.severalCueFields.contains(field) {
@@ -2083,6 +2114,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         switch key {
         case .cell, .notes: return true
         case .cycleContinue:
+            // A cue in a cart does not continue (the engine refuses the edit).
+            if showsCart { return true }
             let modes = ["do_not_continue", "auto_continue", "auto_follow"]
             let now = modes.firstIndex(of: first.raw["continue_mode"]?.stringValue ?? "") ?? 0
             property = .continueMode(modes[(now + 1) % modes.count])
@@ -2108,10 +2141,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// Opens `column` ("number", "name", "target" or "duration") of `id` for typing, its text selected. False
-    /// (nothing happens) in Show Mode or for a Duration that is not set by hand. A cell already open
-    /// elsewhere is committed first.
+    /// (nothing happens) in Show Mode, in a cart (no cells are drawn) or for a Duration that is not set by
+    /// hand. A cell already open elsewhere is committed first.
     @discardableResult
     func beginCellEdit(_ id: ModelID, column: String = "duration") -> Bool {
+        guard !showsCart else { return false }
         if column == "target", let cue = nodes[id]?.cue, PatchTarget.isPatch(cue) {
             return showPatchMenu(for: id)
         }
@@ -2527,7 +2561,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The Duration column's text: the cue's duration; while it runs or previews, the time gone, or
     /// the time left when the column shows that. A cue looping a slice with no end counts inside the slice
     /// and starts again each pass. Instantaneous cues (and Audio cues whose file is unknown) have none.
-    private func durationText(_ node: CueNode) -> String {
+    func durationText(_ node: CueNode) -> String {
         shownDurationSeconds(node).map(CueTime.running) ?? ""
     }
 
@@ -2583,7 +2617,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// How far a running, paused or previewing cue is, drawn in its Duration cell: green running,
     /// yellow paused (the Active Cues bar's colours).
-    private func durationProgress(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
+    func durationProgress(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
         if let stand = loadedStand(node) {
             guard let length = stand.length else { return nil }
             return (stand.at / length, MarkColour.caution)

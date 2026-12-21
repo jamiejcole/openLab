@@ -88,6 +88,7 @@ A cue is skipped when it is disarmed (`is_armed`, an Arm/Disarm cue's change in 
 - Navigation (`PlayheadNext`/`Previous`, `SetPlayhead`) can still stand on it, so it can be selected and armed again.
 
 ## GO and double-GO (PB-01, PB-02)
+- A cart (CL-04) has no playhead: `sync_playheads` keeps and makes playheads for lists that are not carts only, so `Go { list: cart }` is `GoIgnored { no_cue }` and the snapshot has no playhead for it. Its cues start by `Start`, `Preview`, hotkeys, MIDI, wall clock, timecode, OSC and Start cues, and Pause/Resume/Stop/Reset All and Panic reach them as any cue.
 - `Go { list }` starts the cue at the list's playhead at `now` and moves the playhead to the cue after the last cue of its continue chain (every following cue reached through auto-continue/auto-follow, as the model stands, is skipped). A chain to the list's end puts the playhead past the end.
 - Only an armed `StartFirstAndEnter` group is entered: the playhead goes to the child after the first child's chain (a disarmed one starts nothing and is skipped as a unit). Every other group is one unit: GO on it, or a chain reaching it, moves the playhead after the group's chain, never onto its children.
 - GO on a cue inside a group starts that cue only; its groups do not run. The playhead moves past its continue chain among its siblings (children's continues chain in start-first and random groups, are ignored in timeline). In a playlist the rest of the children play on, so the playhead leaves the group at once. Past the last child it leaves the group, and so on outwards.

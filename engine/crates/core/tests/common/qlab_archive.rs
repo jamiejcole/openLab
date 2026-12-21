@@ -246,25 +246,38 @@ fn write_bplist(objects: &[P], top: usize) -> Vec<u8> {
 /// none), `cues` holds the cue objects of `lists`, each a cue list's name and cues.
 pub fn qlab_file(
     name: &str,
+    top: Archive,
+    settings: Option<V>,
+    cues: Archive,
+    lists: Vec<(&str, Vec<V>)>,
+) -> Vec<u8> {
+    let lists = lists
+        .into_iter()
+        .map(|(list, members)| (list, vec![("groupMode", V::Int(0))], members))
+        .collect();
+    qlab_file_with(name, top, settings, cues, lists)
+}
+
+/// A cue list of [`qlab_file_with`]: its name, its own fields and its cues.
+pub type ListSpec<'a> = (&'a str, Vec<(&'a str, V)>, Vec<V>);
+
+/// As [`qlab_file`], each list with its own fields (`groupMode` 5 and a grid for a cart).
+pub fn qlab_file_with(
+    name: &str,
     mut top: Archive,
     settings: Option<V>,
     mut cues: Archive,
-    lists: Vec<(&str, Vec<V>)>,
+    lists: Vec<ListSpec<'_>>,
 ) -> Vec<u8> {
     let mut list_objects = Vec::new();
-    for (i, (list, members)) in lists.into_iter().enumerate() {
+    for (i, (list, fields, members)) in lists.into_iter().enumerate() {
         let id = cues.string(&format!("list-{i}"));
         let list = cues.string(list);
         let members = cues.array(&members);
-        list_objects.push(cues.object(
-            "GroupCue",
-            &[
-                ("uniqueID", id),
-                ("name", list),
-                ("groupMode", V::Int(0)),
-                ("cues", members),
-            ],
-        ));
+        let mut all = vec![("uniqueID", id), ("name", list)];
+        all.extend(fields);
+        all.push(("cues", members));
+        list_objects.push(cues.object("GroupCue", &all));
     }
     let all = cues.array(&list_objects);
     let root = cues.object("GroupCue", &[("groupMode", V::Int(3)), ("cues", all)]);

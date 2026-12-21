@@ -71,6 +71,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     // the row's edge rather than drawn over the sidebar.
     child.set_clip_rect(whole.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing.x = GAP;
+    // A cart holds no Group cue: its button is off while one is shown.
+    let cart = view
+        .doc
+        .store
+        .list(view.win.list)
+        .is_some_and(|l| l.is_cart());
     for ((g, group), width) in GROUPS.iter().enumerate().zip(widths) {
         let names: Vec<&str> = group.iter().map(|k| strings::kind(k)).collect();
         let parts: Vec<Segment<'_>> = group
@@ -82,14 +88,20 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             })
             .collect();
         let start = child.cursor().left();
-        let clicked = controls::segments(
-            &mut child,
-            ("cue-toolbar", g),
-            &parts,
-            None,
-            Size::Regular,
-            Some(width),
-        );
+        let on = !(cart && group.contains(&"group"));
+        let clicked = child
+            .add_enabled_ui(on, |ui| {
+                controls::segments(
+                    ui,
+                    ("cue-toolbar", g),
+                    &parts,
+                    None,
+                    Size::Regular,
+                    Some(width),
+                )
+            })
+            .inner
+            .filter(|_| on);
         // Each button's name, and its key, show when the pointer rests on it.
         for (i, kind) in group.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]

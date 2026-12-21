@@ -279,13 +279,13 @@ fn hex(bytes: &[u8]) -> String {
 
 impl DocCx<'_> {
     /// The list GO and the playhead controls act on: the one whose playhead moved last, else
-    /// the first.
+    /// the main list (the first that is not a cart; a cart has no playhead).
     fn active_list(&self) -> Option<CueListId> {
-        let lists = &self.doc.model.ws().cue_lists;
+        let ws = self.doc.model.ws();
         self.doc
             .active_list
-            .filter(|id| lists.iter().any(|l| l.id == *id))
-            .or_else(|| lists.first().map(|l| l.id))
+            .filter(|id| ws.has_playhead(*id))
+            .or_else(|| ws.main_list())
     }
 
     /// One received message, for this workspace.

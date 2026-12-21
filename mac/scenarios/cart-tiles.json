@@ -1,0 +1,27 @@
+{
+  "about": "A cart (CL-04): its tiles at the default 4 by 4 with cues on some, an empty tile chosen, a tile selected, tiles playing and looping, a broken tile, the Grid Size tab, the tile and empty-tile menus, then Show Mode.",
+  "show": "Cart",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"list": "Cue Cart"},
+    {"shot": "cart-shown"},
+    {"click": "cart-tile-3-3"},
+    {"shot": "cart-empty-chosen"},
+    {"click": "cart-tile-1-1"},
+    {"shot": "cart-tile-selected"},
+    {"click": "cart-tile-start-1-1"},
+    {"click": "cart-tile-start-1-2"},
+    {"advance": 2},
+    {"shot": "cart-tiles-playing"},
+    {"tile_menu": "1,1", "path": []},
+    {"shot": "cart-tile-menu"},
+    {"tile_menu": "4,4"},
+    {"shot": "cart-empty-tile-menu"},
+    {"list": "Cue Cart"},
+    {"click": "inspector-tab-cart-grid-size"},
+    {"shot": "cart-grid-size-tab"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"shot": "cart-show-mode"}
+  ]
+}

@@ -72,7 +72,8 @@ final class ScenarioRunner {
         case list(String)
         /// `{"list_menu": "Main", "path": ["Edit"]}` (or `"row_menu": "1"` for a cue row): the right-click menu of
         /// that sidebar list (cue row) shown open in the next shots, built as a right-click builds it, with
-        /// the submenus named by `path` open beside it, its items in `steps.log`.
+        /// the submenus named by `path` open beside it, its items in `steps.log`. `"tile_menu": "2,3"`: the menu of
+        /// the shown cart's tile at row 2, column 3 (a cue's or an empty tile's), the same way.
         case contextMenu(row: Bool, name: String, path: [String])
         /// `{"delete_list": "Main", "answer": "show"}`: the sidebar's Delete for that list. `show`: its
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
@@ -212,7 +213,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage", "midi", "input", "mtc", "confirm",
+        "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -335,7 +336,7 @@ final class ScenarioRunner {
             "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"],
             "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
             "open_menu": ["submenu"],
-            "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
+            "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
         ]
@@ -435,6 +436,8 @@ final class ScenarioRunner {
         case "list_menu", "row_menu":
             let path = o["path"] as? [String] ?? []
             return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
+        case "tile_menu":
+            return .contextMenu(row: true, name: "tile " + (try string(kind)), path: o["path"] as? [String] ?? [])
         case "confirm":
             let name = try string("confirm")
             guard ["close_show_mode", "quit_show_mode"].contains(name) else {
@@ -1062,7 +1065,20 @@ final class ScenarioRunner {
             await catchUp()
             let menu = NSMenu()
             var anchor: NSPoint
-            if onRow {
+            if onRow, name.hasPrefix("tile ") {
+                let parts = name.dropFirst(5).split(separator: ",").compactMap {
+                    Int($0.trimmingCharacters(in: .whitespaces))
+                }
+                guard parts.count == 2,
+                    let tile = wc.cueList.cartGrid.tile(at: CartPosition(row: parts[0], column: parts[1])),
+                    let built = wc.cueList.cartMenu(CartPosition(row: parts[0], column: parts[1]))
+                else { throw Failure("no tile \(name.dropFirst(5)) with a menu in the shown cart") }
+                for item in built.items {
+                    built.removeItem(item)
+                    menu.addItem(item)
+                }
+                anchor = tile.convert(NSPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
+            } else if onRow {
                 let node = try cue(name)
                 let row = wc.cueList.outlineView.row(forItem: node)
                 guard row >= 0 else { throw Failure("cue \"\(name)\" has no row (a closed group?)") }
@@ -2620,7 +2636,8 @@ final class ScenarioShotTests: XCTestCase {
     func testAMissingShowFailsNamingTheTestShows() async throws {
         let message = try await failure(of: #"{"show": "Nope", "steps": []}"#)
         // The list is every show in TestShows; a new show must not break this test.
-        XCTAssertTrue(message.contains("show \"Nope\" not found: test shows are Demo, "), message)
+        XCTAssertTrue(message.contains("show \"Nope\" not found: test shows are "), message)
+        XCTAssertTrue(message.contains("Demo, "), message)
         XCTAssertTrue(message.contains("Three"), message)
         let path = try await failure(of: #"{"show": "gone/x.openlab", "steps": []}"#)
         XCTAssertTrue(path.contains("show not found: no file at \(out.path)/gone/x.openlab"), path)

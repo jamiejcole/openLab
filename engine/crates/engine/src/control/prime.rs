@@ -170,8 +170,9 @@ impl DocCx<'_> {
 }
 
 /// The cues to keep primed: from each list's playhead the next `per_list` cues (any kind; the
-/// audio ones count), the targets of those cues, then every cue whose hotkey trigger is on. Disarmed and running cues are left out (a start of a running cue makes
-/// a new voice anyway).
+/// audio ones count), the targets of those cues, then every cue whose hotkey trigger is on, then
+/// every cue of every cart. Disarmed and running cues are left out (a start of a running cue
+/// makes a new voice anyway).
 ///
 /// Reads the playhead window and the targets through the cue index, so they cost the cues
 /// named and their depth, not the length of the lists (#411). The trigger pass still tests
@@ -219,6 +220,7 @@ fn prime_set(
         }
     }
     wanted.add_triggered(ws, engine);
+    wanted.add_carts(ws, engine);
     wanted.list
 }
 
@@ -251,6 +253,7 @@ fn prime_set_walk(ws: &Workspace, engine: &CueEngine, per_list: usize) -> Vec<Cu
         }
     }
     wanted.add_triggered(ws, engine);
+    wanted.add_carts(ws, engine);
     wanted.list
 }
 
@@ -306,6 +309,17 @@ impl Wanted {
     fn add_triggered(&mut self, ws: &Workspace, engine: &CueEngine) {
         for c in ws.cues() {
             if c.triggers.active_hotkey().is_some() {
+                self.add(c, engine);
+            }
+        }
+    }
+
+    /// Every cue of every cart: a tile is fired directly, with no playhead to come near it.
+    /// Last, so the pool's cap cuts these before a playhead's next cues. A cart holds no group,
+    /// so its cues are its top level.
+    fn add_carts(&mut self, ws: &Workspace, engine: &CueEngine) {
+        for list in ws.cue_lists.iter().filter(|l| l.is_cart()) {
+            for c in &list.cues {
                 self.add(c, engine);
             }
         }
@@ -499,6 +513,35 @@ mod tests {
         let ids = |ks: &[u128]| ks.iter().map(|k| cue_id(*k)).collect::<Vec<_>>();
         assert_eq!(got, ids(&[3, 11, 12, 13, 6]));
         assert_eq!(got, prime_set_walk(&ws, &engine, 3));
+    }
+
+    /// A cart's cues come after the playheads' windows and the hotkey cues, the disarmed and
+    /// running ones left out as everywhere; the walk agrees.
+    #[test]
+    fn prime_set_adds_a_carts_cues_after_the_playheads_and_hotkeys() {
+        let (mut ws, template) = example();
+        let n = |k: u128| audio(&template, k);
+        let mut hotkey = n(3);
+        hotkey.triggers.hotkey = Some(Hotkey {
+            key: "a".into(),
+            modifiers: Modifiers::default(),
+        });
+        ws.cue_lists[0].cues = vec![n(1), n(2), hotkey];
+        let mut disarmed = n(21);
+        disarmed.armed = false;
+        let mut cart = ws.cue_lists[0].clone();
+        cart.id = CueListId(uuid::Uuid::from_u128(950));
+        cart.cart = Some(openlab_core::CartGrid::default());
+        cart.cues = vec![n(20), disarmed, n(22)];
+        ws.cue_lists.insert(0, cart);
+        let mut engine = CueEngine::new(EngineConfig::new(1000, 5, 1).unwrap());
+        let _ = engine.handle(&ws, Input::Tick, 0);
+        let _ = engine.handle(&ws, Input::Start { cue: cue_id(22) }, 0);
+        let index = CueIndex::build(&ws);
+        let got = prime_set(&ws, &engine, &index, 1, sounds);
+        let ids = |ks: &[u128]| ks.iter().map(|k| cue_id(*k)).collect::<Vec<_>>();
+        assert_eq!(got, ids(&[1, 3, 20]));
+        assert_eq!(got, prime_set_walk(&ws, &engine, 1));
     }
 
     /// A pass reads the cues it names, not the length of the list: the index lookups it makes

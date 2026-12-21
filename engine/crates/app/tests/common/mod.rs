@@ -863,6 +863,21 @@ impl Screen {
         self.settle();
     }
 
+    /// Drops files with the pointer at `at`, as when they are let go over that place (a cart's
+    /// tile).
+    pub fn drop_files_at(&mut self, at: Pos2, files: &[PathBuf]) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        self.drop_files(files);
+    }
+
+    /// An edit sent as the app sends one, and its answer drawn.
+    pub fn edit(&mut self, command: Command) {
+        let key = self.window().key;
+        self.h.state_mut().client.edit(key, command, None);
+        self.settle();
+    }
+
     /// Adds Wait cues `lengths` seconds long after the list's last cue.
     pub fn add_waits(&mut self, lengths: &[f64]) {
         let key = self.window().key;
@@ -1016,6 +1031,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
         second_trigger_on_release: false,
         fade_and_stop_others: FadeAndStopOthers::default(),
         duck_others: DuckOthers::default(),
+        cart_position: None,
         kind,
     }
 }

@@ -145,7 +145,8 @@ extension CueListViewController: NSMenuDelegate {
             // QLab's row Panic is the cue's own: the selection fades, the rest plays on.
             entry(.panic, transport, command: TransportCommand.panicSelected.rawValue),
             .separator(),
-            entry(.movePlayhead, #selector(rowMovePlayhead(_:))),
+            // A cart has no playhead (CL-04).
+            showsCart ? nil : entry(.movePlayhead, #selector(rowMovePlayhead(_:))),
             entry(.revealTarget, #selector(revealTargetInFinder(_:))),
             entry(.openExternal, #selector(openTargetInExternalEditor(_:))),
             entry(.findFile, #selector(findMissingFileFromRow(_:))),
@@ -184,12 +185,15 @@ extension CueListViewController: NSMenuDelegate {
             item.state = mark
             item.isEnabled = !locked
         }
-        for mode in InspectorViewController.continueModes {
-            add(
-                loc("inspector.continue.\(mode)"), .continueMode(mode),
-                state { ($0.raw["continue_mode"]?.stringValue ?? "do_not_continue") == mode }, to: sub)
+        // A cart's cues never continue (CL-04), so a tile's menu has no continue modes.
+        if !showsCart {
+            for mode in InspectorViewController.continueModes {
+                add(
+                    loc("inspector.continue.\(mode)"), .continueMode(mode),
+                    state { ($0.raw["continue_mode"]?.stringValue ?? "do_not_continue") == mode }, to: sub)
+            }
+            sub.addItem(.separator())
         }
-        sub.addItem(.separator())
         let flagged = state { $0.raw["flagged"] == .bool(true) }
         add(loc("inspector.flagged"), .flagged(flagged != .on), flagged, to: sub)
         let armed = state { $0.raw["armed"] != .bool(false) }

@@ -3141,6 +3141,7 @@ fn removing_a_cue_list_with_cues_takes_them_along_and_undo_restores_both() {
         name: "B".into(),
         cues: vec![cue(3, CueKind::Memo)],
         timecode: Default::default(),
+        cart: None,
     });
     let after = round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
     assert_eq!(after.cue_lists.len(), 1);
@@ -3680,6 +3681,7 @@ fn model_changed_for_model_edits_names_just_what_changed() {
                 number: None,
                 index: 0,
                 timecode: Default::default(),
+                cart: None,
             }],
             vec![]
         )
@@ -3911,6 +3913,7 @@ fn a_merged_step_touching_several_lists_keeps_a_client_in_order() {
         name: "Second".into(),
         cues: vec![],
         timecode: Default::default(),
+        cart: None,
     });
     let (mut mirror, mut history) = (ws.clone(), History::new());
     let steps = [

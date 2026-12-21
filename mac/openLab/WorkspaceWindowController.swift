@@ -222,6 +222,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var layoutObservers: [NSObjectProtocol] = []
     /// The cue list's least height; it grows with the row size so a large row is never cut at the least window.
     var cueListMinHeight: NSLayoutConstraint?
+    /// The inspector's preferred height while a cart has lowered it for its row of tiles.
+    var inspectorHeightBeforeCart: CGFloat?
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -262,6 +264,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
+        cueList.onCartPress = { [weak self] in self?.inspector.leaveCueList() }
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
         inspector.onShowTimecodeStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
@@ -591,6 +594,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.listEditLocked = on
         footer.setShowMode(on)
         for area in Self.hiddenInShowMode { show(area, on ? false : wanted[area] ?? area.shownByDefault) }
+        applyMastheadShown()
         refreshMasthead()
         refreshTitle()
     }
@@ -784,22 +788,64 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     func syncMasthead() {
         let id = cueList.listID.flatMap { store.playheads[$0] }
         let cue = id.flatMap { store.model?.cue($0) }
+        masthead.showsCart = cueList.showsCart
+        cueToolbar.refusesGroup = cueList.showsCart
         masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
+        applyMastheadShown()
         syncLoadBar()
+    }
+
+    /// A cart has no playhead to stand by: in Show Mode the window shows no masthead over one (QLab 5,
+    /// manual p. 136). The footer's toggle keeps what it asked for, which comes back with a cue list.
+    var hidesMastheadOverCart: Bool { isShowMode && cueList.showsCart }
+
+    func applyMastheadShown() {
+        let hidden = !(wanted[.masthead] ?? LayoutArea.masthead.shownByDefault) || hidesMastheadOverCart
+        if masthead.isHidden != hidden { masthead.isHidden = hidden }
     }
 
     /// The Toolbox shows the order the workspace holds (this window's own move shows at once, before the echo).
     func syncToolbox() { toolbox.show(store.toolboxOrder) }
 
     /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
+    /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
+    /// A cart wants one whole row of tiles in view (up to the medium tile's height, with room for a sideways
+    /// scroller). That is not a minimum, which would make the window taller the first time a cart is shown at
+    /// the least size: the divider moves up instead, the room coming out of the inspector above its least.
     private func syncRowSizeMinimums() {
         let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
-        cueListMinHeight?.constant = Self.minCueListHeight + extra
+        let least = Self.minCueListHeight + extra
+        if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra)
+        if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
+    }
+
+    /// The inspector's preferred height is what the divider follows, so the cart's room is taken by lowering
+    /// it for as long as the cart shows (the inspector's own content keeps what it needs); the grid fits its
+    /// one row of tiles to what is left (`CartGridView.fit`). A list gets the preferred height back, and
+    /// layout saves keep it meanwhile.
+    private func makeRoomForCartRow() {
+        guard !inspector.view.isHidden, let content = window?.contentView,
+            let preferred = inspectorHeightConstraint
+        else { return }
+        content.layoutSubtreeIfNeeded()
+        let tile = min(store.cartTileSize.tileHeight, RowSize.medium.tileHeight)
+        let wanted = tile + 2 * CartGridView.inset + Self.sidewaysScrollerHeight
+        let give = min(wanted - cueList.view.frame.height, inspector.view.frame.height - Self.minInspectorHeight)
+        guard give > 0 else { return }
+        if inspectorHeightBeforeCart == nil { inspectorHeightBeforeCart = preferred.constant }
+        preferred.constant = inspector.view.frame.height - give
+    }
+
+    func restoreInspectorHeightAfterCart() {
+        guard let before = inspectorHeightBeforeCart else { return }
+        inspectorHeightBeforeCart = nil
+        inspectorHeightConstraint?.constant = before
     }
 
     /// The cue list has applied a change: the syncs that read its shown list and tree run now.
     private func cueListApplied() {
+        syncRowSizeMinimums()
         refreshTitle()
         syncSidebarList()
         syncMasthead()
@@ -808,7 +854,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     func syncFooterCount() {
         let model = store.model
-        footer.showCount(cues: model?.cueCount ?? 0, lists: model?.cueLists.count ?? 0)
+        let carts = model?.cueLists.filter(\.isCart).count ?? 0
+        footer.showCount(cues: model?.cueCount ?? 0, lists: (model?.cueLists.count ?? 0) - carts, carts: carts)
         syncFooterWarnings()
     }
 
@@ -955,7 +1002,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 cueToolbar.isHidden = !visible
             }
-        case .masthead: masthead.isHidden = !visible
+        case .masthead: masthead.isHidden = !visible || hidesMastheadOverCart
         case .toolbox: toolbox.isHidden = !visible
         case .inspector:
             if let popped = inspectorWindow {

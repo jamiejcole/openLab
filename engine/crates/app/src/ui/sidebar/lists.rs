@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Cue Lists tab: the workspace's lists, each opening to show its cues set in by their depth,
-//! with New List and Open in New Window under them.
+//! The Cue Lists tab: the workspace's lists and carts, each opening to show its cues set in by
+//! their depth, with New List, New Cart and Open in New Window under them.
 
 use eframe::egui::{
     self, Color32, FontId, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo,
@@ -79,16 +79,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect) {
     });
     ui.scope_builder(UiBuilder::new().max_rect(buttons), |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let new = ui
+            // Mini buttons, as the Mac's: at any larger size the three titles need more than the
+            // sidebar's least width.
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let (new, cart) = ui
                 .add_enabled_ui(editable, |ui| {
-                    controls::Button::new(strings::NEW_LIST)
-                        .size(Size::Small)
-                        .show(ui)
+                    let new = controls::Button::new(strings::NEW_LIST)
+                        .size(Size::Mini)
+                        .show(ui);
+                    let cart = controls::Button::new(strings::NEW_CART)
+                        .size(Size::Mini)
+                        .show(ui);
+                    (new, cart)
                 })
                 .inner;
+            let lists = &view.doc.store.workspace().cue_lists;
+            let index = lists.len();
             if new.clicked() {
-                let index = view.doc.store.workspace().cue_lists.len();
                 let id = CueListId(uuid::Uuid::new_v4());
                 view.edit(Command::AddCueList {
                     index,
@@ -97,7 +104,20 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect) {
                 });
                 view.win.show_list_when_made = Some(id);
             }
-            let open = controls::Button::new(strings::OPEN_IN_WINDOW).size(Size::Small);
+            // An empty cart of 4 by 4 tiles after the last list, shown once the engine has made
+            // it (QLab 5, manual p. 136).
+            if cart.clicked() {
+                let carts = lists.iter().filter(|l| l.is_cart()).count();
+                let id = CueListId(uuid::Uuid::new_v4());
+                view.edit(Command::AddCart {
+                    index,
+                    id,
+                    name: strings::cart_name(carts + 1),
+                    grid: openlab_core::CartGrid::default(),
+                });
+                view.win.show_list_when_made = Some(id);
+            }
+            let open = controls::Button::new(strings::OPEN_IN_WINDOW).size(Size::Mini);
             let width = open.fitting(ui).x;
             ui.add_space((ui.available_width() - width).max(0.0));
             if open.show(ui).clicked() {
@@ -178,8 +198,22 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 return;
             };
             let (id, name, empty) = (list.id, list.name.clone(), list.cues.is_empty());
+            let cart = list.is_cart();
             let open = view.win.sidebar_open.contains(&id);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &name));
+            // A cart's row carries the grid mark where a cue's row has its state.
+            if cart {
+                let mark = Rect::from_center_size(
+                    pos2(cell + MARK_AT + MARK / 2.0, rect.center().y),
+                    vec2(MARK, MARK),
+                );
+                icons::draw(
+                    ui.painter(),
+                    mark,
+                    icons::Icon::Drawing("list-cart"),
+                    look.text,
+                );
+            }
             let disclosure =
                 Rect::from_min_size(pos2(cell + STATUS, rect.top()), vec2(DISCLOSURE, ROW));
             let mut on_disclosure = false;
@@ -284,9 +318,16 @@ fn chevron(ui: &Ui, rect: Rect, open: bool, colour: Color32) {
         .add(Shape::line(points, Stroke::new(1.5, colour)));
 }
 
+/// Whether `list` may be deleted: a cart always, a cue list while another cue list stays (the
+/// engine keeps one list that is not a cart).
+pub fn can_remove(store: &Store, list: CueListId) -> bool {
+    let lists = &store.workspace().cue_lists;
+    lists.iter().any(|l| l.id == list && l.is_cart())
+        || lists.iter().any(|l| !l.is_cart() && l.id != list)
+}
+
 fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, editable: bool) {
-    let store = &view.doc.store;
-    let count = store.workspace().cue_lists.len();
+    let removable = can_remove(&view.doc.store, list);
     if ui.button(strings::OPEN_IN_WINDOW).clicked() {
         view.win.open_list_window(list);
         ui.close();
@@ -298,7 +339,7 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
             ui.close();
         }
         let delete = egui::Button::new(strings::DELETE_LIST);
-        if ui.add_enabled(count > 1, delete).clicked() {
+        if ui.add_enabled(removable, delete).clicked() {
             let cues = view.doc.store.index().list_order(list).len();
             ask(
                 view,

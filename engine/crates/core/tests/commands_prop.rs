@@ -44,7 +44,7 @@ fn picks(max: usize) -> impl Strategy<Value = Vec<Pick>> {
 
 /// Operations 0-10 edit the cue tree; 11 and up edit settings, patches, cue lists, the OSC
 /// passcode table and the stages.
-const OPS: u8 = 41;
+const OPS: u8 = 45;
 
 /// Names and hosts a command takes or refuses: plain, empty, at and over the limits (1024 scalars,
 /// 253 bytes; multi-byte text is counted in scalars, so 1024 emoji pass), with a newline, a NUL.
@@ -782,6 +782,33 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
             id: some_list(),
             name: name_pool(p.d),
         },
+        // Carts share the lists' id pool; sizes at and past their limits.
+        41 => Command::AddCart {
+            index: p.b as usize % (ws.cue_lists.len() + 2),
+            id: list_id(1 + u128::from(p.c % 4)),
+            name: name_pool(p.d),
+            grid: CartGrid {
+                rows: [1, 2, 4, 15, 0, 16][p.a as usize % 6],
+                columns: [1, 2, 4, 15, 0, 16][p.d as usize % 6],
+            },
+        },
+        42 => Command::SetCartGrid {
+            // A cart most of the time, so the grid changes; a cue list now and then (refused).
+            id: choose(
+                &ws.cue_lists
+                    .iter()
+                    .filter(|l| l.is_cart())
+                    .map(|l| l.id)
+                    .collect::<Vec<_>>(),
+                p.a,
+            )
+            .filter(|_| p.a % 5 != 4)
+            .unwrap_or_else(some_list),
+            grid: CartGrid {
+                rows: [1, 2, 3, 15, 0, 16][p.c as usize % 6],
+                columns: [1, 2, 3, 15, 0, 16][p.d as usize % 6],
+            },
+        },
         // A small pool, so numbers repeat across lists (refused), clear and come back.
         40 => Command::SetCueListNumber {
             id: some_list(),
@@ -1292,6 +1319,29 @@ fn build(ws: &Workspace, g: &mut Gen, op: u8, p: &Pick) -> Option<Command> {
             }
             Command::Transaction { commands }
         }
+        // Carts: a cue to a tile (some off the grid, some taken), two cues swapping. A cart's
+        // cue most of the time, any cue now and then (refused).
+        43 | 44 => {
+            let carts: Vec<&CueList> = ws.cue_lists.iter().filter(|l| l.is_cart()).collect();
+            let cart_cues: Vec<CueId> = choose(&carts, p.d)
+                .map(|l| l.cues.iter().map(|c| c.id).collect())
+                .unwrap_or_default();
+            let pool = if p.c % 5 == 4 { &ids } else { &cart_cues };
+            if op == 43 {
+                Command::MoveCartCue {
+                    id: choose(pool, p.a)?,
+                    to: CartPosition {
+                        row: [1, 2, 3, 0, 16][p.b as usize % 5],
+                        column: [1, 2, 3, 0, 16][(p.d / 7) as usize % 5],
+                    },
+                }
+            } else {
+                Command::SwapCartCues {
+                    a: choose(pool, p.a)?,
+                    b: choose(pool, p.b)?,
+                }
+            }
+        }
         _ => return build_model(ws, op, p),
     })
 }
@@ -1308,6 +1358,24 @@ fn base() -> Workspace {
         name: "Second".into(),
         cues: vec![],
         timecode: Default::default(),
+        cart: None,
+    });
+    // A cart, so cues enter, leave and move between tiles, and its grid changes.
+    ws.cue_lists.push(CueList {
+        number: None,
+        id: list_id(3),
+        name: "Cart".into(),
+        cues: [(800_001, 1), (800_002, 2)]
+            .map(|(n, column)| Cue {
+                cart_position: Some(CartPosition { row: 1, column }),
+                ..common::cue(n, CueKind::Memo)
+            })
+            .to_vec(),
+        timecode: Default::default(),
+        cart: Some(CartGrid {
+            rows: 3,
+            columns: 3,
+        }),
     });
     ws.settings.auto_number_increment = 1.0;
     // Two stages, so stage edits find one to change.
@@ -1618,7 +1686,12 @@ proptest! {
         }
         let redoable = history.can_redo();
         let fresh = Command::AddCue {
-            at: Position { list: ws.cue_lists[0].id, parent: None, index: 0 },
+            // A cue list, not a cart that may be full.
+            at: Position {
+                list: ws.cue_lists.iter().find(|l| !l.is_cart()).unwrap().id,
+                parent: None,
+                index: 0,
+            },
             cue: common::cue(999_999, CueKind::Memo),
             auto_number: false,
         };
@@ -2449,7 +2522,7 @@ fn the_generator_exercises_every_command() {
     // (A transaction is built from commands that apply, so it is never refused.)
     for op in [
         0u8, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 17, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29,
-        30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+        30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
     ] {
         assert!(
             refused.get(&op).copied().unwrap_or(0) >= 3,

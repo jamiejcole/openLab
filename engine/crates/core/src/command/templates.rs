@@ -118,6 +118,7 @@ pub(super) fn set_template_property(
             number: None,
             cues: vec![current.clone()],
             timecode: Default::default(),
+            cart: None,
         }],
     };
     let inverse = set_property(&mut shadow, id, property, restoring).map_err(|e| match e {

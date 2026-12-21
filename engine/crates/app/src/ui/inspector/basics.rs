@@ -109,9 +109,13 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         ]
         .map(|m| (m, strings::continue_mode(m).to_owned()));
         let now = chosen.same(|c| c.continue_mode);
-        if let Some(value) = pick(ui, strings::CONTINUE, 124.0, now.as_ref(), &modes) {
-            set(view, chosen, |_| CueProperty::ContinueMode { value });
-        }
+        // A cart's cue never continues (CL-04): its mode reads "do not continue" and is off.
+        let in_cart = chosen.iter().any(|c| c.cart_position.is_some());
+        ui.add_enabled_ui(!in_cart, |ui| {
+            if let Some(value) = pick(ui, strings::CONTINUE, 124.0, now.as_ref(), &modes) {
+                set(view, chosen, |_| CueProperty::ContinueMode { value });
+            }
+        });
     });
 }
 

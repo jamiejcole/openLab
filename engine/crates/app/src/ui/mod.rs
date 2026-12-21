@@ -8,6 +8,7 @@ mod about;
 pub mod actions;
 mod alarm;
 mod audio_inputs;
+pub mod cart;
 pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
@@ -121,6 +122,9 @@ pub struct App {
     held: keys::Held,
     /// The GO key is down.
     go_down: bool,
+    /// Cues were copied by this app since it started. The empty tile's Paste is greyed until
+    /// then: the system's clipboard is not read every frame to know whether it holds cues.
+    copied: bool,
     started: Instant,
     /// The launcher is shown beside the open workspaces (Window > Launcher Window).
     launcher_open: bool,
@@ -190,6 +194,7 @@ impl App {
             opening: 0,
             held: keys::Held::default(),
             go_down: false,
+            copied: false,
             started: Instant::now(),
             launcher_open: false,
             launcher_row: None,
@@ -696,6 +701,7 @@ impl App {
                 look: Look::from(ui),
                 bound: self.client.is_bound(key),
                 recent: self.prefs.recent(),
+                copied: self.copied,
                 now,
             };
             window::show(ui, &mut view, self.alarm.as_ref());
