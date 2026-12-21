@@ -44,6 +44,9 @@ fn watched(ws: Workspace, fs: &FakeFs, files: &[&Path]) -> OfflineShow {
     let c = manual(&ws, fs);
     let mut s = show_with(ws, c);
     assert!(!s.watch_pass(), "the first pass is silent");
+    // The input thread's first survey is told to clients whenever it answers: take it now, or
+    // it lands in the middle of a test that asserts nothing is said.
+    assert!(s.wait_for(|c| c.inputs_settled()), "the input thread");
     s.take_outbound();
     s
 }
@@ -102,7 +105,8 @@ fn a_file_sent_to_the_trash_breaks_its_cue_within_the_tick() {
     );
     // Nothing more is said while it stays gone.
     assert!(!s.watch_pass());
-    assert!(s.take_outbound().is_empty());
+    let more = s.take_outbound();
+    assert!(more.is_empty(), "{more:?}");
     // GO plays nothing.
     let at = go(&mut s);
     s.run(800);
