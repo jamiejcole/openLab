@@ -690,6 +690,7 @@ impl OfflineShow {
 
     /// A baseline for a test that then asserts nothing is said: waits for the input thread's
     /// first survey (told to clients whenever it answers), then drops everything broadcast so far.
+    #[cfg(feature = "test-support")]
     #[track_caller]
     pub fn take_outbound_settled(&mut self) -> Vec<ServerMessage> {
         assert!(self.wait_for(|c| c.inputs_settled()), "the input thread");
