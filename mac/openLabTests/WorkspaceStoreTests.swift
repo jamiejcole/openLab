@@ -174,7 +174,11 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(rig.store.revision, 8)
         XCTAssertEqual(rig.store.model?.name, "Hamlet")
         XCTAssertEqual(rig.store.model?.cue(cueA)?.name, "Intro")
-        XCTAssertEqual(rig.store.model?.cueLists.count, 1)
+        // The fixture adds a cart after the list: its grid arrives with it.
+        XCTAssertEqual(rig.store.model?.cueLists.count, 2)
+        XCTAssertNil(rig.store.model?.cueLists.first?.cart)
+        XCTAssertEqual(rig.store.model?.cueLists.last?.name, "Cue Cart")
+        XCTAssertEqual(rig.store.model?.cueLists.last?.cart, CartGrid(rows: 4, columns: 6))
     }
 
     func testDeleteAndMoveCues() async throws {
