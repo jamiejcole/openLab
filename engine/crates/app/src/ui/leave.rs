@@ -81,13 +81,16 @@ impl Leaving {
     /// The start of `key`'s close cue `cue` was refused: it is not waited for. A refusal that
     /// comes after its wait ran out ends nothing, as the close cue running then is another's.
     fn not_started(&mut self, key: DocKey, cue: CueId) {
-        if self
-            .running
-            .as_ref()
-            .is_some_and(|r| r.offer.key == key && r.offer.cue == cue)
-        {
+        if self.runs(key, cue) {
             self.running = None;
         }
+    }
+
+    /// Whether `key`'s close cue `cue` is the one being waited for.
+    fn runs(&self, key: DocKey, cue: CueId) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.offer.key == key && r.offer.cue == cue)
     }
 
     fn ask(&mut self, about: Option<DocKey>) {
@@ -337,6 +340,21 @@ impl App {
                 if let Err(failure) = answer {
                     let why = strings::failure(&failure);
                     app.notice(key, strings::close_cue_failed(&number, &why));
+                    // The engine went before it answered: closing on would only drop the window
+                    // of a workspace the new engine may still have, so a close (not a quit, which
+                    // goes on as the Mac's does) ends here. Only while this cue is still the one
+                    // waited for: a close already sent says its own failure.
+                    let gone = matches!(failure, Failure::Disconnected | Failure::NotConnected);
+                    if gone
+                        && app
+                            .leaving
+                            .as_ref()
+                            .is_some_and(|l| !l.quit && l.runs(key, cue))
+                    {
+                        app.leaving = None;
+                        app.problem(Some(key), strings::NOT_CLOSED, why);
+                        return;
+                    }
                     if let Some(leave) = &mut app.leaving {
                         leave.not_started(key, cue);
                     }

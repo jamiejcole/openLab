@@ -1111,8 +1111,11 @@ fn state_in(s: &Screen, key: DocKey, n: u128) -> WireCueState {
     store.state(cue_id(n)).state
 }
 
+/// The notices of workspace `key`; none while it has no window (a close that ended it).
 fn notices_of(s: &Screen, key: DocKey) -> Vec<String> {
-    let doc = s.h.state().client.doc(key).unwrap();
+    let Some(doc) = s.h.state().client.doc(key) else {
+        return Vec::new();
+    };
     doc.notices.iter().cloned().collect()
 }
 
@@ -1372,11 +1375,10 @@ fn a_close_cue_that_is_gone_disarmed_or_broken_is_not_offered_and_the_footer_say
     asked(&mut s, strings::CLOSE_CUE_GONE);
 }
 
-/// A close cue whose start fails (the engine went before it answered) is said in the footer,
-/// and the close does not wait for it: once a new engine has the workspace, Close asks again.
-#[test]
-#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
-fn a_close_cue_whose_start_fails_is_said_and_close_still_works() {
+/// Closing with a close cue whose start fails because the engine went: the failure is said in
+/// the footer and by the alert, the window stays, and once a new engine has the workspace Close
+/// asks again. `one_frame`: the refusal and the new engine's connection are taken in by one frame.
+fn close_cue_start_fails_as_the_engine_restarts(one_frame: bool) {
     let mut s = Screen::workspace();
     with_close_cue(&mut s, 1.0);
     let key = s.window().key;
@@ -1391,24 +1393,75 @@ fn a_close_cue_whose_start_fails_is_said_and_close_still_works() {
     use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
     let launch = common::launch(s.dir.path());
     let info = read_info(&launch.info_path()).unwrap();
-    SystemProcesses::new(launch).end(info.pid);
+    SystemProcesses::new(launch.clone()).end(info.pid);
     drop(paused);
+    if one_frame {
+        s.wait_unframed("a new engine is up", |_| {
+            read_info(&launch.info_path()).is_ok_and(|i| i.pid != info.pid && !i.stopping)
+        });
+    }
     s.until("the failure is said", |s| {
         notices_of(s, key)
             .iter()
             .any(|n| n.starts_with("Close cue 2 could not be started"))
     });
+    assert!(
+        s.h.state().client.doc(key).is_some(),
+        "the workspace is kept"
+    );
+    s.until("the alert", |s| s.shows(strings::NOT_CLOSED));
+    s.click(strings::OK);
+    assert_eq!(s.h.state().windows().len(), 1, "its window stays");
     s.until("a new engine has it", |s| {
         let client = &s.h.state().client;
         client.is_connected() && !client.is_reattaching() && client.is_bound(key)
     });
-    if s.shows(strings::OK) {
-        s.click(strings::OK);
-    }
     s.key(CTRL, Key::W);
     s.until("asked again", |s| s.shows(&title));
     s.click(strings::CLOSE_CUE_SKIP);
     s.until("it closes", |s| s.h.state().windows().is_empty());
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_close_cue_whose_start_fails_is_said_and_close_still_works() {
+    close_cue_start_fails_as_the_engine_restarts(false);
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_close_cue_whose_start_fails_as_the_engine_restarts_keeps_the_window_and_says_so() {
+    close_cue_start_fails_as_the_engine_restarts(true);
+}
+
+/// Quit, Run Cue, and the engine goes before it answers: the quit goes on and the app ends, as the
+/// Mac's does (AppController+Lifecycle.swift prepareToQuit), with no "not closed" alert.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_quit_whose_close_cue_fails_as_the_engine_restarts_still_quits() {
+    let mut s = Screen::workspace();
+    with_close_cue(&mut s, 1.0);
+    let key = s.window().key;
+    saved_as(&mut s, key, "alpha");
+    let title = strings::close_cue_title("2", "alpha");
+    s.key(CTRL, Key::Q);
+    s.until("the question", |s| s.shows(&title));
+    let paused = s.pause_engine();
+    s.click(strings::CLOSE_CUE_RUN);
+    s.frame();
+    use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch.clone()).end(info.pid);
+    drop(paused);
+    s.wait_unframed("a new engine is up", |_| {
+        read_info(&launch.info_path()).is_ok_and(|i| i.pid != info.pid && !i.stopping)
+    });
+    s.until("the quit ends or is refused", |s| {
+        s.h.state().has_ended() || s.shows(strings::NOT_CLOSED)
+    });
+    assert!(!s.shows(strings::NOT_CLOSED), "no not-closed alert");
+    assert!(s.h.state().has_ended(), "the app quits");
 }
 
 /// Show Mode: a workspace with a close cue says so in that question, which stands in for the Show

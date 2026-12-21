@@ -325,6 +325,23 @@ impl Screen {
         }
     }
 
+    /// Waits, drawing no frame, until `done` and then until the connection has said everything
+    /// it has to say (no new message for `QUIET` waits): what the engine and the connection do
+    /// meanwhile queues up, and the next frame takes it all in at once.
+    pub fn wait_unframed(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) {
+        const QUIET: u32 = 10;
+        let (mut waited, mut quiet) = (0, 0);
+        while !done(self) || quiet < QUIET {
+            assert!(waited < WAITS, "never came: {what}");
+            if self.woken.recv_timeout(WAIT).is_err() {
+                waited += 1;
+                quiet += 1;
+            } else {
+                quiet = 0;
+            }
+        }
+    }
+
     /// Draws frames, taking in messages, until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let mut waited = 0;
