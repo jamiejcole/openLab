@@ -414,7 +414,7 @@ fn an_idle_loop_sleeps_instead_of_spinning() {
     let path = show_file(&big_workspace());
     let (mut s, _) = open(&path);
     s.run(BLOCK * 8);
-    s.take_outbound();
+    s.take_outbound_settled();
     assert!(s.control().is_idle());
     let builds = s.control().plan_builds();
     let seconds = 20;
@@ -425,7 +425,8 @@ fn an_idle_loop_sleeps_instead_of_spinning() {
     let expected = seconds * 1_000_000_000 / MAX_WAIT.as_nanos() as u64;
     assert_eq!(wakes, expected, "wakes over {seconds} virtual seconds");
     // And an idle wake does no work: nothing is sent, nothing is rebuilt.
-    assert!(s.take_outbound().is_empty());
+    let said = s.take_outbound();
+    assert!(said.is_empty(), "{said:?}");
     assert_eq!(s.control().plan_builds(), builds);
     assert!(s.control().is_idle());
     assert_eq!(s.stalls(), 0);
@@ -808,7 +809,7 @@ fn two_docs(
         .unwrap();
     s.settle_media();
     s.run(BLOCK * 8);
-    s.take_outbound();
+    s.take_outbound_settled();
     (s, doc)
 }
 
@@ -831,7 +832,8 @@ fn two_open_docs_idle_at_one_docs_wake_rate() {
         seconds * 1_000_000_000 / MAX_WAIT.as_nanos() as u64,
         "wakes over {seconds} virtual seconds"
     );
-    assert!(s.take_outbound().is_empty());
+    let said = s.take_outbound();
+    assert!(said.is_empty(), "{said:?}");
     assert_eq!(s.control().plan_builds(), builds);
     assert!(s.control().is_idle());
     assert_eq!(s.stalls(), 0);

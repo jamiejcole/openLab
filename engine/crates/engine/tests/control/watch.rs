@@ -44,10 +44,8 @@ fn watched(ws: Workspace, fs: &FakeFs, files: &[&Path]) -> OfflineShow {
     let c = manual(&ws, fs);
     let mut s = show_with(ws, c);
     assert!(!s.watch_pass(), "the first pass is silent");
-    // The input thread's first survey is told to clients whenever it answers: take it now, or
-    // it lands in the middle of a test that asserts nothing is said.
-    assert!(s.wait_for(|c| c.inputs_settled()), "the input thread");
-    s.take_outbound();
+    // The input thread's first survey lands in the baseline, not in a test that asserts silence.
+    s.take_outbound_settled();
     s
 }
 
@@ -360,7 +358,7 @@ fn an_unchanged_pass_over_two_thousand_files_costs_control_nothing() {
     }
     assert_eq!(s.control().watched_files(), 2000);
     assert!(!s.watch_pass());
-    s.take_outbound();
+    s.take_outbound_settled();
     let (read, builds, stats) = (
         s.control().media_cues_read(),
         s.control().plan_builds(),
@@ -374,7 +372,8 @@ fn an_unchanged_pass_over_two_thousand_files_costs_control_nothing() {
     assert_eq!(s.control().media_cues_read(), read);
     assert_eq!(s.control().plan_builds(), builds);
     assert_eq!(s.control().probes_pending(), 0);
-    assert!(s.take_outbound().is_empty());
+    let said = s.take_outbound();
+    assert!(said.is_empty(), "{said:?}");
     // One file gone: one batch, one cue.
     fs.remove(&paths[7]);
     assert!(s.watch_pass());
