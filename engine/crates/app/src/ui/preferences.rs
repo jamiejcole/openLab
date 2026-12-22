@@ -296,8 +296,7 @@ fn help(
         Sense::hover(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter()
-        .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+    ui.painter().galley(rect.min, galley, colour);
     rect.height()
 }
 
@@ -609,8 +608,7 @@ fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
     // The headers over the list: semibold, small, secondary.
     let header_h = Size::Small.line();
     let bold = semibold(Size::Small.font());
-    let buffer_w = controls::text_width(ui, words::BUFFER_SIZE, Size::Small).ceil()
-        + 2.0 * controls::LABEL_INSET;
+    let buffer_w = controls::text_width(ui, words::BUFFER_SIZE, Size::Small).ceil();
     for (x, w, text) in [
         (left, page.width() - buffer_w, words::OUTPUT_DEVICE),
         (page.right() - buffer_w, buffer_w, words::BUFFER_SIZE),
@@ -653,12 +651,8 @@ fn text_height(ui: &Ui, text: &str, width: f32) -> f32 {
 /// A help text `width` wide. AppKit sets a wrapping small label's lines 14 points apart, a point
 /// more than the font's own line (measured on the Mac's Preferences window).
 fn help_job(text: &str, width: f32, colour: egui::Color32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        controls::font(Size::Small),
-        colour,
-        width - 2.0 * controls::LABEL_INSET,
-    );
+    let mut job =
+        egui::text::LayoutJob::simple(text.to_owned(), controls::font(Size::Small), colour, width);
     if let Some(section) = job.sections.first_mut() {
         section.format.line_height = Some(Size::Small.line() + 1.0);
     }

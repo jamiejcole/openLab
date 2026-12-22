@@ -115,6 +115,8 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ] {
         field(ui, view, chosen, f);
     }
+    // The pop-up is a small one, and its row as high.
+    ui.spacing_mut().interact_size.y = Size::Small.height();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label_sized(ui, LEFT_LABEL, strings::CONTINUE, Size::Small.height());
@@ -449,11 +451,11 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
             icon: ctl::PathIcon::None,
             title: strings::MIXED.to_owned(),
         };
-        let height = Size::Small.field_height();
-        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         ctl::path_control(ui, &[words], width, strings::TARGET);
     } else if path.is_empty() {
         let words = strings::NO_FILE_YET;
+        let height = Size::Small.field_height();
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, false, strings::TARGET);
             info.current_text_value = Some(words.to_owned());

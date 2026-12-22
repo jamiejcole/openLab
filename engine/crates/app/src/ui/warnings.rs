@@ -659,8 +659,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         super::theme::semibold(13.0),
         look.label,
     );
-    job.wrap =
-        egui::text::TextWrapping::truncate_at_width(right - left - 2.0 * controls::LABEL_INSET);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(right - left);
     let galley = painter.layout_job(job);
     let summary_rect = Rect::from_min_size(
         pos2(left, page.top() + PAGE_MARGIN),
@@ -668,10 +667,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         vec2(right - left, Size::Regular.line() + 1.0),
     );
     painter.galley(
-        pos2(
-            summary_rect.left() + controls::LABEL_INSET,
-            summary_rect.top(),
-        ),
+        summary_rect.min,
         galley,
         look.label,
     );
@@ -747,7 +743,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         icon,
                         if selected { look.on_selection } else { tint },
                     );
-                    let text_x = cell + INSET + MARKER + INSET + controls::LABEL_INSET;
+                    let text_x = cell + INSET + MARKER + INSET;
                     let mut y = rect.top() + TOP;
                     let title_h = laid.title.size().y;
                     p.galley(pos2(text_x, y), laid.title, colours.0);
@@ -761,10 +757,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                     if row.relink {
                         let button = Button::new(strings::WARNINGS_RELINK).size(Size::Small);
                         let size = button.fitting(ui);
-                        let at = Rect::from_min_size(
-                            pos2(text_x - controls::LABEL_INSET, y + SPACING),
-                            size,
-                        );
+                        let at = Rect::from_min_size(pos2(text_x, y + SPACING), size);
                         let pressed = ui
                             .scope_builder(UiBuilder::new().max_rect(at), |ui| {
                                 ui.add_enabled_ui(!locked, |ui| button.show(ui)).inner

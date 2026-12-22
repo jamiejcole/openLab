@@ -192,13 +192,13 @@ pub fn flat(
 /// they are, if more).
 pub fn row_label(ui: &mut Ui, width: f32, text: &str) {
     let look = Look::from(ui);
-    let natural = ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET;
+    let natural = ctl::text_width(ui, text, Size::Small).ceil();
     let height = Size::Small.field_height();
     let (rect, response) = ui.allocate_exact_size(vec2(width.max(natural), height), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let galley = ctl::truncated(ui, text, Size::Small, rect.width(), look.label_dim);
     let at = pos2(
-        rect.right() - galley.size().x - ctl::LABEL_INSET,
+        rect.right() - galley.size().x,
         rect.center().y - galley.size().y / 2.0,
     );
     ui.painter().galley(at.round(), galley, look.label_dim);
@@ -360,10 +360,7 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
         let line = FIELD_H;
         let tall = 3.0 * line + 2.0 * 3.0;
         let (words, _) = ui.allocate_exact_size(
-            vec2(
-                ctl::text_width(ui, strings::CROP, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET,
-                tall,
-            ),
+            vec2(ctl::text_width(ui, strings::CROP, Size::Small).ceil(), tall),
             Sense::hover(),
         );
         within(

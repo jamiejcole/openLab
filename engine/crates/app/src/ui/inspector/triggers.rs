@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         words::TRIGGER,
     ]
     .iter()
-    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil())
     .fold(0.0, f32::max);
     let mut plan = Plan {
         labels,
@@ -132,12 +132,12 @@ fn cell_in<R>(
 
 /// A small secondary word of a row.
 fn word(ui: &mut Ui, line: f32, text: &str) {
-    let width = ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET;
+    let width = ctl::text_width(ui, text, Size::Small).ceil();
     label_sized(ui, width, text, line);
 }
 
 fn word_width(ui: &Ui, text: &str) -> f32 {
-    ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET
+    ctl::text_width(ui, text, Size::Small).ceil()
 }
 
 /// A box with no title; `name` is for screen readers.

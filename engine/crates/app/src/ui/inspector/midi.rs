@@ -59,7 +59,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     shared::ask_devices(view);
     ui.spacing_mut().item_spacing.y = SPACING;
     ui.spacing_mut().interact_size.y = Size::Small.field_height();
-    patch(ui, view, chosen);
+    let top = patch(ui, view, chosen);
     ui.add_space(UNDER_TOP - SPACING);
     if !chosen.many()
         && let Some(why) = cue_list::state_detail(&view.doc.store, chosen.first().id)
@@ -70,7 +70,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let kind = read(chosen, |m| m.message_type);
     match kind {
         Some(MidiMessageType::Voice) => voice(ui, view, chosen),
-        Some(MidiMessageType::Msc) => msc(ui, view, chosen),
+        Some(MidiMessageType::Msc) => msc(ui, view, chosen, top),
         Some(MidiMessageType::Sysex) => sysex(ui, view, chosen),
         None => {
             caption(ui, strings::MIXED);
@@ -87,7 +87,8 @@ fn line<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+/// The top line; gives its width.
+fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) -> f32 {
     line(ui, GAP, |ui| {
         caption(ui, strings::MIDI_PATCH);
         patch_popup(ui, view, chosen);
@@ -112,7 +113,8 @@ fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 .collect();
             view.out.push(Do::Transport(actions));
         }
-    });
+        ui.min_rect().width()
+    })
 }
 
 /// The patch pop-up: no patch, the workspace's patches, then opening the MIDI patches in the
@@ -194,6 +196,9 @@ fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         Chose::New(device) => new_patch(view, chosen, &patches, device),
     }
 }
+
+/// Each of an MSC cue number's three fields.
+const MSC_FIELD: f32 = 90.0;
 
 /// The patch pop-up's least width.
 const PATCH_WIDTH: f32 = 180.0;
@@ -423,8 +428,14 @@ fn fade(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, command: MidiComma
     });
 }
 
-/// An MSC message's lines: their words at the right of one column.
-fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+/// An MSC message's lines: their words at the right of one column. As the Mac's grid, they are as
+/// wide together as the line over them (`top`), and the words' column takes what is left over.
+fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, top: f32) {
+    let word = |ui: &Ui, t| ctl::text_width(ui, t, Size::Small).ceil();
+    let cue = 3.0 * MSC_FIELD
+        + word(ui, strings::MIDI_Q_LIST)
+        + word(ui, strings::MIDI_Q_PATH)
+        + 4.0 * GAP;
     let labels = [
         strings::MIDI_FORMAT,
         strings::MIDI_COMMAND,
@@ -432,8 +443,8 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         strings::MIDI_Q_NUMBER,
     ]
     .iter()
-    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
-    .fold(0.0, f32::max);
+    .map(|t| word(ui, t))
+    .fold(top - GAP - cue, f32::max);
     let height = Size::Small.field_height();
     ui.spacing_mut().item_spacing.y = GAP;
     line(ui, GAP, |ui| {
@@ -515,7 +526,7 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                         }
                     }))
                 },
-                |text| short(text).desired_width(90.0),
+                |text| short(text).desired_width(MSC_FIELD),
             );
         }
     });
@@ -526,7 +537,7 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ui.spacing_mut().item_spacing.y = 6.0;
     // As wide as the note under it, and no narrower than the least.
     let note = ctl::text_width(ui, strings::MIDI_SYSEX_NOTE, Size::Small).ceil();
-    let width = note.max(SYSEX_WIDTH).min(ui.available_width() - 4.0);
+    let width = note.max(SYSEX_WIDTH).min(ui.available_width());
     let size = egui::vec2(width, SYSEX_HEIGHT);
     typed(
         ui,
@@ -545,7 +556,8 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             TextEdit::multiline(text)
                 .font(theme::fixed(Size::Small.font()))
                 .hint_text(strings::MIDI_SYSEX_HINT)
-                .desired_width(size.x)
+                .margin(SYSEX_MARGIN)
+                .desired_width(size.x - SYSEX_MARGIN.sum().x)
                 .min_size(size)
                 .desired_rows(2)
         },
@@ -564,3 +576,4 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// The SysEx box: at least this wide, and this tall.
 const SYSEX_WIDTH: f32 = 360.0;
 const SYSEX_HEIGHT: f32 = 64.0;
+const SYSEX_MARGIN: egui::Margin = egui::Margin::symmetric(6, 5);

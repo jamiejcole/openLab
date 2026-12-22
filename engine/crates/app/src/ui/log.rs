@@ -339,7 +339,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         } else {
                             egui::FontId::proportional(11.0)
                         };
-                        let room = (r - l - 2.0 * controls::LABEL_INSET).max(0.0);
+                        let room = (r - l).max(0.0);
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             (*text).to_owned(),
                             font.clone(),
@@ -347,7 +347,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         );
                         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                         let galley = p.layout_job(job);
-                        let at = pos2(l + controls::LABEL_INSET, baseline);
+                        let at = pos2(*l, baseline);
                         let first = galley
                             .rows
                             .first()

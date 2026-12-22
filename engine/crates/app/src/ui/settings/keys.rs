@@ -204,12 +204,12 @@ fn row(
         title.to_owned(),
         controls::font(Size::Regular),
         look.label,
-        room - 2.0 * controls::LABEL_INSET,
+        room + 1.0,
     );
     let text_top = (field_h - Size::Regular.line()) / 2.0;
     let height = text_top + galley.size().y;
     let mut cell = form.cell(ui, bx, room, height);
-    let at = cell.max_rect().min + vec2(controls::LABEL_INSET, text_top);
+    let at = cell.max_rect().min + vec2(0.0, text_top);
     let (_, label) = cell.allocate_exact_size(vec2(room, height), Sense::hover());
     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
     cell.painter().galley(at, galley, look.label);

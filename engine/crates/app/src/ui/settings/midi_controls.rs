@@ -179,7 +179,7 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiControl
     }
     x += DEVICE_WIDTH + PART_GAP;
     form.y += text_top + 1.0;
-    form.words(
+    let note = form.words(
         ui,
         x,
         (width - x).max(40.0),
@@ -187,7 +187,8 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiControl
         controls::font(Size::Small),
         look.label_dim,
     );
-    form.y = top + height;
+    // The note's second line, in a narrow window, makes the row taller.
+    form.y = top + height.max(text_top + 1.0 + note);
 }
 
 /// The actions' rows under their headers.
@@ -209,7 +210,7 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiContro
     let note_x = line_x + 1.0 + COLUMN_GAP;
 
     // The headers: small, semibold, secondary.
-    let header = Size::Small.line();
+    let header = controls::label_line(&controls::font(Size::Small));
     for (x, w, text) in [
         (message_x, MESSAGE_WIDTH, words::COL_MESSAGE),
         (

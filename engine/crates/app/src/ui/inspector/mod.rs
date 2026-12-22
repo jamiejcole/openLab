@@ -1314,9 +1314,9 @@ pub fn label_at(ui: &mut Ui, width: f32, text: &str, height: f32, right: bool) {
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let galley = ctl::truncated(ui, text, Size::Small, width, look.label_dim);
     let x = if right {
-        rect.right() - galley.size().x - ctl::LABEL_INSET
+        rect.right() - galley.size().x
     } else {
-        rect.left() + ctl::LABEL_INSET
+        rect.left()
     };
     let at = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at.round(), galley, look.label_dim);

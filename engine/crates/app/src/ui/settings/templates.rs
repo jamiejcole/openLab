@@ -440,7 +440,7 @@ fn left_label(
     colour: Color32,
 ) {
     let line = (font.size * 1.19).ceil();
-    let width = controls::text_width(ui, text, Size::Small).ceil() + 2.0 * controls::LABEL_INSET;
+    let width = controls::text_width(ui, text, Size::Small).ceil();
     let top = form.y;
     form.y += (height - line) / 2.0;
     let mut cell = form.cell(ui, LABEL_RIGHT - width, width, line);

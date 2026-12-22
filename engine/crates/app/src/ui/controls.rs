@@ -508,11 +508,14 @@ fn help_mark(painter: &egui::Painter, rect: Rect, state: State, look: &Look, rin
     );
 }
 
-/// How far inside its frame AppKit draws a label's text.
-pub const LABEL_INSET: f32 = 2.0;
+/// A label's height in `font`, as AppKit's: a little taller than egui's line.
+pub fn label_line(font: &FontId) -> f32 {
+    (font.size * 1.21).ceil()
+}
 
-/// A label as an `NSTextField` label: `text` in `font` and `colour`, 2 points inside a frame
-/// as wide as the text and the insets, cut at its tail with an ellipsis where `width` is less.
+/// A label as an `NSTextField` label: `text` in `font` and `colour`, as wide as the text, which
+/// starts on the label's left edge as Auto Layout places it, cut at its tail with an ellipsis
+/// where `width` is less.
 pub fn label(
     ui: &mut Ui,
     text: &str,
@@ -522,10 +525,11 @@ pub fn label(
 ) -> Response {
     let painter = crisp(ui);
     let whole = painter.layout_no_wrap(text.to_owned(), font.clone(), colour);
-    let natural = whole.size().x.ceil() + 2.0 * LABEL_INSET;
+    let natural = whole.size().x.ceil();
     let frame = width.unwrap_or(natural);
-    let (rect, response) = ui.allocate_exact_size(vec2(frame, whole.size().y), Sense::hover());
-    let room = (frame - 2.0 * LABEL_INSET).max(0.0);
+    let high = label_line(&font);
+    let (rect, response) = ui.allocate_exact_size(vec2(frame, high), Sense::hover());
+    let room = frame.max(0.0);
     let galley = if whole.size().x > room {
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
@@ -535,7 +539,8 @@ pub fn label(
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     if ui.is_rect_visible(rect) {
-        painter.galley(pos2(rect.left() + LABEL_INSET, rect.top()), galley, colour);
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(rect.left(), top), galley, colour);
     }
     response
 }

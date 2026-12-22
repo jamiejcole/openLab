@@ -30,7 +30,7 @@ fn labels_width(ui: &Ui) -> f32 {
         strings::MIC_CHANNELS,
     ]
     .iter()
-    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil())
     .fold(0.0, f32::max)
 }
 

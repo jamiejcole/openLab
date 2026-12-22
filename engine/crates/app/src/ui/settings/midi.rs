@@ -158,9 +158,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 if missing {
                     let mark = Rect::from_center_size(
                         pos2(x_mark + MARK / 2.0, rect.center().y),
-                        vec2(14.0, 14.0),
+                        vec2(16.0, 16.0),
                     );
-                    icons::draw(ui.painter(), mark, Icon::Warning, look.red);
+                    let icon = Icon::Drawing("status-warning");
+                    icons::draw(ui.painter(), mark, icon, look.red);
                     let said = ui.interact(
                         mark,
                         ui.make_persistent_id(("midi missing", patch.id.0)),

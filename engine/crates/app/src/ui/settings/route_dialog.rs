@@ -402,7 +402,7 @@ fn draw(
     }
     y += row + ROW_GAP;
 
-    let note = Rect::from_min_size(pos2(left - controls::LABEL_INSET, y), vec2(NOTE, 0.0));
+    let note = Rect::from_min_size(pos2(left, y), vec2(NOTE, 0.0));
     let mut cell = part(ui, note.expand2(vec2(0.0, 0.0)), whole);
     cell.set_clip_rect(whole);
     y += Form::new(&cell).words(

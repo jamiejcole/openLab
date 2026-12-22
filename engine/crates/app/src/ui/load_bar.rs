@@ -140,7 +140,7 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     let mut load = None;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
-        ui.add_space(INSET - controls::LABEL_INSET);
+        ui.add_space(INSET);
         let regular = controls::font(Size::Regular);
         controls::label(ui, strings::LOAD_BAR, regular, look.label, None);
         let bar = &mut view.win.load_bar;

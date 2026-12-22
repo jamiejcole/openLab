@@ -46,7 +46,7 @@ const NAME_ROW_GAP: f32 = 6.0;
 const NAME_LEAST: f32 = 180.0;
 const FOOT_GAP: f32 = 8.0;
 /// The routing's note wraps at 480 points of text.
-const NOTE_WIDTH: f32 = 480.0 + 2.0 * controls::LABEL_INSET;
+const NOTE_WIDTH: f32 = 480.0;
 /// A regular pop-up's room beside its words, for one as wide as its longest choice.
 const POPUP_ROOM: f32 = 48.0;
 
@@ -97,10 +97,8 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
 
     // The top row: each control under its title.
     // A column is as wide as its control or its title, whichever is wider.
-    let count_w = COUNT_WIDTH.max(
-        controls::text_width(ui, words::OUTPUT_COUNT, Size::Small).ceil()
-            + 2.0 * controls::LABEL_INSET,
-    );
+    let count_w =
+        COUNT_WIDTH.max(controls::text_width(ui, words::OUTPUT_COUNT, Size::Small).ceil());
     let device_x = NAME_WIDTH + TOP_GAP + count_w + TOP_GAP;
     // The device pop-up is as wide as its longest choice, within its least and most and the room.
     let devices = view.win.settings.devices.as_deref().unwrap_or_default();
@@ -677,7 +675,7 @@ fn cue_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
                     let at = form.y + (field_h - line) / 2.0;
                     let top = form.y;
                     form.y = at;
-                    let mut cell = form.cell(ui, x + 6.0 - controls::LABEL_INSET, w - 12.0, line);
+                    let mut cell = form.cell(ui, x + 6.0, w - 12.0, line);
                     let font = controls::font(Size::Regular);
                     controls::label(&mut cell, &(o + 1).to_string(), font, look.faint, None);
                     form.y = top;
@@ -722,7 +720,7 @@ fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
 fn row_title(ui: &mut Ui, form: &mut Form, text: &str, height: f32, colour: egui::Color32) {
     let font = controls::font(Size::Regular);
     let line = Size::Regular.line();
-    let width = controls::text_width(ui, text, Size::Regular).ceil() + 2.0 * controls::LABEL_INSET;
+    let width = controls::text_width(ui, text, Size::Regular).ceil();
     let top = form.y;
     form.y += (height - line) / 2.0;
     let mut cell = form.cell(ui, (ROW_TITLE - width).max(0.0), width, line);

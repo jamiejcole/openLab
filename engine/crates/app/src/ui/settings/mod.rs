@@ -1056,14 +1056,8 @@ impl Form {
         font: egui::FontId,
         colour: egui::Color32,
     ) -> f32 {
-        // AppKit's line for the font: a little taller than egui's.
-        let line = (font.size * 1.19).ceil();
-        let mut job = egui::text::LayoutJob::simple(
-            text.to_owned(),
-            font,
-            colour,
-            width - 2.0 * controls::LABEL_INSET,
-        );
+        let line = controls::label_line(&font);
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width);
         if let Some(section) = job.sections.first_mut() {
             section.format.line_height = Some(line);
         }
@@ -1072,8 +1066,8 @@ impl Form {
         let mut cell = self.cell(ui, x, size.x, size.y);
         let (rect, response) = cell.allocate_exact_size(size, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-        cell.painter()
-            .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+        // A label keeps its colour beside controls that are off.
+        controls::crisp(&cell).galley(rect.min, galley, colour);
         size.y
     }
 
@@ -1086,7 +1080,7 @@ impl Form {
 
 /// A label's width as AppKit's: its words and an inset each side.
 pub(super) fn label_width(ui: &Ui, text: &str) -> f32 {
-    controls::text_width(ui, text, controls::Size::Regular).ceil() + 2.0 * controls::LABEL_INSET
+    controls::text_width(ui, text, controls::Size::Regular).ceil()
 }
 
 /// A check box's width with its title.
@@ -1200,13 +1194,8 @@ pub(super) fn empty_over(
 
 /// The height of `text` wrapped at `width` in `font`, as [`Form::words`] lays it out.
 pub(super) fn text_height(ui: &Ui, text: &str, width: f32, font: egui::FontId) -> f32 {
-    let line = (font.size * 1.19).ceil();
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        font,
-        egui::Color32::WHITE,
-        width - 2.0 * controls::LABEL_INSET,
-    );
+    let line = controls::label_line(&font);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, egui::Color32::WHITE, width);
     if let Some(section) = job.sections.first_mut() {
         section.format.line_height = Some(line);
     }
