@@ -17,9 +17,9 @@
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use windows::Win32::Foundation::{E_FAIL, HMODULE};
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -130,18 +130,15 @@ pub fn given<T>(call: impl FnOnce(*mut Option<T>) -> HRESULT) -> Result<T, windo
 }
 
 impl Mf {
-    /// The file at `file` as Media Foundation reads it, opened by openLab (`stream`), at least
-    /// `keep` bytes long, where it reads zeros marked in `zeroed`.
+    /// `file` as Media Foundation reads it, opened by openLab (`stream`), at least `keep` bytes
+    /// long, where it reads zeros marked in `zeroed`.
     pub fn byte_stream(
         &self,
-        file: &str,
+        file: Arc<File>,
         keep: u64,
         zeroed: &Zeroed,
     ) -> windows::core::Result<IMFByteStream> {
-        let stream = stream::open(file, keep, zeroed.clone()).map_err(|e| {
-            let code = e.raw_os_error().and_then(|c| u32::try_from(c).ok());
-            windows::core::Error::from_hresult(code.map_or(E_FAIL, HRESULT::from_win32))
-        })?;
+        let stream = stream::open(file, keep, zeroed.clone());
         // SAFETY: a live stream, and a local out parameter alive for the call.
         given(|out| unsafe { (self.byte_stream)(stream.as_raw(), out) })
     }
@@ -156,21 +153,20 @@ impl Mf {
         given(|out| unsafe { (self.media_type)(out) })
     }
 
-    /// A reader of the movie at `file` (read as `keep` bytes long at least, zeros marked in
+    /// A reader of the movie `file` (read as `keep` bytes long at least, zeros marked in
     /// `zeroed`), its first video track alone selected, decoding to RGB; on the graphics card's
     /// decoder with `manager`.
     fn open(
         &self,
-        file: &str,
+        file: Arc<File>,
         keep: u64,
         zeroed: &Zeroed,
         manager: Option<&IMFDXGIDeviceManager>,
     ) -> windows::core::Result<IMFSourceReader> {
         // SAFETY: plain calls on live COM objects with attributes of the types their keys hold;
-        // the path and every out parameter are alive for their calls.
+        // every out parameter is alive for its call.
         unsafe {
-            // Opened as a stream, so no character of the path is taken for a URL's; what is in
-            // it is named, so no reader guesses by the file's ending.
+            // What is in it is named, so no reader guesses.
             let stream = self.byte_stream(file, keep, zeroed)?;
             if let Ok(attributes) = stream.cast::<IMFAttributes>() {
                 let _ = attributes.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"));
@@ -382,7 +378,8 @@ pub enum Sample {
 pub struct Movie {
     path: String,
     index: mov::Track,
-    file: RefCell<File>,
+    /// The file it was opened from, which every later reader reads too (`stream::again`).
+    file: Arc<File>,
     /// A HAP movie's flavour: its frames are read as stored and unwrapped here.
     hap: Option<Variant>,
     size: (u32, u32),
@@ -455,7 +452,7 @@ impl Movie {
     fn cut_at(&self) -> Option<f64> {
         let seen = self.cut.get();
         let zeroed = self.zeroed.from();
-        let len = (self.file.borrow().metadata().map(|m| m.len()))
+        let len = (self.file.metadata().map(|m| m.len()))
             .unwrap_or_else(|_| seen.map_or(u64::MAX, |((len, _), _)| len));
         if let Some((was, at)) = seen
             && was == (len, zeroed)
@@ -469,14 +466,15 @@ impl Movie {
 
     /// A movie Media Foundation decodes, by its index: its first frame is decoded here, on the
     /// graphics card's decoder if that can, else in software.
-    fn decoded(path: &str, index: mov::Track, file: File) -> Result<Self, String> {
+    fn decoded(path: &str, index: mov::Track, file: Arc<File>) -> Result<Self, String> {
         // Refused by its stated size before any frame is decoded and copied.
         picture_size(index.size.0 as usize, index.size.1 as usize)?;
         let mf = mf()?;
         let keep = kept(&index, file.metadata().map_or(0, |m| m.len()));
         let zeroed = Zeroed::default();
         let start = |manager: Option<&IMFDXGIDeviceManager>| {
-            let reader = (mf.open(path, keep, &zeroed, manager)).map_err(|e| {
+            let file = stream::again(path, &file);
+            let reader = (mf.open(file, keep, &zeroed, manager)).map_err(|e| {
                 format!(
                     "Windows has no decoder for it ({}): {}",
                     fourcc_text(index.code),
@@ -532,7 +530,7 @@ impl Movie {
             path: path.into(),
             shift: index.first.map_or(0.0, |first| first - time),
             index,
-            file: RefCell::new(file),
+            file,
             hap: None,
             size: picture_size(w as usize, h as usize)?,
             frame: frame_time(fps)?,
@@ -552,7 +550,7 @@ impl Movie {
             return Err("a HAP frame is damaged (it is larger than its picture allows)".into());
         }
         let mut bytes = vec![0; sample.len as usize];
-        let mut file = self.file.borrow_mut();
+        let mut file = &*self.file;
         file.seek(SeekFrom::Start(sample.offset))
             .and_then(|_| file.read_exact(&mut bytes))
             .map_err(|e| match e.kind() {
@@ -672,7 +670,7 @@ impl Source for Movie {
         let index = mov::read(&mut file, |_| true)
             .or_else(|_| mov::read(&mut file, |code| Variant::of_code(code).is_some()))?;
         let Some(variant) = hap_variant(index.code)? else {
-            return Self::decoded(path, index, file);
+            return Self::decoded(path, index, Arc::new(file));
         };
         Ok(Self {
             path: path.into(),
@@ -685,7 +683,7 @@ impl Source for Movie {
             keep: 0,
             zeroed: Zeroed::default(),
             cut: Cell::new(None),
-            file: RefCell::new(file),
+            file: Arc::new(file),
             index,
         })
     }
@@ -708,12 +706,14 @@ impl Source for Movie {
             None => {
                 let mf = mf()?;
                 let card = decoder(mf);
-                let (keep, zeroed) = (self.keep, &self.zeroed);
+                let open = |card: Option<&IMFDXGIDeviceManager>| {
+                    let file = stream::again(&self.path, &self.file);
+                    mf.open(file, self.keep, &self.zeroed, card)
+                };
                 let reader = card
                     .as_ref()
-                    .map(|card| mf.open(&self.path, keep, zeroed, Some(card)))
-                    .and_then(Result::ok)
-                    .map_or_else(|| mf.open(&self.path, keep, zeroed, None), Ok)
+                    .and_then(|card| open(Some(card)).ok())
+                    .map_or_else(|| open(None), Ok)
                     .map_err(|e| format!("the movie cannot be read ({e})"))?;
                 let layout = Layout::of(&reader).map_err(|e| e.to_string())?;
                 (reader, layout)
@@ -879,7 +879,7 @@ mod movie_tests {
             entry: Vec::new(),
             alone: Vec::new(),
         };
-        let file = File::open(&path).unwrap();
+        let file = Arc::new(File::open(&path).unwrap());
         let path = path.to_string_lossy();
         // A file Media Foundation cannot read gives a decoder error: the size must come first.
         let Err(e) = Movie::decoded(&path, index, file) else {
@@ -900,7 +900,11 @@ mod movie_tests {
     fn times_read(path: &str, decoded: bool) -> Result<Vec<f64>, String> {
         let mf = mf()?;
         let stream = mf
-            .byte_stream(path, 0, &Zeroed::default())
+            .byte_stream(
+                Arc::new(File::open(path).map_err(|e| e.to_string())?),
+                0,
+                &Zeroed::default(),
+            )
             .map_err(|e| e.to_string())?;
         let attributes = mf.attributes().map_err(|e| e.to_string())?;
         // SAFETY: plain calls on live COM objects with local out parameters.
@@ -1042,7 +1046,7 @@ mod movie_tests {
         let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         writer.set_len(first.offset).unwrap();
         drop(writer);
-        let Err(e) = Movie::decoded(&path, index, file) else {
+        let Err(e) = Movie::decoded(&path, index, Arc::new(file)) else {
             panic!("a movie with none of its first frame was opened")
         };
         assert_eq!(e, "the movie is cut short");
@@ -1075,7 +1079,8 @@ mod movie_tests {
         );
         let mut writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         writer.set_len(half).unwrap();
-        let stream = stream::open(&path, movie.keep, movie.zeroed.clone()).unwrap();
+        let file = Arc::new(File::open(&path).unwrap());
+        let stream = stream::open(file, movie.keep, movie.zeroed.clone());
         let (mut buffer, mut read) = ([1u8; 64], 0);
         // SAFETY: a live stream; the buffer, its length and the count are alive for each call.
         unsafe {
