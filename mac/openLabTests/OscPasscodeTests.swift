@@ -404,6 +404,25 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.invalid"), "the delete does not hide it")
     }
 
+    /// A refused code, then its row is deleted, here or by another client: the line about the code goes with it.
+    func testTheLineAboutARefusedCodeGoesWithItsRow() async throws {
+        let (rig, sc) = try await twoCodes()
+        for here in [true, false] {
+            let code = try XCTUnwrap(codes(rig).first)
+            try typeKeeping("88", in: sc.oscCodeFields[0])
+            sc.window?.makeFirstResponder(nil)
+            await sc.edits.answered()
+            XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.invalid"))
+            if here {
+                sc.oscDeleteButtons[0].performClick(nil)
+            } else {
+                guard case .success = await rig.store.send(command: .removeOscPasscode(code)) else { return XCTFail() }
+            }
+            await assertEventually("the row is gone") { !self.shown(sc).map(\.code).contains(code) }
+            await assertEventually("and the line about it") { sc.messageLabel.stringValue == "" }
+        }
+    }
+
     /// With the engine's answers held: a refused code, then another typed in the same row.
     func testACodeTypedAfterOneThatWillBeRefusedIsTaken() async throws {
         let (rig, sc) = try await twoCodes()
