@@ -143,17 +143,37 @@ impl Rig {
         self.answer(&call).unwrap();
     }
 
-    /// Waits for a request that the engine's document worker answers: on a stepped engine that is
-    /// taken in only as time is asked to move.
-    pub fn worked(&mut self, call: &Call) -> Answer {
-        for _ in 0..50 {
+    /// As [`Rig::until`], for what the engine's document worker does: a stepped engine takes that
+    /// in only as time is asked to move. A workspace's request has a connection of its own, so
+    /// advances on the app's can be answered before the engine has read it, however many: each
+    /// is asked only once no message has come for a wait.
+    pub fn until_worked(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let end = self.waited + WAITS;
+        let (mut came, mut idle) = (false, true);
+        loop {
             self.pump();
-            if let Some(answer) = call.take() {
-                return answer;
+            came = came || done(self);
+            if came && idle {
+                return;
             }
-            self.advance(0.0);
+            assert!(self.waited < end, "never came: {what}");
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
+                let call = self.client.app_request(Request::Advance { frames: 0 });
+                // Not answered in time, or refused: the engine is still at the one before.
+                idle = self.answer(&call).is_ok();
+            }
         }
-        panic!("no answer from the document worker");
+    }
+
+    /// The answer to a request that the engine's document worker answers.
+    pub fn worked(&mut self, call: &Call) -> Answer {
+        let mut answer = None;
+        self.until_worked("the document worker's answer", |_| {
+            answer = call.take();
+            answer.is_some()
+        });
+        answer.unwrap()
     }
 
     /// Opens an untitled workspace and waits for its window's state.
@@ -168,6 +188,8 @@ impl Rig {
         let before = self.client.docs().len();
         self.until("the workspace", |r| {
             r.client.docs().len() == r.client_listed().max(before).max(1)
+                // Its state comes just before its connection counts as up.
+                && r.client.docs().iter().all(|d| r.client.is_bound(d.key))
         });
         self.client.docs().last().unwrap().key
     }
