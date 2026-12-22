@@ -72,6 +72,10 @@ impl Size {
             Self::Mini => 18.0,
         }
     }
+    /// A tick's or radio button's height with its title.
+    pub fn check(self) -> f32 {
+        self.mark().max(self.line())
+    }
     /// A check box or radio button's side.
     fn mark(self) -> f32 {
         match self {

@@ -597,7 +597,7 @@ fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {
     let fade = cue(&s).id;
     press(&mut s, Role::Tab, "Levels");
     press(&mut s, Role::Button, strings::LEVEL_FROM_TARGET);
-    for (tab, on) in [("Levels", true), ("Audio FX", false)] {
+    for (tab, on) in [("Levels", true), ("Curve", false), ("Audio FX", true)] {
         press(&mut s, Role::Tab, tab);
         press(&mut s, Role::Button, strings::PREVIEW);
         s.settle();
@@ -606,6 +606,61 @@ fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {
         assert_eq!(s.store().document.live_fade_preview, on, "{tab}");
     }
     s.menu(strings::menu::TOOLS, strings::menu::LIVE_FADE_PREVIEW);
+    assert!(!s.store().document.live_fade_preview);
+}
+
+/// With the inspector dragged to its least, the Curve tab's left column scrolls to its last control,
+/// the Preview button.
+#[test]
+fn a_fades_curve_column_scrolls_to_preview_in_the_least_inspector() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, "Curve shape", "Custom");
+    let top = widget(&s, Role::Tab, "Curve").top();
+    // With room for the whole column, its foot is the graphs'.
+    let graph = s.h.get_by_label(strings::CURVE_RISING).rect();
+    let preview = widget(&s, Role::Button, strings::PREVIEW);
+    assert!(
+        (preview.bottom() - graph.bottom()).abs() < 0.1,
+        "{preview:?} beside {graph:?}"
+    );
+    let x = s.h.ctx.content_rect().center().x;
+    // The divider is just over the strip of tabs.
+    let edge = s.h.ctx.content_rect().height() - 36.0 - openlab_app::ui::window::INSPECTOR_HEIGHT;
+    assert!(edge < top);
+    s.drag(egui::pos2(x, edge), egui::pos2(x, edge + 300.0));
+    let foot = s.h.ctx.content_rect().height() - 36.0;
+    let button = |s: &Screen| widget(s, Role::Button, strings::PREVIEW);
+    assert!(
+        button(&s).bottom() > foot,
+        "{:?} is past {foot}",
+        button(&s)
+    );
+    let over = widget(&s, Role::ComboBox, "Curve shape").center();
+    s.h.event(egui::Event::PointerMoved(over));
+    // The wheel lifted, as a trackpad's: the column takes clicks again once it is still.
+    for (dy, phase) in [
+        (-200.0, egui::TouchPhase::Move),
+        (0.0, egui::TouchPhase::End),
+    ] {
+        s.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: PLAIN,
+        });
+        for _ in 0..20 {
+            s.frame();
+        }
+    }
+    assert!(
+        button(&s).bottom() <= foot,
+        "{:?} is past {foot}",
+        button(&s)
+    );
+    s.click_at(button(&s).center(), PLAIN);
+    s.settle();
     assert!(s.store().document.live_fade_preview);
 }
 
