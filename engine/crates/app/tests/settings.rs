@@ -665,10 +665,292 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     let stage = s.store().workspace().stages[0].name.clone();
     let gap = s.at(&words::monitor_of(&stage)).left() - s.at(&words::edit_named(&stage)).right();
     assert!(gap >= 4.0, "{gap} between Edit and Monitor");
-    go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
+
+    // An empty stage opens in the stage editor, which holds its size and layer.
+    let stages = s.store().workspace().stages.len();
+    // The pull-down names its key, and Ctrl+N on the page opens it: no new workspace.
+    let add = s.h.get_by_role_and_label(Role::ComboBox, words::NEW_STAGE);
+    let title = add.accesskit_node().value().map(|v| v.to_string());
+    assert_eq!(title.as_deref(), Some(words::NEW_STAGE_KEY));
+    s.key(CTRL, Key::N);
+    assert_eq!(s.h.state().windows().len(), 1);
+    s.click(words::ADD_EMPTY_STAGE);
+    s.until("the stage", |s| {
+        s.store().workspace().stages.len() == stages + 1
+    });
     s.settle();
+    let name = s.store().workspace().stages[stages].name.clone();
+    assert!(s.shows(&words::stage_editor_title(&name)));
+    let layer = |s: &Screen| shown_in(s, words::COL_LAYER);
+    typed(&mut s, words::COL_LAYER, "3");
+    assert_eq!(s.store().workspace().stages[stages].layer, 3);
+    typed(&mut s, words::COL_LAYER, words::LAYER_TOP);
+    assert_eq!(s.store().workspace().stages[stages].layer, 1000);
+    assert_eq!(layer(&s), words::LAYER_TOP);
+    typed(&mut s, words::COL_LAYER, "2000");
+    assert!(s.shows(words::BAD_LAYER));
+    assert_eq!(layer(&s), words::LAYER_TOP);
+
+    // A region on the route: it fills the stage and is chosen, and what was said is gone.
+    let stage = |s: &Screen| s.store().workspace().stages[stages].clone();
+    let route = s.store().workspace().routes[0].clone();
+    let title = s.store().route_title(&route);
+    s.click(words::NEW_REGION);
+    s.settle();
+    s.click(&words::new_region_on(&title));
+    s.settle();
+    assert!(!s.shows(words::BAD_LAYER));
+    let new = |s: &Screen| stage(s).regions.last().unwrap().clone();
+    assert_eq!((new(&s).route, new(&s).width), (Some(route.id), 1920));
+    // Its size typed keeps its lower left corner.
+    typed(&mut s, words::REGION_HEIGHT, "540");
+    typed(&mut s, words::REGION_WIDTH, "960");
+    let at = |r: openlab_core::Region| (r.x, r.y, r.width, r.height);
+    assert_eq!(at(new(&s)), (0, 540, 960, 540));
+    assert_eq!(shown_in(&s, words::LOWER_LEFT_X), "-960");
+    typed(&mut s, words::LOWER_LEFT_X, "0");
+    assert_eq!(at(new(&s)), (960, 540, 960, 540));
+    typed(&mut s, words::REGION_WIDTH, "961");
+    assert!(s.shows(&words::outside_stage(1920, 1080)));
+    assert_eq!(shown_in(&s, words::REGION_WIDTH), "960");
+
+    // A blend width typed, then the automatic blend ticked: the click ends the typing and is
+    // an edit of its own.
+    s.click(words::BLEND_AUTO);
+    s.settle();
+    assert!(!new(&s).blend.auto);
+    let left = words::BLEND_SIDES[1];
+    let field = s.h.get_by_role_and_label(Role::TextInput, left).rect();
+    s.click_at(field.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("10");
+    s.click(words::BLEND_AUTO);
+    s.settle();
+    assert!(new(&s).blend.auto);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!((new(&s).blend.auto, new(&s).blend.left), (false, 10));
+
+    // Esc drops what was typed; closing the window keeps it.
+    let field = s.at(words::REGION_WIDTH);
+    s.click_at(field.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("100");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(new(&s).width, 960);
+    s.click_at(field.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("200");
+    close_front(&mut s, &words::stage_editor_title(&name));
+    s.settle();
+    assert_eq!(new(&s).width, 200);
+    assert!(!s.shows(&words::stage_editor_title(&name)));
+}
+
+/// Opens the pop-up of this name, where its label has the same words.
+fn combo(s: &mut Screen, name: &str) {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, name).rect();
+    s.click_at(at.center(), NONE);
+}
+
+/// What a field shows.
+fn shown_in(s: &Screen, name: &str) -> String {
+    let field = s.h.get_by_role_and_label(Role::TextInput, name);
+    field.accesskit_node().value().unwrap_or_default()
+}
+
+/// Closes a window by its title bar's button.
+fn close_front(s: &mut Screen, title: &str) {
+    let bar = s.at(title);
+    let close =
+        s.h.query_all_by_label("Close window")
+            .map(|n| n.rect())
+            .min_by(|a, b| {
+                let away = |r: &egui::Rect| (r.center().y - bar.center().y).abs();
+                away(a).total_cmp(&away(b))
+            })
+            .unwrap();
+    s.click_at(close.center(), NONE);
+}
+
+/// Opens the first stage's editor from the Video page.
+fn stage_editor() -> Screen {
+    let mut s = settings(words::PAGE_VIDEO);
+    let stage = s.store().workspace().stages[0].name.clone();
+    s.click(&words::edit_named(&stage));
+    s.settle();
+    s
+}
+
+/// A point of a canvas drawn `size` pixels large, `margin` in from its room, as a fraction of it.
+fn canvas_point(
+    s: &Screen,
+    name: &str,
+    size: (f32, f32),
+    margin: f32,
+    at: (f32, f32),
+) -> egui::Pos2 {
+    let room = s.at(name).shrink(margin);
+    let scale = (room.width() / size.0).min(room.height() / size.1);
+    let size = egui::vec2(size.0, size.1) * scale;
+    room.center() - size / 2.0 + size * egui::vec2(at.0, at.1)
+}
+
+#[test]
+fn a_region_is_dragged_sized_and_drawn_on_the_stages_canvas() {
+    let mut s = stage_editor();
+    let regions = |s: &Screen| s.store().workspace().stages[0].regions.clone();
+    let at = |r: &openlab_core::Region| (r.x, r.y, r.width, r.height);
+    let on =
+        |s: &Screen, x: f32, y: f32| canvas_point(s, words::CANVAS, (1920.0, 1080.0), 12.0, (x, y));
+    assert_eq!(at(&regions(&s)[0]), (0, 0, 1920, 1080));
+    // Its right side dragged to the middle, where it snaps.
+    let (from, to) = (on(&s, 1.0, 0.7), on(&s, 0.505, 0.7));
+    s.drag(from, to);
+    s.settle();
+    assert_eq!(at(&regions(&s)[0]), (0, 0, 960, 1080));
+    // The whole drag is one undo step.
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(at(&regions(&s)[0]), (0, 0, 1920, 1080));
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    // Moved by its inside, held on the stage; then by the arrows, which are the canvas's now.
+    let (from, to) = (on(&s, 0.25, 0.7), on(&s, 0.9, 0.9));
+    s.drag(from, to);
+    s.settle();
+    assert_eq!(at(&regions(&s)[0]), (960, 0, 960, 1080));
+    s.key(NONE, Key::ArrowLeft);
+    s.key(Modifiers::SHIFT, Key::ArrowLeft);
+    s.settle();
+    assert_eq!(regions(&s)[0].x, 949);
+    // One drawn in Draw mode, on no route and chosen.
+    s.click(words::MODE_DRAW);
+    s.settle();
+    let (from, to) = (on(&s, 0.0, 0.0), on(&s, 0.25, 0.5));
+    s.drag(from, to);
+    s.settle();
+    let drawn = regions(&s)[1].clone();
+    assert_eq!(drawn.route, None);
+    let near = |a: u32, b: u32| a.abs_diff(b) <= 3;
+    assert!(
+        near(drawn.width, 480) && near(drawn.height, 540),
+        "{drawn:?}"
+    );
+    assert_eq!(shown_in(&s, words::REGION_WIDTH), drawn.width.to_string());
+}
+
+/// A corner dragged on the Warping tab warps the region in one undo step, and takes the points
+/// linked to it along; the resets put it back.
+#[test]
+fn a_regions_corner_is_dragged_with_the_points_linked_to_it() {
+    let mut s = stage_editor();
+    let (stage, first) = {
+        let stage = &s.store().workspace().stages[0];
+        (stage.id, stage.regions[0].clone())
+    };
+    // A second region on the same route, filling it as every region does.
+    let mut second = first.clone();
+    second.id = openlab_core::RegionId(uuid::Uuid::from_u128(77));
+    s.edit(Command::AddRegion {
+        stage,
+        index: 1,
+        region: second,
+    });
+    s.click(words::TAB_WARPING);
+    s.settle();
+    let warp = |s: &Screen, i: usize| s.store().workspace().stages[0].regions[i].warp.clone();
+    let on = |s: &Screen, x: f32, y: f32| {
+        canvas_point(s, words::WARP_CANVAS, (1920.0, 1080.0), 16.0, (x, y))
+    };
+    s.click(words::WARP_LINKS);
+    s.settle();
+    s.click(words::WARP_LINK);
+    s.settle();
+    assert_eq!(warp(&s, 1).unwrap().linked.len(), 4);
+    let (from, to) = (on(&s, 0.0, 0.0), on(&s, 0.25, 0.25));
+    s.drag(from, to);
+    s.settle();
+    for i in 0..2 {
+        assert_eq!(warp(&s, i).unwrap().points[0], [250_000, 250_000]);
+    }
+    assert_eq!(shown_in(&s, words::WARP_POINT_X), "-480");
+    s.key(CTRL, Key::Z);
+    s.settle();
+    for i in 0..2 {
+        assert_eq!(warp(&s, i).unwrap().points[0], [0, 0]);
+    }
+    // The point chosen by the drag, moved by an arrow and then by typing.
+    s.click_at(on(&s, 0.0, 0.0), NONE);
+    s.key(Modifiers::SHIFT, Key::ArrowDown);
+    s.settle();
+    assert_eq!(shown_in(&s, words::WARP_POINT_Y), "530");
+    typed(&mut s, words::WARP_POINT_Y, "270");
+    assert_eq!(warp(&s, 1).unwrap().points[0], [0, 250_000]);
+    // Two cells across, then one filling the route again.
+    s.click(&format!("{} +", words::MESH_ACROSS_STEPPER));
+    s.settle();
+    assert_eq!(warp(&s, 0).unwrap().columns, 2);
+    s.click(words::WARP_WHOLE_ROUTE);
+    s.settle();
+    assert!(warp(&s, 0).is_none());
+}
+
+#[test]
+fn a_stages_size_is_changed_in_its_dialog() {
+    let mut s = stage_editor();
+    let stage = |s: &Screen| s.store().workspace().stages[0].clone();
+    let typed_in = |s: &mut Screen, name: &str, text: &str| {
+        let field = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(field.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text(text);
+    };
+    s.click(words::RESIZE);
+    s.settle();
+    // The width typed takes the height along; what cannot be is said as it is typed.
+    typed_in(&mut s, words::WIDTH_PIXELS, "960");
+    assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "540");
+    typed_in(&mut s, words::HEIGHT_PIXELS, "0");
+    let refused = words::bad_stage_size(openlab_core::MAX_STAGE_PIXELS);
+    assert!(s.shows(&refused));
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(
+        s.shows(words::RESIZE_TITLE),
+        "it stays with a size that cannot be"
+    );
+    typed_in(&mut s, words::HEIGHT_PIXELS, "540");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(!s.shows(words::RESIZE_TITLE));
+    let region = stage(&s).regions[0].clone();
+    assert_eq!((stage(&s).width, stage(&s).height), (960, 540));
+    assert_eq!((region.width, region.height), (960, 540));
+
+    // Wider, its regions keeping their size at the right.
+    s.click(words::RESIZE);
+    s.settle();
+    s.click(words::KEEP_SHAPE);
+    typed_in(&mut s, words::WIDTH_PIXELS, "1200");
+    combo(&mut s, words::RESIZE_REGIONS);
+    s.settle();
+    s.click(words::RESIZE_CROP);
+    s.settle();
+    s.click(&words::anchor(1, 2));
+    s.click(openlab_app::strings::OK);
+    s.settle();
+    let region = stage(&s).regions[0].clone();
+    assert_eq!((stage(&s).width, stage(&s).height), (1200, 540));
+    assert_eq!((region.x, region.width), (240, 960));
+}
+
+/// Edit on a route opens its dialog: nothing changes before OK, which is one undo step.
+#[test]
+fn a_route_is_edited_in_its_dialog() {
+    let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
     let routes = s.store().workspace().routes.len();
-    // A route on no display, its size set under its row once Edit is on.
     s.click(words::NEW_ROUTE);
     s.settle();
     s.click(words::ADD_ROUTE_NONE);
@@ -681,67 +963,76 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
         display.accesskit_node().value().as_deref(),
         Some(words::NO_DISPLAY)
     );
-    let route = s.store().workspace().routes[routes].name.clone();
-    s.click(&words::edit_named(&route));
+    let route = |s: &Screen| s.store().workspace().routes[routes].clone();
+    let before = route(&s);
+    let field = |s: &mut Screen, name: &str, text: &str| {
+        let field = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(field.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text(text);
+    };
+    s.click(&words::edit_named(&before.name));
     s.settle();
-    typed(&mut s, &words::row_field(words::COL_WIDTH, routes), "1280");
-    assert_eq!(s.store().workspace().routes[routes].width, 1280);
-    assert!(s.shows(&words::pixel_size(1280, 1080)));
+    field(&mut s, words::WIDTH_PIXELS, "1280");
+    s.click(words::CANCEL);
+    s.settle();
+    assert_eq!(route(&s), before);
 
-    // An empty stage opens in the stage editor, which holds its size and layer.
+    s.click(&words::edit_named(&before.name));
+    s.settle();
+    field(&mut s, words::WIDTH_PIXELS, "0");
+    s.click(openlab_app::strings::OK);
+    s.settle();
+    assert!(s.shows(&words::bad_route_size(openlab_core::MAX_ROUTE_PIXELS)));
+    field(&mut s, words::WIDTH_PIXELS, "1280");
+    // A quarter turn takes the size with it.
+    combo(&mut s, words::ROTATION_LABEL);
+    s.settle();
+    s.click(&words::degrees(90));
+    s.settle();
+    s.click(words::REAR);
+    s.click(openlab_app::strings::OK);
+    s.until("the dialog closed", |s| !s.shows(words::ROUTE_TITLE));
+    let now = route(&s);
+    assert_eq!((now.width, now.height, now.rotation), (1080, 1280, 90));
+    assert!(now.rear_projection);
+    assert!(s.shows(&words::pixel_size(1080, 1280)));
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(route(&s), before);
+}
+
+/// A stage cues are on asks before it goes, naming them; Return and Cancel keep it.
+#[test]
+fn a_stage_with_cues_on_it_asks_before_it_is_deleted() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, strings::kind("text"));
+    s.settle();
+    s.key(CTRL, Key::Comma);
     go_to(&mut s, words::PAGE_VIDEO);
     s.settle();
-    let stages = s.store().workspace().stages.len();
-    // The pull-down names its key, and Ctrl+N on the page opens it: no new workspace.
-    let add = s.h.get_by_role_and_label(Role::ComboBox, words::NEW_STAGE);
-    let title = add.accesskit_node().value().map(|v| v.to_string());
-    assert_eq!(title.as_deref(), Some(words::NEW_STAGE_KEY));
-    s.key(CTRL, Key::N);
-    assert_eq!(s.h.state().windows().len(), 1);
-    s.click(words::ADD_EMPTY_STAGE);
-    s.until("the stage", |s| {
-        s.store().workspace().stages.len() == stages + 1
-    });
-    let name = s.store().workspace().stages[stages].name.clone();
-    assert!(s.shows(&words::pixel_size(1920, 1080)));
-    typed(&mut s, &words::stage_field(words::COL_LAYER), "3");
-    assert_eq!(s.store().workspace().stages[stages].layer, 3);
-    assert!(s.shows(&words::stage_editor_title(&name)));
-    let stage = |s: &Screen| s.store().workspace().stages[stages].clone();
-    let regions = stage(&s).regions.len();
-    s.click(words::NEW_REGION);
+    let stage = s.store().workspace().stages[0].name.clone();
+    let title = words::delete_stage_title(&stage);
+    s.click(&words::remove_named(&stage));
     s.settle();
-    assert_eq!(stage(&s).regions.len(), regions + 1);
-    let route = s.store().workspace().routes[0].id;
-    let new = |s: &Screen| stage(s).regions.last().unwrap().clone();
-    assert_eq!(new(&s).route, Some(route));
-    typed(&mut s, &words::region_field(words::COL_WIDTH), "960");
-    assert_eq!(new(&s).width, 960);
-
-    // A blend width typed, then the automatic blend ticked: the click ends the typing in the same
-    // frame and both edits hold.
-    s.click(words::BLEND_AUTO);
+    assert!(s.shows(&title));
+    let cue = s.store().workspace().cues().next().unwrap().clone();
+    assert!(!cue.number.as_deref().unwrap_or_default().is_empty());
+    let named = strings::problems::cue_label(cue.number.as_deref(), None, strings::kind("text"));
+    assert!(s.shows(&words::delete_stage_text(&[named])));
+    s.key(NONE, Key::Enter);
     s.settle();
-    assert!(!new(&s).blend.auto);
-    let left = words::blend_field(words::LEFT);
-    let at = s.h.get_by_role_and_label(Role::TextInput, &left).rect();
-    s.click_at(at.center(), NONE);
-    s.key_down(CTRL, Key::A, false);
-    s.type_text("10");
-    s.click(words::BLEND_AUTO);
+    assert_eq!(s.store().workspace().stages.len(), 1);
+    assert!(s.shows(&title) && s.window().settings_open);
+    s.click(strings::CANCEL);
     s.settle();
-    assert_eq!((new(&s).blend.auto, new(&s).blend.left), (true, 10));
-
-    // Moving a corner warps the region; a value off the output is refused; Flatten undoes it.
-    assert!(new(&s).warp.is_none());
-    typed(&mut s, &words::node_axis(1, 0, 0), "90");
-    let warp = new(&s).warp.clone().unwrap();
-    assert_eq!(warp.points[3][0], 900_000);
-    typed(&mut s, &words::node_axis(1, 0, 0), "150");
-    assert_eq!(new(&s).warp.clone().unwrap().points[3][0], 900_000);
-    s.click(words::WARP_RESET);
+    assert!(!s.shows(&title));
+    assert_eq!(s.store().workspace().stages.len(), 1);
+    s.click(&words::remove_named(&stage));
     s.settle();
-    assert!(new(&s).warp.is_none());
+    s.click(strings::action(Action::Delete));
+    s.settle();
+    assert!(s.store().workspace().stages.is_empty());
 }
 
 #[test]

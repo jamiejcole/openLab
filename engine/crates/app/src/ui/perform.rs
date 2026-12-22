@@ -64,6 +64,11 @@ impl App {
                     let call = self.client.edit_settings(key, command, None);
                     self.hold(key, held, call);
                 }
+                Do::SettingsThen(command, coalesce, then) => {
+                    self.forget_refusals(key, refused);
+                    let call = self.client.settings_call(key, command, coalesce);
+                    self.then(call, move |app, answer| then(app, key, answer));
+                }
                 Do::Transport(actions) => self.client.transport_all(key, actions),
                 Do::Choose => self.choose(key),
                 Do::ChooseIn(id) => {
@@ -787,6 +792,7 @@ impl App {
             Action::Undo | Action::Redo => {
                 if let Some(window) = self.window_mut(key) {
                     window.sent.clear();
+                    window.settings.undone();
                 }
                 if action == Action::Undo {
                     self.client.undo(key);
@@ -1070,7 +1076,8 @@ impl App {
         // The sheet stays up after what it was asked for (Save Notes).
         let mut stay = false;
         match &question.kind {
-            Kind::Problem { .. } => {}
+            // The stage's is asked, and answered, over the settings window.
+            Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }

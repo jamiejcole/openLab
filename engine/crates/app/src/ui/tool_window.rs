@@ -29,6 +29,9 @@ pub enum Tool {
     Settings,
     PatchEditor,
     StageEditor,
+    /// The dialogs over the settings window and a stage editor.
+    RouteEditor,
+    ResizeStage,
     SettingsImport,
     Status,
     Preferences,
@@ -77,7 +80,11 @@ impl Tool {
         match self {
             Self::Settings => Spec::sized(900.0, 710.0, 808.0, 710.0),
             Self::PatchEditor => Spec::sized(640.0, 540.0, 520.0, 460.0),
-            Self::StageEditor => Spec::sized(900.0, 700.0, 700.0, 480.0),
+            // The macOS window asks for less, but its contents hold it to this.
+            Self::StageEditor => Spec::sized(900.0, 700.0, 712.0, 500.0),
+            // As high as their contents, which each gives.
+            Self::RouteEditor => Spec::fixed(520.0, 317.0),
+            Self::ResizeStage => Spec::fixed(340.0, 350.0),
             Self::SettingsImport => Spec::fixed(420.0, 360.0),
             Self::Status => Spec::sized(820.0, 480.0, 520.0, 300.0),
             // The macOS window grows from 500 by 330 until its General form fits.
@@ -150,6 +157,14 @@ impl Frames {
         };
         self.open.insert(which, (place, pass));
         place
+    }
+
+    /// Where `which` opens if it is not open: a dialog is put over its window each time.
+    fn opens_at(&mut self, which: Which, pass: u64, place: Place) {
+        let open = self.open.get(&which);
+        if !open.is_some_and(|(_, last)| last.saturating_add(1) >= pass) {
+            self.seen.insert(which, place);
+        }
     }
 
     fn closed(&mut self, which: Which) {
@@ -227,9 +242,15 @@ pub fn show_in<R>(
     let (owner_rect, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
     let pass = ctx.cumulative_pass_nr();
     let place = frames.place(which, pass, || first_place(spec, owner_rect, monitor));
+    // One the operator cannot resize is as large as its contents need now.
+    let size = if spec.resizable {
+        place.size
+    } else {
+        spec.size
+    };
     let mut builder = ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size(place.size)
+        .with_inner_size(size)
         .with_min_inner_size(spec.least)
         .with_resizable(spec.resizable)
         .with_minimize_button(spec.resizable)
@@ -415,7 +436,9 @@ impl Front {
             },
             Tool::Inspector => Self::Inspector { typing },
             Tool::Settings => Self::Settings { typing },
-            Tool::PatchEditor | Tool::StageEditor => Self::Editor { typing },
+            Tool::PatchEditor | Tool::StageEditor | Tool::RouteEditor | Tool::ResizeStage => {
+                Self::Editor { typing }
+            }
             _ => Self::Keyless,
         }
     }
@@ -513,6 +536,50 @@ pub fn show<R>(
     open: &mut bool,
     add: impl FnOnce(&mut Ui, &mut View<'_>) -> R,
 ) -> Option<R> {
+    show_as(ctx, view, which, which.tool.spec(), title, open, add)
+}
+
+/// [`show`] for a dialog, as large as its contents need: centred over the window `over`, this far
+/// under its top, each time it opens.
+#[allow(clippy::too_many_arguments)]
+pub fn show_over<R>(
+    ctx: &Context,
+    view: &mut View<'_>,
+    which: Which,
+    size: Vec2,
+    (over, drop): (Which, f32),
+    title: &str,
+    open: &mut bool,
+    add: impl FnOnce(&mut Ui, &mut View<'_>) -> R,
+) -> Option<R> {
+    if let Some(Place {
+        corner: Some(corner),
+        size: over,
+    }) = view.win.tools.seen(over)
+    {
+        let x = corner.x + (over.x - size.x) / 2.0;
+        let corner = Some(pos2(x.round(), corner.y + drop));
+        let place = Place { corner, size };
+        let pass = ctx.cumulative_pass_nr();
+        view.win.tools.opens_at(which, pass, place);
+    }
+    let spec = Spec {
+        size,
+        least: size,
+        resizable: false,
+    };
+    show_as(ctx, view, which, spec, title, open, add)
+}
+
+fn show_as<R>(
+    ctx: &Context,
+    view: &mut View<'_>,
+    which: Which,
+    spec: Spec,
+    title: &str,
+    open: &mut bool,
+    add: impl FnOnce(&mut Ui, &mut View<'_>) -> R,
+) -> Option<R> {
     let mut frames = std::mem::take(&mut view.win.tools);
     let owner = view.win.key.0;
     let room = view.win.below_go;
@@ -522,7 +589,11 @@ pub fn show<R>(
     // hotkeys only: GO and the transport keys do nothing there.
     let hotkeys_only = matches!(
         which.tool,
-        Tool::Settings | Tool::PatchEditor | Tool::StageEditor
+        Tool::Settings
+            | Tool::PatchEditor
+            | Tool::StageEditor
+            | Tool::RouteEditor
+            | Tool::ResizeStage
     );
     let capturing = which.tool == Tool::Settings && view.win.settings.capture.is_some();
     let shown = show_in(
@@ -530,7 +601,7 @@ pub fn show<R>(
         &mut frames,
         owner,
         which,
-        which.tool.spec(),
+        spec,
         title,
         room,
         open,
@@ -594,18 +665,34 @@ fn inside<R>(
     } else {
         spec.size
     };
+    // The size egui gives a window has its title bar in it: one that cannot be resized is that
+    // much higher, for its inside to have all it asks for.
+    let id = egui::Id::unique(("tool window", owner, which));
+    let bar = id.with("bar");
+    let bar_height: f32 = ctx.data(|d| d.get_temp(bar)).unwrap_or_default();
     let mut window = egui::Window::new(title)
-        .id(egui::Id::unique(("tool window", owner, which)))
+        .id(id)
         .open(open)
         .collapsible(false)
-        .resizable(spec.resizable)
         .default_size(size);
+    window = if spec.resizable {
+        window.resizable(true)
+    } else {
+        window.fixed_size(size + egui::vec2(0.0, bar_height))
+    };
     if room.is_positive() {
         window = window
             .default_pos(room.min + (room.size() - size).max(Vec2::ZERO) / 2.0)
             .constrain_to(room);
     }
-    window.show(ctx, add).and_then(|r| r.inner)
+    let shown = window.show(ctx, |ui| {
+        let top = ui.max_rect().top() - ui.style().spacing.window_margin.topf();
+        (top, add(ui))
+    })?;
+    let (top, inner) = shown.inner?;
+    let height = (top - shown.response.rect.top()).max(0.0);
+    ctx.data_mut(|d| d.insert_temp(bar, height));
+    Some(inner)
 }
 
 #[cfg(test)]

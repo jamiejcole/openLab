@@ -409,11 +409,6 @@ pub const STAGE_SHOWN_NOWHERE: &str =
 pub const ROUTE_DISPLAY_MISSING: &str =
     "Its display is not connected: this output is not shown until it is.";
 
-/// A field of the stage editor's stage settings.
-pub fn stage_field(column: &str) -> String {
-    format!("Stage {column}")
-}
-
 pub fn route_failed(reason: &str) -> String {
     format!("Cannot be shown: {reason}")
 }
@@ -499,14 +494,13 @@ pub const NEW_ROUTE_KEY: &str = "Add Output Route  Ctrl+N";
 pub const COL_LAYER: &str = "Layer";
 pub const KEEP_BLACK: &str = "Black between cues";
 pub const MONITOR: &str = "Monitor";
-pub const REAR: &str = "Rear";
 pub const COL_DISPLAY: &str = "Display";
 pub const NO_DISPLAY: &str = "No display";
 
 pub fn scaling(scaling: RouteScaling) -> &'static str {
     match scaling {
         RouteScaling::Fill => "Fill",
-        RouteScaling::Fit => "Fit inside",
+        RouteScaling::Fit => "Fit",
         RouteScaling::Stretch => "Stretch",
         RouteScaling::Centre => "Centre",
     }
@@ -516,7 +510,7 @@ pub fn warp_kind(kind: WarpKind) -> &'static str {
     match kind {
         WarpKind::Perspective => "Perspective",
         WarpKind::Linear => "Linear",
-        WarpKind::Bezier => "Curved",
+        WarpKind::Bezier => "B\u{e9}zier",
         WarpKind::Unknown => "Unknown",
     }
 }
@@ -530,52 +524,273 @@ pub fn display(name: &str, width: u32, height: u32) -> String {
 pub fn stage_editor_title(stage: &str) -> String {
     format!("Stage: {stage}")
 }
-pub const REGIONS: &str = "Regions";
+pub const STAGE_NAME_LABEL: &str = "Name:";
+pub const LAYER_LABEL: &str = "Layer:";
+pub const LAYER_TIP: &str = "Stages on one display are drawn higher layer on top: 0 to 1000";
+/// The words that stand for the top layer and the bottom one.
+pub const LAYER_TOP: &str = "front";
+pub const LAYER_BOTTOM: &str = "back";
+pub const KEEP_BLACK_TIP: &str =
+    "Keep the stage black between cues once a picture has played on it, until a panic";
+pub const SIZE_LABEL: &str = "Size:";
+pub const RESIZE: &str = "Change Size\u{2026}";
+pub const RESIZE_TIP: &str =
+    "Change the stage\u{2019}s size in pixels, and choose what happens to its regions";
+pub const MASK_LABEL: &str = "Mask:";
+pub const MASK_CHOOSE: &str = "Choose Mask\u{2026}";
+pub const MASK_HINT: &str = "None: the whole stage shows.";
+pub const MASK_TIP: &str =
+    "Choose a still image: white shows the stage, black hides it, greys show part of it";
+pub const MASK_CLEAR: &str = "Remove the mask";
+pub const TAB_LAYOUT: &str = "Layout";
+pub const TAB_WARPING: &str = "Warping";
+pub const COL_REGION: &str = "Region";
+pub const COL_PREVIEW: &str = "Preview";
+pub const COL_ROUTE: &str = "Route";
+pub const COL_GRID: &str = "Grid";
 pub const NEW_REGION: &str = "New Region";
-pub const REMOVE_REGION: &str = "Remove Region";
-pub const SHOW_GRIDS: &str = "Show Grids";
-pub const HIDE_GRIDS: &str = "Hide Grids";
-pub const REGION_PLACE: &str = "Region";
-pub const COL_ROUTE: &str = "Output";
-pub const NO_ROUTE: &str = "No output";
-pub const REGION_X: &str = "Left";
-pub const REGION_Y: &str = "Top";
-pub const BLEND: &str = "Edge blend";
-pub const BLEND_AUTO: &str = "Blend where regions overlap";
-pub const LEFT: &str = "Left";
-pub const RIGHT: &str = "Right";
-pub const TOP: &str = "Top";
-pub const BOTTOM: &str = "Bottom";
-pub const WARP: &str = "Warp";
-pub const MESH_ACROSS: &str = "Mesh across";
+pub const NEW_REGION_NONE: &str = "With no output route";
+pub const NO_ROUTE: &str = "No output route";
+pub const NO_REGION: &str = "No region chosen";
+/// What an empty field of a region shows.
+pub const DASH: &str = "\u{2014}";
+pub const REGION_SIZE: &str = "Region size:";
+pub const REGION_WIDTH: &str = "Region width in pixels";
+pub const REGION_HEIGHT: &str = "Region height in pixels";
+pub const LOWER_LEFT: &str = "Lower left:";
+pub const LOWER_LEFT_X: &str = "Lower left corner, pixels right of the stage\u{2019}s centre";
+pub const LOWER_LEFT_Y: &str = "Lower left corner, pixels above the stage\u{2019}s centre";
+pub const UPPER_RIGHT: &str = "Upper right:";
+pub const ASPECT_LOCK: &str = "Keep the region\u{2019}s shape";
+pub const ASPECT_LOCK_TIP: &str = "When on, typing the width sets the height to keep the region\u{2019}s shape, and the other way round";
+pub const BLEND: &str = "Blend edges:";
+/// The four blend widths' fields, in the order the model holds them.
+pub const BLEND_SIDES: [&str; 4] = [
+    "Top blend width in pixels",
+    "Left blend width in pixels",
+    "Right blend width in pixels",
+    "Bottom blend width in pixels",
+];
+pub const BLEND_AUTO: &str = "Blend overlaps automatically";
+pub const BLEND_AUTO_TIP: &str =
+    "Each edge fades across where other regions on an output route overlap this one";
+pub const BLEND_GAMMA: &str = "Overlap blend gamma:";
+pub const BLEND_GAMMA_TIP: &str = "The curve of the fade where regions overlap: 1 is straight";
+pub const MODE_MOVE: &str = "Move";
+pub const MODE_DRAW: &str = "Draw";
+pub const CANVAS: &str = "Stage and its regions";
+pub const GUIDES_OF_STAGE: &str = "Guides on its output routes";
+pub const GUIDES_OF_STAGE_TIP: &str =
+    "Draw the guides of every output route this stage\u{2019}s regions are sent to";
+pub const SCALE: &str = "Canvas scale";
+pub const SCALE_FIT: &str = "Fit";
+pub const GRID_TIP: &str = "Draws a test grid over this region on the canvas and on its output";
+pub const GRID_SETTINGS: &str = "Grid Settings\u{2026}";
+pub const GRID_SHADE: &str = "Shade:";
+pub const GRID_DARK: &str = "Dark";
+pub const GRID_LIGHT: &str = "Light";
+pub const GRID_BLENDS: &str = "Blend edges while a grid shows";
+pub const GRID_BLENDS_TIP: &str =
+    "Off: while a grid of this stage shows, its regions are drawn with hard edges";
+pub const GRID_SHOW_ALL: &str = "Show Every Grid";
+pub const GRID_HIDE_ALL: &str = "Hide Every Grid";
+pub const GRID_SAVE: &str = "Save Grid Image\u{2026}";
+pub const GRID_TOO_BIG: &str = "This stage is too large to save its grid as one image.";
+pub const BAD_STAGE_NAME: &str = "A stage needs a name.";
+pub const BAD_LAYER: &str = "A layer is a whole number from 0 to 1000.";
+pub const BAD_NUMBER: &str = "Type a number of pixels.";
+pub const STAGE_GONE: &str = "That stage is no longer in the workspace.";
+
+pub fn region(letter: &str) -> String {
+    format!("Region {letter}")
+}
+
+pub fn region_place(letter: &str) -> String {
+    format!("Where region {letter} is on the stage")
+}
+
+pub fn region_route(letter: &str) -> String {
+    format!("Region {letter}, output route")
+}
+
+pub fn region_grid(letter: &str) -> String {
+    format!("Show the grid of region {letter}")
+}
+
+pub fn remove_region(letter: &str) -> String {
+    format!("Remove region {letter}")
+}
+
+/// A region's name on the canvas, with the output route it goes to.
+pub fn region_on(letter: &str, route: &str) -> String {
+    format!("{letter} \u{2192} {route}")
+}
+
+/// A new region's choice: on the output route of this title.
+pub fn new_region_on(route: &str) -> String {
+    format!("On {route}")
+}
+
+/// An output route where one is chosen: its name, then its display and its turn.
+pub fn route_title(name: &str, parts: &[String]) -> String {
+    format!("{name} ({})", parts.join(", "))
+}
+/// In [`route_title`]'s brackets for a route with no display here.
+pub const ROUTE_NO_DISPLAY: &str = "no display";
+
+pub fn degrees(rotation: u16) -> String {
+    format!("{rotation}\u{b0}")
+}
+
+pub fn percent(scale: u16) -> String {
+    format!("{scale}%")
+}
+
+pub fn grid_settings_for(stage: &str) -> String {
+    format!("Grid settings for {stage}")
+}
+
+/// The name a stage's grid image is first given.
+pub fn grid_file(stage: &str) -> String {
+    format!("{stage} grid.png")
+}
+
+pub fn grid_not_saved(why: &str) -> String {
+    format!("The grid image could not be saved: {why}")
+}
+
+pub fn mask_problem(name: &str, why: &str) -> String {
+    format!("{name}: {why}")
+}
+
+pub fn too_many_regions(most: usize) -> String {
+    format!("A stage has at most {most} regions, so no more can be drawn.")
+}
+
+pub fn outside_stage(width: u32, height: u32) -> String {
+    format!("A region must lie wholly inside its stage ({width} \u{d7} {height}).")
+}
+
+pub fn bad_blend(most: u32) -> String {
+    format!("A blend width is a whole number of pixels from 0 to {most}.")
+}
+
+pub fn bad_gamma(least: f64, most: f64) -> String {
+    format!("Blend gamma is a number from {least} to {most}.")
+}
+
+// Its Warping tab
+pub const WARP_MIDDLE: &str = "Middle:";
+pub const WARP_MIDDLE_X: &str = "Region\u{2019}s middle, pixels right of the route\u{2019}s centre";
+pub const WARP_MIDDLE_Y: &str = "Region\u{2019}s middle, pixels above the route\u{2019}s centre";
+pub const WARP_POINT: &str = "Point:";
+pub const WARP_POINT_X: &str = "Chosen point, pixels right of the route\u{2019}s centre";
+pub const WARP_POINT_Y: &str = "Chosen point, pixels above the route\u{2019}s centre";
+pub const MESH: &str = "Mesh cells:";
+pub const MESH_ACROSS: &str = "across";
 pub const MESH_DOWN: &str = "down";
-pub const WARP_RESET: &str = "Flatten";
-pub const WARP_TOO_FINE: &str = "This mesh has too many points to list here.";
-pub const STAGE_LOOK: &str = "Stage";
-pub const BLEND_GAMMA: &str = "Blend gamma";
-pub const MASK: &str = "Mask file";
-pub const MASK_NOTE: &str =
-    "The full path of a picture whose dark parts hide the stage. Empty: none.";
+pub const MESH_ACROSS_STEPPER: &str = "Mesh cells across";
+pub const MESH_DOWN_STEPPER: &str = "Mesh cells down";
+pub const WARP_RESET: &str = "Reset to:";
+pub const WARP_REGION_SIZE: &str = "Region Size";
+pub const WARP_REGION_SIZE_TIP: &str =
+    "One mesh cell, the region as its place on the stage puts it on its output route";
+pub const WARP_WHOLE_ROUTE: &str = "Whole Route";
+pub const WARP_WHOLE_ROUTE_TIP: &str = "One mesh cell, the region filling its output route";
+pub const WARP_VIEWING: &str = "Regions shown on output route:";
+pub const WARP_KIND: &str = "Warping:";
+pub const WARP_LINKS: &str = "Point links";
+pub const WARP_LINK: &str = "Link Points That Meet";
+pub const WARP_UNLINK: &str = "Unlink Every Point";
+pub const WARP_GUIDES: &str = "Guide lines:";
+pub const WARP_GUIDES_POPUP: &str = "Guide lines on the warping canvas";
+pub const WARP_CANVAS: &str = "Output route and its warped regions";
 
-pub fn region(at: usize) -> String {
-    format!("Region {}", at + 1)
+pub fn warp_no_route(letter: &str) -> String {
+    format!("Region {letter} is sent to no output route, so it has nothing to warp.")
 }
 
-pub fn region_field(name: &str) -> String {
-    format!("Region {name}")
+pub fn guide_lines(columns: u8, rows: u8) -> String {
+    format!("{columns}\u{d7}{rows}")
 }
 
-pub fn blend_field(side: &str) -> String {
-    format!("Blend {side}")
+// The stage's resize dialog
+pub const RESIZE_TITLE: &str = "Change Stage Size";
+pub const NEW_SIZE: &str = "New size:";
+pub const WIDTH_PIXELS: &str = "Width in pixels";
+pub const HEIGHT_PIXELS: &str = "Height in pixels";
+pub const KEEP_SHAPE: &str = "Keep the stage\u{2019}s shape";
+pub const RESIZE_REGIONS: &str = "Regions:";
+pub const RESIZE_SCALE: &str = "Scale with the stage";
+pub const RESIZE_CROP: &str = "Keep their size (crop or pad)";
+pub const RESIZE_ANCHOR: &str = "Keep them at:";
+pub const RESIZE_PREVIEW: &str = "The stage at its new size";
+
+pub fn anchor(row: usize, column: usize) -> String {
+    format!("Anchor {},{}", row + 1, column + 1)
 }
 
-pub fn node(x: usize, y: usize) -> String {
-    format!("Point {}, {}", x + 1, y + 1)
+pub fn bad_stage_size(most: u32) -> String {
+    format!("A stage is a whole number of pixels from 1 to {most} wide and high.")
 }
 
-pub fn node_axis(x: usize, y: usize, axis: usize) -> String {
-    let which = if axis == 0 { "across" } else { "down" };
-    format!("Point {}, {} {which} (%)", x + 1, y + 1)
+// The output route's dialog
+pub const ROUTE_TITLE: &str = "Edit Output Route";
+pub const USE_DISPLAY_SIZE: &str = "Use Display Size";
+pub const USE_DISPLAY_SIZE_TIP: &str = "Make the route the size of the display chosen below";
+pub const ROTATION_LABEL: &str = "Rotation:";
+pub const REAR: &str = "Rear projection";
+pub const REAR_TIP: &str =
+    "Mirror the output left to right, for a picture projected onto the back of a screen";
+pub const SCALING_LABEL: &str = "Scaling:";
+pub const DISPLAY_LABEL: &str = "Display:";
+pub const DISPLAY_SIZE_LABEL: &str = "Display size:";
+pub const BAD_ROUTE_NAME: &str = "An output route needs a name.";
+pub const ROUTE_GONE: &str = "That output route is no longer in the workspace.";
+
+pub fn bad_route_size(most: u32) -> String {
+    format!("An output route is a whole number of pixels from 1 to {most} wide and high.")
+}
+
+/// What a route's scaling does with a picture not of its display's shape.
+pub fn scaling_note(scaling: RouteScaling) -> &'static str {
+    match scaling {
+        RouteScaling::Centre => {
+            "Drawn pixel for pixel in the middle of the display: what does not fit is cut off, and black shows where the route does not reach."
+        }
+        RouteScaling::Fit => {
+            "Drawn as large as fits whole on the display, its shape kept, with black where it does not reach."
+        }
+        RouteScaling::Stretch => {
+            "Drawn over the whole display, squeezed or stretched to the display\u{2019}s shape."
+        }
+        RouteScaling::Fill => {
+            "Covers the whole display, its shape kept: what reaches past the display\u{2019}s edges is cut off."
+        }
+    }
+}
+
+// Deleting a stage that cues are on
+pub fn delete_stage_title(name: &str) -> String {
+    format!("Delete the stage \u{201c}{name}\u{201d}?")
+}
+
+/// The cues on the stage by name, the first six of them, and what becomes of them.
+pub fn delete_stage_text(cues: &[String]) -> String {
+    let more = cues.len().saturating_sub(6);
+    let mut named = cues.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        named = format!("{named} and {more} more");
+    }
+    if cues.len() == 1 {
+        format!(
+            "{named} is on this stage. It will be broken until you give it a stage again, which you can do in its I/O tab. You can also undo this."
+        )
+    } else {
+        format!(
+            "On this stage: {named}. They will be broken until you give them a stage again, which you can do in their I/O tab. You can also undo this."
+        )
+    }
 }
 
 // Import and export

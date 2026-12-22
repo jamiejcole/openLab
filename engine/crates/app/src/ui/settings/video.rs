@@ -15,14 +15,18 @@ use openlab_core::protocol::Request;
 use openlab_core::protocol::{RouteEntry, StageEntry};
 use openlab_core::stage_link::{Display, RouteState};
 use openlab_core::{
-    Command, GuideColour, MAX_ROUTE_PIXELS, OutputRoute, Partial, Region, RegionId, RouteId,
-    RouteProperty, RouteScaling, Stage, StageId, WarpKind,
+    Command, CueKind, GuideColour, OutputRoute, Partial, Region, RegionId, RouteId, RouteProperty,
+    Stage, StageId,
 };
 
+use super::route_dialog::Dialog;
 use super::{Form, set, tell};
+use crate::strings::problems::Item;
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
 use crate::ui::icons::{self, Icon};
+use crate::ui::questions::Kind;
+use crate::ui::warnings::labeler;
 use crate::ui::window::View;
 
 /// The page's measures, as the macOS app's: the gap between the top row's parts and between the
@@ -482,11 +486,10 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
     }
     // A stage just added opens in its editor, as the macOS app opens it.
     if let Some(added) = view.win.settings.stage_added
-        && let Some(stage) = stages.iter().find(|s| s.id == added)
+        && stages.iter().any(|s| s.id == added)
     {
         view.win.settings.stage_added = None;
-        view.win.settings.stage = Some(added);
-        view.win.settings.region = stage.regions.first().map(|r| r.id);
+        view.win.settings.open_stage(added);
     }
     let table = table(ui, view, &mut form, &STAGE_COLS, NAME);
     let entries = view.win.settings.route_displays.clone();
@@ -538,8 +541,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                 .on_hover_text(&said)
                 .clicked()
             {
-                view.win.settings.stage = Some(stage.id);
-                view.win.settings.region = stage.regions.first().map(|r| r.id);
+                view.win.settings.open_stage(stage.id);
             }
             let open = monitor_open(entries.as_ref().map(|(_, s)| s.as_slice()), stage.id);
             let said = words::monitor_of(&stage.name);
@@ -573,8 +575,34 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
     if let Some((id, index)) = moved {
         set(view, Command::MoveStage { id, index });
     }
-    if let Some(id) = remove {
+    if let Some(stage) = remove.and_then(|id| stages.iter().find(|s| s.id == id)) {
+        remove_stage(view, stage);
+    }
+}
+
+/// A stage no cue is on goes at once; one that cues are on asks first, naming them.
+fn remove_stage(view: &mut View<'_>, stage: &Stage) {
+    let store = &view.doc.store;
+    let id = stage.id;
+    let on = |kind: &CueKind| {
+        matches!(
+            kind,
+            CueKind::Video { stage: Some(s), .. } | CueKind::Text { stage: Some(s), .. }
+                if *s == id
+        )
+    };
+    let name = labeler(store);
+    let cues: Vec<String> = store
+        .workspace()
+        .cues()
+        .filter(|cue| on(&cue.kind))
+        .map(|cue| name(Item::Cue(cue.id)))
+        .collect();
+    if cues.is_empty() {
         set(view, Command::RemoveStage { id });
+    } else {
+        let name = stage.name.clone();
+        view.win.settings.deleting = Some((id, Kind::DeleteStage { name, cues }));
     }
 }
 
@@ -724,12 +752,12 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             layout_popup(ui, view, *layout, route, entry, &displays);
             guides_cell(ui, view, *guides, route, entry);
             let said = words::edit_named(&route.name);
-            let editing = view.win.settings.route_editing == Some(route.id);
             if small_button(ui, *edit, words::PATCH_EDIT, &said)
                 .on_hover_text(&said)
                 .clicked()
             {
-                view.win.settings.route_editing = (!editing).then_some(route.id);
+                view.win.settings.route_dialog =
+                    Some(Dialog::new(route, entry.cloned(), displays.clone()));
             }
             if remove_button(ui, *cross, &words::remove_named(&route.name)) {
                 remove = Some(route.id);
@@ -738,15 +766,6 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             // Why the route cannot be seen, under its row.
             if let Some(warning) = entry.and_then(|e| e.state.as_ref()).and_then(warning) {
                 height += warning_line(ui, cells, &warning, look.orange);
-            }
-            if view.win.settings.route_editing == Some(route.id) {
-                let top = grip.top() + height + ROW_GAP;
-                let rect = Rect::from_min_size(
-                    pos2(name.left(), top),
-                    vec2(cells.last().map_or(0.0, |c| c.right()) - name.left(), row_h),
-                );
-                route_editor(ui, view, rect, at, route);
-                height += ROW_GAP + row_h;
             }
             height
         },
@@ -1020,82 +1039,6 @@ fn guides_cell(
                 super::route_displays(view);
             }
         });
-}
-
-/// What the macOS app's route editor holds, under the route's row while its Edit button is on:
-/// its size, turn, scaling, warp and rear projection.
-fn route_editor(ui: &mut Ui, view: &mut View<'_>, rect: Rect, at: usize, route: &OutputRoute) {
-    let mut cell = super::part(ui, rect, ui.clip_rect());
-    cell.horizontal_centered(|ui| {
-        let max = f64::from(MAX_ROUTE_PIXELS);
-        for (i, (column, now)) in [
-            (words::COL_WIDTH, route.width),
-            (words::COL_HEIGHT, route.height),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            ui.label(column);
-            let name = words::row_field(column, at);
-            if let Some(value) = super::number(ui, view, &name, f64::from(now), 1.0..=max, 50.0) {
-                let (width, height) = if i == 0 {
-                    (value as u32, route.height)
-                } else {
-                    (route.width, value as u32)
-                };
-                put(view, route.id, RouteProperty::Size { width, height });
-            }
-        }
-        let mut rotation = route.rotation;
-        egui::ComboBox::from_id_salt(("rotation", at))
-            .selected_text(format!("{rotation}\u{b0}"))
-            .width(50.0)
-            .show_ui(ui, |ui| {
-                for value in [0, 90, 180, 270] {
-                    ui.selectable_value(&mut rotation, value, format!("{value}\u{b0}"));
-                }
-            });
-        if rotation != route.rotation {
-            put(view, route.id, RouteProperty::Rotation { value: rotation });
-        }
-        let mut scaling = route.scaling;
-        egui::ComboBox::from_id_salt(("scaling", at))
-            .selected_text(words::scaling(scaling))
-            .width(70.0)
-            .show_ui(ui, |ui| {
-                for value in [
-                    RouteScaling::Centre,
-                    RouteScaling::Fit,
-                    RouteScaling::Stretch,
-                    RouteScaling::Fill,
-                ] {
-                    ui.selectable_value(&mut scaling, value, words::scaling(value));
-                }
-            });
-        if scaling != route.scaling {
-            put(view, route.id, RouteProperty::Scaling { value: scaling });
-        }
-        let mut warp = route.warp;
-        egui::ComboBox::from_id_salt(("warp kind", at))
-            .selected_text(words::warp_kind(warp))
-            .width(80.0)
-            .show_ui(ui, |ui| {
-                for value in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
-                    ui.selectable_value(&mut warp, value, words::warp_kind(value));
-                }
-            });
-        if warp != route.warp {
-            put(view, route.id, RouteProperty::WarpKind { value: warp });
-        }
-        let rear = route.rear_projection;
-        if controls::check(ui, super::tick_of(rear), words::REAR, Size::Small).clicked() {
-            put(
-                view,
-                route.id,
-                RouteProperty::RearProjection { value: !rear },
-            );
-        }
-    });
 }
 
 // MARK: Output Devices

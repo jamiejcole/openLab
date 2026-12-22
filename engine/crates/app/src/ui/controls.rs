@@ -811,6 +811,16 @@ pub fn popup<R>(
     popup_titled(ui, chosen, width, (size, size), pulls_down, menu)
 }
 
+/// The width AppKit gives a pop-up: its widest title's.
+pub fn popup_width<T: AsRef<str>>(ui: &Ui, titles: &[T], size: Size) -> f32 {
+    let (left, right) = size.popup_insets();
+    let widest = titles
+        .iter()
+        .map(|t| text_width(ui, t.as_ref(), size).ceil())
+        .fold(0.0, f32::max);
+    widest + left + right
+}
+
 /// As [`popup`], its words in the font of the second size: a small pop-up in a table keeps the
 /// rows' font.
 pub fn popup_titled<R>(

@@ -332,11 +332,9 @@ fn open_monitor(view: &mut View<'_>, stage: StageId) {
     ));
 }
 
-/// Opens the stage's editor, which is the settings window's here, on the Video page.
+/// Opens the stage's editor.
 fn edit_stage(view: &mut View<'_>, stage: StageId) {
-    view.win.settings_open = true;
-    view.win.settings_page = crate::ui::settings::Page::Video;
-    view.win.settings.stage = Some(stage);
+    view.win.settings.open_stage(stage);
 }
 
 fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, labels: f32) {

@@ -413,6 +413,20 @@ impl Client {
         })
     }
 
+    /// As [`Client::edit_settings`], for a caller that looks at the answer.
+    pub fn settings_call(
+        &mut self,
+        doc: DocKey,
+        command: Command,
+        coalesce: Option<String>,
+    ) -> Call {
+        self.ask_doc(doc, Report::No, |id| ClientMessage::Command {
+            id,
+            command: Box::new(command),
+            coalesce,
+        })
+    }
+
     pub fn undo(&mut self, doc: DocKey) {
         if self.locked(doc, Report::Footer) {
             return;

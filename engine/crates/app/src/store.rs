@@ -769,6 +769,24 @@ impl Store {
         names
     }
 
+    /// The route's name with where it goes on this computer and its turn, as a pop-up of routes
+    /// lists it.
+    pub fn route_title(&self, route: &openlab_core::OutputRoute) -> String {
+        use crate::strings::settings as words;
+        let display = match self.display_of(route.id) {
+            Some((display, name)) => match self.displays.iter().find(|d| d.id == display) {
+                Some(d) => d.name.clone(),
+                None => words::display_absent(name),
+            },
+            None => words::ROUTE_NO_DISPLAY.to_owned(),
+        };
+        let mut parts = vec![display];
+        if route.rotation != 0 {
+            parts.push(words::degrees(route.rotation));
+        }
+        words::route_title(&route.name, &parts)
+    }
+
     /// Whether a region of the stage goes to a route with a display chosen on this computer.
     pub fn shown_here(&self, stage: &openlab_core::Stage) -> bool {
         self.routes_of(stage)

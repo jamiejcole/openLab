@@ -1146,7 +1146,10 @@ fn the_stage_rows_monitor_and_edit_open_the_stages_monitor_and_editor() {
         s.store().stages.iter().any(|e| e.monitor)
     });
     press(&mut s, Role::Button, strings::EDIT_STAGE);
-    s.until("the stage editor", |s| s.shows("Stage: Stage 1"));
+    // The editor alone: the settings window stays as it was.
+    let title = strings::settings::stage_editor_title("Stage 1");
+    s.until("the stage editor", |s| s.shows(&title));
+    assert!(!s.window().settings_open);
 }
 
 #[test]

@@ -58,6 +58,11 @@ pub enum Kind {
         name: String,
         cues: usize,
     },
+    /// A stage cues are on, with their names: asked over the settings window ([`sheet`]).
+    DeleteStage {
+        name: String,
+        cues: Vec<String>,
+    },
     /// Whether to run the open cue of the workspace that just opened.
     OpenCue {
         cue: CueId,
@@ -184,22 +189,12 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     } else {
         (20, 20, 16)
     };
-    let frame = egui::Frame::new()
-        .fill(look.window)
-        .stroke(egui::Stroke::new(1.0, look.line))
-        .corner_radius(egui::CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 10,
-            se: 10,
-        })
-        .shadow(ctx.global_style().visuals.popup_shadow)
-        .inner_margin(egui::Margin {
-            left: side,
-            right: side,
-            top,
-            bottom,
-        });
+    let frame = sheet_frame(ctx, &look).inner_margin(egui::Margin {
+        left: side,
+        right: side,
+        top,
+        bottom,
+    });
     let area = egui::Modal::default_area(egui::Id::unique("question")).anchor(
         egui::Align2::CENTER_TOP,
         egui::vec2(0.0, super::window::MENU_BAR),
@@ -222,6 +217,49 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         };
         if escape { cancel } else { None }
     })
+}
+
+/// A sheet's face: the window's colour, its lower corners rounded, over a shadow.
+fn sheet_frame(ctx: &egui::Context, look: &Look) -> egui::Frame {
+    egui::Frame::new()
+        .fill(look.window)
+        .stroke(egui::Stroke::new(1.0, look.line))
+        .corner_radius(egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 10,
+            se: 10,
+        })
+        .shadow(ctx.global_style().visuals.popup_shadow)
+}
+
+/// An alert as a sheet of the window whose inside is `window`, hung from its top. The window
+/// behind it is its caller's to block.
+pub fn sheet(ctx: &egui::Context, window: egui::Rect, kind: &Kind) -> Option<Reply> {
+    let spec = alert(kind)?;
+    let look = Look::of(ctx.global_style().visuals.dark_mode);
+    let reply = egui::Area::new(egui::Id::unique("sheet"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(window.center_top())
+        .show(ctx, |ui| {
+            let margin = egui::Margin {
+                left: 15,
+                right: 15,
+                top: 20,
+                bottom: 16,
+            };
+            let frame = sheet_frame(ctx, &look).inner_margin(margin);
+            frame
+                .show(ui, |ui| {
+                    ui.set_width(ALERT_WIDTH - 30.0);
+                    show_alert(ui, &title(kind), &spec)
+                })
+                .inner
+        })
+        .inner;
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    reply.or(if escape { spec.escape } else { None })
 }
 
 /// An alert's words and buttons: the first button is the default, answered by Return, unless it
@@ -291,6 +329,15 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             buttons: vec![
                 (strings::action(super::actions::Action::Delete), Reply::Yes),
                 cancel,
+            ],
+            escape: Some(Reply::No),
+        },
+        // Cancel first: a stray Return keeps the stage.
+        Kind::DeleteStage { cues, .. } => AlertSpec {
+            message: strings::settings::delete_stage_text(cues),
+            buttons: vec![
+                cancel,
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
             ],
             escape: Some(Reply::No),
         },
@@ -434,6 +481,7 @@ fn title(kind: &Kind) -> String {
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::DeleteStage { name, .. } => strings::settings::delete_stage_title(name),
         Kind::OpenCue {
             number, workspace, ..
         } => strings::open_cue_title(number, workspace),
@@ -496,6 +544,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
+        | Kind::DeleteStage { .. }
         | Kind::OpenCue { .. }
         | Kind::CloseCue { .. }
         | Kind::SelectCue { .. }

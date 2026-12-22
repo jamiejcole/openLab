@@ -18,25 +18,34 @@ mod osc;
 mod osc_controls;
 mod patch_editor;
 mod patch_routing;
+mod resize_stage;
+mod route_dialog;
+mod stage_canvas;
 mod stage_editor;
+mod stage_table;
+mod stage_tools;
+mod stage_warp;
 mod templates;
 pub mod transfer;
 mod video;
+mod warp_tools;
 
 use eframe::egui::{
-    self, Id, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, Id, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{
     DeviceEntry, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
 };
 use openlab_core::stage_link::Display;
-use openlab_core::{Command, OscControlAction, PatchId, RegionId, StageId, TransportKey};
+use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
 
 pub(crate) use general::{open_in_its_app, reveal};
 pub(crate) use keys::record as record_key;
+pub(crate) use stage_editor::take_canvas_keys;
 
 use super::controls::{self, Button, Segment};
+use super::questions::{self, Kind, Reply};
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Answer;
@@ -174,9 +183,15 @@ pub struct State {
     /// The patch the editor was last brought to the front for: a newly opened editor comes in
     /// front of the settings window whose Edit button opened it, as the macOS app shows it.
     patch_fronted: Option<PatchId>,
-    /// The stage editor is open on this stage, with this region chosen.
-    pub stage: Option<StageId>,
-    region: Option<RegionId>,
+    /// The open stage editors, one a stage, the one opened last at the end.
+    editors: Vec<stage_editor::Editor>,
+    /// The dialog that edits an output route, while it is up.
+    route_dialog: Option<route_dialog::Dialog>,
+    /// The question whether to delete a stage cues are on, while it is up.
+    deleting: Option<(StageId, Kind)>,
+    /// The window was open in the frame before: its editors go when it closes, but one opened
+    /// from the inspector stands without it.
+    was_open: bool,
     template: Option<&'static str>,
     /// The Cue Templates page's tab.
     template_tab: crate::ui::inspector::Tab,
@@ -188,8 +203,6 @@ pub struct State {
     addresses_reading: Option<std::sync::mpsc::Receiver<Vec<std::net::Ipv4Addr>>>,
     pub displays: Option<Vec<Display>>,
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
-    /// The output route whose settings show under its row (its Edit button is on).
-    route_editing: Option<openlab_core::RouteId>,
     /// The size of the show's backups folder in bytes, once read; and the read under way, off
     /// this thread, since a folder of thousands of backups on a slow disk takes a while.
     pub(super) backups_size: Option<u64>,
@@ -268,6 +281,46 @@ impl State {
         self.asked = None;
     }
 
+    /// Opens the stage's editor, or brings the one it has to the front.
+    pub fn open_stage(&mut self, stage: StageId) {
+        match self.editors.iter().position(|e| e.stage == stage) {
+            Some(at) => {
+                let mut editor = self.editors.remove(at);
+                editor.front = true;
+                self.editors.push(editor);
+            }
+            None => self.editors.push(stage_editor::Editor::new(stage)),
+        }
+    }
+
+    /// The stages whose editors are open, the one opened last at the end.
+    pub fn open_stages(&self) -> Vec<StageId> {
+        self.editors.iter().map(|e| e.stage).collect()
+    }
+
+    /// A stage's canvas has the keys: while windows share one input, the arrows and letters are
+    /// its own and not the list's.
+    pub fn canvas_has_keys(&self, ctx: &egui::Context) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        focused.is_some() && self.editors.iter().any(|e| e.canvas == focused)
+    }
+
+    fn editor_mut(&mut self, stage: StageId) -> Option<&mut stage_editor::Editor> {
+        self.editors.iter_mut().find(|e| e.stage == stage)
+    }
+
+    /// An undo or redo was sent.
+    pub fn undone(&mut self) {
+        for editor in &mut self.editors {
+            editor.undone();
+        }
+    }
+
+    /// Something stands over the window and takes its Return and its clicks.
+    fn covered(&self) -> bool {
+        self.import.is_some() || self.route_dialog.is_some() || self.deleting.is_some()
+    }
+
     /// Workspace Settings is asked for: it opens, or comes to the front if it is open. It is
     /// never closed this way, as the macOS app's command only shows its window.
     pub fn open_in_front(&mut self, open: &mut bool) {
@@ -297,11 +350,17 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if !view.win.settings_open {
         view.win.settings.asked = None;
         view.win.settings.capture = None;
-        // The patch and stage editors belong to the settings window.
+        // The editors and the dialog go with the settings window.
         view.win.settings.patch = None;
-        view.win.settings.stage = None;
+        view.win.settings.route_dialog = None;
+        view.win.settings.deleting = None;
+        if std::mem::take(&mut view.win.settings.was_open) {
+            stage_editor::close_all(view);
+        }
+        stage_editor::window(ctx, view);
         return;
     }
+    view.win.settings.was_open = true;
     let mut open = true;
     let title = words::settings_title(view.doc.name());
     tool_window::show(
@@ -323,6 +382,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     }
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);
+    route_dialog::window(ctx, view);
     transfer::window(ctx, view);
 }
 
@@ -422,6 +482,21 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     if view.win.settings.import.is_some() {
         transfer::sheet(ui, view, whole);
     }
+    if view.win.settings.route_dialog.is_some() || view.win.settings.deleting.is_some() {
+        // Under what stands over the window: a press on it brings the dialog to the front.
+        let id = ui.make_persistent_id("settings blocker");
+        let behind = ui.interact(whole, id, Sense::click_and_drag());
+        if behind.is_pointer_button_down_on() {
+            to_front(ui.ctx(), view.win.key.0, Which::of(Tool::RouteEditor));
+        }
+    }
+    if let Some((stage, question)) = view.win.settings.deleting.take() {
+        match questions::sheet(ui.ctx(), whole, &question) {
+            None => view.win.settings.deleting = Some((stage, question)),
+            Some(Reply::Yes) => set(view, Command::RemoveStage { id: stage }),
+            Some(_) => {}
+        }
+    }
     done
 }
 
@@ -483,10 +558,7 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typin
         done = done_button.show(ui).clicked();
     });
     // Return presses Done while nothing is typed in a field.
-    if !typing
-        && view.win.settings.import.is_none()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-    {
+    if !typing && !view.win.settings.covered() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         done = true;
     }
     done
@@ -699,22 +771,93 @@ pub(super) fn field_sized(
     align: egui::Align,
     size: controls::Size,
 ) -> Option<String> {
+    field_in(ui, &mut state.draft, name, shown, width, align, size)
+}
+
+/// [`field_sized`] that keeps what is being typed in `draft`. Esc drops it: the model's value
+/// shows again.
+pub(super) fn field_in(
+    ui: &mut Ui,
+    draft: &mut Option<(Id, String)>,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+) -> Option<String> {
     let id = ui.make_persistent_id(name);
-    let mut text = match &state.draft {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        draft.take_if(|(d, _)| *d == id);
+    }
+    let mut text = match draft {
         Some((d, text)) if *d == id => text.clone(),
         _ => shown.to_owned(),
     };
     let response = appkit_field(ui, &mut text, id, width, align, size);
     named(&response, name, &text);
     if response.has_focus() || response.changed() {
-        state.draft = Some((id, text));
+        *draft = Some((id, text));
     }
     if response.lost_focus()
-        && let Some((_, text)) = state.draft.take_if(|(d, _)| *d == id)
+        && let Some((_, text)) = draft.take_if(|(d, _)| *d == id)
     {
         return (text != shown).then_some(text);
     }
     None
+}
+
+/// A dialog's field: what is typed is in `text` as it is typed.
+fn live_field(
+    ui: &mut Ui,
+    name: &str,
+    text: &mut String,
+    width: f32,
+    align: egui::Align,
+) -> Response {
+    let id = ui.make_persistent_id(name);
+    let response = appkit_field(ui, text, id, width, align, controls::Size::Regular);
+    named(&response, name, text);
+    response
+}
+
+/// How a dialog was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answered {
+    Ok,
+    Cancel,
+}
+
+/// The keys that answer a dialog: Return is its OK and Esc its Cancel, unless a menu of it is
+/// open, which they are for. Read before the dialog is drawn: the menu closes as it is.
+fn dialog_keys(ui: &Ui) -> Option<Answered> {
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return None;
+    }
+    ui.input(|i| {
+        if i.key_pressed(egui::Key::Escape) {
+            Some(Answered::Cancel)
+        } else if i.key_pressed(egui::Key::Enter) {
+            Some(Answered::Ok)
+        } else {
+            None
+        }
+    })
+}
+
+/// What a dialog says is wrong, in red, wrapped at `width`; one line's room when it is empty.
+/// The height it takes.
+fn message_at(ui: &mut Ui, at: Pos2, width: f32, text: &str, size: controls::Size) -> f32 {
+    if text.is_empty() {
+        return size.line();
+    }
+    let rect = Rect::from_min_size(
+        at,
+        vec2(width, text_height(ui, text, width, controls::font(size))),
+    );
+    let clip = ui.clip_rect();
+    let mut cell = part(ui, rect, clip);
+    let red = view_look(ui).red;
+    Form::new(&cell).words(&mut cell, 0.0, width, text, controls::font(size), red)
 }
 
 /// An AppKit text field: its bezel, the words six points in.
@@ -802,17 +945,6 @@ pub(super) fn named(response: &Response, name: &str, value: &str) {
         info.current_text_value = Some(value.to_owned());
         info
     });
-}
-
-/// A small heading over part of a page.
-pub(super) fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).strong());
-}
-
-/// A line under a control that says what it does.
-pub(super) fn note(ui: &mut Ui, view: &View<'_>, text: &str) {
-    ui.label(RichText::new(text).small().color(view.look.dim));
 }
 
 /// A page laid out as an AppKit grid is: rows down from the page's top, each as tall as its

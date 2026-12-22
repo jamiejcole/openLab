@@ -35,6 +35,9 @@ pub enum Do {
     Edit(Command, Option<String>),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
+    /// [`Do::Settings`] whose answer the caller looks at, a refusal included. The text joins
+    /// edits of one gesture into one undo step.
+    SettingsThen(Command, Option<String>, Then),
     /// Points the missing files' owners at the files found for them.
     Relink(Command, Vec<super::missing_files::Owner>),
     /// A cart's grid size asked for in its Grid Size tab: a refusal is said in that tab.
