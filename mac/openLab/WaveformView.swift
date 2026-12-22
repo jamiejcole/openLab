@@ -390,6 +390,7 @@ class WaveformView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         let changed = newSize.width != frame.width
+        if newSize.height != frame.height { drawing = nil }  // built for the old height
         super.setFrameSize(newSize)
         guard changed else { return }
         scale.width = newSize.width

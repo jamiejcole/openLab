@@ -1531,6 +1531,28 @@ final class InspectorWindowFrameTests: XCTestCase {
         XCTAssertEqual(all.subtracting(seen), [], "every page was looked at")
     }
 
+    /// The zoomed waveform of the popped-out inspector as its window is made shorter and taller, and narrower
+    /// with it: the waves are drawn about the middle of the height they have now.
+    func testTheZoomedWaveformFollowsTheHeightOfThePoppedOutInspector() async throws {
+        await select(audio)
+        try clickTab("timeLoops")
+        let panel = wc.inspector.timeLoops
+        let wave = panel.waveform
+        await assertEventually("the waveform is read") { wave.peaks != nil }
+        panel.zoomInButton.performClick(nil)
+        panel.zoomInButton.performClick(nil)
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        for size in [(900, 560), (900, 380), (900, 700), (1000, 420), (1000, 420), (800, 300)] {
+            popped.setContentSize(NSSize(width: size.0, height: size.1))
+            popped.layoutIfNeeded()
+            await assertEventually("read again for \(size)") { wave.peaks != nil && !wave.isReading }
+            XCTAssertEqual(wave.currentDrawing().rect, wave.waveRect, "\(size)")
+            XCTAssertFalse(wave.currentDrawing().columns.isEmpty, "\(size)")
+        }
+        wc.popInInspector()
+    }
+
     /// The Timing & Loops tab of a cue as it is cut into slices, as the sidebar opens and closes and the
     /// inspector is made shorter and taller: the timeline takes the height that is left and the page
     /// keeps its top under the tabs.

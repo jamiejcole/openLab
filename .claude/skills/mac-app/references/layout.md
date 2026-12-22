@@ -8,3 +8,4 @@
 - An inspector page of side-by-side columns goes through `clipsAtTheBottom` (each column's top pinned), a page of one column through `fillsThePage` (`columnFiller` under its rows), and every vertical stack in one has `distribution = .fill`. A stack that may clip holds its tops no harder than its bottoms, and gravity areas leave the rows' places open (`hasAmbiguousLayout`): popped out and put back, a page then came up over its tabs.
 - A table cell that is a bare `NSTextField` draws its line at the row's top: use `TextLineCell`, whose label stands in the middle.
 - A scroll bar that floats over rows takes the press on a control under it: rows with controls at their right edge scroll with `scrollerStyle = .legacy`, which takes its own width (the stage editor's region table, whose titles move in with it).
+- A drawing a view keeps (`WaveformView`'s `drawing`) is dropped when either side of its frame changes: a height change alone moves nothing else that would rebuild it.
