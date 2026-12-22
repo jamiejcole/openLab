@@ -657,6 +657,40 @@ fn timing(s: &Screen) -> slices::Seen {
     slices::seen(&cue(s).kind).expect("a cue with timing")
 }
 
+/// Set to loop for ever and back to playing a number of times, a cue has the count it had: on its
+/// own, and each its own with several selected.
+#[test]
+fn a_cue_keeps_its_play_count_through_an_infinite_loop() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    fill(&mut s, strings::PLAY_TIMES, "3");
+    let times = |n: u32| openlab_core::PlayCount::Times(n.try_into().unwrap());
+    let last = |s: &Screen, at: usize| slices::seen(&row(s, at).kind).unwrap().last;
+    assert_eq!(last(&s, 0), times(3));
+    press(&mut s, Role::RadioButton, strings::PLAY_ENDLESS);
+    assert_eq!(last(&s, 0), openlab_core::PlayCount::Endless);
+    assert_eq!(
+        field(&s, strings::PLAY_TIMES),
+        "3",
+        "kept, greyed, for later"
+    );
+    press(&mut s, Role::RadioButton, strings::PLAY_TIMES);
+    assert_eq!(last(&s, 0), times(3));
+
+    // A copy with another count: looped together and played again, each has its own.
+    s.copy();
+    s.paste();
+    s.until("the copy", |s| s.row_names().len() == 2);
+    select(&mut s, &[1]);
+    fill(&mut s, strings::PLAY_TIMES, "2");
+    select(&mut s, &[0, 1]);
+    press(&mut s, Role::RadioButton, strings::PLAY_ENDLESS);
+    assert_eq!(last(&s, 1), openlab_core::PlayCount::Endless);
+    press(&mut s, Role::RadioButton, strings::PLAY_TIMES);
+    assert_eq!((last(&s, 0), last(&s, 1)), (times(3), times(2)));
+}
+
 #[test]
 fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() {
     let mut s = Screen::workspace();

@@ -306,6 +306,7 @@ pub struct State {
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
     wave: time_loops::WaveState,
+    counts: time_loops::Counts,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
     /// The widgets drawn this frame that take keys of the list's while they have the focus.

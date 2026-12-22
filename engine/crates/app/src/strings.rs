@@ -1299,6 +1299,9 @@ pub fn patch_outputs(count: usize) -> String {
 pub const SLICES_NOTE: &str = "This media is sliced. Each slice has its own play count: type it \
      below the slice (a number, a letter for endless, 0 to skip).";
 
+/// Under the shared play count of several cues, some of them sliced.
+pub const SLICED_KEEP_COUNTS: &str = "A sliced cue here keeps the counts of its slices.";
+
 /// A built-in fade's stored curve, by the macOS app's names.
 pub fn fade_curve(curve: FadeCurve) -> &'static str {
     match curve {
