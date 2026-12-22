@@ -217,6 +217,9 @@ struct Draft {
     pass: u64,
     /// Typed into a type's template (the settings' Cue Templates), not a cue on the list.
     template: Option<Template>,
+    /// Esc ends the typing and sends what was typed (a Text cue's words, which on the Mac are
+    /// each an edit as they are typed); else it drops it.
+    kept: bool,
 }
 
 /// A type's template as the inspector's tabs show it on the settings' Cue Templates page: a cue
@@ -356,10 +359,16 @@ impl State {
         self.tab == Tab::Triggers
     }
 
-    /// Esc: what was typed is thrown away.
+    /// Esc: what was typed is thrown away, but for a Text cue's words.
     pub fn cancel_typing(&mut self) {
-        self.draft = None;
+        self.draft.take_if(|d| !d.kept);
         self.list_draft = None;
+    }
+
+    /// Whether text is being typed in one of its fields.
+    #[cfg(test)]
+    pub fn is_typing(&self) -> bool {
+        self.draft.is_some() || self.list_draft.is_some()
     }
 
     /// The tab beside the one shown, round the ends.
@@ -817,6 +826,7 @@ fn typed_in(
             commit: Box::new(commit),
             pass,
             template: view.win.inspector.template.clone(),
+            kept: name == strings::TEXT_FIELD,
         });
         if let Some(old) = old {
             send(view, old);
@@ -1245,6 +1255,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
                 let front = tool_window::Front::Inspector {
                     typing: ui.ctx().text_edit_focused(),
                 };
+                tool_window::drop_typed_on_esc(ui.ctx(), view.win);
                 view.win.tool_has_keys |= focused;
                 if focused {
                     view.win.front = Some(front);
@@ -1343,8 +1354,139 @@ pub fn short(text: &mut String) -> TextEdit<'_> {
 mod window_tests {
     use super::*;
     use crate::ui::keys::Press;
-    use crate::ui::tool_window::tests::{drawn, key};
-    use egui::{Key, Modifiers};
+    use crate::ui::tool_window::tests::{
+        click_elsewhere, doc_of, drawn, drawn_on, edits, key, panics, typed_in_each,
+    };
+    use crate::ui::window::Window;
+    use egui::{Event, Key, Modifiers};
+
+    /// The inspector popped out on the workspace's one cue, `tab` shown.
+    fn popped(doc: &Doc, kind: &'static str, tab: Tab) -> impl Fn(&mut Window) + use<> {
+        let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+        move |w| {
+            w.inspector.popped = true;
+            w.layout.inspector = true;
+            w.selection.set(cue);
+            w.inspector.open_for(kind, tab);
+        }
+    }
+
+    fn shown(ui: &mut Ui, view: &mut View<'_>) {
+        window(ui.ctx(), view);
+        settle(ui.ctx(), view);
+    }
+
+    /// Esc in a field of the inspector's own window panics and drops what was typed, on every
+    /// tab; Return, Tab and a click elsewhere keep it.
+    #[test]
+    fn esc_in_a_field_of_the_inspectors_window_panics_and_sends_nothing_typed() {
+        let mut kept = Vec::new();
+        for (kind, tab) in [
+            ("memo", Tab::Basics),
+            ("memo", Tab::Triggers),
+            ("audio", Tab::TimeLoops),
+            ("text", Tab::Geometry),
+            ("fade", Tab::Curve),
+            ("fade", Tab::FadeGeometry),
+            ("timecode", Tab::Timecode),
+        ] {
+            let doc = doc_of(kind);
+            let set = popped(&doc, kind, tab);
+            let esc = [key(Key::Escape, Modifiers::NONE)];
+            for (at, out) in typed_in_each(&doc, &esc, &set, shown).iter().enumerate() {
+                assert_eq!((edits(out), panics(out)), (0, 1), "{kind} {tab:?} {at}");
+            }
+            let mut sent = 0;
+            for end in [
+                vec![key(Key::Enter, Modifiers::NONE)],
+                vec![key(Key::Tab, Modifiers::NONE)],
+                click_elsewhere(),
+            ] {
+                let fields = typed_in_each(&doc, &end, &set, shown);
+                sent += fields.iter().filter(|out| edits(out) > 0).count();
+            }
+            kept.push((kind, tab, sent));
+        }
+        assert!(kept.iter().all(|(.., sent)| *sent >= 3), "{kept:?}");
+    }
+
+    /// The same of a cue list's own fields.
+    #[test]
+    fn esc_in_a_field_of_a_list_in_the_inspectors_window_sends_nothing_typed() {
+        let doc = doc_of("memo");
+        let set = |w: &mut Window| {
+            w.inspector.popped = true;
+            w.layout.inspector = true;
+            let list = w.list;
+            w.inspect_list(list);
+        };
+        let esc = [key(Key::Escape, Modifiers::NONE)];
+        for out in typed_in_each(&doc, &esc, set, shown) {
+            assert_eq!((edits(&out), panics(&out)), (0, 1));
+        }
+        let enter = [key(Key::Enter, Modifiers::NONE)];
+        let fields = typed_in_each(&doc, &enter, set, shown);
+        assert!(fields.iter().any(|out| edits(out) > 0));
+    }
+
+    /// The same of a level's box on the Levels and Trim boards.
+    #[test]
+    fn esc_in_a_level_of_the_inspectors_window_panics_and_sends_no_level() {
+        let doc = doc_of("audio");
+        for tab in [Tab::Levels, Tab::Trim] {
+            let typed = |end: Key| {
+                let frames = vec![
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    vec![Event::Text("1".to_owned())],
+                    vec![key(end, Modifiers::NONE)],
+                    Vec::new(),
+                ];
+                let mut at = 0;
+                drawn_on(&doc, frames, popped(&doc, "audio", tab), |ui, view| {
+                    at += 1;
+                    if at == 2 {
+                        view.win.inspector.levels.typing = Some(crate::levels::Slot::Main);
+                        view.win.inspector.levels.fresh = true;
+                    }
+                    shown(ui, view);
+                })
+            };
+            let (out, win) = typed(Key::Escape);
+            assert_eq!((edits(&out), panics(&out)), (0, 1), "{tab:?}");
+            assert_eq!(win.inspector.levels.typing, None);
+            assert_eq!(edits(&typed(Key::Enter).0), 1, "{tab:?}");
+        }
+    }
+
+    /// A Text cue's words typed so far are kept on Esc, as on the Mac, where each letter is an
+    /// edit as it is typed; Esc is the panic all the same.
+    #[test]
+    fn esc_in_a_text_cues_words_panics_and_keeps_them() {
+        let doc = doc_of("text");
+        let set = popped(&doc, "text", Tab::Text);
+        let words = field_id(
+            doc.store.workspace().cue_lists[0].cues[0].id.0.as_u128(),
+            strings::TEXT_FIELD,
+        );
+        let frames = vec![
+            Vec::new(),
+            Vec::new(),
+            vec![Event::Text("7".to_owned())],
+            vec![key(Key::Escape, Modifiers::NONE)],
+            Vec::new(),
+        ];
+        let mut at = 0;
+        let (out, _) = drawn_on(&doc, frames, set, |ui, view| {
+            at += 1;
+            if at == 2 {
+                ui.memory_mut(|m| m.request_focus(words));
+            }
+            shown(ui, view);
+        });
+        assert_eq!((edits(&out), panics(&out)), (1, 1));
+    }
 
     /// The inspector popped out into a window of its own has the workspace's keys while in
     /// front, as on the Mac: GO and a cue's hotkey work there, and it says it has the keys so a

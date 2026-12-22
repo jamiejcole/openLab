@@ -1220,6 +1220,12 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     assert!(s.shows(strings::PICTURE_SIZE_INVALID));
     undo(&mut s);
     assert!(!s.shows(strings::PICTURE_SIZE_INVALID));
+    // Esc is the panic and ends the typing; the words typed so far stay, as on the Mac.
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("Act Two");
+    s.key(PLAIN, Key::Escape);
+    s.until("the words are kept", |s| style(s).text == "Act Two");
 }
 
 /// A Text cue in a font this computer lacks names it beside the picture's size. The stage host,

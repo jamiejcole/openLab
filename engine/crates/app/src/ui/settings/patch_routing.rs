@@ -271,7 +271,10 @@ fn crosspoints(
             if typing {
                 let name = words::crosspoint(o as u32, d);
                 let id = pane.ui.make_persistent_id(&name);
-                let was = matches!(&state.draft, Some((k, _)) if *k == id);
+                // Selected once, as the box opens: the draft is kept from its second frame, and selecting
+                // there again would let the next key replace the first.
+                let was = matches!(&state.draft, Some((k, _)) if *k == id)
+                    || pane.ui.memory(|m| m.has_focus(id));
                 let shown = level.map(levels::text).unwrap_or_default();
                 let typed = level_box(&mut pane.ui, state, look, &name, &shown, cell, look.text);
                 if !was {
@@ -717,6 +720,82 @@ fn centred(painter: &egui::Painter, rect: Rect, text: &str, font: FontId, colour
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::ui::settings::patch_editor;
+    use crate::ui::tool_window::tests::{
+        click_elsewhere, doc, drawn_on, edits, key, panics, typed_in_each,
+    };
+    use crate::ui::window::{View, Window};
+    use egui::{Event, Key, Modifiers};
+
+    /// Esc in a level box or a name of the patch editor, a window of its own, panics and drops
+    /// what was typed: a 1 on the way to -12 is never a level on a live patch. Return, Tab and a
+    /// click elsewhere keep it.
+    #[test]
+    fn esc_in_a_patchs_level_box_panics_and_sends_no_level() {
+        let doc = doc();
+        let patch = doc.store.workspace().patches[0].id;
+        let draw = |ui: &mut Ui, view: &mut View<'_>| patch_editor::window(ui.ctx(), view);
+        for tab in [
+            patch_editor::Tab::Routing,
+            patch_editor::Tab::CueOutputs,
+            patch_editor::Tab::DeviceOutputs,
+        ] {
+            let set = |w: &mut Window| {
+                w.settings.patch = Some(patch);
+                w.settings.patch_tab = tab;
+            };
+            let esc = [key(Key::Escape, Modifiers::NONE)];
+            for (at, out) in typed_in_each(&doc, &esc, set, draw).iter().enumerate() {
+                assert_eq!((edits(out), panics(out)), (0, 1), "{tab:?} {at}");
+            }
+            for end in [
+                vec![key(Key::Enter, Modifiers::NONE)],
+                vec![key(Key::Tab, Modifiers::NONE)],
+                click_elsewhere(),
+            ] {
+                let fields = typed_in_each(&doc, &end, set, draw);
+                let kept = fields.iter().filter(|out| edits(out) > 0).count();
+                assert!(kept >= 2, "{tab:?} {end:?}: {kept} fields kept");
+            }
+        }
+    }
+
+    /// The same of a crosspoint's box, which Esc also puts away.
+    #[test]
+    fn esc_in_a_patchs_crosspoint_panics_and_puts_the_box_away() {
+        let doc = doc();
+        let patch = doc.store.workspace().patches[0].id;
+        let typed = |end: Vec<Event>| {
+            let frames = vec![
+                Vec::new(),
+                Vec::new(),
+                vec![Event::Text("1".to_owned())],
+                end,
+                Vec::new(),
+                Vec::new(),
+            ];
+            let mut at = 0;
+            drawn_on(
+                &doc,
+                frames,
+                |w| w.settings.patch = Some(patch),
+                |ui, view| {
+                    at += 1;
+                    if at == 2 {
+                        view.win.settings.patch_typing = Some((0, 0));
+                    }
+                    patch_editor::window(ui.ctx(), view);
+                },
+            )
+        };
+        let (out, win) = typed(vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!((edits(&out), panics(&out)), (0, 1));
+        assert_eq!(win.settings.patch_typing, None);
+        let (out, win) = typed(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edits(&out), 1);
+        assert_eq!(win.settings.patch_typing, None);
+    }
 
     const LIMITS: LevelLimits = LevelLimits {
         max_db: 10.0,

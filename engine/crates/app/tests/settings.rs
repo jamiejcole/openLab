@@ -506,6 +506,28 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     let patch = patches(&s)[1].clone();
     assert_eq!(patch.id, new);
     assert_eq!(patch.crosspoint(0, 1), Some(-6.0));
+    // Typed fast, a key in each frame from the box's first: none is lost.
+    let at = (s.h.get_by_role_and_label(Role::SpinButton, &cell).rect()).center();
+    s.click_at(at, NONE);
+    for pressed in [true, false] {
+        s.h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+    }
+    let mut frames = 0;
+    while (s.h.query_by_role_and_label(Role::TextInput, &cell)).is_none() {
+        s.frame();
+        frames += 1;
+        assert!(frames < 10, "the box never opened");
+    }
+    s.type_text("1");
+    s.type_text("2");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(patches(&s)[1].crosspoint(0, 1), Some(-12.0));
     // No route where the mapping sends none takes the pair out of the list.
     on_board(&mut s, &cell, "-");
     assert_eq!(patches(&s)[1].crosspoint(0, 1), None);
