@@ -72,6 +72,8 @@ extension InspectorViewController {
         let foot = NSStackView(views: [fadeSettings.modePopup, fadePreviewButton])
         foot.spacing = 6
         foot.distribution = .fillEqually
+        // The room between the level's rows and the foot is the spacer's alone, so the column fits the least inspector.
+        fadeLevels.side.setCustomSpacing(0, after: fadeLevels.activeCheck)
         fadeLevels.side.addArrangedSubview(spacer)
         fadeLevels.side.addArrangedSubview(fadeSettings.levelsStopCheck)
         fadeLevels.side.addArrangedSubview(foot)

@@ -279,7 +279,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
             side.addArrangedSubview(b)
             b.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
         }
-        side.setCustomSpacing(isFade ? 16 : 8, after: buttons[buttons.count - 1])
+        side.setCustomSpacing(isFade ? 10 : 8, after: buttons[buttons.count - 1])
         for v in chosen { side.addArrangedSubview(v) }
         side.widthAnchor.constraint(equalToConstant: Self.sideWidth).isActive = true
         side.setHuggingPriority(.defaultHigh, for: .vertical)

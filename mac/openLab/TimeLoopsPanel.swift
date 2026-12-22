@@ -276,6 +276,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     let loopMark = NSTextField(labelWithString: SlicePlay.endlessMark)
     private var playRow = NSStackView()
     private var loopRow = NSStackView()
+    /// The column beside the timeline: the trims, the play count and a Video cue's keep-last-frame box.
+    private let left = NSStackView()
     /// The count each cue last played a fixed number of times, which its greyed field keeps while
     /// the infinite choice is on (the show stores one number: 0 is infinite).
     var keptCounts: [ModelID: Int] = [:]
@@ -544,13 +546,12 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             b.controlSize = .small
             b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        let left = NSStackView(views: [
+        for v in [
             row(loc("timeLoops.start"), startField), row(loc("timeLoops.end"), endField), playRow, loopRow,
             holdCheck, slicesNote,
-        ])
+        ] { left.addArrangedSubview(v) }
         left.orientation = .vertical
         left.alignment = .leading
-        left.spacing = 8
         left.widthAnchor.constraint(equalToConstant: Self.leftWidth).isActive = true
         // The column holds its rows at the top and takes the height the timeline has, so the slice buttons
         // under it stay level with the timeline's own buttons.
@@ -686,6 +687,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         silent = media == .still || media == .movie(track: nil)
         still = media == .still
         holdCheck.isHidden = media == .sound
+        left.spacing = holdCheck.isHidden ? 8 : 4  // the box's row fits the least window's inspector
         // Only an Audio cue's built-in fades have a shape of their own (and its lock).
         shapesOffered = media == .sound
         waveform.fadePointsEditable = shapesOffered

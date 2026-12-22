@@ -1422,6 +1422,7 @@ final class InspectorWindowFrameTests: XCTestCase {
                 try clickTab(id)
                 settleLayout()
                 let before = window.frame
+                XCTAssertEqual(before, least, "tab \(id) of cue \(cue) fits the least window")
                 XCTAssertFalse(wc.isVisible(.sidebar), "the sidebar starts closed")
                 sidebar.performClick(nil)
                 settleLayout()
