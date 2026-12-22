@@ -5483,10 +5483,12 @@ fn watch_sees_the_change(s: &mut OfflineShow) {
     assert!(s.watch_pass(), "the change is seen");
 }
 
-/// The one cue standing by has its picture open ahead.
+/// The one cue standing by has its picture and its sound open ahead.
 fn stands_by(s: &mut OfflineShow) {
     assert!(
-        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        s.wait_for(
+            |c| c.pictures_primed() == (1, 1) && c.prepared_streams().iter().all(|h| h.is_primed())
+        ),
         "opened ahead\n{}",
         seen(s)
     );
@@ -5650,6 +5652,7 @@ fn go_on_a_ready_cue_whose_file_is_being_read_again_plays_it_at_once() {
         let movie = sound_movie!(dir.path(), "clip.mov", (175, 25), "pcm:2:48000");
         let mut s = gated_video_show(vec![sounding_cue(1, &movie)]);
         stands_by(&mut s);
+        assert_eq!(s.control().prepared_streams().len(), 1, "its sound too");
         assert!(!s.watch_pass(), "nothing has changed yet");
         if replaced {
             let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcmb:2:48000");
