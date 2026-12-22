@@ -14,7 +14,7 @@ use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, sent, transport};
-use crate::client::{DocKey, Failure};
+use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
 use crate::{cues, paste, strings, times};
 
@@ -34,6 +34,7 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
 
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
+        let mut refused = false;
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
@@ -44,7 +45,10 @@ impl App {
                     app.press(ctx, key, press);
                 }),
                 Do::Press(press) => self.press(ctx, key, press),
-                Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
+                Do::Edit(command, coalesce) => {
+                    self.forget_refusals(key, refused);
+                    self.edit(key, command, coalesce);
+                }
                 Do::Relink(command, owners) => self.relink_found(key, command, owners),
                 Do::CartGrid(list, grid) => {
                     let call = self
@@ -55,6 +59,7 @@ impl App {
                     }
                 }
                 Do::Settings(command) => {
+                    self.forget_refusals(key, refused);
                     let held = sent::whole(&command).then(|| command.clone());
                     let call = self.client.edit_settings(key, command, None);
                     self.hold(key, held, call);
@@ -67,6 +72,10 @@ impl App {
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
                 Do::Say(text) => self.say(key, text),
+                Do::Refuse(text) => {
+                    refused = true;
+                    self.refuse(key, text);
+                }
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::Pick(wanted, then) => {
@@ -104,6 +113,27 @@ impl App {
     fn hold(&mut self, key: DocKey, held: Option<Command>, call: crate::client::Call) {
         if let (Some(command), Some(window)) = (held, self.window_mut(key)) {
             window.sent.hold(command, call);
+        }
+    }
+
+    /// An edit was sent: a refusal said before this frame (not `refused` in it) no longer applies.
+    fn forget_refusals(&mut self, key: DocKey, refused: bool) {
+        if let Some(window) = self.window_mut(key) {
+            window.settings.edited();
+            if !refused {
+                window.inspector.refusal = None;
+            }
+        }
+    }
+
+    fn refuse(&mut self, key: DocKey, text: String) {
+        let show_mode = self.doc(key).is_some_and(Doc::show_mode);
+        match self.window_mut(key) {
+            Some(w) if w.inspector.popped || w.layout.inspector && !show_mode => {
+                crate::applog::log(&text);
+                w.inspector.refusal = Some(text);
+            }
+            _ => self.say(key, text),
         }
     }
 

@@ -657,6 +657,26 @@ fn timing(s: &Screen) -> slices::Seen {
     slices::seen(&cue(s).kind).expect("a cue with timing")
 }
 
+/// Why a typed value was refused stands at the inspector's foot until it no longer applies: the
+/// next edit, or another cue chosen.
+#[test]
+fn a_refusal_goes_with_the_next_edit_or_another_cue() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    fill(&mut s, strings::PLAY_TIMES, "0");
+    let line = s.at(strings::BAD_COUNT);
+    let field = widget(&s, Role::TextInput, strings::PLAY_TIMES);
+    assert!(line.top() > field.bottom(), "{line:?} under the tab");
+    fill(&mut s, strings::PLAY_TIMES, "2");
+    assert!(!s.shows(strings::BAD_COUNT), "a count that is taken");
+    fill(&mut s, strings::PLAY_TIMES, "0");
+    assert!(s.shows(strings::BAD_COUNT));
+    press(&mut s, Role::Button, "Wait");
+    s.settle();
+    assert!(!s.shows(strings::BAD_COUNT), "another cue");
+}
+
 /// Set to loop for ever and back to playing a number of times, a cue has the count it had: on its
 /// own, and each its own with several selected.
 #[test]

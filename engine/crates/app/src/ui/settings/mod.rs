@@ -195,6 +195,8 @@ pub struct State {
     stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
     pub problem: Option<String>,
+    /// What it said when this frame began.
+    problem_before: Option<String>,
     /// The open cue's (0) or close cue's (1) box ticked with no cue named yet: its field waits
     /// for a number, and nothing is stored until one is given. One at a time: the field that
     /// waits has the keys.
@@ -240,9 +242,17 @@ impl State {
         self.capture = None;
     }
 
-    /// Says something at the top of the page, as a refusal is said.
+    /// Says something at the window's foot, as a refusal is said.
     pub fn say(&mut self, text: String) {
         self.problem = Some(text);
+    }
+
+    /// An edit was sent: what was said before it no longer applies. Something said in the same
+    /// frame is newer than that and stays.
+    pub fn edited(&mut self) {
+        if self.problem == self.problem_before {
+            self.problem = None;
+        }
     }
 
     /// Whether text is being typed in one of its fields.
@@ -274,6 +284,7 @@ pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
     let capturing = view.win.settings_open && view.win.settings_page == Page::OscControls;

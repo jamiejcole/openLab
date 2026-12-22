@@ -311,6 +311,8 @@ pub struct State {
     curves_apart: bool,
     /// The widgets drawn this frame that take keys of the list's while they have the focus.
     keys: Vec<Id>,
+    /// The line at the foot: why the last thing typed or set was refused.
+    pub refusal: Option<String>,
     /// Put the caret in the notes.
     pub focus_notes: bool,
     /// Put the caret in this field of the Basics tab, its text selected.
@@ -490,7 +492,7 @@ fn send(view: &mut View<'_>, draft: Draft) {
                     view.out.push(Do::Settings(edit));
                 }
             }
-            Err(why) => view.out.push(Do::Say(why.to_owned())),
+            Err(why) => view.win.settings.say(why.to_owned()),
         }
         return;
     }
@@ -506,7 +508,7 @@ fn send(view: &mut View<'_>, draft: Draft) {
                 view.edit(command);
             }
         }
-        Err(why) => view.out.push(Do::Say(why.to_owned())),
+        Err(why) => view.out.push(Do::Refuse(why.to_owned())),
     }
 }
 
@@ -978,6 +980,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         if state.shown != chosen.key {
             state.shown = chosen.key;
             state.second_unlocked = false;
+            state.refusal = None;
         }
         state.kind = kind;
         let last = state.chosen.get(kind).copied();
@@ -988,6 +991,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if !view.win.inspector.popped {
         view.win.inspector.docked = whole.size();
     }
+    message(ui, view, whole);
     if let Some(shown) = view.win.inspected_list() {
         list::show(ui, view, whole, shown);
         ui.advance_cursor_after_rect(whole);
@@ -1027,6 +1031,22 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         tab(ui, view, chosen);
     });
     ui.advance_cursor_after_rect(whole);
+}
+
+/// The line at the inspector's foot: why the last edit was refused.
+fn message(ui: &Ui, view: &View<'_>, whole: egui::Rect) {
+    let Some(text) = &view.win.inspector.refusal else {
+        return;
+    };
+    let line = egui::Rect::from_min_max(
+        egui::pos2(whole.left() + 12.0, whole.bottom() - FOOT + 2.0),
+        egui::pos2(whole.right() - 12.0, whole.bottom() - 4.0),
+    );
+    let red = view.look.red;
+    let galley = ctl::truncated(ui, text, Size::Regular, line.width().max(1.0), red);
+    ui.painter().galley(line.min, galley, red);
+    ui.interact(line, Id::unique("inspector refusal"), egui::Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
 }
 
 /// The tab strip 4 points in from the top left, the button that moves the inspector to a window

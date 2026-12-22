@@ -50,6 +50,9 @@ pub enum Do {
     Ask(Request, Then),
     /// A line for the footer.
     Say(String),
+    /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
+    /// next edit or another cue, or the footer's with the inspector hidden.
+    Refuse(String),
     /// Takes the operator to a cue.
     Reveal(CueId),
     /// Asks for a file for an Audio or Video cue.
@@ -574,7 +577,7 @@ impl View<'_> {
         match field.command(&self.doc.store, c, text) {
             Ok(Some(command)) => self.edit(command),
             Ok(None) => {}
-            Err(why) => self.out.push(Do::Say(why.to_owned())),
+            Err(why) => self.out.push(Do::Refuse(why.to_owned())),
         }
     }
 }

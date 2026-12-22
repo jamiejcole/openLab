@@ -445,7 +445,7 @@ fn ids(chosen: Chosen<'_>) -> Vec<CueId> {
 pub fn captured(view: &mut View<'_>, cues_for: &[CueId], message: VoiceMessage) {
     if !message.command.triggers() {
         view.out
-            .push(Do::Say(strings::MIDI_TRIGGER_UNUSABLE.to_owned()));
+            .push(Do::Refuse(strings::MIDI_TRIGGER_UNUSABLE.to_owned()));
         return;
     }
     let commands = cues_for
@@ -862,7 +862,8 @@ fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 .iter()
                 .any(|c| c.triggers.wall_clock.days.with(day, false).is_empty());
             if !on && last {
-                view.out.push(Do::Say(strings::CLOCK_LAST_DAY.to_owned()));
+                view.out
+                    .push(Do::Refuse(strings::CLOCK_LAST_DAY.to_owned()));
                 return;
             }
             set(view, chosen, |cue| {
@@ -1311,7 +1312,7 @@ fn capture_timecode(view: &mut View<'_>, chosen: Chosen<'_>) {
         let status = store.timecode_inputs.get(&list.id);
         match timecode::capture_frame(&list.timecode, status, &list.name) {
             Err(why) => {
-                view.out.push(Do::Say(why));
+                view.out.push(Do::Refuse(why));
                 return;
             }
             Ok(frame) => {

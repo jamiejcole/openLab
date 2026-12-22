@@ -787,7 +787,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
                 {
                     match timecode::parse_seconds(&typed, MAX_LOOKBACK_SECONDS) {
                         Some(v) => new.lookback = v,
-                        None => view.out.push(Do::Say(words::lookback_refused(
+                        None => view.out.push(Do::Refuse(words::lookback_refused(
                             &timecode::seconds_text(MAX_LOOKBACK_SECONDS),
                         ))),
                     }
@@ -829,12 +829,9 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             {
                 match timecode::parse_seconds(&typed, MAX_FREEWHEEL_SECONDS) {
                     Some(v) => new.freewheel = v,
-                    None => {
-                        view.out
-                            .push(Do::Say(words::freewheel_refused(&timecode::seconds_text(
-                                MAX_FREEWHEEL_SECONDS,
-                            ))))
-                    }
+                    None => view.out.push(Do::Refuse(words::freewheel_refused(
+                        &timecode::seconds_text(MAX_FREEWHEEL_SECONDS),
+                    ))),
                 }
             }
             words_in(ui, words::SECONDS, look.label_dim, 200.0);

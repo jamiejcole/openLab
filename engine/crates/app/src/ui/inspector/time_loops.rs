@@ -206,7 +206,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             ui.set_width(SIDE);
             ui.add_enabled_ui(free, |ui| {
                 left(ui, view, chosen, &now);
-                ui.horizontal(|ui| rate(ui, view, chosen));
             });
         });
         return;
@@ -982,7 +981,7 @@ fn apply(view: &mut View<'_>, chosen: Chosen<'_>, events: Vec<Event>) {
     for event in events {
         match event {
             Event::Change(change) => edit(view, chosen, change),
-            Event::Refused(why) => view.out.push(Do::Say(why.to_owned())),
+            Event::Refused(why) => view.out.push(Do::Refuse(why.to_owned())),
             Event::Marks(m) => view.win.inspector.wave.marks = m,
             Event::Count(which) => view.win.inspector.wave.count = Some(which),
             Event::Seek(_) => {}
