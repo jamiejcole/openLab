@@ -1944,10 +1944,12 @@ final class ScenarioRunner {
         for e in events {
             if e.type == .leftMouseDown { groups.append([e]) } else { groups[groups.count - 1].append(e) }
         }
-        let hook = (window as? WorkspaceWindow)?.onPress
+        // What the window does with a press before a view gets it, in the order of its `sendEvent`.
+        let workspace = window as? WorkspaceWindow
         for group in groups {
             for e in group.dropFirst() { NSApp.postEvent(e, atStart: false) }
-            hook?(true)
+            workspace?.onPress?(true)
+            workspace?.onMouseDown?(group[0])
             target.mouseDown(with: group[0])
             var left = drainPosted()
             // A field that tracks the press itself (a Geometry number field) takes the moves as events.
@@ -1956,7 +1958,7 @@ final class ScenarioRunner {
                 _ = cell.trackMouse(with: group[0], in: control.bounds, of: control, untilMouseUp: true)
                 left = drainPosted()
             }
-            hook?(false)
+            workspace?.onPress?(false)
             for e in left {
                 if e.type == .leftMouseDragged { target.mouseDragged(with: e) } else { target.mouseUp(with: e) }
             }
