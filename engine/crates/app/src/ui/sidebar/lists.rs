@@ -132,10 +132,20 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, table: Rect, editable: bool) {
     let look = view.look;
     let lines = lines(&view.doc.store, &view.win.sidebar_open);
     let shown = view.win.list;
-    // A selected cue shown in the tree is the row picked; else the list the window shows.
-    let cue_picked = lines.iter().any(|l| {
-        matches!(l, Line::Cue { list, cue, .. } if *list == shown && view.win.selection.contains(*cue))
-    });
+    // The one selected cue, if it is shown in the tree, is the row picked; else the list the
+    // window shows.
+    let one = view.win.selection.one();
+    let picked = lines
+        .iter()
+        .position(|l| matches!(l, Line::Cue { list, cue, .. } if *list == shown && one == Some(*cue)))
+        .or_else(|| {
+            let lists = &view.doc.store.workspace().cue_lists;
+            let shows = |l: &Line| matches!(l, Line::List(i) if lists.get(*i).is_some_and(|l| l.id == shown));
+            lines.iter().position(shows)
+        });
+    // Another row picked comes into view: a list just made may be below those shown.
+    let now = picked.and_then(|i| lines.get(i)).map(|l| line_key(*l));
+    let moved = std::mem::replace(&mut view.win.sidebar_picked, now) != now;
     ScrollArea::vertical()
         .id_salt("sidebar-lists")
         .auto_shrink(false)
@@ -161,19 +171,13 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, table: Rect, editable: bool) {
                     pos2(whole.left(), whole.top() + i as f32 * ROW),
                     vec2(whole.width(), ROW),
                 );
+                let picked = picked == Some(i);
+                if picked && moved {
+                    ui.scroll_to_rect(rect, None);
+                }
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let picked = match line {
-                    Line::List(i) => {
-                        !cue_picked
-                            && view.doc.store.workspace().cue_lists.get(*i).map(|l| l.id)
-                                == Some(shown)
-                    }
-                    Line::Cue { list, cue, .. } => {
-                        *list == shown && view.win.selection.contains(*cue)
-                    }
-                };
                 row(ui, view, *line, rect, picked, editable);
             }
         });

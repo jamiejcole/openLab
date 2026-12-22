@@ -987,6 +987,58 @@ fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     assert!(!s.h.state().has_ended());
 }
 
+/// The Active Cues tab lists cues in the order they started, also when one paused since has been
+/// running for less time than those after it.
+#[test]
+fn active_cues_stand_in_the_order_they_started() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let names = [1, 2, 3].map(|n| format!("{n} \u{b7} cue {n}"));
+    for (i, pause) in [(2, true), (0, false), (1, false)] {
+        s.click_at(s.row(&names[i]).center(), NONE);
+        s.settle();
+        s.key(NONE, Key::Space);
+        s.advance(1.0);
+        if pause {
+            s.click_at(s.row(&names[i]).center(), NONE);
+            s.settle();
+            s.key(NONE, Key::P);
+        }
+        s.advance(1.0);
+    }
+    s.click(&strings::active_count_tab(3));
+    // The list's row is the wider of the two a name is drawn in.
+    let y = |s: &Screen, i: usize| s.at(&format!("{}: {}", strings::PANIC_CUE, names[i])).top();
+    assert!(
+        y(&s, 2) < y(&s, 0) && y(&s, 0) < y(&s, 1),
+        "{:?}",
+        [0, 1, 2].map(|i| y(&s, i))
+    );
+}
+
+/// New List with more lists than the sidebar shows: the new list comes into view, marked as the
+/// one shown, and the inspector shows it.
+#[test]
+fn a_new_list_comes_into_view_in_the_sidebar() {
+    let mut s = Screen::workspace();
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    for n in 2..=30 {
+        s.click(strings::NEW_LIST);
+        s.until("the list", |s| s.store().workspace().cue_lists.len() == n);
+        s.settle();
+    }
+    let name = &s.store().workspace().cue_lists[29].name.clone();
+    let row = s.at(name);
+    let foot = s.at(strings::NEW_LIST).top();
+    assert!(row.bottom() <= foot, "{row:?} above the buttons at {foot}");
+    assert!(row.top() > s.at(&strings::lists_tab(30, 0)).bottom());
+    assert!(!s.shows(strings::INSPECT_NONE));
+}
+
 #[test]
 fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     let mut s = Screen::workspace();

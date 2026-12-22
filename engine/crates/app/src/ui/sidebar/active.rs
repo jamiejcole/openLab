@@ -29,30 +29,15 @@ const TIMES: f32 = 14.0;
 const BAR: f32 = 4.0;
 const STACK: f32 = TITLE + 1.0 + TIMES + 1.0 + BAR;
 
-/// Every active cue but the groups that only hold others, oldest first, or newest first
-/// where the workspace says so.
+/// Every active cue, in the order they started, or newest first where the workspace says so.
+/// Those started together stand in the order of the lists.
 pub fn cues(store: &Store) -> Vec<CueId> {
-    let mut found: Vec<(f64, CueId)> = store
-        .active()
-        .map(|(id, _)| {
-            let gone = store.progress.get(&id).map_or(0.0, |p| p.elapsed);
-            let wait = store
-                .waits
-                .get(&id)
-                .and_then(|w| w.pre)
-                .map_or(0.0, |w| w.elapsed);
-            (gone + wait, id)
-        })
-        .collect();
-    // Longest running first; those alike in the order of the lists.
-    found.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| store.index().path(a.1).cmp(&store.index().path(b.1)))
-    });
+    let mut found: Vec<CueId> = store.active().map(|(id, _)| id).collect();
+    found.sort_by_cached_key(|id| (store.started(*id), store.index().path(*id)));
     if store.workspace().settings.active_cues_newest_top {
         found.reverse();
     }
-    found.into_iter().map(|(_, id)| id).collect()
+    found
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, active: &[CueId]) {

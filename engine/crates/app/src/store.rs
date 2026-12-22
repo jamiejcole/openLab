@@ -81,6 +81,9 @@ pub struct Store {
     runtime_seq: u64,
     pub document: DocumentState,
     states: HashMap<CueId, RunState>,
+    /// The runtime message each active cue started in: how the Active Cues list is ordered. A
+    /// snapshot does not say when its cues started, so they have none and come first.
+    started: HashMap<CueId, u64>,
     problems: HashMap<CueId, Vec<WireProblem>>,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
@@ -178,6 +181,7 @@ impl Store {
             runtime_seq: snapshot.runtime_seq,
             document: snapshot.document,
             states: HashMap::new(),
+            started: HashMap::new(),
             problems: HashMap::new(),
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
@@ -344,6 +348,11 @@ impl Store {
         })
     }
 
+    /// Which active cues started before which: a cue with a lower number did.
+    pub fn started(&self, cue: CueId) -> u64 {
+        self.started.get(&cue).copied().unwrap_or_default()
+    }
+
     /// The cues doing something, in no order.
     pub fn active(&self) -> impl Iterator<Item = (CueId, RunState)> {
         self.states
@@ -472,6 +481,7 @@ impl Store {
     /// The engine is gone: nothing plays any more.
     pub fn clear_runtime(&mut self) {
         self.states.retain(|_, run| !is_active(run.state));
+        self.started.clear();
         self.previewing.clear();
         self.progress.clear();
         self.gauges.clear();
@@ -571,6 +581,11 @@ impl Store {
     fn change(&mut self, change: RuntimeChange) {
         match change {
             RuntimeChange::CueState { cue, state, reason } => {
+                if !is_active(state) {
+                    self.started.remove(&cue);
+                } else if !is_active(self.state(cue).state) {
+                    self.started.insert(cue, self.runtime_seq);
+                }
                 if state == WireCueState::Idle {
                     self.states.remove(&cue);
                 } else {

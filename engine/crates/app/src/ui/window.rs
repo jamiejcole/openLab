@@ -127,6 +127,8 @@ pub struct Window {
     pub fitted: std::collections::HashMap<CueListId, super::cue_list::Fitted>,
     /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
     pub sidebar_open: std::collections::HashSet<CueListId>,
+    /// The row picked in the sidebar's Lists tab when it was last drawn.
+    pub sidebar_picked: Option<(u128, u128)>,
     pub inspector: inspector::State,
     /// Whole-value edits sent and not answered yet: later edits build on them.
     pub sent: super::sent::Sent,
@@ -223,6 +225,7 @@ impl Window {
             layout,
             sidebar_tab: SidebarTab::default(),
             sidebar_open: std::collections::HashSet::new(),
+            sidebar_picked: None,
             list_windows: Vec::new(),
             list_windows_made: 0,
             in_list_window: false,
