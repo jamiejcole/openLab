@@ -434,10 +434,11 @@ final class CueCell: NSTableCellView {
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
         chooseSide = [chooseButton.widthAnchor, chooseButton.heightAnchor].map { $0.constraint(equalToConstant: 16) }
         addSubview(chooseButton)
-        NSLayoutConstraint.activate(chooseSide + [
-            chooseButton.centerXAnchor.constraint(equalTo: centerXAnchor),
-            chooseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        NSLayoutConstraint.activate(
+            chooseSide + [
+                chooseButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+                chooseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
         chooseButton.setAccessibilityIdentifier("cue-target-choose")
         textField = label
         // Cell state is set on every reuse, so no stale identifier survives.

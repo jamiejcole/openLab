@@ -1,0 +1,7 @@
+# Layout rules AppKit does not warn about
+
+- An `NSStackView` has no size of its own, so `setContentHuggingPriority` and `setContentCompressionResistancePriority` do nothing on one: use `setHuggingPriority(_:for:)` and `setClippingResistancePriority(_:for:)`. Which row of a filling stack takes the spare height is otherwise left to chance: the Timing & Loops timeline ran up over the inspector's tabs once the sidebar opened. `.required` hugging breaks a row's own centring; `.defaultHigh` does not.
+- In an `NSGridView` whose rows align on the first baseline a cell's `yPlacement` does nothing: a cell that must fill or centre (a group's line on the Controls pages) sets its own `rowAlignment = .none`.
+- A colour made with `withAlphaComponent` is fixed in the appearance of that moment; one kept by a view is a dynamic `NSColor(name:)` (`LauncherActionButton.half`).
+- `TargetPathControl` with no room for even its shortened titles shows the file alone, cut in the middle to the width (`fileAlone`), never mid-letter.
+- The masthead notes' hint is drawn only while notes can be typed there (Edit Mode, a cue standing by).
