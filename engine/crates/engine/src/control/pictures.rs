@@ -47,7 +47,7 @@ use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::{PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
 use openlab_core::video_probe::ProbeReport;
 
-use super::media::Probe;
+use super::media::{PictureReady, Probe};
 use openlab_audio::{MediaInfo, Plays as Passes, Slice, Speed, VoiceId, total_frames};
 use openlab_core::{
     Action, BrokenReason, CueId, CueKind, CueState, FileFades, Glide, Input, LevelParam,
@@ -110,6 +110,8 @@ struct Live {
     run: RunId,
     /// The `load` it was given, to send again to a new stage host.
     load: ToStage,
+    /// The probe of the file that load opens (a Text cue has none).
+    file: Option<Arc<PictureReady>>,
     /// Its first `play`, likewise: it dates when the picture is first drawn and its place in
     /// the stacking, so a picture paused (or stopping) when the stage host starts again comes
     /// back where it was.
@@ -460,6 +462,8 @@ enum Refused {
 /// What a Video cue plays: its file's probe and its stage.
 struct Plays {
     path: String,
+    /// The probe it was read from (none for a Text cue).
+    file: Option<Arc<PictureReady>>,
     still: bool,
     stage: StageId,
     geometry: VideoGeometry,
@@ -1183,6 +1187,15 @@ impl Engine {
     }
 }
 
+/// Whether two pictures open one file, unchanged between them, or neither opens any (Text cues).
+fn same_file(a: Option<&Arc<PictureReady>>, b: Option<&Arc<PictureReady>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same_file(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Whether the stage host has a decoder running for `l`: opening it, or a movie playing (a
 /// still once open, and a movie paused or not yet played, have none).
 fn decoding(l: &Live) -> bool {
@@ -1245,6 +1258,7 @@ impl DocCx<'_> {
             let text = TextPicture::of(style).ok_or(Refused::Failed("invalid size"))?;
             return Ok(Plays {
                 path: String::new(),
+                file: None,
                 still: true,
                 stage: *stage,
                 geometry: *geometry,
@@ -1280,9 +1294,11 @@ impl DocCx<'_> {
             .to_str()
             .ok_or(Refused::Failed("its file's path is not valid Unicode"))?
             .to_owned();
+        let file = Some(Arc::clone(ready));
         Ok(match ready.report {
             ProbeReport::Video { duration: d, .. } => Plays {
                 path,
+                file,
                 still: false,
                 stage: *stage,
                 geometry: *geometry,
@@ -1297,6 +1313,7 @@ impl DocCx<'_> {
             },
             ProbeReport::Still { .. } => Plays {
                 path,
+                file,
                 still: true,
                 stage: *stage,
                 geometry: *geometry,
@@ -1314,6 +1331,21 @@ impl DocCx<'_> {
                 return Err(Refused::Failed("its file cannot be played"));
             }
         })
+    }
+
+    /// What `cue` plays if it starts or loads now: as [`Self::plays`], but a file the watch has
+    /// found changed waits for its new probe. The last answer stands for what is up already, but
+    /// a start on it could show the old file, open ahead, under the sound of the new one.
+    fn plays_afresh(&self, cue: CueId) -> Result<Plays, Refused> {
+        let plays = self.plays(cue)?;
+        match self.cue(cue).map(|c| &c.kind) {
+            Some(CueKind::Video { media: Some(m), .. })
+                if self.doc.media.picture_changing(m.as_str()) =>
+            {
+                Err(Refused::Pending)
+            }
+            _ => Ok(plays),
+        }
     }
 
     /// Whether `action` is a voice action of a Video cue's run (carried out here, not by the
@@ -2184,14 +2216,10 @@ impl DocCx<'_> {
         }
     }
 
-    /// What `cue`'s picture loads `offset` into its action (picture id 0), its action's length
-    /// (a still's duration) and whether it is a still.
-    fn picture_load(
-        &self,
-        cue: CueId,
-        offset: SampleTime,
-    ) -> Result<(ToStage, Option<f64>, bool), Refused> {
-        let plays = self.plays(cue)?;
+    /// What `cue`'s picture loads `offset` into its action (picture id 0), and what it plays (its
+    /// path and text gone into the load).
+    fn picture_load(&self, cue: CueId, offset: SampleTime) -> Result<(ToStage, Plays), Refused> {
+        let mut plays = self.plays_afresh(cue)?;
         let rate = self.eng.rate.get();
         // A movie opens on the frame its plan is at there (inside its trims and loops).
         let at_file = match &plays.movie {
@@ -2204,20 +2232,28 @@ impl DocCx<'_> {
         let load = ToStage::Load {
             picture: 0,
             stage: plays.stage,
-            file: plays.path,
+            file: std::mem::take(&mut plays.path),
             still: plays.still,
             offset: at_file.min(openlab_core::MAX_TIME),
             geometry: plays.geometry,
-            text: plays.text,
+            text: plays.text.take(),
         };
-        Ok((load, plays.length, plays.still))
+        Ok((load, plays))
     }
 
     /// Loads the run's picture `offset` into its action: the cue's picture opened ahead if it
     /// opens the same point, else a new one.
     fn load_picture(&mut self, cue: CueId, run: RunId, offset: SampleTime) -> Result<(), Refused> {
-        let (mut load, length, still) = self.picture_load(cue, offset)?;
-        let primed = self.take_picture_prime(cue, &load);
+        let (
+            mut load,
+            Plays {
+                file,
+                length,
+                still,
+                ..
+            },
+        ) = self.picture_load(cue, offset)?;
+        let primed = self.take_picture_prime(cue, &load, file.as_ref());
         let (id, opened) = match &primed {
             Some((id, opened, _)) => (*id, *opened),
             None => {
@@ -2235,6 +2271,7 @@ impl DocCx<'_> {
                 cue,
                 run,
                 load: load.clone(),
+                file,
                 first: None,
                 now: None,
                 stop: None,
@@ -2367,13 +2404,16 @@ impl DocCx<'_> {
     }
 
     /// Whether picture `id` is still of what `cue` plays now: the same file, probed and
-    /// playable (a file changed since it was loaded is not).
+    /// playable (one replaced under the same name since it was loaded is not), or the same text.
     fn still_plays(&self, id: u64, cue: CueId) -> bool {
-        let (loaded, text) = match self.eng.pictures.live.get(&id).map(|l| &l.load) {
-            Some(ToStage::Load { file, text, .. }) => (file.as_str(), text),
-            _ => return false,
+        let Some(l) = self.eng.pictures.live.get(&id) else {
+            return false;
         };
-        matches!(self.plays(cue), Ok(p) if p.path == loaded && p.text == *text)
+        let ToStage::Load { text, .. } = &l.load else {
+            return false;
+        };
+        matches!(self.plays_afresh(cue), Ok(p)
+            if same_file(l.file.as_ref(), p.file.as_ref()) && p.text == *text)
     }
 
     /// Plays the run's picture from sample `at`, `offset` into its action; `late` is how much

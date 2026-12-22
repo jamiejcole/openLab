@@ -12,6 +12,7 @@ use openlab_audio::{Media, MediaError, preload_within};
 
 use super::super::DocId;
 use super::super::inbox::{Inbox, ProbeAnswer};
+use super::super::watch::{RealFs, WatchFs};
 use super::gate::*;
 use super::{Job, MAX_ABANDONED_WORKERS, PROBE_WORKERS, ProbeClock, ProbeFn};
 use crate::stage_probe::PictureProbe;
@@ -386,6 +387,9 @@ pub(super) fn worker(
                 picture: true,
                 ..
             } => {
+                // Before the probe reads it: a file put there meanwhile is then never taken for
+                // the one probed (the watch reports it, and it is probed again).
+                let file = RealFs.stat(&path).ok().map(|s| s.fp);
                 let result = picture(&path);
                 // A movie's sound is the audio decoder's to read (the stage host plays only its
                 // picture): each of its sound tracks is probed as an audio file is. A movie that
@@ -406,6 +410,7 @@ pub(super) fn worker(
                 (
                     ProbeAnswer::Pictured {
                         result,
+                        file,
                         key,
                         ticket,
                         sound,

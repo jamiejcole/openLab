@@ -73,6 +73,82 @@ fn a_reprobe_keeps_the_last_answer_until_the_new_one() {
     assert_eq!(cat.pending(), 0);
 }
 
+/// A Video file the watch found changed is changing until its new probe answers or is given up
+/// on (the last answer then stands); a plain re-probe does not make it so. Two probes are of the
+/// same file only when each could tell which file it read and it was the same one.
+#[test]
+fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_files_apart() {
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut cat = MediaCatalog::with_own_pool(
+        tx,
+        None,
+        0,
+        fake,
+        Duration::from_secs(30),
+        ProbeClock::system(),
+    )
+    .unwrap();
+    let key = "/abs/a.png";
+    let print = |ino| {
+        Some(Fingerprint {
+            dev: 1,
+            ino,
+            size: 10,
+            modified_ms: 5,
+        })
+    };
+    // The answers are made here; the pool's own are never read.
+    let answered = |cat: &mut MediaCatalog, file| {
+        let answer = ProbeAnswer::Pictured {
+            key: key.to_owned(),
+            ticket: cat.entries[key].ticket,
+            result: Ok((
+                PathBuf::from(key),
+                ProbeReport::Still {
+                    format: openlab_core::video_probe::StillFormat::Png,
+                    width: 10,
+                    height: 10,
+                },
+            )),
+            file,
+            sound: Vec::new(),
+        };
+        assert!(cat.answer(answer).is_some());
+        Arc::clone(cat.picture(key).expect("plays"))
+    };
+    cat.request_as(key.to_owned(), true);
+    let watch = cat.entries[key].watch;
+    let first = answered(&mut cat, print(1));
+    assert!(!cat.picture_changing(key));
+
+    cat.reprobe(key);
+    assert!(cat.probing(key) && !cat.picture_changing(key), "not known");
+    let again = answered(&mut cat, print(1));
+    assert!(!Arc::ptr_eq(&first, &again) && first.same_file(&again));
+
+    assert!(cat.recheck(key, watch));
+    assert!(cat.picture_changing(key));
+    assert!(cat.picture(key).is_some(), "the last answer stands");
+    let new = answered(&mut cat, print(2));
+    assert!(!cat.picture_changing(key));
+    assert!(!first.same_file(&new), "another file under the same name");
+
+    // A later plain re-probe is not taken for that change.
+    cat.reprobe(key);
+    assert!(!cat.picture_changing(key));
+    let unknown = answered(&mut cat, None);
+    assert!(unknown.same_file(&unknown));
+    cat.reprobe(key);
+    let unknown_too = answered(&mut cat, None);
+    assert!(!unknown.same_file(&unknown_too), "neither could tell");
+
+    assert!(cat.recheck(key, watch));
+    let ticket = cat.entries[key].ticket;
+    cat.give_up(key, ticket, &mut Vec::new());
+    assert!(!cat.picture_changing(key), "given up on");
+    assert!(cat.picture(key).is_some());
+}
+
 #[test]
 fn a_reprobe_of_a_file_no_cue_uses_does_nothing() {
     let (tx, _rx) = crossbeam_channel::unbounded();
