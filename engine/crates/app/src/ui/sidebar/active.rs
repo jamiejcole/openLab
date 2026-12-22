@@ -9,9 +9,9 @@ use eframe::egui::{
 use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{Cue, CueColor, CueId};
 
-use crate::store::{Store, is_active};
+use crate::store::Store;
 use crate::ui::controls::{self, Bezel};
-use crate::ui::cue_list::clipped;
+use crate::ui::cue_list::{clipped, loop_pass};
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
@@ -29,31 +29,15 @@ const TIMES: f32 = 14.0;
 const BAR: f32 = 4.0;
 const STACK: f32 = TITLE + 1.0 + TIMES + 1.0 + BAR;
 
-/// Every active or loaded cue but the groups that only hold others, oldest first, or newest first
-/// where the workspace says so.
+/// Every active cue, in the order they started, or newest first where the workspace says so.
+/// Those started together stand in the order of the lists.
 pub fn cues(store: &Store) -> Vec<CueId> {
-    let mut found: Vec<(f64, CueId)> = store
-        .active()
-        .filter(|(_, run)| is_active(run.state) || run.state == WireCueState::Loaded)
-        .map(|(id, _)| {
-            let gone = store.progress.get(&id).map_or(0.0, |p| p.elapsed);
-            let wait = store
-                .waits
-                .get(&id)
-                .and_then(|w| w.pre)
-                .map_or(0.0, |w| w.elapsed);
-            (gone + wait, id)
-        })
-        .collect();
-    // Longest running first; those alike in the order of the lists.
-    found.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| store.index().path(a.1).cmp(&store.index().path(b.1)))
-    });
+    let mut found: Vec<CueId> = store.active().map(|(id, _)| id).collect();
+    found.sort_by_cached_key(|id| (store.started(*id), store.index().path(*id)));
     if store.workspace().settings.active_cues_newest_top {
         found.reverse();
     }
-    found.into_iter().map(|(_, id)| id).collect()
+    found
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, active: &[CueId]) {
@@ -91,13 +75,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, active: &[CueId]) {
             }
         });
     if active.is_empty() {
-        let note = Rect::from_center_size(area.center(), vec2(area.width() - 24.0, 60.0));
-        ui.put(
-            note,
+        // Not `Ui::put`: its layout justifies, which spreads a wrapped line's letters.
+        let note = Rect::from_center_size(area.center(), vec2(area.width() - 24.0, 32.0));
+        let layout = egui::Layout::top_down(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(note).layout(layout));
+        child.add(
             Label::new(
                 RichText::new(strings::NO_ACTIVE_CUES)
                     .size(13.0)
-                    .color(look.dim),
+                    .color(look.label_dim),
             )
             .wrap()
             .halign(egui::Align::Center),
@@ -124,7 +110,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     } else {
         cue.color
     };
-    if let Some(tint) = theme::cue_colour(colour) {
+    if let Some(tint) = theme::cue_colour(colour, &look) {
         painter.rect_filled(
             Rect::from_min_size(rect.min, vec2(STRIPE, rect.height())),
             0.0,
@@ -158,10 +144,15 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     );
 
     let waits = store.waits.get(&cue.id).copied().unwrap_or_default();
-    let (elapsed, remaining) = match (waits.pre, store.progress.get(&cue.id), waits.post) {
-        (Some(w), _, _) | (None, None, Some(w)) => (w.elapsed, Some(w.remaining)),
-        (None, Some(p), _) => (p.elapsed, p.remaining),
-        _ => (0.0, None),
+    // The time gone, how far the bar is and the time left: one looping with no end counts through
+    // its passes, and its bar and time left are the pass's, as in the list's Duration cell.
+    let (elapsed, into, remaining) = match (waits.pre, store.progress.get(&cue.id), waits.post) {
+        (Some(w), _, _) | (None, None, Some(w)) => (w.elapsed, w.elapsed, Some(w.remaining)),
+        (None, Some(p), _) => match loop_pass(store, cue, p) {
+            Some((into, length)) => (p.elapsed, into, Some(length - into)),
+            None => (p.elapsed, p.elapsed, p.remaining),
+        },
+        _ => (0.0, 0.0, None),
     };
     let held = matches!(run.state, WireCueState::Paused | WireCueState::Stopping);
     let times = strings::active_times(
@@ -169,7 +160,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         remaining.map(times::running).as_deref(),
     );
     let times = if held {
-        format!("{}  {times}", strings::state(run.state))
+        format!("{}  {times}", strings::state_title(run.state))
     } else {
         times
     };
@@ -188,10 +179,10 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     );
     painter.rect_filled(bar, BAR / 2.0, controls::tone(&look, 0.1));
     if let Some(left) = remaining
-        && elapsed + left > 0.0
+        && into + left > 0.0
     {
         #[allow(clippy::cast_possible_truncation)]
-        let part = (elapsed / (elapsed + left)).clamp(0.0, 1.0) as f32;
+        let part = (into / (into + left)).clamp(0.0, 1.0) as f32;
         let done = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
         if done.width() >= 1.0 {
             let fill = if run.state == WireCueState::Paused {

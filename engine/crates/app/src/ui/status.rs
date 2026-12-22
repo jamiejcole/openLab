@@ -143,6 +143,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) {
         vec2(width, Size::Regular.height()),
     );
     let chosen = Page::ALL.iter().position(|p| *p == view.win.status.page);
+    // The bar interrupts the box's line.
+    painter.rect_filled(tabs, 4, look.window);
     let clicked = ui
         .scope_builder(UiBuilder::new().max_rect(tabs), |ui| {
             controls::segments(ui, "status pages", &parts, chosen, Size::Regular, None)
@@ -230,17 +232,14 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         .iter()
         .map(|t| width_of(&painter, t, &title_font))
         .fold(0.0, f32::max)
-        .ceil()
-        + 2.0 * controls::LABEL_INSET;
+        .ceil();
     let left = page.left() + 2.0 * PAGE_MARGIN;
     // Twelve points from the titles' ink to the values', as the Mac's grid.
-    let value_x = left + title_width + 12.0 - 2.0 * controls::LABEL_INSET;
+    let value_x = left + title_width + 12.0;
     let copy = controls::Button::new(strings::STATUS_COPY);
     let copy_size = copy.fitting(ui);
-    let id_width =
-        controls::text_width(ui, &id, Size::Regular).ceil() + 2.0 * controls::LABEL_INSET;
-    let name_width =
-        controls::text_width(ui, &name, Size::Regular).ceil() + 2.0 * controls::LABEL_INSET;
+    let id_width = controls::text_width(ui, &id, Size::Regular).ceil();
+    let name_width = controls::text_width(ui, &name, Size::Regular).ceil();
     let column = (id_width + GAP + copy_size.x).max(name_width);
     let room = (page.right() - 2.0 * PAGE_MARGIN - value_x).max(0.0);
     let column = column.min(room);
@@ -250,10 +249,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     let line = Size::Regular.line();
     let title = |y: f32, text: &str| {
         let galley = painter.layout_no_wrap(text.to_owned(), title_font.clone(), look.label);
-        let at = pos2(
-            left + title_width - controls::LABEL_INSET - galley.size().x,
-            y,
-        );
+        let at = pos2(left + title_width - galley.size().x, y);
         painter.galley(at, galley, look.label);
     };
     // Workspace.
@@ -289,7 +285,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     y += row_h + row_gap;
     // The file, cut in its middle to the values' width.
     title(y, titles[2]);
-    let shown = middle_cut(ui, &file, column - 2.0 * controls::LABEL_INSET);
+    let shown = controls::middle_cut(ui.painter(), &file, column, &controls::font(Size::Regular));
     put_label(ui, pos2(value_x, y), &shown, column, look.label, titles[2]);
     y += line + 12.0;
     let note = painter.layout(
@@ -299,7 +295,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         460.0_f32.min(page.width() - 4.0 * PAGE_MARGIN),
     );
     painter.galley(
-        pos2(page.left() + 2.0 * PAGE_MARGIN + controls::LABEL_INSET, y),
+        pos2(page.left() + 2.0 * PAGE_MARGIN, y),
         note,
         look.label_dim,
     );
@@ -315,31 +311,6 @@ fn put_label(ui: &mut Ui, at: Pos2, text: &str, width: f32, colour: Color32, nam
             egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name} {text}"))
         });
     });
-}
-
-/// `text` cut in its middle with an ellipsis to fit `width`, as AppKit cuts a path.
-pub fn middle_cut(ui: &Ui, text: &str, width: f32) -> String {
-    let fits = |t: &str| controls::text_width(ui, t, Size::Regular) <= width;
-    if fits(text) {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len();
-    while keep > 1 {
-        keep -= 1;
-        let head = keep.div_ceil(2);
-        let tail = keep - head;
-        let cut: String = chars
-            .iter()
-            .take(head)
-            .chain(std::iter::once(&'\u{2026}'))
-            .chain(chars.iter().skip(chars.len() - tail))
-            .collect();
-        if fits(&cut) {
-            return cut;
-        }
-    }
-    "\u{2026}".to_owned()
 }
 
 /// The width of `text` in `font`.

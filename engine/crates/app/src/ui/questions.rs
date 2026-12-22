@@ -43,14 +43,10 @@ pub enum Kind {
     Renumber {
         cues: Vec<CueId>,
     },
-    /// The cue to load: the last chosen in the window it was asked from.
-    LoadToTime {
-        cue: CueId,
-    },
-    /// The cue to choose by its number; `playhead`: the cue standing by, for the button that
-    /// takes it.
+    /// The cue to choose by its number; `standby`: a cue stands by, for the button that takes the
+    /// playhead's.
     SelectCue {
-        playhead: Option<CueId>,
+        standby: bool,
     },
     /// The cue to put the playhead on by its number.
     MovePlayhead,
@@ -61,6 +57,11 @@ pub enum Kind {
         list: CueListId,
         name: String,
         cues: usize,
+    },
+    /// A stage cues are on, with their names: asked over the settings window ([`sheet`]).
+    DeleteStage {
+        name: String,
+        cues: Vec<String>,
     },
     /// Whether to run the open cue of the workspace that just opened.
     OpenCue {
@@ -188,22 +189,12 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     } else {
         (20, 20, 16)
     };
-    let frame = egui::Frame::new()
-        .fill(look.window)
-        .stroke(egui::Stroke::new(1.0, look.line))
-        .corner_radius(egui::CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 10,
-            se: 10,
-        })
-        .shadow(ctx.global_style().visuals.popup_shadow)
-        .inner_margin(egui::Margin {
-            left: side,
-            right: side,
-            top,
-            bottom,
-        });
+    let frame = sheet_frame(ctx, &look).inner_margin(egui::Margin {
+        left: side,
+        right: side,
+        top,
+        bottom,
+    });
     let area = egui::Modal::default_area(egui::Id::unique("question")).anchor(
         egui::Align2::CENTER_TOP,
         egui::vec2(0.0, super::window::MENU_BAR),
@@ -226,6 +217,49 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         };
         if escape { cancel } else { None }
     })
+}
+
+/// A sheet's face: the window's colour, its lower corners rounded, over a shadow.
+fn sheet_frame(ctx: &egui::Context, look: &Look) -> egui::Frame {
+    egui::Frame::new()
+        .fill(look.window)
+        .stroke(egui::Stroke::new(1.0, look.line))
+        .corner_radius(egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 10,
+            se: 10,
+        })
+        .shadow(ctx.global_style().visuals.popup_shadow)
+}
+
+/// An alert as a sheet of the window whose inside is `window`, hung from its top. The window
+/// behind it is its caller's to block.
+pub fn sheet(ctx: &egui::Context, window: egui::Rect, kind: &Kind) -> Option<Reply> {
+    let spec = alert(kind)?;
+    let look = Look::of(ctx.global_style().visuals.dark_mode);
+    let reply = egui::Area::new(egui::Id::unique("sheet"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(window.center_top())
+        .show(ctx, |ui| {
+            let margin = egui::Margin {
+                left: 15,
+                right: 15,
+                top: 20,
+                bottom: 16,
+            };
+            let frame = sheet_frame(ctx, &look).inner_margin(margin);
+            frame
+                .show(ui, |ui| {
+                    ui.set_width(ALERT_WIDTH - 30.0);
+                    show_alert(ui, &title(kind), &spec)
+                })
+                .inner
+        })
+        .inner;
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    reply.or(if escape { spec.escape } else { None })
 }
 
 /// An alert's words and buttons: the first button is the default, answered by Return, unless it
@@ -295,6 +329,15 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             buttons: vec![
                 (strings::action(super::actions::Action::Delete), Reply::Yes),
                 cancel,
+            ],
+            escape: Some(Reply::No),
+        },
+        // Cancel first: a stray Return keeps the stage.
+        Kind::DeleteStage { cues, .. } => AlertSpec {
+            message: strings::settings::delete_stage_text(cues),
+            buttons: vec![
+                cancel,
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
             ],
             escape: Some(Reply::No),
         },
@@ -434,11 +477,11 @@ fn title(kind: &Kind) -> String {
         Kind::Recovery { .. } => strings::RECOVERY_TITLE.to_owned(),
         Kind::Recover { .. } => strings::RECOVER_TITLE.to_owned(),
         Kind::Renumber { .. } => strings::RENUMBER_TITLE.to_owned(),
-        Kind::LoadToTime { .. } => strings::LOAD_TITLE.to_owned(),
         Kind::SelectCue { .. } => strings::SELECT_TITLE.to_owned(),
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::DeleteStage { name, .. } => strings::settings::delete_stage_title(name),
         Kind::OpenCue {
             number, workspace, ..
         } => strings::open_cue_title(number, workspace),
@@ -489,10 +532,6 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             field(ui, question, strings::RENUMBER_STEP, true);
             confirm(ui, question, &mut reply, enter);
         }
-        Kind::LoadToTime { .. } => {
-            field(ui, question, strings::LOAD_TIME, false);
-            confirm(ui, question, &mut reply, enter);
-        }
         Kind::RenameList { .. } => {
             field(ui, question, strings::LIST_NAME, false);
             confirm(ui, question, &mut reply, enter);
@@ -505,6 +544,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
+        | Kind::DeleteStage { .. }
         | Kind::OpenCue { .. }
         | Kind::CloseCue { .. }
         | Kind::SelectCue { .. }
@@ -577,13 +617,12 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             reply = Some(Reply::Yes);
         }
     });
-    if let Kind::SelectCue { playhead } = &question.kind {
+    if let Kind::SelectCue { standby } = question.kind {
         // A rule under the button, then "or" and the button that takes the playhead's cue.
         ui.add_space(5.0);
         let (rule, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
         ui.painter().rect_filled(rule, 0.0, look.line);
         ui.add_space(5.0);
-        let available = playhead.is_some();
         let take = Button::new(strings::PROMPT_PLAYHEAD).width(PROMPT_FIELD);
         let size = take.fitting(ui);
         // "or" at the leading edge and the button after it, as the Mac's row.
@@ -591,10 +630,9 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         ui.allocate_ui_with_layout(egui::vec2(width, size.y), left, |ui| {
             ui.label(egui::RichText::new(strings::PROMPT_OR).color(look.label));
             let pressed = ui
-                .add_enabled_ui(available, |ui| take.show(ui).clicked())
+                .add_enabled_ui(standby, |ui| take.show(ui).clicked())
                 .inner;
-            if pressed || (available && ui.input(|i| i.modifiers.command && i.key_pressed(Key::P)))
-            {
+            if pressed || (standby && ui.input(|i| i.modifiers.command && i.key_pressed(Key::P))) {
                 reply = Some(Reply::Playhead);
             }
         });
@@ -957,10 +995,9 @@ fn quick_sets(
         |ui| {
             let mut picked = None;
             for preset in paste::Preset::ALL {
-                if ui
-                    .selectable_label(preset == *default, strings::paste_default_name(preset))
-                    .clicked()
-                {
+                let on = preset == *default;
+                let name = strings::paste_default_name(preset);
+                if super::controls::menu_choice(ui, on, name).clicked() {
                     picked = Some(preset);
                     ui.close();
                 }
@@ -1106,7 +1143,9 @@ fn paste_label(source: &Cue) -> String {
     let number = source.number.as_deref().filter(|n| !n.is_empty());
     let name = source.display_name();
     let whole = match number {
+        Some(number) if name.is_empty() => number.to_owned(),
         Some(number) => format!("{number} \u{b7} {name}"),
+        None if name.is_empty() => strings::kind(source.kind.type_name()).to_owned(),
         None => name.to_string(),
     };
     let chars: Vec<char> = whole.chars().collect();

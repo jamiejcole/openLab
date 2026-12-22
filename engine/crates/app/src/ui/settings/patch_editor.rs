@@ -5,7 +5,6 @@
 //! under them. Every value is the engine's; an edit goes to it, which puts a level within the
 //! workspace's limits.
 
-use crate::ui::theme::bold;
 use eframe::egui::{self, Align, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
 use openlab_core::{
     Command, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS, OutputPatch, PatchCrosspoint, PatchId,
@@ -46,6 +45,8 @@ const ROW_TITLE_GAP: f32 = 8.0;
 const NAME_ROW_GAP: f32 = 6.0;
 const NAME_LEAST: f32 = 180.0;
 const FOOT_GAP: f32 = 8.0;
+/// The routing's note wraps at 480 points of text.
+const NOTE_WIDTH: f32 = 480.0;
 /// A regular pop-up's room beside its words, for one as wide as its longest choice.
 const POPUP_ROOM: f32 = 48.0;
 
@@ -62,10 +63,10 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let mut open = true;
     let title = words::patch_editor_title(&patch.name);
     let which = Which::part(Tool::PatchEditor, id.0.as_u128());
-    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
-        if content(ui, view, patch) {
-            view.win.settings.patch = None;
-        }
+    let last = view.win.settings.closing == Some(which);
+    let done = tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
+        view.win.settings.end_typing(ui, which);
+        content(ui, view, patch)
     });
     if view.win.settings.patch_fronted != Some(id) {
         view.win.settings.patch_fronted = Some(id);
@@ -73,7 +74,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.settings.patch_typing = None;
         super::to_front(ctx, view.win.key.0, which);
     }
-    if !open {
+    if (last || !open || done == Some(true)) && view.win.settings.goes(which) {
         view.win.settings.patch = None;
     }
 }
@@ -96,10 +97,8 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
 
     // The top row: each control under its title.
     // A column is as wide as its control or its title, whichever is wider.
-    let count_w = COUNT_WIDTH.max(
-        controls::text_width(ui, words::OUTPUT_COUNT, Size::Small).ceil()
-            + 2.0 * controls::LABEL_INSET,
-    );
+    let count_w =
+        COUNT_WIDTH.max(controls::text_width(ui, words::OUTPUT_COUNT, Size::Small).ceil());
     let device_x = NAME_WIDTH + TOP_GAP + count_w + TOP_GAP;
     // The device pop-up is as wide as its longest choice, within its least and most and the room.
     let devices = view.win.settings.devices.as_deref().unwrap_or_default();
@@ -182,7 +181,7 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
     let bottom_h = Size::Regular.height();
     let bottom_top = inner.height() - bottom_h;
     let any_muted = patch.outputs.iter().any(|o| o.mute)
-        || (0..device_outputs_count(view, patch)).any(|d| patch.device_output(d).mute);
+        || (0..reach(view, patch).columns()).any(|d| patch.device_output(d).mute);
     form.y = bottom_top;
     let copy_w = copy_popup(&mut page, &mut form, view, patch, bottom_h);
     let unmute = Button::new(words::UNMUTE_ALL);
@@ -199,6 +198,13 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
     let done_w = done.fitting(&page).x;
     let mut cell = form.cell(&mut page, inner.width() - done_w, done_w, bottom_h);
     let finished = done.show(&mut cell).clicked();
+    let said = view.win.settings.problem.clone().unwrap_or_default();
+    if !said.is_empty() {
+        let x = copy_w + FOOT_GAP + unmute_w + FOOT_GAP;
+        let w = (inner.width() - done_w - FOOT_GAP - x).max(0.0);
+        let mut cell = form.cell(&mut page, x, w, bottom_h);
+        super::message_line(&mut cell, view, &said, w);
+    }
 
     let tabs_top = inner.top() + bottom_top - GAP;
     let top = inner.top() + top_end;
@@ -235,6 +241,8 @@ fn tab_box(ui: &mut Ui, view: &mut View<'_>, rect: Rect) -> Rect {
         pos2(rect.center().x - widths / 2.0, rect.top()),
         vec2(widths, tab_h),
     );
+    // The bar interrupts the box's line.
+    painter.rect_filled(bar, 4, look.window);
     let mut bar_ui = super::part(ui, bar, rect.expand(1.0));
     let chosen = match view.win.settings.patch_tab {
         Tab::CueOutputs => 0,
@@ -298,7 +306,7 @@ fn copy_popup(
                 picked = Some(CopyFrom::Defaults);
             }
             if !others.is_empty() {
-                controls::separator(ui, ui.available_width());
+                controls::menu_separator(ui);
             }
             for (id, name) in &others {
                 if ui.button(words::copy_from(name)).clicked() {
@@ -409,13 +417,7 @@ fn copied_crosspoints(
     let theirs = mapping(view, source.id)
         .map(|m| m.channels)
         .unwrap_or_default();
-    let named = |p: &OutputPatch, mapped: &[u32]| {
-        let listed = p.crosspoints.iter().map(|c| c.device_output + 1);
-        let devices = p.device_outputs.iter().map(|d| d.device_output + 1);
-        let by_map = mapped.iter().take(p.outputs.len()).map(|d| d + 1);
-        listed.chain(devices).chain(by_map).max().unwrap_or(0)
-    };
-    let width = named(patch, &ours).max(named(source, &theirs));
+    let width = named_outputs(patch, &ours).max(named_outputs(source, &theirs));
     let mut out = Vec::new();
     for o in 0..patch.outputs.len() as u32 {
         for d in 0..width {
@@ -461,7 +463,7 @@ fn unmute_all(view: &mut View<'_>, patch: &OutputPatch) {
             commands.push(Command::SetPatchProperty { id, property });
         }
     }
-    for device_output in 0..device_outputs_count(view, patch) {
+    for device_output in 0..reach(view, patch).columns() {
         if patch.device_output(device_output).mute {
             let property = PatchProperty::DeviceOutputMute {
                 device_output,
@@ -485,28 +487,90 @@ fn put(view: &mut View<'_>, id: PatchId, property: PatchProperty) {
     set(view, Command::SetPatchProperty { id, property });
 }
 
-/// How many device outputs the matrix shows: the device's, else as many as the patch has.
-fn device_outputs_count(view: &View<'_>, patch: &OutputPatch) -> u32 {
+/// A patch's reach among its device's outputs.
+struct Reach {
+    /// The patch is on a device, and that device is connected now.
+    mapped: bool,
+    connected: bool,
+    /// The device outputs patched to, in the cue outputs' order.
+    channels: Vec<u32>,
+    /// How many outputs the device has, and how many of them openLab plays: no more than the
+    /// clock device has.
+    has: u32,
+    usable: u32,
+    /// One past the highest device output the routing names.
+    named: u32,
+}
+
+impl Reach {
+    /// How many device outputs the editor shows: the device's, and any past them the routing
+    /// names, which is kept with the show.
+    fn columns(&self) -> u32 {
+        self.has.max(self.named).min(MAX_DEVICE_OUTPUTS)
+    }
+
+    /// What keeps some of the routing from being heard, if anything does.
+    fn note(&self) -> Option<String> {
+        if !self.mapped {
+            return Some(words::ROUTING_NO_DEVICE.to_owned());
+        }
+        let mut notes = Vec::new();
+        if self.has > self.usable {
+            notes.push(words::routing_usable(self.usable, self.has));
+        }
+        if self.named > self.usable {
+            notes.push(if self.connected {
+                words::routing_beyond(self.usable, self.columns())
+            } else {
+                words::ROUTING_NOT_CONNECTED.to_owned()
+            });
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
+}
+
+fn reach(view: &View<'_>, patch: &OutputPatch) -> Reach {
     let mapping = mapping(view, patch.id);
     let devices = view.win.settings.devices.as_deref().unwrap_or_default();
     let device = mapping.as_ref().and_then(|m| {
-        if m.system {
-            devices.iter().find(|d| d.is_default)
-        } else {
-            devices.iter().find(|d| d.name == m.device)
-        }
+        devices.iter().find(|d| {
+            if m.system {
+                d.is_default
+            } else {
+                d.name == m.device
+            }
+        })
     });
-    let from_device = device.map(|d| d.output_channels);
-    let from_patch = patch.outputs.len() as u32;
-    let listed = patch
-        .crosspoints
-        .iter()
-        .map(|c| c.device_output + 1)
-        .max()
-        .unwrap_or(0);
-    from_device
-        .unwrap_or(from_patch.max(listed))
-        .clamp(1, MAX_DEVICE_OUTPUTS)
+    let has = device.map_or(0, |d| d.output_channels);
+    let clock = view.doc.store.status.as_ref().and_then(|s| {
+        let clock = s.outputs.iter().find(|o| o.primary)?;
+        Some(clock.channels).filter(|c| *c > 0)
+    });
+    let usable = match (device, clock) {
+        (Some(d), Some(clock)) if !d.primary => has.min(clock),
+        _ => has,
+    };
+    let mapped = mapping.is_some();
+    let channels = mapping.map(|m| m.channels).unwrap_or_default();
+    Reach {
+        mapped,
+        connected: device.is_some(),
+        has,
+        usable,
+        named: named_outputs(patch, &channels),
+        channels,
+    }
+}
+
+/// One past the highest device output `patch` names: patched to, given a level of its own, or
+/// routed to by one of its cue outputs (a silent crosspoint routes nothing).
+fn named_outputs(patch: &OutputPatch, channels: &[u32]) -> u32 {
+    let routed = (patch.crosspoints.iter())
+        .filter(|c| (c.output as usize) < patch.outputs.len() && c.db > SILENCE_DB)
+        .map(|c| c.device_output);
+    let set = patch.device_outputs.iter().map(|d| d.device_output);
+    let highest = channels.iter().copied().chain(routed).chain(set).max();
+    highest.map_or(0, |d| d.saturating_add(1))
 }
 
 fn mapping(view: &View<'_>, patch: PatchId) -> Option<openlab_core::PatchMapping> {
@@ -528,9 +592,7 @@ fn level_range(view: &View<'_>) -> std::ops::RangeInclusive<f64> {
 /// The routing matrix, and under it what keeps some of it from being heard.
 fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     let look = view.look;
-    let columns = device_outputs_count(view, patch);
-    let mapped = mapping(view, patch.id);
-    let usable = usable(view, patch).unwrap_or(columns);
+    let reach = reach(view, patch);
     let peaks = view
         .doc
         .store
@@ -540,28 +602,24 @@ fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
         .find(|m| m.patch == patch.id)
         .map(|m| m.cue_outputs.clone())
         .unwrap_or_default();
-    let channels = mapped
-        .as_ref()
-        .map(|m| m.channels.clone())
-        .unwrap_or_default();
     let matrix = patch_routing::Matrix {
         patch,
-        columns,
-        usable,
-        mapped: &channels,
+        columns: reach.columns(),
+        usable: reach.usable,
+        mapped: &reach.channels,
         limits: view.doc.store.workspace().settings.limits(),
         peaks: &peaks,
     };
-    let note = routing_note(view, patch, &matrix, mapped.is_some());
     let whole = ui.max_rect();
     let mut room = whole;
-    if let Some(note) = &note {
+    if let Some(note) = reach.note() {
         let font = controls::font(Size::Small);
-        let h = super::text_height(ui, note, whole.width(), font.clone());
+        let width = whole.width().min(NOTE_WIDTH);
+        let h = super::text_height(ui, &note, width, font.clone());
         room.max.y -= h + GAP;
         let at = Rect::from_min_max(pos2(whole.left(), room.bottom() + GAP), whole.max);
         let mut cell = super::part(ui, at, whole);
-        controls::label(&mut cell, note, font, look.label_dim, Some(whole.width()));
+        Form::new(&cell).words(&mut cell, 0.0, width, &note, font, look.label_dim);
     }
     let mut inside = super::part(ui, room, room);
     let edits = patch_routing::show(&mut inside, &mut view.win.settings, &look, &matrix);
@@ -574,44 +632,6 @@ fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
             }
         }
     }
-}
-
-/// What the routing tab says under the matrix: a patch with no device, and routing to outputs
-/// past the ones this device has.
-fn routing_note(
-    view: &View<'_>,
-    patch: &OutputPatch,
-    matrix: &patch_routing::Matrix<'_>,
-    mapped: bool,
-) -> Option<String> {
-    if !mapped {
-        return Some(words::ROUTING_NO_DEVICE.to_owned());
-    }
-    let named = patch
-        .crosspoints
-        .iter()
-        .map(|c| c.device_output + 1)
-        .max()
-        .unwrap_or(0);
-    (named > matrix.usable).then(|| {
-        if usable(view, patch).is_some() {
-            words::routing_beyond(matrix.usable, matrix.columns)
-        } else {
-            words::ROUTING_NOT_CONNECTED.to_owned()
-        }
-    })
-}
-
-/// How many outputs the patch's device has, while it is connected.
-fn usable(view: &View<'_>, patch: &OutputPatch) -> Option<u32> {
-    let mapping = mapping(view, patch.id)?;
-    let devices = view.win.settings.devices.as_deref().unwrap_or_default();
-    let device = if mapping.system {
-        devices.iter().find(|d| d.is_default)
-    } else {
-        devices.iter().find(|d| d.name == mapping.device)
-    };
-    device.map(|d| d.output_channels)
 }
 
 /// Cue Outputs: each cue output's name beside its title; an empty name shows its number.
@@ -655,9 +675,9 @@ fn cue_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
                     let at = form.y + (field_h - line) / 2.0;
                     let top = form.y;
                     form.y = at;
-                    let mut cell = form.cell(ui, x + 6.0 - controls::LABEL_INSET, w - 12.0, line);
+                    let mut cell = form.cell(ui, x + 6.0, w - 12.0, line);
                     let font = controls::font(Size::Regular);
-                    controls::label(&mut cell, &(o + 1).to_string(), font, look.label_dim, None);
+                    controls::label(&mut cell, &(o + 1).to_string(), font, look.faint, None);
                     form.y = top;
                 }
                 form.y += field_h + NAME_ROW_GAP;
@@ -670,22 +690,7 @@ fn cue_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
 /// what keeps some of them from being heard.
 fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     let look = view.look;
-    let columns = device_outputs_count(view, patch);
-    let mapped = mapping(view, patch.id);
-    let usable = usable(view, patch).unwrap_or(columns);
-    let channels = mapped
-        .as_ref()
-        .map(|m| m.channels.clone())
-        .unwrap_or_default();
-    let matrix = patch_routing::Matrix {
-        patch,
-        columns,
-        usable,
-        mapped: &channels,
-        limits: view.doc.store.workspace().settings.limits(),
-        peaks: &[],
-    };
-    let note = routing_note(view, patch, &matrix, mapped.is_some());
+    let reach = reach(view, patch);
     let width = ui.max_rect().width();
     let line = Size::Regular.line();
     ScrollArea::vertical()
@@ -693,13 +698,17 @@ fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
         .auto_shrink(false)
         .show(ui, |ui| {
             let mut form = Form::new(ui);
-            if let Some(note) = &note {
+            if let Some(note) = reach.note() {
                 let font = controls::font(Size::Small);
-                let h = form.words(ui, 0.0, width, note, font, look.label_dim);
+                let h = form.words(ui, 0.0, width, &note, font, look.label_dim);
                 form.y += h + GAP;
             }
-            for d in 0..columns {
-                let colour = if d < usable { look.label } else { look.red };
+            for d in 0..reach.columns() {
+                let colour = if d < reach.usable {
+                    look.label
+                } else {
+                    look.red
+                };
                 row_title(ui, &mut form, &words::device_output_title(d), line, colour);
                 form.y += line + GAP;
             }
@@ -707,11 +716,11 @@ fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
         });
 }
 
-/// A row's bold title, its right edge at the title column's, centred on a row `height` high.
+/// A row's title, its right edge at the title column's, centred on a row `height` high.
 fn row_title(ui: &mut Ui, form: &mut Form, text: &str, height: f32, colour: egui::Color32) {
-    let font = bold(13.0);
+    let font = controls::font(Size::Regular);
     let line = Size::Regular.line();
-    let width = controls::text_width(ui, text, Size::Regular).ceil() + 2.0 * controls::LABEL_INSET;
+    let width = controls::text_width(ui, text, Size::Regular).ceil();
     let top = form.y;
     form.y += (height - line) / 2.0;
     let mut cell = form.cell(ui, (ROW_TITLE - width).max(0.0), width, line);

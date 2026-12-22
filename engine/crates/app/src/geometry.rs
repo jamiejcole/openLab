@@ -208,6 +208,45 @@ impl Field {
         Ok((new != *g).then_some(new))
     }
 
+    /// The geometry with this field dragged `up` points from what it is in `g`: one unit a point, a
+    /// hundredth for a scale, 0.22 degrees for a turn, held in the field's range. A scale at or
+    /// above a hundredth stops there, so a picture is not dragged through nothing and mirrored.
+    pub fn dragged(self, g: &VideoGeometry, up: f64) -> VideoGeometry {
+        let mut new = *g;
+        if let Self::Turn(axis) = self {
+            let mut angles = Angles::of(g.orientation);
+            // Turned past edge on about Y, X and Z read near 180 and Y on the near side. The same
+            // turn read the other way round has Y growing as the picture turns on.
+            if axis == Axis::Y && angles.x.abs() > 90.0 {
+                angles = Angles {
+                    x: angles.x + 180.0,
+                    y: 180.0 - angles.y,
+                    z: angles.z + 180.0,
+                };
+            }
+            angles.set(axis, turned(angles.get(axis), up));
+            new.orientation = angles.orientation();
+            return new;
+        }
+        let step = match self {
+            Self::ScaleX | Self::ScaleY => 0.01,
+            _ => 1.0,
+        };
+        let from = self.value(g);
+        let (low, high, _) = self.range();
+        let mut v = (from + up * step).clamp(low, high);
+        if step < 1.0 && from >= SCALE_DRAG_LEAST {
+            v = v.max(SCALE_DRAG_LEAST);
+        }
+        let v = if self == Self::Opacity {
+            v.round()
+        } else {
+            (v * 1000.0).round() / 1000.0
+        };
+        self.set(&mut new, v);
+        new
+    }
+
     /// Sets the field to `v`, a value in range; the scale's other side too while it is locked.
     pub fn set(self, g: &mut VideoGeometry, v: f64) {
         match self {
@@ -241,6 +280,15 @@ impl Field {
             }
         }
     }
+}
+
+/// How far down a scale is dragged.
+const SCALE_DRAG_LEAST: f64 = 0.01;
+
+/// Degrees dragged `up` points, to a tenth.
+fn turned(degrees: f64, up: f64) -> f64 {
+    let v = (degrees + up * 0.22).clamp(-MAX_ROTATION, MAX_ROTATION);
+    (v * 10.0).round() / 10.0
 }
 
 fn crop(g: &VideoGeometry, edge: usize) -> f64 {
@@ -365,12 +413,30 @@ pub fn fade_typed(
     let Some(picture) = field.typed(&as_picture(f), text)? else {
         return Ok(None);
     };
-    let mut new = *f;
-    new.opacity = picture.opacity;
-    new.translation = picture.translation;
-    new.scale = picture.scale;
-    new.orientation = picture.orientation;
+    let new = with_picture(f, &picture);
     Ok((new != *f).then_some(new))
+}
+
+/// A Fade's values with those it shares with a picture's taken from `picture`.
+fn with_picture(f: &FadeGeometry, picture: &VideoGeometry) -> FadeGeometry {
+    FadeGeometry {
+        opacity: picture.opacity,
+        translation: picture.translation,
+        scale: picture.scale,
+        orientation: picture.orientation,
+        ..*f
+    }
+}
+
+/// [`Field::dragged`] of a Fade's value.
+pub fn fade_dragged(field: Field, f: &FadeGeometry, up: f64) -> FadeGeometry {
+    if let (Field::Turn(_), Some(_)) = (field, f.rotation_type.axis()) {
+        return FadeGeometry {
+            rotation: turned(f.rotation, up),
+            ..*f
+        };
+    }
+    with_picture(f, &field.dragged(&as_picture(f), up))
 }
 
 /// Takes the target's own values, so the fade starts from where its picture is.
@@ -462,6 +528,25 @@ mod tests {
         assert_eq!(stepped_layer(0, -1), 0);
         assert_eq!(stepped_layer(MAX_CUE_LAYER, 1), MAX_CUE_LAYER);
         assert_eq!(stepped_layer(7, 0), 7);
+    }
+
+    #[test]
+    fn a_dragged_value_stays_in_its_range_and_a_scale_is_never_dragged_through_nothing() {
+        let g = VideoGeometry::default();
+        assert_eq!(Field::X.dragged(&g, 40.0).translation.x, 40.0);
+        assert_eq!(Field::Opacity.dragged(&g, -33.4).opacity, 0.67);
+        assert_eq!(Field::Crop(0).dragged(&g, -5.0).crop.top, 0.0);
+        let small = Field::ScaleX.dragged(&g, -500.0);
+        assert_eq!((small.scale.x, small.scale.y), (0.01, 0.01));
+        let turned = Field::Turn(Axis::Z).dragged(&g, 50.0);
+        assert_eq!(Field::Turn(Axis::Z).text(&turned), "11");
+        // Past edge on about Y, up still turns it on.
+        let edge = Field::Turn(Axis::Y).typed(&g, "100").unwrap().unwrap();
+        let on = Field::Turn(Axis::Y).dragged(&edge, 50.0);
+        assert!(
+            on.orientation
+                .near(Orientation::about_axis(Axis::Y, 111.0), 1e-6)
+        );
     }
 
     #[test]

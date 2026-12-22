@@ -15,12 +15,16 @@
 //! Beside them: [`cues`], [`rows`] and [`times`] (what the list shows and what edits it makes,
 //! pure), [`prefs`] (what this computer remembers) and [`instance`] (one app at a time).
 
+pub mod addresses;
 pub mod applog;
 pub mod client;
 pub mod cues;
 pub mod geometry;
 pub mod instance;
 pub mod levels;
+/// The engine's own: the computer's offset from UTC, which std does not give.
+#[path = "../../engine/src/platform/local_time.rs"]
+pub mod local_time;
 pub mod message;
 pub mod paste;
 pub mod prefs;

@@ -18,7 +18,7 @@ use crate::cues;
 use crate::strings::settings as words;
 use crate::ui::audio_inputs as inputs;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::theme::semibold;
 use crate::ui::window::View;
 
@@ -58,8 +58,19 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let denied = listed
         .as_ref()
         .is_some_and(|d| d.access == MicrophoneAccess::Denied);
+    // The note gives way to the button beside it in a narrow window.
+    let privacy = Button::new(words::INPUTS_PRIVACY);
+    let privacy_size = privacy.fitting(ui);
+    let beside = add_size.x
+        + STACK_GAP
+        + if denied {
+            STACK_GAP + privacy_size.x
+        } else {
+            0.0
+        };
+    let note_w = NOTE_WIDTH.min(width - beside).max(0.0);
     let note_h = access.map_or(0.0, |text| {
-        super::text_height(ui, text, NOTE_WIDTH, controls::font(Size::Small))
+        super::text_height(ui, text, note_w, controls::font(Size::Small))
     });
     let top_h = add_size.y.max(note_h);
     form.y = (top_h - add_size.y) / 2.0;
@@ -77,18 +88,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         form.words(
             ui,
             x,
-            NOTE_WIDTH,
+            note_w,
             text,
             controls::font(Size::Small),
             look.label_dim,
         );
-        x += NOTE_WIDTH + STACK_GAP;
+        x += note_w + STACK_GAP;
     }
     if denied {
-        let privacy = Button::new(words::INPUTS_PRIVACY);
-        let size = privacy.fitting(ui);
-        form.y = (top_h - size.y) / 2.0;
-        let mut cell = form.cell(ui, x, size.x, size.y);
+        form.y = (top_h - privacy_size.y) / 2.0;
+        let mut cell = form.cell(ui, x, privacy_size.x, privacy_size.y);
         if privacy.show(&mut cell).clicked() {
             inputs::open_privacy_settings();
         }
@@ -148,12 +157,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 let mut cell = super::part(ui, remove_rect, ui.clip_rect());
                 let clicked = cell
                     .add_enabled_ui(free, |ui| {
-                        icons::button(
+                        icons::remove(
                             ui,
-                            Icon::Close,
                             vec2(REMOVE, REMOVE),
                             &format!("{} {}", words::REMOVE_INPUT_PATCH, patch.name),
-                            false,
                         )
                     })
                     .inner
@@ -275,10 +282,9 @@ fn row(
     let name = words::row_field(words::COL_INPUT_DEVICE, at);
     let mut chosen = None;
     let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
-        ui.set_min_width(DEVICE);
         for choice in &choices {
             let on = *choice == patch.device;
-            if ui.selectable_label(on, title(choice)).clicked() && !on {
+            if controls::menu_choice(ui, on, title(choice)).clicked() && !on {
                 chosen = Some(choice.clone());
             }
         }

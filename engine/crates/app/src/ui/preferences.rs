@@ -220,6 +220,8 @@ fn contents(
         pos2(whole.center().x - widths / 2.0, whole.top() + TABS_TOP),
         vec2(widths, tab_h),
     );
+    // The bar interrupts the box's line.
+    painter.rect_filled(bar, 4, look.window);
     let mut bar_ui = settings::part(ui, bar, whole);
     let chosen = match tab {
         Tab::General => 0,
@@ -286,18 +288,7 @@ fn help(
     colour: Option<egui::Color32>,
 ) -> f32 {
     let colour = colour.unwrap_or(look.label_dim);
-    // AppKit sets a wrapping small label's lines 14 points apart, a point more than the font's
-    // own line (measured on the Mac's Preferences window).
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        controls::font(Size::Small),
-        colour,
-        width - 2.0 * controls::LABEL_INSET,
-    );
-    if let Some(section) = job.sections.first_mut() {
-        section.format.line_height = Some(Size::Small.line() + 1.0);
-    }
-    let galley = ui.painter().layout_job(job);
+    let galley = ui.painter().layout_job(help_job(text, width, colour));
     let rect = Rect::from_min_size(pos2(left, top), vec2(width, galley.size().y));
     let response = ui.interact(
         rect,
@@ -305,8 +296,7 @@ fn help(
         Sense::hover(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter()
-        .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+    ui.painter().galley(rect.min, galley, colour);
     rect.height()
 }
 
@@ -388,7 +378,8 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         false,
         |ui| {
             for choice in Launch::ALL {
-                if ui.button(words::launch(choice)).clicked() {
+                if controls::menu_choice(ui, choice == own.launch, words::launch(choice)).clicked()
+                {
                     own.launch = choice;
                 }
             }
@@ -524,7 +515,7 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         false,
         |ui| {
             for value in 0..=3 {
-                if ui.button(words::log_level(value)).clicked() {
+                if controls::menu_choice(ui, value == level, words::log_level(value)).clicked() {
                     level = value;
                 }
             }
@@ -584,11 +575,12 @@ fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
         Size::Regular,
         false,
         |ui| {
-            if ui.button(words::SYSTEM_DEFAULT).clicked() {
+            if controls::menu_choice(ui, primary.is_none(), words::SYSTEM_DEFAULT).clicked() {
                 chosen = None;
             }
             for device in &devices {
-                if ui.button(&device.name).clicked() {
+                let on = primary.as_ref() == Some(&device.name);
+                if controls::menu_choice(ui, on, &device.name).clicked() {
                     chosen = Some(device.name.clone());
                 }
             }
@@ -616,8 +608,7 @@ fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
     // The headers over the list: semibold, small, secondary.
     let header_h = Size::Small.line();
     let bold = semibold(Size::Small.font());
-    let buffer_w = controls::text_width(ui, words::BUFFER_SIZE, Size::Small).ceil()
-        + 2.0 * controls::LABEL_INSET;
+    let buffer_w = controls::text_width(ui, words::BUFFER_SIZE, Size::Small).ceil();
     for (x, w, text) in [
         (left, page.width() - buffer_w, words::OUTPUT_DEVICE),
         (page.right() - buffer_w, buffer_w, words::BUFFER_SIZE),
@@ -653,15 +644,19 @@ fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
 const LIST_HELP_GAP: f32 = 8.0;
 
 fn text_height(ui: &Ui, text: &str, width: f32) -> f32 {
-    ui.painter()
-        .layout(
-            text.to_owned(),
-            controls::font(Size::Small),
-            egui::Color32::WHITE,
-            width - 2.0 * controls::LABEL_INSET,
-        )
-        .size()
-        .y
+    let job = help_job(text, width, egui::Color32::WHITE);
+    ui.painter().layout_job(job).size().y
+}
+
+/// A help text `width` wide. AppKit sets a wrapping small label's lines 14 points apart, a point
+/// more than the font's own line (measured on the Mac's Preferences window).
+fn help_job(text: &str, width: f32, colour: egui::Color32) -> egui::text::LayoutJob {
+    let mut job =
+        egui::text::LayoutJob::simple(text.to_owned(), controls::font(Size::Small), colour, width);
+    if let Some(section) = job.sections.first_mut() {
+        section.format.line_height = Some(Size::Small.line() + 1.0);
+    }
+    job
 }
 
 /// The output devices in a bordered list: each one's name over its outputs, and its buffer size
@@ -751,7 +746,7 @@ fn device_list(
                     false,
                     |ui| {
                         for size in &sizes {
-                            if ui.button(size.to_string()).clicked() {
+                            if controls::menu_choice(ui, *size == now, size.to_string()).clicked() {
                                 picked = Some(*size);
                             }
                         }

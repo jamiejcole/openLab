@@ -24,6 +24,11 @@ use crate::{cues, strings, timecode, times};
 
 /// The height of a row's line: a regular control's.
 const LINE: f32 = 24.0;
+/// A line of small controls, and one of a box or words alone: each line is as high as what is in
+/// it, as the Mac's, so the least window shows every row.
+const SMALL_LINE: f32 = 20.0;
+const TICK_LINE: f32 = 16.0;
+const WORDS_LINE: f32 = 14.0;
 /// Between the controls of a row.
 const GAP: f32 = 6.0;
 /// Between the columns and the rule.
@@ -40,6 +45,13 @@ struct Plan {
     wrapped: bool,
 }
 
+impl Plan {
+    /// The height of a line with `alone` on it when the rows wrap, else beside a regular control.
+    fn line(&self, alone: f32) -> f32 {
+        if self.wrapped { alone } else { LINE }
+    }
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let labels = [
         strings::TRIGGERS_HOTKEY,
@@ -48,7 +60,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         words::TRIGGER,
     ]
     .iter()
-    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil())
     .fold(0.0, f32::max);
     let mut plan = Plan {
         labels,
@@ -91,11 +103,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         0.0,
         look.line,
     );
+    view.win.inspector.triggers_height = bottom - top;
 }
 
 /// A cell of a row: `width` wide and the row's line high, its control `height` high in its middle.
 fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, LINE), Sense::hover());
+    cell_in(ui, LINE, width, height, add)
+}
+
+/// A cell of a line of another height.
+fn cell_in<R>(
+    ui: &mut Ui,
+    line: f32,
+    width: f32,
+    height: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, line), Sense::hover());
     let inner = Rect::from_center_size(rect.center(), vec2(width, height));
     ui.scope_builder(
         UiBuilder::new()
@@ -107,13 +131,13 @@ fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -> R)
 }
 
 /// A small secondary word of a row.
-fn word(ui: &mut Ui, text: &str) {
-    let width = ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET;
-    label_sized(ui, width, text, LINE);
+fn word(ui: &mut Ui, line: f32, text: &str) {
+    let width = ctl::text_width(ui, text, Size::Small).ceil();
+    label_sized(ui, width, text, line);
 }
 
 fn word_width(ui: &Ui, text: &str) -> f32 {
-    ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET
+    ctl::text_width(ui, text, Size::Small).ceil()
 }
 
 /// A box with no title; `name` is for screen readers.
@@ -199,7 +223,10 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                     let on = one.is_some_and(|c| c.triggers.hotkey_enabled) || recording;
                     (text.as_str(), ctl::ink(&look, on && ui.is_enabled()))
                 } else {
-                    (strings::HOTKEY_NONE, look.faint)
+                    // The hint's ink, as an empty text box's.
+                    let on = field_on && one.is_some_and(|c| c.triggers.hotkey_enabled);
+                    let hint = if on { look.label_dim } else { look.faint };
+                    (strings::HOTKEY_NONE, hint)
                 };
                 let galley = ctl::truncated(ui, words, Size::Regular, rect.width() - 12.0, colour);
                 ui.painter().galley(
@@ -354,41 +381,53 @@ fn face(clock: &WallClockTrigger) -> Option<bool> {
     clock.twelve_hour.then_some(clock.hours >= 12)
 }
 
+/// The time as the field shows it: `19:25:00` on 24 hours, `7:25:00` on 12 (its pop-up says which
+/// half of the day).
 fn clock_text(clock: &WallClockTrigger) -> String {
-    let hours = if clock.twelve_hour {
-        match clock.hours % 12 {
+    let (minutes, seconds) = (clock.minutes, clock.seconds);
+    if clock.twelve_hour {
+        let hours = match clock.hours % 12 {
             0 => 12,
             h => h,
-        }
+        };
+        format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
-        clock.hours
-    };
-    format!("{hours:02}:{:02}:{:02}", clock.minutes, clock.seconds)
+        format!("{:02}:{minutes:02}:{seconds:02}", clock.hours)
+    }
 }
 
+/// The time of day typed, read from the right: `10:30` is ten minutes thirty past midnight, `5`
+/// five seconds past. On a 12-hour face the hour is 0 to 12 and keeps the half shown.
+fn clock_typed(text: &str, now: &WallClockTrigger) -> Option<(u8, u8, u8)> {
+    let mut read = [0_u8; 3];
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() > read.len() {
+        return None;
+    }
+    for (to, part) in read.iter_mut().rev().zip(parts.iter().rev()) {
+        if part.len() > 2 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *to = part.parse().ok()?;
+    }
+    let [hours, minutes, seconds] = read;
+    if minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let hours = match now.twelve_hour {
+        true if hours <= 12 => hours % 12 + if now.hours >= 12 { 12 } else { 0 },
+        false if hours <= 23 => hours,
+        _ => return None,
+    };
+    Some((hours, minutes, seconds))
+}
+
+/// A typed time leaves the trigger on or off, as it was.
 fn clock_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
     let now = &cue.triggers.wall_clock;
-    let parts: Option<Vec<u8>> = text
-        .trim()
-        .split([':', '.'])
-        .map(|p| p.trim().parse().ok())
-        .collect();
-    let (mut hours, minutes, seconds) = match parts.as_deref() {
-        Some([h]) => (*h, 0, 0),
-        Some([h, m]) => (*h, *m, 0),
-        Some([h, m, s]) => (*h, *m, *s),
-        _ => return Err(strings::BAD_CLOCK),
-    };
-    if hours > 23 || minutes > 59 || seconds > 59 {
-        return Err(strings::BAD_CLOCK);
-    }
-    // On a 12-hour face an hour past 12 says which half it means; another keeps the half shown.
-    if now.twelve_hour && hours <= 12 {
-        hours = hours % 12 + if now.hours >= 12 { 12 } else { 0 };
-    }
+    let (hours, minutes, seconds) = clock_typed(text, now).ok_or(strings::BAD_CLOCK)?;
     Ok(Some(set_triggers(cue, |t| {
         t.wall_clock = WallClockTrigger {
-            enabled: true,
             hours,
             minutes,
             seconds,
@@ -421,7 +460,7 @@ fn ids(chosen: Chosen<'_>) -> Vec<CueId> {
 pub fn captured(view: &mut View<'_>, cues_for: &[CueId], message: VoiceMessage) {
     if !message.command.triggers() {
         view.out
-            .push(Do::Say(strings::MIDI_TRIGGER_UNUSABLE.to_owned()));
+            .push(Do::Refuse(strings::MIDI_TRIGGER_UNUSABLE.to_owned()));
         return;
     }
     let commands = cues_for
@@ -529,9 +568,13 @@ fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             // Held at the wider of its two titles, as the Mac's (InspectorMidi.swift:71), so
             // it does not change size as it waits.
             let width = capture_width(ui);
-            let response = cell(ui, width, Size::Small.height(), |ui| {
-                capture_button(waiting).width(width).show(ui)
-            });
+            let response = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| capture_button(waiting).width(width).show(ui),
+            );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MIDI_CAPTURE)
             });
@@ -546,16 +589,22 @@ fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             let items = channel_items(view);
             let width = popup_width(ui, items.iter().map(|(_, t)| t.as_str()), Size::Small);
             let now = chosen.same(|c| c.triggers.midi.channel);
-            let picked = cell(ui, width, Size::Small.height(), |ui| {
-                pick_sized(
-                    ui,
-                    strings::MIDI_TRIGGER_CHANNEL,
-                    width,
-                    Size::Small,
-                    now.as_ref(),
-                    &items,
-                )
-            });
+            let picked = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| {
+                    pick_sized(
+                        ui,
+                        strings::MIDI_TRIGGER_CHANNEL,
+                        width,
+                        Size::Small,
+                        now.as_ref(),
+                        &items,
+                    )
+                },
+            );
             if let Some(to) = picked {
                 change(view, &|m| m.channel = to);
             }
@@ -597,7 +646,7 @@ fn byte(
     });
     let look = view.look;
     let tiny = egui::FontId::proportional(9.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(44.0, LINE + 1.0 + 11.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(44.0, LINE + 11.0), Sense::hover());
     let field = Rect::from_center_size(
         egui::pos2(rect.center().x, rect.top() + LINE / 2.0),
         vec2(44.0, Size::Small.field_height()),
@@ -772,17 +821,18 @@ fn clock(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 });
             }
         },
-        |ui, view| days(ui, view, chosen),
+        |ui, view| days(ui, view, chosen, plan),
     );
 }
 
 /// The days pull-down: every day, then each day ticked where every chosen cue has it.
-fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
     let title = days_shown(chosen);
     let room = ui.available_width().max(60.0);
     let width = popup_width(ui, [title.as_str()], Size::Small).min(room);
     let look = view.look;
-    let picked = cell(ui, width, Size::Small.height(), |ui| {
+    let line = plan.line(SMALL_LINE);
+    let picked = cell_in(ui, line, width, Size::Small.height(), |ui| {
         let (response, picked) = ctl::popup(ui, &title, Some(width), Size::Small, true, |ui| {
             let mut picked = None;
             let every = chosen
@@ -827,7 +877,8 @@ fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 .iter()
                 .any(|c| c.triggers.wall_clock.days.with(day, false).is_empty());
             if !on && last {
-                view.out.push(Do::Say(strings::CLOCK_LAST_DAY.to_owned()));
+                view.out
+                    .push(Do::Refuse(strings::CLOCK_LAST_DAY.to_owned()));
                 return;
             }
             set(view, chosen, |cue| {
@@ -881,11 +932,18 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         plan.wrapped,
         RIGHT_INDENT,
         |ui, view| {
-            let on = cell(ui, check_width(ui, strings::FADE_OTHERS), LINE, |ui| {
-                tick_sized(ui, chosen, strings::FADE_OTHERS, Size::Regular, |c| {
-                    c.fade_and_stop_others.enabled
-                })
-            });
+            let line = plan.line(SMALL_LINE);
+            let on = cell_in(
+                ui,
+                line,
+                check_width(ui, strings::FADE_OTHERS),
+                line,
+                |ui| {
+                    tick_sized(ui, chosen, strings::FADE_OTHERS, Size::Regular, |c| {
+                        c.fade_and_stop_others.enabled
+                    })
+                },
+            );
             if let Some(on) = on {
                 change(view, &|f| f.enabled = on);
             }
@@ -893,7 +951,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 let scopes = SCOPES.map(|s| (s, strings::others(s).to_owned()));
                 let width = popup_width(ui, scopes.iter().map(|(_, t)| t.as_str()), Size::Small);
                 let now = chosen.same(|c| c.fade_and_stop_others.scope);
-                let picked = cell(ui, width, Size::Small.height(), |ui| {
+                let picked = cell_in(ui, line, width, Size::Small.height(), |ui| {
                     pick_sized(
                         ui,
                         strings::FADE_OTHERS_SCOPE,
@@ -909,7 +967,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             });
         },
         |ui, view| {
-            word(ui, strings::OVER);
+            word(ui, LINE, strings::OVER);
             ui.add_enabled_ui(enabled, |ui| {
                 entry(
                     ui,
@@ -948,9 +1006,20 @@ fn duck_level(db: f64) -> String {
     }
 }
 
+/// A duck level as typed, "dB" after it or not.
+fn typed_level(text: &str) -> Option<f64> {
+    let text = text.trim().to_ascii_lowercase();
+    let number = text.trim_end_matches("db").trim().replace('\u{2212}', "-");
+    number.parse::<f64>().ok().filter(|db| db.is_finite())
+}
+
 fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    // The words follow the sign: a level above 0 dB boosts.
-    let boost = chosen.iter().all(|c| c.duck_others.db > 0.0);
+    // The words follow the sign, as it is typed too: a level above 0 dB boosts.
+    let level = match view.win.inspector.typed_text(chosen, strings::DUCK_LEVEL) {
+        Some(text) => typed_level(text),
+        None => chosen.same(|c| c.duck_others.db),
+    };
+    let boost = level.is_some_and(|db| db > 0.0);
     let words = if boost {
         strings::BOOST_OTHERS
     } else {
@@ -959,11 +1028,13 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let room = ui.available_width();
     let on = ui
         .horizontal_top(|ui| {
-            cell(ui, check_width(ui, words).min(room), LINE, |ui| {
-                tick_sized(ui, chosen, strings::DUCK_OTHERS, Size::Regular, |c| {
-                    c.duck_others.enabled
-                })
-            })
+            cell_in(
+                ui,
+                TICK_LINE,
+                check_width(ui, words).min(room),
+                TICK_LINE,
+                |ui| tick_sized(ui, chosen, words, Size::Regular, |c| c.duck_others.enabled),
+            )
         })
         .inner;
     if let Some(enabled) = on {
@@ -977,7 +1048,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let enabled = chosen.iter().any(|c| c.duck_others.enabled);
     ui.horizontal_top(|ui| {
         ui.add_space(RIGHT_INDENT - GAP);
-        word(ui, strings::DUCK_BY);
+        word(ui, LINE, strings::DUCK_BY);
         ui.add_enabled_ui(enabled, |ui| {
             entry(
                 ui,
@@ -986,16 +1057,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 strings::DUCK_LEVEL,
                 |cue| duck_level(cue.duck_others.db),
                 |_, cue, text| {
-                    let number = text
-                        .trim()
-                        .to_ascii_lowercase()
-                        .trim_end_matches("db")
-                        .trim()
-                        .replace('\u{2212}', "-")
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|db| db.is_finite())
-                        .ok_or(strings::BAD_LEVEL)?;
+                    let number = typed_level(text).ok_or(strings::BAD_LEVEL)?;
                     let value = DuckOthers {
                         db: number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB),
                         ..cue.duck_others
@@ -1005,7 +1067,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 Entry::new(DB_FIELD),
             );
         });
-        word(ui, strings::DUCK_DB_OVER);
+        word(ui, LINE, strings::DUCK_DB_OVER);
         ui.add_enabled_ui(enabled, |ui| {
             entry(
                 ui,
@@ -1067,7 +1129,7 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         view,
         plan.wrapped,
         0.0,
-        |ui, _| word(ui, strings::SECOND),
+        |ui, _| word(ui, plan.line(WORDS_LINE), strings::SECOND),
         |ui, view| {
             if let Some(value) = pick_sized(
                 ui,
@@ -1086,10 +1148,11 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         chosen.iter().nth(1).is_some() || chosen.iter().any(|c| c.triggers.hotkey.is_some());
     let on = ui
         .horizontal_top(|ui| {
-            cell(
+            cell_in(
                 ui,
+                TICK_LINE,
                 check_width(ui, strings::SECOND_ON_RELEASE),
-                LINE,
+                TICK_LINE,
                 |ui| {
                     ui.add_enabled_ui(keyed, |ui| {
                         tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
@@ -1209,16 +1272,22 @@ fn timecode_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Pla
             let formats = timecode_formats();
             let width = popup_width(ui, formats.iter().map(|(_, t)| t.as_str()), Size::Small);
             let now = chosen.same(|c| c.triggers.timecode.format);
-            let picked = cell(ui, width, Size::Small.height(), |ui| {
-                pick_sized(
-                    ui,
-                    words::TRIGGER_FORMAT,
-                    width,
-                    Size::Small,
-                    now.as_ref(),
-                    &formats,
-                )
-            });
+            let picked = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| {
+                    pick_sized(
+                        ui,
+                        words::TRIGGER_FORMAT,
+                        width,
+                        Size::Small,
+                        now.as_ref(),
+                        &formats,
+                    )
+                },
+            );
             // Written the other way, each trigger keeps the moment it names.
             if let Some(to) = picked {
                 set(view, chosen, |cue| {
@@ -1228,7 +1297,13 @@ fn timecode_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Pla
             }
             let button = timecode_capture();
             let width = button.fitting(ui).x;
-            let response = cell(ui, width, Size::Small.height(), |ui| button.show(ui));
+            let response = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| button.show(ui),
+            );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, words::CAPTURE_NAME)
             });
@@ -1252,7 +1327,7 @@ fn capture_timecode(view: &mut View<'_>, chosen: Chosen<'_>) {
         let status = store.timecode_inputs.get(&list.id);
         match timecode::capture_frame(&list.timecode, status, &list.name) {
             Err(why) => {
-                view.out.push(Do::Say(why));
+                view.out.push(Do::Refuse(why));
                 return;
             }
             Ok(frame) => {

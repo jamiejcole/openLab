@@ -4,15 +4,17 @@
 
 use eframe::egui::{self, Align, Layout, Sense, Stroke, TextEdit, Ui, vec2};
 use openlab_core::protocol::WireProblem;
+use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueKind, CueProperty, PatchId, TargetType, TextRun,
 };
 
-use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick, typed};
+use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick};
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::cue_list::kind_icon;
+use crate::ui::icons;
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
 use crate::{strings, times};
@@ -50,16 +52,14 @@ const MIN_HEIGHT: f32 = 148.0;
 
 fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
     let store = &view.doc.store;
-    // Two cues cannot have one number.
-    let on = chosen.iter().all(|c| field.is_typed(store, c))
-        && !(field == Field::Number && chosen.many());
+    let on = field.is_typed_for(store, chosen.all());
     // Off for several cues, the field is empty rather than mixed, as the macOS app's.
     let blank = !on && chosen.many();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label(ui, LEFT_LABEL, strings::field(field));
         ui.add_enabled_ui(on, |ui| {
-            entry(
+            let response = entry(
                 ui,
                 view,
                 chosen,
@@ -72,21 +72,37 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
                     }
                 },
                 move |store, cue, text| field.command(store, cue, text),
-                Entry::short(),
+                // An auto-following cue's post-wait keeps its box.
+                Entry::short().blank(blank && field != Field::PostWait),
             );
+            let asked = &mut view.win.inspector.focus_field;
+            if asked.take_if(|f| *f == field).is_some() {
+                response.request_focus();
+                crate::ui::cue_list::select_all(ui.ctx(), response.id);
+            }
         });
     });
 }
 
 /// A field's text in the Basics tab: a cue with no duration of its own reads zero there, as the
-/// macOS app's field does; an Audio or a Video cue whose file is not read yet reads nothing.
+/// macOS app's field does, a still too; an Audio or a Video cue whose file is not read yet reads
+/// nothing. A name is the one the cue goes by, though a Timecode cue's own label is only a hint.
 fn shown(store: &Store, field: Field, cue: &Cue) -> String {
     let text = field.text(store, cue);
-    let media = matches!(cue.kind, CueKind::Audio { .. } | CueKind::Video { .. });
-    if field == Field::Duration && text.is_empty() && !media {
-        times::precise(0.0)
-    } else {
-        text
+    match field {
+        Field::Duration if text.is_empty() => {
+            let read = match cue.kind {
+                CueKind::Audio { .. } => false,
+                CueKind::Video { .. } => matches!(
+                    (store.durations.get(&cue.id)).and_then(|m| m.picture.as_ref()),
+                    Some(ProbeReport::Still { .. })
+                ),
+                _ => true,
+            };
+            if read { times::precise(0.0) } else { text }
+        }
+        Field::Name if matches!(cue.kind, CueKind::Timecode { .. }) => cue.name.clone(),
+        _ => text,
     }
 }
 
@@ -99,6 +115,8 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ] {
         field(ui, view, chosen, f);
     }
+    // The pop-up is a small one, and its row as high.
+    ui.spacing_mut().interact_size.y = Size::Small.height();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label_sized(ui, LEFT_LABEL, strings::CONTINUE, Size::Small.height());
@@ -128,25 +146,27 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     caption(ui, strings::NAME);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (rect, _) =
+        let (rect, space) =
             ui.allocate_exact_size(vec2(20.0, Size::Regular.field_height()), Sense::hover());
-        let kind = chosen.same(|c| c.kind.type_name());
-        if let Some(kind) = kind {
+        // The row's own picture: a group's says its mode.
+        if chosen.same(|c| c.kind.type_name()).is_some() {
             let icon = egui::Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
-            icons::draw(ui.painter(), icon, Icon::Kind(kind), view.look.dim);
+            icons::draw(ui.painter(), icon, kind_icon(cue), view.look.dim);
+            let name = strings::cue_type(&cue.kind);
+            space.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         }
         let hint = if chosen.many() {
             String::new()
         } else {
-            cues::name(store, cue).into_owned()
+            cues::label(store, cue).into_owned()
         };
         entry(
             ui,
             view,
             chosen,
             strings::NAME,
-            |cue| cue.name.clone(),
-            name_command,
+            |cue| shown(store, Field::Name, cue),
+            |store, cue, text| Field::Name.command(store, cue, text),
             Entry::new(ui.available_width()).hint(&hint),
         );
     });
@@ -159,6 +179,8 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
             file(ui, view, chosen);
         } else if chosen.iter().all(|c| c.kind.has_target()) {
             target(ui, view, chosen);
+        } else if chosen.many() {
+            several_box(ui, 90.0, "", false, &view.look);
         } else {
             let look = view.look;
             let galley = ctl::truncated(
@@ -209,18 +231,6 @@ fn problems(
         .collect()
 }
 
-/// An emptied name follows the file or the target again.
-fn name_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
-    Ok((text != cue.name).then(|| {
-        cues::set(
-            cue.id,
-            CueProperty::Name {
-                value: text.to_owned(),
-            },
-        )
-    }))
-}
-
 /// The chosen cues' notes in a field of the size given; the window's top has one too.
 pub fn notes(
     ui: &mut Ui,
@@ -234,19 +244,21 @@ pub fn notes(
         .id_salt(("notes", ui.scope_id()))
         .max_height(height)
         .show(ui, |ui| {
-            typed(
+            super::typed_in(
                 ui,
                 view,
                 chosen,
                 field,
                 |cue| cue.notes.clone(),
                 notes_command,
-                |text| {
-                    TextEdit::multiline(text)
+                |ui, text, id, _| {
+                    let edit = TextEdit::multiline(text)
+                        .id(id)
                         .hint_text(strings::NOTES)
                         .desired_width(width)
                         .min_size(vec2(width, height))
-                        .desired_rows(1)
+                        .desired_rows(1);
+                    super::notes_keys(ui, id, edit, |ui, edit| ui.add(edit))
                 },
             )
         })
@@ -345,29 +357,38 @@ fn file_note(store: &Store, cue: &Cue) -> Option<(&'static str, String)> {
 }
 
 /// Shows the file selected in this computer's file browser, or its folder when the file is gone.
-/// Looked for on a thread of its own: a stalled disk never holds the window.
-fn reveal_file(path: String) {
+pub fn reveal_file(path: String) {
+    with_file(path, "showing it in the file browser", |file| {
+        if file.is_file() {
+            crate::ui::settings::reveal(file, false)
+        } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
+            crate::ui::settings::reveal(folder, true)
+        } else {
+            Ok(())
+        }
+    });
+}
+
+/// Opens the file in the app this computer has for it.
+pub fn open_file(path: String) {
+    with_file(path, "opening it", crate::ui::settings::open_in_its_app);
+}
+
+/// Does something with a file on a thread of its own: a stalled disk never holds the window.
+fn with_file(
+    path: String,
+    what: &'static str,
+    act: impl FnOnce(&std::path::Path) -> std::io::Result<()> + Send + 'static,
+) {
     let spawned = std::thread::Builder::new()
-        .name("reveal file".to_owned())
+        .name("cue file".to_owned())
         .spawn(move || {
-            let file = std::path::PathBuf::from(&path);
-            let shown = if file.is_file() {
-                crate::ui::settings::reveal(&file, false)
-            } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
-                crate::ui::settings::reveal(folder, true)
-            } else {
-                Ok(())
-            };
-            if let Err(error) = shown {
-                crate::applog::log(&format!(
-                    "showing {path} in the file browser failed: {error}"
-                ));
+            if let Err(error) = act(std::path::Path::new(&path)) {
+                crate::applog::log(&format!("{path}: {what} failed: {error}"));
             }
         });
     if let Err(error) = spawned {
-        crate::applog::log(&format!(
-            "showing a file in the file browser failed: {error}"
-        ));
+        crate::applog::log(&format!("a cue's file: {what} failed: {error}"));
     }
 }
 
@@ -404,9 +425,10 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     } else {
         file_note(store, chosen.first())
     };
-    // The buttons keep their room; the path takes the rest. Several cues' files show in one plain
-    // box, without the buttons, as the macOS app's.
-    let several = chosen.many();
+    // The buttons keep their room; the path takes the rest. Several cues' files show in the Basics
+    // tab in one plain box, without the buttons, and in the I/O tab with the buttons off, as the
+    // macOS app's.
+    let several = chosen.many() && choose_button;
     let buttons = if several {
         0.0
     } else {
@@ -416,12 +438,22 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         ctl::text_width(ui, words, Size::Small).ceil() + 4.0 + 6.0
     });
     let width = (ui.available_width() - buttons - note_width - 6.0).max(40.0);
-    if mixed || path.is_empty() {
-        let words = if mixed {
-            strings::MIXED
-        } else {
-            strings::NO_FILE_YET
+    if several {
+        // The rest of the row, as the Mac's one field for them: what they share, or that they differ.
+        let whole = match path.as_str() {
+            "" => String::new(),
+            path => whole_path(store, path),
         };
+        let words = if mixed { strings::MIXED } else { &whole };
+        several_box(ui, ui.available_width(), words, !mixed, &look);
+    } else if mixed {
+        let words = ctl::PathItem {
+            icon: ctl::PathIcon::None,
+            title: strings::MIXED.to_owned(),
+        };
+        ctl::path_control(ui, &[words], width, strings::TARGET);
+    } else if path.is_empty() {
+        let words = strings::NO_FILE_YET;
         let height = Size::Small.field_height();
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| {
@@ -464,18 +496,15 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         return;
     }
     ui.spacing_mut().item_spacing.x = 4.0;
+    let single = !path.is_empty() && !chosen.many();
     let clear = ui
-        .add_enabled_ui(!path.is_empty() && !mixed, |ui| {
-            glyph(ui, "field-clear", strings::CLEAR_TARGET)
-        })
+        .add_enabled_ui(single, |ui| glyph(ui, "field-clear", strings::CLEAR_TARGET))
         .inner;
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Media { value: None });
     }
     let reveal = ui
-        .add_enabled_ui(!path.is_empty() && !mixed, |ui| {
-            glyph(ui, "field-reveal", strings::REVEAL_FILE)
-        })
+        .add_enabled_ui(single, |ui| glyph(ui, "field-reveal", strings::REVEAL_FILE))
         .inner;
     if reveal.clicked() {
         reveal_file(whole_path(store, &path));
@@ -494,6 +523,28 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     if choose.clicked() {
         view.out.push(Do::ChooseFile(chosen.first().id));
     }
+}
+
+/// The Target box of several cues where it takes no typing: `words` in it, as a value or a hint.
+fn several_box(ui: &mut Ui, width: f32, words: &str, value: bool, look: &theme::Look) {
+    let size = Size::Regular;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, size.field_height()), Sense::hover());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, false, strings::TARGET);
+        info.current_text_value = Some(words.to_owned());
+        info
+    });
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(if words.is_empty() { super::BLANK } else { 1.0 });
+    ctl::field_bezel(&painter, rect, size, false, look);
+    let colour = if value {
+        look.text
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let galley = ctl::truncated(ui, words, size, rect.width() - 12.0, colour);
+    let at = egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, colour);
 }
 
 /// What a Fade or Reset cue acts on: a cue, or a patch of the workspace.
@@ -584,6 +635,10 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         |store, cue, text| Field::Target.command(store, cue, text),
         Entry::new(90.0),
     );
+    // The name beside it and its buttons are one cue's.
+    if chosen.many() {
+        return;
+    }
     let target = chosen.same(|c| c.kind.cue_target());
     let shown = match target {
         None => strings::MIXED.to_owned(),
@@ -786,8 +841,9 @@ fn colour(
         egui::pos2(response.rect.left() + 10.0 + 6.0, response.rect.center().y),
         vec2(12.0, 12.0),
     );
-    if now.is_some() || ui.is_enabled() {
-        swatch(ui, dot, now.unwrap_or(CueColor::None), &view.look);
+    // Colours that differ show none, as the macOS app's.
+    if let Some(now) = now {
+        swatch(ui, dot, now, &view.look);
     }
     response.on_hover_text(said);
     if let Some(c) = picked
@@ -800,7 +856,7 @@ fn colour(
 /// A colour's swatch: a circle with a thin secondary edge, filled with the colour if any.
 fn swatch(ui: &Ui, rect: egui::Rect, colour: CueColor, look: &theme::Look) {
     let r = rect.width() / 2.0 - 0.75;
-    if let Some(fill) = theme::cue_colour(colour) {
+    if let Some(fill) = theme::cue_colour(colour, look) {
         ui.painter().circle_filled(rect.center(), r, fill);
     }
     ui.painter()

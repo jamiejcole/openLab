@@ -413,6 +413,20 @@ impl Client {
         })
     }
 
+    /// As [`Client::edit_settings`], for a caller that looks at the answer.
+    pub fn settings_call(
+        &mut self,
+        doc: DocKey,
+        command: Command,
+        coalesce: Option<String>,
+    ) -> Call {
+        self.ask_doc(doc, Report::No, |id| ClientMessage::Command {
+            id,
+            command: Box::new(command),
+            coalesce,
+        })
+    }
+
     pub fn undo(&mut self, doc: DocKey) {
         if self.locked(doc, Report::Footer) {
             return;
@@ -420,11 +434,11 @@ impl Client {
         self.ask_doc(doc, Report::Footer, |id| ClientMessage::Undo { id });
     }
 
-    pub fn redo(&mut self, doc: DocKey) {
+    pub fn redo(&mut self, doc: DocKey) -> Call {
         if self.locked(doc, Report::Footer) {
-            return;
+            return Call::answered(Err(Failure::ShowMode));
         }
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Redo { id });
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Redo { id })
     }
 
     fn locked(&mut self, doc: DocKey, report: Report) -> bool {
@@ -573,7 +587,7 @@ impl Client {
         if report == Report::No {
             return;
         }
-        let text = crate::strings::failure(failure);
+        let text = crate::strings::edit_failure(failure);
         if conn == APP {
             // Meant for every workspace (a panic, a hotkey).
             if self.docs.is_empty() {

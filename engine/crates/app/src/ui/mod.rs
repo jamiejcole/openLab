@@ -8,6 +8,7 @@ mod about;
 pub mod actions;
 mod alarm;
 mod audio_inputs;
+mod awaited;
 pub mod cart;
 pub mod controls;
 mod cue_fonts;
@@ -22,6 +23,7 @@ pub mod keys;
 mod launcher;
 mod leave;
 pub mod list_window;
+mod load_bar;
 mod log;
 mod masthead;
 mod matrix;
@@ -33,6 +35,7 @@ mod perform;
 pub mod preferences;
 mod qlab_import;
 pub mod questions;
+mod row_menu;
 pub mod self_check;
 pub mod sent;
 pub mod settings;
@@ -658,6 +661,12 @@ impl App {
             // Windows drawn inside this one share its input: a list window clicked last has the keys.
             let presses = if ctx.embed_viewports() && window.keys_in.is_some() {
                 Vec::new()
+            } else if window.settings.canvas_has_keys(&ctx) {
+                // A stage's canvas drawn inside this window has its arrows and letters.
+                let own = settings::take_canvas_keys(&ctx);
+                let presses = keys::take(&ctx, Some(doc), place);
+                ctx.input_mut(|i| i.events.extend(own));
+                presses
             } else {
                 keys::take(&ctx, Some(doc), place)
             };

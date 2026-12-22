@@ -1,41 +1,63 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Find Missing Files: the cues whose files cannot be found; the operator points at a folder, the
-//! engine searches it and lists what it found without changing anything, the operator ticks the
-//! matches to use (and picks one where a file was found more than once), and Relink points the
-//! ticked cues at them as one undo step. Not offered in Show Mode.
-
-use std::collections::BTreeMap;
+//! Find Missing Files: the cues' files and the stages' masks that cannot be found; the operator
+//! points at a folder, the engine searches it and lists what it found without changing anything,
+//! the operator ticks the matches to use (and picks one where a file was found more than once),
+//! and Relink points the ticked cues and stages at them as one undo step. Not offered in Show
+//! Mode.
 
 use eframe::egui::{self, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use openlab_core::protocol::{RelinkReport, Request, ResultData, WireProblem};
-use openlab_core::{Command, CueId, CueProperty, MediaRef};
+use openlab_core::{Command, CueId, CueProperty, MediaRef, StageId, StageProperty, Workspace};
 
 use super::controls::{self, Bezel, Button, Size, Tick};
 use super::files::Wanted;
+use super::inspector::basics::whole_path;
 use super::questions::{Kind, Question, Reply};
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
+use crate::client::DocKey;
+use crate::store::Store;
 use crate::strings::settings as words;
 use crate::{cues, strings};
+
+/// What a missing file belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Cue(CueId),
+    /// A stage, whose mask it is.
+    Mask(StageId),
+}
+
+/// One missing file that was found, once or several times.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    owner: Owner,
+    title: String,
+    /// The reference its owner had when the search answered: an edit made meanwhile wins.
+    was: Option<MediaRef>,
+    /// The files of its name, as the engine sends them.
+    files: Vec<String>,
+    chosen: Option<String>,
+    ticked: bool,
+}
 
 /// The search and what the operator chose of it.
 #[derive(Default)]
 pub struct State {
-    pub folder: Option<String>,
-    pub searching: bool,
-    pub report: Option<RelinkReport>,
-    /// Each cue found and the file chosen for it; `None`: left as it is.
-    pub chosen: BTreeMap<CueId, Option<String>>,
-    /// The file picked for a cue found more than once, kept while its tick is off.
-    pub picked: BTreeMap<CueId, String>,
+    folder: Option<String>,
+    /// A search or a relink is waiting for the engine.
+    busy: bool,
+    rows: Vec<Found>,
+    /// How the search or the relink went, under the table.
+    summary: String,
 }
 
-/// The sheet that asks which of several same-named files a cue should use: Use This File hands
-/// back the one selected, Skip leaves the cue as it is.
+/// The sheet that asks which of several same-named files a cue or stage should use: Use This File hands
+/// back the one selected, Skip leaves it as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
-    pub cue: CueId,
+    owner: Owner,
     question: String,
     candidates: Vec<String>,
     /// How each is listed: from the searched folder down.
@@ -44,25 +66,24 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn new(
-        cue: CueId,
-        title: &str,
-        candidates: &[String],
-        folder: Option<&str>,
-        selected: usize,
-    ) -> Self {
-        let first = candidates.first().map_or("", String::as_str);
+    fn new(row: &Found, store: &Store, folder: Option<&str>) -> Self {
+        let first = row.files.first().map_or("", String::as_str);
         let file = first.rsplit(['/', '\\']).next().unwrap_or(first);
+        let chosen = row.chosen.as_ref();
         Self {
-            cue,
-            question: words::found_question(title, candidates.len(), file),
-            shown: candidates.iter().map(|c| shown_from(folder, c)).collect(),
-            candidates: candidates.to_vec(),
-            selected,
+            owner: row.owner,
+            question: words::found_question(&row.title, row.files.len(), file),
+            shown: (row.files.iter())
+                .map(|f| shown_from(folder, &whole_path(store, f)))
+                .collect(),
+            selected: chosen
+                .and_then(|c| row.files.iter().position(|f| f == c))
+                .unwrap_or(0),
+            candidates: row.files.clone(),
         }
     }
 
-    pub fn file(&self, at: usize) -> Option<&String> {
+    fn file(&self, at: usize) -> Option<&String> {
         self.candidates.get(at)
     }
 }
@@ -84,20 +105,86 @@ fn shown_from(folder: Option<&str>, path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
-/// The cues whose files are missing now.
-pub fn missing(view: &View<'_>) -> Vec<CueId> {
-    let store = &view.doc.store;
-    let mut out: Vec<CueId> = store
-        .broken()
-        .filter(|(_, problems)| {
-            problems
+/// How many files are missing now, but for those of `but`.
+fn still_missing(store: &Store, but: &[Owner]) -> usize {
+    let cues = store.broken().filter(|(id, problems)| {
+        !but.contains(&Owner::Cue(*id))
+            && problems
                 .iter()
                 .any(|p| matches!(p, WireProblem::MediaMissing { .. }))
-        })
-        .map(|(id, _)| id)
+    });
+    let masks = store.stages.iter().filter(|e| {
+        e.mask_missing
+            && !but.contains(&Owner::Mask(e.stage))
+            && file_of(store.workspace(), store, Owner::Mask(e.stage)).is_some()
+    });
+    cues.count() + masks.count()
+}
+
+/// The file an owner names now.
+fn file_of(ws: &Workspace, store: &Store, owner: Owner) -> Option<MediaRef> {
+    match owner {
+        Owner::Cue(id) => store.cue(id)?.kind.media().cloned(),
+        Owner::Mask(id) => ws.stages.iter().find(|s| s.id == id)?.mask.clone(),
+    }
+}
+
+/// What a search found: the cues in cue-list order, then the stages' masks in stage order.
+fn found(store: &Store, report: &RelinkReport) -> Vec<Found> {
+    let mut cues: Vec<(CueId, Vec<String>)> = report
+        .matches
+        .iter()
+        .map(|m| (m.cue, vec![m.file.clone()]))
+        .chain(
+            report
+                .ambiguous
+                .iter()
+                .map(|a| (a.cue, a.candidates.clone())),
+        )
         .collect();
-    out.sort_by_key(|id| store.index().path(*id));
-    out
+    cues.sort_by_key(|(cue, _)| store.index().path(*cue));
+    let ws = store.workspace();
+    let row = |owner, title, files: Vec<String>| {
+        let chosen = match files.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        };
+        Found {
+            owner,
+            title,
+            was: file_of(ws, store, owner),
+            ticked: chosen.is_some(),
+            chosen,
+            files,
+        }
+    };
+    let cues = cues.into_iter().filter_map(|(id, files)| {
+        let title = super::warnings::cue_title(store, store.cue(id)?);
+        Some(row(Owner::Cue(id), title, files))
+    });
+    let masks = ws.stages.iter().filter_map(|stage| {
+        let found = report.masks.iter().find(|m| m.stage == stage.id)?;
+        let title = strings::problems::mask_title(&stage.name);
+        (!found.files.is_empty()).then(|| row(Owner::Mask(stage.id), title, found.files.clone()))
+    });
+    cues.chain(masks).collect()
+}
+
+/// How a search went, in one line.
+fn search_summary(rows: usize, report: &RelinkReport) -> String {
+    let masks = report.masks.iter().filter(|m| m.files.is_empty()).count();
+    let lost = report.unmatched.len() + masks;
+    let mut parts = vec![strings::missing_found(rows, rows + lost)];
+    if lost > 0 {
+        parts.push(words::not_found(lost));
+    }
+    if report.truncated {
+        parts.push(words::SEARCH_CUT_SHORT.to_owned());
+    }
+    if report.capped {
+        parts.push(words::SEARCH_CAPPED.to_owned());
+    }
+    parts.join(" ")
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
@@ -135,13 +222,6 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
     let area = whole.shrink2(vec2(INSET, 14.0));
     let doc = view.doc;
     let store = &doc.store;
-    let name = |id: CueId| {
-        store.cue(id).map_or_else(
-            || strings::CUE_GONE.to_owned(),
-            |c| super::warnings::cue_title(store, c),
-        )
-    };
-    let missing = missing(view);
     let mut closed = false;
     let mut layout = ui.new_child(UiBuilder::new().max_rect(area));
     let ui = &mut layout;
@@ -155,15 +235,14 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
     let (at, _) = ui.allocate_exact_size(intro.size(), Sense::hover());
     ui.painter().galley(at.min, intro, look.label);
     ui.add_space(GAP);
-    let busy = view
-        .win
-        .settings
-        .missing
-        .as_ref()
-        .is_some_and(|m| m.searching);
+    let Some(state) = view.win.settings.missing.as_mut() else {
+        return false;
+    };
+    let busy = state.busy;
+    let folder = state.folder.clone();
     ui.horizontal(|ui| {
         let choose = ui
-            .add_enabled_ui(!busy && !missing.is_empty(), |ui| {
+            .add_enabled_ui(!busy, |ui| {
                 Button::new(strings::MISSING_CHOOSE).show(ui).clicked()
             })
             .inner;
@@ -178,31 +257,24 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
                 }),
             ));
         }
-        let folder = view
-            .win
-            .settings
-            .missing
-            .as_ref()
-            .and_then(|m| m.folder.clone());
-        if let Some(folder) = folder {
+        if let Some(folder) = &folder {
             let room = ui.available_width();
-            let shown = super::status::middle_cut(ui, &folder, room);
-            ui.label(RichText::new(shown).color(look.label));
+            let shown =
+                controls::middle_cut(ui.painter(), folder, room, &controls::font(Size::Regular));
+            ui.label(RichText::new(shown).color(look.label_dim))
+                .on_hover_text(folder);
         }
     });
     ui.add_space(GAP);
-    let folder = view
-        .win
-        .settings
-        .missing
-        .as_ref()
-        .and_then(|m| m.folder.clone());
-    let Some(state) = view.win.settings.missing.as_mut() else {
-        return false;
-    };
     // The summary and the buttons take the bottom; the table the rest.
     let button_height = Button::new(words::RELINK).fitting(ui).y.max(32.0);
-    let line = Size::Regular.line();
+    let said = ui.painter().layout(
+        state.summary.clone(),
+        controls::font(Size::Regular),
+        look.label,
+        area.width(),
+    );
+    let line = said.size().y.max(Size::Regular.line());
     let table_bottom = area.bottom() - button_height - GAP - line - GAP;
     let table = Rect::from_min_max(
         pos2(area.left(), ui.cursor().top()),
@@ -248,110 +320,84 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         band += 1;
         y += ROW;
     }
-    if let Some(report) = &state.report {
-        let mut rows = ui.new_child(UiBuilder::new().max_rect(body));
-        rows.set_clip_rect(body.intersect(rows.clip_rect()));
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .id_salt("missing rows")
-            .show(&mut rows, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                // Cue-list order, as the Mac's rows: one file, or several to choose from.
-                let mut rows: Vec<(CueId, Option<&String>, &[String])> = report
-                    .matches
-                    .iter()
-                    .map(|m| (m.cue, Some(&m.file), &[][..]))
-                    .chain(
-                        report
-                            .ambiguous
-                            .iter()
-                            .map(|a| (a.cue, None, a.candidates.as_slice())),
-                    )
-                    .collect();
-                rows.sort_by_key(|(cue, ..)| store.index().path(*cue));
-                for (cue, one, many) in rows {
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                    let file = one.or_else(|| state.picked.get(&cue));
-                    let on = state.chosen.get(&cue).is_some_and(Option::is_some);
-                    let (use_left, use_right) = use_column;
-                    let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-                        pos2((use_left + use_right) / 2.0 - 8.0, rect.top()),
-                        pos2(use_right, rect.bottom()),
-                    )));
-                    cell.set_height(ROW);
-                    let tick = if on { Tick::On } else { Tick::Off };
-                    let label = name(cue);
-                    let clicked = cell
-                        .add_enabled_ui(file.is_some(), |ui| {
-                            ui.centered_and_justified(|ui| {
-                                controls::check(ui, tick, "", Size::Regular)
-                            })
+    let mut rows = ui.new_child(UiBuilder::new().max_rect(body));
+    rows.set_clip_rect(body.intersect(rows.clip_rect()));
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .id_salt("missing rows")
+        .show(&mut rows, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            for item in &mut state.rows {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let (use_left, use_right) = use_column;
+                let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
+                    pos2((use_left + use_right) / 2.0 - 8.0, rect.top()),
+                    pos2(use_right, rect.bottom()),
+                )));
+                cell.set_height(ROW);
+                let on = item.ticked;
+                let tick = if on { Tick::On } else { Tick::Off };
+                let clicked = cell
+                    .add_enabled_ui(item.chosen.is_some() && !busy, |ui| {
+                        ui.centered_and_justified(|ui| controls::check(ui, tick, "", Size::Regular))
                             .inner
-                        })
-                        .inner;
-                    clicked.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &label)
-                    });
-                    if clicked.clicked()
-                        && let Some(file) = file
-                    {
-                        state.chosen.insert(cue, (!on).then(|| file.clone()));
-                    }
-                    cell_text(ui, rect, cue_column, &label, &look);
-                    if many.len() < 2 {
-                        if let Some(file) = one {
-                            cell_text(ui, rect, found_column, file, &look);
-                        }
-                        continue;
-                    }
-                    // Several: the file picked, or how many; Choose or Change opens the sheet.
-                    let (left, right) = found_column;
-                    let said = match state.picked.get(&cue) {
-                        Some(file) => shown_from(folder.as_deref(), file),
-                        None => words::found_several(many.len()),
-                    };
-                    let colour = if file.is_some() {
-                        look.label
-                    } else {
-                        look.label_dim
-                    };
-                    let button = if file.is_some() {
-                        words::FOUND_CHANGE
-                    } else {
-                        words::FOUND_PICK
-                    };
-                    let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-                        pos2(left, rect.top()),
-                        pos2(right, rect.bottom()),
-                    )));
-                    cell.set_height(ROW);
-                    let mut open = false;
-                    cell.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        open = Button::new(button)
+                    })
+                    .inner;
+                clicked.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &item.title)
+                });
+                if clicked.clicked() {
+                    item.ticked = !on;
+                }
+                cell_text(ui, rect, cue_column, &item.title, look.label, &item.title);
+                // The file, or how many there are to pick from, at the column's left; where
+                // there are several, the button that asks at its right.
+                let (left, right) = found_column;
+                let whole = item.chosen.as_ref().map(|f| whole_path(store, f));
+                let (said, colour) = match &whole {
+                    Some(file) => (shown_from(folder.as_deref(), file), look.label),
+                    None => (words::found_several(item.files.len()), look.label_dim),
+                };
+                let tip = whole.unwrap_or_default();
+                if item.files.len() < 2 {
+                    cell_text(ui, rect, found_column, &said, colour, &tip);
+                    continue;
+                }
+                let button = if item.chosen.is_some() {
+                    words::FOUND_CHANGE
+                } else {
+                    words::FOUND_PICK
+                };
+                let width = Button::new(button).size(Size::Small).fitting(ui).x + 14.0;
+                cell_text(ui, rect, (left, right - width - 6.0), &said, colour, &tip);
+                let mut cell = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_max(
+                            pos2(right - width, rect.top()),
+                            pos2(right, rect.bottom()),
+                        ))
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                let open = cell
+                    .add_enabled_ui(!busy, |ui| {
+                        Button::new(button)
                             .size(Size::Small)
-                            .width(Button::new(button).size(Size::Small).fitting(ui).x + 14.0)
+                            .width(width)
                             .bezel(Bezel::Inline)
                             .show(ui)
-                            .clicked();
-                        let room = ui.available_width() - 6.0;
-                        let text = super::status::middle_cut(ui, &said, room);
-                        ui.label(RichText::new(text).color(colour));
-                    });
-                    if open {
-                        let selected = state
-                            .picked
-                            .get(&cue)
-                            .and_then(|p| many.iter().position(|c| c == p))
-                            .unwrap_or(0);
-                        view.out
-                            .push(Do::Question(Question::new(Kind::MissingFile(Box::new(
-                                Choice::new(cue, &name(cue), many, folder.as_deref(), selected),
-                            )))));
-                    }
+                            .clicked()
+                    })
+                    .inner;
+                if open {
+                    let choice = Choice::new(item, store, folder.as_deref());
+                    view.out
+                        .push(Do::Question(Question::new(Kind::MissingFile(Box::new(
+                            choice,
+                        )))));
                 }
-            });
-    }
+            }
+        });
     painter.rect_stroke(
         table,
         0,
@@ -359,21 +405,10 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         egui::StrokeKind::Inside,
     );
     ui.add_space(GAP);
-    let summary = summary(state, missing.len(), busy);
-    let said = ui.painter().layout(
-        summary.clone(),
-        controls::font(Size::Regular),
-        look.label,
-        area.width(),
-    );
-    let (at, response) = ui.allocate_exact_size(vec2(area.width(), said.size().y), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &summary));
+    let (at, response) = ui.allocate_exact_size(vec2(area.width(), line), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &state.summary));
     ui.painter().galley(at.min, said, look.label);
-    let ticked: Vec<(CueId, String)> = state
-        .chosen
-        .iter()
-        .filter_map(|(cue, file)| Some((*cue, file.clone()?)))
-        .collect();
+    let ready = !busy && state.rows.iter().any(|r| r.ticked && r.chosen.is_some());
     let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - button_height), area.max);
     let mut buttons = ui.new_child(
         UiBuilder::new()
@@ -382,7 +417,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
     );
     buttons.spacing_mut().item_spacing.x = 8.0;
     let relink = buttons
-        .add_enabled_ui(!ticked.is_empty(), |ui| {
+        .add_enabled_ui(ready, |ui| {
             Button::new(words::RELINK)
                 .default_button(true)
                 .width(BUTTON)
@@ -399,154 +434,149 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
     }
     let enter =
         buttons.input(|i| i.key_pressed(egui::Key::Enter)) && !buttons.ctx().text_edit_focused();
-    if (relink || enter) && !ticked.is_empty() {
-        let commands: Vec<Command> = ticked
-            .into_iter()
-            .map(|(cue, file)| {
-                cues::set(
-                    cue,
-                    CueProperty::Media {
-                        value: Some(MediaRef::new(file)),
+    if (relink || enter) && ready {
+        let (owners, commands): (Vec<_>, Vec<_>) = (state.rows.iter())
+            .filter(|r| r.ticked && file_of(store.workspace(), store, r.owner) == r.was)
+            .filter_map(|r| {
+                let value = Some(MediaRef::new(r.chosen.clone()?));
+                let command = match r.owner {
+                    Owner::Cue(id) => cues::set(id, CueProperty::Media { value }),
+                    Owner::Mask(id) => Command::SetStageProperty {
+                        id,
+                        property: StageProperty::Mask { value },
                     },
-                )
+                };
+                Some((r.owner, command))
             })
-            .collect();
-        view.out
-            .push(Do::Edit(Command::Transaction { commands }, None));
-        view.win.settings.missing = Some(State::default());
+            .unzip();
+        if !commands.is_empty() {
+            state.busy = true;
+            view.out
+                .push(Do::Relink(Command::Transaction { commands }, owners));
+        }
     }
     closed
 }
 
-/// A cell's words, cut to its column, on the row's text line.
-fn cell_text(ui: &Ui, row: Rect, (left, right): (f32, f32), text: &str, look: &super::theme::Look) {
-    let shown = super::status::middle_cut(ui, text, right - left);
-    ui.painter().text(
+/// A cell's words, cut to its column, on the row's text line; resting on them shows `tip`.
+fn cell_text(
+    ui: &Ui,
+    row: Rect,
+    (left, right): (f32, f32),
+    text: &str,
+    colour: egui::Color32,
+    tip: &str,
+) {
+    let shown = controls::middle_cut(
+        ui.painter(),
+        text,
+        right - left,
+        &controls::font(Size::Regular),
+    );
+    let at = ui.painter().text(
         pos2(left, row.center().y),
         egui::Align2::LEFT_CENTER,
         shown,
         controls::font(Size::Regular),
-        look.label,
+        colour,
     );
-}
-
-/// How the search went, in one line under the table.
-fn summary(state: &State, missing: usize, busy: bool) -> String {
-    if busy {
-        return words::SEARCHING.to_owned();
+    let id = ui.scope_id().with((row.top().to_bits(), left.to_bits()));
+    let response = ui.interact(at, id, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    if !tip.is_empty() {
+        response.on_hover_text(tip);
     }
-    let Some(report) = &state.report else {
-        return if missing == 0 {
-            words::NOTHING_MISSING.to_owned()
-        } else {
-            words::missing_count(missing)
-        };
-    };
-    let found = report.matches.len() + report.ambiguous.len();
-    let mut parts = vec![strings::missing_found(
-        found,
-        found + report.unmatched.len(),
-    )];
-    if !report.unmatched.is_empty() {
-        parts.push(words::not_found(report.unmatched.len()));
-    }
-    if report.truncated || report.capped {
-        parts.push(words::SEARCH_CUT_SHORT.to_owned());
-    }
-    parts.join(" ")
 }
 
 impl super::App {
-    /// Asks, one sheet after the other, which file each cue found more than once should use.
-    fn ask_which(
-        &mut self,
-        key: crate::client::DocKey,
-        folder: Option<String>,
-        asks: Vec<(CueId, Vec<String>)>,
-    ) {
-        let mut asks = asks;
-        if let Some(doc) = self.client.doc(key) {
-            asks.sort_by_key(|(cue, _)| doc.store.index().path(*cue));
-        }
-        for (cue, files) in asks {
-            let title = self.client.doc(key).map_or_else(String::new, |doc| {
-                doc.store.cue(cue).map_or_else(
-                    || strings::CUE_GONE.to_owned(),
-                    |c| super::warnings::cue_title(&doc.store, c),
-                )
-            });
-            let choice = Choice::new(cue, &title, &files, folder.as_deref(), 0);
-            let question = Question::new(Kind::MissingFile(Box::new(choice)));
-            self.questions.push_back((Some(key), question));
-        }
+    fn missing_state(&mut self, key: DocKey) -> Option<&mut State> {
+        self.window_mut(key)
+            .and_then(|w| w.settings.missing.as_mut())
     }
 
-    /// Use This File: the cue takes the file and its tick comes on.
-    pub(super) fn use_found_file(
-        &mut self,
-        key: crate::client::DocKey,
-        choice: &Choice,
-        at: usize,
-    ) {
+    /// Use This File: its owner takes the file and its tick comes on.
+    pub(super) fn use_found_file(&mut self, key: DocKey, choice: &Choice, at: usize) {
         let Some(file) = choice.file(at).cloned() else {
             return;
         };
-        if let Some(state) = self
-            .window_mut(key)
-            .and_then(|w| w.settings.missing.as_mut())
+        if let Some(state) = self.missing_state(key)
+            && let Some(row) = state.rows.iter_mut().find(|r| r.owner == choice.owner)
         {
-            state.picked.insert(choice.cue, file.clone());
-            state.chosen.insert(choice.cue, Some(file));
+            row.chosen = Some(file);
+            row.ticked = true;
         }
     }
 
-    /// Searches a folder for the missing files, changing nothing.
-    pub(super) fn search_folder(&mut self, key: crate::client::DocKey, folder: String) {
-        if let Some(window) = self.window_mut(key)
-            && let Some(state) = window.settings.missing.as_mut()
-        {
-            state.searching = true;
-            state.folder = Some(folder.clone());
+    /// Searches a folder for the missing files, changing nothing; then asks, one sheet after the
+    /// other, which file each one found more than once should be.
+    pub(super) fn search_folder(&mut self, key: DocKey, folder: String) {
+        if let Some(state) = self.missing_state(key) {
+            *state = State {
+                folder: Some(folder.clone()),
+                busy: true,
+                summary: words::SEARCHING.to_owned(),
+                ..State::default()
+            };
         }
         let call = self.client.request(
             key,
             Request::Relink {
-                folder,
+                folder: folder.clone(),
                 preview: true,
             },
         );
         self.then(call, move |app, answer| {
-            let Some(state) = app
-                .window_mut(key)
-                .and_then(|w| w.settings.missing.as_mut())
-            else {
+            let (rows, summary) = match answer.map(|body| body.data) {
+                Ok(Some(ResultData::Relink(report))) => {
+                    let Some(doc) = app.client.doc(key) else {
+                        return;
+                    };
+                    let rows = found(&doc.store, &report);
+                    let summary = search_summary(rows.len(), &report);
+                    (rows, summary)
+                }
+                Ok(_) => (Vec::new(), String::new()),
+                Err(failure) => (
+                    Vec::new(),
+                    words::search_failed(&strings::failure(&failure)),
+                ),
+            };
+            let asks: Vec<Choice> = match app.client.doc(key) {
+                Some(doc) => (rows.iter())
+                    .filter(|r| r.chosen.is_none())
+                    .map(|r| Choice::new(r, &doc.store, Some(&folder)))
+                    .collect(),
+                None => Vec::new(),
+            };
+            let Some(state) = app.missing_state(key) else {
                 return;
             };
-            state.searching = false;
+            state.busy = false;
+            state.rows = rows;
+            state.summary = summary;
+            for choice in asks {
+                let question = Question::new(Kind::MissingFile(Box::new(choice)));
+                app.questions.push_back((Some(key), question));
+            }
+        });
+    }
+
+    /// Points the ticked owners at their files; those done leave the table.
+    pub(super) fn relink_found(&mut self, key: DocKey, command: Command, owners: Vec<Owner>) {
+        let call = self.client.edit_call(key, command);
+        self.then(call, move |app, answer| {
+            let left = (app.client.doc(key)).map_or(0, |d| still_missing(&d.store, &owners));
+            let Some(state) = app.missing_state(key) else {
+                return;
+            };
+            state.busy = false;
             match answer {
-                Ok(body) => {
-                    if let Some(ResultData::Relink(report)) = body.data {
-                        state.chosen = report
-                            .matches
-                            .iter()
-                            .map(|m| (m.cue, Some(m.file.clone())))
-                            .collect();
-                        state.picked.clear();
-                        let folder = state.folder.clone();
-                        let asks: Vec<_> = report
-                            .ambiguous
-                            .iter()
-                            .map(|a| (a.cue, a.candidates.clone()))
-                            .collect();
-                        state.report = Some(*report);
-                        app.ask_which(key, folder, asks);
-                    }
+                Ok(_) => {
+                    state.rows.retain(|r| !owners.contains(&r.owner));
+                    state.summary = words::relinked(owners.len(), left);
                 }
                 Err(failure) => {
-                    let text = strings::failure(&failure);
-                    if let Some(window) = app.window_mut(key) {
-                        window.settings.problem = Some(text);
-                    }
+                    state.summary = words::relink_failed(&strings::failure(&failure));
                 }
             }
         });
@@ -609,7 +639,12 @@ pub fn choice(ui: &mut Ui, choice: &mut Choice) -> Option<Reply> {
                 ui.painter()
                     .rect_filled(rect, 0, controls::row_fill(&look, i, on, true));
                 let colour = if on { look.on_selection } else { look.label };
-                let text = super::status::middle_cut(ui, shown, rect.width() - 8.0);
+                let text = controls::middle_cut(
+                    ui.painter(),
+                    shown,
+                    rect.width() - 8.0,
+                    &controls::font(Size::Regular),
+                );
                 ui.painter().text(
                     pos2(rect.left() + 4.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,

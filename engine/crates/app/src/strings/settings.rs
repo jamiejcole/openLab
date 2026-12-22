@@ -7,7 +7,7 @@ use openlab_core::{NetworkProtocol, OscAddressProblem, QlabCueAction, RouteScali
 
 use crate::ui::settings::transfer::Group;
 
-pub const LAUNCH_QLAB: &str = "New from QLab Workspace";
+pub const LAUNCH_QLAB: &str = "New from QLab";
 pub const FILES_SETTINGS: &str = "openLab workspace settings";
 pub const FILES_QLAB: &str = "QLab 5 workspace";
 
@@ -75,7 +75,7 @@ pub const STOP_ALL: &str = "Hard stop all (fixed)";
 pub const ESC_TWICE: &str = "Esc twice";
 pub const PRESS_A_KEY: &str = "Press a key";
 pub const NO_KEY: &str = "none";
-pub const KEY_UNUSABLE: &str = "openLab has no name for that key, so it cannot be used.";
+pub const KEY_UNUSABLE: &str = "openLab has no name for that key, so it cannot be used here.";
 pub const KEY_RESERVED: &str = "Esc and the up and down arrows cannot be used.";
 
 /// What the key map's slot does, by its show-file name.
@@ -100,6 +100,22 @@ pub fn transport_key(name: &str) -> &'static str {
         "cycle_target_type" => "Switch target type",
         _ => "",
     }
+}
+
+/// Why a key was not taken: `name`, another slot of the key map, has it.
+pub fn key_of_action(name: &str) -> String {
+    format!("Already the key of {}.", transport_key(name))
+}
+
+/// As [`key_of_action`], a cue has it as its hotkey: its title, cut so the sentence stays short.
+pub fn key_of_cue(title: &str) -> String {
+    const MOST: usize = 24;
+    let mut shown: String = title.chars().take(MOST).collect();
+    if title.chars().count() > MOST {
+        shown.pop();
+        shown.push('\u{2026}');
+    }
+    format!("Already the hotkey of cue \u{201c}{shown}\u{201d}.")
 }
 
 pub fn capture_for(name: &str) -> String {
@@ -130,13 +146,21 @@ pub fn osc_capture_for(action: &str) -> String {
     format!("Take the address of the next OSC message for {action}")
 }
 
-pub fn osc_address(problem: OscAddressProblem) -> String {
+pub fn osc_address(address: &str, problem: OscAddressProblem) -> String {
     let text = problem.to_string();
     let mut chars = text.chars();
     match chars.next() {
-        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        Some(first) => osc_address_refused(
+            address,
+            &format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        ),
         None => String::new(),
     }
+}
+
+/// An action's typed address was not taken, and why.
+pub fn osc_address_refused(address: &str, why: &str) -> String {
+    format!("The address \u{201c}{address}\u{201d} was not kept. {why}")
 }
 
 // OSC Access
@@ -156,6 +180,15 @@ pub const PASSCODES_FULL: &str = "The table is full: it holds at most 16 passcod
 pub const PASSCODE_INVALID: &str = "A passcode is four digits.";
 pub const PASSCODE_TAKEN: &str = "That passcode is already in the table.";
 pub const OSC_NOT_RUNNING: &str = "OSC is not running in this engine.";
+
+/// This computer's network addresses, as one line.
+pub fn addresses(found: &[std::net::Ipv4Addr]) -> String {
+    if found.is_empty() {
+        return "This computer has no network address.".to_owned();
+    }
+    let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+    format!("This computer's addresses: {}", found.join(", "))
+}
 
 /// A passcode row's Delete button.
 pub fn delete_passcode(passcode: &str) -> String {
@@ -193,6 +226,7 @@ pub fn osc_text_state(port: u16, open: bool, error: Option<&str>) -> String {
 
 // Network Outputs
 pub const NETWORK_NOTE: &str = "Each destination is a device or program that Network cues send to, and the connection it is sent from.";
+pub const AUDIO_EMPTY: &str = "No output patches yet. Choose New Patch to add one: Audio cues, and Video cues with sound, play through a patch to an audio device.";
 pub const NETWORK_EMPTY: &str = "No network destinations yet. Choose New Destination to add one, then send messages to it from Network cues.";
 pub const NETWORK_NAME: &str = "Network";
 pub const NEW_DESTINATION: &str = "New Destination";
@@ -285,6 +319,13 @@ pub const ROUTING_CROSSPOINTS: &str = "crosspoints";
 pub const ROUTING_NO_DEVICE: &str = "Pick a device to route this patch.";
 pub const ROUTING_NOT_CONNECTED: &str =
     "This device is not connected: the routing is kept and heard when it is back.";
+
+/// A device with more outputs than the clock device.
+pub fn routing_usable(usable: u32, has: u32) -> String {
+    format!(
+        "openLab uses the first {usable} of this device's {has} outputs (as many as the clock device has)."
+    )
+}
 
 /// Routing kept for device outputs the device does not have.
 pub fn routing_beyond(has: u32, shown: u32) -> String {
@@ -386,13 +427,11 @@ pub const LAYOUT_TIP: &str =
 pub const LAYOUT_FULL: &str = "Full";
 pub const LAYOUT_HORIZONTAL: &str = "Horizontal";
 pub const LAYOUT_VERTICAL: &str = "Vertical";
+/// Under a stage whose every region goes to a route with no display here.
+pub const STAGE_SHOWN_NOWHERE: &str =
+    "Shown on no display: none of its regions goes to a route with a display on this computer.";
 pub const ROUTE_DISPLAY_MISSING: &str =
     "Its display is not connected: this output is not shown until it is.";
-
-/// A field of the stage editor's stage settings.
-pub fn stage_field(column: &str) -> String {
-    format!("Stage {column}")
-}
 
 pub fn route_failed(reason: &str) -> String {
     format!("Cannot be shown: {reason}")
@@ -433,6 +472,10 @@ pub fn monitor_of(name: &str) -> String {
 
 pub fn drag_to_move(name: &str) -> String {
     format!("Drag to move \u{201c}{name}\u{201d}")
+}
+
+pub fn guides_of(name: &str) -> String {
+    format!("Guides on \u{201c}{name}\u{201d}")
 }
 
 pub fn guide_colour_of(name: &str) -> String {
@@ -479,14 +522,13 @@ pub const NEW_ROUTE_KEY: &str = "Add Output Route  Ctrl+N";
 pub const COL_LAYER: &str = "Layer";
 pub const KEEP_BLACK: &str = "Black between cues";
 pub const MONITOR: &str = "Monitor";
-pub const REAR: &str = "Rear";
 pub const COL_DISPLAY: &str = "Display";
 pub const NO_DISPLAY: &str = "No display";
 
 pub fn scaling(scaling: RouteScaling) -> &'static str {
     match scaling {
         RouteScaling::Fill => "Fill",
-        RouteScaling::Fit => "Fit inside",
+        RouteScaling::Fit => "Fit",
         RouteScaling::Stretch => "Stretch",
         RouteScaling::Centre => "Centre",
     }
@@ -496,7 +538,7 @@ pub fn warp_kind(kind: WarpKind) -> &'static str {
     match kind {
         WarpKind::Perspective => "Perspective",
         WarpKind::Linear => "Linear",
-        WarpKind::Bezier => "Curved",
+        WarpKind::Bezier => "B\u{e9}zier",
         WarpKind::Unknown => "Unknown",
     }
 }
@@ -510,52 +552,277 @@ pub fn display(name: &str, width: u32, height: u32) -> String {
 pub fn stage_editor_title(stage: &str) -> String {
     format!("Stage: {stage}")
 }
-pub const REGIONS: &str = "Regions";
+pub const STAGE_NAME_LABEL: &str = "Name:";
+pub const LAYER_LABEL: &str = "Layer:";
+pub const LAYER_TIP: &str = "Stages on one display are drawn higher layer on top: 0 to 1000";
+/// The words that stand for the top layer and the bottom one.
+pub const LAYER_TOP: &str = "front";
+pub const LAYER_BOTTOM: &str = "back";
+pub const KEEP_BLACK_TIP: &str =
+    "Keep the stage black between cues once a picture has played on it, until a panic";
+pub const SIZE_LABEL: &str = "Size:";
+pub const RESIZE: &str = "Change Size\u{2026}";
+pub const RESIZE_TIP: &str =
+    "Change the stage\u{2019}s size in pixels, and choose what happens to its regions";
+pub const MASK_LABEL: &str = "Mask:";
+pub const MASK_CHOOSE: &str = "Choose Mask\u{2026}";
+pub const MASK_HINT: &str = "None: the whole stage shows.";
+pub const MASK_TIP: &str =
+    "Choose a still image: white shows the stage, black hides it, greys show part of it";
+pub const MASK_CLEAR: &str = "Remove the mask";
+pub const TAB_LAYOUT: &str = "Layout";
+pub const TAB_WARPING: &str = "Warping";
+pub const COL_REGION: &str = "Region";
+pub const COL_PREVIEW: &str = "Preview";
+pub const COL_ROUTE: &str = "Route";
+pub const COL_GRID: &str = "Grid";
 pub const NEW_REGION: &str = "New Region";
-pub const REMOVE_REGION: &str = "Remove Region";
-pub const SHOW_GRIDS: &str = "Show Grids";
-pub const HIDE_GRIDS: &str = "Hide Grids";
-pub const REGION_PLACE: &str = "Region";
-pub const COL_ROUTE: &str = "Output";
-pub const NO_ROUTE: &str = "No output";
-pub const REGION_X: &str = "Left";
-pub const REGION_Y: &str = "Top";
-pub const BLEND: &str = "Edge blend";
-pub const BLEND_AUTO: &str = "Blend where regions overlap";
-pub const LEFT: &str = "Left";
-pub const RIGHT: &str = "Right";
-pub const TOP: &str = "Top";
-pub const BOTTOM: &str = "Bottom";
-pub const WARP: &str = "Warp";
-pub const MESH_ACROSS: &str = "Mesh across";
+pub const NEW_REGION_NONE: &str = "With no output route";
+pub const NO_ROUTE: &str = "No output route";
+pub const NO_REGION: &str = "No region chosen";
+/// What an empty field of a region shows.
+pub const DASH: &str = "\u{2014}";
+pub const REGION_SIZE: &str = "Region size:";
+pub const REGION_WIDTH: &str = "Region width in pixels";
+pub const REGION_HEIGHT: &str = "Region height in pixels";
+pub const LOWER_LEFT: &str = "Lower left:";
+pub const LOWER_LEFT_X: &str = "Lower left corner, pixels right of the stage\u{2019}s centre";
+pub const LOWER_LEFT_Y: &str = "Lower left corner, pixels above the stage\u{2019}s centre";
+pub const UPPER_RIGHT: &str = "Upper right:";
+pub const ASPECT_LOCK: &str = "Keep the region\u{2019}s shape";
+pub const ASPECT_LOCK_TIP: &str = "When on, typing the width sets the height to keep the region\u{2019}s shape, and the other way round";
+pub const BLEND: &str = "Blend edges:";
+/// The four blend widths' fields, in the order the model holds them.
+pub const BLEND_SIDES: [&str; 4] = [
+    "Top blend width in pixels",
+    "Left blend width in pixels",
+    "Right blend width in pixels",
+    "Bottom blend width in pixels",
+];
+pub const BLEND_AUTO: &str = "Blend overlaps automatically";
+pub const BLEND_AUTO_TIP: &str =
+    "Each edge fades across where other regions on an output route overlap this one";
+pub const BLEND_GAMMA: &str = "Overlap blend gamma:";
+pub const BLEND_GAMMA_TIP: &str = "The curve of the fade where regions overlap: 1 is straight";
+pub const MODE_MOVE: &str = "Move";
+pub const MODE_DRAW: &str = "Draw";
+pub const CANVAS: &str = "Stage and its regions";
+pub const GUIDES_OF_STAGE: &str = "Guides on its output routes";
+pub const GUIDES_OF_STAGE_TIP: &str =
+    "Draw the guides of every output route this stage\u{2019}s regions are sent to";
+pub const SCALE: &str = "Canvas scale";
+pub const SCALE_FIT: &str = "Fit";
+pub const GRID_TIP: &str = "Draws a test grid over this region on the canvas and on its output";
+pub const GRID_SETTINGS: &str = "Grid Settings\u{2026}";
+pub const GRID_SHADE: &str = "Shade:";
+pub const GRID_DARK: &str = "Dark";
+pub const GRID_LIGHT: &str = "Light";
+pub const GRID_BLENDS: &str = "Blend edges while a grid shows";
+pub const GRID_BLENDS_TIP: &str =
+    "Off: while a grid of this stage shows, its regions are drawn with hard edges";
+pub const GRID_SHOW_ALL: &str = "Show Every Grid";
+pub const GRID_HIDE_ALL: &str = "Hide Every Grid";
+pub const GRID_SAVE: &str = "Save Grid Image\u{2026}";
+pub const GRID_TOO_BIG: &str = "This stage is too large to save its grid as one image.";
+pub const BAD_STAGE_NAME: &str = "A stage needs a name.";
+pub const BAD_LAYER: &str = "A layer is a whole number from 0 to 1000.";
+pub const BAD_NUMBER: &str = "Type a number of pixels.";
+pub const STAGE_GONE: &str = "That stage is no longer in the workspace.";
+
+pub fn region(letter: &str) -> String {
+    format!("Region {letter}")
+}
+
+pub fn region_place(letter: &str) -> String {
+    format!("Where region {letter} is on the stage")
+}
+
+pub fn region_route(letter: &str) -> String {
+    format!("Region {letter}, output route")
+}
+
+pub fn region_grid(letter: &str) -> String {
+    format!("Show the grid of region {letter}")
+}
+
+pub fn remove_region(letter: &str) -> String {
+    format!("Remove region {letter}")
+}
+
+/// A region's name on the canvas, with the output route it goes to.
+pub fn region_on(letter: &str, route: &str) -> String {
+    format!("{letter} \u{2192} {route}")
+}
+
+/// A new region's choice: on the output route of this title.
+pub fn new_region_on(route: &str) -> String {
+    format!("On {route}")
+}
+
+/// An output route where one is chosen: its name, then its display and its turn.
+pub fn route_title(name: &str, parts: &[String]) -> String {
+    format!("{name} ({})", parts.join(", "))
+}
+/// In [`route_title`]'s brackets for a route with no display here.
+pub const ROUTE_NO_DISPLAY: &str = "no display";
+
+pub fn degrees(rotation: u16) -> String {
+    format!("{rotation}\u{b0}")
+}
+
+pub fn percent(scale: u16) -> String {
+    format!("{scale}%")
+}
+
+pub fn grid_settings_for(stage: &str) -> String {
+    format!("Grid settings for {stage}")
+}
+
+/// The name a stage's grid image is first given.
+pub fn grid_file(stage: &str) -> String {
+    format!("{stage} grid.png")
+}
+
+pub fn grid_not_saved(why: &str) -> String {
+    format!("The grid image could not be saved: {why}")
+}
+
+pub fn mask_problem(name: &str, why: &str) -> String {
+    format!("{name}: {why}")
+}
+
+pub fn too_many_regions(most: usize) -> String {
+    format!("A stage has at most {most} regions, so no more can be drawn.")
+}
+
+pub fn outside_stage(width: u32, height: u32) -> String {
+    format!("A region must lie wholly inside its stage ({width} \u{d7} {height}).")
+}
+
+pub fn bad_blend(most: u32) -> String {
+    format!("A blend width is a whole number of pixels from 0 to {most}.")
+}
+
+pub fn bad_gamma(least: f64, most: f64) -> String {
+    format!("Blend gamma is a number from {least} to {most}.")
+}
+
+// Its Warping tab
+pub const WARP_MIDDLE: &str = "Middle:";
+pub const WARP_MIDDLE_X: &str = "Region\u{2019}s middle, pixels right of the route\u{2019}s centre";
+pub const WARP_MIDDLE_Y: &str = "Region\u{2019}s middle, pixels above the route\u{2019}s centre";
+pub const WARP_POINT: &str = "Point:";
+pub const WARP_POINT_X: &str = "Chosen point, pixels right of the route\u{2019}s centre";
+pub const WARP_POINT_Y: &str = "Chosen point, pixels above the route\u{2019}s centre";
+pub const MESH: &str = "Mesh cells:";
+pub const MESH_ACROSS: &str = "across";
 pub const MESH_DOWN: &str = "down";
-pub const WARP_RESET: &str = "Flatten";
-pub const WARP_TOO_FINE: &str = "This mesh has too many points to list here.";
-pub const STAGE_LOOK: &str = "Stage";
-pub const BLEND_GAMMA: &str = "Blend gamma";
-pub const MASK: &str = "Mask file";
-pub const MASK_NOTE: &str =
-    "The full path of a picture whose dark parts hide the stage. Empty: none.";
+pub const MESH_ACROSS_STEPPER: &str = "Mesh cells across";
+pub const MESH_DOWN_STEPPER: &str = "Mesh cells down";
+pub const WARP_RESET: &str = "Reset to:";
+pub const WARP_REGION_SIZE: &str = "Region Size";
+pub const WARP_REGION_SIZE_TIP: &str =
+    "One mesh cell, the region as its place on the stage puts it on its output route";
+pub const WARP_WHOLE_ROUTE: &str = "Whole Route";
+pub const WARP_WHOLE_ROUTE_TIP: &str = "One mesh cell, the region filling its output route";
+pub const WARP_VIEWING: &str = "Regions shown on output route:";
+pub const WARP_KIND: &str = "Warping:";
+pub const WARP_LINKS: &str = "Point links";
+pub const WARP_LINK: &str = "Link Points That Meet";
+pub const WARP_UNLINK: &str = "Unlink Every Point";
+pub const WARP_GUIDES: &str = "Guide lines:";
+pub const WARP_GUIDES_POPUP: &str = "Guide lines on the warping canvas";
+pub const WARP_CANVAS: &str = "Output route and its warped regions";
 
-pub fn region(at: usize) -> String {
-    format!("Region {}", at + 1)
+pub fn warp_no_route(letter: &str) -> String {
+    format!("Region {letter} is sent to no output route, so it has nothing to warp.")
 }
 
-pub fn region_field(name: &str) -> String {
-    format!("Region {name}")
+pub fn guide_lines(columns: u8, rows: u8) -> String {
+    format!("{columns}\u{d7}{rows}")
 }
 
-pub fn blend_field(side: &str) -> String {
-    format!("Blend {side}")
+// The stage's resize dialog
+pub const RESIZE_TITLE: &str = "Change Stage Size";
+pub const NEW_SIZE: &str = "New size:";
+pub const WIDTH_PIXELS: &str = "Width in pixels";
+pub const HEIGHT_PIXELS: &str = "Height in pixels";
+pub const KEEP_SHAPE: &str = "Keep the stage\u{2019}s shape";
+pub const RESIZE_REGIONS: &str = "Regions:";
+pub const RESIZE_SCALE: &str = "Scale with the stage";
+pub const RESIZE_CROP: &str = "Keep their size (crop or pad)";
+pub const RESIZE_ANCHOR: &str = "Keep them at:";
+pub const RESIZE_PREVIEW: &str = "The stage at its new size";
+
+pub fn anchor(row: usize, column: usize) -> String {
+    format!("Anchor {},{}", row + 1, column + 1)
 }
 
-pub fn node(x: usize, y: usize) -> String {
-    format!("Point {}, {}", x + 1, y + 1)
+pub fn bad_stage_size(most: u32) -> String {
+    format!("A stage is a whole number of pixels from 1 to {most} wide and high.")
 }
 
-pub fn node_axis(x: usize, y: usize, axis: usize) -> String {
-    let which = if axis == 0 { "across" } else { "down" };
-    format!("Point {}, {} {which} (%)", x + 1, y + 1)
+// The output route's dialog
+pub const ROUTE_TITLE: &str = "Edit Output Route";
+pub const USE_DISPLAY_SIZE: &str = "Use Display Size";
+pub const USE_DISPLAY_SIZE_TIP: &str = "Make the route the size of the display chosen below";
+pub const ROTATION_LABEL: &str = "Rotation:";
+pub const REAR: &str = "Rear projection";
+pub const REAR_TIP: &str =
+    "Mirror the output left to right, for a picture projected onto the back of a screen";
+pub const SCALING_LABEL: &str = "Scaling:";
+pub const DISPLAY_LABEL: &str = "Display:";
+pub const DISPLAY_SIZE_LABEL: &str = "Display size:";
+pub const BAD_ROUTE_NAME: &str = "An output route needs a name.";
+pub const ROUTE_GONE: &str = "That output route is no longer in the workspace.";
+
+pub fn bad_route_size(most: u32) -> String {
+    format!("An output route is a whole number of pixels from 1 to {most} wide and high.")
+}
+
+/// What a route's scaling does with a picture not of its display's shape.
+pub fn scaling_note(scaling: RouteScaling) -> &'static str {
+    match scaling {
+        RouteScaling::Centre => {
+            "Drawn pixel for pixel in the middle of the display: what does not fit is cut off, and black shows where the route does not reach."
+        }
+        RouteScaling::Fit => {
+            "Drawn as large as fits whole on the display, its shape kept, with black where it does not reach."
+        }
+        RouteScaling::Stretch => {
+            "Drawn over the whole display, squeezed or stretched to the display\u{2019}s shape."
+        }
+        RouteScaling::Fill => {
+            "Covers the whole display, its shape kept: what reaches past the display\u{2019}s edges is cut off."
+        }
+    }
+}
+
+// Deleting a stage that cues are on
+pub fn stage_in_use(name: &str, cue: &str) -> String {
+    format!("\u{201c}{name}\u{201d} cannot be removed while cue {cue} uses it. Stop the cue first.")
+}
+
+pub fn delete_stage_title(name: &str) -> String {
+    format!("Delete the stage \u{201c}{name}\u{201d}?")
+}
+
+/// The cues on the stage by name, the first six of them, and what becomes of them.
+pub fn delete_stage_text(cues: &[String]) -> String {
+    let more = cues.len().saturating_sub(6);
+    let mut named = cues.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        named = format!("{named} and {more} more");
+    }
+    if cues.len() == 1 {
+        format!(
+            "{named} is on this stage. It will be broken until you give it a stage again, which you can do in its I/O tab. You can also undo this."
+        )
+    } else {
+        format!(
+            "On this stage: {named}. They will be broken until you give them a stage again, which you can do in their I/O tab. You can also undo this."
+        )
+    }
 }
 
 // Import and export
@@ -660,7 +927,6 @@ pub const MISSING_TITLE: &str = "Find Missing Files";
 pub fn missing_title(workspace: &str) -> String {
     format!("{MISSING_TITLE} \u{2014} {workspace}")
 }
-pub const NOTHING_MISSING: &str = "No cue is missing its file.";
 pub const SEARCHING: &str = "Searching\u{2026}";
 pub const FOUND_PICK: &str = "Choose\u{2026}";
 pub const FOUND_CHANGE: &str = "Change\u{2026}";
@@ -677,19 +943,33 @@ pub fn found_question(cue: &str, count: usize, name: &str) -> String {
     )
 }
 pub const RELINK: &str = "Relink";
-pub const SEARCH_CUT_SHORT: &str =
-    "The search stopped early: the folder holds too much. Choose a smaller one.";
+pub const SEARCH_CUT_SHORT: &str = "The folder was too large to search in full, so the search stopped early: choose a smaller folder to look further.";
+pub const SEARCH_CAPPED: &str =
+    "Not every match fits in the list: relink these, then search again for the rest.";
 
-pub fn missing_count(count: usize) -> String {
-    if count == 1 {
-        "1 cue is missing its file.".to_owned()
-    } else {
-        format!("{count} cues are missing their files.")
-    }
+pub fn search_failed(why: &str) -> String {
+    format!("The search did not finish. {why}")
+}
+
+pub fn relink_failed(why: &str) -> String {
+    format!("The ticked files were not relinked. {why}")
 }
 
 pub fn not_found(count: usize) -> String {
-    format!("Not found: {count}.")
+    format!("{count} not found.")
+}
+
+/// What Relink did, and how many files are missing still.
+pub fn relinked(done: usize, left: usize) -> String {
+    let done = match done {
+        1 => "Relinked 1 file.".to_owned(),
+        _ => format!("Relinked {done} files."),
+    };
+    match left {
+        0 => format!("{done} No file is missing now."),
+        1 => format!("{done} 1 file is still missing."),
+        _ => format!("{done} {left} files are still missing."),
+    }
 }
 
 // Overrides and copying media
@@ -708,12 +988,14 @@ pub const QLAB_TITLE: &str = "New from a QLab Workspace";
 pub const QLAB_NOT_READ: &str = "The QLab workspace was not opened";
 pub const QLAB_UNSUPPORTED_TEXT: &str = "openLab has no equivalent for these cues. Delete removes a cue. Placeholder keeps its number, name, notes and waits as a red Memo cue, so the cue list keeps its shape.";
 pub const QLAB_OUTPUTS_HEADING: &str = "Where should the outputs play?";
-pub const QLAB_OUTPUTS_TEXT: &str = "Each audio patch and video output of the QLab workspace gets a device or display here. Change a choice or leave an output as it is; you can set it later in Workspace Settings.";
+pub const QLAB_OUTPUTS_TEXT: &str = "Each audio patch and video output of the QLab workspace is matched by name to a device or display connected now. Change a choice or leave an output unmapped; you can set it later in Workspace Settings.";
 pub const QLAB_CUE_COLUMNS: [&str; 5] = ["Number", "Name", "QLab cue type", "Reason", "Action"];
 pub const QLAB_OUTPUT_COLUMNS: [&str; 5] =
     ["QLab output", "Type", "Size", "openLab Output", "Match"];
 pub const QLAB_AUDIO: &str = "Audio";
 pub const QLAB_VIDEO: &str = "Video";
+pub const QLAB_NOT_MAPPED: &str = "Not mapped";
+pub const QLAB_SYSTEM_OUTPUT: &str = "System Output";
 pub const QLAB_MATCHED: &str = "Matched";
 pub const QLAB_NOT_FOUND: &str = "Device not found";
 pub const QLAB_BACK: &str = "Back";
@@ -754,8 +1036,6 @@ pub fn qlab_all(action: Option<QlabCueAction>) -> &'static str {
         None => "Continue",
     }
 }
-
-pub const AS_NEW: &str = "As a new workspace's";
 
 pub fn qlab_action(action: QlabCueAction) -> &'static str {
     match action {
@@ -941,7 +1221,15 @@ pub const PANIC_TIME: &str = "Panic fade time";
 pub const SECONDS: &str = "seconds";
 pub const OPEN_CUE_NUMBER: &str = "When the workspace opens, start cue number:";
 /// A ticked open or close cue box left with no number given.
-pub const START_CUE_EMPTY: &str = "Type the number of a cue.";
+pub const START_CUE_EMPTY: &str = "Enter the number of a cue.";
+/// Under a ticked open or close cue whose cue was deleted, or has lost its number.
+pub const START_CUE_GONE: &str = "That cue is no longer in the workspace: choose another, or Undo.";
+pub const START_CUE_UNNUMBERED: &str =
+    "That cue has no number now: give it one, or choose another.";
+/// The open or close cue's field was given a number no cue has.
+pub fn no_cue_with_number(typed: &str) -> String {
+    format!("No cue has the number \u{201c}{typed}\u{201d}.")
+}
 pub const CLOSE_CUE_NUMBER: &str = "Before the workspace closes, offer cue number:";
 pub const AUTOSAVE_THIS: &str = "Autosave this workspace";
 pub const BACKUP_COPIES: &str = "Automatically make backup copies of this workspace";

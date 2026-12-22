@@ -17,6 +17,7 @@ mod list;
 mod mic;
 mod midi;
 mod network;
+mod scrub;
 mod text;
 mod time_loops;
 mod timecode;
@@ -31,7 +32,7 @@ use openlab_core::{Command, Cue, CueId, CueKind};
 
 use super::controls::{self as ctl, Size};
 use super::keys;
-use super::theme::Look;
+use super::theme::{self, Look};
 use super::tool_window::{self, Spec, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Doc;
@@ -120,6 +121,10 @@ impl<'a> Chosen<'a> {
         self.all.iter().copied()
     }
 
+    pub fn all(self) -> &'a [&'a Cue] {
+        self.all
+    }
+
     pub fn many(self) -> bool {
         self.all.len() > 1
     }
@@ -147,7 +152,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         // As an Audio cue's, less QLab's Objects and Audio FX, which openLab's Audio cue lacks
         // too; several show the common tabs only, as the Mac's.
         CueKind::Mic { .. } if !chosen.many() => tabs.extend([Tab::Io, Tab::Levels, Tab::Trim]),
-        CueKind::Fade { .. } => {
+        CueKind::Fade { .. } if !chosen.many() => {
             let sides = chosen.same(levels::fade_side);
             let sounds = |c: &Cue| match c.kind {
                 CueKind::Fade {
@@ -159,9 +164,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 }),
                 _ => true,
             };
-            if !chosen.many() {
-                tabs.push(Tab::Curve);
-            }
+            tabs.push(Tab::Curve);
             if sides.is_some() && chosen.iter().all(sounds) {
                 tabs.push(Tab::FadeLevels);
             }
@@ -173,7 +176,11 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             }
         }
         CueKind::Video { .. } => {
-            tabs.extend([Tab::Io, Tab::Geometry, Tab::TimeLoops]);
+            tabs.push(Tab::Io);
+            if !chosen.many() {
+                tabs.push(Tab::Geometry);
+            }
+            tabs.push(Tab::TimeLoops);
             // A movie with sound has its levels too.
             if chosen.iter().all(|c| levels::sounds(store, c)) {
                 tabs.push(Tab::Levels);
@@ -182,13 +189,15 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 }
             }
         }
-        CueKind::Text { .. } => tabs.extend([Tab::Io, Tab::Geometry, Tab::Text, Tab::VideoFx]),
+        CueKind::Text { .. } if !chosen.many() => {
+            tabs.extend([Tab::Io, Tab::Geometry, Tab::Text, Tab::VideoFx])
+        }
         CueKind::Group { .. } => tabs.push(Tab::Mode),
         CueKind::Load { .. } => tabs.push(Tab::LoadTime),
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
         CueKind::Devamp { .. } => tabs.push(Tab::Devamp),
         CueKind::Network { .. } => tabs.push(Tab::Network),
-        CueKind::Midi { .. } => tabs.push(Tab::Midi),
+        CueKind::Midi { .. } if !chosen.many() => tabs.push(Tab::Midi),
         // Several keep their own times and channels.
         CueKind::Timecode { .. } if !chosen.many() => tabs.push(Tab::Timecode),
         _ => {}
@@ -298,14 +307,23 @@ pub struct State {
     draft: Option<Draft>,
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
+    /// The drag of a Geometry tab's number or picture under way.
+    scrub: Option<scrub::Scrub>,
     levels: levels::Picked,
+    /// How high the Triggers tab's rows were when last drawn.
+    triggers_height: f32,
     wave: time_loops::WaveState,
+    counts: time_loops::Counts,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
     /// The widgets drawn this frame that take keys of the list's while they have the focus.
     keys: Vec<Id>,
+    /// The line at the foot: why the last thing typed or set was refused.
+    pub refusal: Option<String>,
     /// Put the caret in the notes.
     pub focus_notes: bool,
+    /// Put the caret in this field of the Basics tab, its text selected.
+    pub focus_field: Option<crate::cues::Field>,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
     /// The second colour's lock was opened, and no colour picked yet.
@@ -402,6 +420,12 @@ impl State {
         (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
     }
 
+    /// What is typed in a field of these cues now.
+    fn typed_text(&self, chosen: Chosen<'_>, name: &str) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        (draft.id == field_id(chosen.key, name)).then_some(draft.text.as_str())
+    }
+
     fn take_keys(&mut self, id: Id) {
         self.keys.push(id);
     }
@@ -475,7 +499,7 @@ fn send(view: &mut View<'_>, draft: Draft) {
                     view.out.push(Do::Settings(edit));
                 }
             }
-            Err(why) => view.out.push(Do::Say(why.to_owned())),
+            Err(why) => view.win.settings.say(why.to_owned()),
         }
         return;
     }
@@ -491,7 +515,7 @@ fn send(view: &mut View<'_>, draft: Draft) {
                 view.edit(command);
             }
         }
-        Err(why) => view.out.push(Do::Say(why.to_owned())),
+        Err(why) => view.out.push(Do::Refuse(why.to_owned())),
     }
 }
 
@@ -545,7 +569,12 @@ pub struct Entry<'h> {
     pub faint: bool,
     /// One line, this high rather than the control size's.
     pub high: Option<f32>,
+    /// Drawn faint whole, as an empty field that is off for several cues.
+    pub blank: bool,
 }
+
+/// How much of a field that is off for several cues shows, as the macOS app's.
+const BLANK: f32 = 0.45;
 
 impl<'h> Entry<'h> {
     pub const fn new(width: f32) -> Self {
@@ -558,6 +587,7 @@ impl<'h> Entry<'h> {
             tall: None,
             faint: false,
             high: None,
+            blank: false,
         }
     }
     /// A time or number field, 80 points wide as the macOS app's.
@@ -582,6 +612,10 @@ impl<'h> Entry<'h> {
     }
     pub const fn faint(mut self, faint: bool) -> Self {
         self.faint = faint;
+        self
+    }
+    pub const fn blank(mut self, blank: bool) -> Self {
+        self.blank = blank;
         self
     }
     pub const fn tall(mut self, height: f32) -> Self {
@@ -630,7 +664,7 @@ pub fn entry(
             let focused = ui.memory(|m| m.has_focus(id));
             if ui.is_rect_visible(rect) {
                 let mut painter = ui.painter().clone();
-                painter.set_opacity(1.0);
+                painter.set_opacity(if entry.blank { BLANK } else { 1.0 });
                 ctl::field_bezel(&painter, rect, entry.size, focused, &look);
             }
             let hint = if mixed { strings::MIXED } else { entry.hint };
@@ -658,7 +692,7 @@ pub fn entry(
                 });
             match entry.tall {
                 Some(_) => {
-                    let inner = rect.shrink2(egui::vec2(4.0, 4.0));
+                    let inner = rect.shrink2(egui::vec2(8.0, 5.0));
                     // A child of its own: the bezel already took the room in the row.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                     child.set_opacity(1.0);
@@ -666,10 +700,10 @@ pub fn entry(
                         .id_salt(("entry", id))
                         .auto_shrink(false)
                         .show(&mut child, |ui| {
-                            ui.add_sized(
-                                egui::vec2(inner.width() - 12.0, inner.height()),
-                                edit.desired_width(inner.width() - 12.0),
-                            )
+                            let size = egui::vec2(inner.width() - 12.0, inner.height());
+                            notes_keys(ui, id, edit, |ui, edit| {
+                                ui.add_sized(size, edit.desired_width(size.x))
+                            })
                         })
                         .inner
                 }
@@ -703,14 +737,46 @@ pub fn entry(
                         }
                         ui.painter().layout_job(job)
                     };
-                    child.add_sized(
-                        inner.size(),
-                        edit.desired_width(inner.width()).layouter(&mut layouter),
-                    )
+                    let edit = edit.desired_width(inner.width()).layouter(&mut layouter);
+                    // What it is to its caller is the whole field, its bezel too.
+                    child.add_sized(inner.size(), edit).with_new_rect(rect)
                 }
             }
         },
     )
+}
+
+/// A cue's notes, wherever they are shown: Return and Tab end the typing and leave the keys to the
+/// list, and only Shift-Return types a new line, as in the macOS app.
+fn notes_keys<'t>(
+    ui: &mut Ui,
+    id: Id,
+    edit: TextEdit<'t>,
+    add: impl FnOnce(&mut Ui, TextEdit<'t>) -> egui::Response,
+) -> egui::Response {
+    let ends = ui.memory(|m| m.has_focus(id))
+        && ui.input_mut(|i| {
+            let end = i.events.iter().position(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })
+                    || matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                        if !modifiers.shift)
+            });
+            // What was typed before it is in; nothing after it is.
+            if let Some(end) = end {
+                let mut at = 0;
+                i.events.retain(|e| {
+                    at += 1;
+                    at <= end || !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))
+                });
+            }
+            end.is_some()
+        });
+    let newline = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+    let response = add(ui, edit.return_key(newline).lock_focus(true));
+    if ends {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+    response
 }
 
 fn typed_in(
@@ -875,9 +941,8 @@ pub fn pick_sized<T: PartialEq + Clone>(
     };
     let mut picked = None;
     let (response, _) = ctl::popup(ui, text, Some(width), size, false, |ui| {
-        ui.set_min_width(width);
         for (item, text) in items {
-            if ui.selectable_label(now == Some(item), text).clicked() && now != Some(item) {
+            if ctl::menu_choice(ui, now == Some(item), text).clicked() && now != Some(item) {
                 picked = Some(item.clone());
             }
         }
@@ -920,6 +985,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         if state.shown != chosen.key {
             state.shown = chosen.key;
             state.second_unlocked = false;
+            state.refusal = None;
         }
         state.kind = kind;
         let last = state.chosen.get(kind).copied();
@@ -930,6 +996,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if !view.win.inspector.popped {
         view.win.inspector.docked = whole.size();
     }
+    message(ui, view, whole);
     if let Some(shown) = view.win.inspected_list() {
         list::show(ui, view, whole, shown);
         ui.advance_cursor_after_rect(whole);
@@ -937,9 +1004,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let Some(chosen) = chosen else {
         // Nothing chosen: no tabs, the one sentence in the middle.
+        strip(ui, view, whole, &[], None);
         let galley = ui.painter().layout(
             strings::INSPECT_NONE.to_owned(),
-            egui::FontId::proportional(24.0),
+            theme::semibold(24.0),
             look.faint,
             (whole.width() - 2.0 * TAB_MARGIN.left as f32).max(1.0),
         );
@@ -969,6 +1037,22 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         tab(ui, view, chosen);
     });
     ui.advance_cursor_after_rect(whole);
+}
+
+/// The line at the inspector's foot: why the last edit was refused.
+fn message(ui: &Ui, view: &View<'_>, whole: egui::Rect) {
+    let Some(text) = &view.win.inspector.refusal else {
+        return;
+    };
+    let line = egui::Rect::from_min_max(
+        egui::pos2(whole.left() + 12.0, whole.bottom() - FOOT + 2.0),
+        egui::pos2(whole.right() - 12.0, whole.bottom() - 4.0),
+    );
+    let red = view.look.red;
+    let galley = ctl::truncated(ui, text, Size::Regular, line.width().max(1.0), red);
+    ui.painter().galley(line.min, galley, red);
+    ui.interact(line, Id::unique("inspector refusal"), egui::Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
 }
 
 /// The tab strip 4 points in from the top left, the button that moves the inspector to a window
@@ -1065,10 +1149,27 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         });
         return;
     }
+    let mut margin = TAB_MARGIN;
+    if tab == Tab::Triggers {
+        // Rows higher than the tab take its margins, the lower first, then the empty line under
+        // it, before they scroll, as the Mac's.
+        let room = ui.max_rect();
+        let spare = room.height() - view.win.inspector.triggers_height;
+        #[allow(clippy::cast_possible_truncation)]
+        let take = |spare: f32, most: i8| spare.clamp(0.0, f32::from(most)).floor() as i8;
+        margin.top = take(spare, TAB_MARGIN.top);
+        margin.bottom = take(spare - f32::from(margin.top), TAB_MARGIN.bottom);
+        if spare < 0.0 {
+            let foot = room.bottom() + (-spare).min(FOOT / 2.0);
+            let room = room.with_max_y(foot);
+            ui.set_clip_rect(room.expand2(egui::vec2(EDGE, 0.0)));
+            ui.set_max_height(room.height());
+        }
+    }
     ScrollArea::vertical()
         .id_salt(("inspector", tab))
         .auto_shrink(false)
-        .content_margin(TAB_MARGIN)
+        .content_margin(margin)
         .show(ui, |ui| match tab {
             Tab::Basics => basics::show(ui, view, chosen),
             Tab::Triggers => triggers::show(ui, view, chosen),
@@ -1213,9 +1314,9 @@ pub fn label_at(ui: &mut Ui, width: f32, text: &str, height: f32, right: bool) {
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let galley = ctl::truncated(ui, text, Size::Small, width, look.label_dim);
     let x = if right {
-        rect.right() - galley.size().x - ctl::LABEL_INSET
+        rect.right() - galley.size().x
     } else {
-        rect.left() + ctl::LABEL_INSET
+        rect.left()
     };
     let at = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at.round(), galley, look.label_dim);

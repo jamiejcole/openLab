@@ -164,6 +164,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             TextEdit::multiline(text)
                 .font(ctl::font(Size::Regular))
                 .hint_text(strings::MESSAGE_HINT)
+                .margin(egui::vec2(6.0, 3.0))
                 .desired_width(size.x)
                 .min_size(size)
                 .desired_rows(1)

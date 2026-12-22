@@ -3,11 +3,12 @@
 //! A workspace's window: what it remembers between frames and how its parts are laid out. It
 //! reads the workspace and leaves what the operator asked for in [`View::out`].
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
 use openlab_core::protocol::Request;
-use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId, Position};
+use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
 
 use super::actions::Action;
 use super::questions::Question;
@@ -34,6 +35,11 @@ pub enum Do {
     Edit(Command, Option<String>),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
+    /// [`Do::Settings`] whose answer the caller looks at, a refusal included. The text joins
+    /// edits of one gesture into one undo step.
+    SettingsThen(Command, Option<String>, Then),
+    /// Points the missing files' owners at the files found for them.
+    Relink(Command, Vec<super::missing_files::Owner>),
     /// A cart's grid size asked for in its Grid Size tab: a refusal is said in that tab.
     CartGrid(CueListId, CartGrid),
     Transport(Vec<TransportAction>),
@@ -41,12 +47,17 @@ pub enum Do {
     Files(Vec<std::path::PathBuf>),
     /// The operator chose cues: the playhead goes with them when it is locked to them.
     Choose,
+    /// Cues were chosen in a list window: its list's playhead goes with them.
+    ChooseIn(u64),
     /// A request with nothing to do but tell of a failure.
     Tell(Request),
     /// A request, and what to do with its answer.
     Ask(Request, Then),
     /// A line for the footer.
     Say(String),
+    /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
+    /// next edit or another cue, or the footer's with the inspector hidden.
+    Refuse(String),
     /// Takes the operator to a cue.
     Reveal(CueId),
     /// Asks for a file for an Audio or Video cue.
@@ -120,10 +131,12 @@ pub struct Window {
     pub front: Option<super::tool_window::Front>,
     /// A question waits over this window: keys in its other windows are taken as under it.
     pub asking: bool,
-    /// Each list's Target column width, with the store's edit count and the row size it is for.
-    pub target_widths: std::collections::HashMap<CueListId, (u64, openlab_core::RowSize, f32)>,
+    /// What each list's columns are fitted to.
+    pub fitted: std::collections::HashMap<CueListId, super::cue_list::Fitted>,
     /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
     pub sidebar_open: std::collections::HashSet<CueListId>,
+    /// The row picked in the sidebar's Lists tab when it was last drawn.
+    pub sidebar_picked: Option<(u128, u128)>,
     pub inspector: inspector::State,
     /// Whole-value edits sent and not answered yet: later edits build on them.
     pub sent: super::sent::Sent,
@@ -136,9 +149,14 @@ pub struct Window {
     pub scrolled: f32,
     /// The height the list's rows had when last drawn.
     pub list_room: Option<f32>,
+    /// The list held every one of its rows in the last frame.
+    pub rows_fit: bool,
     /// The inspector's height as last dragged: a window too short for it squeezes it, and it
     /// takes this back when the window grows again.
     pub inspector_height: f32,
+    /// The most room the shown cart's tiles have asked for since it was shown, 0 for a cue list:
+    /// as on the Mac, smaller tiles do not give the inspector its height back.
+    cart_room: f32,
     /// The window under its top: where its own little windows stay, so none hides GO or the cue
     /// standing by.
     pub below_go: egui::Rect,
@@ -168,12 +186,11 @@ pub struct Window {
     /// The audio input devices were asked for.
     pub inputs_asked: bool,
     pub find: super::find::State,
+    pub load_bar: super::load_bar::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
-    /// Cues to select as soon as the engine has made them.
-    pub select_when_made: Vec<CueId>,
-    /// Where cues were pasted and how many: they are selected once they are there.
-    pub select_pasted: Option<(Call, Position, usize)>,
+    /// Cues this window asked for: they are selected as soon as the engine has made them.
+    pub awaited: super::awaited::Awaited,
     /// A cart's grid size asked for and not answered yet, and of which cart.
     pub grid_asked: Option<(Call, CueListId)>,
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
@@ -182,14 +199,18 @@ pub struct Window {
     /// The clipboard asked for is for Paste Properties.
     pub paste_properties: bool,
     /// The playhead the selection was last brought to.
-    followed: Option<CueId>,
-    /// A playhead move asked for: until it is answered the selection waits for it.
-    pub playhead_asked: Option<(CueId, Call)>,
+    pub(super) followed: Option<CueId>,
+    /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
+    /// on is not followed, so nothing is selected and the next cue added goes to the end.
+    pub(super) head_removed: bool,
+    /// The playhead moves asked for in this workspace's windows and not answered yet, by list:
+    /// until one is answered, the selection in every window that shows the list waits for it.
+    pub playhead_asked: HashMap<CueListId, (CueId, Call)>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
     blocked_seen: u64,
     pub flash_until: f64,
     /// The playhead's cue was selected when the list was shown.
-    placed: bool,
+    pub(super) placed: bool,
     /// The cue list chosen in the sidebar, shown in the inspector in place of the selected cues
     /// until a cue is chosen again, and the selection it was chosen over (noted once the list
     /// shown has selected its playhead's cue).
@@ -213,6 +234,7 @@ impl Window {
             layout,
             sidebar_tab: SidebarTab::default(),
             sidebar_open: std::collections::HashSet::new(),
+            sidebar_picked: None,
             list_windows: Vec::new(),
             list_windows_made: 0,
             in_list_window: false,
@@ -221,7 +243,7 @@ impl Window {
             tool_has_keys: false,
             front: None,
             asking: false,
-            target_widths: std::collections::HashMap::new(),
+            fitted: std::collections::HashMap::new(),
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.
@@ -229,7 +251,9 @@ impl Window {
             scroll_to: None,
             scrolled: 0.0,
             list_room: None,
+            rows_fit: false,
             inspector_height: INSPECTOR_HEIGHT,
+            cart_room: 0.0,
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),
             drag: None,
@@ -247,14 +271,15 @@ impl Window {
             midi_asked: false,
             inputs_asked: false,
             find: super::find::State::default(),
+            load_bar: super::load_bar::State::default(),
             show_list_when_made: None,
-            select_when_made: Vec::new(),
-            select_pasted: None,
+            awaited: super::awaited::Awaited::default(),
             grid_asked: None,
             grid_refusal: None,
             paste_properties: false,
             followed: None,
-            playhead_asked: None,
+            head_removed: false,
+            playhead_asked: HashMap::new(),
             blocked_seen: doc.store.go_blocked,
             flash_until: 0.0,
             placed: false,
@@ -277,6 +302,7 @@ impl Window {
             .take_if(|id| store.list(*id).is_some())
         {
             self.show_list(made);
+            self.inspect_list(made);
         }
         if store.list(self.list).is_none()
             && let Some(first) = first_list(doc)
@@ -284,6 +310,12 @@ impl Window {
             self.show_list(first);
         }
         self.rows.update(store, self.list);
+        if self
+            .followed
+            .is_some_and(|head| store.cue(head).is_none() && self.selection.contains(head))
+        {
+            self.head_removed = true;
+        }
         self.selection.keep_existing(store);
         let editing_gone = self
             .editing
@@ -293,14 +325,9 @@ impl Window {
             self.editing = None;
         }
 
-        if !self.select_when_made.is_empty()
-            && self
-                .select_when_made
-                .iter()
-                .all(|id| store.cue(*id).is_some())
-        {
-            let made = std::mem::take(&mut self.select_when_made);
-            self.select(doc, &made);
+        let came = self.awaited.arrived(store, self.list);
+        if !came.is_empty() {
+            self.select(doc, &came);
             chose = true;
         }
         if let Some((call, list)) = self.grid_asked.take() {
@@ -319,32 +346,22 @@ impl Window {
         // A refusal goes once the cart's size changes (an accepted size, an undo) or the cart goes.
         self.grid_refusal
             .take_if(|r| store.list(r.list).and_then(|l| l.cart) != r.grid);
-        if let Some((call, at, count)) = self.select_pasted.take() {
-            match call.take() {
-                None => self.select_pasted = Some((call, at, count)),
-                Some(Ok(_)) => {
-                    let container = at.parent.map_or(
-                        openlab_core::CueContainer::List(at.list),
-                        openlab_core::CueContainer::Group,
-                    );
-                    let kids = store.index().kids(container);
-                    let pasted: Vec<CueId> =
-                        kids.iter().skip(at.index).take(count).copied().collect();
-                    self.select(doc, &pasted);
-                    chose = true;
-                }
-                Some(Err(_)) => {}
-            }
-        }
 
         self.playhead_asked
-            .take_if(|(_, call)| call.take().is_some());
+            .retain(|_, (_, call)| !call.is_answered());
         let playhead = store.playhead(self.list);
         let locked = store.workspace().settings.lock_playhead;
         if !self.placed {
             self.placed = true;
+            self.head_removed = false;
             self.follow(doc, playhead);
-        } else if self.playhead_asked.is_none() && !held && playhead != self.followed {
+        } else if self.head_removed && playhead != self.followed {
+            self.head_removed = false;
+            self.followed = playhead;
+        } else if !self.playhead_asked.contains_key(&self.list)
+            && !held
+            && playhead != self.followed
+        {
             if locked {
                 self.follow(doc, playhead);
             } else {
@@ -430,6 +447,7 @@ impl Window {
             self.chosen_tile = None;
             // The next sync selects its playhead's cue.
             self.placed = false;
+            self.head_removed = false;
         }
     }
 
@@ -438,6 +456,15 @@ impl Window {
         self.placed = true;
         self.followed = doc.store.playhead(self.list);
         self.rows.update(&doc.store, self.list);
+    }
+
+    /// The list the workspace window shows, also while a list window's command is carried out with
+    /// that window's list in its place.
+    pub fn own_list(&self) -> CueListId {
+        let traded = self
+            .acting_in
+            .and_then(|id| self.list_windows.iter().find(|l| l.id == id));
+        traded.map_or(self.list, |l| l.list)
     }
 
     /// Selects cues of the shown list and brings the last into view. The caller moves the
@@ -466,6 +493,23 @@ impl Window {
             new: true,
         });
         self.scroll_to = Some(cue);
+    }
+
+    /// An editing key with several cues chosen: a time opens in the inspector's one field for them
+    /// all, where it takes typing; the number, the name and the target open nothing, nor does a
+    /// list window, which has no inspector of its own.
+    pub fn edit_in_inspector(&mut self, doc: &Doc, field: Field) {
+        let one_for_all = matches!(field, Field::PreWait | Field::Duration | Field::PostWait);
+        let store = &doc.store;
+        let selected = self.selected(doc);
+        let cues: Vec<_> = selected.iter().filter_map(|id| store.cue(*id)).collect();
+        let cart = store.list(self.list).is_some_and(|l| l.is_cart());
+        let here = !doc.show_mode() && !cart && self.acting_in.is_none();
+        if one_for_all && here && field.is_typed_for(store, &cues) {
+            self.layout.inspector = true;
+            self.inspector.open(super::inspector::Tab::Basics);
+            self.inspector.focus_field = Some(field);
+        }
     }
 
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
@@ -513,7 +557,7 @@ impl View<'_> {
         match field.command(&self.doc.store, c, text) {
             Ok(Some(command)) => self.edit(command),
             Ok(None) => {}
-            Err(why) => self.out.push(Do::Say(why.to_owned())),
+            Err(why) => self.out.push(Do::Refuse(why.to_owned())),
         }
     }
 }
@@ -552,7 +596,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     // height as the window grows and leaves the list its least height.
     if !show_mode && view.win.layout.inspector && !view.win.inspector.popped {
         let room = ui.available_height();
-        let most = (room - ABOVE_LIST - list_least(view)).max(INSPECTOR_LEAST);
+        let most = (room - ABOVE_LIST - list_least(view, room)).max(INSPECTOR_LEAST);
         // As the Mac's soft height: what was dragged is what the inspector asks for, a short
         // window squeezes it, and it is that again once there is room. The panel keeps the size
         // it was last drawn at, so a squeezed size is let go of to be asked for again.
@@ -568,12 +612,18 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .resizable(true)
             .default_size(wanted)
             .size_range(INSPECTOR_LEAST..=most)
+            .show_separator_line(false)
             .frame(plain)
             .show(ui, |ui| {
                 // A panel is as high as what is in it: kept where it was dragged to.
                 ui.set_min_size(ui.available_size());
                 inspector::show(ui, view);
             });
+        // The divider, a point of the Mac's own colour: nothing is under a panel's own line, so
+        // one that can be seen through would show whatever is behind the window.
+        let top = shown.response.rect.top();
+        let line = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top - 0.5..=top + 0.5);
+        ui.painter().rect_filled(line, 0, look.divider);
         // Only a drag of its divider (the panel's own resize handle) sets the height asked for.
         let dragged = ui
             .ctx()
@@ -606,14 +656,21 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     );
     if show_mode {
         view.win.find.close();
+        view.win.load_bar.close();
     }
-    // Find takes the cue toolbar's row while it is open.
+    // Find and Load to Time take the cue toolbar's row while they are open.
     if view.win.find.open {
         Panel::top("find")
             .frame(plain)
             .exact_size(BAR_HEIGHT)
             .show_separator_line(false)
             .show(ui, |ui| super::find::bar(ui, view));
+    } else if view.win.load_bar.open {
+        Panel::top("load to time")
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| super::load_bar::bar(ui, view));
     } else if !show_mode && view.win.layout.toolbar {
         Panel::top("toolbar")
             .frame(plain)
@@ -671,18 +728,28 @@ pub const SIDEBAR_LEAST: f32 = 250.0;
 /// The inspector: its height when first shown and the least a drag leaves it.
 pub const INSPECTOR_HEIGHT: f32 = 320.0;
 pub const INSPECTOR_LEAST: f32 = 180.0;
+/// What the inspector's Basics tab needs to be drawn whole, its message line included.
+const INSPECTOR_WHOLE: f32 = 223.0;
+/// The room kept for a sideways scroll bar, as the Mac's.
+pub const SIDEWAYS_BAR: f32 = 15.0;
 /// The least the cue list keeps beside the sidebar and above the inspector: one row and the
 /// sideways scroll bar under it, under the header.
 pub const LIST_LEAST_WIDTH: f32 = 200.0;
-pub const LIST_LEAST_HEIGHT: f32 = 71.0;
-/// The least height the shown list keeps above the inspector: a cart's one whole row of tiles,
-/// a cue list's [`LIST_LEAST_HEIGHT`].
-fn list_least(view: &View<'_>) -> f32 {
+pub const LIST_LEAST_HEIGHT: f32 = 56.0 + SIDEWAYS_BAR;
+/// The least height the shown list keeps above the inspector, where the two and what stands over
+/// them share `room`: a cue list's [`LIST_LEAST_HEIGHT`]; a cart's one whole row of tiles, though
+/// no more than leaves the inspector its Basics tab whole (the tiles shrink instead).
+fn list_least(view: &mut View<'_>, room: f32) -> f32 {
     let store = &view.doc.store;
     if store.list(view.win.list).is_some_and(|l| l.is_cart()) {
         let size = store.workspace().settings.cart_tile_size;
-        super::cart::least_height(size).max(LIST_LEAST_HEIGHT)
+        let asked = super::cart::least_height(size);
+        view.win.cart_room = view.win.cart_room.max(asked);
+        (view.win.cart_room)
+            .min(room - ABOVE_LIST - INSPECTOR_WHOLE)
+            .max(LIST_LEAST_HEIGHT)
     } else {
+        view.win.cart_room = 0.0;
         LIST_LEAST_HEIGHT
     }
 }

@@ -5,7 +5,8 @@
 
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, Role,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2,
+    scroll_area::ScrollBarVisibility, vec2,
 };
 use openlab_core::protocol::{
     CueMediaDuration, ProgressItem, TransportAction, WireCueState, WireProblem,
@@ -101,24 +102,29 @@ struct Columns {
 
 impl Columns {
     /// The columns across `rect` for rows of `size`; `target` is the Target column's width and
-    /// `time_least` the least a time column keeps (its widest time and a margin).
-    fn new(rect: Rect, size: RowSize, target: f32, time_least: f32) -> Self {
+    /// `least` the least each time column keeps (its title and mark, its widest time).
+    fn new(rect: Rect, size: RowSize, target: f32, least: [f32; 3]) -> Self {
         let s = scale(size);
         let status = (STATUS * s).round();
-        let times = [PRE, DURATION, POST].map(|w| (w * s).round().max(time_least));
+        let mut times = [PRE, DURATION, POST].map(|w| (w * s).round());
+        for (w, least) in times.iter_mut().zip(least) {
+            *w = w.max(least);
+        }
         let fixed = status + NUMBER + target + CONTINUE;
         let spans = 8.0 * BETWEEN;
         let room = rect.width() - LEAD - TRAIL - spans - fixed;
         // The time columns give up their slack, down to their least, so the name keeps room.
         let wanted: f32 = times.iter().sum();
-        let slack: f32 = times.iter().map(|w| (w - time_least).max(0.0)).sum();
+        let slack = wanted - least.iter().sum::<f32>();
         let deficit = (NAME_COMFORT - (room - wanted)).max(0.0);
         let take = if slack > 0.0 {
             (deficit / slack).min(1.0)
         } else {
             0.0
         };
-        let times = times.map(|w| (w - (w - time_least).max(0.0) * take).ceil());
+        for (w, least) in times.iter_mut().zip(least) {
+            *w = (*w - (*w - least) * take).ceil();
+        }
         let name = (room - times.iter().sum::<f32>()).floor().max(NAME_LEAST);
         let mut x = rect.left() + LEAD;
         let mut next = |w: f32| {
@@ -187,11 +193,49 @@ impl Columns {
     }
 }
 
-/// The least a time column keeps at a text size: "00:00.00" and a margin.
-fn time_least(size: RowSize) -> f32 {
-    // The system font's figures are 0.6 of its size wide, its colon and point a quarter.
-    let f = font_size(size);
-    (6.0 * f * 0.6 + 2.0 * f * 0.27 + 5.0).ceil()
+/// The least each time column keeps, as the Mac's: its title and the mark after it, and the widest
+/// time it can show at a text size, with a margin.
+fn time_least(ui: &Ui, size: RowSize, hours: bool) -> [f32; 3] {
+    let width = |text: &str, points: f32| {
+        let font = FontId::proportional(points);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+        galley.size().x
+    };
+    let widest = if hours { "4:44:44.44" } else { "44:44.44" };
+    let time = (width(widest, font_size(size)) + 5.0).ceil();
+    [strings::PRE_WAIT, strings::DURATION, strings::POST_WAIT]
+        .map(|title| (width(title, 11.0) + HEADER_IN + CHEVRON).ceil().max(time))
+}
+
+/// The least time that is written with hours.
+const HOUR: f64 = 3599.995;
+
+/// Whether a time in the list reaches an hour, and so reads `h:mm:ss.cc`.
+fn has_hours(store: &Store, list: openlab_core::CueListId) -> bool {
+    let mut stack: Vec<&Cue> = store
+        .list(list)
+        .map(|l| l.cues.iter().collect())
+        .unwrap_or_default();
+    while let Some(cue) = stack.pop() {
+        stack.extend(cue.children());
+        let resting = resting_shown(cue, store.durations.get(&cue.id)).unwrap_or(0.0);
+        if cue.pre_wait.max(cues::post_wait(store, cue)).max(resting) >= HOUR {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a list's columns are fitted to, kept until the show or its files' lengths change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fitted {
+    edits: u64,
+    lengths: u64,
+    size: RowSize,
+    target: f32,
+    hours: bool,
 }
 
 /// The Target column's width: wide enough for the patch names it shows, within bounds.
@@ -224,26 +268,41 @@ fn target_width(ui: &Ui, store: &Store, list: openlab_core::CueListId, size: Row
     TARGET.max(TARGET_MOST.min((widest + 12.0).ceil()))
 }
 
-/// [`target_width`], worked out again only when the show has changed: it lays out every patch
-/// name the list's cues use.
-fn cached_target_width(ui: &Ui, view: &mut View<'_>, size: RowSize) -> f32 {
+/// The Target column's width and whether a time reaches an hour, worked out again only when the
+/// show or a file's length has changed: it lays out every patch name the list's cues use.
+fn fitted(ui: &Ui, view: &mut View<'_>, size: RowSize) -> Fitted {
     let store = &view.doc.store;
     let list = view.win.list;
-    let edits = store.edits();
-    match view.win.target_widths.get(&list) {
-        Some((at, was, width)) if *at == edits && *was == size => *width,
+    let (edits, lengths) = (store.edits(), store.durations_changed);
+    let kept = view.win.fitted.get(&list).copied();
+    let mut fitted = match kept {
+        Some(f) if (f.edits, f.lengths, f.size) == (edits, lengths, size) => f,
         _ => {
-            let width = target_width(ui, store, list, size);
-            view.win.target_widths.insert(list, (edits, size, width));
-            width
+            let new = Fitted {
+                edits,
+                lengths,
+                size,
+                target: target_width(ui, store, list, size),
+                hours: has_hours(store, list),
+            };
+            view.win.fitted.insert(list, new);
+            new
         }
-    }
+    };
+    // A running time with no end stored (a looping group, a still) can pass an hour as it counts.
+    let rows = &view.win.rows;
+    let mut playing = store.progress.iter();
+    fitted.hours |= playing.any(|(cue, p)| p.elapsed >= HOUR && rows.index(*cue).is_some());
+    fitted
 }
+
+/// The least time columns at the medium size in the macOS system font, with no hours.
+const MAC_LEAST: [f32; 3] = [64.0, 63.0, 69.0];
 
 /// Where a column's cell is in a row, at the medium size with no patch names: how a test finds a
 /// cell to press.
 pub fn column(row: Rect, field: Field) -> Rect {
-    let columns = Columns::new(row, RowSize::Medium, TARGET, time_least(RowSize::Medium));
+    let columns = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST);
     Columns::cell(columns.of(field), row)
 }
 
@@ -256,10 +315,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
     let size = view.doc.store.workspace().settings.cue_list_row_size;
-    let target = cached_target_width(ui, view, size);
-    let least = time_least(size);
+    let widths = fitted(ui, view, size);
+    let least = time_least(ui, size, widths.hours);
     let (header, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
-    let columns = Columns::new(header, size, target, least);
+    let columns = Columns::new(header, size, widths.target, least);
     draw_header(ui, view, header, &columns);
 
     let height = row_height(size);
@@ -273,7 +332,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let mut scroll = ScrollArea::vertical()
         .id_salt(("cue-list", view.win.list.0))
+        // As short as the room: egui's least (64) runs on under the inspector in a least window,
+        // and the end of the list with it.
+        .min_scrolled_height(0.0)
         .auto_shrink(false);
+    let mut to = None;
     if let Some(row) = view
         .win
         .scroll_to
@@ -285,14 +348,32 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         #[allow(clippy::cast_precision_loss)]
         let top = row as f32 * height;
         let room = area.height();
-        // In view with a row to spare each way, or the list moves the least that shows it.
-        if top < offset + height {
-            scroll = scroll.vertical_scroll_offset((top - height).max(0.0));
-        } else if top + 2.0 * height > offset + room {
-            scroll = scroll.vertical_scroll_offset(top + 2.0 * height - room);
+        // The list moves the least that shows the whole row, as AppKit's does.
+        if top < offset {
+            to = Some(top);
+        } else if top + height > offset + room {
+            to = Some((top + height - room).min(top));
         }
     }
     if let Some(offset) = keep_selection_in_view(view, area.height(), height) {
+        to = Some(offset);
+    }
+    // Come to hold every row (taller, or with fewer), the list shows them all: only the spare rows
+    // are past its foot.
+    #[allow(clippy::cast_precision_loss)]
+    let fits = count as f32 * height <= area.height();
+    let fitted = std::mem::replace(&mut view.win.rows_fit, fits);
+    if fits && !fitted {
+        to = Some(0.0);
+    }
+    // A bar would say that there are cues out of view: the spare rows alone do not ask for one.
+    if fits && to.unwrap_or(view.win.scrolled) <= 0.0 {
+        scroll = scroll.scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+    }
+    if let Some(offset) = to {
+        // A place past the end of the list as it was in the last frame (taller, or with fewer
+        // rows) is not a pull past its end: egui would spring it back and coast on.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let mut drop_at: Option<Drop> = None;
@@ -319,7 +400,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
             let parts = Parts {
-                columns: Columns::new(rect, size, target, least),
+                columns: Columns::new(rect, size, widths.target, least),
                 at,
                 emphasised,
             };
@@ -590,12 +671,12 @@ pub fn held_back(store: &Store, cue: &Cue) -> bool {
 pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     Some(match state {
         WireCueState::Idle => return None,
-        WireCueState::Loaded => (Icon::Loaded, look.yellow),
+        WireCueState::Loaded => (Icon::Loaded, look.caution),
         WireCueState::PreWaiting
         | WireCueState::Running
         | WireCueState::PostWaiting
         | WireCueState::Fading => (Icon::Running, look.green),
-        WireCueState::Paused => (Icon::Paused, look.yellow),
+        WireCueState::Paused => (Icon::Paused, look.caution),
         WireCueState::Stopping => (Icon::Stopping, look.text),
         WireCueState::Broken => (Icon::Broken, look.red),
     })
@@ -621,7 +702,16 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
         .then(|| strings::BROKEN_INSIDE.to_owned())
 }
 
-/// The time a Duration cell shows, and how much of the cue is gone.
+/// The state a cue's mark shows: broken while anything keeps it from playing.
+fn shown_state(store: &Store, cue: CueId) -> WireCueState {
+    let run = store.state(cue);
+    if run.reason.is_none() {
+        WireCueState::Broken
+    } else {
+        run.state
+    }
+}
+
 /// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
 /// Text cue, a Timecode cue, a Mic cue with no duration, a Video cue showing a still), as the Mac's
 /// (CueListViewController.swift:2524); none for a file not yet read.
@@ -636,30 +726,25 @@ fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     cues::duration(cue, media).or(still.then_some(0.0))
 }
 
+/// The time a Duration cell shows, and how much of the cue is gone.
 pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
     let store = &view.doc.store;
-    let resting = cues::duration(cue, store.durations.get(&cue.id));
     let gone = view.win.elapsed[1];
-    let state = store.state(cue.id).state;
     let part = |a: f64, b: f64| {
         #[allow(clippy::cast_possible_truncation)]
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
+    let resting = resting_shown(cue, store.durations.get(&cue.id));
     let Some(p) = store.progress.get(&cue.id) else {
-        return (resting_shown(cue, store.durations.get(&cue.id)), None);
+        return (resting, None);
     };
-    if state == WireCueState::Loaded {
-        // Loaded to a time, it stands there.
-        return match resting {
-            Some(length) if p.elapsed > 0.0 => (
-                Some(if gone {
-                    p.elapsed
-                } else {
-                    (length - p.elapsed).max(0.0)
-                }),
-                part(p.elapsed, length),
-            ),
-            _ => (resting, None),
+    if store.state(cue.id).state == WireCueState::Loaded && !store.previewing.contains(&cue.id) {
+        return match loaded_stand(store, cue, p) {
+            Some((at, Some(length))) => {
+                (Some(if gone { at } else { length - at }), part(at, length))
+            }
+            Some((at, None)) => (Some(at), None),
+            None => (resting, None),
         };
     }
     match p.remaining {
@@ -677,17 +762,56 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
     }
 }
 
-/// How far into its slice an endless Audio cue is, and the slice's length.
+/// Where a loaded cue stands in its action (Load to Time, a Load cue, a click in its timeline), and
+/// its length where that is known; `None` for one loaded at its start.
+fn loaded_stand(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, Option<f64>)> {
+    // A click in the timeline stands at a point of the file; the cue's own time starts at its
+    // start trim.
+    let start = match &cue.kind {
+        CueKind::Audio { start_time, .. } => *start_time,
+        CueKind::Video { timing, .. } => timing.start_time,
+        _ => 0.0,
+    };
+    let at = if p.elapsed > 0.0 {
+        p.elapsed
+    } else {
+        p.position.map_or(0.0, |position| position - start)
+    };
+    let length = cues::duration(cue, store.durations.get(&cue.id)).filter(|l| *l > 0.0);
+    (at > 0.0).then(|| (length.map_or(at, |l| at.min(l)), length))
+}
+
+/// How near its pass's end a Video cue held on its last frame is reported (the engine stops a
+/// microsecond short of it).
+const HELD_WITHIN: f64 = 1e-4;
+
+/// How far into its slice an endless Audio or Video cue is, and the slice's length.
 pub fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64)> {
-    let position = p.position?;
-    let CueKind::Audio {
-        start_time,
-        end_time,
-        slices,
-        ..
-    } = &cue.kind
-    else {
+    if p.remaining.is_some() {
         return None;
+    }
+    let position = p.position?;
+    let (start_time, end_time, slices, held) = match &cue.kind {
+        CueKind::Audio {
+            start_time,
+            end_time,
+            slices,
+            ..
+        } => (start_time, end_time, slices, false),
+        // One held on its last frame has no end either, but is in no pass: it counts up.
+        CueKind::Video { timing, .. }
+            if timing.last_slice_play_count == openlab_core::PlayCount::Endless
+                || (timing.slices.iter())
+                    .any(|s| s.play_count == openlab_core::PlayCount::Endless) =>
+        {
+            (
+                &timing.start_time,
+                &timing.end_time,
+                &timing.slices,
+                timing.hold_at_end,
+            )
+        }
+        _ => return None,
     };
     let file = store.durations.get(&cue.id).and_then(|d| d.file);
     let end = end_time.or(file).unwrap_or(position);
@@ -701,14 +825,15 @@ pub fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64
         .map(|s| s.time)
         .filter(|t| *t > position)
         .fold(end, f64::min);
+    if to <= from || held && to - position < HELD_WITHIN {
+        return None;
+    }
     // Seconds as they pass: the file's over the rate it plays at.
     let rate = store.play_rate(cue.id);
-    (to > from).then(|| {
-        (
-            (position - from).clamp(0.0, to - from) / rate,
-            (to - from) / rate,
-        )
-    })
+    Some((
+        (position - from).clamp(0.0, to - from) / rate,
+        (to - from) / rate,
+    ))
 }
 
 /// What a row is drawn with besides its cue: the columns, its place in the list and whether the
@@ -771,7 +896,7 @@ fn draw_row(
     } else {
         cue.color
     };
-    if let Some(tint) = theme::cue_colour(colour) {
+    if let Some(tint) = theme::cue_colour(colour, &look) {
         painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.22));
     }
     let on_accent = selected && parts.emphasised;
@@ -849,7 +974,12 @@ fn draw_row(
             vec2(side.min(w), side),
         )
     };
-    if let Some((icon, colour)) = state_mark(run.state, &look) {
+    if run.state == WireCueState::Stopping {
+        let time = ui.input(|i| i.time);
+        icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    } else if let Some((icon, colour)) = state_mark(run.state, &look) {
         icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
     } else if store.has_broken_child(cue.id) {
         icons::draw(
@@ -942,9 +1072,24 @@ fn draw_row(
     match waits.post {
         Some(w) => time(columns.post, count(w, view.win.elapsed[2]), true),
         None => {
-            let wait = cues::post_wait(store, cue);
+            // A Wait cue's post-wait is its length: running, it counts with the action in every
+            // continue mode, not only when the engine times a post-wait.
+            let running = store
+                .progress
+                .get(&cue.id)
+                .filter(|_| matches!(cue.kind, CueKind::Wait { .. }))
+                .and_then(|p| p.remaining.map(|left| (p.elapsed, left)));
             let own = cue.continue_mode != ContinueMode::AutoFollow;
-            time(columns.post, wait, own && wait > 0.0);
+            match running {
+                Some((gone, left)) => {
+                    let shown = if view.win.elapsed[2] { gone } else { left };
+                    time(columns.post, shown, own);
+                }
+                None => {
+                    let wait = cues::post_wait(store, cue);
+                    time(columns.post, wait, own && wait > 0.0);
+                }
+            }
         }
     }
     let (shown, part) = duration_shown(view, cue);
@@ -983,19 +1128,24 @@ fn draw_row(
     if let Some(p) = response.hover_pos()
         && p.x < columns.status.1
         && view.win.drag.is_none()
-        && let Some(detail) =
-            state_detail(store, cue.id).or(held_back.then(|| strings::HELD_BACK.to_owned()))
+        && let Some(detail) = state_detail(store, cue.id)
+            .map(|why| strings::state_reason(shown_state(store, cue.id), &why))
+            .or(held_back.then(|| strings::HELD_BACK.to_owned()))
     {
-        response.clone().on_hover_text_at_pointer(detail);
+        // As the Mac's: which cue, then its state and why.
+        let named = super::warnings::labeler(store)(strings::problems::Item::Cue(cue.id));
+        response
+            .clone()
+            .on_hover_text_at_pointer(format!("{named}\n{detail}"));
     }
 
-    edit_cell(ui, view, cue, columns, rect);
+    edit_cell(ui, view, cue, columns, rect, f32::from(row.depth) * INDENT);
     press(ui, view, cue, row, columns, disclosure, response);
     drop_on(ui, view, cue, row, rect, columns)
 }
 
 /// The type's picture: a group's says its mode.
-pub(super) fn kind_icon(cue: &Cue) -> Icon {
+pub(crate) fn kind_icon(cue: &Cue) -> Icon {
     match &cue.kind {
         CueKind::Group { mode, .. } => match mode {
             GroupMode::Timeline => Icon::Kind("group"),
@@ -1345,13 +1495,23 @@ fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
     }
 }
 
-fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row: Rect) {
+/// `nested`: how far in the row's name is, for the groups it is in.
+fn edit_cell(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    cue: &Cue,
+    columns: &Columns,
+    row: Rect,
+    nested: f32,
+) {
     let Some(mut editing) = view.win.editing.take_if(|e| e.cue == cue.id) else {
         return;
     };
     let mut cell = Columns::cell(columns.of(editing.field), row);
     if editing.field == Field::Name {
-        // The name's field is at least wide enough to type in, whatever the column's width.
+        // The name's field is where the name is, the frames of its groups in view beside it, and
+        // at least wide enough to type in, whatever the column's width.
+        cell.set_left(cell.left() + nested + NAME_IN - TEXT_IN);
         cell.set_right(cell.right().max(cell.left() + NAME_EDITOR_LEAST));
     }
     let rect = cell.shrink2(vec2(0.0, 1.0));
@@ -1365,22 +1525,15 @@ fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row
             (rect.height() - font_size(size) * 1.3).max(0.0) / 2.0,
         ))
         .desired_width(rect.width());
-    let response = ui.put(rect, edit);
+    // In a place of its own: a field taller than its row moves nothing under it.
+    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = place.put(rect, edit);
     response
         .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, strings::field(editing.field)));
     if editing.new {
         editing.new = false;
         response.request_focus();
-        // All of it, so that typing replaces it.
-        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let end = egui::text::CCursor::new(editing.text.chars().count());
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                end,
-            )));
-        TextEdit::store_state(ui.ctx(), id, state);
+        select_all(ui.ctx(), id);
         view.win.editing = Some(editing);
     } else if response.lost_focus() {
         if !ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1389,6 +1542,18 @@ fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row
     } else {
         view.win.editing = Some(editing);
     }
+}
+
+/// All of a field's text selected, so that typing replaces it.
+pub fn select_all(ctx: &egui::Context, field: egui::Id) {
+    let mut state = TextEdit::load_state(ctx, field).unwrap_or_default();
+    // Held within the text where it is read.
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(usize::MAX),
+    );
+    state.cursor.set_char_range(Some(all));
+    TextEdit::store_state(ctx, field, state);
 }
 
 fn press(
@@ -1467,90 +1632,10 @@ fn press(
             view.act(Action::CycleContinue);
         }
     }
-    response.context_menu(|ui| row_menu(ui, view, editable));
+    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
 }
 
 use super::window::Window;
-
-pub(super) fn row_menu(ui: &mut Ui, view: &mut View<'_>, editable: bool) {
-    for action in [
-        Action::StartSelected,
-        Action::PreviewSelected,
-        Action::PauseResumeSelected,
-        Action::PanicSelected,
-        Action::StopSelected,
-        Action::LoadSelected,
-        Action::ResetSelected,
-    ] {
-        if ui.button(strings::action(action)).clicked() {
-            view.act(action);
-            ui.close();
-        }
-    }
-    ui.separator();
-    for action in [Action::Cut, Action::Copy, Action::Paste, Action::Delete] {
-        let on = editable || action == Action::Copy;
-        let button = egui::Button::new(strings::action(action));
-        if ui.add_enabled(on, button).clicked() {
-            view.act(action);
-            ui.close();
-        }
-    }
-    ui.separator();
-    ui.add_enabled_ui(editable, |ui| {
-        ui.menu_button(strings::EDIT_CUES, |ui| edit_menu(ui, view));
-    });
-}
-
-/// What is set on every selected cue at once.
-fn edit_menu(ui: &mut Ui, view: &mut View<'_>) {
-    let ids = view.win.selected(view.doc);
-    let chosen: Vec<&Cue> = ids
-        .iter()
-        .filter_map(|id| view.doc.store.cue(*id))
-        .collect();
-    let mut set = None;
-    // A cart's cues never continue (CL-04), so a tile's menu has no continue modes.
-    let cart = view
-        .doc
-        .store
-        .list(view.win.list)
-        .is_some_and(|l| l.is_cart());
-    if !cart {
-        for mode in [
-            ContinueMode::DoNotContinue,
-            ContinueMode::AutoContinue,
-            ContinueMode::AutoFollow,
-        ] {
-            let on = chosen.iter().all(|c| c.continue_mode == mode);
-            if ui.radio(on, strings::continue_mode(mode)).clicked() {
-                set = Some(CueProperty::ContinueMode { value: mode });
-            }
-        }
-        ui.separator();
-    }
-    let mut flagged = chosen.iter().all(|c| c.flagged);
-    if ui.checkbox(&mut flagged, strings::FLAGGED).clicked() {
-        set = Some(CueProperty::Flagged { value: flagged });
-    }
-    let mut armed = chosen.iter().all(|c| c.armed);
-    if ui.checkbox(&mut armed, strings::ARMED).clicked() {
-        set = Some(CueProperty::Armed { value: armed });
-    }
-    ui.separator();
-    ui.menu_button(strings::COLOUR, |ui| {
-        for colour in CueColor::ALL {
-            let on = chosen.iter().all(|c| c.color == colour);
-            if ui.radio(on, strings::colour(colour)).clicked() {
-                set = Some(CueProperty::Color { value: colour });
-            }
-        }
-    });
-    if let Some(command) = set.and_then(|property| cues::set_all(&ids, property)) {
-        view.edit(command);
-        ui.close();
-    }
-}
 
 /// Where a drag over this row would put its cues.
 fn drop_on(
@@ -1690,21 +1775,37 @@ mod tests {
             Vec::new(),
             |_| {},
             |ui, view| {
-                let edits = view.doc.store.edits();
                 let list = view.win.list;
-                view.win.target_widths.insert(list, (edits, size, 999.0));
-                assert_eq!(cached_target_width(ui, view, size), 999.0, "kept");
-                view.win
-                    .target_widths
-                    .insert(list, (edits.wrapping_sub(1), size, 999.0));
-                assert_eq!(cached_target_width(ui, view, size), TARGET, "worked out");
-                view.win
-                    .target_widths
-                    .insert(list, (edits, RowSize::Large, 999.0));
-                assert_eq!(cached_target_width(ui, view, size), TARGET, "another size");
+                let kept = Fitted {
+                    target: 999.0,
+                    ..fitted(ui, view, size)
+                };
+                let mut with = |kept: Fitted| {
+                    view.win.fitted.insert(list, kept);
+                    fitted(ui, view, size).target
+                };
+                assert_eq!(with(kept), 999.0, "kept");
+                let older = kept.edits.wrapping_sub(1);
+                assert_eq!(
+                    with(Fitted {
+                        edits: older,
+                        ..kept
+                    }),
+                    TARGET,
+                    "worked out"
+                );
+                let large = RowSize::Large;
+                assert_eq!(
+                    with(Fitted {
+                        size: large,
+                        ..kept
+                    }),
+                    TARGET,
+                    "another size"
+                );
             },
         );
-        assert_eq!(win.target_widths.len(), 1);
+        assert_eq!(win.fitted.len(), 1);
     }
 
     fn ends(c: &Columns) -> Vec<f32> {
@@ -1714,7 +1815,7 @@ mod tests {
     #[test]
     fn a_1200_point_list_has_the_macs_columns() {
         let row = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 24.0));
-        let c = Columns::new(row, RowSize::Medium, TARGET, time_least(RowSize::Medium));
+        let c = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST);
         assert_eq!(
             ends(&c),
             [71.0, 120.0, 867.0, 912.0, 987.0, 1074.0, 1149.0, 1182.0]
@@ -1726,12 +1827,12 @@ mod tests {
 
     #[test]
     fn a_narrow_list_shrinks_its_time_columns_before_its_name() {
-        let least = time_least(RowSize::Medium);
+        let least = MAC_LEAST;
         let row = Rect::from_min_size(Pos2::ZERO, vec2(620.0, 24.0));
         let c = Columns::new(row, RowSize::Medium, TARGET, least);
         let width = |s: (f32, f32)| s.1 - s.0 - BETWEEN;
         assert!(width(c.name) >= NAME_LEAST);
-        for span in [c.pre, c.duration, c.post] {
+        for (span, least) in [c.pre, c.duration, c.post].into_iter().zip(least) {
             assert!(width(span) >= least, "{span:?}");
             assert!(width(span) <= DURATION, "{span:?}");
         }
@@ -1742,7 +1843,7 @@ mod tests {
     #[test]
     fn large_rows_widen_the_status_and_time_columns() {
         let row = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 34.0));
-        let c = Columns::new(row, RowSize::Large, TARGET, time_least(RowSize::Large));
+        let c = Columns::new(row, RowSize::Large, TARGET, MAC_LEAST);
         assert_eq!(c.status.1 - c.status.0, STATUS * 1.5 + BETWEEN);
         assert_eq!(c.duration.1 - c.duration.0, DURATION * 1.5 + BETWEEN);
     }

@@ -13,7 +13,7 @@ use openlab_core::{
 use super::{Form, set, tell};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::window::View;
 
 /// Where a patch plays, as the device menu offers it.
@@ -115,6 +115,9 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
     let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
     let mut remove = None;
     let mut moved = None;
+    if patches.is_empty() {
+        super::empty_over(ui, look, list, 48.0, words::AUDIO_EMPTY);
+    }
     ScrollArea::vertical()
         .id_salt("audio patches")
         .auto_shrink(false)
@@ -196,7 +199,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let mut cell = super::part(ui, x, ui.clip_rect());
                 let removed = cell
                     .add_enabled_ui(patches.len() > 1, |ui| {
-                        icons::button(ui, Icon::Close, vec2(REMOVE, REMOVE), words::REMOVE, false)
+                        icons::remove(ui, vec2(REMOVE, REMOVE), words::REMOVE)
                     })
                     .inner
                     .on_hover_text(words::REMOVE_PATCH_HELP);
@@ -351,14 +354,15 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
     let mut chosen = now.clone();
     let shown = choice_text(&now).to_owned();
     let (response, _) = controls::popup(ui, &shown, Some(width), Size::Regular, false, |ui| {
-        if ui.button(words::NO_DEVICE).clicked() {
+        if controls::menu_choice(ui, now == Choice::Nothing, words::NO_DEVICE).clicked() {
             chosen = Choice::Nothing;
         }
-        if ui.button(words::SYSTEM_OUTPUT).clicked() {
+        if controls::menu_choice(ui, now == Choice::System, words::SYSTEM_OUTPUT).clicked() {
             chosen = Choice::System;
         }
         for device in &devices {
-            if ui.button(&device.name).clicked() {
+            let on = matches!(&now, Choice::Device(n) if *n == device.name);
+            if controls::menu_choice(ui, on, &device.name).clicked() {
                 chosen = Choice::Device(device.name.clone());
             }
         }

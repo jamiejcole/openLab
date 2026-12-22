@@ -3,16 +3,18 @@
 //! OSC Access: whether OSC reaches the workspace, its ports, what a peer may do with and without
 //! a passcode, and what the log records of it.
 
+use std::sync::mpsc::TryRecvError;
+
 use crate::ui::theme::semibold;
 use eframe::egui::{Color32, FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{
     Command, MAX_OSC_PASSCODES, OscAccess, OscRights, OscRightsTarget, WorkspaceSetting,
 };
 
-use super::{Form, set, tick_of};
+use super::{Form, State, set, tick_of};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::window::View;
 
 /// The page's measures: its stack's gap and the larger one after New Passcode, a port row's
@@ -118,6 +120,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     };
     status(ui, &mut form, &line, colour, small.clone());
 
+    // The computer's addresses: a console is pointed at one of them.
+    let line = addresses(ui, &mut view.win.settings);
+    status(ui, &mut form, &line, look.label_dim, small.clone());
+
     // New Passcode and the note beside it.
     let access = settings.osc_access.clone();
     let add = Button::new(words::NEW_PASSCODE);
@@ -179,6 +185,37 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.end(ui);
 }
 
+/// Starts reading this computer's addresses, afresh each time the page is shown.
+pub(super) fn read_addresses(state: &mut State) {
+    let (send, receive) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("own addresses".into())
+        .spawn(move || {
+            // The page may be gone by the time they are known: nobody to tell is fine.
+            let _ = send.send(crate::addresses::ipv4());
+        });
+    state.addresses_reading = started.is_ok().then_some(receive);
+}
+
+/// The line that tells the computer's addresses, empty until they are read.
+fn addresses(ui: &Ui, state: &mut State) -> String {
+    if let Some(reading) = &state.addresses_reading {
+        match reading.try_recv() {
+            Ok(found) => {
+                state.addresses = Some(found);
+                state.addresses_reading = None;
+            }
+            Err(TryRecvError::Empty) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(TryRecvError::Disconnected) => state.addresses_reading = None,
+        }
+    }
+    let found = state.addresses.as_deref();
+    found.map_or_else(String::new, words::addresses)
+}
+
 /// A port's label and field on one row: the port typed, once it is one.
 fn port_row(
     ui: &mut Ui,
@@ -238,6 +275,7 @@ fn add_passcode(view: &mut View<'_>, access: &OscAccess) {
             break code;
         }
     };
+    view.win.settings.osc_added = Some(passcode.clone());
     set(
         view,
         Command::AddOscPasscode {
@@ -281,6 +319,10 @@ fn passcodes(ui: &mut Ui, view: &mut View<'_>, table: Rect, access: &OscAccess) 
             y += CHECK_ROW + ROW_GAP;
             let field_h = Size::Regular.field_height();
             for (at, row) in access.passcodes.iter().enumerate() {
+                let added = &mut view.win.settings.osc_added;
+                if added.take_if(|code| *code == row.passcode).is_some() {
+                    ui.scroll_to_rect(cell_at(0, y, CODE_FIELD, field_h), None);
+                }
                 let mut cell = super::part(ui, cell_at(0, y, CODE_FIELD, field_h), clip);
                 let name = words::row_field(words::PASSCODE, at);
                 let state = &mut view.win.settings;
@@ -300,9 +342,7 @@ fn passcodes(ui: &mut Ui, view: &mut View<'_>, table: Rect, access: &OscAccess) 
                 );
                 let mut cell = super::part(ui, x, clip);
                 let said = words::delete_passcode(&row.passcode);
-                if icons::button(&mut cell, Icon::Close, vec2(DELETE, DELETE), &said, false)
-                    .clicked()
-                {
+                if icons::remove(&mut cell, vec2(DELETE, DELETE), &said).clicked() {
                     remove = Some(row.passcode.clone());
                 }
                 y += field_h + ROW_GAP;

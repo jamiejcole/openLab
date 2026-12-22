@@ -81,6 +81,9 @@ pub struct Store {
     runtime_seq: u64,
     pub document: DocumentState,
     states: HashMap<CueId, RunState>,
+    /// The runtime message each active cue started in: how the Active Cues list is ordered. A
+    /// snapshot does not say when its cues started, so they have none and come first.
+    started: HashMap<CueId, u64>,
     problems: HashMap<CueId, Vec<WireProblem>>,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
@@ -93,6 +96,8 @@ pub struct Store {
     pub waits: HashMap<CueId, Waits>,
     pub patch_levels: HashMap<PatchId, Vec<PatchLiveLevel>>,
     pub durations: HashMap<CueId, CueMediaDuration>,
+    /// Counts the changes to `durations`.
+    pub durations_changed: u64,
     /// Workspace notices in force.
     pub warnings: Vec<WireWarning>,
     /// What went wrong while running, oldest first.
@@ -178,6 +183,7 @@ impl Store {
             runtime_seq: snapshot.runtime_seq,
             document: snapshot.document,
             states: HashMap::new(),
+            started: HashMap::new(),
             problems: HashMap::new(),
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
@@ -189,6 +195,7 @@ impl Store {
             waits: HashMap::new(),
             patch_levels: HashMap::new(),
             durations: HashMap::new(),
+            durations_changed: 0,
             warnings: snapshot.warnings,
             runtime_warnings: VecDeque::new(),
             go_protected: false,
@@ -251,6 +258,7 @@ impl Store {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
         new.edits = self.edits + 1;
+        new.durations_changed = self.durations_changed + 1;
         new.go_blocked = self.go_blocked;
         new.status = self.status.take();
         new.log = std::mem::take(&mut self.log);
@@ -342,6 +350,11 @@ impl Store {
             },
             reason: None,
         })
+    }
+
+    /// Which active cues started before which: a cue with a lower number did.
+    pub fn started(&self, cue: CueId) -> u64 {
+        self.started.get(&cue).copied().unwrap_or_default()
     }
 
     /// The cues doing something, in no order.
@@ -472,6 +485,7 @@ impl Store {
     /// The engine is gone: nothing plays any more.
     pub fn clear_runtime(&mut self) {
         self.states.retain(|_, run| !is_active(run.state));
+        self.started.clear();
         self.previewing.clear();
         self.progress.clear();
         self.gauges.clear();
@@ -571,6 +585,11 @@ impl Store {
     fn change(&mut self, change: RuntimeChange) {
         match change {
             RuntimeChange::CueState { cue, state, reason } => {
+                if !is_active(state) {
+                    self.started.remove(&cue);
+                } else if !is_active(self.state(cue).state) {
+                    self.started.insert(cue, self.runtime_seq);
+                }
                 if state == WireCueState::Idle {
                     self.states.remove(&cue);
                 } else {
@@ -622,6 +641,7 @@ impl Store {
             RuntimeChange::Warning { warning } => self.warned(warning),
             RuntimeChange::MediaDuration(duration) => {
                 self.durations.insert(duration.cue, duration);
+                self.durations_changed += 1;
             }
             RuntimeChange::TimecodeInput(status) => self.timecode_input(status),
         }
@@ -702,7 +722,18 @@ impl Store {
             gauges.insert(item.cue, gauge);
         }
         self.gauges = gauges;
-        self.progress = items.into_iter().map(|item| (item.cue, item)).collect();
+        // A sound fading out after its cue has ended (a panic) is still reported, and nothing is
+        // once all is quiet: taken for the ended cue, the item would stand for good.
+        self.progress = items
+            .into_iter()
+            .filter(|item| {
+                let state = self.state(item.cue).state;
+                is_running(state)
+                    || state == WireCueState::Loaded
+                    || self.previewing.contains(&item.cue)
+            })
+            .map(|item| (item.cue, item))
+            .collect();
         self.waits.clear();
         for wait in waits {
             let both = self.waits.entry(wait.cue).or_default();
@@ -716,6 +747,67 @@ impl Store {
 }
 
 impl Store {
+    /// Where a stage's regions go on this computer, in the routes' order, each once: a route's
+    /// display by its name (one not connected marked so), or the route with no display here.
+    pub fn destinations(&self, stage: &openlab_core::Stage) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for route in self.routes_of(stage) {
+            let name = match self.display_of(route.id) {
+                Some((display, name)) => {
+                    let here = self.displays.iter().find(|d| d.id == display);
+                    here.map_or_else(
+                        || crate::strings::settings::display_absent(name),
+                        |d| d.name.clone(),
+                    )
+                }
+                None => crate::strings::route_no_display(&route.name),
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// The route's name with where it goes on this computer and its turn, as a pop-up of routes
+    /// lists it.
+    pub fn route_title(&self, route: &openlab_core::OutputRoute) -> String {
+        use crate::strings::settings as words;
+        let display = match self.display_of(route.id) {
+            Some((display, name)) => match self.displays.iter().find(|d| d.id == display) {
+                Some(d) => d.name.clone(),
+                None => words::display_absent(name),
+            },
+            None => words::ROUTE_NO_DISPLAY.to_owned(),
+        };
+        let mut parts = vec![display];
+        if route.rotation != 0 {
+            parts.push(words::degrees(route.rotation));
+        }
+        words::route_title(&route.name, &parts)
+    }
+
+    /// Whether a region of the stage goes to a route with a display chosen on this computer.
+    pub fn shown_here(&self, stage: &openlab_core::Stage) -> bool {
+        self.routes_of(stage)
+            .any(|route| self.display_of(route.id).is_some())
+    }
+
+    fn routes_of<'a>(
+        &'a self,
+        stage: &'a openlab_core::Stage,
+    ) -> impl Iterator<Item = &'a openlab_core::OutputRoute> {
+        let routes = self.workspace().routes.iter();
+        routes.filter(|route| stage.regions.iter().any(|r| r.route == Some(route.id)))
+    }
+
+    /// The display chosen for a route on this computer: its id, and its name then.
+    fn display_of(&self, route: openlab_core::RouteId) -> Option<(&str, &str)> {
+        let entry = self.routes.iter().find(|e| e.route == route)?;
+        let chosen = entry.mapping.as_ref()?;
+        Some((&chosen.display, &chosen.name))
+    }
+
     /// The rate the cue plays its file at now: what its progress shows, until that is read the
     /// rate it started at; 1 for a cue not reporting.
     pub fn play_rate(&self, id: CueId) -> f64 {
