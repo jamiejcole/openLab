@@ -1395,6 +1395,29 @@ fn a_squeezed_inspector_takes_its_height_back_when_the_window_grows() {
     assert!((grown - first).abs() < 1.0, "back to {first}, is {grown}");
 }
 
+/// Every row of the Triggers tab is in view in the least window, as on the Mac.
+#[test]
+fn the_least_window_shows_every_row_of_the_triggers_tab() {
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = workspace_at(MIN_SIZE);
+    s.add_waits(&[5.0]);
+    let row = s.row_names()[0].clone();
+    s.click_at(s.row(&row).center(), NONE);
+    tab(&mut s, "Triggers");
+    let hotkey = s.at(strings::TRIGGERS_HOTKEY);
+    assert!(hotkey.top() >= s.at("Triggers").bottom(), "{hotkey:?}");
+    // The tab ends 22 points over the footer, which is 36 high.
+    let foot = MIN_SIZE.y - 36.0 - 22.0;
+    let release = s.at(strings::SECOND_ON_RELEASE);
+    let capture = strings::timecode::CAPTURE_NAME;
+    for (name, at) in [("release", release), ("timecode", s.at(capture))] {
+        assert!(
+            at.bottom() <= foot,
+            "{name}: {at:?}, the tab ends at {foot}"
+        );
+    }
+}
+
 /// The time columns keep room for their titles with the marks after them, and for a time over an
 /// hour, however little the list has.
 #[test]

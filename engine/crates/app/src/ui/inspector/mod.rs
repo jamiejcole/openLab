@@ -303,6 +303,8 @@ pub struct State {
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
     levels: levels::Picked,
+    /// How high the Triggers tab's rows were when last drawn.
+    triggers_height: f32,
     wave: time_loops::WaveState,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
@@ -1120,10 +1122,27 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         });
         return;
     }
+    let mut margin = TAB_MARGIN;
+    if tab == Tab::Triggers {
+        // Rows higher than the tab take its margins, the lower first, then the empty line under
+        // it, before they scroll, as the Mac's.
+        let room = ui.max_rect();
+        let spare = room.height() - view.win.inspector.triggers_height;
+        #[allow(clippy::cast_possible_truncation)]
+        let take = |spare: f32, most: i8| spare.clamp(0.0, f32::from(most)).floor() as i8;
+        margin.top = take(spare, TAB_MARGIN.top);
+        margin.bottom = take(spare - f32::from(margin.top), TAB_MARGIN.bottom);
+        if spare < 0.0 {
+            let foot = room.bottom() + (-spare).min(FOOT / 2.0);
+            let room = room.with_max_y(foot);
+            ui.set_clip_rect(room.expand2(egui::vec2(EDGE, 0.0)));
+            ui.set_max_height(room.height());
+        }
+    }
     ScrollArea::vertical()
         .id_salt(("inspector", tab))
         .auto_shrink(false)
-        .content_margin(TAB_MARGIN)
+        .content_margin(margin)
         .show(ui, |ui| match tab {
             Tab::Basics => basics::show(ui, view, chosen),
             Tab::Triggers => triggers::show(ui, view, chosen),

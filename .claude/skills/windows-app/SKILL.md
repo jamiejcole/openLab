@@ -131,6 +131,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
   The store keeps the engine's input list and microphone access (`input_devices`, asked once per window by `ui/audio_inputs.rs`; the engine pushes changes). Its Levels and Trim tabs are the Audio cue's, an input row per channel.
 - The I/O tab's stage row (Video and Text) names each stage by where it goes (`strings::stage_title`, the Mac's display, absent or no-display wording), then Monitor (the stage's monitor; off with no stage or no stage host), the stage's size and Edit… (the settings' Video page with that stage chosen: the stage editor lives there).
 - The I/O rows are 20 high as the Mac's grid; the file row is the small path control with clear and reveal (the file in Explorer, its folder when it is gone, looked for on a thread of its own).
+- Each line of the Triggers tab is as high as what is in it, and rows higher than the tab take its margins before they scroll, so the least window shows them all, as the Mac's.
 - The Triggers tab's duck box says boost while the level, as typed too, is above 0 dB.
 - The Triggers tab's second-trigger-on-release box is off for one cue without a hotkey (several cues: always on), as the Mac's.
 - A one-line inspector field not being typed in ends a value too wide for it in an ellipsis, as AppKit's.

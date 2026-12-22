@@ -24,6 +24,11 @@ use crate::{cues, strings, timecode, times};
 
 /// The height of a row's line: a regular control's.
 const LINE: f32 = 24.0;
+/// A line of small controls, and one of a box or words alone: each line is as high as what is in
+/// it, as the Mac's, so the least window shows every row.
+const SMALL_LINE: f32 = 20.0;
+const TICK_LINE: f32 = 16.0;
+const WORDS_LINE: f32 = 14.0;
 /// Between the controls of a row.
 const GAP: f32 = 6.0;
 /// Between the columns and the rule.
@@ -38,6 +43,13 @@ const RIGHT_INDENT: f32 = 20.0;
 struct Plan {
     labels: f32,
     wrapped: bool,
+}
+
+impl Plan {
+    /// The height of a line with `alone` on it when the rows wrap, else beside a regular control.
+    fn line(&self, alone: f32) -> f32 {
+        if self.wrapped { alone } else { LINE }
+    }
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
@@ -91,11 +103,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         0.0,
         look.line,
     );
+    view.win.inspector.triggers_height = bottom - top;
 }
 
 /// A cell of a row: `width` wide and the row's line high, its control `height` high in its middle.
 fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, LINE), Sense::hover());
+    cell_in(ui, LINE, width, height, add)
+}
+
+/// A cell of a line of another height.
+fn cell_in<R>(
+    ui: &mut Ui,
+    line: f32,
+    width: f32,
+    height: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, line), Sense::hover());
     let inner = Rect::from_center_size(rect.center(), vec2(width, height));
     ui.scope_builder(
         UiBuilder::new()
@@ -107,9 +131,9 @@ fn cell<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut Ui) -> R)
 }
 
 /// A small secondary word of a row.
-fn word(ui: &mut Ui, text: &str) {
+fn word(ui: &mut Ui, line: f32, text: &str) {
     let width = ctl::text_width(ui, text, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET;
-    label_sized(ui, width, text, LINE);
+    label_sized(ui, width, text, line);
 }
 
 fn word_width(ui: &Ui, text: &str) -> f32 {
@@ -529,9 +553,13 @@ fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             // Held at the wider of its two titles, as the Mac's (InspectorMidi.swift:71), so
             // it does not change size as it waits.
             let width = capture_width(ui);
-            let response = cell(ui, width, Size::Small.height(), |ui| {
-                capture_button(waiting).width(width).show(ui)
-            });
+            let response = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| capture_button(waiting).width(width).show(ui),
+            );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MIDI_CAPTURE)
             });
@@ -546,16 +574,22 @@ fn midi_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             let items = channel_items(view);
             let width = popup_width(ui, items.iter().map(|(_, t)| t.as_str()), Size::Small);
             let now = chosen.same(|c| c.triggers.midi.channel);
-            let picked = cell(ui, width, Size::Small.height(), |ui| {
-                pick_sized(
-                    ui,
-                    strings::MIDI_TRIGGER_CHANNEL,
-                    width,
-                    Size::Small,
-                    now.as_ref(),
-                    &items,
-                )
-            });
+            let picked = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| {
+                    pick_sized(
+                        ui,
+                        strings::MIDI_TRIGGER_CHANNEL,
+                        width,
+                        Size::Small,
+                        now.as_ref(),
+                        &items,
+                    )
+                },
+            );
             if let Some(to) = picked {
                 change(view, &|m| m.channel = to);
             }
@@ -597,7 +631,7 @@ fn byte(
     });
     let look = view.look;
     let tiny = egui::FontId::proportional(9.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(44.0, LINE + 1.0 + 11.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(44.0, LINE + 11.0), Sense::hover());
     let field = Rect::from_center_size(
         egui::pos2(rect.center().x, rect.top() + LINE / 2.0),
         vec2(44.0, Size::Small.field_height()),
@@ -772,17 +806,18 @@ fn clock(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 });
             }
         },
-        |ui, view| days(ui, view, chosen),
+        |ui, view| days(ui, view, chosen, plan),
     );
 }
 
 /// The days pull-down: every day, then each day ticked where every chosen cue has it.
-fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
     let title = days_shown(chosen);
     let room = ui.available_width().max(60.0);
     let width = popup_width(ui, [title.as_str()], Size::Small).min(room);
     let look = view.look;
-    let picked = cell(ui, width, Size::Small.height(), |ui| {
+    let line = plan.line(SMALL_LINE);
+    let picked = cell_in(ui, line, width, Size::Small.height(), |ui| {
         let (response, picked) = ctl::popup(ui, &title, Some(width), Size::Small, true, |ui| {
             let mut picked = None;
             let every = chosen
@@ -881,11 +916,18 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         plan.wrapped,
         RIGHT_INDENT,
         |ui, view| {
-            let on = cell(ui, check_width(ui, strings::FADE_OTHERS), LINE, |ui| {
-                tick_sized(ui, chosen, strings::FADE_OTHERS, Size::Regular, |c| {
-                    c.fade_and_stop_others.enabled
-                })
-            });
+            let line = plan.line(SMALL_LINE);
+            let on = cell_in(
+                ui,
+                line,
+                check_width(ui, strings::FADE_OTHERS),
+                line,
+                |ui| {
+                    tick_sized(ui, chosen, strings::FADE_OTHERS, Size::Regular, |c| {
+                        c.fade_and_stop_others.enabled
+                    })
+                },
+            );
             if let Some(on) = on {
                 change(view, &|f| f.enabled = on);
             }
@@ -893,7 +935,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 let scopes = SCOPES.map(|s| (s, strings::others(s).to_owned()));
                 let width = popup_width(ui, scopes.iter().map(|(_, t)| t.as_str()), Size::Small);
                 let now = chosen.same(|c| c.fade_and_stop_others.scope);
-                let picked = cell(ui, width, Size::Small.height(), |ui| {
+                let picked = cell_in(ui, line, width, Size::Small.height(), |ui| {
                     pick_sized(
                         ui,
                         strings::FADE_OTHERS_SCOPE,
@@ -909,7 +951,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             });
         },
         |ui, view| {
-            word(ui, strings::OVER);
+            word(ui, LINE, strings::OVER);
             ui.add_enabled_ui(enabled, |ui| {
                 entry(
                     ui,
@@ -970,9 +1012,13 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let room = ui.available_width();
     let on = ui
         .horizontal_top(|ui| {
-            cell(ui, check_width(ui, words).min(room), LINE, |ui| {
-                tick_sized(ui, chosen, words, Size::Regular, |c| c.duck_others.enabled)
-            })
+            cell_in(
+                ui,
+                TICK_LINE,
+                check_width(ui, words).min(room),
+                TICK_LINE,
+                |ui| tick_sized(ui, chosen, words, Size::Regular, |c| c.duck_others.enabled),
+            )
         })
         .inner;
     if let Some(enabled) = on {
@@ -986,7 +1032,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let enabled = chosen.iter().any(|c| c.duck_others.enabled);
     ui.horizontal_top(|ui| {
         ui.add_space(RIGHT_INDENT - GAP);
-        word(ui, strings::DUCK_BY);
+        word(ui, LINE, strings::DUCK_BY);
         ui.add_enabled_ui(enabled, |ui| {
             entry(
                 ui,
@@ -1005,7 +1051,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 Entry::new(DB_FIELD),
             );
         });
-        word(ui, strings::DUCK_DB_OVER);
+        word(ui, LINE, strings::DUCK_DB_OVER);
         ui.add_enabled_ui(enabled, |ui| {
             entry(
                 ui,
@@ -1067,7 +1113,7 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         view,
         plan.wrapped,
         0.0,
-        |ui, _| word(ui, strings::SECOND),
+        |ui, _| word(ui, plan.line(WORDS_LINE), strings::SECOND),
         |ui, view| {
             if let Some(value) = pick_sized(
                 ui,
@@ -1086,10 +1132,11 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
         chosen.iter().nth(1).is_some() || chosen.iter().any(|c| c.triggers.hotkey.is_some());
     let on = ui
         .horizontal_top(|ui| {
-            cell(
+            cell_in(
                 ui,
+                TICK_LINE,
                 check_width(ui, strings::SECOND_ON_RELEASE),
-                LINE,
+                TICK_LINE,
                 |ui| {
                     ui.add_enabled_ui(keyed, |ui| {
                         tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
@@ -1209,16 +1256,22 @@ fn timecode_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Pla
             let formats = timecode_formats();
             let width = popup_width(ui, formats.iter().map(|(_, t)| t.as_str()), Size::Small);
             let now = chosen.same(|c| c.triggers.timecode.format);
-            let picked = cell(ui, width, Size::Small.height(), |ui| {
-                pick_sized(
-                    ui,
-                    words::TRIGGER_FORMAT,
-                    width,
-                    Size::Small,
-                    now.as_ref(),
-                    &formats,
-                )
-            });
+            let picked = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| {
+                    pick_sized(
+                        ui,
+                        words::TRIGGER_FORMAT,
+                        width,
+                        Size::Small,
+                        now.as_ref(),
+                        &formats,
+                    )
+                },
+            );
             // Written the other way, each trigger keeps the moment it names.
             if let Some(to) = picked {
                 set(view, chosen, |cue| {
@@ -1228,7 +1281,13 @@ fn timecode_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Pla
             }
             let button = timecode_capture();
             let width = button.fitting(ui).x;
-            let response = cell(ui, width, Size::Small.height(), |ui| button.show(ui));
+            let response = cell_in(
+                ui,
+                plan.line(SMALL_LINE),
+                width,
+                Size::Small.height(),
+                |ui| button.show(ui),
+            );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, words::CAPTURE_NAME)
             });
