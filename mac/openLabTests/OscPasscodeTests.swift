@@ -132,6 +132,22 @@ extension WorkspaceSettingsTests {
         }
     }
 
+    /// A row's boxes and its delete button stand level with its code.
+    func testARowsBoxesAreLevelWithItsCode() async throws {
+        let (rig, wc) = try await newWorkspace()
+        await addRows(rig, [("4321", .all)])
+        let sc = wc.settingsWindow
+        await assertEventually("both rows") { sc.oscCodeFields.count == 2 }
+        sc.window?.layoutIfNeeded()
+        func middle(_ v: NSView) -> CGFloat { v.convert(v.alignmentRect(forFrame: v.bounds), to: sc.oscGrid).midY }
+        for i in 0..<2 {
+            let code = middle(sc.oscCodeFields[i])
+            for v in [sc.oscViewBoxes[i], sc.oscEditBoxes[i], sc.oscControlBoxes[i], sc.oscDeleteButtons[i]] {
+                XCTAssertEqual(middle(v), code, accuracy: 1.5, "row \(i): \(v.accessibilityIdentifier())")
+            }
+        }
+    }
+
     func testNewPasscode() async throws {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow

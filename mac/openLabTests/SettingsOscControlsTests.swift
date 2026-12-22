@@ -10,6 +10,30 @@ import XCTest
 /// typed or captured from the next message, against the real engine with the workspace listening on
 /// a port of its own (given through the OSC Access page). A console is an `OscTcpClient` on that
 /// port. One test per flow of the page.
+/// The line in `column` beside each group of workspace controls (the selected cue's, then the whole
+/// workspace's) is as tall as the group's rows, and the note after it starts at the group's top.
+@MainActor
+func assertGroupLines(in grid: NSGridView, column: Int, rowsAbove: Int, line: UInt = #line) throws {
+    grid.window?.layoutIfNeeded()
+    let actions = OscControlAction.allCases
+    for wide in [false, true] {
+        let first = try XCTUnwrap(actions.firstIndex { $0.isWorkspaceWide == wide }) + rowsAbove
+        let last = try XCTUnwrap(actions.lastIndex { $0.isWorkspaceWide == wide }) + rowsAbove
+        let (top, bottom) = try (
+            XCTUnwrap(grid.cell(atColumnIndex: 0, rowIndex: first).contentView),
+            XCTUnwrap(grid.cell(atColumnIndex: 0, rowIndex: last).contentView)
+        )
+        let rule = try XCTUnwrap(grid.cell(atColumnIndex: column, rowIndex: first).contentView)
+        let note = try XCTUnwrap(grid.cell(atColumnIndex: column + 1, rowIndex: first).contentView)
+        func box(_ v: NSView) -> NSRect { v.convert(v.bounds, to: grid) }
+        let rows = box(top).union(box(bottom))
+        XCTAssertGreaterThanOrEqual(box(rule).height, rows.height, "the line covers its rows", line: line)
+        XCTAssertLessThanOrEqual(box(rule).height, rows.height + 24, "and not the next group's", line: line)
+        let (noteTop, rowTop) = grid.isFlipped ? (box(note).minY, box(top).minY) : (box(top).maxY, box(note).maxY)
+        XCTAssertEqual(noteTop, rowTop, accuracy: 8, "the note starts at the group's top", line: line)
+    }
+}
+
 @MainActor
 final class SettingsOscControlsTests: XCTestCase {
     typealias H = CueListHarness
@@ -48,6 +72,15 @@ final class SettingsOscControlsTests: XCTestCase {
         try await commit(String(port), in: sc.oscPortField, sc)
         sc.show(page: .oscControls)
         return sc
+    }
+
+    /// The thin line beside each group of addresses runs the height of the group's rows.
+    func testTheLinesBesideTheOscControlsRunTheHeightOfTheirGroups() async throws {
+        let (_, sc) = try await open()
+        let button = try capture(.go, sc)
+        var above: NSView? = button.superview
+        while let v = above, !(v is NSGridView) { above = v.superview }
+        try assertGroupLines(in: try XCTUnwrap(above as? NSGridView), column: 3, rowsAbove: 0)
     }
 
     private func open() async throws -> (Rig, WorkspaceSettingsWindowController) {

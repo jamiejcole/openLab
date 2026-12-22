@@ -55,6 +55,9 @@ extension WorkspaceSettingsWindowController {
             grid.cell(atColumnIndex: 4, rowIndex: first).contentView = note
             grid.mergeCells(inHorizontalRange: NSRange(location: 3, length: 1), verticalRange: rows)
             grid.mergeCells(inHorizontalRange: NSRange(location: 4, length: 1), verticalRange: rows)
+            // The grid lines its rows up by their text, which overrides a cell's place in the merged rows:
+            // the line had only its own few points of height.
+            for column in [3, 4] { grid.cell(atColumnIndex: column, rowIndex: first).rowAlignment = .none }
             grid.cell(atColumnIndex: 3, rowIndex: first).yPlacement = .fill
             grid.cell(atColumnIndex: 4, rowIndex: first).yPlacement = .top
         }

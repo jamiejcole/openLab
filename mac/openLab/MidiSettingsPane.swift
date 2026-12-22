@@ -508,6 +508,9 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             rows.cell(atColumnIndex: 6, rowIndex: at).contentView = note
             rows.mergeCells(inHorizontalRange: NSRange(location: 5, length: 1), verticalRange: range)
             rows.mergeCells(inHorizontalRange: NSRange(location: 6, length: 1), verticalRange: range)
+            // The grid lines its rows up by their text, which overrides a cell's place in the merged rows:
+            // the line had only its own few points of height.
+            for column in [5, 6] { rows.cell(atColumnIndex: column, rowIndex: at).rowAlignment = .none }
             rows.cell(atColumnIndex: 5, rowIndex: at).yPlacement = .fill
             rows.cell(atColumnIndex: 6, rowIndex: at).yPlacement = .top
         }

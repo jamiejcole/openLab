@@ -625,6 +625,14 @@ final class MidiTests: XCTestCase {
 
     // MARK: F11 workspace controls by note, CC and program
 
+    /// The thin line beside each group of controls runs the height of the group's rows.
+    func testTheLinesBesideTheMidiControlsRunTheHeightOfTheirGroups() async throws {
+        try await newWorkspace()
+        let sc = await settings(.midiControls)
+        let grid = try XCTUnwrap(sc.midiControlsPane.view.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        try assertGroupLines(in: grid, column: 5, rowsAbove: 1)
+    }
+
     func testWorkspaceControlsByNoteCcAndProgram() async throws {
         try await newWorkspace()
         let first = try await add(.wait)
