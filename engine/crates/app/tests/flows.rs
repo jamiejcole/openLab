@@ -471,7 +471,6 @@ fn every_cell_is_edited_in_the_list() {
         let at = s.cell(title, field);
         s.double_click_at(at);
         assert!(s.window().editing.is_some(), "{field:?} opened no field");
-        s.key_down(CTRL, Key::A, false);
         s.type_text(text);
         s.key(NONE, Key::Enter);
         assert!(s.window().editing.is_none());
@@ -1047,7 +1046,6 @@ fn quitting_while_typing_in_a_saved_workspace_asks_about_the_typed_change() {
     });
     s.double_click_at(s.cell("1 \u{b7} cue 1", Field::Name));
     assert!(s.window().editing.is_some());
-    s.key_down(CTRL, Key::A, false);
     s.type_text("Finale");
     let paused = s.pause_engine();
     s.key_unanswered(CTRL, Key::Q);
@@ -1394,7 +1392,10 @@ fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
     s.until("the slice", |s| s.shows(strings::SLICES_NOTE));
     // The first slice's count, along the foot of the picture under the slice.
     s.double_click_at(pos2(x(0.5), wave.bottom() - 8.0));
-    type_in(&mut s, "Slice count", "inf");
+    s.settle();
+    s.type_text("inf");
+    s.key(NONE, Key::Enter);
+    s.settle();
     // A press on a count does not move the cue: it is put in the first slice to play there.
     s.click_at(pos2(x(0.5), wave.center().y + 20.0), NONE);
     s.click("GO");
@@ -3149,7 +3150,6 @@ fn renumber_from_a_list_window_renumbers_its_own_cues() {
     chosen_in_both(&mut s, 0, 2);
     s.key(CTRL, Key::R);
     assert!(s.shows(strings::RENUMBER_TITLE));
-    s.key(CTRL, Key::A);
     s.type_text("20");
     s.key(NONE, Key::Enter);
     s.until("the list window's cue is renumbered", |s| {
@@ -3853,12 +3853,11 @@ fn levels_trims_and_routing_while_playing() {
     assert!(playing(&s, id));
 }
 
-/// Types `text` in a level's box as the operator does: a double-click opens it, the old text is
-/// selected and replaced, Enter takes it.
+/// Types `text` in a level's box as the operator does: a double-click opens it with the old text
+/// selected, so typing replaces it, and Enter takes it.
 fn type_level(s: &mut Screen, name: &str, text: &str) {
     let at = s.h.get_by_role_and_label(Role::SpinButton, name).rect();
     s.double_click_at(at.center());
-    s.key(CTRL, Key::A);
     s.type_text(text);
     s.key(NONE, Key::Enter);
     s.settle();

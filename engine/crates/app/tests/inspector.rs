@@ -424,11 +424,10 @@ fn levels(s: &Screen) -> openlab_core::CueLevels {
     cue(s).kind.levels().cloned().expect("a cue with levels")
 }
 
-/// Types in a level's box.
+/// Types in a level's box: a double-click opens it with its level selected, so typing replaces it.
 fn type_level(s: &mut Screen, name: &str, text: &str) {
     let at = widget(s, Role::SpinButton, name).center();
     s.double_click_at(at);
-    s.key(CONTROL, Key::A);
     s.type_text(text);
     s.key(PLAIN, Key::Enter);
     s.settle();
@@ -568,6 +567,54 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     press(&mut s, Role::Button, "Set Default Levels");
     assert_eq!(level_box(&s, "File channel 2 to output 2"), "0.0");
     assert_eq!(level_box(&s, "File channel 2 to output 1"), "");
+}
+
+/// The operator's typing: a double-click, the level, Return. The engine has the level typed, not
+/// the old one with it after.
+#[test]
+fn a_level_typed_after_a_double_click_replaces_the_old_one() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Levels");
+    type_level(&mut s, "Main level", "-12");
+    assert_eq!(levels(&s).master_db, -12.0);
+    type_level(&mut s, "Main level", "-6");
+    assert_eq!(levels(&s).master_db, -6.0);
+    // Words are silence, as in the macOS app.
+    type_level(&mut s, "Main level", "loud");
+    assert_eq!(levels(&s).master_db, openlab_core::SILENCE_DB);
+
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Tab, "Levels");
+    for (text, db) in [("-20", -20.0), ("-12", -12.0)] {
+        type_level(&mut s, "Main level", text);
+        match &cue(&s).kind {
+            CueKind::Fade { levels, .. } => assert_eq!(levels.master_db, Some(db)),
+            _ => panic!("not a fade"),
+        }
+    }
+}
+
+/// Tab and Shift-Tab go to a field with its text selected, so typing replaces it.
+#[test]
+fn tab_goes_to_the_next_field_with_its_text_to_type_over() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Wait", "Basics");
+    fill(&mut s, strings::PRE_WAIT, "1");
+    fill(&mut s, strings::DURATION, "5");
+    let at = widget(&s, Role::TextInput, strings::PRE_WAIT).center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("2");
+    s.key(PLAIN, Key::Tab);
+    s.type_text("3");
+    s.key(Modifiers::SHIFT, Key::Tab);
+    s.type_text("4");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(field(&s, strings::DURATION), "00:03.000");
+    assert_eq!(cue(&s).pre_wait, 4.0);
 }
 
 #[test]
@@ -890,7 +937,10 @@ fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() 
     // A double-click on a slice's count, under it along the foot of the picture, opens its
     // count to type there.
     s.double_click_at(egui::pos2(x(0.75), wave.bottom() - 8.0));
-    fill(&mut s, "Slice count", "3");
+    s.settle();
+    s.type_text("3");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
     let three = openlab_core::PlayCount::Times(3.try_into().unwrap());
     assert_eq!(timing(&s).slices[0].play_count, three);
 

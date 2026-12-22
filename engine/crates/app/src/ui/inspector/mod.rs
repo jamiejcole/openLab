@@ -547,7 +547,9 @@ pub fn typed(
             if mixed {
                 field = field.hint_text(strings::MIXED);
             }
-            ui.add(field)
+            let response = ui.add(field);
+            crate::ui::cue_list::select_on_tab(&response);
+            response
         },
     )
 }
@@ -739,7 +741,9 @@ pub fn entry(
                     };
                     let edit = edit.desired_width(inner.width()).layouter(&mut layouter);
                     // What it is to its caller is the whole field, its bezel too.
-                    child.add_sized(inner.size(), edit).with_new_rect(rect)
+                    let response = child.add_sized(inner.size(), edit).with_new_rect(rect);
+                    crate::ui::cue_list::select_on_tab(&response);
+                    response
                 }
             }
         },

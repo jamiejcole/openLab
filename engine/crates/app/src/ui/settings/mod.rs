@@ -922,7 +922,7 @@ fn appkit_field(
     let colour = controls::ink(&look, ui.is_enabled());
     let mut words = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     words.set_opacity(1.0);
-    words.put(
+    let response = words.put(
         inner,
         TextEdit::singleline(text)
             .id(id)
@@ -931,7 +931,9 @@ fn appkit_field(
             .text_color(colour)
             .align(egui::Align2([align, egui::Align::Min]))
             .margin(egui::Vec2::ZERO),
-    )
+    );
+    super::cue_list::select_on_tab(&response);
+    response
 }
 
 /// A check box's state from a flag.

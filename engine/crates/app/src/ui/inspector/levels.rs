@@ -459,6 +459,7 @@ fn field(
     let state = &mut view.win.inspector.levels;
     if state.fresh {
         response.request_focus();
+        crate::ui::cue_list::select_all(ui.ctx(), response.id);
         state.fresh = false;
     } else if !response.has_focus() {
         state.typing = None;

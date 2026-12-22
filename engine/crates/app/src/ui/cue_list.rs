@@ -1556,6 +1556,17 @@ pub fn select_all(ctx: &egui::Context, field: egui::Id) {
     TextEdit::store_state(ctx, field, state);
 }
 
+/// A field that Tab or Shift-Tab gave the keys opens with its text selected, as AppKit's; a click
+/// places the caret. Not for notes and other running text, which keep their caret.
+pub fn select_on_tab(field: &egui::Response) {
+    let by_key = field
+        .focused_via()
+        .is_some_and(|via| via != egui::FocusDirection::None);
+    if by_key && field.gained_focus() {
+        select_all(&field.ctx, field.id);
+    }
+}
+
 fn press(
     ui: &Ui,
     view: &mut View<'_>,

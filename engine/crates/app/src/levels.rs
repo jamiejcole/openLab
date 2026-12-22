@@ -536,6 +536,15 @@ pub fn number(text: &str) -> Option<f64> {
     Some(if signed || db == 0.0 { db } else { -db })
 }
 
+/// The level typed in a box, within the limits: text that is no number, or none at all, is
+/// silence, as in the macOS app. `None` for white space alone, which changes nothing.
+pub fn typed(text: &str, limits: LevelLimits) -> Option<f64> {
+    if !text.is_empty() && text.trim().is_empty() {
+        return None;
+    }
+    Some(limits.apply(number(text).unwrap_or(SILENCE_DB)))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

@@ -594,6 +594,7 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         );
         if question.new {
             field.request_focus();
+            super::cue_list::select_all(ui.ctx(), field.id);
             question.new = false;
         }
         ui.label(egui::RichText::new(label).color(look.label));
@@ -1076,8 +1077,10 @@ fn field(ui: &mut Ui, question: &mut Question, name: &str, second: bool) {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
         if question.new && !second {
             response.request_focus();
+            super::cue_list::select_all(ui.ctx(), response.id);
             question.new = false;
         }
+        super::cue_list::select_on_tab(&response);
     });
 }
 

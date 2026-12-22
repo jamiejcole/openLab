@@ -570,8 +570,9 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
     let state = &mut view.win.inspector.wave;
     if response.lost_focus() {
         state.count = None;
-    } else if !response.has_focus() {
+    } else if !ui.memory(|m| m.has_focus(response.id)) {
         response.request_focus();
+        crate::ui::cue_list::select_all(ui.ctx(), response.id);
     }
 }
 

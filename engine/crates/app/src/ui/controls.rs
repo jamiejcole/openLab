@@ -1236,6 +1236,7 @@ pub fn field_aligned(
             .align(egui::Align2([align, egui::Align::Min]))
             .margin(Vec2::ZERO),
     );
+    super::cue_list::select_on_tab(&response);
     crisp(ui).set(bezel, bezel_shapes(rect, size, response.has_focus(), &look));
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::TextInput, enabled, name));
@@ -1275,6 +1276,7 @@ pub fn search(
             .hint_text(egui::RichText::new(hint).color(look.dim))
             .margin(Vec2::ZERO),
     );
+    super::cue_list::select_on_tab(&response);
     if !text.is_empty() {
         let clear = ui.interact(cross, response.id.with("clear"), Sense::click());
         let enabled = ui.is_enabled();

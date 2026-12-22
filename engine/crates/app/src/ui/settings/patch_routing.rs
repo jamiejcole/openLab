@@ -65,13 +65,6 @@ pub(super) struct Matrix<'a> {
     pub peaks: &'a [f32],
 }
 
-/// An edit the operator made on the matrix.
-pub(super) enum Edit {
-    Set(PatchProperty),
-    /// A typed level outside the limits.
-    OutOfRange,
-}
-
 /// The levels a crosspoint box shows: its level where it routes, nothing where it does not.
 pub(super) fn crosses(matrix: &Matrix<'_>) -> BTreeMap<(u32, u32), f64> {
     let mut crosses = BTreeMap::new();
@@ -91,7 +84,12 @@ pub(super) fn crosses(matrix: &Matrix<'_>) -> BTreeMap<(u32, u32), f64> {
 }
 
 /// Draws the matrix in `area`, bordered, scrolling when it is bigger.
-pub(super) fn show(ui: &mut Ui, state: &mut State, look: &Look, matrix: &Matrix<'_>) -> Vec<Edit> {
+pub(super) fn show(
+    ui: &mut Ui,
+    state: &mut State,
+    look: &Look,
+    matrix: &Matrix<'_>,
+) -> Vec<PatchProperty> {
     let area = ui.max_rect();
     super::list_border(ui, area);
     let rows = matrix.patch.outputs.len();
@@ -144,7 +142,7 @@ fn draw(
     matrix: &Matrix<'_>,
     whole: Rect,
     seen: Rect,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<PatchProperty>,
 ) {
     let split = seen.min + vec2(CROSS_X, HEADER_H);
     let scrolled = seen.min - whole.min;
@@ -179,7 +177,7 @@ fn row_heads(
     state: &mut State,
     look: &Look,
     matrix: &Matrix<'_>,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<PatchProperty>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -224,9 +222,10 @@ fn row_heads(
             rect,
             colour,
         ) {
-            edits.push(typed_level(typed, matrix.limits, |value| {
-                PatchProperty::OutputLevel { output: o, value }
-            }));
+            edits.extend(
+                levels::typed(&typed, matrix.limits)
+                    .map(|value| PatchProperty::OutputLevel { output: o, value }),
+            );
         }
         if let Some(peak) = matrix.peaks.get(o).filter(|p| p.is_finite() && **p > 0.0) {
             let db = 20.0 * peak.log10();
@@ -250,7 +249,7 @@ fn crosspoints(
     look: &Look,
     matrix: &Matrix<'_>,
     width: f32,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<PatchProperty>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -277,21 +276,19 @@ fn crosspoints(
                 let typed = level_box(&mut pane.ui, state, look, &name, &shown, cell, look.text);
                 if !was {
                     pane.ui.memory_mut(|m| m.request_focus(id));
+                    crate::ui::cue_list::select_all(pane.ui.ctx(), id);
                 } else if !matches!(&state.draft, Some((k, _)) if *k == id) {
                     state.patch_typing = None;
                 }
                 if let Some(typed) = typed {
                     let mapped = matrix.mapped.get(o) == Some(&d);
                     let listed = patch.crosspoint(o as u32, d);
-                    if let Some(edit) = typed_cross(typed, matrix.limits, mapped, listed) {
+                    if let Some(value) = typed_cross(&typed, matrix.limits, mapped, listed) {
                         let (o, d) = (o as u32, d);
-                        edits.push(match edit {
-                            Ok(value) => Edit::Set(PatchProperty::Crosspoint {
-                                output: o,
-                                device_output: d,
-                                value,
-                            }),
-                            Err(()) => Edit::OutOfRange,
+                        edits.push(PatchProperty::Crosspoint {
+                            output: o,
+                            device_output: d,
+                            value,
                         });
                     }
                 }
@@ -336,7 +333,7 @@ fn main_strip(
     state: &mut State,
     look: &Look,
     matrix: &Matrix<'_>,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<PatchProperty>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -353,7 +350,7 @@ fn main_strip(
         matrix.limits,
         words::MAIN_LEVEL,
     ) {
-        edits.push(Edit::Set(PatchProperty::MasterDb { value: db }));
+        edits.push(PatchProperty::MasterDb { value: db });
     }
     let rect = pane.at(LABEL_W + 2.0, STRIP_BOX_Y, LEVEL_W - 6.0, ROW_H - 2.0);
     let shown = levels::text(patch.master_db);
@@ -366,9 +363,9 @@ fn main_strip(
         rect,
         look.text,
     ) {
-        edits.push(typed_level(typed, matrix.limits, |value| {
-            PatchProperty::MasterDb { value }
-        }));
+        edits.extend(
+            levels::typed(&typed, matrix.limits).map(|value| PatchProperty::MasterDb { value }),
+        );
     }
     centred(
         &painter,
@@ -401,7 +398,7 @@ fn strips(
     look: &Look,
     matrix: &Matrix<'_>,
     width: f32,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<PatchProperty>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -430,10 +427,10 @@ fn strips(
             matrix.limits,
             &name,
         ) {
-            edits.push(Edit::Set(PatchProperty::DeviceOutputLevel {
+            edits.push(PatchProperty::DeviceOutputLevel {
                 device_output: d,
                 value,
-            }));
+            });
         }
         let toggles = [
             (
@@ -466,7 +463,7 @@ fn strips(
             let said = format!("{long} {name}");
             response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &said));
             if response.clicked() {
-                edits.push(Edit::Set(if k == 0 {
+                edits.push(if k == 0 {
                     PatchProperty::DeviceOutputMute {
                         device_output: d,
                         value: !on,
@@ -476,7 +473,7 @@ fn strips(
                         device_output: d,
                         value: !on,
                     }
-                }));
+                });
             }
         }
         let rect = pane.at(
@@ -495,7 +492,7 @@ fn strips(
             rect,
             look.text,
         ) {
-            edits.push(typed_level(typed, matrix.limits, |value| {
+            edits.extend(levels::typed(&typed, matrix.limits).map(|value| {
                 PatchProperty::DeviceOutputLevel {
                     device_output: d,
                     value,
@@ -520,49 +517,19 @@ fn strips(
 
 /// What typing in a crosspoint's box sends: nothing when nothing changes, else its new value,
 /// `None` taking it out of the list where the mapping already routes it so, as the list stays as
-/// short as the routing allows. `-` or nothing is no route. `Err` for a level outside the limits.
+/// short as the routing allows.
 pub(super) fn typed_cross(
-    typed: String,
+    typed: &str,
     limits: LevelLimits,
     mapped: bool,
     listed: Option<f64>,
-) -> Option<Result<Option<f64>, ()>> {
-    let typed = typed.trim();
-    let wanted = if typed.is_empty() || typed == "-" {
-        SILENCE_DB
-    } else {
-        match typed.parse::<f64>() {
-            Ok(db)
-                if db.is_finite()
-                    && (limits.min_db.min(SILENCE_DB)..=limits.max_db).contains(&db) =>
-            {
-                db.max(SILENCE_DB)
-            }
-            _ => return Some(Err(())),
-        }
-    };
+) -> Option<Option<f64>> {
+    let wanted = levels::typed(typed, limits)?;
     let by_mapping = if mapped { 0.0 } else { SILENCE_DB };
     if wanted == by_mapping {
-        return listed.is_some().then_some(Ok(None));
+        return listed.is_some().then_some(None);
     }
-    (listed != Some(wanted)).then_some(Ok(Some(wanted)))
-}
-
-/// A level typed in a level box, in the workspace's limits.
-fn typed_level(
-    typed: String,
-    limits: LevelLimits,
-    property: impl FnOnce(f64) -> PatchProperty,
-) -> Edit {
-    let typed = typed.trim();
-    match typed.parse::<f64>() {
-        Ok(db)
-            if db.is_finite() && (limits.min_db.min(SILENCE_DB)..=limits.max_db).contains(&db) =>
-        {
-            Edit::Set(property(db))
-        }
-        _ => Edit::OutOfRange,
-    }
+    (listed != Some(wanted)).then_some(Some(wanted))
 }
 
 /// A crosspoint's box: lit with its level where it routes, the field's colour where it does not,
@@ -641,6 +608,7 @@ fn level_box(
             .desired_width(inner.width())
             .margin(egui::Vec2::ZERO),
     );
+    crate::ui::cue_list::select_on_tab(&response);
     super::named(&response, name, &text);
     if response.has_focus() || response.changed() {
         state.draft = Some((id, text));
@@ -755,23 +723,26 @@ mod tests {
         min_db: -60.0,
     };
 
-    fn typed(text: &str, mapped: bool, listed: Option<f64>) -> Option<Result<Option<f64>, ()>> {
-        typed_cross(text.to_owned(), LIMITS, mapped, listed)
+    fn typed(text: &str, mapped: bool, listed: Option<f64>) -> Option<Option<f64>> {
+        typed_cross(text, LIMITS, mapped, listed)
     }
 
     /// A typed crosspoint is sent only when it changes the routing, and the list stays as short as
     /// the routing allows: a level the mapping already gives takes the pair out of it.
     #[test]
     fn a_typed_crosspoint_keeps_the_list_short() {
-        assert_eq!(typed("-6", false, None), Some(Ok(Some(-6.0))));
+        assert_eq!(typed("-6", false, None), Some(Some(-6.0)));
+        assert_eq!(typed("6", false, None), Some(Some(-6.0)));
+        assert_eq!(typed("+6 dB", false, None), Some(Some(6.0)));
         assert_eq!(typed("-6", false, Some(-6.0)), None);
-        assert_eq!(typed("-", false, Some(-6.0)), Some(Ok(None)));
-        assert_eq!(typed("", false, None), None);
+        assert_eq!(typed("-", false, Some(-6.0)), Some(None));
+        assert_eq!(typed("", false, Some(-6.0)), Some(None));
+        assert_eq!(typed(" ", false, Some(-6.0)), None);
         assert_eq!(typed("0", true, None), None);
-        assert_eq!(typed("-", true, None), Some(Ok(Some(SILENCE_DB))));
-        assert_eq!(typed("0", true, Some(SILENCE_DB)), Some(Ok(None)));
-        assert_eq!(typed("40", false, None), Some(Err(())));
-        assert_eq!(typed("loud", false, None), Some(Err(())));
-        assert_eq!(typed("NaN", false, None), Some(Err(())));
+        assert_eq!(typed("-", true, None), Some(Some(SILENCE_DB)));
+        assert_eq!(typed("0", true, Some(SILENCE_DB)), Some(None));
+        assert_eq!(typed("+40", false, None), Some(Some(10.0)));
+        assert_eq!(typed("loud", true, None), Some(Some(SILENCE_DB)));
+        assert_eq!(typed("NaN", false, None), None);
     }
 }
