@@ -150,6 +150,10 @@ fn a_groups_mode_is_chosen_and_undone() {
         shuffle: true,
     };
     assert_eq!(mode, shuffled);
+    // The picture beside the name is the mode's, as the row's is.
+    press(&mut s, Role::Tab, "Basics");
+    widget(&s, Role::Image, "Group, Playlist");
+    press(&mut s, Role::Tab, "Mode");
     undo(&mut s);
     assert!(!ticked(&s, Role::CheckBox, strings::PLAYLIST_SHUFFLE));
     undo(&mut s);

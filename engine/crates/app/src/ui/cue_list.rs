@@ -1047,7 +1047,7 @@ fn draw_row(
 }
 
 /// The type's picture: a group's says its mode.
-pub(super) fn kind_icon(cue: &Cue) -> Icon {
+pub(crate) fn kind_icon(cue: &Cue) -> Icon {
     match &cue.kind {
         CueKind::Group { mode, .. } => match mode {
             GroupMode::Timeline => Icon::Kind("group"),

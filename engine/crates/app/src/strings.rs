@@ -72,6 +72,16 @@ pub fn kind(kind: &str) -> &'static str {
     }
 }
 
+/// A cue's type as its picture shows it: a group's with its mode.
+pub fn cue_type(cue: &openlab_core::CueKind) -> String {
+    match cue {
+        openlab_core::CueKind::Group { mode, .. } => {
+            format!("{}, {}", kind(cue.type_name()), group_mode(*mode).0)
+        }
+        _ => kind(cue.type_name()).to_owned(),
+    }
+}
+
 pub fn wait_name(length: &str) -> String {
     format!("wait {length}")
 }

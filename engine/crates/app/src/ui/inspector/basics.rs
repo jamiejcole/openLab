@@ -12,7 +12,8 @@ use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::cue_list::kind_icon;
+use crate::ui::icons;
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
 use crate::{strings, times};
@@ -132,12 +133,14 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     caption(ui, strings::NAME);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (rect, _) =
+        let (rect, space) =
             ui.allocate_exact_size(vec2(20.0, Size::Regular.field_height()), Sense::hover());
-        let kind = chosen.same(|c| c.kind.type_name());
-        if let Some(kind) = kind {
+        // The row's own picture: a group's says its mode.
+        if chosen.same(|c| c.kind.type_name()).is_some() {
             let icon = egui::Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
-            icons::draw(ui.painter(), icon, Icon::Kind(kind), view.look.dim);
+            icons::draw(ui.painter(), icon, kind_icon(cue), view.look.dim);
+            let name = strings::cue_type(&cue.kind);
+            space.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         }
         let hint = if chosen.many() {
             String::new()
