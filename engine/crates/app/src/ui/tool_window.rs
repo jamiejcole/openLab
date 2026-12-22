@@ -29,6 +29,9 @@ pub enum Tool {
     Settings,
     PatchEditor,
     StageEditor,
+    /// The dialogs over the settings window and a stage editor.
+    RouteEditor,
+    ResizeStage,
     SettingsImport,
     Status,
     Preferences,
@@ -77,7 +80,11 @@ impl Tool {
         match self {
             Self::Settings => Spec::sized(900.0, 710.0, 808.0, 710.0),
             Self::PatchEditor => Spec::sized(640.0, 540.0, 520.0, 460.0),
-            Self::StageEditor => Spec::sized(900.0, 700.0, 700.0, 480.0),
+            // The macOS window asks for less, but its contents hold it to this.
+            Self::StageEditor => Spec::sized(900.0, 700.0, 712.0, 480.0),
+            // As high as their contents, which each gives.
+            Self::RouteEditor => Spec::fixed(520.0, 317.0),
+            Self::ResizeStage => Spec::fixed(340.0, 350.0),
             Self::SettingsImport => Spec::fixed(420.0, 360.0),
             Self::Status => Spec::sized(820.0, 480.0, 520.0, 300.0),
             // The macOS window grows from 500 by 330 until its General form fits.
@@ -150,6 +157,14 @@ impl Frames {
         };
         self.open.insert(which, (place, pass));
         place
+    }
+
+    /// Where `which` opens if it is not open: a dialog is put over its window each time.
+    fn opens_at(&mut self, which: Which, pass: u64, place: Place) {
+        let open = self.open.get(&which);
+        if !open.is_some_and(|(_, last)| last.saturating_add(1) >= pass) {
+            self.seen.insert(which, place);
+        }
     }
 
     fn closed(&mut self, which: Which) {
@@ -227,9 +242,15 @@ pub fn show_in<R>(
     let (owner_rect, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
     let pass = ctx.cumulative_pass_nr();
     let place = frames.place(which, pass, || first_place(spec, owner_rect, monitor));
+    // One the operator cannot resize is as large as its contents need now.
+    let size = if spec.resizable {
+        place.size
+    } else {
+        spec.size
+    };
     let mut builder = ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size(place.size)
+        .with_inner_size(size)
         .with_min_inner_size(spec.least)
         .with_resizable(spec.resizable)
         .with_minimize_button(spec.resizable)
@@ -332,6 +353,15 @@ fn own_keys(ctx: &Context, undoes: bool) -> (bool, Option<Action>) {
     })
 }
 
+/// Esc pressed in a window of its own: what is being typed is dropped before the window is drawn.
+/// The panic, made after it, would come too late: egui has taken the keys from the field already,
+/// and a field that loses them sends what was typed.
+pub fn drop_typed_on_esc(ctx: &Context, win: &mut super::window::Window) {
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        win.drop_typed();
+    }
+}
+
 /// The workspace's keys pressed in a window of its own that takes them, as on the Mac a list
 /// window and the inspector's do: taken as the workspace window takes its own (`list`: the
 /// list's keys too). Esc is left out: [`show_in`] made it a panic already.
@@ -415,7 +445,9 @@ impl Front {
             },
             Tool::Inspector => Self::Inspector { typing },
             Tool::Settings => Self::Settings { typing },
-            Tool::PatchEditor | Tool::StageEditor => Self::Editor { typing },
+            Tool::PatchEditor | Tool::StageEditor | Tool::RouteEditor | Tool::ResizeStage => {
+                Self::Editor { typing }
+            }
             _ => Self::Keyless,
         }
     }
@@ -513,6 +545,50 @@ pub fn show<R>(
     open: &mut bool,
     add: impl FnOnce(&mut Ui, &mut View<'_>) -> R,
 ) -> Option<R> {
+    show_as(ctx, view, which, which.tool.spec(), title, open, add)
+}
+
+/// [`show`] for a dialog, as large as its contents need: centred over the window `over`, this far
+/// under its top, each time it opens.
+#[allow(clippy::too_many_arguments)]
+pub fn show_over<R>(
+    ctx: &Context,
+    view: &mut View<'_>,
+    which: Which,
+    size: Vec2,
+    (over, drop): (Which, f32),
+    title: &str,
+    open: &mut bool,
+    add: impl FnOnce(&mut Ui, &mut View<'_>) -> R,
+) -> Option<R> {
+    if let Some(Place {
+        corner: Some(corner),
+        size: over,
+    }) = view.win.tools.seen(over)
+    {
+        let x = corner.x + (over.x - size.x) / 2.0;
+        let corner = Some(pos2(x.round(), corner.y + drop));
+        let place = Place { corner, size };
+        let pass = ctx.cumulative_pass_nr();
+        view.win.tools.opens_at(which, pass, place);
+    }
+    let spec = Spec {
+        size,
+        least: size,
+        resizable: false,
+    };
+    show_as(ctx, view, which, spec, title, open, add)
+}
+
+fn show_as<R>(
+    ctx: &Context,
+    view: &mut View<'_>,
+    which: Which,
+    spec: Spec,
+    title: &str,
+    open: &mut bool,
+    add: impl FnOnce(&mut Ui, &mut View<'_>) -> R,
+) -> Option<R> {
     let mut frames = std::mem::take(&mut view.win.tools);
     let owner = view.win.key.0;
     let room = view.win.below_go;
@@ -522,7 +598,11 @@ pub fn show<R>(
     // hotkeys only: GO and the transport keys do nothing there.
     let hotkeys_only = matches!(
         which.tool,
-        Tool::Settings | Tool::PatchEditor | Tool::StageEditor
+        Tool::Settings
+            | Tool::PatchEditor
+            | Tool::StageEditor
+            | Tool::RouteEditor
+            | Tool::ResizeStage
     );
     let capturing = which.tool == Tool::Settings && view.win.settings.capture.is_some();
     let shown = show_in(
@@ -530,7 +610,7 @@ pub fn show<R>(
         &mut frames,
         owner,
         which,
-        which.tool.spec(),
+        spec,
         title,
         room,
         open,
@@ -538,6 +618,7 @@ pub fn show<R>(
             if !ui.ctx().embed_viewports() {
                 let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
                 let front = Front::of(which, ui.ctx().text_edit_focused());
+                drop_typed_on_esc(ui.ctx(), view.win);
                 if focused {
                     view.win.front = Some(front);
                 }
@@ -594,18 +675,34 @@ fn inside<R>(
     } else {
         spec.size
     };
+    // The size egui gives a window has its title bar in it: one that cannot be resized is that
+    // much higher, for its inside to have all it asks for.
+    let id = egui::Id::unique(("tool window", owner, which));
+    let bar = id.with("bar");
+    let bar_height: f32 = ctx.data(|d| d.get_temp(bar)).unwrap_or_default();
     let mut window = egui::Window::new(title)
-        .id(egui::Id::unique(("tool window", owner, which)))
+        .id(id)
         .open(open)
         .collapsible(false)
-        .resizable(spec.resizable)
         .default_size(size);
+    window = if spec.resizable {
+        window.resizable(true)
+    } else {
+        window.fixed_size(size + egui::vec2(0.0, bar_height))
+    };
     if room.is_positive() {
         window = window
             .default_pos(room.min + (room.size() - size).max(Vec2::ZERO) / 2.0)
             .constrain_to(room);
     }
-    window.show(ctx, add).and_then(|r| r.inner)
+    let shown = window.show(ctx, |ui| {
+        let top = ui.max_rect().top() - ui.style().spacing.window_margin.topf();
+        (top, add(ui))
+    })?;
+    let (top, inner) = shown.inner?;
+    let height = (top - shown.response.rect.top()).max(0.0);
+    ctx.data_mut(|d| d.insert_temp(bar, height));
+    Some(inner)
 }
 
 #[cfg(test)]
@@ -668,10 +765,19 @@ pub(crate) mod tests {
     pub(crate) fn drawn_frames(
         frames: Vec<Vec<Event>>,
         set: impl FnOnce(&mut super::super::window::Window),
+        draw: impl FnMut(&mut Ui, &mut View<'_>),
+    ) -> (Vec<Do>, super::super::window::Window) {
+        drawn_on(&doc(), frames, set, draw)
+    }
+
+    /// [`drawn_frames`] of the workspace `doc`.
+    pub(crate) fn drawn_on(
+        doc: &Doc,
+        frames: Vec<Vec<Event>>,
+        set: impl FnOnce(&mut super::super::window::Window),
         mut draw: impl FnMut(&mut Ui, &mut View<'_>),
     ) -> (Vec<Do>, super::super::window::Window) {
-        let doc = doc();
-        let mut win = super::super::window::Window::new(&doc, crate::prefs::Layout::default());
+        let mut win = super::super::window::Window::new(doc, crate::prefs::Layout::default());
         set(&mut win);
         let ctx = Context::default();
         ctx.set_embed_viewports(false);
@@ -693,7 +799,7 @@ pub(crate) mod tests {
                 // One draw a pass, as the system gives one.
                 if !std::mem::replace(&mut drawn, true) {
                     let mut view = View {
-                        doc: &doc,
+                        doc,
                         win: &mut win,
                         out: &mut out,
                         look: super::super::theme::Look::of(false),
@@ -712,6 +818,11 @@ pub(crate) mod tests {
 
     /// A workspace whose one cue plays on F5.
     pub(crate) fn doc() -> Doc {
+        doc_of("memo")
+    }
+
+    /// [`doc`] whose cue is of type `kind`.
+    pub(crate) fn doc_of(kind: &str) -> Doc {
         let id = uuid::Uuid::from_u128;
         let list = CueListId(id(2));
         let mut workspace = Workspace::new_empty(
@@ -720,7 +831,13 @@ pub(crate) mod tests {
             PatchId(id(3)),
             NetworkPatchId(id(4)),
         );
-        let mut cue = crate::cues::new_cue("memo", &workspace, None).unwrap();
+        // A pair beyond the first, so the patch editor has boxes with no device here.
+        workspace.patches[0].crosspoints = vec![openlab_core::PatchCrosspoint {
+            output: 0,
+            device_output: 1,
+            db: -6.0,
+        }];
+        let mut cue = crate::cues::new_cue(kind, &workspace, None).unwrap();
         cue.triggers.hotkey = keys::hotkey(Key::F5, Modifiers::NONE);
         cue.triggers.hotkey_enabled = true;
         let at = Position {
@@ -750,6 +867,81 @@ pub(crate) mod tests {
             warnings: Vec::new(),
             media_durations: Vec::new(),
         }))
+    }
+
+    /// The edits and refusals asked for: what typing that is kept ends in.
+    pub(crate) fn edits(out: &[Do]) -> usize {
+        let sends = |d: &&Do| {
+            matches!(
+                d,
+                Do::Edit(..)
+                    | Do::Settings(_)
+                    | Do::SettingsThen(..)
+                    | Do::CartGrid(..)
+                    | Do::Refuse(_)
+            )
+        };
+        out.iter().filter(sends).count()
+    }
+
+    pub(crate) fn panics(out: &[Do]) -> usize {
+        let panic = |d: &&Do| matches!(d, Do::Press(Press::Act(Action::Panic)));
+        out.iter().filter(panic).count()
+    }
+
+    /// A press and its release at the window's corner, where there is no field.
+    pub(crate) fn click_elsewhere() -> Vec<Event> {
+        let pos = pos2(2.0, 2.0);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        vec![Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    /// Types a 7 in each field Tab reaches in a window of its own, a window anew for each, and
+    /// ends the typing with `end`: what was asked for from each field that took it.
+    pub(crate) fn typed_in_each(
+        doc: &Doc,
+        end: &[Event],
+        set: impl Fn(&mut super::super::window::Window),
+        draw: impl Fn(&mut Ui, &mut View<'_>),
+    ) -> Vec<Vec<Do>> {
+        let mut stops = Vec::new();
+        let tabs = vec![vec![key(Key::Tab, Modifiers::NONE)]; 80];
+        drawn_on(doc, tabs, &set, |ui, view| {
+            draw(ui, view);
+            let on = ui.memory(|m| m.focused());
+            stops.extend(on.filter(|id| !stops.contains(id)));
+        });
+        let mut fields = Vec::new();
+        for stop in stops {
+            let frames = vec![
+                Vec::new(),
+                Vec::new(),
+                vec![Event::Text("7".to_owned())],
+                end.to_vec(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            let (mut at, mut typed) = (0, false);
+            let (out, _) = drawn_on(doc, frames, &set, |ui, view| {
+                at += 1;
+                if at == 2 {
+                    ui.memory_mut(|m| m.request_focus(stop));
+                }
+                draw(ui, view);
+                if at == 3 {
+                    typed = view.win.settings.typing() || view.win.inspector.is_typing();
+                }
+            });
+            if typed {
+                fields.push(out);
+            }
+        }
+        fields
     }
 
     fn place(list: bool, typing: bool) -> keys::Place {
@@ -1078,6 +1270,67 @@ pub(crate) mod tests {
             .filter(|d| matches!(d, Do::Press(Press::Act(Action::Panic))))
             .count();
         assert_eq!(panics, 1);
+    }
+
+    /// Esc in a field of the settings window, a window of its own, panics and drops what was
+    /// typed, on every page; Return and a click elsewhere keep it.
+    #[test]
+    fn esc_in_a_settings_field_panics_and_sends_nothing_typed() {
+        use super::super::settings::{self, Page};
+        let doc = doc();
+        let mut kept = 0;
+        for page in Page::ALL {
+            let set = |w: &mut super::super::window::Window| {
+                w.settings_open = true;
+                w.settings_page = page;
+            };
+            let draw = |ui: &mut Ui, view: &mut View<'_>| settings::window(ui.ctx(), view);
+            let esc = [key(Key::Escape, Modifiers::NONE)];
+            for (at, out) in typed_in_each(&doc, &esc, set, draw).iter().enumerate() {
+                assert_eq!((edits(out), panics(out)), (0, 1), "{page:?}, field {at}");
+            }
+            for end in [vec![key(Key::Enter, Modifiers::NONE)], click_elsewhere()] {
+                let fields = typed_in_each(&doc, &end, set, draw);
+                kept += fields.iter().filter(|out| edits(out) > 0).count();
+            }
+        }
+        assert!(kept >= 10, "{kept} fields kept what was typed");
+    }
+
+    /// The same of a cell of a list window.
+    #[test]
+    fn esc_in_a_cell_of_a_list_window_panics_and_sends_nothing_typed() {
+        use super::super::window::CellEdit;
+        let doc = doc();
+        let list = doc.store.workspace().cue_lists[0].clone();
+        let typed = |end: Key| {
+            let frames = vec![
+                Vec::new(),
+                Vec::new(),
+                vec![Event::Text("7".to_owned())],
+                vec![key(end, Modifiers::NONE)],
+                Vec::new(),
+            ];
+            let open = |w: &mut super::super::window::Window| {
+                w.open_list_window(list.id);
+                w.editing = Some(CellEdit {
+                    cue: list.cues[0].id,
+                    field: crate::cues::Field::Name,
+                    text: String::new(),
+                    new: true,
+                });
+                let mut windows = std::mem::take(&mut w.list_windows);
+                windows[0].trade(w);
+                w.list_windows = windows;
+            };
+            drawn_on(&doc, frames, open, |ui, view| {
+                super::super::list_window::windows(ui.ctx(), view)
+            })
+            .0
+        };
+        let out = typed(Key::Escape);
+        assert_eq!((edits(&out), panics(&out)), (0, 1));
+        assert_eq!(edits(&typed(Key::Enter)), 1);
     }
 
     /// The settings window and its editors undo and redo the workspace's edits by their keys.

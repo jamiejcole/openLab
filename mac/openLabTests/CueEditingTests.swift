@@ -603,6 +603,97 @@ final class CueEditingTests: XCTestCase {
         await assertEventually { h.vc.node(H.fade) == nil && editor.canUndo && !editor.canRedo }
     }
 
+    /// A second list, "Other", of three memos with its playhead and selection on the second, shown for the
+    /// list the edit was asked in.
+    private let other: ModelID = "00000000-0000-0000-0000-0000000000c1"
+    private let others: [ModelID] = (2...4).map { ModelID("00000000-0000-0000-0000-0000000000c\($0)") }
+
+    private func addOther(_ h: H) async throws {
+        var commands: [Command] = [.addCueList(id: other, name: "Other", index: 1)]
+        for (n, id) in others.enumerated() {
+            commands.append(
+                .addCue(
+                    try XCTUnwrap(NewCueKind.memo.cueJSON(id: id, patch: nil)), list: other, parent: nil, index: n))
+        }
+        guard let all = Command.transaction(commands), case .success = await h.store.send(command: all),
+            case .success = await h.store.transport(.setPlayhead(list: other, cue: others[1]))
+        else { return XCTFail("the second list") }
+        await assertEventually { h.store.engineHeads[self.other] == self.others[1] }
+    }
+
+    /// The operator shows another list while the engine still has an edit of the first one: the answer
+    /// selects nothing in the list now shown, so its playhead stays and the next GO starts the cue that
+    /// stood by.
+    func testAnEditAnsweredAfterAnotherListIsShownLeavesThatListsSelectionAndPlayhead() async throws {
+        let tone = FileManager.default.temporaryDirectory.appendingPathComponent("late-\(UUID().uuidString).wav")
+        try Data().write(to: tone)
+        defer { try? FileManager.default.removeItem(at: tone) }
+        let edits: [(name: String, before: (CueEditor) async -> Void, edit: (CueEditor) async -> Void)] = [
+            (
+                "redo",
+                { e in
+                    await e.add(.memo)
+                    await e.undo()
+                }, { await $0.redo() }
+            ),
+            ("paste", { _ = await $0.copySelection(of: [H.intro, H.fade]) }, { await $0.paste(after: [H.intro]) }),
+            ("add", { _ in }, { await $0.add(.memo) }),
+            ("files dropped", { _ in }, { await $0.addFiles([tone], parent: nil, index: 0) }),
+            ("delete", { _ in }, { await $0.deleteSelection(of: [H.fade]) }),
+        ]
+        for (name, before, edit) in edits {
+            let (h, editor, log) = try await harness()
+            editor.pasteboard = NSPasteboard(name: NSPasteboard.Name("late-\(UUID().uuidString)"))
+            defer { editor.pasteboard.releaseGlobally() }
+            try await addOther(h)
+            h.vc.selectAsUser([H.fade])
+            await before(editor)
+            await h.rig.sync()
+            let cues = h.vc.nodeIDs
+            h.rig.wire.holdResults = true
+            let asked = Task { await edit(editor) }
+            await assertEventually("\(name): the edit is drawn, its answer held") { h.vc.nodeIDs != cues }
+            h.vc.showList(other)
+            h.rig.wire.holdResults = false
+            h.rig.wire.releaseResults()
+            await asked.value
+            await h.rig.sync()
+            await assertEventually("\(name): that list's own selection") { h.vc.selectedIDs() == [self.others[1]] }
+            XCTAssertEqual(h.store.engineHeads[other], others[1], "\(name): GO's cue stays")
+            XCTAssertEqual(log.notices, [], name)
+        }
+    }
+
+    /// Another list comes up while what was typed is still being saved for an edit: the edit is not made in
+    /// the list now shown (a Delete would take that list's selected cue).
+    func testAnEditWhoseListIsGoneBeforeItBeginsTouchesNothing() async throws {
+        let edits: [(name: String, edit: (CueEditor) async -> Void)] = [
+            ("delete", { await $0.deleteSelection() }), ("cut", { await $0.cutSelection() }),
+            ("paste", { await $0.paste() }), ("add", { await $0.add(.memo) }),
+            ("move", { await $0.moveSelection(by: 1) }), ("numbers", { await $0.deleteNumbers() }),
+            ("renumber", { await $0.renumberSelection(start: 1, increment: 1) }),
+        ]
+        let (h, editor, log) = try await harness()
+        editor.pasteboard = NSPasteboard(name: NSPasteboard.Name("late-\(UUID().uuidString)"))
+        defer { editor.pasteboard.releaseGlobally() }
+        try await addOther(h)
+        let main = try XCTUnwrap(h.vc.listID)
+        h.vc.selectAsUser([H.fade])
+        _ = await editor.copySelection()
+        for (name, edit) in edits {
+            h.vc.showList(main)
+            await h.rig.sync()
+            log.reset()
+            editor.commitPending = { [other] in
+                h.vc.showList(other)
+                return true
+            }
+            await edit(editor)
+            XCTAssertEqual(log.sent, 0, "\(name): nothing is sent")
+            await assertEventually(name) { h.vc.selectedIDs() == [self.others[1]] }
+        }
+    }
+
     func testAnEngineRefusalIsShown() async throws {
         let (h, editor, log) = try await harness()
         let ghost: ModelID = "00000000-0000-0000-0000-0000000000ee"

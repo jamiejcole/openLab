@@ -87,7 +87,7 @@ extension InspectorViewController {
         durationField.isEnabled = cues.allSatisfy {
             InspectorEdit.editsDuration($0, media: store.mediaDurations[$0.id])
         }
-        postWaitField.isEnabled = modes.contains { $0 != "auto_follow" }
+        postWaitField.isEnabled = modes.contains { $0 != "auto_follow" } && cues.contains { $0.cartPosition == nil }
         loadTimeField.isEnabled = kind == "load"
         // Several Target cues take one new target together (QLab 5 shows a kind's tab for a selection of that kind).
         newTargetField.isEnabled = kind == "target"

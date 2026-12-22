@@ -81,6 +81,26 @@ final class StatusWindowTests: XCTestCase {
         XCTAssertFalse(status.window?.isVisible == true)
     }
 
+    /// The words of a log row stand in the middle of its height, not at its top close under the titles.
+    func testALogRowsWordsStandInTheMiddleOfTheRow() async throws {
+        let (_, wc) = try await open()
+        await wc.showWorkspaceStatus().value
+        let status = try XCTUnwrap(wc.existingStatusWindow)
+        await status.present(.logs).value
+        let table = status.logs.table
+        await assertEventually("records are listed") { table.numberOfRows > 0 }
+        for column in 0..<table.numberOfColumns {
+            let cell = try XCTUnwrap(table.view(atColumn: column, row: 0, makeIfNecessary: true))
+            status.window?.layoutIfNeeded()
+            let label = try XCTUnwrap(cell as? NSTextField ?? (cell as? NSTableCellView)?.textField)
+            // A label draws its one line from its top, so its own height must be that line's.
+            let line = try XCTUnwrap(label.cell).cellSize.height
+            XCTAssertEqual(label.frame.height, line, accuracy: 1, "column \(column)")
+            let words = table.convert(label.bounds, from: label)
+            XCTAssertEqual(words.midY, table.rect(ofRow: 0).midY, accuracy: 1, "column \(column)")
+        }
+    }
+
     /// Checklist: a warning's row selects its cue (and leaves the playhead alone).
     func testAWarningsRowSelectsItsCue() async throws {
         let (rig, wc) = try await open()

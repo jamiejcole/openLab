@@ -966,6 +966,16 @@ extension PlayheadFlowTests {
         XCTAssertNil(store.model?.cue(ids[0])?.raw["triggers"]?["wall_clock"], "a new cue stores none: off")
     }
 
+    func testSeveralCuesTimeOfDayIsFaintWhileNoneOfThemHasItOn() async throws {
+        let ids = try await waits(2)
+        await showTriggers(ids)
+        XCTAssertEqual(wallInspector.wallClockCheck.state, .off)
+        XCTAssertEqual(wallInspector.wallClockField.textColor, .disabledControlTextColor)
+        wallInspector.wallClockCheck.performClick(nil)
+        await assertEventually { ids.allSatisfy { self.clock($0).enabled } }
+        await assertEventually { self.wallInspector.wallClockField.textColor == .controlTextColor }
+    }
+
     /// Flow: the trigger enabled for a time one minute ahead: at that second the cue starts as GO
     /// would and the row shows it running; it is not started again in that second or after.
     func testEnableItForATimeOneMinuteAheadTheCueStartsAtThatSecondAndOnlyOnce() async throws {

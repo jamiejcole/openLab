@@ -72,8 +72,12 @@ impl Size {
             Self::Mini => 18.0,
         }
     }
+    /// A tick's or radio button's height with its title.
+    pub fn check(self) -> f32 {
+        self.mark().max(self.line())
+    }
     /// A check box or radio button's side.
-    fn mark(self) -> f32 {
+    pub fn mark(self) -> f32 {
         match self {
             Self::Regular => 16.0,
             Self::Small => 14.0,
@@ -148,7 +152,7 @@ pub fn tone(look: &Look, alpha: f32) -> Color32 {
 /// The painter a control draws with. A disabled `Ui` fades everything in it by half; AppKit
 /// draws a disabled control with its own colours instead, which these controls choose, so the
 /// fade is taken off again.
-fn crisp(ui: &Ui) -> egui::Painter {
+pub(super) fn crisp(ui: &Ui) -> egui::Painter {
     let mut painter = ui.painter().clone();
     if !ui.is_enabled() {
         let fade = ui.visuals().disabled_alpha();
@@ -254,6 +258,7 @@ pub struct Button<'a> {
     width: Option<f32>,
     height: Option<f32>,
     tint: Option<Color32>,
+    crossed: bool,
 }
 
 impl<'a> Button<'a> {
@@ -267,7 +272,13 @@ impl<'a> Button<'a> {
             width: None,
             height: None,
             tint: None,
+            crossed: false,
         }
+    }
+    /// Switched off: a cross before the title and a red outline.
+    pub const fn crossed(mut self, crossed: bool) -> Self {
+        self.crossed = crossed;
+        self
     }
     pub fn icon(drawing: &'static str, name: &'a str) -> Self {
         Self {
@@ -416,11 +427,24 @@ impl<'a> Button<'a> {
         } else {
             ink(&look, state != State::Disabled)
         };
+        let mut titled = rect;
+        if self.crossed {
+            let edge = Stroke::new(1.5, look.red);
+            painter.rect_stroke(rect, rounded(5.0), edge, StrokeKind::Inside);
+            let arm = 3.5;
+            let at = pos2(rect.left() + 15.0, rect.center().y);
+            for way in [vec2(arm, arm), vec2(arm, -arm)] {
+                painter.line_segment([at - way, at + way], Stroke::new(1.25, colour));
+            }
+            titled.min.x += 13.0;
+        }
         match self.content {
             Content::Text(text) => {
+                let rect = titled;
                 let galley = painter.layout_no_wrap(text.to_owned(), font(self.size), colour);
                 let inner = rect.shrink2(vec2(self.size.pad().min(rect.width() / 4.0), 0.0));
-                let galley = if galley.size().x > inner.width() {
+                // As AppKit's, a title wider than its room runs nearer the edges before it is cut.
+                let galley = if galley.size().x > inner.width().max(rect.width() - 8.0) {
                     truncated(ui, text, self.size, inner.width(), colour)
                 } else {
                     galley
@@ -484,11 +508,14 @@ fn help_mark(painter: &egui::Painter, rect: Rect, state: State, look: &Look, rin
     );
 }
 
-/// How far inside its frame AppKit draws a label's text.
-pub const LABEL_INSET: f32 = 2.0;
+/// A label's height in `font`, as AppKit's: a little taller than egui's line.
+pub fn label_line(font: &FontId) -> f32 {
+    (font.size * 1.21).ceil()
+}
 
-/// A label as an `NSTextField` label: `text` in `font` and `colour`, 2 points inside a frame
-/// as wide as the text and the insets, cut at its tail with an ellipsis where `width` is less.
+/// A label as an `NSTextField` label: `text` in `font` and `colour`, as wide as the text, which
+/// starts on the label's left edge as Auto Layout places it, cut at its tail with an ellipsis
+/// where `width` is less.
 pub fn label(
     ui: &mut Ui,
     text: &str,
@@ -498,10 +525,11 @@ pub fn label(
 ) -> Response {
     let painter = crisp(ui);
     let whole = painter.layout_no_wrap(text.to_owned(), font.clone(), colour);
-    let natural = whole.size().x.ceil() + 2.0 * LABEL_INSET;
+    let natural = whole.size().x.ceil();
     let frame = width.unwrap_or(natural);
-    let (rect, response) = ui.allocate_exact_size(vec2(frame, whole.size().y), Sense::hover());
-    let room = (frame - 2.0 * LABEL_INSET).max(0.0);
+    let high = label_line(&font);
+    let (rect, response) = ui.allocate_exact_size(vec2(frame, high), Sense::hover());
+    let room = frame.max(0.0);
     let galley = if whole.size().x > room {
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
@@ -511,7 +539,8 @@ pub fn label(
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     if ui.is_rect_visible(rect) {
-        painter.galley(pos2(rect.left() + LABEL_INSET, rect.top()), galley, colour);
+        let top = rect.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(rect.left(), top), galley, colour);
     }
     response
 }
@@ -527,6 +556,37 @@ pub fn text_width(ui: &Ui, text: &str, size: Size) -> f32 {
         .layout_no_wrap(text.to_owned(), font(size), Color32::WHITE)
         .size()
         .x
+}
+
+/// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
+/// that differ only at the end still read apart.
+pub fn middle_cut(painter: &egui::Painter, text: &str, width: f32, font: &FontId) -> String {
+    let w = |s: &str| {
+        painter
+            .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if w(text) <= width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len().saturating_sub(1);
+    while keep > 0 {
+        let head = keep - keep / 2;
+        let tail = keep - head;
+        let candidate: String = chars
+            .iter()
+            .take(head)
+            .chain(std::iter::once(&'\u{2026}'))
+            .chain(chars.iter().skip(chars.len() - tail))
+            .collect();
+        if w(&candidate) <= width {
+            return candidate;
+        }
+        keep -= 1;
+    }
+    "\u{2026}".to_owned()
 }
 
 /// `text` cut at its tail with an ellipsis to fit `width`, as AppKit truncates a title.
@@ -674,6 +734,9 @@ fn mark_and_title(ui: &mut Ui, text: &str, size: Size, role: Role, on: bool) -> 
     mark_and_title_in(ui, text, size, size, role, on)
 }
 
+/// The room a mark's title keeps to: in less it is drawn whole, not as a mere ellipsis.
+const LEAST_TITLE: f32 = 40.0;
+
 /// As [`mark_and_title`], the title in `title`'s font. AppKit keeps a regular mark's gap
 /// for a smaller title.
 fn mark_and_title_in(
@@ -689,6 +752,10 @@ fn mark_and_title_in(
     } else {
         size.mark_gap() + text_width(ui, text, title_size).ceil()
     };
+    // A title too long for its room ends in an ellipsis rather than at the edge.
+    let room = ui.available_width() - size.mark();
+    let cut = title > room + 1.0 && room > LEAST_TITLE;
+    let title = if cut { room } else { title };
     let height = size.mark().max(title_size.line());
     let (rect, response) =
         ui.allocate_exact_size(vec2(size.mark() + title, height), Sense::click());
@@ -696,21 +763,74 @@ fn mark_and_title_in(
     response.widget_info(|| WidgetInfo::selected(role, enabled, on, text));
     if !text.is_empty() && ui.is_rect_visible(rect) {
         let look = Look::from(ui);
-        crisp(ui).text(
-            pos2(rect.left() + size.mark() + size.mark_gap(), rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            font(title_size),
-            ink(&look, enabled),
-        );
+        let left = rect.left() + size.mark() + size.mark_gap();
+        let ink = ink(&look, enabled);
+        if cut {
+            let galley = truncated(ui, text, title_size, title - size.mark_gap(), ink);
+            let top = rect.center().y - galley.size().y / 2.0;
+            crisp(ui).galley(pos2(left, top), galley, ink);
+        } else {
+            let at = pos2(left, rect.center().y);
+            crisp(ui).text(at, Align2::LEFT_CENTER, text, font(title_size), ink);
+        }
     }
     response
+}
+
+/// Sets a menu's rows as close as AppKit's, 21 points apart, so that a long one fits the least
+/// window. Called first in the menu.
+pub fn menu_rows(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing.y = 0.0;
+    spacing.interact_size.y = 21.0;
+    spacing.button_padding = vec2(8.0, 2.5);
+}
+
+/// The room for a tick before a menu item's words.
+pub const MENU_MARK: f32 = 14.0;
+
+/// An item of a pop-up's menu, with a tick by the one that is chosen now.
+pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
+    let text = text.into();
+    let item = (mark_atom(Some(on)), text.clone());
+    let response = ui.add(eframe::egui::Button::new(item));
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
+    response
+}
+
+/// The line between two groups of a menu's items.
+pub fn menu_separator(ui: &mut Ui) {
+    ui.add(eframe::egui::Separator::default().spacing(9.0));
+}
+
+/// The room for a mark, with a tick for all of the cues and a dash for some of them.
+pub fn mark_atom(mark: Option<bool>) -> eframe::egui::Atom<'static> {
+    eframe::egui::Atom::paint(vec2(MENU_MARK, MENU_MARK), move |ui, at| {
+        let (centre, colour) = (at.rect.center(), at.fallback_text_color);
+        match mark {
+            Some(false) => {}
+            Some(true) => {
+                let font = font(Size::Regular);
+                ui.painter()
+                    .text(centre, Align2::CENTER_CENTER, "\u{2713}", font, colour);
+            }
+            None => {
+                let x = centre.x - 4.0..=centre.x + 4.0;
+                ui.painter().hline(x, centre.y, Stroke::new(1.5, colour));
+            }
+        }
+    })
 }
 
 /// An item of a menu that opens a submenu, as AppKit's: the submenu is anchored at the item's
 /// right end, so where the screen has no room right of a wide menu it opens over the menu's right
 /// side at the item, not over the menu's other items at its left.
-pub fn submenu<R>(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+pub fn submenu<'a, R>(
+    ui: &mut Ui,
+    text: impl eframe::egui::IntoAtoms<'a>,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     use eframe::egui::containers::menu::{SubMenu, SubMenuButton};
     let button = eframe::egui::Button::new(text).right_text(SubMenuButton::arrow_atom(None));
     let response = ui.add(button);
@@ -730,8 +850,31 @@ pub fn popup<R>(
     pulls_down: bool,
     menu: impl FnOnce(&mut Ui) -> R,
 ) -> (Response, Option<R>) {
+    popup_titled(ui, chosen, width, (size, size), pulls_down, menu)
+}
+
+/// The width AppKit gives a pop-up: its widest title's.
+pub fn popup_width<T: AsRef<str>>(ui: &Ui, titles: &[T], size: Size) -> f32 {
     let (left, right) = size.popup_insets();
-    let want = width.unwrap_or_else(|| text_width(ui, chosen, size).ceil() + left + right);
+    let widest = titles
+        .iter()
+        .map(|t| text_width(ui, t.as_ref(), size).ceil())
+        .fold(0.0, f32::max);
+    widest + left + right
+}
+
+/// As [`popup`], its words in the font of the second size: a small pop-up in a table keeps the
+/// rows' font.
+pub fn popup_titled<R>(
+    ui: &mut Ui,
+    chosen: &str,
+    width: Option<f32>,
+    (size, title): (Size, Size),
+    pulls_down: bool,
+    menu: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<R>) {
+    let (left, right) = size.popup_insets();
+    let want = width.unwrap_or_else(|| text_width(ui, chosen, title).ceil() + left + right);
     let (rect, response) = ui.allocate_exact_size(vec2(want, size.height()), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| {
@@ -750,7 +893,7 @@ pub fn popup<R>(
         }
         let colour = ink(&look, state != State::Disabled);
         let text_room = (rect.width() - left - right + 8.0).max(0.0);
-        let galley = truncated(ui, chosen, size, text_room, colour);
+        let galley = truncated(ui, chosen, title, text_room, colour);
         painter.galley(
             pos2(rect.left() + left, rect.center().y - galley.size().y / 2.0).round(),
             galley,
@@ -760,7 +903,14 @@ pub fn popup<R>(
     }
     let shown = egui::Popup::menu(&response)
         .gap(2.0)
-        .show(menu)
+        .show(|ui| {
+            menu_rows(ui);
+            // A pop-up's menu is as wide as it, inside the menu's own margins.
+            if !pulls_down {
+                ui.set_min_width(rect.width() - 12.0);
+            }
+            menu(ui)
+        })
         .map(|inner| inner.inner);
     (response, shown)
 }
@@ -1058,6 +1208,19 @@ pub fn field(
     name: &str,
     hint: &str,
 ) -> Response {
+    field_aligned(ui, text, width, size, name, hint, egui::Align::Min)
+}
+
+/// [`field`] with its text at `align`.
+pub fn field_aligned(
+    ui: &mut Ui,
+    text: &mut String,
+    width: f32,
+    size: Size,
+    name: &str,
+    hint: &str,
+    align: egui::Align,
+) -> Response {
     let look = Look::from(ui);
     let height = size.field_height();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -1070,8 +1233,10 @@ pub fn field(
             .font(font(size))
             .text_color(ink(&look, ui.is_enabled()))
             .hint_text(egui::RichText::new(hint).color(look.dim))
+            .align(egui::Align2([align, egui::Align::Min]))
             .margin(Vec2::ZERO),
     );
+    super::cue_list::select_on_tab(&response);
     crisp(ui).set(bezel, bezel_shapes(rect, size, response.has_focus(), &look));
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::TextInput, enabled, name));
@@ -1093,14 +1258,16 @@ pub fn search(
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let scale = size.font() / 13.0;
     let text_left = 25.5 * scale;
+    // With words in it, a cross in a disc at the right end empties it.
+    let cross = Rect::from_center_size(
+        pos2(rect.right() - 11.5 * scale, rect.center().y),
+        Vec2::splat(13.0 * scale),
+    );
     let inner = Rect::from_min_max(
         pos2(rect.left() + text_left, rect.center().y - size.line() / 2.0),
-        pos2(
-            rect.right() - height / 2.0,
-            rect.center().y + size.line() / 2.0,
-        ),
+        pos2(cross.left() - 2.0, rect.center().y + size.line() / 2.0),
     );
-    let response = ui.put(
+    let mut response = ui.put(
         inner,
         egui::TextEdit::singleline(text)
             .frame(egui::Frame::NONE)
@@ -1109,6 +1276,27 @@ pub fn search(
             .hint_text(egui::RichText::new(hint).color(look.dim))
             .margin(Vec2::ZERO),
     );
+    super::cue_list::select_on_tab(&response);
+    if !text.is_empty() {
+        let clear = ui.interact(cross, response.id.with("clear"), Sense::click());
+        let enabled = ui.is_enabled();
+        clear.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, enabled, crate::strings::SEARCH_CLEAR)
+        });
+        let painter = &crisp(ui);
+        painter.circle_filled(cross.center(), cross.width() / 2.0, look.dim);
+        let arm = cross.width() * 0.19;
+        let ink = Stroke::new(1.3 * scale, look.window);
+        for (dx, dy) in [(1.0, 1.0), (1.0, -1.0)] {
+            let to = vec2(dx, dy) * arm;
+            painter.line_segment([cross.center() - to, cross.center() + to], ink);
+        }
+        if clear.clicked() {
+            text.clear();
+            response.mark_changed();
+            response.request_focus();
+        }
+    }
     let painter = &crisp(ui);
     let edge = tone(&look, if look.dark { 0.084 } else { 0.09 });
     painter.rect_stroke(

@@ -167,6 +167,11 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     }
     private(set) var shown = FadeGeometryValues()
     private(set) var pathOn = false
+    /// The page as tall as its rows, so none is scrolled out of sight.
+    private var wholeRows: NSLayoutConstraint?
+    /// In the popped-out inspector the page keeps its rows whole, as the other tabs do; docked it gives its height
+    /// up to the cue list and scrolls.
+    var isPoppedOut = false { didSet { wholeRows?.isActive = isPoppedOut } }
     private var relative = false
     private var target: VideoGeometry?
     /// The field being typed in: a redraw leaves its text alone.
@@ -319,6 +324,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             path.view.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: GeometryControls.leftWidth + 1),
             path.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        let fields = built.scroll.documentView ?? middle
+        wholeRows = view.heightAnchor.constraint(greaterThanOrEqualTo: fields.heightAnchor)
         curveViews = [setFromTargetButton, middle]
         pathViews = [parameters, duration, path.view]
         (view as? GeometryContainer)?.pathMode = { [weak self] in self?.pathOn ?? false }

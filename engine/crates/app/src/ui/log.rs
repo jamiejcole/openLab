@@ -238,13 +238,14 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     let store = &view.doc.store;
     let name = super::warnings::labeler(store);
     let state = &view.win.status;
+    let mut zone = Zone::default();
     let lines: Vec<Line> = store
         .log
         .iter()
         .filter(|(seq, _)| *seq > state.cleared_up_to)
         .filter_map(|(_, e)| {
             let line = Line {
-                time: clock(e.time_ms),
+                time: clock(e.time_ms, zone.offset(e.time_ms.div_euclid(1_000))),
                 level: e.level,
                 kind: kind(e.kind),
                 message: message(e, &name),
@@ -338,7 +339,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         } else {
                             egui::FontId::proportional(11.0)
                         };
-                        let room = (r - l - 2.0 * controls::LABEL_INSET).max(0.0);
+                        let room = (r - l).max(0.0);
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             (*text).to_owned(),
                             font.clone(),
@@ -346,7 +347,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         );
                         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                         let galley = p.layout_job(job);
-                        let at = pos2(l + controls::LABEL_INSET, baseline);
+                        let at = pos2(*l, baseline);
                         let first = galley
                             .rows
                             .first()
@@ -392,7 +393,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                 false,
                 |ui| {
                     for (i, name) in strings::LOG_LEVELS.iter().enumerate() {
-                        if ui.selectable_label(i == least, *name).clicked() {
+                        if controls::menu_choice(ui, i == least, *name).clicked() {
                             least = i;
                         }
                     }
@@ -415,9 +416,33 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     }
 }
 
-/// The time of day in UTC, as the log file has it: std cannot tell the computer's own time zone.
-fn clock(time_ms: i64) -> String {
-    let seconds = time_ms.div_euclid(1_000).rem_euclid(86_400);
+/// The offset from UTC at each record's time: asked for once a quarter of an hour of records, as
+/// no zone changes within one.
+#[derive(Default)]
+struct Zone {
+    known: Option<(i64, i64)>,
+}
+
+impl Zone {
+    fn offset(&mut self, utc: i64) -> i64 {
+        let quarter = utc.div_euclid(900);
+        match self.known {
+            Some((of, offset)) if of == quarter => offset,
+            _ => {
+                let offset = crate::local_time::utc_offset_at(utc).unwrap_or_default();
+                self.known = Some((quarter, offset));
+                offset
+            }
+        }
+    }
+}
+
+/// The time of day where the computer is, `offset` seconds from UTC.
+fn clock(time_ms: i64, offset: i64) -> String {
+    let seconds = time_ms
+        .div_euclid(1_000)
+        .saturating_add(offset)
+        .rem_euclid(86_400);
     let (h, m, s) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
     format!("{h:02}:{m:02}:{s:02}.{:03}", time_ms.rem_euclid(1_000))
 }

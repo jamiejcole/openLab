@@ -78,11 +78,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 });
             });
             // The stop tick and Preview at the foot of the column.
-            let below = Size::Small.line() + Size::Small.height() + 10.0;
+            let below = Size::Small.mark() + Size::Small.height() + 10.0;
             let used = ui.min_rect().bottom() - top;
             ui.add_space((height - used - below - 10.0).max(0.0));
             levels::stop_tick(ui, view, chosen);
-            levels::preview(ui, view, chosen, SIDE);
+            levels::preview(ui, view, SIDE);
         });
         // Where effects would be, saying there are none.
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());

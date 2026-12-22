@@ -446,7 +446,7 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
             cell.box.setAX("missing-files-use-\(row)", label: item.title)
             return cell
         case "cue":
-            let cell = reuse(MissingFileTextCell.self, id) { MissingFileTextCell() }
+            let cell = reuse(TextLineCell.self, id) { TextLineCell() }
             cell.label.stringValue = item.title
             cell.label.toolTip = item.title
             return cell
@@ -486,11 +486,11 @@ final class MissingFileTickCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
 
-/// One line of text, cut at its end.
-final class MissingFileTextCell: NSTableCellView {
+/// One line of text in the middle of its row's height, cut at its end, `margin` in from the column's sides.
+final class TextLineCell: NSTableCellView {
     let label = NSTextField(labelWithString: "")
 
-    init() {
+    init(margin: CGFloat = 4) {
         super.init(frame: .zero)
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -498,8 +498,8 @@ final class MissingFileTextCell: NSTableCellView {
         addSubview(label)
         textField = label
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: margin),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -margin),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -649,7 +649,7 @@ final class MissingFileChoiceSheet: NSObject, NSTableViewDataSource, NSTableView
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let key = NSUserInterfaceItemIdentifier("missing-file-choice-cell")
-        let cell = tableView.makeView(withIdentifier: key, owner: self) as? MissingFileTextCell ?? MissingFileTextCell()
+        let cell = tableView.makeView(withIdentifier: key, owner: self) as? TextLineCell ?? TextLineCell()
         cell.identifier = key
         cell.label.lineBreakMode = .byTruncatingMiddle
         cell.label.stringValue = shown.indices.contains(row) ? shown[row] : ""

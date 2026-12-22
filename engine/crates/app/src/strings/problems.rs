@@ -417,6 +417,18 @@ fn sentence(text: &str, quotes: bool) -> String {
     out
 }
 
+/// A refusal's reason as the engine states it, less its lead-in and the id it names the cue by.
+pub fn refusal(message: &str) -> String {
+    let mut text = message;
+    for lead in ["cue values are invalid: ", "values are invalid: "] {
+        text = text.strip_prefix(lead).unwrap_or(text);
+    }
+    let text = naming_ids(text, &|_| "\0".to_owned()).replace("\0: ", "");
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
+    sentence(&(first.unwrap_or_default() + chars.as_str()), true)
+}
+
 /// `text` with every id in it (8-4-4-4-12 hex) replaced by what `label` names it.
 fn naming_ids(text: &str, label: Label) -> String {
     let bytes = text.as_bytes();

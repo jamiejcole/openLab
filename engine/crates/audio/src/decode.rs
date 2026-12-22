@@ -29,6 +29,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{TimeBase, Timestamp};
 
+use crate::kept_file::{KeptFile, KeptReader};
 use crate::mixer::{MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS};
 use crate::mp4_priming::Priming;
 use crate::pcm::PcmSource;
@@ -361,6 +362,9 @@ pub struct MovieTrack {
     pub track: u32,
     /// Its timeline fitted to the movie's length; `None`: the track as it is.
     pub fit: Option<Fit>,
+    /// The file, once a stream of it is open: a clone's stream reads the same one, whatever is
+    /// at `path` by then.
+    pub kept: KeptFile,
 }
 
 /// A sound track fitted to its movie's length, in frames at the track's rate: a track of `real`
@@ -413,6 +417,7 @@ pub fn probe_movie(path: &Path) -> Result<Vec<MovieSound>, MediaError> {
                 path: path.to_path_buf(),
                 track: n,
                 fit: None,
+                kept: KeptFile::default(),
             })),
         })
         .collect())
@@ -797,12 +802,14 @@ pub(crate) fn open_source(
             path,
             track,
             fit: Some(fit),
+            kept,
         }) => {
             let inner = open_source(
                 Media::Track(MovieTrack {
                     path,
                     track,
                     fit: None,
+                    kept,
                 }),
                 seeking,
             )?;
@@ -1167,7 +1174,7 @@ const FTYP_TAIL: [u8; 16] = *b"\0\0\0\x10ftypqt  \0\0\0\0";
 /// file's last byte, where nothing stored in the file points, so every chunk offset in it stays
 /// right. The file is read as long as it was when opened.
 struct OldMovie {
-    file: File,
+    file: KeptReader,
     len: u64,
     pos: u64,
 }
@@ -1175,16 +1182,16 @@ struct OldMovie {
 impl OldMovie {
     /// Whether `file` (left at its start) is a movie to read this way: one whose first box is
     /// not `ftyp`.
-    fn needed(file: &mut File) -> io::Result<bool> {
+    fn needed(file: &mut KeptReader) -> io::Result<bool> {
         let mut head = [0u8; 8];
         let whole = file.read_exact(&mut head).is_ok();
         file.seek(SeekFrom::Start(0))?;
         Ok(whole && head.get(4..8) != Some(b"ftyp".as_slice()))
     }
 
-    fn new(file: File) -> io::Result<Self> {
-        let len = file.metadata()?.len();
-        Ok(Self { file, len, pos: 0 })
+    fn new(file: KeptReader) -> Self {
+        let len = file.len();
+        Self { file, len, pos: 0 }
     }
 
     fn total(&self) -> u64 {
@@ -1356,7 +1363,7 @@ impl Decoder {
                 if let Some(ext) = t.path.extension().and_then(|e| e.to_str()) {
                     hint.with_extension(ext);
                 }
-                let mut f = open_file(&t.path)?;
+                let mut f = t.kept.reader(|| open_file(&t.path))?;
                 crate::mp4_check::check_mp4_stts(&mut f)?;
                 gapless = crate::mp4_priming::scan_movie(&mut f);
                 let wanted = usize::try_from(t.track).ok();
@@ -1367,7 +1374,7 @@ impl Decoder {
                 let io = |e: io::Error| MediaError::Io(e.to_string());
                 if OldMovie::needed(&mut f).map_err(io)? {
                     old_movie = true;
-                    Box::new(OldMovie::new(f).map_err(io)?)
+                    Box::new(OldMovie::new(f))
                 } else {
                     Box::new(f)
                 }

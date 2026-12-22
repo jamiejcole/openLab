@@ -4,7 +4,7 @@
 //! left, the board of faders and boxes on the right.
 
 use eframe::egui::{self, Align2, RichText, ScrollArea, TextEdit, Ui, vec2};
-use openlab_core::protocol::{PatchLiveLevel, TransportAction};
+use openlab_core::protocol::PatchLiveLevel;
 use openlab_core::{
     Cue, CueKind, FadeMode, LevelLimits, MAX_CHANNELS, MAX_DB, MAX_DEVICE_OUTPUTS, OutputPatch,
     SILENCE_DB, TargetType,
@@ -15,9 +15,10 @@ use crate::cues;
 use crate::levels::{self, Levels, Side, Slot};
 use crate::store::Store;
 use crate::strings;
+use crate::ui::actions::Action;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::matrix::{self, Board, Event};
-use crate::ui::window::{Do, View};
+use crate::ui::window::View;
 
 pub const SIDE: f32 = 170.0;
 /// Room beside a scrolling column for its scroll bar, and under the board for its own.
@@ -327,37 +328,68 @@ fn fall(db: &mut [f32], seconds: f32) {
     }
 }
 
-/// What a meter held when it was last drawn, and when.
+/// How long a cue that sends no sound still shows its empty meters, in seconds.
+const METER_IDLE: f32 = 2.0;
+
+/// What a meter held when it was last drawn, and when: a level for each output the cue has sent
+/// of late, silent ones too, and how long all of them have been silent.
 #[derive(Clone, Default)]
 struct Held {
     db: Vec<f32>,
+    silent: f32,
     count: u64,
     time: f64,
 }
 
+impl Held {
+    /// Lets `seconds` go by: the levels fall, and outputs long silent are forgotten.
+    fn run(&mut self, seconds: f32) {
+        let sounding = self.db.iter().any(|db| *db > matrix::METER_FLOOR_DB);
+        fall(&mut self.db, seconds);
+        if sounding {
+            self.silent = 0.0;
+        } else {
+            self.silent += seconds;
+            if self.silent > METER_IDLE {
+                self.db.clear();
+            }
+        }
+    }
+
+    /// Takes a cue's peaks, at most one for each of the board's `outputs`.
+    fn take(&mut self, peaks: &[f32], outputs: usize) {
+        let sent = peaks.len().min(outputs);
+        if sent > self.db.len() {
+            self.db.resize(sent, matrix::METER_FLOOR_DB);
+        }
+        for (db, peak) in self.db.iter_mut().zip(peaks) {
+            if peak.is_finite() && *peak > 0.0 {
+                *db = db.max(20.0 * peak.log10());
+                self.silent = 0.0;
+            }
+        }
+    }
+}
+
 /// The level each output's meter shows for the chosen cues: a peak the engine sent holds, then
 /// falls on the app's own clock, so a stopped cue (which the engine stops reporting) runs down.
+/// An output the cue sends nothing for has none; one it sends silence for is at the floor.
 fn held_meters(ui: &Ui, store: &Store, chosen: Chosen<'_>, outputs: u32) -> Vec<f32> {
-    let floor = matrix::METER_FLOOR_DB;
     let ids: Vec<_> = chosen.iter().map(|c| c.id).collect();
     let id = egui::Id::unique(("cue meter", ids.clone()));
     let now = ui.input(|i| i.time);
     let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    held.db.resize(outputs as usize, floor);
-    fall(&mut held.db, (now - held.time).max(0.0) as f32);
+    held.run((now - held.time).max(0.0) as f32);
+    held.db.truncate(outputs as usize);
     let meters = &store.meters;
     if meters.count != held.count {
         for m in meters.cues.iter().filter(|m| ids.contains(&m.cue)) {
-            for (db, peak) in held.db.iter_mut().zip(&m.peaks) {
-                if peak.is_finite() && *peak > 0.0 {
-                    *db = db.max(20.0 * peak.log10());
-                }
-            }
+            held.take(&m.peaks, outputs as usize);
         }
         held.count = meters.count;
     }
     held.time = now;
-    if held.db.iter().any(|db| *db > floor) {
+    if !held.db.is_empty() {
         ui.ctx().request_repaint();
     }
     let shown = held.db.clone();
@@ -427,6 +459,7 @@ fn field(
     let state = &mut view.win.inspector.levels;
     if state.fresh {
         response.request_focus();
+        crate::ui::cue_list::select_all(ui.ctx(), response.id);
         state.fresh = false;
     } else if !response.has_focus() {
         state.typing = None;
@@ -522,8 +555,10 @@ fn left(
     let muted = shown.iter().any(Levels::any_mute);
     let patch = patch_of(store, chosen.first()).map(|p| p.id);
     let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
-        if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None) {
-            view.win.settings.patch = patch;
+        if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None)
+            && let Some(patch) = patch
+        {
+            view.win.settings.open_patch(patch);
         }
     };
     match side {
@@ -599,7 +634,7 @@ fn left(
                 );
             }
             // The Fade's own settings at the foot of the column.
-            let below = Size::Small.line() + Size::Small.height() + 8.0;
+            let below = Size::Small.mark() + Size::Small.height() + 8.0;
             let used = ui.min_rect().bottom() - top;
             ui.add_space((height - used - below - 8.0).max(0.0));
             foot(ui, view, chosen);
@@ -650,7 +685,7 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 });
             }
         });
-        preview(ui, view, chosen, half);
+        preview(ui, view, half);
     });
 }
 
@@ -682,17 +717,22 @@ pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     }
 }
 
-/// A Fade's Preview button, `width` wide.
-pub fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, width: f32) {
-    let preview = ctl::Button::new(strings::PREVIEW)
+/// A Fade's Preview button, `width` wide: the workspace's live fade preview, on or off. It runs
+/// nothing.
+pub fn preview(ui: &mut Ui, view: &mut View<'_>, width: f32) {
+    let on = view.doc.store.document.live_fade_preview;
+    let button = ctl::Button::new(strings::PREVIEW)
         .size(Size::Small)
         .width(width)
-        .show(ui);
-    if preview.clicked() {
-        let previews = chosen
-            .iter()
-            .map(|c| TransportAction::Preview { cue: c.id });
-        view.out.push(Do::Transport(previews.collect()));
+        .crossed(!on);
+    let tip = if on {
+        strings::LIVE_PREVIEW_ON
+    } else {
+        strings::LIVE_PREVIEW_OFF
+    };
+    let shown = ui.add_enabled_ui(view.bound, |ui| button.show(ui)).inner;
+    if shown.on_hover_text(tip).clicked() {
+        view.act(Action::LiveFadePreview);
     }
 }
 
@@ -708,5 +748,20 @@ mod tests {
         }
         assert!((db[0] - -30.0).abs() < 1e-3, "{db:?}");
         assert_eq!(db[1], matrix::METER_FLOOR_DB);
+    }
+
+    #[test]
+    fn a_silent_output_keeps_its_meter_until_the_cue_has_been_quiet_a_while() {
+        let mut held = Held::default();
+        held.take(&[1.0, 0.0, 1.0], 2);
+        assert_eq!(held.db, vec![0.0, matrix::METER_FLOOR_DB]);
+        held.run(4.0);
+        assert_eq!(held.db, vec![matrix::METER_FLOOR_DB; 2]);
+        // Silence still sent does not bring it back once the cue has been quiet too long.
+        held.take(&[0.0, 0.0], 2);
+        held.run(1.0);
+        assert_eq!(held.db.len(), 2);
+        held.run(1.5);
+        assert!(held.db.is_empty(), "{:?}", held.db);
     }
 }

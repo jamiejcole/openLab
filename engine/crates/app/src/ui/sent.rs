@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, the
-//! workspace's MIDI controls, a region's edge blend, a cue list's timecode settings), held from when they are sent until the
+//! workspace's MIDI controls, a cue list's timecode settings), held from when they are sent until the
 //! engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
@@ -11,8 +11,7 @@
 use std::borrow::Cow;
 
 use openlab_core::{
-    Command, Cue, CueListId, CueProperty, EdgeBlend, MidiControls, RegionId, RegionProperty,
-    StageId, TimecodeSync, WorkspaceSetting,
+    Command, Cue, CueListId, CueProperty, MidiControls, TimecodeSync, WorkspaceSetting,
 };
 
 use super::window::Do;
@@ -84,20 +83,6 @@ impl Sent {
             })
             .last()
     }
-
-    /// The region's edge blend as the last edit sent or made leaves it, if there is one.
-    pub fn blend(&self, out: &[Do], stage: StageId, region: RegionId) -> Option<EdgeBlend> {
-        self.commands(out)
-            .filter_map(|command| match command {
-                Command::SetRegionProperty {
-                    stage: s,
-                    id,
-                    property: RegionProperty::Blend { value },
-                } if *s == stage && *id == region => Some(*value),
-                _ => None,
-            })
-            .last()
-    }
 }
 
 impl Sent {
@@ -123,10 +108,6 @@ pub fn whole(command: &Command) -> bool {
         ),
         Command::SetWorkspaceSetting {
             setting: WorkspaceSetting::MidiControls { .. },
-        } => true,
-        Command::SetRegionProperty {
-            property: RegionProperty::Blend { .. },
-            ..
         } => true,
         Command::SetCueListTimecode { .. } => true,
         Command::Transaction { commands } => commands.iter().any(whole),

@@ -72,6 +72,10 @@ final class PathToolButton: NSButton {
 
     var lit = false { didSet { needsDisplay = true } }
 
+    /// The box drawn is the whole frame, so the strip's spacing is between the boxes (AppKit's own insets for a
+    /// borderless button lay one over the next).
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
     convenience init(symbol: String, id: String, tip: String) {
         self.init(frame: .zero)
         setAX(id, label: tip)
@@ -283,8 +287,10 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         view.translatesAutoresizingMaskIntoConstraints = false
         let settingsRule = GeometryRule()
         let customRule = GeometryRule()
-        let settings = NSView()
-        for v in [customColumn, canvas, settings, settingsRule] as [NSView] {
+        // Like the tools below, the settings scroll in a short tab: their foot keeps under the boxes.
+        let settings = FlippedView()
+        let settingsScroll = Self.scrolling(settings, id: "fade-path-settings-scroll", width: Self.settingsWidth)
+        for v in [customColumn, canvas, settingsScroll, settingsRule] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -342,21 +348,11 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         // The strip and help stand in a scroll view of their own: dragged to the inspector's least height, the
         // column scrolls instead of holding the inspector open or drawing outside the canvas.
         let tools = FlippedView()
-        let toolScroll = NSScrollView()
-        toolScroll.setAX("fade-path-tools-scroll")
-        toolScroll.drawsBackground = false
-        toolScroll.borderType = .noBorder
-        toolScroll.hasVerticalScroller = true
-        toolScroll.scrollerStyle = .overlay
-        toolScroll.autohidesScrollers = true
-        toolScroll.documentView = tools
+        let toolScroll = Self.scrolling(tools, id: "fade-path-tools-scroll", width: FadePathCanvas.toolColumnWidth)
         for v in [strip, helpButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             tools.addSubview(v)
         }
-        tools.translatesAutoresizingMaskIntoConstraints = false
-        let toolsTall = tools.heightAnchor.constraint(equalTo: toolScroll.contentView.heightAnchor)
-        toolsTall.priority = NSLayoutConstraint.Priority(250)
         for v in [toolScroll, originPopup, pointFields] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             canvas.addSubview(v)
@@ -379,26 +375,21 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             settingsRule.topAnchor.constraint(equalTo: view.topAnchor),
             settingsRule.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             settingsRule.widthAnchor.constraint(equalToConstant: 1),
-            settingsRule.trailingAnchor.constraint(equalTo: settings.leadingAnchor),
-            settings.topAnchor.constraint(equalTo: view.topAnchor),
-            settings.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            settings.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            settings.widthAnchor.constraint(equalToConstant: Self.settingsWidth),
+            settingsRule.trailingAnchor.constraint(equalTo: settingsScroll.leadingAnchor),
+            settingsScroll.topAnchor.constraint(equalTo: view.topAnchor),
+            settingsScroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settingsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             top.topAnchor.constraint(equalTo: settings.topAnchor, constant: 12),
             top.leadingAnchor.constraint(equalTo: settings.leadingAnchor, constant: 8),
             foot.leadingAnchor.constraint(equalTo: settings.leadingAnchor, constant: 10),
             foot.trailingAnchor.constraint(equalTo: settings.trailingAnchor, constant: -10),
             foot.bottomAnchor.constraint(equalTo: settings.bottomAnchor, constant: -10),
+            foot.topAnchor.constraint(greaterThanOrEqualTo: top.bottomAnchor, constant: 8),
             // The tools stand in a column of their own at the canvas's left; the box is fitted
             // to the room beside it (`FadePathCanvas.drawingRoom`), so they never cover it.
             toolScroll.topAnchor.constraint(equalTo: canvas.topAnchor),
             toolScroll.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
             toolScroll.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
-            toolScroll.widthAnchor.constraint(equalToConstant: FadePathCanvas.toolColumnWidth),
-            tools.topAnchor.constraint(equalTo: toolScroll.contentView.topAnchor),
-            tools.leadingAnchor.constraint(equalTo: toolScroll.contentView.leadingAnchor),
-            tools.widthAnchor.constraint(equalToConstant: FadePathCanvas.toolColumnWidth),
-            toolsTall,
             strip.topAnchor.constraint(equalTo: tools.topAnchor, constant: 3),
             strip.centerXAnchor.constraint(equalTo: tools.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
             strip.bottomAnchor.constraint(lessThanOrEqualTo: helpButton.topAnchor, constant: -4),
@@ -412,6 +403,30 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             canvas.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
         ])
         canvas.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+    }
+
+    /// `content` in a scroll view `width` wide: as tall as the view shows, or as its own rows need. The first is
+    /// weaker than the inspector's height (300), so `content` never holds the inspector open.
+    private static func scrolling(_ content: NSView, id: String, width: CGFloat) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.setAX(id)
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.documentView = content
+        content.translatesAutoresizingMaskIntoConstraints = false
+        let tall = content.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor)
+        tall.priority = NSLayoutConstraint.Priority(250)
+        NSLayoutConstraint.activate([
+            scroll.widthAnchor.constraint(equalToConstant: width),
+            content.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            content.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            content.widthAnchor.constraint(equalToConstant: width),
+            tall,
+        ])
+        return scroll
     }
 
     // MARK: Showing

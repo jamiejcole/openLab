@@ -24,6 +24,15 @@ use super::theme::Look;
 use super::{App, Purpose, files::Wanted};
 use crate::strings::{self, settings as words};
 
+/// Where a QLab audio patch plays on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatchChoice {
+    /// On nothing: its cues are silent until a device is chosen.
+    NotMapped,
+    SystemOutput,
+    Device(String),
+}
+
 /// What the operator chooses, beside the engine's report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choices {
@@ -31,8 +40,8 @@ pub struct Choices {
     pub report: QlabReport,
     /// What becomes of each cue the report lists as not converted.
     pub cues: Vec<QlabCueAction>,
-    /// The device each QLab audio patch plays on: `None` is as a new workspace's patch.
-    pub patches: Vec<Option<String>>,
+    /// Where each QLab audio patch plays.
+    pub patches: Vec<PatchChoice>,
     /// The display each QLab video output is shown on, by id.
     pub outputs: Vec<Option<String>>,
     pub devices: Vec<DeviceEntry>,
@@ -41,42 +50,127 @@ pub struct Choices {
     pub outputs_page: bool,
 }
 
+/// The one of `items` called `wanted`, exactly, then ignoring case.
+fn named<'a, T>(items: &'a [T], wanted: &str, name: impl Fn(&T) -> &str) -> Option<&'a T> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let lower = wanted.to_lowercase();
+    items
+        .iter()
+        .find(|item| name(item) == wanted)
+        .or_else(|| items.iter().find(|item| name(item).to_lowercase() == lower))
+}
+
 impl Choices {
-    /// Each audio patch whose device this computer lists by that name (exactly, then ignoring
-    /// case) plays on it, as the Mac's list opens (QlabOutputChoices.match). The choice is
-    /// the operator's once it is made: only a patch still left as it was is matched.
-    fn match_patches(&mut self) {
-        for (patch, chosen) in self.report.audio_patches.iter().zip(&mut self.patches) {
-            if patch.system || chosen.is_some() || patch.device_name.is_empty() {
-                continue;
-            }
-            let wanted = patch.device_name.as_str();
-            let found = self.devices.iter().find(|d| d.name == wanted).or_else(|| {
-                self.devices
-                    .iter()
-                    .find(|d| d.name.eq_ignore_ascii_case(wanted))
-            });
-            if let Some(device) = found {
-                *chosen = Some(device.name.clone());
-            }
+    /// What the sheet opens with, as the Mac's (QlabOutputChoices): every cue not converted is
+    /// deleted, a patch on QLab's system output plays on this computer's, and every other patch
+    /// and video output is on the device or display of its name, or on nothing.
+    fn new(
+        path: String,
+        report: QlabReport,
+        devices: Vec<DeviceEntry>,
+        displays: Vec<Display>,
+    ) -> Self {
+        let patches = report
+            .audio_patches
+            .iter()
+            .map(|patch| {
+                if patch.system {
+                    return PatchChoice::SystemOutput;
+                }
+                named(&devices, &patch.device_name, |d| &d.name)
+                    .map_or(PatchChoice::NotMapped, |d| {
+                        PatchChoice::Device(d.name.clone())
+                    })
+            })
+            .collect();
+        let outputs = report
+            .video_outputs
+            .iter()
+            .map(|output| named(&displays, &output.screen, |d| &d.name).map(|d| d.id.clone()))
+            .collect();
+        Self {
+            path,
+            cues: vec![QlabCueAction::Delete; report.unsupported.len()],
+            patches,
+            outputs,
+            outputs_page: report.unsupported.is_empty(),
+            report,
+            devices,
+            displays,
         }
     }
 
-    /// The same for each video output and the display of its name.
-    fn match_outputs(&mut self) {
-        for (output, chosen) in self.report.video_outputs.iter().zip(&mut self.outputs) {
-            if chosen.is_some() || output.screen.is_empty() {
-                continue;
-            }
-            let wanted = output.screen.as_str();
-            let found = self.displays.iter().find(|d| d.name == wanted).or_else(|| {
-                self.displays
-                    .iter()
-                    .find(|d| d.name.eq_ignore_ascii_case(wanted))
-            });
-            if let Some(display) = found {
-                *chosen = Some(display.id.clone());
-            }
+    /// Every audio patch and where it plays. None is left out: a patch the request does not name
+    /// the engine maps as a new workspace's, on this computer's own output.
+    fn patch_choices(&self) -> Vec<QlabPatchChoice> {
+        self.report
+            .audio_patches
+            .iter()
+            .zip(&self.patches)
+            .map(|(patch, choice)| {
+                let count = patch.outputs.max(1);
+                let mapping = match choice {
+                    PatchChoice::NotMapped => None,
+                    PatchChoice::SystemOutput => {
+                        Some(PatchMapping::system_output((0..count).collect()))
+                    }
+                    PatchChoice::Device(name) => self
+                        .devices
+                        .iter()
+                        .find(|d| d.name == *name && d.output_channels > 0)
+                        .map(|d| PatchMapping {
+                            device: name.clone(),
+                            channels: (0..count.min(d.output_channels)).collect(),
+                            system: false,
+                        }),
+                };
+                QlabPatchChoice {
+                    qlab_id: patch.qlab_id.clone(),
+                    mapping,
+                }
+            })
+            .collect()
+    }
+
+    /// The import asked for. Only the cues that differ from the rest are named, as on the Mac: a
+    /// large show's whole list is over the size a message may have, which ends the connection.
+    fn request(&self) -> Request {
+        let report = &self.report;
+        let deleted = (self.cues.iter())
+            .filter(|a| **a == QlabCueAction::Delete)
+            .count();
+        let other_cues = if deleted * 2 > self.cues.len() {
+            QlabCueAction::Delete
+        } else {
+            QlabCueAction::Placeholder
+        };
+        let cues = report
+            .unsupported
+            .iter()
+            .zip(&self.cues)
+            .filter(|(_, action)| **action != other_cues)
+            .map(|(cue, action)| QlabCueChoice {
+                qlab_id: cue.qlab_id.clone(),
+                action: *action,
+            })
+            .collect();
+        let video_outputs = report
+            .video_outputs
+            .iter()
+            .zip(&self.outputs)
+            .map(|(output, display)| QlabOutputChoice {
+                qlab_id: output.qlab_id.clone(),
+                display: display.clone(),
+            })
+            .collect();
+        Request::ImportQlab {
+            path: self.path.clone(),
+            cues,
+            other_cues,
+            audio_patches: self.patch_choices(),
+            video_outputs,
         }
     }
 }
@@ -205,109 +299,43 @@ impl App {
                 let Some(ResultData::QlabReport(report)) = body.data else {
                     return;
                 };
-                let choices = Choices {
-                    path,
-                    // Delete first, as the Mac's: the operator keeps what is wanted.
-                    cues: vec![QlabCueAction::Delete; report.unsupported.len()],
-                    patches: vec![None; report.audio_patches.len()],
-                    outputs: vec![None; report.video_outputs.len()],
-                    outputs_page: report.unsupported.is_empty(),
-                    report: *report,
-                    devices: Vec::new(),
-                    displays: Vec::new(),
-                };
-                let question = Question::new(Kind::QlabImport(Box::new(choices)));
-                app.questions.push_back((None, question));
-                app.ask_machine();
+                app.ask_outputs(path, *report);
             }
             Err(failure) => app.problem(None, words::QLAB_NOT_READ, strings::failure(&failure)),
         });
     }
 
-    /// The devices and displays the choices offer.
-    fn ask_machine(&mut self) {
+    /// Asks for this computer's devices, then its displays, then shows the sheet: not before,
+    /// or a Return pressed at once would leave every output on nothing. A list that does not
+    /// come is an empty one.
+    fn ask_outputs(&mut self, path: String, report: QlabReport) {
         let call = self.client.app_request(Request::ListDevices);
         self.then(call, |app, answer| {
-            if let Ok(body) = answer
-                && let Some(ResultData::Devices { devices, .. }) = body.data
-                && let Some(choices) = app.qlab_choices()
-            {
-                choices.devices = devices;
-                choices.match_patches();
-            }
+            let devices = match answer.ok().and_then(|body| body.data) {
+                Some(ResultData::Devices { devices, .. }) => devices,
+                _ => Vec::new(),
+            };
+            let call = app.client.app_request(Request::ListDisplays);
+            app.then(call, |app, answer| {
+                let displays = match answer.ok().and_then(|body| body.data) {
+                    Some(ResultData::Displays { displays, .. }) => displays,
+                    _ => Vec::new(),
+                };
+                // Show Mode came on while the engine answered: the sheet would hold GO.
+                if app.client.docs().iter().any(|d| d.show_mode()) {
+                    return;
+                }
+                let choices = Choices::new(path, report, devices, displays);
+                let question = Question::new(Kind::QlabImport(Box::new(choices)));
+                app.questions.push_back((None, question));
+            });
         });
-        let call = self.client.app_request(Request::ListDisplays);
-        self.then(call, |app, answer| {
-            if let Ok(body) = answer
-                && let Some(ResultData::Displays { displays, .. }) = body.data
-                && let Some(choices) = app.qlab_choices()
-            {
-                choices.displays = displays;
-                choices.match_outputs();
-            }
-        });
-    }
-
-    fn qlab_choices(&mut self) -> Option<&mut Choices> {
-        self.questions
-            .iter_mut()
-            .find_map(|(_, q)| match &mut q.kind {
-                Kind::QlabImport(choices) => Some(&mut **choices),
-                _ => None,
-            })
     }
 
     /// Opens the converted workspace.
     pub(super) fn import_qlab(&mut self, choices: &Choices) {
-        let report = &choices.report;
-        let cues = report
-            .unsupported
-            .iter()
-            .zip(&choices.cues)
-            .map(|(cue, action)| QlabCueChoice {
-                qlab_id: cue.qlab_id.clone(),
-                action: *action,
-            })
-            .collect();
-        let audio_patches = report
-            .audio_patches
-            .iter()
-            .zip(&choices.patches)
-            .filter_map(|(patch, device)| {
-                let device = device.as_ref()?;
-                let channels = choices
-                    .devices
-                    .iter()
-                    .find(|d| d.name == *device)
-                    .map_or(2, |d| d.output_channels);
-                let count = patch.outputs.clamp(1, channels.max(1));
-                Some(QlabPatchChoice {
-                    qlab_id: patch.qlab_id.clone(),
-                    mapping: Some(PatchMapping {
-                        device: device.clone(),
-                        channels: (0..count).collect(),
-                        system: false,
-                    }),
-                })
-            })
-            .collect();
-        let video_outputs = report
-            .video_outputs
-            .iter()
-            .zip(&choices.outputs)
-            .map(|(output, display)| QlabOutputChoice {
-                qlab_id: output.qlab_id.clone(),
-                display: display.clone(),
-            })
-            .collect();
         let notes = Notes::of(choices);
-        let request = Request::ImportQlab {
-            path: choices.path.clone(),
-            cues,
-            other_cues: QlabCueAction::Placeholder,
-            audio_patches,
-            video_outputs,
-        };
+        let request = choices.request();
         self.opening += 1;
         let call = self.client.document_request(request);
         self.then(call, move |app, answer| {
@@ -327,6 +355,8 @@ impl App {
 /// The sheet's height, the table's row, and its buttons' least width.
 const HEIGHT: f32 = 460.0;
 const ROW: f32 = 26.0;
+/// A row's pop-up: small, so that the row shows above and under it, in the row's own font.
+const POPUP: (Size, Size) = (Size::Small, Size::Regular);
 const BUTTON: f32 = 80.0;
 
 /// The choices as the macOS app's sheet, in two pages: first what becomes of each cue openLab
@@ -588,15 +618,21 @@ fn cues_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
             cell(ui, row, reason, words::qlab_reason(cue.reason), look.label);
             let mut picked = None;
             in_cell(ui, row, action, |ui| {
-                controls::popup(
+                controls::popup_titled(
                     ui,
                     words::qlab_action(*choice),
                     Some(action.1 - action.0),
-                    Size::Regular,
+                    POPUP,
                     false,
                     |ui| {
                         for value in [QlabCueAction::Delete, QlabCueAction::Placeholder] {
-                            if ui.button(words::qlab_action(value)).clicked() {
+                            if controls::menu_choice(
+                                ui,
+                                value == *choice,
+                                words::qlab_action(value),
+                            )
+                            .clicked()
+                            {
                                 picked = Some(value);
                             }
                         }
@@ -639,34 +675,47 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
             );
             let mut picked = None;
             in_cell(ui, row, device, |ui| {
-                let shown = chosen.as_deref().unwrap_or(words::AS_NEW);
-                controls::popup(
-                    ui,
-                    shown,
-                    Some(device.1 - device.0),
-                    Size::Regular,
-                    false,
-                    |ui| {
-                        if ui.button(words::AS_NEW).clicked() {
-                            picked = Some(None);
+                let chosen = &*chosen;
+                let shown = match chosen {
+                    PatchChoice::NotMapped => words::QLAB_NOT_MAPPED,
+                    PatchChoice::SystemOutput => words::QLAB_SYSTEM_OUTPUT,
+                    PatchChoice::Device(name) => name.as_str(),
+                };
+                controls::popup_titled(ui, shown, Some(device.1 - device.0), POPUP, false, |ui| {
+                    if controls::menu_choice(
+                        ui,
+                        *chosen == PatchChoice::NotMapped,
+                        words::QLAB_NOT_MAPPED,
+                    )
+                    .clicked()
+                    {
+                        picked = Some(PatchChoice::NotMapped);
+                    }
+                    if controls::menu_choice(
+                        ui,
+                        *chosen == PatchChoice::SystemOutput,
+                        words::QLAB_SYSTEM_OUTPUT,
+                    )
+                    .clicked()
+                    {
+                        picked = Some(PatchChoice::SystemOutput);
+                    }
+                    for d in devices.iter() {
+                        let on = matches!(chosen, PatchChoice::Device(n) if *n == d.name);
+                        if controls::menu_choice(ui, on, &d.name).clicked() {
+                            picked = Some(PatchChoice::Device(d.name.clone()));
                         }
-                        for d in devices.iter() {
-                            if ui.button(&d.name).clicked() {
-                                picked = Some(Some(d.name.clone()));
-                            }
-                        }
-                    },
-                );
+                    }
+                });
             });
             if let Some(value) = picked {
                 *chosen = value;
             }
-            // Matched whenever it has a device (found by name or chosen) or is on the system
-            // output, which a new workspace's patch plays on; else not found.
-            if chosen.is_some() || patch.system {
-                cell(ui, row, tag, words::QLAB_MATCHED, look.green);
-            } else {
+            // Matched whenever it plays on something, found by name or chosen.
+            if *chosen == PatchChoice::NotMapped {
                 cell(ui, row, tag, words::QLAB_NOT_FOUND, look.orange);
+            } else {
+                cell(ui, row, tag, words::QLAB_MATCHED, look.green);
             }
         }
         for (video, chosen) in report.video_outputs.iter().zip(outputs.iter_mut()) {
@@ -684,24 +733,19 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
                 let shown = chosen
                     .as_ref()
                     .and_then(|id| displays.iter().find(|d| d.id == *id))
-                    .map_or(words::NO_DISPLAY, |d| d.name.as_str());
-                controls::popup(
-                    ui,
-                    shown,
-                    Some(device.1 - device.0),
-                    Size::Regular,
-                    false,
-                    |ui| {
-                        if ui.button(words::NO_DISPLAY).clicked() {
-                            picked = Some(None);
+                    .map_or(words::QLAB_NOT_MAPPED, |d| d.name.as_str());
+                controls::popup_titled(ui, shown, Some(device.1 - device.0), POPUP, false, |ui| {
+                    if controls::menu_choice(ui, chosen.is_none(), words::QLAB_NOT_MAPPED).clicked()
+                    {
+                        picked = Some(None);
+                    }
+                    for d in displays.iter() {
+                        let on = chosen.as_ref() == Some(&d.id);
+                        if controls::menu_choice(ui, on, &d.name).clicked() {
+                            picked = Some(Some(d.id.clone()));
                         }
-                        for d in displays.iter() {
-                            if ui.button(&d.name).clicked() {
-                                picked = Some(Some(d.id.clone()));
-                            }
-                        }
-                    },
-                );
+                    }
+                });
             });
             if let Some(value) = picked {
                 *chosen = value;
@@ -848,35 +892,27 @@ mod tests {
             qlab_type: "Light".to_owned(),
             reason: QlabUnsupportedReason::CueType,
         };
-        Choices {
-            path: String::new(),
-            report: QlabReport {
-                unsupported: vec![cue("1"), cue("2")],
-                ..QlabReport::default()
-            },
-            cues: vec![QlabCueAction::Delete; 2],
-            patches: Vec::new(),
-            outputs: Vec::new(),
-            devices: Vec::new(),
-            displays: Vec::new(),
-            outputs_page: false,
-        }
+        let report = QlabReport {
+            unsupported: vec![cue("1"), cue("2")],
+            ..QlabReport::default()
+        };
+        Choices::new(String::new(), report, Vec::new(), Vec::new())
     }
 
-    /// A patch whose device this computer lists by that name (exactly, then ignoring case) is
-    /// matched when the devices arrive, a video output the same by its display; an operator's own
-    /// choice is kept, and a patch that finds nothing stays as a new workspace's.
+    /// The sheet opens with each patch on the device of its name (exactly, then ignoring case),
+    /// a system patch on the system output and one that finds nothing on nothing, a video output
+    /// the same by its display; and every patch is in the request, the last with no mapping.
     #[test]
-    fn outputs_are_matched_by_name_and_a_choice_made_is_kept() {
+    fn outputs_are_matched_by_name_and_every_patch_is_sent() {
         use openlab_core::{QlabAudioPatch, QlabVideoOutput};
-        let patch = |id: &str, device: &str| QlabAudioPatch {
+        let patch = |id: &str, device: &str, system| QlabAudioPatch {
             qlab_id: id.to_owned(),
             name: id.to_owned(),
-            outputs: 2,
-            system: false,
+            outputs: 4,
+            system,
             device_uid: String::new(),
             device_name: device.to_owned(),
-            device_outputs: 2,
+            device_outputs: 4,
         };
         let device = |name: &str| -> DeviceEntry {
             serde_json::from_value(serde_json::json!({
@@ -884,41 +920,103 @@ mod tests {
             }))
             .unwrap()
         };
-        let mut c = choices();
-        c.report.audio_patches = vec![
-            patch("a", "Desk"),
-            patch("b", "desk two"),
-            patch("c", "Gone"),
-            patch("d", "Desk"),
-        ];
-        c.report.video_outputs = vec![QlabVideoOutput {
-            qlab_id: "v".to_owned(),
-            name: "v".to_owned(),
-            screen: "projector".to_owned(),
-            width: 1920,
-            height: 1080,
-        }];
-        c.patches = vec![None, None, None, Some("Other".to_owned())];
-        c.outputs = vec![None];
-        c.devices = vec![device("Desk"), device("Desk Two")];
-        c.displays = vec![
+        let report = QlabReport {
+            audio_patches: vec![
+                patch("a", "Desk", false),
+                patch("b", "DESK TWÖ", false),
+                patch("c", "Gone", false),
+                patch("d", "", true),
+            ],
+            video_outputs: vec![QlabVideoOutput {
+                qlab_id: "v".to_owned(),
+                name: "v".to_owned(),
+                screen: "projector".to_owned(),
+                width: 1920,
+                height: 1080,
+            }],
+            ..QlabReport::default()
+        };
+        let displays = vec![
             serde_json::from_value(serde_json::json!({
                 "id": "id-1", "name": "Projector", "width": 1920, "height": 1080
             }))
             .unwrap(),
         ];
-        c.match_patches();
-        c.match_outputs();
+        let devices = vec![device("Desk"), device("Desk Twö")];
+        let c = Choices::new(String::new(), report, devices, displays);
+        assert_eq!(c.outputs, [Some("id-1".to_owned())]);
+        let on = |name: &str| {
+            Some(PatchMapping {
+                device: name.to_owned(),
+                channels: vec![0, 1],
+                system: false,
+            })
+        };
+        let sent: Vec<_> = c.patch_choices().into_iter().map(|p| p.mapping).collect();
         assert_eq!(
-            c.patches,
+            sent,
             [
-                Some("Desk".to_owned()),
-                Some("Desk Two".to_owned()),
+                on("Desk"),
+                on("Desk Twö"),
                 None,
-                Some("Other".to_owned())
+                Some(PatchMapping::system_output(vec![0, 1, 2, 3]))
             ]
         );
-        assert_eq!(c.outputs, [Some("id-1".to_owned())]);
+    }
+
+    /// A file with as many cues as can be read, none of which openLab makes: the import asked for
+    /// fits the engine's frame limit whatever the rows say (a larger one costs the connection),
+    /// and says for each cue what its row does.
+    #[test]
+    fn a_large_files_import_fits_a_message_and_says_what_each_row_does() {
+        use openlab_core::protocol::{ClientMessage, MAX_CLIENT_FRAME_BYTES, RequestId};
+        let unsupported = (0..openlab_core::MAX_QLAB_CUES as u128)
+            .map(|n| QlabUnsupported {
+                qlab_id: uuid::Uuid::from_u128(n).to_string(),
+                number: String::new(),
+                name: String::new(),
+                qlab_type: "Light".to_owned(),
+                reason: QlabUnsupportedReason::CueType,
+            })
+            .collect();
+        let report = QlabReport {
+            unsupported,
+            ..QlabReport::default()
+        };
+        let mut c = Choices::new(String::new(), report, Vec::new(), Vec::new());
+        let mixed: Vec<_> = (0..c.cues.len())
+            .map(|i| match i % 3 {
+                0 => QlabCueAction::Placeholder,
+                _ => QlabCueAction::Delete,
+            })
+            .collect();
+        let uniform = |action| vec![action; mixed.len()];
+        for rows in [
+            uniform(QlabCueAction::Delete),
+            uniform(QlabCueAction::Placeholder),
+            mixed.clone(),
+        ] {
+            c.cues = rows;
+            let request = c.request();
+            let Request::ImportQlab {
+                cues, other_cues, ..
+            } = &request
+            else {
+                panic!("not an import");
+            };
+            let named: std::collections::HashMap<_, _> =
+                cues.iter().map(|c| (&c.qlab_id, c.action)).collect();
+            for (cue, action) in c.report.unsupported.iter().zip(&c.cues) {
+                let done = named.get(&cue.qlab_id).unwrap_or(other_cues);
+                assert_eq!(done, action, "{}", cue.qlab_id);
+            }
+            let message = ClientMessage::Request {
+                id: RequestId(1),
+                request,
+            };
+            let size = serde_json::to_vec(&message).unwrap().len();
+            assert!(size <= MAX_CLIENT_FRAME_BYTES, "{size} bytes");
+        }
     }
 
     /// The first page as the Mac's: every row Delete, the default is Delete All and the other

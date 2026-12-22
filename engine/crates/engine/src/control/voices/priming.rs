@@ -190,6 +190,20 @@ impl Voices {
         usable.then_some(prime.ready)
     }
 
+    /// Whether `cue`'s primed stream is open and filled, and [`Self::take_prime`] would take it.
+    pub fn prime_open(&self, cue: CueId, env: &Env<'_>) -> bool {
+        self.primes.get(&cue).is_some_and(|p| {
+            p.ready.stream.handle.is_primed()
+                && sig_of(env, cue).as_ref() == Some(&p.sig)
+                && p.ready.scale.local_rate() == rate_for(env, cue)
+        })
+    }
+
+    /// Lets go of `cue`'s primed stream.
+    pub fn drop_prime(&mut self, cue: CueId) {
+        self.primes.remove(&cue);
+    }
+
     /// Loads run `run` of `cue` from the top on its primed stream, if one is ready and still
     /// matches (as a start would take it): a Video cue's sound, loaded while its picture opens,
     /// keeps the prime a priming pass would otherwise let go once the cue runs. `false` (and
@@ -220,7 +234,9 @@ impl Voices {
 
     /// Keeps exactly `wanted` primed (in order, most urgent first, at most `max`): new ones are
     /// prepared, at most `burst` of them; ones no longer wanted or out of date are released.
-    /// Returns whether the burst limit left some unmade.
+    /// While a Video cue's file is probed again after a change, its prime stays if it is open (it
+    /// plays the file before, as its picture's prime shows it) and none is made. Returns whether
+    /// the burst limit left some unmade.
     pub fn prime(&mut self, wanted: &[CueId], max: usize, burst: usize, env: &mut Env<'_>) -> bool {
         let wanted: Vec<CueId> = wanted.iter().copied().take(max).collect();
         let mut made = 0;
@@ -228,6 +244,7 @@ impl Voices {
             wanted.contains(cue)
                 && sig_of(env, *cue).as_ref() == Some(&p.sig)
                 && p.ready.scale.local_rate() == rate_for(env, *cue)
+                && (p.ready.stream.handle.is_primed() || !movie_changing(env, *cue))
         });
         for cue in wanted {
             if self.primes.contains_key(&cue)
@@ -242,6 +259,9 @@ impl Voices {
             let Some(sig) = sig_of(env, cue) else {
                 continue;
             };
+            if movie_changing(env, cue) {
+                continue;
+            }
             if made >= burst {
                 return true;
             }
@@ -319,6 +339,7 @@ impl Voices {
             };
             if failed {
                 r.stream_failed = true;
+                fx.notices.extend(r.movie_lost());
                 fx.feedback.push(r.failure(BrokenReason::StreamFailed));
                 if let Some(m) = r.media.clone() {
                     fx.reprobe.push(m);
@@ -329,6 +350,12 @@ impl Voices {
         self.primes
             .retain(|_, p| p.ready.stream.handle.error().is_none());
     }
+}
+
+/// Whether `cue` is a Video cue whose file was found changed and is being probed again.
+fn movie_changing(env: &Env<'_>, cue: CueId) -> bool {
+    matches!(cue_of(env, cue).map(|c| &c.kind),
+        Some(CueKind::Video { media: Some(m), .. }) if env.media.picture_changing(m.as_str()))
 }
 
 /// How a stream of `table` glides along `line`, with its run's built-in `fades` as the mixer

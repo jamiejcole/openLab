@@ -391,6 +391,22 @@ pub(crate) fn reveal(path: &Path, folder: bool) -> std::io::Result<()> {
     command.spawn().map(drop)
 }
 
+/// Opens `file` in the app this computer has for it.
+pub(crate) fn open_in_its_app(file: &Path) -> std::io::Result<()> {
+    if !file.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = std::process::Command::new(program);
+    command.arg(file).spawn().map(drop)
+}
+
 /// A number box, its number at the right: `None` until typing ends with a number in `range`.
 fn number_box(
     ui: &mut Ui,
@@ -431,7 +447,7 @@ fn start_cues(
     let store = &doc.store;
     let title = |cue: Option<CueId>| {
         cue.and_then(|id| store.cue(id))
-            .map(|c| c.number.clone().unwrap_or_else(|| cues::title(store, c)))
+            .and_then(|c| c.number.clone())
             .unwrap_or_default()
     };
     let rows = [
@@ -500,24 +516,34 @@ fn start_cues(
             view.win.settings.start_waiting = None;
             match typed.trim() {
                 "" if on => out.push(make(false, None)),
-                "" => problem = Some(words::START_CUE_EMPTY),
+                "" => problem = Some(words::START_CUE_EMPTY.to_owned()),
                 typed => match cues::find(store, typed) {
                     Some(found) => out.push(make(true, Some(found))),
-                    None => problem = Some(strings::NO_SUCH_CUE),
+                    None => problem = Some(words::no_cue_with_number(typed)),
                 },
             }
         } else if waiting && !clicked && !focusing && !held {
             // The keys left the field with nothing given: the tick is not kept.
             view.win.settings.start_waiting = None;
-            problem = Some(words::START_CUE_EMPTY);
+            problem = Some(words::START_CUE_EMPTY.to_owned());
         }
         form.next(field_h, 0.0);
         if opening {
             form.note(ui, words::OPEN_CLOSE_NOTE, note_width, 4.0);
         }
+        // A ticked cue that is gone, or that its field has no number to show for.
+        let wrong = match cue {
+            Some(id) if on && store.cue(id).is_none() => words::START_CUE_GONE,
+            Some(_) if on && shown.is_empty() => words::START_CUE_UNNUMBERED,
+            _ => continue,
+        };
+        form.y -= 3.0;
+        let font = controls::font(controls::Size::Small);
+        let h = form.words(ui, 0.0, note_width, wrong, font, view.look.red);
+        form.next(h, 0.0);
     }
-    if let Some(problem) = problem {
-        view.win.settings.problem = Some(problem.to_owned());
+    if problem.is_some() {
+        view.win.settings.problem = problem;
     }
 }
 

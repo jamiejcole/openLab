@@ -16,6 +16,9 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
+#[path = "twins/controls.rs"]
+mod controls;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +27,7 @@ use eframe::egui::{self, Key, Modifiers, Role, Theme, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
-use openlab_app::ui::window::MENU_BAR;
+use openlab_app::ui::window::{MENU_BAR, MIN_SIZE};
 use serde_json::Value;
 
 fn main() {
@@ -41,6 +44,12 @@ fn main() {
     }
     std::fs::write(out.join("steps.log"), &run.log).unwrap();
     print!("{}", run.log);
+}
+
+/// The app's window for a size a scenario gives, which is of the Mac window's inside: here the menu
+/// bar is inside too, and no window is smaller than the system lets the operator make it.
+fn window_size(width: f32, height: f32) -> [f32; 2] {
+    vec2(width, height + MENU_BAR).max(MIN_SIZE).into()
 }
 
 struct Run<'a> {
@@ -60,17 +69,31 @@ impl<'a> Run<'a> {
             Some("light") => Theme::Light,
             _ => Theme::Dark,
         };
-        let size = [
+        let size = window_size(
             plan["window"]["width"].as_f64().unwrap_or(1200.0) as f32,
-            plan["window"]["height"].as_f64().unwrap_or(800.0) as f32 + MENU_BAR,
-        ];
+            plan["window"]["height"].as_f64().unwrap_or(800.0) as f32,
+        );
         let look = Look {
             size,
             theme,
             pictures: true,
             scale,
         };
-        let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = common::launch(dir.path());
+        if let Some(displays) = plan["displays"].as_str() {
+            launch
+                .arguments
+                .extend(["--virtual-displays".into(), displays.into()]);
+        }
+        // The computer's settings (which display each output route is on), as the Mac's runner
+        // gives them to the engine it starts.
+        if let Some(settings) = plan.get("settings") {
+            let file = dir.path().join("openLab/settings.json");
+            std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+            std::fs::write(file, settings.to_string()).unwrap();
+        }
+        let mut s = Screen::starting(launch, look, dir);
         let mut log = String::new();
         match plan["show"].as_str().unwrap_or("new") {
             "new" => {
@@ -140,6 +163,8 @@ impl<'a> Run<'a> {
                 "engine",
                 "find_missing_files",
                 "tile_menu",
+                "set_media",
+                "remove_stage",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -156,9 +181,10 @@ impl<'a> Run<'a> {
                 self.note(format!("advance {value}"));
             }
             "resize" => {
-                let w = value[0].as_f64().unwrap() as f32;
-                // The Mac's size is its window's inside; here the menu bar is inside too.
-                let h = value[1].as_f64().unwrap() as f32 + MENU_BAR;
+                let [w, h] = window_size(
+                    value[0].as_f64().unwrap() as f32,
+                    value[1].as_f64().unwrap() as f32,
+                );
                 self.s.h.set_size(vec2(w, h));
                 self.s.frame();
                 self.s.frame();
@@ -201,6 +227,19 @@ impl<'a> Run<'a> {
                 self.s.settle();
                 self.note(format!("type find {}", step["text"]));
             }
+            "type" if value == "load-time-field" => {
+                let field = (self.s.h)
+                    .query_by_role_and_label(Role::TextInput, strings::LOAD_BAR_FIELD)
+                    .map(|n| n.rect().center());
+                let Some(at) = field else {
+                    return self.skip(step, "the bar is not open");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.key_down(Modifiers::COMMAND, Key::A, false);
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("type load time {}", step["text"]));
+            }
             "engine" if value == "stop" => {
                 let launch = common::launch(self.s.dir.path());
                 if let Ok(info) = openlab_app::processes::read_info(&launch.info_path()) {
@@ -228,12 +267,11 @@ impl<'a> Run<'a> {
                     wav(&path, 1.0);
                 }
                 self.act(Action::FindMissing);
-                self.s
-                    .until("a missing file", |s| !s.shows(words::NOTHING_MISSING));
                 self.s.picks.borrow_mut().push_back(dir);
                 self.s.click(strings::MISSING_CHOOSE);
                 self.s.settle();
                 self.focus = "missing".into();
+                self.note(format!("find missing files in {folder}"));
             }
             "paste_properties" => {
                 let number = value.as_str().unwrap_or("");
@@ -247,6 +285,12 @@ impl<'a> Run<'a> {
                 match value.as_str() {
                     Some("plug") => self.s.plug(name, step["output"].as_bool() == Some(true)),
                     Some("unplug") => self.s.unplug(name),
+                    Some("play") => {
+                        let bytes = step["bytes"].as_array().cloned().unwrap_or_default();
+                        let byte = |b: &Value| b.as_u64().and_then(|b| u8::try_from(b).ok());
+                        let bytes: Vec<u8> = bytes.iter().filter_map(byte).collect();
+                        self.s.play(name, &bytes);
+                    }
                     _ => return self.skip(step, "MIDI step"),
                 }
                 self.s.advance(0.1);
@@ -275,7 +319,31 @@ impl<'a> Run<'a> {
             {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
+            "scroll" if value == "patch-editor-matrix" => {
+                // The caption over the row labels stays in place however far the boxes scroll.
+                let at = (self.s.drawn_words().into_iter())
+                    .find(|(w, ..)| w == openlab_app::strings::settings::ROUTING_CUE_OUTPUTS);
+                match at {
+                    Some((_, at, _)) => self.wheel(step, at + vec2(0.0, 30.0)),
+                    None => self.skip(step, "the routing is not shown"),
+                }
+            }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
+            "row_menu" => {
+                let number = value.as_str().unwrap_or("");
+                let rows = self.s.row_names().into_iter();
+                let Some(row) = { rows }.find(|r| r.starts_with(&format!("{number} \u{b7} ")))
+                else {
+                    return self.skip(step, "no such row");
+                };
+                self.s.key(Modifiers::NONE, Key::Escape);
+                self.s.right_click_at(self.s.row(&row).center());
+                let path = step["path"].as_array().cloned().unwrap_or_default();
+                let path: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+                self.s.choose_in_menu(&path);
+                self.note(format!("row menu {number} {}", step["path"]));
+            }
+            "set_media" => self.set_media(step, value.as_str().unwrap_or("")),
             "tile_menu" => {
                 let at = value.as_str().and_then(tile_at);
                 match at.and_then(|(row, column)| self.tile(row, column)) {
@@ -286,26 +354,19 @@ impl<'a> Run<'a> {
                     None => self.skip(step, "no such tile drawn"),
                 }
             }
-            "type" if value == "inspector-cart-rows" || value == "inspector-cart-columns" => {
-                let name = if value == "inspector-cart-rows" {
-                    strings::GRID_ROWS
-                } else {
-                    strings::GRID_COLUMNS
-                };
+            "type" if inspector_field(value.as_str()).is_some() => {
+                let name = inspector_field(value.as_str()).unwrap_or_default();
                 let at = (self.s.h)
                     .query_by_role_and_label(Role::TextInput, name)
                     .map(|n| n.rect().center());
                 let Some(at) = at else {
-                    return self.skip(step, "the Grid Size tab is not shown");
+                    return self.skip(step, "the field is not shown");
                 };
                 self.s.click_at(at, Modifiers::NONE);
-                self.s.key_down(Modifiers::COMMAND, Key::A, false);
-                self.s.type_text(step["text"].as_str().unwrap_or(""));
-                self.s.key(Modifiers::NONE, Key::Enter);
-                self.s.settle();
-                self.note(format!("type {name} {}", step["text"]));
+                self.typed(step);
             }
             _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
+            _ if self.control_step(step, &action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
     }
@@ -339,9 +400,14 @@ impl<'a> Run<'a> {
         let Some(bar) = bar else {
             return self.skip(step, "the board fits its tab: no scroll bar");
         };
+        self.wheel(step, pos2(main.center().x, bar.center().y));
+    }
+
+    /// The wheel turned by the step's `dx` and `dy` with the pointer at `at`.
+    fn wheel(&mut self, step: &Value, at: egui::Pos2) {
         let dx = step["dx"].as_f64().unwrap_or(0.0) as f32;
         let dy = step["dy"].as_f64().unwrap_or(0.0) as f32;
-        self.s.h.hover_at(pos2(main.center().x, bar.center().y));
+        self.s.h.hover_at(at);
         // A mouse wheel's step, then its end: no trackpad bounce past the board's ends.
         for (delta, phase) in [
             (vec2(dx, dy), egui::TouchPhase::Move),
@@ -678,11 +744,7 @@ impl<'a> Run<'a> {
                 if id != "time-loops-slice-count" {
                     self.s.click_at(at, Modifiers::NONE);
                 }
-                self.s.key(Modifiers::COMMAND, Key::A);
-                self.s.type_text(step["text"].as_str().unwrap_or(""));
-                self.s.key(Modifiers::NONE, Key::Enter);
-                self.s.settle();
-                self.note(format!("type {name} {}", step["text"]));
+                self.typed(step);
             }
             ("open_menu", "inspector-midi-patch") => {
                 let combo = self
@@ -857,6 +919,26 @@ impl<'a> Run<'a> {
                 .query_by_label(&strings::empty_tile(row, column))
                 .map(|n| n.rect()),
         }
+    }
+
+    /// A cue's file set as an edit; a file that is not there leaves the cue missing it.
+    fn set_media(&mut self, step: &Value, number: &str) {
+        let cue = (self.s.store().workspace().cues())
+            .find(|c| c.number.as_deref() == Some(number))
+            .map(|c| c.id);
+        let Some(id) = cue else {
+            return self.skip(step, "no such cue");
+        };
+        let file = step["file"].as_str().unwrap_or("");
+        let value = Some(openlab_core::MediaRef::new(file));
+        let property = openlab_core::CueProperty::Media { value };
+        self.s.edit(openlab_app::cues::set(id, property));
+        // Its probe answers as device time moves.
+        for _ in 0..5 {
+            self.s.advance(0.1);
+        }
+        self.s.until("the media looked at", media_looked_at);
+        self.note(format!("set_media {number}: {file}"));
     }
 
     fn click_first(&mut self, name: &str) -> bool {
@@ -1075,6 +1157,7 @@ impl<'a> Run<'a> {
     }
 
     fn key(&mut self, step: &Value, key: &str) {
+        let typed: Vec<char> = key.chars().collect();
         let key = match key {
             "space" | " " => Key::Space,
             "escape" => Key::Escape,
@@ -1099,6 +1182,19 @@ impl<'a> Run<'a> {
                 Some("control") => modifiers |= Modifiers::CTRL,
                 _ => {}
             }
+        }
+        // Close goes to the window in front, which here shares the workspace window's keys: its
+        // own close button does the same.
+        if key == Key::W
+            && modifiers == Modifiers::COMMAND
+            && let Some(which) = tool_shots::which(&self.s, &self.focus)
+        {
+            tool_shots::close(&mut self.s, which);
+            return self.note(format!("close {which:?}"));
+        }
+        // A keyboard sends the letter with the key, in one frame, for a field that is typed in.
+        if let (true, [c]) = (!modifiers.any(), typed.as_slice()) {
+            self.s.h.event(egui::Event::Text(c.to_string()));
         }
         self.s.key(modifiers, key);
         self.note(format!("key {key:?}"));
@@ -1301,12 +1397,56 @@ impl<'a> Run<'a> {
                 }
             }
             _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
+            "levels-gangs"
+            | "fade-gangs"
+            | "fade-rate"
+            | "fade-preview"
+            | "fade-geometry-preview"
+            | "fade-from-target"
+            | "fade-silent"
+            | "inspector-group-loop" => {
+                let name = match id {
+                    "fade-preview" | "fade-geometry-preview" => strings::PREVIEW,
+                    "fade-from-target" => strings::LEVEL_FROM_TARGET,
+                    "fade-silent" => strings::LEVEL_SILENT,
+                    "inspector-group-loop" => strings::PLAYLIST_LOOP,
+                    "levels-gangs" => strings::LEVEL_GANGS,
+                    "fade-gangs" => strings::LEVEL_FADE_GANGS,
+                    _ => strings::FADE_RATE,
+                };
+                if self.click_first(name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the control is not drawn");
+                }
+            }
+            "active-cue-pause" => {
+                // Named with its cue: the first active cue's, whichever of the two it reads now.
+                let at = [strings::PAUSE, strings::RESUME].iter().find_map(|name| {
+                    let named = format!("{name}: ");
+                    let of_cue = |n: &egui_kittest::Node<'_>| {
+                        (n.accesskit_node().label()).is_some_and(|l| l.starts_with(&named))
+                    };
+                    (self.s.h.query_all_by_role(Role::Button))
+                        .find(of_cue)
+                        .map(|n| n.rect().center())
+                });
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note("click the active cue's pause".into());
+                    }
+                    None => self.skip(step, "no active cue is drawn"),
+                }
+            }
             // A Windows-only step: the first thing drawn with this name.
             label if label.starts_with("label:") => {
                 let label = &label["label:".len()..];
                 self.click_first(label);
                 self.note(format!("click {label}"));
             }
+            _ if self.control_step(step, "click", id) => {}
             _ => self.skip(step, "no counterpart for this control"),
         }
     }
@@ -1321,7 +1461,12 @@ impl<'a> Run<'a> {
             }
             "workspace" => {
                 // The Settings command only brings the window to the front: Done closes it.
-                if self.focus == "settings" {
+                // The patch editor is drawn over the settings: its Done first.
+                if self.focus == "patch-editor" {
+                    self.click_first(words::DONE);
+                    self.s.settle();
+                }
+                if matches!(self.focus.as_str(), "settings" | "patch-editor") {
                     self.click_first(words::DONE);
                 }
                 // The Mac's other windows are windows of their own, out of the workspace
@@ -1433,6 +1578,14 @@ impl<'a> Run<'a> {
                 self.note("focus patch-editor (drawn over the settings)".into());
                 self.focus = "patch-editor".into();
             }
+            "stage-editor" | "route-editor" | "resize-stage" => {
+                self.s.settle();
+                if tool_shots::which(&self.s, what).is_none() {
+                    return self.skip(step, "that window is not open");
+                }
+                self.focus = what.into();
+                self.note(format!("focus {what}"));
+            }
             _ if self.status_step("focus", what) => {}
             _ => self.skip(step, "no such window here"),
         }
@@ -1485,6 +1638,25 @@ impl Run<'_> {
                 self.act(action);
                 self.focus = "cue-prompt".into();
             }
+            ("click", "missing-files-relink") => {
+                self.s.click(words::RELINK);
+                self.s.settle();
+            }
+            // The tick boxes of the table's rows, top to bottom.
+            ("click", id) if id.starts_with("missing-files-use-") => {
+                let row = id["missing-files-use-".len()..].parse::<usize>();
+                let table = tool_shots::frame(&self.s, tool_shots::MISSING);
+                let mut boxes: Vec<egui::Rect> = (self.s.h.query_all_by_role(Role::CheckBox))
+                    .map(|n| n.rect())
+                    .filter(|r| table.is_some_and(|t| t.contains_rect(*r)))
+                    .collect();
+                boxes.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                let Some(at) = row.ok().and_then(|n| boxes.get(n)) else {
+                    return false;
+                };
+                self.s.click_at(at.center(), Modifiers::NONE);
+                self.s.settle();
+            }
             ("click", "missing-file-choice-use") => {
                 self.s.click(words::FOUND_USE);
                 self.s.settle();
@@ -1523,6 +1695,11 @@ impl Run<'_> {
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.
             ("delete_list", name) => {
+                // The Mac's runner answers each one's sheet; here the last one's is still up.
+                if self.s.shows(strings::CANCEL) {
+                    self.s.click(strings::CANCEL);
+                    self.s.settle();
+                }
                 if !self.s.shows(strings::NEW_LIST) {
                     self.act(Action::ToggleSidebar);
                 }
@@ -1573,6 +1750,56 @@ impl Run<'_> {
     }
 }
 
+/// The inspector's field a `type` step names, as this app calls it.
+fn inspector_field(id: Option<&str>) -> Option<&'static str> {
+    Some(match id? {
+        "inspector-cart-rows" => strings::GRID_ROWS,
+        "inspector-cart-columns" => strings::GRID_COLUMNS,
+        "inspector-number" => "Number",
+        "inspector-name" => strings::NAME,
+        "inspector-target" => strings::TARGET,
+        "inspector-pre-wait" => "Pre-Wait",
+        "fade-rate-to" => strings::FADE_RATE_TO,
+        "inspector-duck-others-db" => strings::DUCK_LEVEL,
+        _ => return None,
+    })
+}
+
+/// One of the scenario's media files, its kind by its extension, as the Mac's runner makes it: a
+/// tone, or a movie at 25 fps or a still made by the stage host built with test support.
+fn make_media(path: &Path, spec: &Value) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let seconds = spec
+        .as_f64()
+        .or_else(|| spec["seconds"].as_f64())
+        .unwrap_or(5.0);
+    let codec = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "mov" => "h264",
+        "mp4" => "hevc",
+        "png" => "png",
+        "jpg" | "jpeg" => "jpeg",
+        "tif" | "tiff" => "tiff",
+        _ => return wav(path, seconds),
+    };
+    let host = common::stage_host().expect("openlab-stage built beside the test engine");
+    let mut tool = std::process::Command::new(host);
+    let sound = spec["sound"].as_str().map(|s| format!("+{s}"));
+    tool.arg("--make-test-media")
+        .arg(format!("{codec}{}", sound.unwrap_or_default()))
+        .arg(path);
+    if matches!(codec, "h264" | "hevc") {
+        let frames = (seconds * 25.0).round().max(1.0);
+        tool.args([format!("{frames:.0}"), "25".into()]);
+    }
+    let made = tool.output().unwrap();
+    assert!(
+        made.status.success(),
+        "{}: {}",
+        path.display(),
+        String::from_utf8_lossy(&made.stderr)
+    );
+}
+
 /// Copies a show (a test show's name, or a file beside the scenario) with its folder into the
 /// screen's folder, writes the scenario's media into it, and hands it to the app to open.
 fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
@@ -1587,10 +1814,8 @@ fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
     let into = s.dir.path().join("show");
     copy_dir(&folder, &into);
     if let Some(media) = plan["media"].as_object() {
-        for (path, seconds) in media {
-            if path.ends_with(".wav") {
-                wav(&into.join(path), seconds.as_f64().unwrap_or(5.0));
-            }
+        for (path, spec) in media {
+            make_media(&into.join(path), spec);
         }
     }
     let file = into.join(name);
@@ -1643,6 +1868,8 @@ mod tool_shots {
     use super::*;
     use openlab_app::ui::tool_window::{Tool, Which};
 
+    pub const MISSING: Which = Which::of(Tool::MissingFiles);
+
     thread_local! {
         /// The size each tool window was last asked to be, at least its own size.
         static SIZES: std::cell::RefCell<std::collections::HashMap<Which, egui::Vec2>> =
@@ -1680,7 +1907,7 @@ mod tool_shots {
                     let want = SIZES.with(|m| m.borrow().get(&which).copied());
                     // The inspector's window opens at a size made from the workspace window's,
                     // as the Mac's does: that size, not the room the workspace window leaves it.
-                    if want.is_none() {
+                    if want.is_none() && which.tool.spec().resizable {
                         let size = if which.tool == Tool::Inspector {
                             self.s.window().inspector.popped_size()
                         } else {
@@ -1772,6 +1999,11 @@ mod tool_shots {
         }
     }
 
+    /// The stage whose editor is in front.
+    fn stage(window: &openlab_app::ui::window::Window) -> Option<u128> {
+        window.settings.open_stages().last().map(|s| s.0.as_u128())
+    }
+
     /// The tool window a focus name stands for, if it is one.
     pub fn which(s: &Screen, focus: &str) -> Option<Which> {
         let window = s.h.state().windows().first().map(|_| s.window())?;
@@ -1780,20 +2012,29 @@ mod tool_shots {
             "preferences" => Which::of(Tool::Preferences),
             "timecode-status" => Which::of(Tool::TimecodeStatus),
             "status" => Which::of(Tool::Status),
+            "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
             "inspector-window" => Which::of(Tool::Inspector),
             "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
             "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
-            "stage-editor" => Which::part(Tool::StageEditor, window.settings.stage?.0.as_u128()),
+            "stage-editor" => Which::part(Tool::StageEditor, stage(window)?),
+            "resize-stage" => Which::part(Tool::ResizeStage, stage(window)?),
+            "route-editor" => Which::of(Tool::RouteEditor),
             _ => return None,
         })
     }
 
     /// The tool window's frame as drawn, egui's title bar included.
-    fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
+    pub fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
         let owner = owner(s, which.tool);
         let id = egui::Id::unique(("tool window", owner, which));
         s.h.ctx.memory(|m| m.area_rect(id))
+    }
+
+    pub fn shown(s: &Screen, which: Which) -> bool {
+        let id = egui::Id::unique(("tool window", owner(s, which.tool), which));
+        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        s.h.ctx.memory(|m| m.areas().is_visible(&layer))
     }
 
     /// Whose a tool window is: Preferences and the timecode windows are the app's, not a
@@ -1819,6 +2060,8 @@ mod tool_shots {
     /// Makes the workspace window large enough for a tool window `inside` big, then drags the
     /// tool window's corner until its inside is that size.
     pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
+        // The system stops a window at its least size.
+        let inside = inside.max(which.tool.spec().least);
         let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
         if ROOM.with(std::cell::Cell::get).is_none() {
             let was = s.h.ctx.content_rect().size();
@@ -1845,6 +2088,21 @@ mod tool_shots {
         Some(egui::vec2(at.width(), at.height() - title_bar(s)))
     }
 
+    /// Closes a tool window by its title bar's button.
+    pub fn close(s: &mut Screen, which: Which) {
+        let Some(at) = frame(s, which) else { return };
+        // egui's close button sits at the title bar's right, inside the window margin.
+        let style = s.h.ctx.global_style();
+        let margin = f32::from(style.spacing.window_margin.right);
+        let button = style.spacing.interact_size.y;
+        let x = egui::pos2(
+            at.right() - margin - button / 2.0,
+            at.top() + title_bar(s) / 2.0,
+        );
+        s.click_at(x, Modifiers::NONE);
+        s.settle();
+    }
+
     /// Closes the status, Preferences, About and list windows drawn over the workspace window,
     /// by their title bars' close buttons: the ones closed.
     pub fn close_all(s: &mut Screen) -> Vec<Tool> {
@@ -1859,31 +2117,16 @@ mod tool_shots {
             Tool::About,
             Tool::TimecodeStatus,
             Tool::TimecodeMonitor,
+            Tool::MissingFiles,
         ]
         .map(Which::of);
         for which in tools.into_iter().chain(lists) {
             let tool = which.tool;
-            let shown = |s: &Screen| {
-                let owner = owner(s, tool);
-                let id = egui::Id::unique(("tool window", owner, which));
-                let layer = egui::LayerId::new(egui::Order::Middle, id);
-                s.h.ctx.memory(|m| m.areas().is_visible(&layer))
-            };
-            if !shown(s) {
+            if !shown(s, which) {
                 continue;
             }
-            let Some(at) = frame(s, which) else { continue };
-            // egui's close button sits at the title bar's right, inside the window margin.
-            let style = s.h.ctx.global_style();
-            let margin = f32::from(style.spacing.window_margin.right);
-            let button = style.spacing.interact_size.y;
-            let x = egui::pos2(
-                at.right() - margin - button / 2.0,
-                at.top() + title_bar(s) / 2.0,
-            );
-            s.click_at(x, Modifiers::NONE);
-            s.settle();
-            if !shown(s) {
+            close(s, which);
+            if !shown(s, which) {
                 closed.push(tool);
             }
         }

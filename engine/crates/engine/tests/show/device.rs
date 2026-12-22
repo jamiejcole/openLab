@@ -720,6 +720,22 @@ impl DeviceShow {
         self.control.tick();
     }
 
+    /// One media-watch pass (manual mode), its findings handled in a tick. Whether the pass found
+    /// anything.
+    pub fn watch_pass(&mut self) -> bool {
+        self.pump_inbox();
+        self.control.tick();
+        let found = self.control.watch_pass();
+        let any = found.is_some();
+        if let Some(batch) = found {
+            let _ = (self.control).handle(Inbox::Watch(
+                openlab_engine::control::watch::WatchAnswer::Batch(batch),
+            ));
+        }
+        self.control.tick();
+        any
+    }
+
     /// Ticks, then waits until the device thread has answered every job (and the answers are
     /// handled), then ticks again so what they started (a reopen) goes out.
     pub fn settle_devices(&mut self) {

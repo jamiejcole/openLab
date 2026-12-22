@@ -6,6 +6,9 @@
 //! free to write, rename and delete it, as every other file openLab reads does. What is then
 //! read is checked as it is decoded, so a file changed under a playing cue breaks that cue.
 //!
+//! A movie keeps the file it was opened from (`again`): its later readers read that very file,
+//! whatever has taken its place at its path since, as its sound does.
+//!
 //! A file cut short under a movie being read reads as zeros up to the length its index says
 //! (`keep`): Media Foundation reads a movie well ahead of the frame it hands out, and a read
 //! cut short there fails the whole reader at once, seconds before the play position meets the
@@ -16,14 +19,17 @@
 
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::ErrorKind;
+use std::os::windows::fs::FileExt;
+use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{
-    E_FAIL, E_NOTIMPL, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION,
+    E_FAIL, E_NOTIMPL, HANDLE, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION,
     STG_E_INVALIDPOINTER,
 };
+use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
 use windows::Win32::System::Com::{
     ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC, STGM_READ,
     STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET,
@@ -34,7 +40,9 @@ use windows_core::implement;
 /// A file read as a stream: reads and seeks only.
 #[implement(IStream)]
 struct FileStream {
-    file: Mutex<File>,
+    file: Arc<File>,
+    /// Where the next read starts: the stream's own, as the file may be another stream's too.
+    at: Mutex<u64>,
     /// How long the stream is at least: the part of it the file no longer holds reads as zeros.
     keep: u64,
     zeroed: Zeroed,
@@ -63,16 +71,54 @@ impl Zeroed {
     }
 }
 
-/// The file at `path` as a stream for Media Foundation, at least `keep` bytes long (0: the
-/// file's own length); where it reads zeros is marked in `zeroed`.
-pub fn open(path: &str, keep: u64, zeroed: Zeroed) -> std::io::Result<IStream> {
-    let file = File::open(path)?;
-    Ok(FileStream {
-        file: Mutex::new(file),
+/// `file` as a stream for Media Foundation, at least `keep` bytes long (0: the file's own
+/// length); where it reads zeros is marked in `zeroed`.
+pub fn open(file: Arc<File>, keep: u64, zeroed: Zeroed) -> IStream {
+    FileStream {
+        file,
+        at: Mutex::new(0),
         keep,
         zeroed,
     }
-    .into())
+    .into()
+}
+
+/// The file `held`, opened from `path`, for another reader. Opened anew while the path still
+/// names it: Windows does one thing at a time with an open file, so a read that waits for a slow
+/// volume would hold up whoever asks the held one its length. With another file there by now,
+/// or none, `held` itself, unless that no longer answers (its network drive was away since).
+pub fn again(path: &str, held: &Arc<File>) -> Arc<File> {
+    match File::open(path) {
+        Ok(file) if same(&file, held) || held.metadata().is_err() => Arc::new(file),
+        _ => Arc::clone(held),
+    }
+}
+
+/// Whether two open files are one and the same; not when the volume tells nothing about them.
+fn same(a: &File, b: &File) -> bool {
+    let about = |file: &File| {
+        let mut about = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: a live file's handle, and a local the answer is written to during the call.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.ok()?;
+        Some(about)
+    };
+    (about(a).zip(about(b))).is_some_and(|(a, b)| told_the_same(&a, &b))
+}
+
+/// Whether what a volume tells of two open files is of one file: by its number, or by its length
+/// and times where the volume gives no number (all zeros, or all ones for one too long to tell).
+fn told_the_same(a: &BY_HANDLE_FILE_INFORMATION, b: &BY_HANDLE_FILE_INFORMATION) -> bool {
+    let number = |of: &BY_HANDLE_FILE_INFORMATION| {
+        Some((of.nFileIndexHigh, of.nFileIndexLow))
+            .filter(|n| ![(0, 0), (u32::MAX, u32::MAX)].contains(n))
+    };
+    let length = |of: &BY_HANDLE_FILE_INFORMATION| (of.nFileSizeHigh, of.nFileSizeLow);
+    a.dwVolumeSerialNumber == b.dwVolumeSerialNumber
+        && number(a) == number(b)
+        && (number(a).is_some()
+            || (length(a) == length(b)
+                && a.ftCreationTime == b.ftCreationTime
+                && a.ftLastWriteTime == b.ftLastWriteTime))
 }
 
 fn failed(e: &std::io::Error) -> HRESULT {
@@ -82,8 +128,8 @@ fn failed(e: &std::io::Error) -> HRESULT {
 }
 
 impl FileStream_Impl {
-    fn file(&self) -> std::sync::MutexGuard<'_, File> {
-        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    fn at(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.at.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -95,31 +141,27 @@ impl ISequentialStream_Impl for FileStream_Impl {
         // SAFETY: the stream's contract: `into` is `length` bytes the caller lets us write for
         // this call.
         let buffer = unsafe { std::slice::from_raw_parts_mut(into.cast::<u8>(), length as usize) };
-        let mut file = self.file();
+        let mut at = self.at();
         let mut done = 0;
         while let Some(rest) = buffer.get_mut(done..).filter(|rest| !rest.is_empty()) {
-            match file.read(rest) {
+            match self.file.seek_read(rest, *at) {
                 Ok(0) => break,
-                Ok(n) => done += n,
+                Ok(n) => {
+                    done += n;
+                    *at = at.saturating_add(n as u64);
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return failed(&e),
             }
         }
         // Past the file's end but short of `keep`: zeros, and the place moves on past them.
         if done < buffer.len() {
-            let at = match file.stream_position() {
-                Ok(at) => at,
-                Err(e) => return failed(&e),
-            };
-            let zeros = usize::try_from(self.keep.saturating_sub(at))
+            let zeros = usize::try_from(self.keep.saturating_sub(*at))
                 .unwrap_or(usize::MAX)
                 .min(buffer.len() - done);
             if zeros > 0 {
-                self.zeroed.mark(at);
-                let by = i64::try_from(zeros).unwrap_or(i64::MAX);
-                if let Err(e) = file.seek(SeekFrom::Current(by)) {
-                    return failed(&e);
-                }
+                self.zeroed.mark(*at);
+                *at = at.saturating_add(zeros as u64);
                 if let Some(rest) = buffer.get_mut(done..done + zeros) {
                     rest.fill(0);
                 }
@@ -140,18 +182,17 @@ impl ISequentialStream_Impl for FileStream_Impl {
 
 impl IStream_Impl for FileStream_Impl {
     fn Seek(&self, by: i64, origin: STREAM_SEEK, at: *mut u64) -> Result<()> {
-        let to = match origin {
-            STREAM_SEEK_SET => {
-                SeekFrom::Start(u64::try_from(by).map_err(|_| STG_E_INVALIDFUNCTION)?)
-            }
-            STREAM_SEEK_CUR => SeekFrom::Current(by),
-            STREAM_SEEK_END => SeekFrom::End(by),
+        let mut now = self.at();
+        let from = match origin {
+            STREAM_SEEK_SET => 0,
+            STREAM_SEEK_CUR => *now,
+            STREAM_SEEK_END => self.file.metadata().map_err(|e| failed(&e))?.len(),
             _ => return Err(STG_E_INVALIDFUNCTION.into()),
         };
-        let now = self.file().seek(to).map_err(|e| failed(&e))?;
+        *now = (from.checked_add_signed(by)).ok_or(STG_E_INVALIDFUNCTION)?;
         if !at.is_null() {
             // SAFETY: a place the caller gave for the new position.
-            unsafe { at.write(now) };
+            unsafe { at.write(*now) };
         }
         Ok(())
     }
@@ -184,7 +225,7 @@ impl IStream_Impl for FileStream_Impl {
         if stat.is_null() {
             return Err(STG_E_INVALIDPOINTER.into());
         }
-        let size = (self.file().metadata().map_err(|e| failed(&e))?.len()).max(self.keep);
+        let size = (self.file.metadata().map_err(|e| failed(&e))?.len()).max(self.keep);
         // SAFETY: a place the caller gave for the answer; no name is given, so there is nothing
         // for it to free.
         unsafe {
@@ -214,7 +255,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, (0..100u8).collect::<Vec<_>>()).unwrap();
-        let stream = open(path.to_str().unwrap(), 0, Zeroed::default()).unwrap();
+        let file = Arc::new(File::open(&path).unwrap());
+        let stream = open(file, 0, Zeroed::default());
         let mut buffer = [0u8; 10];
         let mut read = 0;
         // SAFETY: a live stream; the buffer, its length and the count are alive for each call.
@@ -241,6 +283,55 @@ mod tests {
         file.unwrap().set_len(50).unwrap();
     }
 
+    /// Another reader of a file gets it opened anew while its path names it, written over in its
+    /// place too; the file held once another took its place or it is gone.
+    #[test]
+    fn another_reader_gets_the_file_held_whatever_its_path_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, new) = (dir.path().join("file.bin"), dir.path().join("new.bin"));
+        std::fs::write(&path, "first").unwrap();
+        let held = Arc::new(File::open(&path).unwrap());
+        let read = || {
+            let file = again(path.to_str().unwrap(), &held);
+            let mut text = [0u8; 8];
+            let n = file.seek_read(&mut text, 0).unwrap();
+            let text = String::from_utf8(text[..n].to_vec()).unwrap();
+            (text, Arc::ptr_eq(&file, &held))
+        };
+        assert_eq!(read(), ("first".to_owned(), false));
+        std::fs::write(&path, "over").unwrap();
+        assert_eq!(read(), ("over".to_owned(), false));
+        std::fs::write(&new, "second").unwrap();
+        std::fs::rename(&new, &path).unwrap();
+        assert_eq!(read(), ("over".to_owned(), true));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read(), ("over".to_owned(), true));
+    }
+
+    /// A volume that numbers its files is believed whatever else it tells; one that does not
+    /// (all zeros or all ones) is asked the files' length and times.
+    #[test]
+    fn two_open_files_are_told_apart_by_number_or_by_length_and_times() {
+        let file = |number: u32, length, written| BY_HANDLE_FILE_INFORMATION {
+            nFileIndexHigh: number,
+            nFileIndexLow: number,
+            nFileSizeLow: length,
+            ftLastWriteTime: windows::Win32::Foundation::FILETIME {
+                dwLowDateTime: written,
+                dwHighDateTime: 0,
+            },
+            ..Default::default()
+        };
+        assert!(told_the_same(&file(7, 10, 1), &file(7, 20, 2)));
+        assert!(!told_the_same(&file(7, 10, 1), &file(8, 10, 1)));
+        for none in [0, u32::MAX] {
+            assert!(told_the_same(&file(none, 10, 1), &file(none, 10, 1)));
+            assert!(!told_the_same(&file(none, 10, 1), &file(none, 20, 1)));
+            assert!(!told_the_same(&file(none, 10, 1), &file(none, 10, 2)));
+            assert!(!told_the_same(&file(none, 10, 1), &file(7, 10, 1)));
+        }
+    }
+
     /// A file cut short under the stream reads as zeros up to the length it is kept at, which
     /// it tells as its size; past that a read comes up short, as at any file's end.
     #[test]
@@ -249,7 +340,8 @@ mod tests {
         let path = dir.path().join("file.bin");
         std::fs::write(&path, vec![7u8; 100]).unwrap();
         let zeroed = Zeroed::default();
-        let stream = open(path.to_str().unwrap(), 100, zeroed.clone()).unwrap();
+        let file = Arc::new(File::open(&path).unwrap());
+        let stream = open(file, 100, zeroed.clone());
         std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
@@ -292,8 +384,10 @@ mod tests {
         let path = dir.path().join("file.bin");
         std::fs::write(&path, vec![7u8; 100]).unwrap();
         let zeroed = Zeroed::default();
-        let stream = open(path.to_str().unwrap(), 100, zeroed.clone()).unwrap();
-        let other = open(path.to_str().unwrap(), 100, zeroed.clone()).unwrap();
+        // One file under both, each at its own place.
+        let file = Arc::new(File::open(&path).unwrap());
+        let stream = open(Arc::clone(&file), 100, zeroed.clone());
+        let other = open(file, 100, zeroed.clone());
         let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         writer.set_len(70).unwrap();
         let mut buffer = [1u8; 20];

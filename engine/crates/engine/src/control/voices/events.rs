@@ -266,6 +266,11 @@ impl Voices {
                 Some(cue),
             ));
         }
+        // Its movie broke it: told here, as nothing else says why (unless its picture failed
+        // first: the tick drops the notice then).
+        if errored && ran_out && !faulted && !r.stream_failed {
+            fx.notices.extend(r.movie_lost());
+        }
         if !current && !faulted {
             // The voice ended before the resume that re-keyed it applied, so the mixer ignored
             // the resume: report the end with the fresh run (M2-E (a)), after the resume.

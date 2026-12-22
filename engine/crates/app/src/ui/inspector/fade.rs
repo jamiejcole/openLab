@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A Fade cue's Curve tab: the shape, its strength, the scale levels move on and the duration on
-//! the left; the graphs of a level going up and of one going down on the right, with a lock
-//! between them that mirrors an edit of either onto the other.
+//! the left, with the live preview's button at the foot; the graphs of a level going up and of one
+//! going down on the right, with a lock between them that mirrors an edit of either onto the other.
 
-use eframe::egui::{self, Ui, vec2};
+use eframe::egui::{self, ScrollArea, Ui, vec2};
 use openlab_core::{
     AudioDomain, CURVE_PARAMETER_RANGE, Command, Cue, CueKind, CurveShape, CurveType, FadeCueCurve,
 };
 
-use super::{Chosen, change, pick, popup_width, short, tick, typed};
+use super::{Chosen, change, levels, pick, popup_width, short, tick, typed};
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::strings;
@@ -20,6 +20,8 @@ use crate::ui::theme::Look;
 use crate::ui::window::View;
 
 const SIDE: f32 = 170.0;
+/// The room between the column and the graphs.
+const GAP: f32 = 12.0;
 
 fn curve_of(cue: &Cue) -> Option<&FadeCueCurve> {
     match &cue.kind {
@@ -71,12 +73,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let column = egui::Layout::top_down(egui::Align::Min);
-        ui.allocate_ui_with_layout(vec2(SIDE, height), column, |ui| {
-            ui.set_width(SIDE);
-            ui.spacing_mut().item_spacing.y = 10.0;
-            ui.add_enabled_ui(free, |ui| side(ui, view, chosen, &now, height));
+        // The column scrolls when the tab is shorter than its controls, its bar in the gap beside it.
+        ui.allocate_ui_with_layout(vec2(SIDE + GAP, height), column, |ui| {
+            ui.set_min_width(SIDE + GAP);
+            ScrollArea::vertical()
+                .id_salt("curve side")
+                .auto_shrink(false)
+                .max_width(SIDE + GAP)
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.set_width(SIDE);
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    // Preview is the last of the column, and works in Show Mode.
+                    let above = height - Size::Small.height() - 10.0;
+                    ui.add_enabled_ui(free, |ui| side(ui, view, chosen, &now, above));
+                    levels::preview(ui, view, SIDE);
+                });
         });
-        ui.add_space(12.0);
         let room = ui.available_width();
         let gutter = 18.0;
         let width = ((room - gutter - 8.0) / 2.0).max(60.0);
@@ -250,7 +263,7 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
     // Reset and the stop tick at the foot of the column.
     let points = |c: &CurveShape| curve::has_points(c.kind) && !c.points.is_empty();
     let resets = curve::has_points(now.rising.kind);
-    let below = Size::Small.line()
+    let below = Size::Small.check()
         + if resets {
             Size::Small.height() + 10.0
         } else {
@@ -259,14 +272,11 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
     let used = ui.min_rect().bottom() - top;
     ui.add_space((height - used - below - 10.0).max(0.0));
     if resets
-        && ui
-            .add_enabled_ui(points(&now.rising) || points(&now.falling), |ui| {
-                ctl::Button::new(strings::CURVE_RESET)
-                    .size(Size::Small)
-                    .show(ui)
-            })
-            .inner
+        && ctl::Button::new(strings::CURVE_RESET)
+            .size(Size::Small)
+            .show(ui)
             .clicked()
+        && (points(&now.rising) || points(&now.falling))
     {
         edit_curve(view, chosen, None, |curve| {
             curve.rising.points.clear();

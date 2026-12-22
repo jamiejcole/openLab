@@ -1384,11 +1384,16 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         let command: Command = section == .routing ? .removeRoute(row.id) : .removeStage(row.id)
         // A route goes at once (QLab 5 asks nothing); a stage some cue is on asks first.
         let users = section == .outputs ? Self.cues(onStage: row.id, in: store.model) : []
+        // The engine keeps a stage while a cue on it is loaded or playing: said at once, not after the question.
+        if let model = store.model, let cue = users.first(where: holdsItsStage) {
+            let name = cue.number.flatMap { $0.isEmpty ? nil : $0 } ?? model.listName(cue)
+            return tell(String(format: loc("settings.video.inUse"), row.name, name))
+        }
         guard !users.isEmpty else {
             commit(row.id, after: typed) { [store] in await store.send(command: command) }
             return
         }
-        let alert = Self.removeStageAlert(stage: row.name, cues: users)
+        let alert = Self.removeStageAlert(stage: row.name, cues: Self.labels(of: users, in: store.model))
         commit(row.id, after: typed) { [weak self, store] in
             guard let self, await self.presentAlert(alert) == .alertSecondButtonReturn else {
                 return .success(OkBody(revision: nil, data: nil))
@@ -1407,15 +1412,27 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         }
     }
 
-    /// The cues of every list (groups' children too) whose stage is `stage`, as a sentence names
-    /// them (number and name), in list order.
-    static func cues(onStage stage: ModelID, in model: WorkspaceModel?) -> [String] {
+    /// The states in which the engine refuses to remove a cue's stage.
+    private func holdsItsStage(_ cue: Cue) -> Bool {
+        switch store.cueStates[cue.id]?.state ?? .idle {
+        case .loaded, .preWaiting, .running, .paused, .fading, .stopping: return true
+        case .idle, .postWaiting, .broken: return false
+        }
+    }
+
+    /// `cues` as a sentence names them (number and name).
+    static func labels(of cues: [Cue], in model: WorkspaceModel?) -> [String] {
+        cues.map { WarningRows.cueLabel($0, name: model?.listName($0) ?? "") }
+    }
+
+    /// The cues of every list (groups' children too) whose stage is `stage`, in list order.
+    static func cues(onStage stage: ModelID, in model: WorkspaceModel?) -> [Cue] {
         guard let model else { return [] }
-        var found: [String] = []
+        var found: [Cue] = []
         func walk(_ cues: [Cue]) {
             for cue in cues {
                 if cue.hasPicture, cue.raw["kind"]?["stage"]?.stringValue == stage.raw {
-                    found.append(WarningRows.cueLabel(cue, name: model.listName(cue)))
+                    found.append(cue)
                 }
                 walk(cue.children)
             }

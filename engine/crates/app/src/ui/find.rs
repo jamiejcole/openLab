@@ -136,7 +136,7 @@ pub fn step(
     }
 }
 
-/// Every cue of the list in the order Find walks them.
+/// Every cue of the list, in closed groups too, in the order Find walks them.
 pub fn order(cues: &[Cue]) -> Vec<CueId> {
     let mut out = Vec::new();
     fn walk(cues: &[Cue], out: &mut Vec<CueId>) {
@@ -208,6 +208,7 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
         if find.focus {
             find.focus = false;
             response.request_focus();
+            super::cue_list::select_all(ui.ctx(), response.id);
         }
         if response.changed() {
             find.current = None;

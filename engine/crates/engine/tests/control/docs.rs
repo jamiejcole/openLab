@@ -84,8 +84,12 @@ fn rig_tweak(
     c.stall_clock = time.clock();
     c.autosave_clock = time.clock();
     tweak(&mut c);
+    let mut s = show_with(ws, c);
+    // Shows near the size limit are written and probed here: under the sanitizers a wait takes
+    // 45 s and more, past the driver's own limit.
+    s.set_settle_timeout(std::time::Duration::from_secs(180));
     Rig {
-        s: show_with(ws, c),
+        s,
         env,
         clock,
         time,

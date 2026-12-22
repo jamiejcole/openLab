@@ -362,14 +362,13 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
             mismatchRow,
             line([labels[2], onStartPopup, lookbackField, lookbackUnit]),
             line([labels[3], onStopPopup, freewheelLabel, freewheelField, freewheelUnit]),
-            InspectorViewController.columnFiller(),
         ])
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = 10
         rows.setCustomSpacing(14, after: rows.arrangedSubviews[0])
-        rows.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 8, right: 12)
-        InspectorViewController.clipsAtTheBottom(rows)
+        InspectorViewController.fillsThePage(rows)
+        rows.edgeInsets.top = 12
         rows.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rows)
         NSLayoutConstraint.activate([

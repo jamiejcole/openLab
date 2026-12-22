@@ -10,7 +10,7 @@ use openlab_core::{Command, NetworkPatch, NetworkPatchId, NetworkPatchProperty, 
 use super::{Form, set};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::window::View;
 
 /// The page's measures: the gap between its parts, the list's inset and its rows' and
@@ -154,15 +154,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 };
                 let x = Rect::from_center_size(last.center(), vec2(DELETE, DELETE));
                 let mut cell = super::part(ui, x, ui.clip_rect());
-                if icons::button(
-                    &mut cell,
-                    Icon::Close,
-                    vec2(DELETE, DELETE),
-                    words::REMOVE,
-                    false,
-                )
-                .clicked()
-                {
+                if icons::remove(&mut cell, vec2(DELETE, DELETE), words::REMOVE).clicked() {
                     remove = Some(patch.id);
                 }
             }
@@ -170,20 +162,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             ui.allocate_rect(Rect::from_min_max(room.min, pos2(x, end)), Sense::hover());
         });
     if patches.is_empty() {
-        let at = Rect::from_min_size(
-            pos2(list.left() + LIST_INSET, list.top() + 56.0),
-            vec2(list.width() - 2.0 * LIST_INSET, Size::Regular.line()),
-        );
-        let mut cell = super::part(ui, at, list);
-        cell.vertical_centered(|ui| {
-            controls::label(
-                ui,
-                words::NETWORK_EMPTY,
-                controls::font(Size::Regular),
-                look.label_dim,
-                None,
-            );
-        });
+        super::empty_over(ui, look, list, 56.0, words::NETWORK_EMPTY);
     }
     if let Some((id, index)) = moved {
         set(view, Command::MoveNetworkPatch { id, index });
@@ -230,7 +209,9 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
         false,
         |ui| {
             for value in [NetworkProtocol::Udp, NetworkProtocol::Tcp] {
-                if ui.button(words::protocol(value)).clicked() {
+                if controls::menu_choice(ui, value == patch.protocol, words::protocol(value))
+                    .clicked()
+                {
                     protocol = value;
                 }
             }
@@ -267,7 +248,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
         false,
         |ui| {
             for (title, value) in &choices {
-                if ui.button(title).clicked() {
+                if controls::menu_choice(ui, *value == patch.interface, title).clicked() {
                     chosen = Some(value.clone());
                 }
             }

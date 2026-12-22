@@ -12,6 +12,9 @@ use crate::strings;
 /// The file type's extension, without the dot.
 pub const EXTENSION: &str = "openlab";
 
+/// The pictures a stage's mask can be.
+const STILL_IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "tif", "tiff"];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wanted {
     Workspace,
@@ -30,6 +33,12 @@ pub enum Wanted {
     Qlab,
     /// A folder.
     Folder,
+    /// A picture that does not move.
+    StillImage,
+    /// A PNG image to write, with its name.
+    Png {
+        name: String,
+    },
     /// A plain text file to write, with its name.
     Text {
         name: String,
@@ -103,6 +112,13 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
             .add_filter(strings::settings::FILES_QLAB, &["qlab5"])
             .pick_file(),
         Wanted::Folder => dialog.pick_folder(),
+        Wanted::StillImage => dialog
+            .add_filter(strings::FILES_IMAGES, &STILL_IMAGES)
+            .pick_file(),
+        Wanted::Png { name } => dialog
+            .add_filter(strings::FILES_IMAGES, &["png"])
+            .set_file_name(name)
+            .save_file(),
         Wanted::Text { name } => dialog
             .add_filter(strings::FILES_TEXT, &["txt"])
             .set_file_name(name)

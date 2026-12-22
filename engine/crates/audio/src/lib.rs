@@ -10,6 +10,7 @@ mod fade_shape;
 mod fuzzing;
 mod gain;
 mod input;
+mod kept_file;
 mod ltc;
 mod ltc_read;
 mod meter;
@@ -52,6 +53,7 @@ pub use input::{
     INPUT_SCRATCH_FRAMES, InputHost, InputMonitor, InputReporter, InputSample, InputTaps,
     MAX_CALLBACK_FRAMES, MAX_CORRECTION, MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
 };
+pub use kept_file::KeptFile;
 pub use ltc::{LTC_LEVEL, LtcSignal, LtcSpec, frame_word};
 pub use ltc_read::{LtcFrame, LtcReader, LtcTap};
 pub use meter::XrunNotifier;

@@ -4,12 +4,15 @@
 //! each plays, and its built-in fades, on the left as fields and on the right in a picture of
 //! its sound.
 
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+
 use eframe::egui::{self, Rect, RichText, Ui, vec2};
 use openlab_core::protocol::{
     MAX_WAVEFORM_BUCKETS, ProgressItem, Request, ResultData, TransportAction, WaveformData,
     WireProblem,
 };
-use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, PlayCount};
+use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, MediaRef, PlayCount};
 
 use super::{Chosen, Entry, change, entry, label, popup_width, tick_sized};
 use crate::slices::{self, Change, Seen};
@@ -29,6 +32,7 @@ const TIME_FIELD: f32 = 100.0;
 const COUNT_FIELD: f32 = 50.0;
 const CHOICE: f32 = 105.0;
 const NOTE_WIDTH: f32 = 170.0;
+const BATCH_NOTE_WIDTH: f32 = 360.0;
 const GAP: f32 = 12.0;
 /// The rows' spacing under the timeline, the button row's height, the timeline's least.
 const SPACING: f32 = 4.0;
@@ -42,6 +46,8 @@ const GLYPH: f32 = 15.0;
 #[derive(Default)]
 pub struct WaveState {
     cue: Option<CueId>,
+    /// The sound drawn: another file, length or track of the cue's starts the picture afresh.
+    sound: Option<Sound>,
     marks: Marks,
     peaks: Option<Box<WaveformData>>,
     /// The peaks asked for and not yet come: cue, stretch and width.
@@ -55,6 +61,25 @@ pub struct WaveState {
     /// The engine's last report of the cue's progress, and the position line it leaves drawn.
     heard: Option<ProgressItem>,
     shown: Option<f64>,
+}
+
+/// The sound a picture draws: its file and length, and which of a movie's tracks.
+#[derive(Clone, PartialEq)]
+struct Sound {
+    file: Option<MediaRef>,
+    length: Option<f64>,
+    track: Option<u32>,
+}
+
+/// The sound of the cue's file: `None` with no file or length, and for a movie without any.
+fn sound(store: &Store, cue: &Cue) -> Option<Sound> {
+    let media = store.durations.get(&cue.id)?;
+    let heard = matches!(cue.kind, CueKind::Audio { .. }) || !media.audio_tracks.is_empty();
+    heard.then(|| Sound {
+        file: cue.kind.media().cloned(),
+        length: media.file,
+        track: media.audio_track,
+    })
 }
 
 /// How near a reported position must be to a clicked one to be that click's.
@@ -116,11 +141,7 @@ fn commit(
 
 fn start(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
     let seen = seen(cue).ok_or(strings::BAD_TIME)?;
-    let at = if text.trim().is_empty() {
-        0.0
-    } else {
-        times::parse(text).ok_or(strings::BAD_TIME)?
-    };
+    let at = times::parse(text).ok_or(strings::BAD_TIME)?;
     let refusal = seen.start_refusal(at, file_length(store, cue));
     commit(store, cue, refusal.map_or(Ok(Change::Start(at)), Err))
 }
@@ -158,10 +179,28 @@ fn count(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'stat
     commit(store, cue, Ok(Change::PlayCount(n)))
 }
 
-/// While it loops the count stands at one, greyed, ready for when it plays a set number again.
-fn count_field_text(count: PlayCount) -> String {
+/// The number of times each cue last played, while its window is open: a show stores one number,
+/// so a cue set to loop for ever has lost it, and Play gives it back.
+#[derive(Default)]
+pub struct Counts(HashMap<CueId, NonZeroU32>);
+
+impl Counts {
+    fn see(&mut self, cue: &Cue) {
+        if let Some(PlayCount::Times(n)) = seen(cue).map(|s| s.last) {
+            self.0.insert(cue.id, n);
+        }
+    }
+
+    fn of(&self, cue: CueId) -> NonZeroU32 {
+        self.0.get(&cue).copied().unwrap_or(NonZeroU32::MIN)
+    }
+}
+
+/// While it loops the count stands at the cue's last, greyed, ready for when it plays that many
+/// times again.
+fn count_field_text(count: PlayCount, last: NonZeroU32) -> String {
     match count {
-        PlayCount::Endless => "1".to_owned(),
+        PlayCount::Endless => last.to_string(),
         n => waveform::count_text(n),
     }
 }
@@ -184,7 +223,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             ui.set_width(SIDE);
             ui.add_enabled_ui(free, |ui| {
                 left(ui, view, chosen, &now);
-                ui.horizontal(|ui| rate(ui, view, chosen));
             });
         });
         return;
@@ -269,78 +307,108 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
             );
         });
     }
-    let sliced = chosen
-        .iter()
-        .any(|c| seen(c).is_some_and(|s| !s.slices.is_empty()));
-    if sliced && !chosen.many() {
-        let look = view.look;
-        ui.scope(|ui| {
-            ui.set_max_width(NOTE_WIDTH);
-            ui.label(
-                RichText::new(strings::SLICES_NOTE)
-                    .font(ctl::font(Size::Small))
-                    .color(look.label_dim),
-            );
-        });
+    let sliced = |c: &Cue| seen(c).is_some_and(|s| !s.slices.is_empty());
+    // The one count is for cues with no slices: a sliced cue's are its slices' own.
+    let whole: Vec<&Cue> = chosen.iter().filter(|c| !sliced(c)).collect();
+    if whole.len() < chosen.iter().count() && !chosen.many() {
+        hold(ui, view, chosen, now);
+        note(ui, view, strings::SLICES_NOTE, NOTE_WIDTH);
     } else {
-        let endless = chosen.same(|c| seen(c).map(|s| s.last == PlayCount::Endless));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let on = endless == Some(Some(false));
-            if choice(ui, on, strings::PLAY_TIMES).clicked() && !on {
-                edit(
-                    view,
-                    chosen,
-                    Change::PlayCount(PlayCount::Times(std::num::NonZeroU32::MIN)),
-                );
-            }
-            ui.add_enabled_ui(endless != Some(Some(true)), |ui| {
-                entry(
-                    ui,
-                    view,
-                    chosen,
-                    strings::PLAY_TIMES,
-                    |c| {
-                        seen(c)
-                            .map(|s| count_field_text(s.last))
-                            .unwrap_or_default()
-                    },
-                    count,
-                    Entry::new(COUNT_FIELD).right(),
-                );
-            });
+        ui.add_enabled_ui(!whole.is_empty(), |ui| {
+            plays(ui, view, Chosen::new(&whole).unwrap_or(chosen));
         });
-        line(ui, Size::Regular.line(), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let on = endless == Some(Some(true));
-            if choice(ui, on, strings::PLAY_ENDLESS).clicked() && !on {
-                edit(view, chosen, Change::PlayCount(PlayCount::Endless));
-            }
-            let look = view.look;
-            let colour = if ui.is_enabled() {
-                look.label_dim
-            } else {
-                look.faint
-            };
-            let (rect, _) = ui.allocate_exact_size(
-                vec2(COUNT_FIELD, Size::Regular.line()),
-                egui::Sense::hover(),
-            );
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                strings::ENDLESS_MARK,
-                ctl::font(Size::Regular),
-                colour,
-            );
-        });
+        hold(ui, view, chosen, now);
+        if whole.len() < chosen.iter().count() {
+            note(ui, view, strings::SLICED_KEEP_COUNTS, BATCH_NOTE_WIDTH);
+        }
     }
+}
+
+/// A Video cue's tick that keeps the last frame up; an Audio cue has none.
+fn hold(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
     if now.hold.is_some() {
         let holds = |c: &Cue| seen(c).and_then(|s| s.hold) == Some(true);
         if let Some(on) = tick_sized(ui, chosen, strings::HOLD_AT_END, Size::Regular, holds) {
             edit(view, chosen, Change::Hold(on));
         }
     }
+}
+
+/// How often the media plays: a set number of times, or for ever.
+fn plays(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    for cue in chosen.iter() {
+        view.win.inspector.counts.see(cue);
+    }
+    let counts = &view.win.inspector.counts;
+    let texts: HashMap<CueId, String> = chosen
+        .iter()
+        .filter_map(|c| Some((c.id, count_field_text(seen(c)?.last, counts.of(c.id)))))
+        .collect();
+    let endless = chosen.same(|c| seen(c).map(|s| s.last == PlayCount::Endless));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let on = endless == Some(Some(false));
+        if choice(ui, on, strings::PLAY_TIMES).clicked() && !on {
+            let counts = &view.win.inspector.counts;
+            let commands = chosen.iter().filter_map(|cue| {
+                let endless = seen(cue).is_some_and(|s| s.last == PlayCount::Endless);
+                let play = Change::PlayCount(PlayCount::Times(counts.of(cue.id)));
+                endless
+                    .then(|| cues::change(cue, |kind| slices::apply(&play, kind)))
+                    .flatten()
+            });
+            if let Some(command) = cues::all(commands.collect()) {
+                view.out.push(Do::Edit(command, None));
+            }
+        }
+        ui.add_enabled_ui(endless != Some(Some(true)), |ui| {
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::PLAY_TIMES,
+                |c| texts.get(&c.id).cloned().unwrap_or_default(),
+                count,
+                Entry::new(COUNT_FIELD).right(),
+            );
+        });
+    });
+    line(ui, Size::Regular.line(), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let on = endless == Some(Some(true));
+        if choice(ui, on, strings::PLAY_ENDLESS).clicked() && !on {
+            edit(view, chosen, Change::PlayCount(PlayCount::Endless));
+        }
+        let look = view.look;
+        let colour = if ui.is_enabled() {
+            look.label_dim
+        } else {
+            look.faint
+        };
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(COUNT_FIELD, Size::Regular.line()),
+            egui::Sense::hover(),
+        );
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            strings::ENDLESS_MARK,
+            ctl::font(Size::Regular),
+            colour,
+        );
+    });
+}
+
+fn note(ui: &mut Ui, view: &View<'_>, words: &str, width: f32) {
+    let colour = view.look.label_dim;
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.label(
+            RichText::new(words)
+                .font(ctl::font(Size::Small))
+                .color(colour),
+        );
+    });
 }
 
 /// A row of controls `height` high, centred on its line: egui's own rows are at least the
@@ -502,8 +570,9 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
     let state = &mut view.win.inspector.wave;
     if response.lost_focus() {
         state.count = None;
-    } else if !response.has_focus() {
+    } else if !ui.memory(|m| m.has_focus(response.id)) {
         response.request_focus();
+        crate::ui::cue_list::select_all(ui.ctx(), response.id);
     }
 }
 
@@ -518,7 +587,7 @@ fn picture(
     let cue = chosen.first();
     let store = &view.doc.store;
     let file = file_length(store, cue);
-    let audio = matches!(cue.kind, CueKind::Audio { .. });
+    let sound = sound(store, cue);
     // Each report is taken once, as it comes: the last one is still in the store while a click
     // is on its way to the engine.
     let report = store.progress.get(&cue.id).copied();
@@ -529,6 +598,13 @@ fn picture(
         state.shown = follow_reports(&mut state.marks.insertion, &mut state.seeks, at);
     }
     let position = state.shown;
+    if sound != state.sound {
+        state.sound = sound;
+        state.peaks = None;
+        state.failed = false;
+        state.asked = None;
+    }
+    let sounds = state.sound.is_some();
     let id = egui::Id::unique(("waveform", cue.id.0));
     view.win.inspector.take_keys(id);
     let peaks = view.win.inspector.wave.peaks.take();
@@ -545,7 +621,7 @@ fn picture(
     };
     // The peaks for the stretch shown at this width.
     let state = &view.win.inspector.wave;
-    if audio
+    if sounds
         && !state.failed
         && state.asked.is_none()
         && view.bound
@@ -620,6 +696,7 @@ fn empty_words(store: &Store, cue: &Cue, failed: bool) -> &'static str {
 }
 
 fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) {
+    let sound = view.win.inspector.wave.sound.clone();
     view.out.push(Do::Ask(
         Request::Waveform {
             cue,
@@ -632,10 +709,10 @@ fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) 
                 return;
             };
             let state = &mut window.inspector.wave;
-            state.asked = None;
-            if state.cue != Some(cue) {
+            if state.cue != Some(cue) || state.sound != sound {
                 return;
             }
+            state.asked = None;
             match answer {
                 Ok(body) => {
                     if let Some(ResultData::Waveform(data)) = body.data {
@@ -755,11 +832,13 @@ fn glyph(ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> bool {
         let colour = if enabled {
             look.accent
         } else {
-            look.accent.gamma_multiply(0.35)
+            // Off, it is dim but can still be read, as the Mac's in each appearance.
+            look.accent
+                .gamma_multiply(if look.dark { 0.5 } else { 0.35 })
         };
         let side = GLYPH;
         icons::draw(
-            ui.painter(),
+            &ctl::crisp(ui),
             Rect::from_center_size(response.rect.center(), vec2(side, side)),
             icon,
             colour,
@@ -936,7 +1015,7 @@ fn apply(view: &mut View<'_>, chosen: Chosen<'_>, events: Vec<Event>) {
     for event in events {
         match event {
             Event::Change(change) => edit(view, chosen, change),
-            Event::Refused(why) => view.out.push(Do::Say(why.to_owned())),
+            Event::Refused(why) => view.out.push(Do::Refuse(why.to_owned())),
             Event::Marks(m) => view.win.inspector.wave.marks = m,
             Event::Count(which) => view.win.inspector.wave.count = Some(which),
             Event::Seek(_) => {}

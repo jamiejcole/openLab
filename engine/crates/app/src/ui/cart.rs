@@ -10,16 +10,16 @@
 
 use eframe::egui::{
     self, Color32, FontId, Id, PointerButton, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape,
-    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
 
 use super::actions::Action;
-use super::cue_list::{duration_shown, held_back, kind_icon, row_menu, state_detail, state_mark};
+use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
-use super::window::{Do, View};
+use super::window::{Do, SIDEWAYS_BAR, View};
 use crate::{cues, strings, times};
 
 /// The room round the grid and between its tiles.
@@ -37,14 +37,15 @@ pub fn tile_height(size: RowSize) -> f32 {
     }
 }
 
-/// The least height a cart's area keeps, as the Mac's: one whole row of its tiles, of medium ones
-/// where its tiles are large, so the least window still shows a row whole.
+/// The height a cart's area asks for at the least, as the Mac's: one whole row of its tiles, of
+/// medium ones where its tiles are large, and the sideways scroll bar under it, so the least
+/// window still shows a row whole.
 pub fn least_height(size: RowSize) -> f32 {
     let size = match size {
         RowSize::Large => RowSize::Medium,
         other => other,
     };
-    tile_height(size) + 2.0 * INSET
+    tile_height(size) + 2.0 * INSET + SIDEWAYS_BAR
 }
 
 pub fn tile_least_width(size: RowSize) -> f32 {
@@ -79,20 +80,28 @@ pub fn tile_width(grid: CartGrid, size: RowSize, room: f32) -> f32 {
         .max(tile_least_width(size))
 }
 
-/// A tile's place in a grid whose top left is `origin`, its tiles `width` wide.
-pub fn tile_rect(origin: Pos2, tile: CartPosition, width: f32, size: RowSize) -> Rect {
-    let height = tile_height(size);
-    let x = INSET + f32::from(tile.column.saturating_sub(1)) * (width + GAP);
-    let y = INSET + f32::from(tile.row.saturating_sub(1)) * (height + GAP);
-    Rect::from_min_size(origin + vec2(x, y), vec2(width, height))
+/// The tiles' height for a view `room` high: the size's, but a view too short for one row of them
+/// shrinks them, to the small size's at least, rather than cut the row.
+fn fitted_height(size: RowSize, room: f32) -> f32 {
+    tile_height(size)
+        .min(room - 2.0 * INSET)
+        .max(tile_height(RowSize::Small))
 }
 
-/// The whole grid's size with tiles `width` wide.
-fn grid_size(grid: CartGrid, size: RowSize, width: f32) -> egui::Vec2 {
+/// A tile's place in a grid whose top left is `origin`, each of its tiles `tile_size`.
+fn tile_rect(origin: Pos2, tile: CartPosition, tile_size: Vec2) -> Rect {
+    let step = tile_size + Vec2::splat(GAP);
+    let x = INSET + f32::from(tile.column.saturating_sub(1)) * step.x;
+    let y = INSET + f32::from(tile.row.saturating_sub(1)) * step.y;
+    Rect::from_min_size(origin + vec2(x, y), tile_size)
+}
+
+/// The whole grid's size with each of its tiles `tile_size`.
+fn grid_size(grid: CartGrid, tile_size: Vec2) -> Vec2 {
     let (rows, columns) = (f32::from(grid.rows), f32::from(grid.columns));
     vec2(
-        2.0 * INSET + columns * width + (columns - 1.0).max(0.0) * GAP,
-        2.0 * INSET + rows * tile_height(size) + (rows - 1.0).max(0.0) * GAP,
+        2.0 * INSET + columns * tile_size.x + (columns - 1.0).max(0.0) * GAP,
+        2.0 * INSET + rows * tile_size.y + (rows - 1.0).max(0.0) * GAP,
     )
 }
 
@@ -150,12 +159,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, grid: CartGrid) {
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let width = tile_width(grid, size, viewport.width());
-            let needed = grid_size(grid, size, width).max(viewport.size());
+            let tile_size = vec2(
+                tile_width(grid, size, viewport.width()),
+                fitted_height(size, viewport.height()),
+            );
+            let needed = grid_size(grid, tile_size).max(viewport.size());
             let (whole, _) = ui.allocate_exact_size(needed, Sense::hover());
             let seen = ui.clip_rect();
             for tile in grid.tiles() {
-                let rect = tile_rect(whole.min, tile, width, size);
+                let rect = tile_rect(whole.min, tile, tile_size);
                 if pointer.is_some_and(|p| rect.contains(p) && seen.contains(p)) {
                     view.win.tile_under = Some(tile);
                 }
@@ -227,7 +239,7 @@ fn draw_tile(
     } else {
         cue.color
     };
-    if let Some(tint) = theme::cue_colour(colour) {
+    if let Some(tint) = theme::cue_colour(colour, &look) {
         painter.rect_filled(body, 5.0, faded(tint, if selected { 0.6 } else { 0.45 }));
     }
     let (time, part) = duration_shown(view, &cue);
@@ -413,7 +425,7 @@ fn tile_press(
     if response.drag_started_by(PointerButton::Primary) && editable && !on_button {
         view.win.drag = Some(vec![cue.id]);
     }
-    response.context_menu(|ui| row_menu(ui, view, editable));
+    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
 }
 
 /// A press on an empty tile chooses it as where a paste or a new cue goes, and the cues are no
@@ -491,7 +503,7 @@ mod tests {
             columns: 15,
         };
         assert_eq!(tile_width(big, RowSize::Large, 800.0), 220.0);
-        let whole = grid_size(big, RowSize::Large, 220.0);
+        let whole = grid_size(big, vec2(220.0, tile_height(RowSize::Large)));
         assert_eq!(
             whole,
             vec2(
@@ -499,24 +511,9 @@ mod tests {
                 12.0 + 15.0 * 160.0 + 14.0 * 6.0
             )
         );
-        let a = tile_rect(
-            Pos2::ZERO,
-            CartPosition { row: 1, column: 1 },
-            width,
-            RowSize::Small,
-        );
-        let b = tile_rect(
-            Pos2::ZERO,
-            CartPosition { row: 1, column: 2 },
-            width,
-            RowSize::Small,
-        );
-        let c = tile_rect(
-            Pos2::ZERO,
-            CartPosition { row: 2, column: 1 },
-            width,
-            RowSize::Small,
-        );
+        let small = vec2(width, tile_height(RowSize::Small));
+        let at = |row, column| tile_rect(Pos2::ZERO, CartPosition { row, column }, small);
+        let (a, b, c) = (at(1, 1), at(1, 2), at(2, 1));
         assert!(!a.intersects(b) && !a.intersects(c));
         assert_eq!(b.left() - a.right(), GAP);
         assert_eq!(c.top() - a.bottom(), GAP);

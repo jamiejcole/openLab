@@ -178,7 +178,7 @@ final class ScenarioRunner {
 
     struct Scenario {
         /// A test show's name (`mac/TestShows`), or a path to a `.openlab` file (relative: to the
-        /// scenario file), opened where it is and never saved.
+        /// scenario file), whose copy is opened (`copyOfShow`).
         /// `"new"`: a new untitled workspace, as File > New makes it.
         var show: String
         /// `{"media/a.wav": 60}`: media of that many seconds written into the test show's copy first,
@@ -713,10 +713,19 @@ final class ScenarioRunner {
         do {
             try await start()
             for (i, step) in scenario.steps.enumerated() {
-                do { try await perform(step) } catch let f as Failure {
+                do {
+                    answerQuestions()
+                    try await perform(step)
+                    if let question {
+                        throw Failure("the app asked \"\(question)\": use delete_list or remove_stage to answer it")
+                    }
+                } catch let f as Failure {
                     throw Failure("step \(i + 1) (\(Self.describe(step))): \(f.description)")
                 }
             }
+            let broken = rig.store.cueStates.filter { $0.value.state == .broken }.keys
+                .compactMap { rig.store.model?.cue($0) }.map { $0.number ?? $0.name }.sorted()
+            note("broken cues at the end: \(broken.isEmpty ? "none" : broken.joined(separator: ", "))")
             note("done: \(shots) shot(s) in \(out.path)")
         } catch {
             note("FAILED: \(error)")
@@ -739,6 +748,20 @@ final class ScenarioRunner {
     }
 
     private func note(_ line: String) { log.append(line) }
+
+    /// The question a step's press raised with no step to answer it: it was cancelled.
+    private var question: String?
+
+    /// A question no step answers is cancelled and stops the run: nobody is there to press its buttons,
+    /// and waiting for one would last until the test's time limit.
+    private func answerQuestions() {
+        let cancel: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { [weak self] alert in
+            self?.question = alert.messageText
+            return .cancel
+        }
+        wc.sidebar.presentAlert = cancel
+        wc.existingSettingsWindow?.videoPane.presentAlert = cancel
+    }
 
     /// The launcher, once a step focused it.
     private var launcherWindow: LauncherWindowController?
@@ -786,7 +809,7 @@ final class ScenarioRunner {
                 else { throw Failure("the engine refused a new workspace") }
                 doc = made
             } else if let showPath {
-                doc = try await engine.open(path: showPath)
+                doc = try await engine.open(path: try copyOfShow(showPath, in: engine.folder))
             } else {
                 let media = scenario.media
                 doc = try await engine.open(scenario.show) { copy in
@@ -826,7 +849,44 @@ final class ScenarioRunner {
         note("opened \(scenario.show) in a \(Int(scenario.size.width))x\(Int(scenario.size.height)) window")
     }
 
-    /// The show's path to open in place, or nil for a test show; fails for a show that is not there.
+    /// A copy of the show file at `path` in a folder of its own under `folder`, with the files beside it
+    /// that it names (in the same places): the engine writes backups beside a show it opens. A file
+    /// that is missing stays missing.
+    private func copyOfShow(_ path: String, in folder: URL) throws -> String {
+        let show = URL(fileURLWithPath: path)
+        let (from, to) = (
+            show.deletingLastPathComponent(),
+            folder.appendingPathComponent("shows-\(UUID().uuidString)", isDirectory: true)
+        )
+        let data = try Data(contentsOf: show)
+        let files = FileManager.default
+        try files.createDirectory(at: to, withIntermediateDirectories: true)
+        let copy = to.appendingPathComponent(show.lastPathComponent)
+        try data.write(to: copy)
+        for name in Self.strings(in: try? JSONSerialization.jsonObject(with: data))
+        where !name.isEmpty && !name.hasPrefix("/") && !name.split(separator: "/").contains("..") {
+            let file = from.appendingPathComponent(name)
+            var isFolder: ObjCBool = false
+            guard files.fileExists(atPath: file.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
+            let place = to.appendingPathComponent(name)
+            guard !files.fileExists(atPath: place.path) else { continue }
+            try files.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: file, to: place)
+        }
+        return copy.path
+    }
+
+    /// Every text value in a parsed JSON value, once each.
+    private static func strings(in value: Any?) -> Set<String> {
+        switch value {
+        case let text as String: return [text]
+        case let list as [Any]: return list.reduce(into: []) { $0.formUnion(strings(in: $1)) }
+        case let map as [String: Any]: return map.values.reduce(into: []) { $0.formUnion(strings(in: $1)) }
+        default: return []
+        }
+    }
+
+    /// The show's path, or nil for a test show; fails for a show that is not there.
     private func showToOpen() throws -> String? {
         let shows = TestEngine.testShows
         if Self.isTestShow(scenario.show) {
@@ -1155,27 +1215,36 @@ final class ScenarioRunner {
             guard let at = pane.shown?.firstIndex(where: { $0.name == name }), let row = pane.shown?[at] else {
                 throw Failure("no stage named \"\(name)\" on the Video Outputs page")
             }
-            let users = VideoSettingsPane.cues(onStage: row.id, in: rig.store.model)
+            let users = VideoSettingsPane.labels(
+                of: VideoSettingsPane.cues(onStage: row.id, in: rig.store.model), in: rig.store.model)
             if answer == "show" && users.isEmpty {
                 // The app asks nothing for a stage no cue is on.
                 alertWindow = nil
                 note("remove_stage \(name): no confirmation (no cue is on it)")
-            } else if answer == "show" {
-                let alert = VideoSettingsPane.removeStageAlert(stage: name, cues: users)
-                alert.layout()
-                alertWindow = alert.window
-                note(
-                    "remove_stage \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]"
-                )
             } else {
-                alertWindow = nil
-                let kept = pane.presentAlert
-                pane.presentAlert = { _ in answer == "delete" ? .alertSecondButtonReturn : .alertFirstButtonReturn }
+                // The app's own button and question: a stage in use by a playing cue is refused, unasked.
                 guard at < pane.removeButtons.count else { throw Failure("the stage's remove button is not there") }
+                alertWindow = nil
+                var asked: NSAlert?
+                let kept = pane.presentAlert
+                pane.presentAlert = { alert in
+                    asked = alert
+                    return answer == "delete" ? .alertSecondButtonReturn : .alertFirstButtonReturn
+                }
                 pane.removeButtons[at].performClick(nil)
                 await pane.pending?.value
                 pane.presentAlert = kept
-                note("remove_stage \(name): \(answer) (\(users.count) cue(s) on it)")
+                guard let alert = asked else {
+                    note("remove_stage \(name): not asked: \"\(pane.messageLabel.stringValue)\"")
+                    break
+                }
+                if answer == "show" {
+                    alert.layout()
+                    alertWindow = alert.window
+                }
+                note(
+                    "remove_stage \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))] \(answer) (\(users.count) cue(s) on it)"
+                )
             }
         case .list(let name):
             let sidebar = wc.sidebar
@@ -1887,10 +1956,12 @@ final class ScenarioRunner {
         for e in events {
             if e.type == .leftMouseDown { groups.append([e]) } else { groups[groups.count - 1].append(e) }
         }
-        let hook = (window as? WorkspaceWindow)?.onPress
+        // What the window does with a press before a view gets it, in the order of its `sendEvent`.
+        let workspace = window as? WorkspaceWindow
         for group in groups {
             for e in group.dropFirst() { NSApp.postEvent(e, atStart: false) }
-            hook?(true)
+            workspace?.onPress?(true)
+            workspace?.onMouseDown?(group[0])
             target.mouseDown(with: group[0])
             var left = drainPosted()
             // A field that tracks the press itself (a Geometry number field) takes the moves as events.
@@ -1899,7 +1970,7 @@ final class ScenarioRunner {
                 _ = cell.trackMouse(with: group[0], in: control.bounds, of: control, untilMouseUp: true)
                 left = drainPosted()
             }
-            hook?(false)
+            workspace?.onPress?(false)
             for e in left {
                 if e.type == .leftMouseDragged { target.mouseDragged(with: e) } else { target.mouseUp(with: e) }
             }
@@ -2539,6 +2610,42 @@ final class ScenarioShotTests: XCTestCase {
         XCTAssertTrue(first.contains("(alarm: none)"), String(first))
         XCTAssertTrue(log.hasSuffix("done: 2 shot(s) in \(out.path)\n"), log)
         if let pid = runner.enginePid { XCTAssertEqual(kill(pid, 0), -1, "the engine ended") }
+    }
+
+    /// A show named by its path is opened as a copy, with the media it names: the engine's backups of it
+    /// go beside the copy, never beside the original.
+    func testAShowGivenByItsPathIsLeftAsItWasWithNothingBesideIt() async throws {
+        let folder = out.appendingPathComponent("original", isDirectory: true)
+        let source = try XCTUnwrap(TestEngine.testShows).appendingPathComponent("Demo")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: folder)
+        let before = try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
+        let show = folder.appendingPathComponent("Demo.openlab")
+        let bytes = try Data(contentsOf: show)
+        let runner = ScenarioRunner(
+            scenario: try scenario(
+                """
+                {"show": "original/Demo.openlab",
+                 "steps": [{"select": "2"}, {"type": "inspector-name", "text": "changed"}, {"advance": 60}, {"shot": "a"}]}
+                """), out: out)
+        try await runner.run()
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted(), before)
+        XCTAssertEqual(try Data(contentsOf: show), bytes)
+        // The copy has the media the original has: only the cue whose file is missing there, and the group it is
+        // in, are broken.
+        let log = try String(contentsOf: out.appendingPathComponent("steps.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("\nbroken cues at the end: 2, 2.3\n"), log)
+    }
+
+    /// A press that raises a question no step answers stops the run at once with the question's words.
+    func testAPressThatRaisesAnUnansweredQuestionStopsTheRun() async throws {
+        let text = try await failure(
+            of: """
+                {"show": "Video", "steps": [{"focus": "settings"}, {"tab": "video"},
+                 {"click": "settings-video-remove-1"}]}
+                """)
+        XCTAssertTrue(text.contains("the app asked"), text)
+        XCTAssertTrue(text.contains("Stage 1"), text)
     }
 
     /// A resize below a window's least size stops at it, as a drag of the window's corner does: the

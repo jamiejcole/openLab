@@ -310,7 +310,9 @@ fn editor(
                 ContinueMode::AutoContinue,
                 ContinueMode::AutoFollow,
             ] {
-                if ui.button(strings::continue_mode(value)).clicked() && value != now {
+                if controls::menu_choice(ui, value == now, strings::continue_mode(value)).clicked()
+                    && value != now
+                {
                     edits.push(CueProperty::ContinueMode { value });
                 }
             }
@@ -438,7 +440,7 @@ fn left_label(
     colour: Color32,
 ) {
     let line = (font.size * 1.19).ceil();
-    let width = controls::text_width(ui, text, Size::Small).ceil() + 2.0 * controls::LABEL_INSET;
+    let width = controls::text_width(ui, text, Size::Small).ceil();
     let top = form.y;
     form.y += (height - line) / 2.0;
     let mut cell = form.cell(ui, LABEL_RIGHT - width, width, line);
@@ -467,7 +469,9 @@ fn colour(ui: &mut Ui, now: CueColor) -> Option<CueColor> {
     let mut chosen = None;
     let (response, _) = controls::popup(ui, "", Some(SWATCH_WIDTH), Size::Small, false, |ui| {
         for value in CueColor::ALL {
-            if ui.button(strings::colour(value)).clicked() && value != now {
+            if controls::menu_choice(ui, value == now, strings::colour(value)).clicked()
+                && value != now
+            {
                 chosen = Some(value);
             }
         }
@@ -481,7 +485,7 @@ fn colour(ui: &mut Ui, now: CueColor) -> Option<CueColor> {
     let look = theme::Look::from(&*ui);
     let centre = pos2(response.rect.left() + 10.0, response.rect.center().y);
     let line = eframe::egui::Stroke::new(1.0, look.label_dim);
-    match theme::cue_colour(now) {
+    match theme::cue_colour(now, &look) {
         Some(fill) => ui.painter().circle(centre, 5.5, fill, line),
         None => ui.painter().circle_stroke(centre, 5.5, line),
     };

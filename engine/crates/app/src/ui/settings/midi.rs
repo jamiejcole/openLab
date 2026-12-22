@@ -158,9 +158,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 if missing {
                     let mark = Rect::from_center_size(
                         pos2(x_mark + MARK / 2.0, rect.center().y),
-                        vec2(14.0, 14.0),
+                        vec2(16.0, 16.0),
                     );
-                    icons::draw(ui.painter(), mark, Icon::Warning, look.red);
+                    let icon = Icon::Drawing("status-warning");
+                    icons::draw(ui.painter(), mark, icon, look.red);
                     let said = ui.interact(
                         mark,
                         ui.make_persistent_id(("midi missing", patch.id.0)),
@@ -176,15 +177,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     vec2(REMOVE, REMOVE),
                 );
                 let mut cell = super::part(ui, remove_rect, ui.clip_rect());
-                if icons::button(
-                    &mut cell,
-                    Icon::Close,
-                    vec2(REMOVE, REMOVE),
-                    words::REMOVE,
-                    false,
-                )
-                .clicked()
-                {
+                if icons::remove(&mut cell, vec2(REMOVE, REMOVE), words::REMOVE).clicked() {
                     remove = Some(patch.id);
                 }
             }
@@ -293,19 +286,19 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
     let name = words::row_field(words::COL_OUTPUT_DEVICE, at);
     let mut chosen = None;
     let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
-        if ui.button(words::MIDI_NO_DEVICE).clicked() {
+        if controls::menu_choice(ui, patch.device.is_none(), words::MIDI_NO_DEVICE).clicked() {
             chosen = Some(None);
         }
         for output in outputs.unwrap_or_default() {
-            if ui.button(output).clicked() && patch.device.as_ref() != Some(output) {
+            let on = patch.device.as_ref() == Some(output);
+            if controls::menu_choice(ui, on, output).clicked() && !on {
                 chosen = Some(Some(output.clone()));
             }
         }
         if let Some(kept) = missing {
-            ui.add_enabled(
-                false,
-                eframe::egui::Button::new(words::midi_not_connected(kept)),
-            );
+            ui.add_enabled_ui(false, |ui| {
+                controls::menu_choice(ui, true, words::midi_not_connected(kept))
+            });
         }
     });
     response.widget_info(|| {

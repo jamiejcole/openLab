@@ -13,6 +13,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     vec2,
 };
+use openlab_core::protocol::WireProblem;
 use openlab_core::{
     Command, Cue, CueKind, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH, MIN_FONT_SIZE,
     MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
@@ -245,10 +246,10 @@ fn small_label(ui: &mut Ui, look: &Look, text: &str) {
 
 fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle, free: bool) {
     let look = view.look;
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.set_min_height(Size::Regular.height());
-        ui.add_enabled_ui(free, |ui| {
+        let left = ui.add_enabled_ui(free, |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             font_button(ui, view, chosen);
             wells(ui, view, chosen, now);
@@ -287,7 +288,7 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle, fr
             );
             ctl::label(ui, &size, ctl::font(Size::Small), look.label_dim, None);
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             // The zoom is a view only: it works in Show Mode too.
             let now_zoom = match view.win.inspector.text_zoom {
@@ -343,41 +344,65 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle, fr
                 small_label(ui, &look, strings::LINE_SPACING);
             });
         });
+        egui::Rangef::new(
+            left.response.rect.right() + GAP,
+            right.response.rect.left() - GAP,
+        )
     });
+    let (bar, room) = (row.response.rect, row.inner);
+    font_note(ui, &look, &view.doc.store, chosen.first(), bar, room);
 }
 
 /// The picture's size: as wide as the width, or as its longest line drawn in the cue's font, as
-/// the stage host lays it out; as tall as its lines. Measured at a middling size and scaled, so a
-/// huge font is never drawn here to be measured.
+/// the stage host lays it out; as tall as its lines. None past what a stage plays. Measured at a
+/// middling size and scaled, so a huge font is never drawn here to be measured.
 pub(super) fn picture_size(
     painter: &egui::Painter,
     store: &Store,
     cue: &Cue,
 ) -> Option<(u32, u32)> {
-    let (w, h) = super::geometry::picture_size(store, cue)?;
-    let Some(style) = style(cue) else {
-        return Some((w, h));
-    };
-    if style.width.is_some() {
-        return Some((w, h));
-    }
     const MEASURE: f32 = 72.0;
-    let font = face(painter.ctx(), &style.font, MEASURE);
-    let widest = style
-        .text
-        .lines()
-        .map(|line| {
-            painter
-                .layout_no_wrap(line.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max);
-    #[allow(clippy::cast_possible_truncation)]
-    let scaled = f64::from(widest) * style.font_size / f64::from(MEASURE);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width = scaled.ceil().clamp(1.0, 16384.0) as u32;
-    Some((width, h))
+    let (mut w, h) = super::geometry::picture_size(store, cue)?;
+    if let Some(style) = style(cue).filter(|s| s.width.is_none()) {
+        let font = face(painter.ctx(), &style.font, MEASURE);
+        let widest = style
+            .text
+            .lines()
+            .map(|line| {
+                painter
+                    .layout_no_wrap(line.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max);
+        let scaled = f64::from(widest) * style.font_size / f64::from(MEASURE);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            w = scaled.ceil().clamp(1.0, f64::from(u32::MAX)) as u32;
+        }
+    }
+    openlab_core::video_probe::picture_size_plays(w, h).then_some((w, h))
+}
+
+/// The orange note in the bar's room between `left` and `right` when a font of the cue is not
+/// on this computer, as the stage host found: cut at its end, whole in its tip.
+fn font_note(ui: &mut Ui, look: &Look, store: &Store, cue: &Cue, row: Rect, x: egui::Rangef) {
+    let missing = store.problems(cue.id).iter().find_map(|p| match p {
+        WireProblem::MissingFont { font } => Some(font),
+        _ => None,
+    });
+    let Some(font) = missing.filter(|_| x.span() > 0.0) else {
+        return;
+    };
+    let said = strings::font_missing(font);
+    let line = Size::Small.line();
+    let at = Rect::from_x_y_ranges(
+        x,
+        egui::Rangef::new(row.center().y - line / 2.0, row.center().y + line / 2.0),
+    );
+    let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(at));
+    let small = ctl::font(Size::Small);
+    ctl::label(&mut cell, &said, small, look.orange, Some(x.span())).on_hover_text(&said);
 }
 
 /// The font button: the font's name and size, in a little window under it (the system has no

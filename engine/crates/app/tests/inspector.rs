@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::Screen;
+use common::{Screen, cue_id};
 use eframe::egui::{self, Key, Modifiers, Rect, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::slices;
@@ -150,6 +150,10 @@ fn a_groups_mode_is_chosen_and_undone() {
         shuffle: true,
     };
     assert_eq!(mode, shuffled);
+    // The picture beside the name is the mode's, as the row's is.
+    press(&mut s, Role::Tab, "Basics");
+    widget(&s, Role::Image, "Group, Playlist");
+    press(&mut s, Role::Tab, "Mode");
     undo(&mut s);
     assert!(!ticked(&s, Role::CheckBox, strings::PLAYLIST_SHUFFLE));
     undo(&mut s);
@@ -195,7 +199,7 @@ fn a_network_cues_message_is_typed_as_one_line_and_its_fade_chosen() {
 fn a_timecode_cues_times_are_typed_and_kept_at_another_rate() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Timecode", "Settings");
-    fill(&mut s, strings::TIMECODE_START, "0:59:00:10");
+    fill(&mut s, strings::TIMECODE_START, "0:59:00.10");
     fill(&mut s, strings::TIMECODE_END, "0:10:00:00");
     assert!(s.shows("The end cannot come before the start."));
     assert_eq!(field(&s, strings::TIMECODE_END), "2:00:00:00");
@@ -287,6 +291,64 @@ fn an_edit_with_several_cues_selected_is_made_to_each_and_undone_at_once() {
     );
 }
 
+/// The list has a cell per cue, the inspector one field for them all.
+#[test]
+fn an_editing_key_with_several_cues_selected_opens_the_inspectors_field_for_them_all() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    select(&mut s, &[0, 1]);
+    press(&mut s, Role::Tab, "Triggers");
+    for (key, typed) in [(Key::E, "7"), (Key::D, "9")] {
+        s.key(PLAIN, key);
+        assert!(s.window().editing.is_none(), "{key:?} opened a cell");
+        s.type_text(typed);
+        s.key(PLAIN, Key::Enter);
+    }
+    for at in [0, 1] {
+        assert_eq!(row(&s, at).pre_wait, 7.0);
+        assert_eq!(row(&s, at).kind, CueKind::Wait { duration: 9.0 });
+    }
+    assert_eq!(row(&s, 2).pre_wait, 0.0);
+    // The number, name and target are each cue's own: nothing opens. One cue has its cell.
+    s.key(PLAIN, Key::Q);
+    assert!(s.window().editing.is_none());
+    select(&mut s, &[2]);
+    s.key(PLAIN, Key::E);
+    assert!(s.window().editing.is_some());
+}
+
+/// What differs reads as mixed; what is off for them is empty.
+#[test]
+fn several_cues_waits_that_differ_read_mixed_and_a_target_none_shares_is_an_empty_box() {
+    let mut s = Screen::workspace();
+    for _ in 0..3 {
+        press(&mut s, Role::Button, "Wait");
+    }
+    // A Wait cue's post-wait is its length: one typed sets it.
+    select(&mut s, &[0]);
+    fill(&mut s, "Post-Wait", "4");
+    assert_eq!(row(&s, 0).kind, CueKind::Wait { duration: 4.0 });
+    select(&mut s, &[1]);
+    choose(&mut s, strings::CONTINUE, "Auto-follow");
+    select(&mut s, &[0, 1]);
+    // One that follows on has no post-wait of its own; the other's is still there to be typed.
+    let words = |s: &Screen, name: &str| -> Vec<String> {
+        let at = widget(s, Role::TextInput, name).expand(6.0);
+        let drawn = s.drawn_words().into_iter();
+        let inside = drawn.filter(|(_, p, _)| at.contains(*p));
+        inside.map(|(word, _, _)| word).collect()
+    };
+    assert_eq!(words(&s, "Post-Wait"), [strings::MIXED]);
+    fill(&mut s, "Post-Wait", "6");
+    assert_eq!(row(&s, 0).kind, CueKind::Wait { duration: 6.0 });
+
+    press(&mut s, Role::Button, "Fade");
+    select(&mut s, &[2, 3]);
+    let drawn = s.drawn_words();
+    assert!(!drawn.iter().any(|(w, _, _)| w == strings::TAKES_NO_TARGET));
+    assert_eq!(field(&s, strings::TARGET), "");
+}
+
 /// Two Audio cues of different files, both selected: their numbers and files are not one cue's,
 /// so the number is empty and the file box says they differ, with no button to clear or choose.
 #[test]
@@ -298,8 +360,20 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
     }
     s.drop_files(&files);
     s.until("their lengths", |s| s.store().durations.len() == 2);
+    // A cue with no name of its own has its file's in the box; left as it is, it stays unnamed.
+    let name = strings::field(openlab_app::cues::Field::Name);
+    select(&mut s, &[0]);
+    assert_eq!(field(&s, name), "one.wav");
+    let at = widget(&s, Role::TextInput, name).center();
+    s.click_at(at, PLAIN);
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(cue(&s).name, "");
     select(&mut s, &[0, 1]);
     assert_eq!(s.selected().len(), 2);
+    let at = widget(&s, Role::TextInput, name).expand(6.0);
+    let mut words = s.drawn_words().into_iter();
+    assert!(words.any(|(w, p, _)| w == strings::MIXED && at.contains(p)));
     assert_eq!(
         field(&s, strings::field(openlab_app::cues::Field::Number)),
         ""
@@ -311,6 +385,13 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
             "{name}"
         );
     }
+    // The I/O tab keeps its two in their place, off.
+    press(&mut s, Role::Tab, "I/O");
+    for name in [strings::CLEAR_TARGET, strings::REVEAL_FILE] {
+        let node = s.h.get_by_role_and_label(Role::Button, name);
+        assert!(node.accesskit_node().is_disabled(), "{name}");
+    }
+    press(&mut s, Role::Tab, "Basics");
     // One cue again has its number and its buttons.
     select(&mut s, &[0]);
     assert_ne!(
@@ -343,11 +424,10 @@ fn levels(s: &Screen) -> openlab_core::CueLevels {
     cue(s).kind.levels().cloned().expect("a cue with levels")
 }
 
-/// Types in a level's box.
+/// Types in a level's box: a double-click opens it with its level selected, so typing replaces it.
 fn type_level(s: &mut Screen, name: &str, text: &str) {
     let at = widget(s, Role::SpinButton, name).center();
     s.double_click_at(at);
-    s.key(CONTROL, Key::A);
     s.type_text(text);
     s.key(PLAIN, Key::Enter);
     s.settle();
@@ -442,7 +522,7 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     type_level(&mut s, "Output 1 level", "6");
     assert_eq!(levels(&s).outputs[0].db, -6.0);
     assert_eq!(level_box(&s, "Output 1 level"), "-6.0");
-    type_level(&mut s, "Channel 2 to output 1", "+3");
+    type_level(&mut s, "File channel 2 to output 1", "+3");
     assert!(
         levels(&s)
             .crosspoints
@@ -475,11 +555,66 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     assert_eq!(level_box(&s, "Output 2 level"), "0.0");
     assert_eq!(level_box(&s, "Output 1 level"), "-6.0");
 
+    // The patch's editor opens alone: the settings window stays closed.
+    press(&mut s, Role::Button, strings::LEVEL_EDIT_PATCH);
+    let patch = s.store().workspace().patches[0].name.clone();
+    assert!(s.shows(&strings::settings::patch_editor_title(&patch)));
+    assert!(!s.window().settings_open);
+    s.click(strings::settings::DONE);
+    s.settle();
     press(&mut s, Role::Button, "Set All Silent");
     assert_eq!(level_box(&s, "Main level"), "-inf");
     press(&mut s, Role::Button, "Set Default Levels");
-    assert_eq!(level_box(&s, "Channel 2 to output 2"), "0.0");
-    assert_eq!(level_box(&s, "Channel 2 to output 1"), "");
+    assert_eq!(level_box(&s, "File channel 2 to output 2"), "0.0");
+    assert_eq!(level_box(&s, "File channel 2 to output 1"), "");
+}
+
+/// The operator's typing: a double-click, the level, Return. The engine has the level typed, not
+/// the old one with it after.
+#[test]
+fn a_level_typed_after_a_double_click_replaces_the_old_one() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Levels");
+    type_level(&mut s, "Main level", "-12");
+    assert_eq!(levels(&s).master_db, -12.0);
+    type_level(&mut s, "Main level", "-6");
+    assert_eq!(levels(&s).master_db, -6.0);
+    // Words are silence, as in the macOS app.
+    type_level(&mut s, "Main level", "loud");
+    assert_eq!(levels(&s).master_db, openlab_core::SILENCE_DB);
+
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Tab, "Levels");
+    for (text, db) in [("-20", -20.0), ("-12", -12.0)] {
+        type_level(&mut s, "Main level", text);
+        match &cue(&s).kind {
+            CueKind::Fade { levels, .. } => assert_eq!(levels.master_db, Some(db)),
+            _ => panic!("not a fade"),
+        }
+    }
+}
+
+/// Tab and Shift-Tab go to a field with its text selected, so typing replaces it.
+#[test]
+fn tab_goes_to_the_next_field_with_its_text_to_type_over() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Wait", "Basics");
+    fill(&mut s, strings::PRE_WAIT, "1");
+    fill(&mut s, strings::DURATION, "5");
+    let at = widget(&s, Role::TextInput, strings::PRE_WAIT).center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("2");
+    s.key(PLAIN, Key::Tab);
+    s.type_text("3");
+    s.key(Modifiers::SHIFT, Key::Tab);
+    s.type_text("4");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(field(&s, strings::DURATION), "00:03.000");
+    assert_eq!(cue(&s).pre_wait, 4.0);
 }
 
 #[test]
@@ -513,16 +648,93 @@ fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
     assert_eq!(level_box(&s, "Main level"), "");
     press(&mut s, Role::Button, strings::LEVEL_FROM_TARGET);
     assert_eq!(fade(&s).master_db, Some(-10.0));
-    assert_eq!(level_box(&s, "Channel 1 to output 1"), "0.0");
+    assert_eq!(level_box(&s, "File channel 1 to output 1"), "0.0");
     // One click, and no second: the Fade leaves that level alone.
-    let at = widget(&s, Role::SpinButton, "Channel 1 to output 1").center();
+    let at = widget(&s, Role::SpinButton, "File channel 1 to output 1").center();
     s.click_at(at, PLAIN);
     s.until("the click to count", |s| fade(s).crosspoints.len() == 1);
-    assert_eq!(level_box(&s, "Channel 1 to output 1"), "");
+    assert_eq!(level_box(&s, "File channel 1 to output 1"), "");
     undo(&mut s);
     assert_eq!(fade(&s).crosspoints.len(), 2);
     undo(&mut s);
     assert_eq!(fade(&s).master_db, None);
+}
+
+/// A Fade's Preview button switches the live preview; it never runs the Fade, which a show would hear.
+#[test]
+fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    let fade = cue(&s).id;
+    press(&mut s, Role::Tab, "Levels");
+    press(&mut s, Role::Button, strings::LEVEL_FROM_TARGET);
+    for (tab, on) in [("Levels", true), ("Curve", false), ("Audio FX", true)] {
+        press(&mut s, Role::Tab, tab);
+        press(&mut s, Role::Button, strings::PREVIEW);
+        s.settle();
+        s.advance(0.2);
+        assert_eq!(s.store().state(fade).state, WireCueState::Idle, "{tab}");
+        assert_eq!(s.store().document.live_fade_preview, on, "{tab}");
+    }
+    s.menu(strings::menu::TOOLS, strings::menu::LIVE_FADE_PREVIEW);
+    assert!(!s.store().document.live_fade_preview);
+}
+
+/// With the inspector dragged to its least, the Curve tab's left column scrolls to its last control,
+/// the Preview button.
+#[test]
+fn a_fades_curve_column_scrolls_to_preview_in_the_least_inspector() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, "Curve shape", "Custom");
+    let top = widget(&s, Role::Tab, "Curve").top();
+    // With room for the whole column, its foot is the graphs'.
+    let graph = s.h.get_by_label(strings::CURVE_RISING).rect();
+    let preview = widget(&s, Role::Button, strings::PREVIEW);
+    assert!(
+        (preview.bottom() - graph.bottom()).abs() < 0.1,
+        "{preview:?} beside {graph:?}"
+    );
+    let x = s.h.ctx.content_rect().center().x;
+    // The divider is just over the strip of tabs.
+    let edge = s.h.ctx.content_rect().height() - 36.0 - openlab_app::ui::window::INSPECTOR_HEIGHT;
+    assert!(edge < top);
+    s.drag(egui::pos2(x, edge), egui::pos2(x, edge + 300.0));
+    let foot = s.h.ctx.content_rect().height() - 36.0;
+    let button = |s: &Screen| widget(s, Role::Button, strings::PREVIEW);
+    assert!(
+        button(&s).bottom() > foot,
+        "{:?} is past {foot}",
+        button(&s)
+    );
+    let over = widget(&s, Role::ComboBox, "Curve shape").center();
+    s.h.event(egui::Event::PointerMoved(over));
+    // The wheel lifted, as a trackpad's: the column takes clicks again once it is still.
+    for (dy, phase) in [
+        (-200.0, egui::TouchPhase::Move),
+        (0.0, egui::TouchPhase::End),
+    ] {
+        s.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: PLAIN,
+        });
+        for _ in 0..20 {
+            s.frame();
+        }
+    }
+    assert!(
+        button(&s).bottom() <= foot,
+        "{:?} is past {foot}",
+        button(&s)
+    );
+    s.click_at(button(&s).center(), PLAIN);
+    s.settle();
+    assert!(s.store().document.live_fade_preview);
 }
 
 fn fade_curve(s: &Screen) -> openlab_core::FadeCueCurve {
@@ -573,6 +785,131 @@ fn timing(s: &Screen) -> slices::Seen {
     slices::seen(&cue(s).kind).expect("a cue with timing")
 }
 
+/// Why a typed value was refused stands at the inspector's foot until it no longer applies: the
+/// next edit, or another cue chosen.
+#[test]
+fn a_refusal_goes_with_the_next_edit_or_another_cue() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    fill(&mut s, strings::PLAY_TIMES, "0");
+    let line = s.at(strings::BAD_COUNT);
+    let field = widget(&s, Role::TextInput, strings::PLAY_TIMES);
+    assert!(line.top() > field.bottom(), "{line:?} under the tab");
+    fill(&mut s, strings::PLAY_TIMES, "2");
+    assert!(!s.shows(strings::BAD_COUNT), "a count that is taken");
+    fill(&mut s, strings::PLAY_TIMES, "0");
+    assert!(s.shows(strings::BAD_COUNT));
+    press(&mut s, Role::Button, "Wait");
+    s.settle();
+    assert!(!s.shows(strings::BAD_COUNT), "another cue");
+}
+
+/// Set to loop for ever and back to playing a number of times, a cue has the count it had: on its
+/// own, and each its own with several selected.
+#[test]
+fn a_cue_keeps_its_play_count_through_an_infinite_loop() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    fill(&mut s, strings::PLAY_TIMES, "3");
+    let times = |n: u32| openlab_core::PlayCount::Times(n.try_into().unwrap());
+    let last = |s: &Screen, at: usize| slices::seen(&row(s, at).kind).unwrap().last;
+    assert_eq!(last(&s, 0), times(3));
+    press(&mut s, Role::RadioButton, strings::PLAY_ENDLESS);
+    assert_eq!(last(&s, 0), openlab_core::PlayCount::Endless);
+    assert_eq!(
+        field(&s, strings::PLAY_TIMES),
+        "3",
+        "kept, greyed, for later"
+    );
+    press(&mut s, Role::RadioButton, strings::PLAY_TIMES);
+    assert_eq!(last(&s, 0), times(3));
+
+    // A copy with another count: looped together and played again, each has its own.
+    s.copy();
+    s.paste();
+    s.until("the copy", |s| s.row_names().len() == 2);
+    select(&mut s, &[1]);
+    fill(&mut s, strings::PLAY_TIMES, "2");
+    select(&mut s, &[0, 1]);
+    press(&mut s, Role::RadioButton, strings::PLAY_ENDLESS);
+    assert_eq!(last(&s, 1), openlab_core::PlayCount::Endless);
+    press(&mut s, Role::RadioButton, strings::PLAY_TIMES);
+    assert_eq!((last(&s, 0), last(&s, 1)), (times(3), times(2)));
+}
+
+/// How many columns of a waveform are drawn inside `wave`: upright lines of any height.
+fn wave_columns(s: &Screen, wave: Rect) -> usize {
+    fn walk(shape: &eframe::egui::Shape, wave: Rect) -> usize {
+        match shape {
+            eframe::egui::Shape::Vec(all) => all.iter().map(|s| walk(s, wave)).sum(),
+            eframe::egui::Shape::LineSegment { points: [a, b], .. } => {
+                let inside = wave.shrink(8.0).contains(*a) && wave.shrink(8.0).contains(*b);
+                usize::from(a.x == b.x && inside)
+            }
+            _ => 0,
+        }
+    }
+    let shapes = &s.h.output().shapes;
+    shapes.iter().map(|c| walk(&c.shape, wave)).sum()
+}
+
+/// A Video cue whose movie has sound shows that sound's waveform, as an Audio cue does.
+#[test]
+fn a_video_cue_with_sound_shows_its_waveform() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("talk.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264+pcm:2:48000", 50, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    s.drop_files(&[movie]);
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let wave = widget(&s, Role::Image, "Waveform");
+    s.until("the sound's waveform", |s| wave_columns(s, wave) > 200);
+}
+
+/// Two Video cues' I/O tab: the picture and sound formats they share are said, those that differ
+/// are mixed.
+#[test]
+fn several_video_cues_say_the_formats_they_share() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movies = [("a.mov", 50), ("b.mov", 25)].map(|(name, fps)| {
+        let movie = s.dir.path().join(name);
+        common::make_movie(&host, &movie, "h264+pcm:2:48000", 2 * fps, fps).map(|_| movie)
+    });
+    let [Ok(first), Ok(second)] = movies else {
+        return common::skip(&format!("no test movies here: {movies:?}"));
+    };
+    s.drop_files(&[first, second]);
+    s.until("both files read", |s| {
+        let read = &s.store().durations;
+        read.len() == 2 && read.values().all(|d| d.picture.is_some())
+    });
+    select(&mut s, &[0, 1]);
+    press(&mut s, Role::Tab, "I/O");
+    let beside = |s: &Screen, title: &str| {
+        let words = s.drawn_words();
+        let at = words.iter().find(|(w, ..)| w == title).map(|w| w.1);
+        let at = at.unwrap_or_else(|| panic!("no {title} in {words:?}"));
+        let on_row = |p: egui::Pos2| (p.y - at.y).abs() < 6.0 && p.x > at.x;
+        let mut row = words.iter().filter(|(w, p, _)| w != title && on_row(*p));
+        row.next().map(|(w, ..)| w.clone())
+    };
+    let sound = beside(&s, strings::SOUND_FORMAT);
+    assert_eq!(sound.as_deref(), Some("PCM, 2 channels, 48 kHz"));
+    let picture = beside(&s, strings::VIDEO_FORMAT);
+    assert_eq!(picture.as_deref(), Some(strings::MIXED));
+}
+
 #[test]
 fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() {
     let mut s = Screen::workspace();
@@ -600,7 +937,10 @@ fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() 
     // A double-click on a slice's count, under it along the foot of the picture, opens its
     // count to type there.
     s.double_click_at(egui::pos2(x(0.75), wave.bottom() - 8.0));
-    fill(&mut s, "Slice count", "3");
+    s.settle();
+    s.type_text("3");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
     let three = openlab_core::PlayCount::Times(3.try_into().unwrap());
     assert_eq!(timing(&s).slices[0].play_count, three);
 
@@ -741,7 +1081,9 @@ fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     // The picture dragged on its stage moves it, in one step.
     let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
     let from = stage.center();
-    s.drag(from, from + egui::vec2(stage.width() / 4.0, 0.0));
+    // The stage takes four fifths of the preview's height or width.
+    let pixel = (stage.width() / 1920.0).min(stage.height() / 1080.0) * 0.8;
+    s.drag(from, from + egui::vec2(480.0 * pixel, 0.0));
     let moved = picture(&s).translation;
     assert!(
         (moved.x - 480.0).abs() < 4.0 && moved.y.abs() < 4.0,
@@ -753,23 +1095,62 @@ fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     assert_eq!(field(&s, "Angle about Z"), "0");
 }
 
-/// The words drawn in the last frame, each with where it was drawn and its height.
-fn drawn_words(s: &Screen) -> Vec<(String, egui::Pos2, f32)> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2, f32)>) {
-        match shape {
-            egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Text(t) => {
-                let rect = t.visual_bounding_rect();
-                out.push((t.galley.text().to_owned(), rect.center(), rect.height()));
-            }
-            _ => {}
-        }
+/// Presses at `from` and moves by `by` in two steps, the button still down.
+fn hold(s: &mut Screen, from: egui::Pos2, by: egui::Vec2) {
+    s.h.event(egui::Event::PointerMoved(from));
+    s.h.drag_at(from);
+    s.frame();
+    for part in [0.5, 1.0] {
+        s.h.hover_at(from + by * part);
+        s.settle();
     }
-    let mut out = Vec::new();
-    for clipped in &s.h.output().shapes {
-        walk(&clipped.shape, &mut out);
-    }
-    out
+}
+
+/// A Geometry number dragged up and down changes while it is dragged, on the stage too, as one
+/// undo step; pressed and let go it takes typing over all it holds. The picture dragged in the
+/// preview moves as it goes.
+#[test]
+fn geometry_numbers_and_the_picture_are_dragged_live() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    choose(&mut s, "Placement", "Custom");
+    let at = |s: &Screen, name: &str| widget(s, Role::TextInput, name).center();
+    let let_go = |s: &mut Screen, at: egui::Pos2| {
+        s.h.drop_at(at);
+        s.frame();
+        s.settle();
+    };
+    let (across, up) = ("Position across, pixels", egui::vec2(0.0, -40.0));
+    let from = at(&s, across);
+    hold(&mut s, from, up);
+    assert_eq!(picture(&s).translation.x, 40.0, "before it is let go");
+    assert_eq!(field(&s, across), "40");
+    let_go(&mut s, from + up);
+    assert_eq!(picture(&s).translation.x, 40.0);
+    undo(&mut s);
+    assert_eq!(picture(&s).translation.x, 0.0, "one undo step");
+    // With the lock both sides follow; the drag back to where it began leaves it so.
+    let from = at(&s, "Scale up");
+    hold(&mut s, from, egui::vec2(0.0, -50.0));
+    assert_eq!((picture(&s).scale.x, picture(&s).scale.y), (1.5, 1.5));
+    s.h.hover_at(from);
+    s.frame();
+    let_go(&mut s, from);
+    assert_eq!((picture(&s).scale.x, picture(&s).scale.y), (1.0, 1.0));
+    // A press alone: what is typed replaces the number.
+    let from = at(&s, across);
+    s.click_at(from, PLAIN);
+    s.type_text("25");
+    s.key(PLAIN, Key::Enter);
+    assert_eq!(picture(&s).translation.x, 25.0);
+
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let from = stage.center();
+    hold(&mut s, from, egui::vec2(20.0, 0.0));
+    let moved = picture(&s).translation.x;
+    assert!(moved > 25.0, "before it is let go: {moved}");
+    let_go(&mut s, from + egui::vec2(20.0, 0.0));
+    assert_eq!(picture(&s).translation.x, moved);
 }
 
 #[test]
@@ -782,19 +1163,21 @@ fn the_geometry_preview_draws_a_text_cues_words_and_names_a_picture_not_read() {
         _ => panic!("a Text cue"),
     };
     // The words themselves fill the stage, not a label naming the cue.
-    let big = drawn_words(&s)
+    let big = s
+        .drawn_words()
         .into_iter()
         .find(|(t, at, h)| *t == words && stage.contains(*at) && *h > stage.height() / 4.0);
-    assert!(big.is_some(), "{:?}", drawn_words(&s));
+    assert!(big.is_some(), "{:?}", s.drawn_words());
 
     // A Video cue with no file yet: the stage's own shape, named, as the Mac draws it.
     with_cue(&mut s, "Video", "Geometry");
     let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
     let name = openlab_app::cues::label(s.store(), cue(&s)).into_owned();
-    let named = drawn_words(&s)
+    let named = s
+        .drawn_words()
         .into_iter()
         .any(|(t, at, _)| t == name && stage.contains(at));
-    assert!(named, "{name:?} {:?}", drawn_words(&s));
+    assert!(named, "{name:?} {:?}", s.drawn_words());
 }
 
 #[test]
@@ -832,6 +1215,35 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     assert_eq!(field(&s, strings::TEXT_WIDTH), "");
     undo(&mut s);
     assert_eq!(style(&s).width, Some(600.0));
+    // Wider than any picture a stage plays: said in the size's place.
+    fill(&mut s, strings::TEXT_WIDTH, "1000000");
+    assert!(s.shows(strings::PICTURE_SIZE_INVALID));
+    undo(&mut s);
+    assert!(!s.shows(strings::PICTURE_SIZE_INVALID));
+    // Esc is the panic and ends the typing; the words typed so far stay, as on the Mac.
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("Act Two");
+    s.key(PLAIN, Key::Escape);
+    s.until("the words are kept", |s| style(s).text == "Act Two");
+}
+
+/// A Text cue in a font this computer lacks names it beside the picture's size. The stage host,
+/// which draws it, is what says so.
+#[test]
+fn a_font_this_computer_lacks_is_named_on_the_text_tab() {
+    if common::stage_host().is_none() {
+        return common::skip("openlab-stage is not built beside the test engine");
+    }
+    let mut s = Screen::workspace_with_display();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    press(&mut s, Role::Button, strings::FONT_BUTTON);
+    fill(&mut s, strings::FONT, "NoSuchFont-Bold");
+    let said = strings::font_missing("NoSuchFont-Bold");
+    s.until("the font is named", |s| s.shows(&said));
+    // Beside the size, clear of the line spacing's controls.
+    let spacing = widget(&s, Role::TextInput, strings::LINE_SPACING);
+    assert!(s.at(&said).right() < spacing.left());
 }
 
 /// The Text tab's bar as the Mac's: the stepper moves the line spacing a tenth, the background
@@ -912,7 +1324,10 @@ fn the_stage_rows_monitor_and_edit_open_the_stages_monitor_and_editor() {
         s.store().stages.iter().any(|e| e.monitor)
     });
     press(&mut s, Role::Button, strings::EDIT_STAGE);
-    s.until("the stage editor", |s| s.shows("Stage: Stage 1"));
+    // The editor alone: the settings window stays as it was.
+    let title = strings::settings::stage_editor_title("Stage 1");
+    s.until("the stage editor", |s| s.shows(&title));
+    assert!(!s.window().settings_open);
 }
 
 #[test]
@@ -967,6 +1382,9 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     let now = values(&s);
     assert!(now.fade_opacity && !now.fade_translation);
     assert_eq!(now.opacity, 0.4);
+    let from = widget(&s, Role::TextInput, "Opacity, percent").center();
+    s.drag(from, from + egui::vec2(0.0, 10.0));
+    assert_eq!(values(&s).opacity, 0.3);
     // A single-axis turn takes more than a whole turn.
     choose(&mut s, "How the rotation turns the picture", "Turn about Z");
     fill(&mut s, "Degrees to turn about the axis", "720");
@@ -975,6 +1393,33 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     assert_eq!(values(&s).rotation, 0.0);
     press(&mut s, Role::Button, "Reset the position");
     assert_eq!(values(&s).translation.x, 0.0);
+}
+
+/// An unnamed Fade is named after the cue it is aimed at; aimed at a patch, it has no name of
+/// that cue's, which it would not fade. With its target deleted it has every tab a Fade can have.
+#[test]
+fn a_fades_name_and_tabs_follow_what_it_is_aimed_at() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    let shown = |s: &Screen| openlab_app::cues::name(s.store(), cue(s)).into_owned();
+    assert!(shown(&s).contains("tone"), "{}", shown(&s));
+    let has = |s: &Screen, tab: &str| s.h.query_by_role_and_label(Role::Tab, tab).is_some();
+    assert!(!has(&s, "Geometry"), "aimed at a sound");
+    choose(&mut s, "Target type", "Patch");
+    assert_eq!(cue(&s).kind.target_type(), openlab_core::TargetType::Patch);
+    assert_eq!(shown(&s), "");
+    assert!(!s.row_names()[1].contains("tone"), "{:?}", s.row_names());
+    undo(&mut s);
+
+    select(&mut s, &[0]);
+    s.key(PLAIN, Key::Delete);
+    s.until("the target gone", |s| s.row_names().len() == 1);
+    select(&mut s, &[0]);
+    for tab in ["Geometry", "Levels", "Audio FX"] {
+        assert!(has(&s, tab), "{tab}");
+    }
 }
 
 #[test]
@@ -1427,6 +1872,66 @@ fn trigger(s: &Screen, n: u128) -> openlab_core::MidiTrigger {
     s.store().cue(common::cue_id(n)).unwrap().triggers.midi
 }
 
+/// A time of day is read from the right, so `10:30` is ten minutes thirty past midnight and `5` is
+/// five seconds past, on the half of the day a 12-hour face shows; typing one leaves the trigger
+/// off, as it was.
+#[test]
+fn a_time_of_day_is_read_from_the_right_and_does_not_switch_its_trigger_on() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Wait", "Triggers");
+    let time = |s: &Screen| {
+        let clock = &cue(s).triggers.wall_clock;
+        (clock.hours, clock.minutes, clock.seconds)
+    };
+    fill(&mut s, strings::CLOCK, "10:30");
+    assert_eq!(time(&s), (0, 10, 30));
+    assert_eq!(field(&s, strings::CLOCK), "00:10:30");
+    assert!(!cue(&s).triggers.wall_clock.enabled);
+    press(&mut s, Role::CheckBox, strings::CLOCK_ON);
+    assert_eq!(time(&s), (0, 10, 30));
+    fill(&mut s, strings::CLOCK, "5");
+    assert_eq!(time(&s), (0, 0, 5));
+    fill(&mut s, strings::CLOCK, "25:00:00");
+    assert!(s.shows(strings::BAD_CLOCK));
+    assert_eq!(time(&s), (0, 0, 5));
+    choose(&mut s, strings::CLOCK_FACE, strings::CLOCK_PM);
+    assert_eq!(field(&s, strings::CLOCK), "12:00:05");
+    fill(&mut s, strings::CLOCK, "7:25:00");
+    assert_eq!(time(&s), (19, 25, 0));
+    assert_eq!(field(&s, strings::CLOCK), "7:25:00");
+    // Twelve is noon or midnight by the half shown; an hour past it is refused on this face.
+    fill(&mut s, strings::CLOCK, "12:00:00");
+    assert_eq!(time(&s), (12, 0, 0));
+    fill(&mut s, strings::CLOCK, "13:00:00");
+    assert!(s.shows(strings::BAD_CLOCK));
+    assert_eq!(time(&s), (12, 0, 0));
+    choose(&mut s, strings::CLOCK_FACE, strings::CLOCK_AM);
+    assert_eq!(time(&s), (0, 0, 0));
+    fill(&mut s, strings::CLOCK, "12:30:00");
+    assert_eq!(time(&s), (0, 30, 0));
+    fill(&mut s, strings::CLOCK, "7:25:00");
+    assert_eq!(time(&s), (7, 25, 0));
+    assert!(cue(&s).triggers.wall_clock.enabled);
+}
+
+/// Several Fades, each with its own target's values, have only the tabs every cue has, as the
+/// macOS app's.
+#[test]
+fn several_fades_show_the_tabs_every_cue_has() {
+    let mut s = Screen::workspace();
+    for _ in 0..2 {
+        press(&mut s, Role::Button, "Fade");
+    }
+    let own = |s: &Screen| {
+        let shown = |name| s.h.query_by_role_and_label(Role::Tab, name).is_some();
+        ["Triggers", "Curve", "Levels", "Geometry", "Audio FX"].map(shown)
+    };
+    select(&mut s, &[0]);
+    assert_eq!(own(&s), [true; 5]);
+    select(&mut s, &[0, 1]);
+    assert_eq!(own(&s), [true, false, false, false, false]);
+}
+
 #[test]
 fn midi_cue_trigger_fires_once() {
     let mut s = Screen::workspace();
@@ -1495,6 +2000,86 @@ fn duck_level_typed_then_the_duck_box_clicked_keeps_both() {
     let duck = s.store().cue(common::cue_id(1)).unwrap().duck_others;
     assert_eq!(duck.db, -12.0);
     assert!(duck.enabled);
+}
+
+#[test]
+fn a_duck_level_above_zero_says_boost_as_it_is_typed_and_after() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    press(&mut s, Role::CheckBox, strings::DUCK_OTHERS);
+    let says =
+        |s: &Screen, words: &str| (s.h.query_by_role_and_label(Role::CheckBox, words)).is_some();
+    assert!(says(&s, strings::DUCK_OTHERS));
+    type_over(&mut s, strings::DUCK_LEVEL, "6");
+    s.frame();
+    assert!(says(&s, strings::BOOST_OTHERS), "while it is typed");
+    s.key(PLAIN, Key::Enter);
+    assert!(says(&s, strings::BOOST_OTHERS));
+    type_over(&mut s, strings::DUCK_LEVEL, "-3");
+    s.frame();
+    assert!(says(&s, strings::DUCK_OTHERS));
+}
+
+/// In a narrow window a box's title that does not fit ends in an ellipsis, inside its column.
+#[test]
+fn a_boxs_title_ends_in_an_ellipsis_when_it_does_not_fit() {
+    let mut s = Screen::workspace();
+    s.h.set_size(egui::vec2(640.0, 500.0));
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    let start: String = strings::DUCK_OTHERS.chars().take(5).collect();
+    let drawn = s.drawn().into_iter().find(|(t, _)| t.starts_with(&start));
+    let (text, at) = drawn.expect("the box's title");
+    assert!(text.ends_with('\u{2026}'), "{text} {at:?}");
+    assert!(at.right() <= 640.0, "{at:?}");
+}
+
+/// A cue with no name shows its kind, dim, in its empty Name field.
+#[test]
+fn an_unnamed_cues_name_field_shows_its_kind() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Mic", "Basics");
+    let at = widget(&s, Role::TextInput, strings::NAME);
+    assert_eq!(field(&s, strings::NAME), "");
+    let drawn = s.drawn();
+    let hint = |(text, rect): &(String, Rect)| text == "Mic" && at.contains(rect.center());
+    assert!(drawn.iter().any(hint), "{drawn:?}");
+}
+
+/// Only Shift-Return types a new line in a cue's notes, in the window's top and in the inspector.
+#[test]
+fn return_and_tab_end_typing_in_a_cues_notes_and_esc_drops_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let notes = |s: &Screen| s.store().cue(cue_id(1)).unwrap().notes.clone();
+    s.click_at(s.row("1 \u{b7} cue 1").center(), PLAIN);
+    s.settle();
+    let mut held = String::new();
+    for (name, end) in [
+        ("Notes of the cue standing by", Key::Enter),
+        (strings::NOTES, Key::Tab),
+    ] {
+        let at = widget(&s, Role::TextInput, name).left_top() + egui::vec2(8.0, 8.0);
+        s.click_at(at, PLAIN);
+        s.key(CONTROL, Key::A);
+        s.type_text("one");
+        s.key(Modifiers::SHIFT, Key::Enter);
+        s.type_text(name);
+        s.key(PLAIN, end);
+        held = format!("one\n{name}");
+        assert_eq!(notes(&s), held);
+        // The list has the keys again: a letter is a command, not text.
+        s.key(PLAIN, Key::F);
+        assert_eq!(notes(&s), held);
+    }
+    assert!(!s.store().cue(cue_id(1)).unwrap().flagged, "flagged twice");
+    let at = widget(&s, Role::TextInput, strings::NOTES).left_top() + egui::vec2(8.0, 8.0);
+    s.click_at(at, PLAIN);
+    s.type_text("dropped");
+    s.key(PLAIN, Key::Escape);
+    assert_eq!(notes(&s), held);
+    assert_eq!(field(&s, strings::NOTES), held);
 }
 
 #[test]
@@ -1951,6 +2536,11 @@ fn a_still_picture_has_no_rate_to_set() {
             audio_track: None,
         },
     );
+    s.settle();
+    let duration = strings::field(openlab_app::cues::Field::Duration);
+    assert_eq!(field(&s, duration), "00:00.000", "none set");
+    press(&mut s, Role::Tab, "I/O");
+    assert!(s.shows("PNG image, 4 \u{d7} 4"));
     press(&mut s, Role::Tab, "Timing & Loops");
     let rate = s.h.get_by_role_and_label(Role::TextInput, "Playback rate");
     assert!(rate.accesskit_node().is_disabled());
@@ -2053,5 +2643,48 @@ fn the_inspector_pops_out_to_a_window_of_its_own_and_back() {
         s.h.query_all_by_role_and_label(Role::TextInput, "Pre-Wait")
             .count(),
         1
+    );
+}
+
+/// The I/O tab's stage pop-up, as the Mac's: under the stages it opens the Video settings, and
+/// adds a stage that the cue is put on, one undo step.
+#[test]
+fn the_stage_pop_up_adds_a_stage_and_opens_the_video_settings() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Video", "I/O");
+    let stages = s.store().workspace().stages.len();
+    let stage = |s: &Screen| match &cue(s).kind {
+        CueKind::Video { stage, .. } => *stage,
+        _ => panic!("a Video cue"),
+    };
+    let before = stage(&s);
+    let open = |s: &mut Screen| {
+        let at = widget(s, Role::ComboBox, strings::STAGE);
+        s.click_at(at.center(), PLAIN);
+        s.settle();
+    };
+    open(&mut s);
+    assert!(s.shows(strings::STAGES_HEADING));
+    let sub = s.at(strings::STAGE_ADDED_FOR_CUE).center();
+    s.h.hover_at(sub);
+    s.until("the submenu", |s| {
+        s.shows(strings::settings::ADD_EMPTY_STAGE)
+    });
+    s.click(strings::settings::ADD_EMPTY_STAGE);
+    s.settle();
+    assert_eq!(s.store().workspace().stages.len(), stages + 1);
+    let added = s.store().workspace().stages.last().map(|s| s.id);
+    assert_eq!(stage(&s), added);
+    undo(&mut s);
+    assert_eq!(s.store().workspace().stages.len(), stages);
+    assert_eq!(stage(&s), before);
+
+    open(&mut s);
+    s.click(strings::STAGE_SETTINGS);
+    s.settle();
+    assert!(s.window().settings_open);
+    assert_eq!(
+        s.window().settings_page,
+        openlab_app::ui::settings::Page::Video
     );
 }

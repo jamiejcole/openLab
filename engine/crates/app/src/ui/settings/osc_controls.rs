@@ -10,8 +10,8 @@
 use eframe::egui::{Align, FontId, Ui};
 use openlab_core::{Command, OscControlAction, WorkspaceSetting, osc_address_problem};
 
-use super::{Form, Page, label_width, set};
-use crate::strings::settings as words;
+use super::{Form, Page, label_width};
+use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Bezel, Button, Size};
 use crate::ui::window::{Do, View};
 
@@ -158,7 +158,7 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, width: f32) {
             if address.is_empty() {
                 put(view, action, None);
             } else if let Some(problem) = osc_address_problem(address) {
-                view.win.settings.problem = Some(words::osc_address(problem));
+                view.win.settings.problem = Some(words::osc_address(address, problem));
             } else {
                 put(view, action, Some(address.to_owned()));
             }
@@ -225,8 +225,20 @@ fn group_len(action: OscControlAction) -> usize {
 }
 
 fn put(view: &mut View<'_>, action: OscControlAction, address: Option<String>) {
+    let typed = address.clone().unwrap_or_default();
     let setting = WorkspaceSetting::OscControl { action, address };
-    set(view, Command::SetWorkspaceSetting { setting });
+    view.out.push(Do::SettingsThen(
+        Command::SetWorkspaceSetting { setting },
+        None,
+        Box::new(move |app, key, answer| {
+            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                let why = strings::failure(&why);
+                window
+                    .settings
+                    .say(words::osc_address_refused(&typed, &why));
+            }
+        }),
+    ));
 }
 
 /// The address the engine caught for the action waiting for one.

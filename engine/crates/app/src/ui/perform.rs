@@ -14,9 +14,9 @@ use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, sent, transport};
-use crate::client::{DocKey, Failure};
+use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
-use crate::{cues, paste, strings, times};
+use crate::{cues, paste, strings};
 
 /// What the window commands of the Window and View menus do to the system's window.
 fn window_command(ctx: &Context, id: ViewportId, action: Action) {
@@ -34,6 +34,7 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
 
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
+        let mut refused = false;
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
@@ -44,7 +45,11 @@ impl App {
                     app.press(ctx, key, press);
                 }),
                 Do::Press(press) => self.press(ctx, key, press),
-                Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
+                Do::Edit(command, coalesce) => {
+                    self.forget_refusals(key, refused);
+                    self.edit(key, command, coalesce);
+                }
+                Do::Relink(command, owners) => self.relink_found(key, command, owners),
                 Do::CartGrid(list, grid) => {
                     let call = self
                         .client
@@ -54,18 +59,45 @@ impl App {
                     }
                 }
                 Do::Settings(command) => {
-                    let held = sent::whole(&command).then(|| command.clone());
+                    self.forget_refusals(key, refused);
+                    let whole = sent::whole(&command);
+                    if !whole && self.window_mut(key).is_some_and(|w| w.settings_open) {
+                        // The settings window covers the footer: it says a refusal itself.
+                        let call = self.client.settings_call(key, command, None);
+                        self.then(call, move |app, answer| {
+                            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                                window.settings.say(crate::strings::failure(&why));
+                            }
+                        });
+                        continue;
+                    }
+                    let held = whole.then(|| command.clone());
                     let call = self.client.edit_settings(key, command, None);
                     self.hold(key, held, call);
                 }
+                Do::SettingsThen(command, coalesce, then) => {
+                    self.forget_refusals(key, refused);
+                    let call = self.client.settings_call(key, command, coalesce);
+                    self.then(call, move |app, answer| then(app, key, answer));
+                }
                 Do::Transport(actions) => self.client.transport_all(key, actions),
                 Do::Choose => self.choose(key),
+                Do::ChooseIn(id) => {
+                    let open = |w: &mut super::Window| w.list_windows.iter().any(|l| l.id == id);
+                    if self.window_mut(key).is_some_and(open) {
+                        self.in_list_window(ctx, key, id, |app, _, key| app.choose(key));
+                    }
+                }
                 Do::Tell(request) => self.client.tell(key, request),
                 Do::Ask(request, then) => {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
                 Do::Say(text) => self.say(key, text),
+                Do::Refuse(text) => {
+                    refused = true;
+                    self.refuse(key, text);
+                }
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::Pick(wanted, then) => {
@@ -106,6 +138,27 @@ impl App {
         }
     }
 
+    /// An edit was sent: a refusal said before this frame (not `refused` in it) no longer applies.
+    fn forget_refusals(&mut self, key: DocKey, refused: bool) {
+        if let Some(window) = self.window_mut(key) {
+            window.settings.edited();
+            if !refused {
+                window.inspector.refusal = None;
+            }
+        }
+    }
+
+    fn refuse(&mut self, key: DocKey, text: String) {
+        let show_mode = self.doc(key).is_some_and(Doc::show_mode);
+        match self.window_mut(key) {
+            Some(w) if w.inspector.popped || w.layout.inspector && !show_mode => {
+                crate::applog::log(&text);
+                w.inspector.refusal = Some(text);
+            }
+            _ => self.say(key, text),
+        }
+    }
+
     fn say(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
@@ -121,10 +174,6 @@ impl App {
         id: u64,
         then: impl FnOnce(&mut Self, &Context, DocKey),
     ) {
-        let waiting = self
-            .window_mut(key)
-            .map(|w| std::mem::take(&mut w.select_when_made))
-            .unwrap_or_default();
         self.trade_list_window(key, id);
         let before = self.window_mut(key).and_then(|w| w.acting_in.replace(id));
         then(self, ctx, key);
@@ -132,14 +181,6 @@ impl App {
             window.acting_in = before;
         }
         self.trade_list_window(key, id);
-        if let Some(window) = self.window_mut(key) {
-            let made = std::mem::replace(&mut window.select_when_made, waiting);
-            if let Some(lw) = window.list_windows.iter_mut().find(|l| l.id == id)
-                && !made.is_empty()
-            {
-                lw.select_when_made = made;
-            }
-        }
     }
 
     fn trade_list_window(&mut self, key: DocKey, id: u64) {
@@ -175,9 +216,8 @@ impl App {
                     midi_capture = window.midi_wait.take().is_some();
                     window.editing = None;
                     window.drag = None;
-                    window.inspector.cancel_typing();
+                    window.drop_typed();
                     window.inspector.recording = None;
-                    window.settings.cancel();
                     osc_capture = window.settings.osc_capture.take().is_some();
                 }
                 self.client.panic();
@@ -209,6 +249,7 @@ impl App {
                 }
             }
             Press::Arrow { down, extend } => self.arrow(key, down, extend),
+            Press::Fold { open, inside } => self.fold(key, open, inside),
             Press::Sequence { next } => {
                 let to = self.with(key, |doc, window| {
                     transport::playhead_by_sequence(&doc.store, window.list, next)
@@ -232,16 +273,18 @@ impl App {
                 self.paste_properties(key, &text);
             }
             Press::Record(hotkey) if self.capturing(key) => {
-                let edit = self.with(key, |_, window| {
+                let edit = self.with(key, |doc, window| {
                     let slot = window.settings.capture.take()?;
-                    Some(super::settings::record_key(slot, hotkey))
-                });
-                match edit {
-                    Some(Ok(command)) => {
-                        self.client.edit_settings(key, command, None);
+                    let edit = super::settings::record_key(&doc.store, slot, hotkey);
+                    if let Err(why) = &edit {
+                        window.settings.key_refusal = Some((slot, why.clone()));
                     }
-                    Some(Err(why)) => self.say(key, why),
-                    None => {}
+                    Some((slot, edit.ok()?))
+                });
+                if let Some((slot, command)) = edit {
+                    let call = self.client.settings_call(key, command, None);
+                    let then = super::settings::key_answered(slot);
+                    self.then(call, move |app, answer| then(app, key, answer));
                 }
             }
             Press::Record(hotkey) => {
@@ -288,7 +331,7 @@ impl App {
             let lead = window.selection.lead()?;
             // With one move on its way, the next is compared with it and not with where the
             // playhead still shows: a choice, another and the first again must end on the first.
-            let now = match &window.playhead_asked {
+            let now = match window.playhead_asked.get(&window.list) {
                 Some((asked, _)) => Some(*asked),
                 None => doc.store.playhead(window.list),
             };
@@ -314,7 +357,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked = Some((cue, call));
+            window.playhead_asked.insert(list, (cue, call));
         }
     }
 
@@ -342,6 +385,47 @@ impl App {
             Some(())
         });
         self.choose(key);
+    }
+
+    /// Left and Right on the selected rows, as AppKit's outline takes them: they close or open the
+    /// groups among them, and Left on one row that is no open group goes to the group around it.
+    fn fold(&mut self, key: DocKey, open: bool, inside: bool) {
+        let moved = self.with(key, |doc, window| {
+            let store = &doc.store;
+            // A cart draws no rows to open.
+            if store.list(window.list)?.is_cart() {
+                return None;
+            }
+            let groups: Vec<CueId> = window
+                .rows
+                .all()
+                .iter()
+                .filter(|r| r.is_group && window.selection.contains(r.cue))
+                .filter(|r| r.open != open || (open && inside))
+                .map(|r| r.cue)
+                .collect();
+            if groups.is_empty() && !open {
+                let around = store.index().ancestors(window.selection.one()?).next()?;
+                window.selection.set(around);
+                window.scroll_to = Some(around);
+                return Some(());
+            }
+            for group in &groups {
+                window.rows.set_open(*group, open);
+            }
+            if inside {
+                for id in store.index().list_order(window.list) {
+                    if store.index().ancestors(id).any(|a| groups.contains(&a)) {
+                        window.rows.set_open(id, open);
+                    }
+                }
+            }
+            window.rows.update(store, window.list);
+            window.selection.keep_shown(&window.rows).then_some(())
+        });
+        if moved.is_some() {
+            self.choose(key);
+        }
     }
 
     fn reveal(&mut self, key: DocKey, cue: CueId) {
@@ -456,7 +540,7 @@ impl App {
             Some(Ok((command, ids, left_out))) => {
                 self.edit(key, command, None);
                 if let Some(window) = self.window_mut(key) {
-                    window.select_when_made = ids;
+                    window.awaited.made = ids;
                 }
                 if left_out > 0 {
                     self.say(key, strings::left_out(left_out));
@@ -479,7 +563,7 @@ impl App {
             Some((command, at, count)) => {
                 let call = self.client.edit_call(key, command);
                 if let Some(window) = self.window_mut(key) {
-                    window.select_pasted = Some((call, at, count));
+                    window.awaited.paste(call, at, count);
                 }
             }
             None => self.say(key, strings::NOTHING_TO_PASTE),
@@ -571,7 +655,7 @@ impl App {
             Some(Ok((command, id))) => {
                 self.edit(key, command, None);
                 if let Some(window) = self.window_mut(key) {
-                    window.select_when_made = vec![id];
+                    window.awaited.made = vec![id];
                 }
             }
             Some(Err(why)) => self.say(key, why),
@@ -708,6 +792,7 @@ impl App {
                     let typing_here = window.find.typing;
                     let open = window.find.open;
                     if action == Action::Find || !open {
+                        window.load_bar.close();
                         window.find.toggle(typing_here);
                     }
                     Some(open)
@@ -719,11 +804,19 @@ impl App {
             Action::Undo | Action::Redo => {
                 if let Some(window) = self.window_mut(key) {
                     window.sent.clear();
+                    window.settings.undone();
                 }
                 if action == Action::Undo {
                     self.client.undo(key);
                 } else {
-                    self.client.redo(key);
+                    let call = self.client.redo(key);
+                    if let Some((doc, window)) = self
+                        .client
+                        .doc(key)
+                        .zip(self.windows.iter_mut().find(|w| w.key == key))
+                    {
+                        window.awaited.redo(call, &doc.store, window.list);
+                    }
                 }
             }
             Action::Copy => {
@@ -796,16 +889,24 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Action::LoadToTime | Action::SelectCue | Action::MovePlayheadToCue => {
-                let kind = if action == Action::SelectCue {
-                    let playhead = self.with(key, |doc, window| doc.store.playhead(window.list));
-                    Kind::SelectCue { playhead }
-                } else if action == Action::MovePlayheadToCue {
-                    Kind::MovePlayhead
-                } else if let Some(cue) = self.selected(key).last().copied() {
-                    Kind::LoadToTime { cue }
-                } else {
+            Action::LoadToTime => {
+                if self.locked(key) {
                     return;
+                }
+                if let Some(window) = self.window_mut(key) {
+                    window.find.close();
+                    window.load_bar.toggle();
+                }
+            }
+            Action::SelectCue | Action::MovePlayheadToCue => {
+                let kind = if action == Action::SelectCue {
+                    let standby =
+                        self.with(key, |doc, window| doc.store.playhead(window.own_list()));
+                    Kind::SelectCue {
+                        standby: standby.is_some(),
+                    }
+                } else {
+                    Kind::MovePlayhead
                 };
                 self.questions.push_back((Some(key), Question::new(kind)));
             }
@@ -902,8 +1003,10 @@ impl App {
     /// The commands that change only what the window shows.
     fn in_window(&mut self, key: DocKey, action: Action) -> bool {
         let mut jump = None;
+        let mut live = None;
         let done = self.with(key, |doc, window| {
             match action {
+                Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
                 Action::SelectAll => {
                     let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
                     window.selection.set_all(&all);
@@ -940,14 +1043,20 @@ impl App {
                         }
                     }
                 }
+                Action::Edit(field) if window.selection.len() > 1 => {
+                    window.edit_in_inspector(doc, field);
+                }
                 Action::Edit(field) => {
                     let cue = window.selection.lead()?;
                     window.edit_cell(doc, cue, field);
                 }
                 Action::EditNotes => {
-                    window.layout.inspector = true;
-                    window.inspector.open(inspector::Tab::Basics);
-                    window.inspector.focus_notes = true;
+                    // The inspector shows the workspace window's cues, not a list window's.
+                    if window.acting_in.is_none() {
+                        window.layout.inspector = true;
+                        window.inspector.open(inspector::Tab::Basics);
+                        window.inspector.focus_notes = true;
+                    }
                 }
                 Action::JumpToTargets => {
                     let cue = doc.store.cue(window.selection.lead()?)?;
@@ -959,6 +1068,9 @@ impl App {
         });
         if let Some(target) = jump {
             self.reveal(key, target);
+        }
+        if let Some(on) = live {
+            self.client.tell(key, Request::SetLiveFadePreview { on });
         }
         done.is_some() || matches!(action, Action::Edit(_) | Action::JumpToTargets)
     }
@@ -976,7 +1088,8 @@ impl App {
         // The sheet stays up after what it was asked for (Save Notes).
         let mut stay = false;
         match &question.kind {
-            Kind::Problem { .. } => {}
+            // The stage's is asked, and answered, over the settings window.
+            Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }
@@ -1025,8 +1138,11 @@ impl App {
                 self.save_notes(notes);
                 stay = true;
             }
-            Kind::SelectCue { playhead } if reply == Reply::Playhead => {
-                if let (Some(key), Some(cue)) = (doc, *playhead) {
+            // The cue standing by now: a GO may have moved the playhead since it was asked.
+            Kind::SelectCue { .. } if reply == Reply::Playhead => {
+                if let Some(key) = doc
+                    && let Some(cue) = self.with(key, |doc, window| doc.store.playhead(window.list))
+                {
                     self.reveal(key, cue);
                 }
             }
@@ -1066,16 +1182,6 @@ impl App {
                     _ => again = Some(strings::RENUMBER_BAD),
                 }
             }
-            Kind::LoadToTime { cue } => match (doc, times::parse(&question.text)) {
-                (Some(key), Some(at)) => {
-                    if self.doc(key).is_some_and(|d| d.store.cue(*cue).is_some()) {
-                        let cue = *cue;
-                        self.client
-                            .transport(key, TransportAction::Load { cue, at });
-                    }
-                }
-                _ => again = Some(strings::BAD_TIME),
-            },
             // The sheet closes and a notice says why nothing was chosen, as the Mac's does.
             Kind::SelectCue { .. } | Kind::MovePlayhead => {
                 let text = question.text.trim();

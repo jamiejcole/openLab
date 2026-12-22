@@ -75,6 +75,11 @@ pub enum Press {
         down: bool,
         extend: bool,
     },
+    /// Right opens the selected groups, Left closes them; `inside` with Alt, the groups in them too.
+    Fold {
+        open: bool,
+        inside: bool,
+    },
     /// The playhead to the next or previous run of cues.
     Sequence {
         next: bool,
@@ -261,6 +266,12 @@ fn press(
                     return Some(vec![Press::Arrow {
                         down: key == Key::ArrowDown,
                         extend: modifiers.shift,
+                    }]);
+                }
+                Key::ArrowLeft | Key::ArrowRight => {
+                    return Some(vec![Press::Fold {
+                        open: key == Key::ArrowRight,
+                        inside: modifiers.alt,
                     }]);
                 }
                 Key::Delete if plain => {

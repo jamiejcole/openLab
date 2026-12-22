@@ -31,6 +31,7 @@ A Video cue's file goes through the same catalog, workers, watch and relink as a
 - Each give-up is one `error` log per replaced worker, saying whether a probe or a preload stuck and on which file (last 200 characters), plus the workspace's name while several are open.
 - A file with no answer yet is reported `unsupported` ("could not be read in time") meanwhile; a late answer still counts.
 - A re-probe (after a stream failure, or a watch event) **keeps the last answer**, and so the cues' primes and any preload, until the new answer comes. If it too gets stuck, the last answer stands: a ready file stays available, a failed one keeps its problem, and nothing playing is touched. A long file on a slow disk gets past the timeout as well; a start on a volume that really hangs fails by `STREAM_START_LIMIT`.
+- A Video file's probe notes the file it read (`PictureReady::file`, a watch `Fingerprint` taken on the probe worker before reading), so a re-probe of the unchanged file is told from one of a file put there since. An answer that finds the same file (`PictureReady::found_again`) leaves the record that stands, so nothing opened from it is opened again; another one replaces it (skill `video`, Replaced files).
 - After `MAX_STUCK_JOBS_PER_FILE` of a file's probes have stuck with no answer since, only a watch event asks again. Why: one hung file whose stream keeps failing must not use up the workers. The next stream failure otherwise asks afresh.
 
 ## Stalled-volume gate
@@ -77,7 +78,9 @@ Design: path first, no file-watching API, no OS bookmarks (opaque per-OS blobs i
 | Event | Control does |
 |---|---|
 | `Gone { key, trashed }` | `MediaCatalog::mark_missing` (as a NotFound probe: probe failed, preload dropped, budget returned, the ticket moves on so an in-flight probe answer is ignored). `Missing` goes in the tick's single `Availability`, so the cue is broken within the tick |
-| `Back` / `Changed` / `Unreadable` | `MediaCatalog::recheck`: a fresh probe even if one is under way (it may have read the old file). It goes to the high-priority queue when the cue is near a playhead. The answer becomes `Availability` as for any probe; an unreadable file probes as `media_unsupported` |
+| `Back` / `Changed` / `Unreadable` | `MediaCatalog::recheck`: a fresh probe even if one is under way (it may have read the old file). It goes to the high-priority queue when the cue is near a playhead. The answer becomes `Availability` as for any probe; an unreadable file probes as `media_unsupported`. Until then a Video file, unless a movie only touched, is `picture_changing` (below) |
+
+While a Video file is `picture_changing` (until its probe answers or is given up on), a cue with picture and sound open plays those; any other's start waits, 5 s at most (skill `video`, Replaced files).
 
 A moved file is simply `Gone`; there is no follow.
 
@@ -86,6 +89,7 @@ A moved file is simply `Gone`; there is no follow.
 - A different file at the path (identity, size or modified time), or a file back, is reported only when two passes in a row see it the same.
 - An unreadable path is reported once per change.
 - The first pass after a file is watched takes a file it finds silently (its probe is under way; if that probe finds no file, see Failed probes).
+- A Video file's playable probe tells the watch the fingerprint it read (`KeyChange::Probed`, `WatchJob::Probed`): that is the baseline, so a file replaced after its probe and before the first stat is reported too. Each doc's probe tells its own (`Watched::probed` until the watch knows the file). An Audio file's probe tells none, so one replaced in that gap (about 3 s) is not noticed.
 - Playing cues are unaffected: the voice holds an open file, and a static problem shows once the run ends.
 - Windows and network/FAT volumes: Gone, Back, Changed and Unreadable by stat only.
 

@@ -1269,6 +1269,46 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertNotEqual(store.cueStates[Self.fade]?.state, .running, "the Fade did not run")
     }
 
+    /// The Curve tab's Preview button, at the foot of its column, is the same switch: pressed there it is on
+    /// on the Levels tab too, a level typed is heard on the playing target, and pressed off there it is off
+    /// here.
+    func testLiveFadePreviewSwitchedOnTheCurveTabIsOnOnTheLevelsTabAndAnEditIsHeard() async throws {
+        try await reopenForLivePreview()
+        await aimFadeAtIntro()
+        showCue(Self.intro)
+        showMeters(vc.audioLevels)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let before = try await heard(Self.intro, channel: 99)
+        showCue(Self.fade)
+        vc.tabView.selectTabViewItem(withIdentifier: "curve")
+        vc.view.layoutSubtreeIfNeeded()
+        let (curve, levels) = (vc.fadeCurvePreviewButton, vc.fadePreviewButton)
+        XCTAssertFalse(curve.isHiddenOrHasHiddenAncestor, "on the Curve tab")
+        XCTAssertEqual(vc.fadeSettings.side.arrangedSubviews.last, curve, "at the foot of its column")
+        XCTAssertEqual(curve.frame.width, vc.fadeSettings.side.frame.width)
+        func shown(_ b: NSButton) -> [String] {
+            [b.title, b.accessibilityValue() as? String ?? "", b.image == nil ? "plain" : "crossed", b.toolTip ?? ""]
+        }
+        XCTAssertEqual(shown(curve)[1...2], ["0", "crossed"])
+        XCTAssertEqual(shown(curve), shown(levels))
+        curve.performClick(nil)
+        await assertEventually { self.store.document?.liveFadePreview == true && curve.image == nil }
+        XCTAssertEqual(shown(curve)[1], "1")
+        vc.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
+        XCTAssertEqual(shown(levels), shown(curve), "the Levels tab shows the same")
+        vc.fadeLevels.select(.master)
+        type(vc.fadeLevels, "-20")
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"] == .double(-20) }
+        showCue(Self.intro)
+        let quieter = try await heard(Self.intro, channel: 99)
+        XCTAssertEqual(Double(quieter.device / before.device), 0.1, accuracy: 0.02, "20 dB down where it is heard")
+        XCTAssertNotEqual(store.cueStates[Self.fade]?.state, .running, "the Fade did not run")
+        showCue(Self.fade)
+        levels.performClick(nil)
+        await assertEventually { self.store.document?.liveFadePreview == false && curve.image != nil }
+        XCTAssertEqual(shown(curve), shown(levels))
+    }
+
     /// #938 flow "Preview on via OSC, the operator edits a Fade cue's level in the inspector": a remote
     /// turns live fade preview on with the toggle address, the Fade's Preview button shows it on, and a
     /// level typed in the Fade's Levels tab is heard on the playing target at once, as when the menu
@@ -2379,6 +2419,28 @@ final class InspectorLevelsTests: XCTestCase {
             self.modelKind(Self.fade)?["levels"]?["output_db"] == .array([.double(-6), .double(0)])
         }
         XCTAssertEqual(p.faders[2].doubleValue, 0, "and its fader with it")
+    }
+
+    /// A Fade aimed at a patch, whose levels hold no gangs, has no gang button, and one pressed for a Fade
+    /// aimed at a cue lets go when the target becomes a patch; aimed at a cue again, the button is back.
+    func testAFadeAimedAtAPatchHasNoGangsToSet() async throws {
+        func aim(_ fields: [String: JSONValue], at type: String) async throws {
+            guard case .success = await store.send(command: .setProperty(Self.fade, .kindFields(fields))) else {
+                return XCTFail(type)
+            }
+            await assertEventually { self.modelKind(Self.fade)?["target_type"]?.stringValue ?? "cue" == type }
+            await assertEventually { self.vc.cue?.raw["kind"]?["target_type"]?.stringValue ?? "cue" == type }
+        }
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        p.gangsButton.performClick(nil)
+        XCTAssertTrue(p.gangMode)
+        try await aim(["target_type": .string("patch"), "target_patch": .string(Self.patch.raw)], at: "patch")
+        XCTAssertTrue(p.gangsButton.isHiddenOrHasHiddenAncestor, "nothing to press")
+        XCTAssertFalse(p.gangMode)
+        XCTAssertFalse(p.faders[0].isHidden, "the levels are back")
+        try await aim(["target_type": .string("cue")], at: "cue")
+        XCTAssertFalse(p.gangsButton.isHiddenOrHasHiddenAncestor)
     }
 
     func testFadeControlsLockedInShowMode() async throws {

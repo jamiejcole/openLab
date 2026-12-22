@@ -126,17 +126,7 @@ fn a_killed_engine_is_replaced_and_its_workspaces_taken_up_again() {
     );
 
     rig.until("a new engine", |r| r.client.is_connected());
-    for _ in 0..50 {
-        if rig
-            .events
-            .iter()
-            .any(|e| matches!(e, ClientEvent::Reattached(_)))
-        {
-            break;
-        }
-        rig.advance(0.0);
-    }
-    rig.until("the window is bound", |r| {
+    rig.until_worked("the window is bound", |r| {
         r.events
             .iter()
             .any(|e| matches!(e, ClientEvent::Reattached(report) if report.failed.is_empty()))

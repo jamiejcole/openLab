@@ -143,17 +143,37 @@ impl Rig {
         self.answer(&call).unwrap();
     }
 
-    /// Waits for a request that the engine's document worker answers: on a stepped engine that is
-    /// taken in only as time is asked to move.
-    pub fn worked(&mut self, call: &Call) -> Answer {
-        for _ in 0..50 {
+    /// As [`Rig::until`], for what the engine's document worker does: a stepped engine takes that
+    /// in only as time is asked to move. A workspace's request has a connection of its own, so
+    /// advances on the app's can be answered before the engine has read it, however many: each
+    /// is asked only once no message has come for a wait.
+    pub fn until_worked(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let end = self.waited + WAITS;
+        let (mut came, mut idle) = (false, true);
+        loop {
             self.pump();
-            if let Some(answer) = call.take() {
-                return answer;
+            came = came || done(self);
+            if came && idle {
+                return;
             }
-            self.advance(0.0);
+            assert!(self.waited < end, "never came: {what}");
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
+                let call = self.client.app_request(Request::Advance { frames: 0 });
+                // Not answered in time, or refused: the engine is still at the one before.
+                idle = self.answer(&call).is_ok();
+            }
         }
-        panic!("no answer from the document worker");
+    }
+
+    /// The answer to a request that the engine's document worker answers.
+    pub fn worked(&mut self, call: &Call) -> Answer {
+        let mut answer = None;
+        self.until_worked("the document worker's answer", |_| {
+            answer = call.take();
+            answer.is_some()
+        });
+        answer.unwrap()
     }
 
     /// Opens an untitled workspace and waits for its window's state.
@@ -168,6 +188,8 @@ impl Rig {
         let before = self.client.docs().len();
         self.until("the workspace", |r| {
             r.client.docs().len() == r.client_listed().max(before).max(1)
+                // Its state comes just before its connection counts as up.
+                && r.client.docs().iter().all(|d| r.client.is_bound(d.key))
         });
         self.client.docs().last().unwrap().key
     }
@@ -244,6 +266,29 @@ impl Screen {
     /// The app with a new workspace open.
     pub fn workspace() -> Self {
         let mut screen = Self::new();
+        screen.click("New Workspace");
+        screen.until("the new workspace", |s| !s.h.state().windows().is_empty());
+        screen
+    }
+
+    /// The app with a new workspace open and the stage host up, showing on a display that is only
+    /// drawn in memory, V1.
+    pub fn workspace_with_display() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = launch(dir.path());
+        launch
+            .arguments
+            .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
+        let mut screen = Self::starting(launch, Look::default(), dir);
+        // Asking for the displays starts the host; on a loaded machine it is up only after the
+        // engine answers.
+        screen.until("the stage host lists V1", |s| {
+            let body = s.request(Request::ListDisplays).unwrap();
+            matches!(
+                body.data,
+                Some(ResultData::Displays { displays, .. }) if displays.iter().any(|d| d.id == "V1")
+            )
+        });
         screen.click("New Workspace");
         screen.until("the new workspace", |s| !s.h.state().windows().is_empty());
         screen
@@ -901,11 +946,77 @@ impl Screen {
         self.settle();
     }
 
+    /// The words drawn in the last frame, each with where it was drawn and its height.
+    pub fn drawn_words(&self) -> Vec<(String, egui::Pos2, f32)> {
+        let words = self
+            .drawn()
+            .into_iter()
+            .filter(|(text, _)| !text.is_empty());
+        words
+            .map(|(text, rect)| (text, rect.center(), rect.height()))
+            .collect()
+    }
+
+    /// Everything drawn with words (cut ones end in an ellipsis) or with a picture (no words),
+    /// and where.
+    pub fn drawn(&self) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => {
+                    let cut = if t.galley.elided { "\u{2026}" } else { "" };
+                    let text = format!("{}{cut}", t.galley.text());
+                    out.push((text, t.visual_bounding_rect()));
+                }
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    out.push((String::new(), m.calc_bounds()));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &self.h.output().shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// The words drawn in a cell of the list.
+    pub fn cell_words(&self, title: &str, column: Field) -> String {
+        let cell = openlab_app::ui::cue_list::column(self.row(title), column);
+        let words = self.drawn_words().into_iter();
+        words
+            .filter(|(_, at, _)| cell.contains(*at))
+            .map(|(text, ..)| text)
+            .collect()
+    }
+
     /// The middle of a cell: the row of a title, under a column's heading.
     pub fn cell(&self, title: &str, column: Field) -> Pos2 {
         let row = self.row(title);
         let x = openlab_app::ui::cue_list::column(row, column).center().x;
         egui::pos2(x, row.center().y)
+    }
+
+    /// The item of the open context menu, or of its open submenu: the one of its name that is
+    /// over the window.
+    pub fn menu_item<'t>(&'t self, item: &'t str) -> egui_kittest::Node<'t> {
+        let over = |at: Pos2| {
+            let layer = self.h.ctx.layer_id_at(at);
+            layer.is_some_and(|l| l.order == egui::Order::Foreground)
+        };
+        let mut all = self.h.query_all_by_label(item);
+        let found = all.find(|n| over(n.rect().center()));
+        found.unwrap_or_else(|| panic!("the menu has no {item}"))
+    }
+
+    /// Chooses an item of the open context menu through its submenus.
+    pub fn choose_in_menu(&mut self, path: &[&str]) {
+        for item in path {
+            let at = self.menu_item(item).rect().center();
+            self.click_at(at, Modifiers::NONE);
+        }
+        self.settle();
     }
 
     /// Chooses a menu's command with the pointer.
@@ -1078,12 +1189,19 @@ pub fn skip(why: &str) {
         .unwrap();
 }
 
-/// A movie of `frames` frames at `fps` made at `path` by the stage host (`--make-test-media`,
-/// the system's H.264 encoder), or why this machine cannot make it. A hung tool is killed.
-pub fn make_movie(host: &Path, path: &Path, frames: u16, fps: u16) -> Result<(), String> {
+/// A movie of `frames` frames at `fps` made at `path` by the stage host (`--make-test-media`;
+/// `kind` is `h264`, the system's encoder, with its sound tracks after it), or why this machine
+/// cannot make it. A hung tool is killed.
+pub fn make_movie(
+    host: &Path,
+    path: &Path,
+    kind: &str,
+    frames: u16,
+    fps: u16,
+) -> Result<(), String> {
     let mut tool = std::process::Command::new(host);
     tool.arg("--make-test-media")
-        .arg("h264")
+        .arg(kind)
         .arg(path)
         .arg(frames.to_string())
         .arg(fps.to_string());

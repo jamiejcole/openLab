@@ -5,7 +5,8 @@
 //! pictures loaded on the stage host ahead, so the file is open (or the text drawn) and its
 //! first frame ready before their GO. A prime
 //! is never drawn: a run's load from the same point (file, stage and start) takes it over
-//! instead of opening the file again; one that differs lets it go.
+//! instead of opening the file again; one that differs, or whose file was replaced under the same
+//! name since, lets it go.
 //!
 //! One prime open is asked of the stage host at a time, every doc's together, the most urgent
 //! first: a slow disk serves the cue standing by first, a stuck volume holds at most one decode
@@ -17,8 +18,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
-use super::{DocCx, DocId, Engine, ToStage};
+use super::{DocCx, DocId, Engine, PictureReady, Plays, ToStage, same_file};
 use openlab_core::protocol::LogLevel;
 use openlab_core::{CueId, SampleTime};
 
@@ -33,6 +35,8 @@ struct Primed {
     doc: DocId,
     cue: CueId,
     load: ToStage,
+    /// The probe of the file it opens (a Text cue has none).
+    file: Option<Arc<PictureReady>>,
     /// The stage host was sent its load (a new stage host is sent them again one at a time).
     sent: bool,
     opened: bool,
@@ -104,8 +108,9 @@ impl Primes {
     }
 }
 
-/// Whether two loads open the same file (or a Text cue's same text) on the same stage at the
-/// same point (geometry, which follows edits, apart).
+/// Whether two loads open the same path (or a Text cue's same text) on the same stage at the
+/// same point (geometry, which follows edits, apart). Whether the file there is still the same
+/// is `same_file`'s to say.
 fn same_point(a: &ToStage, b: &ToStage) -> bool {
     match (a, b) {
         (
@@ -256,6 +261,33 @@ impl Engine {
         }
     }
 
+    /// Lets go of what is opened ahead for `cue`.
+    pub(super) fn let_go_primes_of(&mut self, doc: DocId, cue: CueId) {
+        let gone: Vec<u64> = (self.pictures.primes.by_id.iter())
+            .filter(|(_, p)| p.doc == doc && p.cue == cue)
+            .map(|(id, _)| *id)
+            .collect();
+        for picture in gone {
+            self.let_go_prime(picture);
+        }
+    }
+
+    /// Whether `cue`'s prime is open and is what `load` of `file` asks
+    /// ([`DocCx::take_picture_prime`] would take it).
+    pub(super) fn picture_prime_open(
+        &self,
+        doc: DocId,
+        cue: CueId,
+        load: &ToStage,
+        file: Option<&Arc<PictureReady>>,
+    ) -> bool {
+        (self.pictures.primes.by_id.values())
+            .find(|p| p.doc == doc && p.cue == cue && !p.dropped)
+            .is_some_and(|p| {
+                p.opened && same_point(load, &p.load) && same_file(p.file.as_ref(), file)
+            })
+    }
+
     /// Primes on the stage host's side, let-go ones still opening included, and of those open
     /// (tests).
     pub(in crate::control) fn primes_up(&self) -> (usize, usize) {
@@ -275,14 +307,16 @@ impl DocCx<'_> {
     /// this doc's other primes. One open is asked at a time across every doc (`Control` primes
     /// every doc again when it answers). A cue whose picture is up or waits for its probe,
     /// whose file is not known to play, is on a stalled volume, or crashed the stage host or
-    /// failed while opening ahead, is not primed. Nothing while no stage host is up.
+    /// failed while opening ahead, is not primed. While a cue's file is probed again after a
+    /// change its prime is kept if it is open (it shows the file before, as its sound's prime
+    /// plays it) and nothing of that file is opened. Nothing while no stage host is up.
     pub(in crate::control) fn prime_pictures(&mut self, wanted: &[CueId]) {
         // Only a stage host that is up is written to: the next one is sent them when it is.
         if !self.eng.opens_pictures() {
             return;
         }
         let doc = self.doc.id;
-        let mut want: Vec<(CueId, ToStage)> = Vec::new();
+        let mut want: Vec<(CueId, ToStage, Option<Arc<PictureReady>>, bool)> = Vec::new();
         for &cue in wanted {
             if want.len() >= MAX_PICTURE_PRIMES {
                 break;
@@ -292,7 +326,7 @@ impl DocCx<'_> {
             if busy {
                 continue;
             }
-            let Ok((load, ..)) = self.picture_load(cue, 0) else {
+            let Ok((load, Plays { file, .. })) = self.picture_load(cue, 0) else {
                 continue;
             };
             let refused = prime_key(&load).is_some_and(|key| {
@@ -300,7 +334,7 @@ impl DocCx<'_> {
                     || self.doc.media.volume_stalled(Path::new(&key))
             });
             if !refused {
-                want.push((cue, load));
+                want.push((cue, load, file, self.file_changing(cue)));
             }
         }
         // This doc's primes: one wanted is kept (taken back if it was let go), the others go.
@@ -311,8 +345,12 @@ impl DocCx<'_> {
         let mut kept: Vec<Option<u64>> = vec![None; want.len()];
         for id in mine {
             let matched = self.eng.pictures.primes.by_id.get(&id).and_then(|p| {
-                (want.iter().zip(&kept)).position(|((cue, load), k)| {
-                    k.is_none() && *cue == p.cue && same_point(load, &p.load)
+                (want.iter().zip(&kept)).position(|((cue, load, file, changing), k)| {
+                    k.is_none()
+                        && (p.opened || !changing)
+                        && *cue == p.cue
+                        && same_point(load, &p.load)
+                        && same_file(p.file.as_ref(), file.as_ref())
                 })
             });
             match matched.and_then(|i| kept.get_mut(i)) {
@@ -329,7 +367,10 @@ impl DocCx<'_> {
             return;
         }
         // The most urgent prime the stage host does not have yet is sent.
-        for ((cue, load), k) in want.into_iter().zip(kept) {
+        for ((cue, load, file, changing), k) in want.into_iter().zip(kept) {
+            if changing {
+                continue;
+            }
             match k {
                 Some(id) => {
                     let Some(p) = self.eng.pictures.primes.by_id.get_mut(&id) else {
@@ -354,6 +395,7 @@ impl DocCx<'_> {
                             doc,
                             cue,
                             load: load.clone(),
+                            file,
                             sent: true,
                             opened: false,
                             dropped: false,
@@ -367,19 +409,22 @@ impl DocCx<'_> {
         }
     }
 
-    /// The prime of `cue` if the stage host has it and it opens what `load` asks (it is taken:
-    /// its id and whether it is open). A prime of `cue` from elsewhere is let go.
+    /// The prime of `cue` if the stage host has it and it opens what `load` asks, of `file` as it
+    /// is now (it is taken: its id and whether it is open). A prime of `cue` from elsewhere, or of
+    /// a file replaced since, is let go.
     pub(super) fn take_picture_prime(
         &mut self,
         cue: CueId,
         load: &ToStage,
+        file: Option<&Arc<PictureReady>>,
     ) -> Option<(u64, bool, ToStage)> {
         let doc = self.doc.id;
         let id = (self.eng.pictures.primes.by_id.iter())
             .find(|(_, p)| p.doc == doc && p.cue == cue && !p.dropped)
             .map(|(id, _)| *id)?;
-        let usable = (self.eng.pictures.primes.by_id.get(&id))
-            .is_some_and(|p| p.sent && same_point(load, &p.load));
+        let usable = (self.eng.pictures.primes.by_id.get(&id)).is_some_and(|p| {
+            p.sent && same_point(load, &p.load) && same_file(p.file.as_ref(), file)
+        });
         if !usable {
             self.eng.let_go_prime(id);
             return None;

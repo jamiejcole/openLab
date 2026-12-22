@@ -345,7 +345,7 @@ final class CueCell: NSTableCellView {
     /// The marks' places and sizes, kept so the list's display size can change them (`apply(_:)`).
     private var slotConstraints: [(x: NSLayoutConstraint, width: NSLayoutConstraint, height: NSLayoutConstraint)] = []
     private var iconWidths: [NSLayoutConstraint] = []
-    private var chooseWidth = NSLayoutConstraint()
+    private var chooseSide: [NSLayoutConstraint] = []
     private(set) var rowSize: RowSize = .medium
 
     /// Draws the cell's text and marks at a display size: the marks keep their slots, scaled with the text.
@@ -360,7 +360,7 @@ final class CueCell: NSTableCellView {
             place.height.constant = size.iconSide
         }
         for width in iconWidths { width.constant = size.iconSide }
-        chooseWidth.constant = size.iconSide
+        for side in chooseSide { side.constant = size.iconSide }
         // A mark drawn larger than it is made is scaled up (Medium, the size they are made for, keeps them as they are).
         let scaling: NSImageScaling = scale > 1 ? .scaleProportionallyUpOrDown : .scaleProportionallyDown
         for image in images { image.imageScaling = scaling }
@@ -432,13 +432,13 @@ final class CueCell: NSTableCellView {
         chooseButton.target = self
         chooseButton.action = #selector(chooseClicked)
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
-        chooseWidth = chooseButton.widthAnchor.constraint(equalToConstant: 16)
+        chooseSide = [chooseButton.widthAnchor, chooseButton.heightAnchor].map { $0.constraint(equalToConstant: 16) }
         addSubview(chooseButton)
-        NSLayoutConstraint.activate([
-            chooseWidth,
-            chooseButton.centerXAnchor.constraint(equalTo: centerXAnchor),
-            chooseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        NSLayoutConstraint.activate(
+            chooseSide + [
+                chooseButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+                chooseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
         chooseButton.setAccessibilityIdentifier("cue-target-choose")
         textField = label
         // Cell state is set on every reuse, so no stale identifier survives.

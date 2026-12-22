@@ -23,11 +23,11 @@ final class SidebarUITests: XCTestCase {
         XCTAssertEqual(cueStates("Running", in: app).count, 0, "and it stopped")
     }
 
-    /// CL-01: New List adds a list and shows it; there is no New Cart button (carts are not built).
-    func testNewListAddsAListAndThereIsNoNewCart() {
+    /// CL-01: New List adds a list and shows it; New Cart stands beside it.
+    func testNewListAddsAListAndNewCartStandsBesideIt() {
         let app = launchDemo()
         app.checkBoxes["toggle-sidebar"].click()
-        XCTAssertFalse(app.buttons["New Cart"].exists)
+        XCTAssertTrue(app.buttons["new-cart-button"].isEnabled)
         app.buttons["new-list-button"].click()
         let intro = app.staticTexts["Intro"]
         XCTAssertTrue(waitFor("exists == false", intro), "the new empty list is shown in place of the demo cues")

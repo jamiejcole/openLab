@@ -14,15 +14,14 @@
 #   test             the workspace tests, every failure listed, then every test skipped (a test that
 #                    cannot run on this machine records why in $OPENLAB_TEST_SKIPS; without that
 #                    variable it fails instead) and what the machine reported, passing or not
-#   test-no-video    test without the openlab-video crate: what CI's Windows `rust` job runs
+#   test-no-video    test without the openlab-video crate: what CI's `rust` job runs
 #   test-video       the openlab-video crate's tests (builds the engine with test-support first: its stage
-#                    tests start it), then the app's flow that plays a movie on the stage host. CI runs it
-#                    on Windows in a job of its own, `video-windows`
+#                    tests start it), then the app's tests that need the stage host. CI runs it
+#                    in jobs of their own, `video-mac` and `video-windows`. VIDEO_PART=n/of runs one part of it
 #   test-release     the same, optimised (debug-only checks off)
 #   test-release-no-video  test-release without the openlab-video crate: what CI's `rust` job runs
 #   test-release-video  the openlab-video crate's tests, optimised (builds the engine with test-support first:
-#                    its stage tests start it). CI runs it in a job of its own on a fresh hosted arm64 VM:
-#                    after the rest of the tests on the same VM, every movie open there waits 30 s (#751)
+#                    its stage tests start it). CI runs it in a job of its own, in parts as `video-mac`
 #   fuzz-lint        fmt and clippy for engine/fuzz, which is outside the workspace
 set -euo pipefail
 
@@ -57,12 +56,34 @@ tests() {
   mkdir -p target/tmp
   skips="$PWD/target/tmp/openlab-test-skips.txt"
   : > "$skips"
-  OPENLAB_TEST_SKIPS="$skips" cargo test "$@" --locked --no-fail-fast || status=$?
+  OPENLAB_TEST_SKIPS="$skips" cargo test --locked --no-fail-fast "$@" || status=$?
   echo "== machine, as the tests found it:"
   grep '^decoder ' "$skips" | sed 's/^/   /' || echo "   (nothing reported)"
   echo "== SKIPPED $(grep -c '^skip ' "$skips" || true) test(s):"
   grep '^skip ' "$skips" | sed 's/^skip /   /' || true
   return "$status"
+}
+
+first_part() { case "${VIDEO_PART:-1/1}" in 1/*) ;; *) return 1 ;; esac; }
+
+# The openlab-video crate's tests, or with VIDEO_PART=n/of every of-th test of `video_cues` from the n-th
+# on, the crate's other tests going with part 1. The parts are cut from cargo's own list, so together they
+# are always the whole.
+video_tests() {
+  if [ -z "${VIDEO_PART:-}" ]; then
+    tests "$@" -p openlab-video
+    return
+  fi
+  local list names=() name
+  first_part && tests "$@" -p openlab-video --lib --bins --test stages --test output_window
+  # The stage host is started by `video_cues`, whichever part it is.
+  cargo build "$@" --locked -p openlab-video --bins
+  list=$(cargo test "$@" --locked -p openlab-video --test video_cues -- --list --format terse)
+  while IFS= read -r name; do names+=("$name"); done < <(printf '%s\n' "$list" |
+    sed -n 's/: test$//p' | awk -v n="${VIDEO_PART%/*}" -v of="${VIDEO_PART#*/}" 'NR % of == n % of')
+  [ "${#names[@]}" -gt 0 ] || { echo "VIDEO_PART=$VIDEO_PART holds no test" >&2; return 1; }
+  echo "== video_cues part $VIDEO_PART: ${#names[@]} of $(printf '%s\n' "$list" | grep -c ': test$') tests"
+  tests "$@" -p openlab-video --test video_cues -- --exact "${names[@]}"
 }
 
 case "${1:-}" in
@@ -80,9 +101,17 @@ case "${1:-}" in
   test-no-video) tests --workspace --exclude openlab-video ;;
   test-video)
     cargo build --locked -p openlab-engine --features test-support
-    tests -p openlab-video
-    # The Windows app's flow that runs a movie on the stage host built just above, beside the engine.
-    OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test flows a_video_cue
+    video_tests
+    first_part || exit 0
+    # The Windows app's tests that need the stage host built just above, beside the engine: CI's `rust` job
+    # has none, so they skip there. On Windows only the flow that plays a movie, which must run; a hosted
+    # macOS VM decodes its movie in hardware that is not reliable, so there it may record a skip.
+    if [ "$(uname)" = Darwin ]; then
+      OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test inspector --test settings
+      tests -p openlab-app --test flows a_video_cue
+    else
+      OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test flows a_video_cue
+    fi
     ;;
   fuzz-lint)
     # The fuzz crate is outside the workspace, so the modes above never see it.
@@ -94,7 +123,7 @@ case "${1:-}" in
   test-release-no-video) tests --release --workspace --exclude openlab-video ;;
   test-release-video)
     cargo build --release --locked -p openlab-engine --features test-support
-    tests --release -p openlab-video
+    video_tests --release
     ;;
   *)
     echo "usage: scripts/rust-checks.sh fmt|clippy|clippy-windows|fuzz-lint|test|test-no-video|test-video|test-release|test-release-no-video|test-release-video" >&2

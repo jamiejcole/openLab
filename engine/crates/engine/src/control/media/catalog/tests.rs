@@ -73,6 +73,191 @@ fn a_reprobe_keeps_the_last_answer_until_the_new_one() {
     assert_eq!(cat.pending(), 0);
 }
 
+/// A Video file the watch found changed is changing until its new probe answers or is given up
+/// on (the last answer then stands); a plain re-probe does not make it so. Two probes are of the
+/// same file only when each could tell which file it read and it was the same one.
+#[test]
+fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_files_apart() {
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut cat = MediaCatalog::with_own_pool(
+        tx,
+        None,
+        0,
+        fake,
+        Duration::from_secs(30),
+        ProbeClock::system(),
+    )
+    .unwrap();
+    let key = "/abs/a.png";
+    let print = |ino| {
+        Some(Fingerprint {
+            dev: 1,
+            ino,
+            size: 10,
+            modified_ms: 5,
+        })
+    };
+    // The answers are made here; the pool's own are never read.
+    let answered = |cat: &mut MediaCatalog, file| {
+        let answer = ProbeAnswer::Pictured {
+            key: key.to_owned(),
+            ticket: cat.entries[key].ticket,
+            result: Ok((
+                PathBuf::from(key),
+                ProbeReport::Still {
+                    format: openlab_core::video_probe::StillFormat::Png,
+                    width: 10,
+                    height: 10,
+                },
+            )),
+            file,
+            sound: Vec::new(),
+        };
+        assert!(cat.answer(answer).is_some());
+        Arc::clone(cat.picture(key).expect("plays"))
+    };
+    cat.request_as(key.to_owned(), true);
+    let watch = cat.entries[key].watch;
+    let first = answered(&mut cat, print(1));
+    assert!(!cat.picture_changing(key));
+
+    cat.reprobe(key);
+    assert!(cat.probing(key) && !cat.picture_changing(key), "not known");
+    let again = answered(&mut cat, print(1));
+    assert!(Arc::ptr_eq(&first, &again), "found again");
+    let told: Vec<KeyChange> = cat.take_key_changes();
+    let probed = |c: &&KeyChange| matches!(c, KeyChange::Probed { id, fp, .. } if *id == watch && Some(*fp) == print(1));
+    assert_eq!(told.iter().filter(probed).count(), 2, "{told:?}");
+
+    assert!(cat.recheck(key, watch, None));
+    assert!(cat.picture_changing(key));
+    assert!(cat.picture(key).is_some(), "the last answer stands");
+    let new = answered(&mut cat, print(2));
+    assert!(!cat.picture_changing(key));
+    assert!(!first.same_file(&new), "another file under the same name");
+
+    // A later plain re-probe is not taken for that change.
+    cat.reprobe(key);
+    assert!(!cat.picture_changing(key));
+    let unknown = answered(&mut cat, None);
+    assert!(unknown.same_file(&unknown));
+    cat.reprobe(key);
+    let unknown_too = answered(&mut cat, None);
+    assert!(!unknown.same_file(&unknown_too), "neither could tell");
+
+    assert!(cat.recheck(key, watch, None));
+    let ticket = cat.entries[key].ticket;
+    cat.give_up(key, ticket, &mut Vec::new());
+    assert!(!cat.picture_changing(key), "given up on");
+    let after = Arc::clone(cat.picture(key).expect("the last answer stands"));
+    assert!(
+        !unknown_too.same_file(&after),
+        "what was open is of the file before: it is opened again"
+    );
+}
+
+/// A movie the watch found only touched is read again, and plays at once meanwhile as it was; one
+/// replaced, or that cannot be read, or a touched still, waits for the answer.
+#[test]
+fn only_a_touched_movie_is_not_taken_for_changed_while_it_is_read_again() {
+    let key = "/abs/a";
+    let print = |ino, modified_ms| Fingerprint {
+        dev: 1,
+        ino,
+        size: 10,
+        modified_ms,
+    };
+    let movie = ProbeReport::Video {
+        codec: openlab_core::video_probe::VideoCodec::H264,
+        width: 10,
+        height: 10,
+        fps: 25.0,
+        duration: 3.0,
+    };
+    let still = ProbeReport::Still {
+        format: openlab_core::video_probe::StillFormat::Png,
+        width: 10,
+        height: 10,
+    };
+    for (report, ino, now, changing) in [
+        (movie.clone(), 7, Some(print(7, 6)), false),
+        (movie.clone(), 7, Some(print(8, 6)), true),
+        (movie.clone(), 7, None, true),
+        // Windows gives no file id.
+        (movie, 0, Some(print(0, 6)), true),
+        (still, 7, Some(print(7, 6)), true),
+    ] {
+        let what = format!("{report:?} {now:?}");
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let limit = Duration::from_secs(30);
+        let mut cat =
+            MediaCatalog::with_own_pool(tx, None, 0, fake, limit, ProbeClock::system()).unwrap();
+        cat.request_as(key.to_owned(), true);
+        let watch = cat.entries[key].watch;
+        let answer = ProbeAnswer::Pictured {
+            key: key.to_owned(),
+            ticket: cat.entries[key].ticket,
+            result: Ok((PathBuf::from(key), report)),
+            file: Some(print(ino, 5)),
+            sound: Vec::new(),
+        };
+        assert!(cat.answer(answer).is_some());
+        assert!(cat.recheck(key, watch, now.as_ref()));
+        assert!(cat.probing(key), "{what}: read again");
+        assert_eq!(cat.picture_changing(key), changing, "{what}");
+    }
+}
+
+/// A movie whose modified time alone moved is the same movie, so nothing is opened again; a
+/// still is read again, as it may have been drawn over in its place.
+#[test]
+fn a_touched_movie_keeps_its_record_and_a_touched_still_does_not() {
+    let print = |ino, size, modified_ms| Fingerprint {
+        dev: 1,
+        ino,
+        size,
+        modified_ms,
+    };
+    let ready = |report: ProbeReport, file| PictureReady {
+        path: "/abs/a".into(),
+        report,
+        sound: Vec::new(),
+        file: Some(file),
+    };
+    let movie = |duration| ProbeReport::Video {
+        codec: openlab_core::video_probe::VideoCodec::H264,
+        width: 10,
+        height: 10,
+        fps: 25.0,
+        duration,
+    };
+    let still = || ProbeReport::Still {
+        format: openlab_core::video_probe::StillFormat::Png,
+        width: 10,
+        height: 10,
+    };
+    let was = ready(movie(3.0), print(7, 10, 5));
+    assert!(was.found_again(&ready(movie(3.0), print(7, 10, 6))));
+    assert!(
+        !was.found_again(&ready(movie(3.0), print(8, 10, 5))),
+        "another file"
+    );
+    assert!(
+        !was.found_again(&ready(movie(3.0), print(7, 11, 6))),
+        "another size"
+    );
+    assert!(
+        !was.found_again(&ready(movie(2.0), print(7, 10, 6))),
+        "another length"
+    );
+    let was = ready(still(), print(7, 10, 5));
+    assert!(was.found_again(&ready(still(), print(7, 10, 5))));
+    assert!(!was.found_again(&ready(still(), print(7, 10, 6))));
+    // No file id (Windows): a moved time may be another file.
+    let was = ready(movie(3.0), print(0, 10, 5));
+    assert!(!was.found_again(&ready(movie(3.0), print(0, 10, 6))));
+}
+
 #[test]
 fn a_reprobe_of_a_file_no_cue_uses_does_nothing() {
     let (tx, _rx) = crossbeam_channel::unbounded();
@@ -219,6 +404,9 @@ fn follow_keys(cat: &mut MediaCatalog, watched: &mut BTreeMap<String, u64>) {
                     Some(&id),
                     "a failed probe of a watched file"
                 );
+            }
+            KeyChange::Probed { key, id, .. } => {
+                assert_eq!(watched.get(&key), Some(&id), "a probe of a watched file");
             }
         }
     }
@@ -591,7 +779,7 @@ fn a_file_marked_missing_fails_at_once_and_ignores_its_probe_in_flight() {
     assert_eq!(cat.preload_reserved(), 400);
     // An event of another watch of the key changes nothing.
     assert_eq!(cat.mark_missing(&a, id + 1000), None);
-    assert!(!cat.recheck(&a, id + 1000));
+    assert!(!cat.recheck(&a, id + 1000, None));
     assert!(cat.ready(&a).is_some());
     // Gone while a re-probe is under way: failed now, the budget back, the answer ignored.
     cat.reprobe(&a);
@@ -612,7 +800,7 @@ fn a_file_marked_missing_fails_at_once_and_ignores_its_probe_in_flight() {
     );
     assert!(matches!(cat.get(&a), Some(Probe::Failed)));
     // Back: probed afresh, and preloaded again.
-    assert!(cat.recheck(&a, id));
+    assert!(cat.recheck(&a, id, None));
     settle(&mut cat, &rx);
     assert!(cat.ready(&a).is_some());
     assert!(cat.is_preloaded(&a));

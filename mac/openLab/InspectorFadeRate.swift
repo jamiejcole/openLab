@@ -44,6 +44,7 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         for v in [rateRow, spacer] { side.addArrangedSubview(v) }
         side.orientation = .vertical
+        side.distribution = .fill
         side.alignment = .leading
         side.spacing = 10
         side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth).isActive = true

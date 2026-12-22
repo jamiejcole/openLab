@@ -18,25 +18,34 @@ mod osc;
 mod osc_controls;
 mod patch_editor;
 mod patch_routing;
+mod resize_stage;
+mod route_dialog;
+mod stage_canvas;
 mod stage_editor;
+mod stage_table;
+mod stage_tools;
+mod stage_warp;
 mod templates;
 pub mod transfer;
-mod video;
+pub(super) mod video;
+mod warp_tools;
 
 use eframe::egui::{
-    self, Id, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, Id, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{
     DeviceEntry, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
 };
 use openlab_core::stage_link::Display;
-use openlab_core::{Command, OscControlAction, PatchId, RegionId, StageId, TransportKey};
+use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
 
-pub(crate) use general::reveal;
-pub(crate) use keys::record as record_key;
+pub(crate) use general::{open_in_its_app, reveal};
+pub(crate) use keys::{answered as key_answered, record as record_key};
+pub(crate) use stage_editor::take_canvas_keys;
 
 use super::controls::{self, Button, Segment};
+use super::questions::{self, Kind, Reply};
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Answer;
@@ -163,8 +172,13 @@ pub struct State {
     draft: Option<(Id, String)>,
     /// The next key pressed becomes this action's key.
     pub capture: Option<TransportKey>,
+    /// Why the key last pressed for an action was not taken: said under the action's name until an
+    /// edit is taken, or its next wait ends with no key.
+    pub(crate) key_refusal: Option<(TransportKey, String)>,
     /// The next OSC message's address becomes this action's.
     pub osc_capture: Option<OscControlAction>,
+    /// A passcode just added, brought into view once the table has it.
+    osc_added: Option<String>,
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
@@ -174,27 +188,38 @@ pub struct State {
     /// The patch the editor was last brought to the front for: a newly opened editor comes in
     /// front of the settings window whose Edit button opened it, as the macOS app shows it.
     patch_fronted: Option<PatchId>,
-    /// The stage editor is open on this stage, with this region chosen.
-    pub stage: Option<StageId>,
-    region: Option<RegionId>,
+    /// The open stage editors, one a stage, the one opened last at the end.
+    editors: Vec<stage_editor::Editor>,
+    /// The dialog that edits an output route, while it is up.
+    route_dialog: Option<route_dialog::Dialog>,
+    /// The question whether to delete a stage cues are on, while it is up.
+    deleting: Option<(StageId, Kind)>,
+    /// This window was closed with something typed in it: it is drawn once more, for that to be
+    /// kept.
+    closing: Option<Which>,
     template: Option<&'static str>,
     /// The Cue Templates page's tab.
     template_tab: crate::ui::inspector::Tab,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
     pub osc_state: Option<OscState>,
+    /// This computer's addresses, once read; and the read under way, off this thread.
+    addresses: Option<Vec<std::net::Ipv4Addr>>,
+    addresses_reading: Option<std::sync::mpsc::Receiver<Vec<std::net::Ipv4Addr>>>,
     pub displays: Option<Vec<Display>>,
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
-    /// The output route whose settings show under its row (its Edit button is on).
-    route_editing: Option<openlab_core::RouteId>,
     /// The size of the show's backups folder in bytes, once read; and the read under way, off
     /// this thread, since a folder of thousands of backups on a slow disk takes a while.
     pub(super) backups_size: Option<u64>,
     pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
-    /// A stage just added, whose editor opens once the engine has it.
+    /// The stage or route whose row on the Video pages is selected.
+    video_row: Option<uuid::Uuid>,
+    /// An empty stage just added, whose editor opens once the engine has it.
     stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
     pub problem: Option<String>,
+    /// What it said when this frame began.
+    problem_before: Option<String>,
     /// The open cue's (0) or close cue's (1) box ticked with no cue named yet: its field waits
     /// for a number, and nothing is stored until one is given. One at a time: the field that
     /// waits has the keys.
@@ -237,12 +262,47 @@ impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
         self.draft = None;
-        self.capture = None;
+        self.patch_typing = None;
+        self.end_capture();
     }
 
-    /// Says something at the top of the page, as a refusal is said.
+    /// The wait for a key ends with none pressed; what was said of the last one is done with.
+    fn end_capture(&mut self) {
+        if let Some(key) = self.capture.take() {
+            self.key_refusal.take_if(|(of, _)| *of == key);
+        }
+    }
+
+    /// Says something at the window's foot, as a refusal is said.
     pub fn say(&mut self, text: String) {
         self.problem = Some(text);
+    }
+
+    /// An edit was sent: what was said before it no longer applies. Something said in the same
+    /// frame is newer than that and stays.
+    pub fn edited(&mut self) {
+        if self.problem == self.problem_before {
+            self.problem = None;
+        }
+    }
+
+    /// Whether a window of it that was closed goes now. With something typed it stays for one
+    /// more drawing, in which its field ends the typing and what was typed is kept.
+    fn goes(&mut self, which: Which) -> bool {
+        if self.closing.take() == Some(which) || !self.typing() {
+            return true;
+        }
+        self.closing = Some(which);
+        false
+    }
+
+    /// Takes the keys from the field typed in, in the last drawing of a window that was closed.
+    fn end_typing(&self, ui: &Ui, which: Which) {
+        if self.closing == Some(which)
+            && let Some(field) = ui.ctx().memory(|m| m.focused())
+        {
+            ui.ctx().memory_mut(|m| m.surrender_focus(field));
+        }
     }
 
     /// Whether text is being typed in one of its fields.
@@ -253,6 +313,52 @@ impl State {
     /// The page's answers are asked for again when it is next drawn.
     pub fn refresh(&mut self) {
         self.asked = None;
+    }
+
+    /// Opens the patch's editor, or brings it to the front. The settings window stays as it is.
+    pub fn open_patch(&mut self, patch: PatchId) {
+        self.patch = Some(patch);
+        self.patch_fronted = None;
+    }
+
+    /// Opens the stage's editor, or brings the one it has to the front.
+    pub fn open_stage(&mut self, stage: StageId) {
+        match self.editors.iter().position(|e| e.stage == stage) {
+            Some(at) => {
+                let mut editor = self.editors.remove(at);
+                editor.front = true;
+                self.editors.push(editor);
+            }
+            None => self.editors.push(stage_editor::Editor::new(stage)),
+        }
+    }
+
+    /// The stages whose editors are open, the one opened last at the end.
+    pub fn open_stages(&self) -> Vec<StageId> {
+        self.editors.iter().map(|e| e.stage).collect()
+    }
+
+    /// A stage's canvas has the keys: while windows share one input, the arrows and letters are
+    /// its own and not the list's.
+    pub fn canvas_has_keys(&self, ctx: &egui::Context) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        focused.is_some() && self.editors.iter().any(|e| e.canvas == focused)
+    }
+
+    fn editor_mut(&mut self, stage: StageId) -> Option<&mut stage_editor::Editor> {
+        self.editors.iter_mut().find(|e| e.stage == stage)
+    }
+
+    /// An undo or redo was sent.
+    pub fn undone(&mut self) {
+        for editor in &mut self.editors {
+            editor.undone();
+        }
+    }
+
+    /// Something stands over the window and takes its Return and its clicks.
+    fn covered(&self) -> bool {
+        self.import.is_some() || self.route_dialog.is_some() || self.deleting.is_some()
     }
 
     /// Workspace Settings is asked for: it opens, or comes to the front if it is open. It is
@@ -274,6 +380,7 @@ pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
     let capturing = view.win.settings_open && view.win.settings_page == Page::OscControls;
@@ -281,34 +388,41 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.out.push(Do::OscCapture(false));
     }
     if !view.win.settings_open {
-        view.win.settings.asked = None;
         view.win.settings.capture = None;
-        // The patch and stage editors belong to the settings window.
-        view.win.settings.patch = None;
-        view.win.settings.stage = None;
+        // The dialogs go with the settings window; the patch and stage editors stand without it.
+        view.win.settings.route_dialog = None;
+        view.win.settings.deleting = None;
+        if view.win.settings.patch.is_none() {
+            view.win.settings.asked = None;
+        } else if view.win.settings.asked != Some(Page::Audio) {
+            view.win.settings.asked = Some(Page::Audio);
+            ask_for(view, Page::Audio);
+        }
+        patch_editor::window(ctx, view);
+        stage_editor::window(ctx, view);
         return;
     }
     let mut open = true;
     let title = words::settings_title(view.doc.name());
-    tool_window::show(
-        ctx,
-        view,
-        Which::of(Tool::Settings),
-        &title,
-        &mut open,
-        |ui, view| {
-            let whole = inside(ui);
-            if frame(ui, view, whole) {
-                view.win.settings_open = false;
-            }
-        },
-    );
+    let which = Which::of(Tool::Settings);
+    let last = view.win.settings.closing == Some(which);
+    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
+        view.win.settings.end_typing(ui, which);
+        let whole = inside(ui);
+        if frame(ui, view, whole) {
+            view.win.settings_open = false;
+        }
+    });
     view.win.settings_open &= open;
+    if last || !view.win.settings_open {
+        view.win.settings_open = !view.win.settings.goes(which);
+    }
     if std::mem::take(&mut view.win.settings.front) {
-        to_front(ctx, view.win.key.0, Which::of(Tool::Settings));
+        to_front(ctx, view.win.key.0, which);
     }
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);
+    route_dialog::window(ctx, view);
     transfer::window(ctx, view);
 }
 
@@ -394,6 +508,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     if view.win.settings.asked != Some(view.win.settings_page) {
         view.win.settings.asked = Some(view.win.settings_page);
         view.win.settings.problem = None;
+        view.win.settings.key_refusal = None;
         ask_for(view, view.win.settings_page);
     }
     let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);
@@ -407,6 +522,21 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     let done = bottom_row(ui, view, bottom, whole, typing);
     if view.win.settings.import.is_some() {
         transfer::sheet(ui, view, whole);
+    }
+    if view.win.settings.route_dialog.is_some() || view.win.settings.deleting.is_some() {
+        // Under what stands over the window: a press on it brings the dialog to the front.
+        let id = ui.make_persistent_id("settings blocker");
+        let behind = ui.interact(whole, id, Sense::click_and_drag());
+        if behind.is_pointer_button_down_on() {
+            to_front(ui.ctx(), view.win.key.0, Which::of(Tool::RouteEditor));
+        }
+    }
+    if let Some((stage, question)) = view.win.settings.deleting.take() {
+        match questions::sheet(ui.ctx(), whole, &question) {
+            None => view.win.settings.deleting = Some((stage, question)),
+            Some(Reply::Yes) => set(view, Command::RemoveStage { id: stage }),
+            Some(_) => {}
+        }
     }
     done
 }
@@ -469,10 +599,7 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typin
         done = done_button.show(ui).clicked();
     });
     // Return presses Done while nothing is typed in a field.
-    if !typing
-        && view.win.settings.import.is_none()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-    {
+    if !typing && !view.win.settings.covered() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         done = true;
     }
     done
@@ -524,6 +651,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
             mappings(view);
         }
         Page::Osc => {
+            osc::read_addresses(&mut view.win.settings);
             // An engine with no OSC listener refuses the question: that is said as the state.
             let port = view.doc.store.workspace().settings.osc_port;
             view.out.push(Do::Ask(
@@ -684,22 +812,93 @@ pub(super) fn field_sized(
     align: egui::Align,
     size: controls::Size,
 ) -> Option<String> {
+    field_in(ui, &mut state.draft, name, shown, width, align, size)
+}
+
+/// [`field_sized`] that keeps what is being typed in `draft`. Esc drops it: the model's value
+/// shows again.
+pub(super) fn field_in(
+    ui: &mut Ui,
+    draft: &mut Option<(Id, String)>,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+) -> Option<String> {
     let id = ui.make_persistent_id(name);
-    let mut text = match &state.draft {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        draft.take_if(|(d, _)| *d == id);
+    }
+    let mut text = match draft {
         Some((d, text)) if *d == id => text.clone(),
         _ => shown.to_owned(),
     };
     let response = appkit_field(ui, &mut text, id, width, align, size);
     named(&response, name, &text);
     if response.has_focus() || response.changed() {
-        state.draft = Some((id, text));
+        *draft = Some((id, text));
     }
     if response.lost_focus()
-        && let Some((_, text)) = state.draft.take_if(|(d, _)| *d == id)
+        && let Some((_, text)) = draft.take_if(|(d, _)| *d == id)
     {
         return (text != shown).then_some(text);
     }
     None
+}
+
+/// A dialog's field: what is typed is in `text` as it is typed.
+fn live_field(
+    ui: &mut Ui,
+    name: &str,
+    text: &mut String,
+    width: f32,
+    align: egui::Align,
+) -> Response {
+    let id = ui.make_persistent_id(name);
+    let response = appkit_field(ui, text, id, width, align, controls::Size::Regular);
+    named(&response, name, text);
+    response
+}
+
+/// How a dialog was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answered {
+    Ok,
+    Cancel,
+}
+
+/// The keys that answer a dialog: Return is its OK and Esc its Cancel, unless a menu of it is
+/// open, which they are for. Read before the dialog is drawn: the menu closes as it is.
+fn dialog_keys(ui: &Ui) -> Option<Answered> {
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return None;
+    }
+    ui.input(|i| {
+        if i.key_pressed(egui::Key::Escape) {
+            Some(Answered::Cancel)
+        } else if i.key_pressed(egui::Key::Enter) {
+            Some(Answered::Ok)
+        } else {
+            None
+        }
+    })
+}
+
+/// What a dialog says is wrong, in red, wrapped at `width`; one line's room when it is empty.
+/// The height it takes.
+fn message_at(ui: &mut Ui, at: Pos2, width: f32, text: &str, size: controls::Size) -> f32 {
+    if text.is_empty() {
+        return size.line();
+    }
+    let rect = Rect::from_min_size(
+        at,
+        vec2(width, text_height(ui, text, width, controls::font(size))),
+    );
+    let clip = ui.clip_rect();
+    let mut cell = part(ui, rect, clip);
+    let red = view_look(ui).red;
+    Form::new(&cell).words(&mut cell, 0.0, width, text, controls::font(size), red)
 }
 
 /// An AppKit text field: its bezel, the words six points in.
@@ -724,7 +923,7 @@ fn appkit_field(
     let colour = controls::ink(&look, ui.is_enabled());
     let mut words = ui.new_child(egui::UiBuilder::new().max_rect(inner));
     words.set_opacity(1.0);
-    words.put(
+    let response = words.put(
         inner,
         TextEdit::singleline(text)
             .id(id)
@@ -733,7 +932,9 @@ fn appkit_field(
             .text_color(colour)
             .align(egui::Align2([align, egui::Align::Min]))
             .margin(egui::Vec2::ZERO),
-    )
+    );
+    super::cue_list::select_on_tab(&response);
+    response
 }
 
 /// A check box's state from a flag.
@@ -787,17 +988,6 @@ pub(super) fn named(response: &Response, name: &str, value: &str) {
         info.current_text_value = Some(value.to_owned());
         info
     });
-}
-
-/// A small heading over part of a page.
-pub(super) fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).strong());
-}
-
-/// A line under a control that says what it does.
-pub(super) fn note(ui: &mut Ui, view: &View<'_>, text: &str) {
-    ui.label(RichText::new(text).small().color(view.look.dim));
 }
 
 /// A page laid out as an AppKit grid is: rows down from the page's top, each as tall as its
@@ -869,14 +1059,8 @@ impl Form {
         font: egui::FontId,
         colour: egui::Color32,
     ) -> f32 {
-        // AppKit's line for the font: a little taller than egui's.
-        let line = (font.size * 1.19).ceil();
-        let mut job = egui::text::LayoutJob::simple(
-            text.to_owned(),
-            font,
-            colour,
-            width - 2.0 * controls::LABEL_INSET,
-        );
+        let line = controls::label_line(&font);
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width);
         if let Some(section) = job.sections.first_mut() {
             section.format.line_height = Some(line);
         }
@@ -885,8 +1069,8 @@ impl Form {
         let mut cell = self.cell(ui, x, size.x, size.y);
         let (rect, response) = cell.allocate_exact_size(size, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-        cell.painter()
-            .galley(rect.min + vec2(controls::LABEL_INSET, 0.0), galley, colour);
+        // A label keeps its colour beside controls that are off.
+        controls::crisp(&cell).galley(rect.min, galley, colour);
         size.y
     }
 
@@ -899,7 +1083,7 @@ impl Form {
 
 /// A label's width as AppKit's: its words and an inset each side.
 pub(super) fn label_width(ui: &Ui, text: &str) -> f32 {
-    controls::text_width(ui, text, controls::Size::Regular).ceil() + 2.0 * controls::LABEL_INSET
+    controls::text_width(ui, text, controls::Size::Regular).ceil()
 }
 
 /// A check box's width with its title.
@@ -989,15 +1173,32 @@ pub(super) fn list_border(ui: &Ui, rect: Rect) {
         .rect_stroke(rect, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
 }
 
+/// What a bordered list with nothing in it says, `top` points down it: centred, and wrapped 24
+/// points in from its sides.
+pub(super) fn empty_over(
+    ui: &mut Ui,
+    look: crate::ui::theme::Look,
+    list: Rect,
+    top: f32,
+    text: &str,
+) {
+    let mut cell = part(
+        ui,
+        Rect::from_min_max(list.min + vec2(24.0, top), list.max - vec2(24.0, 0.0)),
+        list,
+    );
+    cell.vertical_centered(|ui| {
+        let text = egui::RichText::new(text)
+            .font(controls::font(controls::Size::Regular))
+            .color(look.label_dim);
+        ui.add(egui::Label::new(text).wrap().selectable(false));
+    });
+}
+
 /// The height of `text` wrapped at `width` in `font`, as [`Form::words`] lays it out.
 pub(super) fn text_height(ui: &Ui, text: &str, width: f32, font: egui::FontId) -> f32 {
-    let line = (font.size * 1.19).ceil();
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        font,
-        egui::Color32::WHITE,
-        width - 2.0 * controls::LABEL_INSET,
-    );
+    let line = controls::label_line(&font);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, egui::Color32::WHITE, width);
     if let Some(section) = job.sections.first_mut() {
         section.format.line_height = Some(line);
     }

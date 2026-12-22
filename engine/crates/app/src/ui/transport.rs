@@ -36,15 +36,10 @@ pub fn messages(
         Action::ResumeAll => vec![TransportAction::ResumeAll],
         Action::ResetAll => vec![TransportAction::ResetAll],
         Action::StopAll => vec![TransportAction::StopAll],
-        Action::StartSelected => each(|cue| TransportAction::Start { cue }).collect(),
-        Action::ResetSelected => each(|cue| TransportAction::Reset { cue }).collect(),
         Action::LoadSelected => selected
             .last()
             .map(|cue| TransportAction::Load { cue: *cue, at: 0.0 })
             .into_iter()
-            .collect(),
-        Action::StopSelected => previews()
-            .chain(each(|cue| TransportAction::HardStop { cue }))
             .collect(),
         // A group's panic fades all in it: a cue in a selected group is left out, or its own panic
         // would read as a second press and cut it off.

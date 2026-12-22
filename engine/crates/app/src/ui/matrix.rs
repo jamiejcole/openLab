@@ -124,7 +124,7 @@ pub enum Event {
 }
 
 /// AppKit's quaternary label colour: an off level's box, a meter's empty track.
-fn quaternary(look: &Look) -> Color32 {
+pub fn quaternary(look: &Look) -> Color32 {
     if look.dark {
         Color32::from_white_alpha(26)
     } else {
@@ -279,7 +279,7 @@ impl Board<'_> {
             if let Some(g) = gang {
                 text = format!("{text} {}", levels::gang_letter(g));
             }
-            let text = middle_cut(ui, &text, CELL_W - 4.0, &font);
+            let text = ctl::middle_cut(ui.painter(), &text, CELL_W - 4.0, &font);
             painter.text(
                 at.center(),
                 Align2::CENTER_CENTER,
@@ -328,10 +328,10 @@ impl Board<'_> {
     }
 
     /// A bar just right of an output's fader, from the floor to full scale, drawn while the cue
-    /// sends sound (and while that falls away).
+    /// has a level for the output: its track, and the level in it.
     fn meter(&self, ui: &mut Ui, look: &Look, output: u32, track: Rect, db: Option<f32>) {
-        let db = db.filter(|d| d.is_finite()).unwrap_or(METER_FLOOR_DB);
-        let part = meter_fill(db);
+        let db = db.filter(|d| d.is_finite());
+        let part = db.map_or(0.0, meter_fill);
         let response = ui.interact(
             track,
             self.id.with(("meter", output)),
@@ -346,9 +346,7 @@ impl Board<'_> {
             info.value = Some(f64::from(part));
             info
         });
-        if part <= 0.0 {
-            return;
-        }
+        let Some(db) = db else { return };
         let painter = ui.painter_at(track);
         painter.rect_filled(track, 0, quaternary(look));
         let mut bar = track;
@@ -653,36 +651,6 @@ fn gang_colour(look: &Look, gang: usize) -> Color32 {
 fn level_text(db: f64, muted: bool) -> String {
     let text = levels::text(db);
     if muted { format!("M {text}") } else { text }
-}
-
-/// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
-/// that differ only at the end still read apart.
-fn middle_cut(ui: &Ui, text: &str, width: f32, font: &FontId) -> String {
-    let w = |s: &str| {
-        ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE))
-            .size()
-            .x
-    };
-    if w(text) <= width {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len().saturating_sub(1);
-    while keep > 0 {
-        let head = keep - keep / 2;
-        let tail = keep - head;
-        let candidate: String = chars
-            .iter()
-            .take(head)
-            .chain(std::iter::once(&'\u{2026}'))
-            .chain(chars.iter().skip(chars.len() - tail))
-            .collect();
-        if w(&candidate) <= width {
-            return candidate;
-        }
-        keep -= 1;
-    }
-    "\u{2026}".to_owned()
 }
 
 pub fn box_name(slot: Slot) -> String {

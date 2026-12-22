@@ -2726,6 +2726,30 @@ final class UserTestFlowTests: XCTestCase {
         XCTAssertEqual(control.toolTip, url.path)
     }
 
+    /// A path with room for little more than the file's name (the least window, a warning beside it) shows
+    /// the file alone, its name whole when it fits and cut with an ellipsis when not, never mid-letter.
+    func testATargetPathWithRoomForTheFileAloneShowsItWholeOrCutWithAnEllipsis() throws {
+        let control = TargetPathControl(frame: NSRect(x: 0, y: 0, width: 88, height: 24))
+        control.controlSize = .small
+        control.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let font = try XCTUnwrap(control.font)
+        for (name, whole) in [("clip.mov", true), ("overture-final.wav", false)] {
+            control.show(url: URL(fileURLWithPath: "/var/folders/T/media/\(name)"))
+            control.layoutSubtreeIfNeeded()
+            let titles = control.pathItems.map(\.title)
+            let used = titles.reduce(CGFloat(0)) { $0 + TargetPathControl.itemWidth($1, font: font) }
+            XCTAssertLessThanOrEqual(used, control.bounds.width, "every item fits: \(titles)")
+            let shown = try XCTUnwrap(titles.last)
+            XCTAssertEqual(shown == name, whole, "\(titles)")
+            if !whole { XCTAssertTrue(shown.contains("\u{2026}") && shown.hasPrefix("ov"), shown) }
+            XCTAssertNotNil(control.pathItems.last?.image)
+            XCTAssertEqual(control.toolTip, "/var/folders/T/media/\(name)")
+        }
+        control.frame.size.width = 2000
+        control.layoutSubtreeIfNeeded()
+        XCTAssertEqual(control.pathItems.map(\.title), ["var", "folders", "T", "media", "overture-final.wav"])
+    }
+
     /// A note in place of a path ("No file") stays dimmed: the cut of long titles leaves a short one's
     /// attributed title alone.
     func testANoteInThePathControlStaysDimmed() throws {

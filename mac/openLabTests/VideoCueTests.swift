@@ -700,6 +700,10 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(v.soundRow?.isHidden, true, "this movie has no sound")
         XCTAssertEqual(v.patchRow?.isHidden, true)
         XCTAssertTrue(v.stagePopup.isEnabled)
+        inspector.view.layoutSubtreeIfNeeded()
+        for c in [v.filePath.box, v.formatLabel, v.stagePopup] as [NSView] {
+            XCTAssertLessThan(c.convert(c.bounds, to: io.view).minX, 130, "each row starts beside its label")
+        }
 
         // The side screen: its size follows.
         pickStage(try XCTUnwrap(stageMenu(v).first { $0.hasPrefix("Side screen (") }), v)
@@ -2366,7 +2370,7 @@ extension VideoCueTests {
         XCTAssertNil(sc.window?.attachedSheet)
     }
 
-    /// #888: with cues idle a stage goes (undoable); with one playing the removal is refused.
+    /// #888: with cues idle a stage goes (undoable); with one playing the removal is refused at once, unasked.
     func testVideoOutputsRemoveOfAStageWithACuePlayingIsRefused() async throws {
         try await openVideoShow()
         let sc = await videoSettings()
@@ -2378,13 +2382,16 @@ extension VideoCueTests {
         try await go()
         try await play(0.3)
         XCTAssertEqual(status(Self.movie), loc("cue.state.running"))
-        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete, if it asks
-        pane.removeButtons[0].performClick(nil)
-        await soon("the engine's reason is shown") {
-            await pane.pending?.value
-            return !pane.messageLabel.stringValue.isEmpty
+        var asked = false
+        pane.presentAlert = { _ in
+            asked = true
+            return .alertSecondButtonReturn  // Delete
         }
+        pane.removeButtons[0].performClick(nil)
         let number = try XCTUnwrap(store.model?.cue(Self.movie)?.number)
+        XCTAssertNotEqual(pane.messageLabel.stringValue, "", "refused at once")
+        await pane.pending?.value
+        XCTAssertFalse(asked, "no question about a stage that cannot go")
         XCTAssertEqual(pane.messageLabel.stringValue, String(format: loc("settings.video.inUse"), "Stage 1", number))
         XCTAssertEqual(pane.shown?.count, 2, "the row stays")
         XCTAssertEqual(status(Self.movie), loc("cue.state.running"))

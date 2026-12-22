@@ -7,6 +7,7 @@
 use eframe::egui::{self, Ui};
 
 use super::actions::{self, Action};
+use super::controls;
 use super::settings::Category;
 use super::window::View;
 use crate::strings;
@@ -64,6 +65,7 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
 }
 
 fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     let (saved, dirty) = {
         let document = &items.view.doc.store.document;
         (document.path.is_some(), document.dirty)
@@ -74,6 +76,7 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::Open, words::OPEN, true);
     let recent = items.view.recent;
     ui.menu_button(words::OPEN_RECENT, |ui| {
+        controls::menu_rows(ui);
         for (i, path) in recent.iter().enumerate() {
             let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
             let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
@@ -85,7 +88,7 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
         if recent.is_empty() {
             ui.add_enabled(false, egui::Button::new(words::NO_RECENT));
         }
-        ui.separator();
+        ui.add(egui::Separator::default().spacing(9.0));
         items.item(
             ui,
             Action::ClearRecent,
@@ -94,33 +97,37 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
         );
     });
     items.item(ui, Action::Recover, words::RECOVER, bound);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Close, words::CLOSE, true);
     items.item(ui, Action::CloseAll, words::CLOSE_ALL, true);
     items.item(ui, Action::Save, words::SAVE, dirty || !saved);
     items.item(ui, Action::SaveAs, words::SAVE_AS, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::SHOW_FILES, |ui| {
+        controls::menu_rows(ui);
         items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit);
     });
     ui.menu_button(words::WORKSPACE_SETTINGS, |ui| {
+        controls::menu_rows(ui);
         items.item(ui, Action::Settings, words::SETTINGS_WINDOW, true);
-        ui.separator();
+        ui.add(egui::Separator::default().spacing(9.0));
         for category in Category::ALL {
             ui.menu_button(category.name(), |ui| {
+                controls::menu_rows(ui);
                 for page in category.pages() {
                     items.item(ui, Action::SettingsPage(page), page.name(), true);
                 }
             });
         }
     });
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Preferences, words::PREFERENCES, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Quit, words::EXIT, true);
 }
 
 fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     let document = &items.view.doc.store.document;
     let (undo, redo) = (
         strings::undo(Action::Undo, document.undo_name),
@@ -130,7 +137,7 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     let (edit, chosen) = (items.edit, items.chosen);
     items.item(ui, Action::Undo, &undo, edit && can_undo);
     items.item(ui, Action::Redo, &redo, edit && can_redo);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Cut, words::CUT, edit && chosen);
     items.item(ui, Action::Copy, words::COPY, edit && chosen);
     items.item(ui, Action::Paste, words::PASTE, edit);
@@ -142,8 +149,9 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::Delete, words::DELETE, edit && chosen);
     items.item(ui, Action::SelectAll, words::SELECT_ALL, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::FIND, |ui| {
+        controls::menu_rows(ui);
         items.item(ui, Action::Find, words::FIND_FIND, edit);
         items.item(ui, Action::FindNext, words::FIND_NEXT, edit);
         items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, edit);
@@ -152,6 +160,7 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
 
 /// The cue types in the workspace's toolbox order, a separator where the default groups change.
 fn cues(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     const GROUPS: [&[&str]; 4] = [
         &["group", "audio", "mic", "video", "text"],
         &["fade"],
@@ -166,7 +175,7 @@ fn cues(ui: &mut Ui, items: &mut Items<'_, '_>) {
     let mut before = None;
     for kind in items.toolbox.clone() {
         if before.is_some_and(|b| group(b) != group(kind)) {
-            ui.separator();
+            ui.add(egui::Separator::default().spacing(9.0));
         }
         before = Some(kind);
         items.item(ui, Action::Add(kind), &words::new_cue(kind), edit);
@@ -174,6 +183,7 @@ fn cues(ui: &mut Ui, items: &mut Items<'_, '_>) {
 }
 
 fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     let (edit, chosen) = (items.edit, items.chosen);
     let targeted = items
         .view
@@ -191,11 +201,24 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         edit && chosen,
     );
     items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::FindMissing, words::FIND_MISSING, edit);
+    ui.add(egui::Separator::default().spacing(9.0));
+    let (live, bound) = (
+        items.view.doc.store.document.live_fade_preview,
+        items.view.bound,
+    );
+    items.ticked(
+        ui,
+        Action::LiveFadePreview,
+        words::LIVE_FADE_PREVIEW,
+        live,
+        bound,
+    );
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     let layout = items.view.win.layout.clone();
     let (edit, chosen) = (items.edit, items.chosen);
     let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -205,7 +228,7 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         words::ENTER_FULL_SCREEN
     };
     items.item(ui, Action::FullScreen, screen, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     // Show Mode has taken the toolbar, the inspector and the toolbox away: their items wait.
     items.ticked(
         ui,
@@ -244,7 +267,7 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::SwitchSidebar, words::SIDEBAR_TAB, true);
     items.item(ui, Action::Warnings, words::WARNINGS, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::SelectCue, words::SELECT_CUE, true);
     items.item(ui, Action::SelectNext, words::SELECT_NEXT, true);
     items.item(ui, Action::SelectPrevious, words::SELECT_PREVIOUS, true);
@@ -255,7 +278,7 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         words::PREVIOUS_TAB,
         layout.inspector,
     );
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(
         ui,
         Action::MovePlayheadToCue,
@@ -264,29 +287,31 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, true);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
     items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::EditMode, words::EDIT_MODE, !edit);
     items.item(ui, Action::ShowMode, words::SHOW_MODE, edit);
 }
 
 fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     let overrides = items.view.win.settings.overrides_open;
     items.item(ui, Action::Minimize, words::MINIMIZE, true);
     items.item(ui, Action::Zoom, words::ZOOM, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Launcher, words::LAUNCHER, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Log, words::STATUS, true);
     items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::TimecodeStatus, words::TIMECODE_STATUS, true);
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::BringAllToFront, words::BRING_ALL, true);
 }
 
 fn help(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
     items.item(ui, Action::About, words::ABOUT, true);
 }

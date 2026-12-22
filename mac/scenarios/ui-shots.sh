@@ -30,8 +30,13 @@ if [ -z "$run" ] || [ -n "$(find mac/openLab mac/openLabTests mac/TestShows mac/
   touch "$run"
 fi
 
+# The result bundle goes with the run: without these two, every run leaves a folder of its own in
+# Xcode's shared DerivedData, and a few hundred runs fill gigabytes.
+results="$(mktemp -d)"
+trap 'rm -rf "$results"' EXIT
 TEST_RUNNER_OPENLAB_SCENARIO="$scenario" TEST_RUNNER_OPENLAB_SHOTS_OUT="$out" \
   xcodebuild test-without-building -xctestrun "$run" -destination "$destination" -quiet \
+  -derivedDataPath build -resultBundlePath "$results/shots.xcresult" \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
   -only-testing:openLabTests/ScenarioShotTests/testScenario
 status=$?

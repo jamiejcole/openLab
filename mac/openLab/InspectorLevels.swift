@@ -57,16 +57,23 @@ extension InspectorViewController {
 
         // Under a Fade's level buttons, at the foot of the column: whether the target stops when the
         // fade is done, then how the levels are read and Preview.
-        fadePreviewButton.setAX("fade-preview")
-        fadePreviewButton.controlSize = .small
-        fadePreviewButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        fadePreviewButton.target = self
-        fadePreviewButton.action = #selector(previewClicked)
+        for (button, id) in [(fadePreviewButton, "fade-preview"), (fadeCurvePreviewButton, "fade-curve-preview")] {
+            button.setAX(id)
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            button.target = self
+            button.action = #selector(previewClicked)
+        }
+        // The same switch at the foot of the Curve tab's column, under the stop flag (as QLab 5 has it).
+        fadeSettings.side.addArrangedSubview(fadeCurvePreviewButton)
+        fadeCurvePreviewButton.widthAnchor.constraint(equalTo: fadeSettings.side.widthAnchor).isActive = true
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         let foot = NSStackView(views: [fadeSettings.modePopup, fadePreviewButton])
         foot.spacing = 6
         foot.distribution = .fillEqually
+        // The room between the level's rows and the foot is the spacer's alone, so the column fits the least inspector.
+        fadeLevels.side.setCustomSpacing(0, after: fadeLevels.activeCheck)
         fadeLevels.side.addArrangedSubview(spacer)
         fadeLevels.side.addArrangedSubview(fadeSettings.levelsStopCheck)
         fadeLevels.side.addArrangedSubview(foot)
@@ -198,6 +205,7 @@ extension InspectorViewController {
             ?? (inputs: 0, outputs: 0)
         let sound = target.flatMap { Self.levels(of: $0, durations: store.mediaDurations) } != nil
         fadeLevels.canSetFromTarget = sound
+        fadeLevels.canGang = true
         // A cue with sound has input levels to fade; with no target yet the boxes are there to set
         // beforehand. A Group's Fade moves none.
         fadeLevels.matrix.showsInputs = target == nil || sound
@@ -234,6 +242,7 @@ extension InspectorViewController {
         let rows = max(set.inputExtent, cueOutputs)
         if onlyIfRowsChange && rows == fadeLevels.matrix.inputs { return }
         fadeLevels.canSetFromTarget = false
+        fadeLevels.canGang = false
         let columns = max(set.outputExtent, cueOutputs, routing?.namedDeviceOutputs ?? 0)
         fadeLevels.show(set, inputs: rows, outputs: min(columns, PatchRouting.maxDeviceOutputs))
     }

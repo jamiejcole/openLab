@@ -199,6 +199,7 @@ fn field(
         })
         .desired_width(inner.width());
     let response = child.add_sized(inner.size(), edit);
+    crate::ui::cue_list::select_on_tab(&response);
     let shown = text.clone();
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(egui::Role::TextInput, true, name);
@@ -566,17 +567,9 @@ fn row_label(ui: &mut Ui, width: f32, text: &str) {
 /// Small secondary words, cut with an ellipsis to `room`.
 fn words_in(ui: &mut Ui, text: &str, colour: egui::Color32, room: f32) -> egui::Response {
     let galley = ctl::truncated(ui, text, Size::Small, room.max(0.0), colour);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(
-            galley.size().x + 2.0 * ctl::LABEL_INSET,
-            Size::Small.height(),
-        ),
-        Sense::hover(),
-    );
-    let at = egui::pos2(
-        rect.left() + ctl::LABEL_INSET,
-        rect.center().y - galley.size().y / 2.0,
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(galley.size().x, Size::Small.height()), Sense::hover());
+    let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at.round(), galley, colour);
     let said = text.to_owned();
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &said));
@@ -605,7 +598,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
         words::ON_STOP,
     ]
     .iter()
-    .map(|t| ctl::text_width(ui, t, Size::Small).ceil() + 2.0 * ctl::LABEL_INSET)
+    .map(|t| ctl::text_width(ui, t, Size::Small).ceil())
     .fold(0.0, f32::max);
     ui.spacing_mut().item_spacing = vec2(ROW_GAP, 10.0);
     // Each row is as high as its small controls, as the Mac's stack.
@@ -787,7 +780,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
                 {
                     match timecode::parse_seconds(&typed, MAX_LOOKBACK_SECONDS) {
                         Some(v) => new.lookback = v,
-                        None => view.out.push(Do::Say(words::lookback_refused(
+                        None => view.out.push(Do::Refuse(words::lookback_refused(
                             &timecode::seconds_text(MAX_LOOKBACK_SECONDS),
                         ))),
                     }
@@ -810,8 +803,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             let tail = ctl::text_width(ui, words::FREEWHEEL, Size::Small)
                 + SECONDS_FIELD
                 + ctl::text_width(ui, words::SECONDS, Size::Small)
-                + 4.0 * ROW_GAP
-                + 4.0 * ctl::LABEL_INSET;
+                + 4.0 * ROW_GAP;
             let w = RULE_WIDTH.min(ui.available_width() - tail).max(80.0);
             if let Some(stop) = pick_sized(
                 ui,
@@ -829,12 +821,9 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             {
                 match timecode::parse_seconds(&typed, MAX_FREEWHEEL_SECONDS) {
                     Some(v) => new.freewheel = v,
-                    None => {
-                        view.out
-                            .push(Do::Say(words::freewheel_refused(&timecode::seconds_text(
-                                MAX_FREEWHEEL_SECONDS,
-                            ))))
-                    }
+                    None => view.out.push(Do::Refuse(words::freewheel_refused(
+                        &timecode::seconds_text(MAX_FREEWHEEL_SECONDS),
+                    ))),
                 }
             }
             words_in(ui, words::SECONDS, look.label_dim, 200.0);

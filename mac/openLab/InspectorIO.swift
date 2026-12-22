@@ -296,13 +296,16 @@ extension InspectorViewController {
             g.column(at: 1).xPlacement = .fill
             return g
         }
+        let stageLine = line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])
+        // Else, alone in the grid (a Text cue), the row opens at its views' own widths.
+        stageLine.distribution = .fill
         // The file, then its format: the Basics tab's path field with its clear and show-in-Finder buttons.
         let fileGrid = grid(
             [
                 [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
                 [labels[1], line([v.formatLabel, v.clockPopup])],
                 [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
-                [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
+                [labels[3], stageLine],
             ] + mic)
         micIO.rows = (0..<mic.count).map { fileGrid.row(at: 4 + $0) }
         v.fileRow = fileGrid.row(at: 0)

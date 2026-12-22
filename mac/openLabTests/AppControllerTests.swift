@@ -1582,9 +1582,11 @@ final class AppControllerTests: XCTestCase {
     func testNoReadOnlyTextViewCanTakeFocusAndSwallowTransportKeys() async throws {
         let wc = try XCTUnwrap(app.windows["1"])
         // Masthead notes are typed in Edit Mode; in Show Mode they are read-only and take no focus.
+        XCTAssertNotNil(wc.masthead.notesView.placeholder, "a hint while notes can be typed")
         wc.setShowMode(true)
         await assertEventually { wc.masthead.isLocked }
         XCTAssertFalse(wc.masthead.notesView.acceptsFirstResponder)
+        XCTAssertNil(wc.masthead.notesView.placeholder, "no hint where none can be typed")
         XCTAssertTrue(wc.window?.initialFirstResponder === wc.cueList.outlineView)
     }
 
@@ -4473,7 +4475,7 @@ final class AppControllerTests: XCTestCase {
     private func toolRows(_ tool: MissingFilesWindowController) -> [(cue: String, found: String, ticked: Bool)] {
         (0..<tool.table.numberOfRows).map { row in
             (
-                (toolCell(tool, "cue", row) as? MissingFileTextCell)?.label.stringValue ?? "",
+                (toolCell(tool, "cue", row) as? TextLineCell)?.label.stringValue ?? "",
                 (toolCell(tool, "found", row) as? MissingFileFoundCell)?.label.stringValue ?? "",
                 (toolCell(tool, "use", row) as? MissingFileTickCell)?.box.state == .on
             )
@@ -4582,11 +4584,11 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(sheet.table.numberOfRows, 2)
         XCTAssertEqual(
             (0..<2).map {
-                (sheet.table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? MissingFileTextCell)?.label
+                (sheet.table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? TextLineCell)?.label
                     .stringValue
             }, ["x/o.wav", "y/o.wav"])
         XCTAssertEqual(
-            (sheet.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? MissingFileTextCell)?.label.toolTip, x)
+            (sheet.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? TextLineCell)?.label.toolTip, x)
         // Until the operator picks, the row says how many were found and is not ticked.
         XCTAssertEqual(toolRows(tool).first?.found, String(format: loc("missingFiles.found.several"), 2))
         XCTAssertEqual(toolRows(tool).first?.ticked, false)

@@ -71,6 +71,24 @@ pub(crate) fn box_header<R: Read + Seek + ?Sized>(
     Some((kind, header, pos.saturating_add(size).min(end)))
 }
 
+/// Whether one of the file's own boxes says it goes on past the file's end: a movie only partly
+/// written. Reads the outermost boxes' headers only.
+pub(crate) fn cut_short<R: Read + Seek + ?Sized>(r: &mut R) -> bool {
+    let Ok(len) = r.seek(SeekFrom::End(0)) else {
+        return false;
+    };
+    let mut pos = 0u64;
+    for _ in 0..MAX_BOXES {
+        match box_header(r, pos, u64::MAX) {
+            // The last box may give no length: it goes to the end, wherever that is.
+            Some((_, _, u64::MAX)) | None => return false,
+            Some((_, _, end)) if end > len => return true,
+            Some((_, _, end)) => pos = end,
+        }
+    }
+    false
+}
+
 struct Walk {
     boxes: usize,
     entries: u64,
@@ -209,6 +227,23 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_file_is_cut_short_when_a_box_goes_on_past_its_end() {
+        let cut = |bytes: &[u8]| cut_short(&mut Cursor::new(bytes.to_vec()));
+        let mut whole = file(&[(10, 1024)]);
+        whole.extend(boxed(b"mdat", &[1; 64]));
+        assert!(!cut(&whole));
+        assert!(cut(&whole[..whole.len() - 1]));
+        assert!(cut(&whole[..whole.len() / 2]));
+        // A last box without a length, no box at all, and noise.
+        whole.extend([0, 0, 0, 0, b'm', b'd', b'a', b't', 1, 2, 3]);
+        assert!(!cut(&whole));
+        assert!(!cut(&[]));
+        assert!(!cut(&[
+            0, 0, 0, 1, b'm', b'd', b'a', b't', 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
     }
 
     #[test]

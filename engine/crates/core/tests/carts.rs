@@ -388,7 +388,7 @@ fn cart_inspector_grid_size_holds_its_limits_and_never_cuts_a_cue() {
         }),
         Err(CommandError::CartTooSmall {
             cue: id(2),
-            label: "a memo cue with no number or name".into(),
+            label: "memo cue with no number or name".into(),
         })
     );
     assert_eq!(ws, before);

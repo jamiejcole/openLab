@@ -225,6 +225,48 @@ fn a_file_whose_probe_found_nothing_is_reported_back_however_soon_it_appears() {
 }
 
 #[test]
+fn a_file_replaced_after_its_probe_is_reported_however_soon() {
+    let fp = |fs: &FakeFs| fs.stat(std::path::Path::new(A)).unwrap().fp;
+    let probed = |core: &mut WatchCore, id, fp| {
+        core.apply(WatchJob::Probed {
+            key: A.into(),
+            id,
+            fp,
+        });
+    };
+    // Replaced before its first stat.
+    let fs = FakeFs::new();
+    fs.put(A, 1);
+    let mut core = WatchCore::new();
+    watch(&mut core, A, 1);
+    let read = fp(&fs);
+    probed(&mut core, 1, read);
+    fs.replace(A);
+    assert!(core.pass(&fs).is_empty(), "it may still be being copied");
+    assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Changed { .. }]));
+    // Its new probe reads what was reported: nothing more to say.
+    let now = fp(&fs);
+    probed(&mut core, 1, now);
+    for _ in 0..3 {
+        assert!(core.pass(&fs).is_empty());
+    }
+    // Taken silently on the first pass, its probe having read the one before.
+    let (mut core, fs) = setup(&[A]);
+    probed(&mut core, 1, read);
+    fs.replace(A);
+    assert!(core.pass(&fs).is_empty());
+    assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Changed { .. }]));
+    // A probe of an earlier watch of the key changes nothing, nor one of a file gone since.
+    probed(&mut core, 99, read);
+    assert!(core.pass(&fs).is_empty());
+    assert!(core.pass(&fs).is_empty());
+    fs.remove(A);
+    assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Gone { .. }]));
+    probed(&mut core, 1, read);
+    assert!(core.pass(&fs).is_empty(), "gone, and said so");
+}
+
+#[test]
 fn a_volume_on_trial_reports_its_first_stat() {
     let a = "/Volumes/Show/a.wav";
     let b = "/Volumes/Show/b.wav";

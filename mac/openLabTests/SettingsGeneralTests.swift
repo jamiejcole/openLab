@@ -426,6 +426,21 @@ final class SettingsGeneralTests: XCTestCase {
                 seen += 1
             }
             XCTAssertGreaterThan(seen, 20, "the page's controls were looked at")
+            // Each box's words are on the line of its field's text, which is drawn at the field's middle.
+            let labels = page.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+            for field in [sc.goIntervalField, sc.panicField] {
+                let label = try XCTUnwrap(
+                    labels.first {
+                        $0.frame.maxX < field.frame.minX && $0.frame.intersects(field.frame.insetBy(dx: -900, dy: 0))
+                    })
+                XCTAssertEqual(label.frame.midY, field.frame.midY, accuracy: 1, "\(label.stringValue)")
+            }
+            for (box, field) in [
+                (sc.openCueCheck, sc.openCueField), (sc.closeCueCheck, sc.closeCueField),
+                (sc.autoNumberCheck, sc.autoNumberField),
+            ] {
+                XCTAssertEqual(box.frame.midY, field.frame.midY, accuracy: 1.5, box.title)
+            }
             for button in RowSize.allCases.compactMap({ sc.rowSizeButtons[$0] }) {
                 let r = content.convert(button.bounds, from: button)
                 XCTAssertTrue(content.bounds.contains(r) && !r.intersects(line), "row size at \(size): \(r)")

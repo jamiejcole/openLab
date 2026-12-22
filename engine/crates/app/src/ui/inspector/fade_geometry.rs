@@ -8,7 +8,7 @@
 use eframe::egui::{self, Rect, Role, Sense, Ui, WidgetInfo, vec2};
 use openlab_core::{Axis, Cue, CueKind, FadeGeometry, FadeMode};
 
-use super::{Chosen, change, geometry as picture, levels, pick, typed};
+use super::{Chosen, change, geometry as picture, levels, pick, scrub, typed};
 use crate::geometry::{self, Fade, Field};
 use crate::store::Store;
 use crate::strings;
@@ -65,7 +65,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
         _ => strings::geometry_field(f),
     };
     let fill = on.then_some(TICKED);
-    picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
+    let response = picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
         typed(
             ui,
             view,
@@ -92,10 +92,20 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
             },
         )
     });
+    scrub::number(ui, view, chosen, &response, |kind, up| {
+        let mut kind = kind.clone();
+        if let CueKind::Fade { geometry, .. } = &mut kind {
+            **geometry = geometry::fade_dragged(f, geometry, up);
+        }
+        kind
+    });
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
+    let held = view.win.inspector.scrubbed(ui, chosen.first().id);
+    let held = held.as_ref();
+    let chosen = held.as_ref().map_or(chosen, Chosen::one);
     let preview_rect = picture::columns(ui, MIDDLE, |ui, board| {
         let room = picture::left_room(board);
         let top = picture::within(ui, room, |ui| {
@@ -117,7 +127,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             ui.min_rect().bottom()
         });
         // The Fade's own settings pinned to the column's foot, clear of what is above them.
-        let below = Size::Small.line() + Size::Small.height() + 10.0;
+        let below = Size::Small.mark() + Size::Small.height() + 10.0;
         let foot = egui::Rect::from_min_max(
             egui::pos2(room.left(), (room.bottom() - below).max(top + 16.0)),
             egui::pos2(room.right(), room.bottom().max(top + 16.0 + below)),
@@ -264,11 +274,14 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
     picture::draw(&painter, area, fit, stage, size, &shown, &name, text);
 }
 
-/// Whether a Fade shows this tab: aimed at a cue with a picture, or at nothing yet.
+/// Whether a Fade shows this tab: aimed at a cue with a picture, or at none (not yet, or its
+/// target was deleted).
 pub fn shown(store: &Store, cue: &Cue) -> bool {
     match &cue.kind {
-        CueKind::Fade { target: None, .. } => true,
-        CueKind::Fade { .. } => target(store, cue).is_some(),
+        CueKind::Fade { target: aim, .. } => {
+            let none = aim.is_none_or(|id| store.cue(id).is_none());
+            cue.kind.target_type().is_cue() && (none || target(store, cue).is_some())
+        }
         _ => false,
     }
 }

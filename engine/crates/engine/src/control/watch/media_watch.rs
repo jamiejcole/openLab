@@ -276,6 +276,7 @@ impl MediaWatch {
                 KeyChange::ProbeFailed { key, id, missing } => {
                     WatchJob::ProbeFailed { key, id, missing }
                 }
+                KeyChange::Probed { key, id, fp } => WatchJob::Probed { key, id, fp },
             };
             self.send(job);
         }

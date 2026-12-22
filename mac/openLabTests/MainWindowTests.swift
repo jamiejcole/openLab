@@ -1382,6 +1382,20 @@ final class InspectorWindowFrameTests: XCTestCase {
         XCTAssertEqual(window.frame, small)
         try clickTab("curve")
         XCTAssertEqual(window.frame, small, "the window neither grows nor shrinks")
+        // The shapes with a row of their own: the strength field, the reset button.
+        let panel = wc.inspector.fadeSettings
+        for kind in [FadeCurveSpec.Kind.parametric, .custom] {
+            let at = try XCTUnwrap(FadeCurveSpec.Kind.allCases.firstIndex(of: kind))
+            panel.curvePopup.selectItem(at: at)
+            panel.curvePopup.sendAction(panel.curvePopup.action, to: panel.curvePopup.target)
+            await assertEventually { self.rig.store.model?.cue(self.fade)?.raw["kind"]?["curve"] != nil }
+            settleLayout()
+            XCTAssertEqual(panel.resetButton.isHidden, kind != .custom)
+            XCTAssertEqual(window.frame, small, "\(kind)")
+            let foot = wc.inspector.fadeCurvePreviewButton
+            let inspector = wc.inspector.view
+            XCTAssertTrue(inspector.bounds.contains(foot.convert(foot.bounds, to: inspector)), "\(kind)")
+        }
     }
 
     /// Opening the sidebar (the footer's toggle) on each tab of each kind at the least window size: the
@@ -1408,6 +1422,7 @@ final class InspectorWindowFrameTests: XCTestCase {
                 try clickTab(id)
                 settleLayout()
                 let before = window.frame
+                XCTAssertEqual(before, least, "tab \(id) of cue \(cue) fits the least window")
                 XCTAssertFalse(wc.isVisible(.sidebar), "the sidebar starts closed")
                 sidebar.performClick(nil)
                 settleLayout()
@@ -1417,10 +1432,211 @@ final class InspectorWindowFrameTests: XCTestCase {
                 // no two things side by side share a place.
                 let content = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
                 XCTAssertEqual(sideways(content, depth: 3), [], "tab \(id) of cue \(cue) is cut or overlapping")
+                XCTAssertEqual(pastTheTop(content), [], "tab \(id) of cue \(cue) covers the tabs")
                 XCTAssertGreaterThan(wc.sidebar.view.frame.width, 150, "the sidebar has its room")
                 if id == "fadeGeometry" { try assertStageShape(wc.inspector.fadeGeometry.thumbnail, tab: id) }
                 if id == "geometry" { try assertStageShape(wc.inspector.geometry.thumbnail, tab: id) }
             }
+        }
+    }
+
+    /// Every page of the inspector popped out into its window, made larger and smaller there, and put back at
+    /// the least window size: nothing on it runs over the tabs, with no change of tab or cue to mend it.
+    func testEveryPageStaysUnderItsTabsAsTheInspectorIsPoppedOutAndPutBack() async throws {
+        let list = try XCTUnwrap(rig.store.model?.cueLists.first?.id)
+        let network = CueEditor.defaultNetworkPatch(id: ModelID(UUID().uuidString.lowercased()))
+        guard case .success = await rig.store.send(command: .addNetworkPatch(network, index: 0)) else {
+            return XCTFail("the engine adds a destination")
+        }
+        await assertEventually { self.rig.store.model?.networkPatches.isEmpty == false }
+        let model = try XCTUnwrap(rig.store.model)
+        window.setFrame(NSRect(origin: userFrame.origin, size: window.minSize), display: true)
+        settleLayout()
+        var seen: Set<String> = []
+        var wrong: [String] = []
+        func popOutAndBack(_ page: String, _ content: () throws -> NSView) throws {
+            func check(_ when: String) throws {
+                let shown = try content()
+                shown.window?.layoutIfNeeded()
+                wrong += (pastTheTop(shown) + piledUp(shown)).map { "\(page), \(when): \($0)" }
+                // Where layout leaves a column's place open, whether it lands over the tabs is chance: a pass
+                // here would prove nothing.
+                guard when.hasPrefix("put back") else { return }
+                let columns = (shown as? NSStackView).map { $0.orientation == .horizontal ? $0.arrangedSubviews : [] }
+                for (n, view) in ([shown] + (columns ?? [])).enumerated() where view.hasAmbiguousLayout {
+                    wrong.append("\(page), \(when): \(n == 0 ? "the page" : "column \(n)") has no fixed place")
+                }
+            }
+            try check("as opened")
+            wc.popOutInspector(present: false)
+            try check("popped out")
+            let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+            popped.setContentSize(NSSize(width: 1400, height: 400))
+            try check("popped out large")
+            popped.setContentSize(InspectorWindowController.leastContentSize)
+            try check("popped out at its least size")
+            popped.setContentSize(NSSize(width: 1400, height: 400))
+            popped.layoutIfNeeded()
+            wc.popInInspector()
+            settleLayout()
+            try check("put back")
+            wc.popOutInspector(present: false)
+            wc.inspectorWindow?.window?.layoutIfNeeded()
+            wc.popInInspector()
+            settleLayout()
+            try check("put back at once")
+        }
+        func everyTab(_ what: String) throws {
+            for tab in wc.inspector.tabView.tabViewItems.compactMap({ $0.identifier as? String }) {
+                seen.insert(tab)
+                try clickTab(tab)
+                try popOutAndBack("\(tab) of \(what)") {
+                    try XCTUnwrap(self.wc.inspector.tabView.selectedTabViewItem?.view)
+                }
+                XCTAssertEqual(wc.inspector.tabView.selectedTabViewItem?.identifier as? String, tab)
+            }
+        }
+        for (n, kind) in NewCueKind.allCases.enumerated() {
+            let id = ModelID(String(format: "00000000-0000-0000-0000-0000000001%02x", n))
+            let cue = try XCTUnwrap(
+                kind.cueJSON(id: id, patch: model.patches.first, networkPatch: model.networkPatches.first))
+            guard case .success = await rig.store.send(command: .addCue(cue, list: list, parent: nil, index: 0)) else {
+                XCTFail("the engine adds a \(kind) cue")
+                continue
+            }
+            await assertEventually { self.rig.store.model?.cue(id) != nil }
+            await select(id)
+            try everyTab("a \(kind) cue")
+        }
+        for (id, what) in [(audio, "a cue with a file"), (fade, "a Fade with a target"), (group, "a group with cues")] {
+            await select(id)
+            try everyTab(what)
+        }
+        // A Fade's Geometry page in Path mode: at the least size every row shows and none covers another.
+        let video = try await addVideoCue()
+        let pathFade = try await addFade(aimedAt: video)
+        guard
+            case .success = await rig.store.send(
+                command: .setProperty(pathFade, .kindFields(["path": .object(["on": .bool(true)])])))
+        else { return XCTFail("the engine takes Path mode") }
+        await select(pathFade)
+        try clickTab("fadeGeometry")
+        let geometry = wc.inspector.fadeGeometry
+        await assertEventually { geometry.pathOn }
+        try popOutAndBack("fadeGeometry in Path mode") { geometry.view }
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        popped.setContentSize(InspectorWindowController.leastContentSize)
+        popped.layoutIfNeeded()
+        func place(_ v: NSView) -> NSRect { v.convert(v.bounds, to: geometry.view) }
+        for foot in [geometry.path.zoomOutButton, geometry.path.zoomInButton, geometry.path.resetPointsButton] {
+            for row in [geometry.path.smoothCheck, geometry.path.loopCheck] {
+                XCTAssertFalse(
+                    place(foot).intersects(place(row)), "\(foot.accessibilityIdentifier()) covers \(row.title)")
+            }
+        }
+        for control in [
+            geometry.stopCheck, geometry.modePopup, geometry.previewButton, geometry.path.loopCheck,
+            geometry.path.zoomInButton,
+        ] as [NSView] {
+            XCTAssertTrue(
+                geometry.view.bounds.contains(place(control)),
+                "\(control.accessibilityIdentifier()) at \(place(control))")
+        }
+        wc.popInInspector()
+        settleLayout()
+        wc.cueList.selectAsUser([audio, "00000000-0000-0000-0000-000000000100"])
+        await assertEventually { self.wc.inspector.cueForEdit == nil && self.wc.inspector.cue == nil }
+        settleLayout()
+        try everyTab("two audio cues")
+        wc.inspector.showCueList(list)
+        settleLayout()
+        let listView = wc.inspector.cueListView
+        for (id, pane) in [
+            (CueListInspectorView.basics, listView.basicsPane), (CueListInspectorView.timecode, listView.timecodePane),
+        ] {
+            listView.tabBar.onChoose?(id)
+            settleLayout()
+            XCTAssertFalse(pane.isHidden, id)
+            try popOutAndBack("\(id) of a cue list") { try XCTUnwrap(pane.subviews.first) }
+        }
+        XCTAssertEqual(wrong, [], "a page covers the inspector's tabs")
+        let all = Set(NewCueKind.allCases.flatMap { InspectorTabs.ids(forKind: $0.wireType) })
+        XCTAssertEqual(all.subtracting(seen), [], "every page was looked at")
+    }
+
+    /// The zoomed waveform of the popped-out inspector as its window is made shorter and taller, and narrower
+    /// with it: the waves are drawn about the middle of the height they have now.
+    func testTheZoomedWaveformFollowsTheHeightOfThePoppedOutInspector() async throws {
+        await select(audio)
+        try clickTab("timeLoops")
+        let panel = wc.inspector.timeLoops
+        let wave = panel.waveform
+        await assertEventually("the waveform is read") { wave.peaks != nil }
+        panel.zoomInButton.performClick(nil)
+        panel.zoomInButton.performClick(nil)
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        for size in [(900, 560), (900, 380), (900, 700), (1000, 420), (1000, 420), (800, 300)] {
+            popped.setContentSize(NSSize(width: size.0, height: size.1))
+            popped.layoutIfNeeded()
+            await assertEventually("read again for \(size)") { wave.peaks != nil && !wave.isReading }
+            XCTAssertEqual(wave.currentDrawing().rect, wave.waveRect, "\(size)")
+            XCTAssertFalse(wave.currentDrawing().columns.isEmpty, "\(size)")
+        }
+        wc.popInInspector()
+    }
+
+    /// The Timing & Loops tab of a cue as it is cut into slices, as the sidebar opens and closes and the
+    /// inspector is made shorter and taller: the timeline takes the height that is left and the page
+    /// keeps its top under the tabs.
+    func testTheTimingPageStaysUnderItsTabsAsTheSidebarOpensAndTheInspectorIsResized() async throws {
+        await select(audio)
+        try clickTab("timeLoops")
+        let panel = wc.inspector.timeLoops
+        let content = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
+        func assertInside(_ when: String) {
+            XCTAssertEqual(pastTheTop(content), [], "\(when): over the tabs")
+            let unsure = panel.view.arrangedSubviews.filter(\.hasAmbiguousLayout).count
+            XCTAssertEqual(unsure, 0, "\(when): a row's height is left to chance")
+            let wave = panel.waveform.convert(panel.waveform.bounds, to: content)
+            let row = panel.addSliceButton.convert(panel.addSliceButton.bounds, to: content)
+            XCTAssertGreaterThanOrEqual(wave.minY, row.maxY - 0.5, "\(when): the slice buttons are under the timeline")
+            let middles = [panel.rateLabel, panel.rateField, panel.pitchCheck, panel.fadeCheck].map {
+                $0.convert($0.bounds, to: content).midY
+            }
+            XCTAssertLessThan(middles.max()! - middles.min()!, 2, "\(when): the rate's row is level")
+        }
+        assertInside("as opened")
+        await assertEventually("the waveform is read") { panel.waveform.duration != nil && !panel.waveform.isReading }
+        for t in [0.3, 0.6] as [CGFloat] {
+            let count = panel.sliceMarks.count + 1
+            panel.waveform.click(atX: panel.waveform.bounds.width * t)
+            panel.addSliceButton.performClick(nil)
+            await assertEventually("\(count) slice markers") { panel.sliceMarks.count == count }
+            settleLayout()
+            assertInside("\(count) markers")
+        }
+        // A cue started and paused redraws the buttons under the timeline.
+        let list = try XCTUnwrap(rig.store.model?.cueLists.first?.id)
+        guard case .success = await rig.store.go(list: list) else { return XCTFail("go") }
+        try await rig.advance(0.2)
+        settleLayout()
+        assertInside("playing")
+        guard case .success = await rig.store.transport(.pauseAll) else { return XCTFail("pause") }
+        try await rig.advance(0.2)
+        settleLayout()
+        assertInside("paused")
+        let sidebar = try XCTUnwrap(wc.footer.toggles[.sidebar])
+        let split = wc.verticalSplit
+        let opened = split.subviews[0].frame.height
+        for up in [0, 90, -200, 40] as [CGFloat] {
+            split.setPosition(opened - up, ofDividerAt: 0)
+            settleLayout()
+            assertInside("inspector \(up) pt taller")
+            sidebar.performClick(nil)
+            settleLayout()
+            assertInside("inspector \(up) pt taller, sidebar toggled")
         }
     }
 
@@ -1552,6 +1768,45 @@ final class InspectorWindowFrameTests: XCTestCase {
             let inside = t.bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
             XCTAssertTrue(inside, "\(tab): the \(name) is inside the view", line: line)
         }
+    }
+
+    /// The rows of `content`'s columns that are drawn over the row above them, or squeezed to no height at all
+    /// (what they hold is then drawn over the next).
+    private func piledUp(_ content: NSView) -> [String] {
+        var over: [String] = []
+        func walk(_ view: NSView) {
+            let rows = (view as? NSStackView).map { $0.orientation == .vertical ? $0.arrangedSubviews : [] } ?? []
+            for row in rows where !row.isHidden && row.frame.height < 1 && row.fittingSize.height > 1 {
+                over.append("\(type(of: row)) has no height")
+            }
+            let shown = rows.filter { !$0.isHidden && $0.frame.height > 0 }
+            for (upper, lower) in zip(shown, shown.dropFirst())
+            where upper.convert(upper.bounds, to: nil).minY < lower.convert(lower.bounds, to: nil).maxY - 0.5 {
+                over.append("\(type(of: lower)) at \(lower.frame) is over the row above it")
+            }
+            for kid in view.subviews where !kid.isHidden { walk(kid) }
+        }
+        walk(content)
+        return over
+    }
+
+    /// The views shown in a tab's `content` (not those a scroll view clips) that run past its top, over the tabs.
+    private func pastTheTop(_ content: NSView) -> [String] {
+        var over: [String] = []
+        // The page itself can be laid out past the place it is shown in.
+        let place = content.superview.map { content.convert($0.bounds, from: $0) } ?? content.bounds
+        let above = content.isFlipped ? place.minY - content.bounds.minY : content.bounds.maxY - place.maxY
+        if above > 0.5 { over.append("the page itself by \(above)") }
+        func walk(_ view: NSView) {
+            for kid in view.subviews where !kid.isHidden && kid.frame.width > 0 && kid.frame.height > 0 {
+                let frame = kid.convert(kid.bounds, to: content)
+                let past = content.isFlipped ? content.bounds.minY - frame.minY : frame.maxY - content.bounds.maxY
+                if past > 0.5 { over.append("\(kid.className) \(kid.accessibilityIdentifier()) by \(past)") }
+                if !(kid is NSScrollView) && !(kid is NSControl) { walk(kid) }
+            }
+        }
+        walk(content)
+        return over
     }
 
     /// Where `view`'s visible children (down `depth` levels) run past it on the left or right, or lie

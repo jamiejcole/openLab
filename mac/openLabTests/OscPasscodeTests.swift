@@ -132,6 +132,22 @@ extension WorkspaceSettingsTests {
         }
     }
 
+    /// A row's boxes and its delete button stand level with its code.
+    func testARowsBoxesAreLevelWithItsCode() async throws {
+        let (rig, wc) = try await newWorkspace()
+        await addRows(rig, [("4321", .all)])
+        let sc = wc.settingsWindow
+        await assertEventually("both rows") { sc.oscCodeFields.count == 2 }
+        sc.window?.layoutIfNeeded()
+        func middle(_ v: NSView) -> CGFloat { v.convert(v.alignmentRect(forFrame: v.bounds), to: sc.oscGrid).midY }
+        for i in 0..<2 {
+            let code = middle(sc.oscCodeFields[i])
+            for v in [sc.oscViewBoxes[i], sc.oscEditBoxes[i], sc.oscControlBoxes[i], sc.oscDeleteButtons[i]] {
+                XCTAssertEqual(middle(v), code, accuracy: 1.5, "row \(i): \(v.accessibilityIdentifier())")
+            }
+        }
+    }
+
     func testNewPasscode() async throws {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow
@@ -386,6 +402,25 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(codes(rig), ["2222"])
         await assertEventually { self.shown(sc).map(\.code) == ["none", "2222"] }
         XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.invalid"), "the delete does not hide it")
+    }
+
+    /// A refused code, then its row is deleted, here or by another client: the line about the code goes with it.
+    func testTheLineAboutARefusedCodeGoesWithItsRow() async throws {
+        let (rig, sc) = try await twoCodes()
+        for here in [true, false] {
+            let code = try XCTUnwrap(codes(rig).first)
+            try typeKeeping("88", in: sc.oscCodeFields[0])
+            sc.window?.makeFirstResponder(nil)
+            await sc.edits.answered()
+            XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.invalid"))
+            if here {
+                sc.oscDeleteButtons[0].performClick(nil)
+            } else {
+                guard case .success = await rig.store.send(command: .removeOscPasscode(code)) else { return XCTFail() }
+            }
+            await assertEventually("the row is gone") { !self.shown(sc).map(\.code).contains(code) }
+            await assertEventually("and the line about it") { sc.messageLabel.stringValue == "" }
+        }
     }
 
     /// With the engine's answers held: a refused code, then another typed in the same row.

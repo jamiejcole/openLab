@@ -65,13 +65,6 @@ pub(super) struct Matrix<'a> {
     pub peaks: &'a [f32],
 }
 
-/// An edit the operator made on the matrix.
-pub(super) enum Edit {
-    Set(PatchProperty),
-    /// A typed level outside the limits.
-    OutOfRange,
-}
-
 /// The levels a crosspoint box shows: its level where it routes, nothing where it does not.
 pub(super) fn crosses(matrix: &Matrix<'_>) -> BTreeMap<(u32, u32), f64> {
     let mut crosses = BTreeMap::new();
@@ -91,7 +84,12 @@ pub(super) fn crosses(matrix: &Matrix<'_>) -> BTreeMap<(u32, u32), f64> {
 }
 
 /// Draws the matrix in `area`, bordered, scrolling when it is bigger.
-pub(super) fn show(ui: &mut Ui, state: &mut State, look: &Look, matrix: &Matrix<'_>) -> Vec<Edit> {
+pub(super) fn show(
+    ui: &mut Ui,
+    state: &mut State,
+    look: &Look,
+    matrix: &Matrix<'_>,
+) -> Vec<PatchProperty> {
     let area = ui.max_rect();
     super::list_border(ui, area);
     let rows = matrix.patch.outputs.len();
@@ -108,43 +106,87 @@ pub(super) fn show(ui: &mut Ui, state: &mut State, look: &Look, matrix: &Matrix<
             egui::scroll_area::ScrollSource::SCROLL_BAR
                 | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
         )
-        .show(&mut inner, |ui| {
+        .show_viewport(&mut inner, |ui, seen| {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            draw(ui, state, look, matrix, rect.min, &mut edits);
+            let seen = seen.translate(rect.min.to_vec2());
+            draw(ui, state, look, matrix, rect, seen, &mut edits);
         });
     edits
 }
 
+/// The parts the matrix is drawn in: as it scrolls, the header stays over the crosspoints and the
+/// row labels beside them, so what a box routes can always be read.
+struct Pane {
+    ui: Ui,
+    /// Where the matrix's top left is for what this part draws.
+    origin: egui::Pos2,
+}
+
+impl Pane {
+    fn new(ui: &mut Ui, name: &str, clip: Rect, origin: egui::Pos2) -> Self {
+        let mut ui = ui.new_child(UiBuilder::new().id_salt(name).max_rect(clip));
+        ui.shrink_clip_rect(clip);
+        Self { ui, origin }
+    }
+
+    fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(self.origin + vec2(x, y), vec2(w, h))
+    }
+}
+
+/// Draws the matrix, `whole` in size, of which `seen` is in view.
 fn draw(
     ui: &mut Ui,
     state: &mut State,
     look: &Look,
     matrix: &Matrix<'_>,
-    origin: egui::Pos2,
-    edits: &mut Vec<Edit>,
+    whole: Rect,
+    seen: Rect,
+    edits: &mut Vec<PatchProperty>,
 ) {
-    let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(origin + vec2(x, y), vec2(w, h));
+    let split = seen.min + vec2(CROSS_X, HEADER_H);
+    let scrolled = seen.min - whole.min;
+    let body = Rect::from_min_max(split, seen.max);
+    let side = Rect::from_min_max(pos2(seen.left(), split.y), pos2(split.x, seen.bottom()));
+    let head = Rect::from_min_max(pos2(split.x, seen.top()), pos2(seen.right(), split.y));
+    let corner = Rect::from_min_max(seen.min, split);
+    let mut body = Pane::new(ui, "boxes", body, whole.min);
+    let mut side = Pane::new(ui, "rows", side, whole.min + vec2(scrolled.x, 0.0));
+    let mut head = Pane::new(ui, "strips", head, whole.min + vec2(0.0, scrolled.y));
+    let mut corner = Pane::new(ui, "main strip", corner, seen.min);
+    crosspoints(&mut body, state, look, matrix, whole.width(), edits);
+    row_heads(&mut side, state, look, matrix, edits);
+    strips(&mut head, state, look, matrix, whole.width(), edits);
+    main_strip(&mut corner, state, look, matrix, edits);
+}
+
+/// A row's stripe: every other one has it.
+fn stripe(pane: &Pane, look: &Look, o: usize, x: f32, w: f32) {
+    if o % 2 == 1 {
+        let y = HEADER_H + o as f32 * ROW_H;
+        let rect = pane.at(x, y, w, ROW_H);
+        pane.ui
+            .painter()
+            .rect_filled(rect, 0.0, controls::tone(look, 0.04));
+    }
+}
+
+/// The rows' labels, level boxes and meters.
+fn row_heads(
+    pane: &mut Pane,
+    state: &mut State,
+    look: &Look,
+    matrix: &Matrix<'_>,
+    edits: &mut Vec<PatchProperty>,
+) {
     let patch = matrix.patch;
-    let width = ui
-        .max_rect()
-        .width()
-        .max(CROSS_X + matrix.columns as f32 * CELL_W + 8.0);
-    let painter = ui.painter().clone();
-    let small = FontId::proportional(LEVEL_FONT);
-    let crosses = crosses(matrix);
-
-    // The header and the row labels' column are on the window's colour; the crosspoints show the
-    // box they sit in.
-    painter.rect_filled(at(0.0, 0.0, width, HEADER_H), 0.0, look.window);
+    let painter = pane.ui.painter().clone();
+    // The row labels' column is on the window's colour; the crosspoints show the box they sit in.
     let rows_h = patch.outputs.len() as f32 * ROW_H;
-    painter.rect_filled(at(0.0, HEADER_H, CROSS_X, rows_h), 0.0, look.window);
-
-    // The rows: the stripe of every other one, its label, level box, meter and crosspoints.
+    painter.rect_filled(pane.at(0.0, HEADER_H, CROSS_X, rows_h), 0.0, look.window);
     for (o, output) in patch.outputs.iter().enumerate() {
         let y = HEADER_H + o as f32 * ROW_H;
-        if o % 2 == 1 {
-            painter.rect_filled(at(0.0, y, width, ROW_H), 0.0, controls::tone(look, 0.04));
-        }
+        stripe(pane, look, o, 0.0, CROSS_X);
         let number = if output.mute {
             words::muted_row(o + 1)
         } else {
@@ -155,8 +197,9 @@ fn draw(
         } else {
             format!("{number}  {}", output.name)
         };
-        let label = at(4.0, y, LABEL_W - 8.0, ROW_H);
-        let mut cell = super::part(ui, label, label);
+        let label = pane.at(4.0, y, LABEL_W - 8.0, ROW_H);
+        let clip = pane.ui.clip_rect();
+        let mut cell = super::part(&mut pane.ui, label, clip);
         cell.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             ui.add(
                 egui::Label::new(
@@ -169,9 +212,9 @@ fn draw(
         });
         let colour = if output.mute { look.red } else { look.text };
         let name = words::output_level(o);
-        let rect = at(LABEL_W + 2.0, y + 1.0, LEVEL_W - 6.0, ROW_H - 2.0);
+        let rect = pane.at(LABEL_W + 2.0, y + 1.0, LEVEL_W - 6.0, ROW_H - 2.0);
         if let Some(typed) = level_box(
-            ui,
+            &mut pane.ui,
             state,
             look,
             &name,
@@ -179,52 +222,83 @@ fn draw(
             rect,
             colour,
         ) {
-            edits.push(typed_level(typed, matrix.limits, |value| {
-                PatchProperty::OutputLevel { output: o, value }
-            }));
+            edits.extend(
+                levels::typed(&typed, matrix.limits)
+                    .map(|value| PatchProperty::OutputLevel { output: o, value }),
+            );
         }
         if let Some(peak) = matrix.peaks.get(o).filter(|p| p.is_finite() && **p > 0.0) {
             let db = 20.0 * peak.log10();
-            let bar = at(LABEL_W + LEVEL_W + 2.0, y + 4.0, METER_W - 8.0, ROW_H - 8.0);
-            painter.rect_filled(bar, 2.0, look.well);
+            // As the Mac's: one meter down the rows, each row's bar a point from the next.
+            let rows = patch.outputs.len() as f32;
+            let tall = (rows_h - 6.0 - (rows - 1.0)) / rows;
+            let top = HEADER_H + 4.0 + o as f32 * (tall + 1.0);
+            let bar = pane.at(LABEL_W + LEVEL_W + 2.0, top, METER_W - 8.0, tall);
+            painter.rect_filled(bar, 0.0, matrix::quaternary(look));
             let mut fill = bar;
             fill.set_width(bar.width() * matrix::meter_fill(db));
-            painter.rect_filled(fill, 2.0, matrix::meter_colour(look, db));
+            painter.rect_filled(fill, 0.0, matrix::meter_colour(look, db));
         }
+    }
+}
+
+/// The crosspoints' boxes over their rows' stripes, `width` being the whole matrix's.
+fn crosspoints(
+    pane: &mut Pane,
+    state: &mut State,
+    look: &Look,
+    matrix: &Matrix<'_>,
+    width: f32,
+    edits: &mut Vec<PatchProperty>,
+) {
+    let patch = matrix.patch;
+    let painter = pane.ui.painter().clone();
+    let crosses = crosses(matrix);
+    for o in 0..patch.outputs.len() {
+        let y = HEADER_H + o as f32 * ROW_H;
+        stripe(pane, look, o, CROSS_X, width - CROSS_X);
         for d in 0..matrix.columns {
-            let cell = at(CROSS_X + d as f32 * CELL_W, y, CELL_W, ROW_H).shrink(2.0);
+            let cell = pane
+                .at(CROSS_X + d as f32 * CELL_W, y, CELL_W, ROW_H)
+                .shrink(2.0);
             let typing = state.patch_typing == Some((o as u32, d));
+            // Up to 128 rows by 64 columns: only what is in view is drawn. A box being typed in
+            // is kept, or what was typed would be lost.
+            if !typing && !pane.ui.is_rect_visible(cell) {
+                continue;
+            }
             let level = crosses.get(&(o as u32, d)).copied();
             if typing {
                 let name = words::crosspoint(o as u32, d);
-                let id = ui.make_persistent_id(&name);
-                let was = matches!(&state.draft, Some((k, _)) if *k == id);
+                let id = pane.ui.make_persistent_id(&name);
+                // Selected once, as the box opens: the draft is kept from its second frame, and selecting
+                // there again would let the next key replace the first.
+                let was = matches!(&state.draft, Some((k, _)) if *k == id)
+                    || pane.ui.memory(|m| m.has_focus(id));
                 let shown = level.map(levels::text).unwrap_or_default();
-                let typed = level_box(ui, state, look, &name, &shown, cell, look.text);
+                let typed = level_box(&mut pane.ui, state, look, &name, &shown, cell, look.text);
                 if !was {
-                    ui.memory_mut(|m| m.request_focus(id));
+                    pane.ui.memory_mut(|m| m.request_focus(id));
+                    crate::ui::cue_list::select_all(pane.ui.ctx(), id);
                 } else if !matches!(&state.draft, Some((k, _)) if *k == id) {
                     state.patch_typing = None;
                 }
                 if let Some(typed) = typed {
                     let mapped = matrix.mapped.get(o) == Some(&d);
                     let listed = patch.crosspoint(o as u32, d);
-                    if let Some(edit) = typed_cross(typed, matrix.limits, mapped, listed) {
+                    if let Some(value) = typed_cross(&typed, matrix.limits, mapped, listed) {
                         let (o, d) = (o as u32, d);
-                        edits.push(match edit {
-                            Ok(value) => Edit::Set(PatchProperty::Crosspoint {
-                                output: o,
-                                device_output: d,
-                                value,
-                            }),
-                            Err(()) => Edit::OutOfRange,
+                        edits.push(PatchProperty::Crosspoint {
+                            output: o,
+                            device_output: d,
+                            value,
                         });
                     }
                 }
                 continue;
             }
             let id = Id::unique(("patch crosspoint", patch.id.0, o, d));
-            let response = ui.interact(cell, id, Sense::click());
+            let response = pane.ui.interact(cell, id, Sense::click());
             let shown = level.map(levels::text).unwrap_or_default();
             let said = words::crosspoint(o as u32, d);
             response.widget_info(|| {
@@ -239,7 +313,7 @@ fn draw(
             }
             if again && (d < matrix.usable || level.is_some()) {
                 state.patch_typing = Some((o as u32, d));
-                ui.ctx().request_repaint();
+                pane.ui.ctx().request_repaint();
             }
             let selected = state.patch_selected == Some((o as u32, d));
             let muted = patch.device_output(d).mute;
@@ -254,35 +328,56 @@ fn draw(
             );
         }
     }
+}
 
-    // The header: the main strip over the level boxes, then a strip over each column.
+/// The main level's strip over the level boxes, and the captions of the left columns.
+fn main_strip(
+    pane: &mut Pane,
+    state: &mut State,
+    look: &Look,
+    matrix: &Matrix<'_>,
+    edits: &mut Vec<PatchProperty>,
+) {
+    let patch = matrix.patch;
+    let painter = pane.ui.painter().clone();
+    let small = FontId::proportional(LEVEL_FONT);
+    painter.rect_filled(pane.at(0.0, 0.0, CROSS_X, HEADER_H), 0.0, look.window);
     let main_mid = LABEL_W + 2.0 + (LEVEL_W - 6.0) / 2.0;
+    let rect = pane.at(main_mid - FADER_W / 2.0, FADER_Y, FADER_W, FADER_H);
     if let Some(db) = fader(
-        ui,
+        &mut pane.ui,
         look,
         Id::unique(("patch main fader", patch.id.0)),
-        at(main_mid - FADER_W / 2.0, FADER_Y, FADER_W, FADER_H),
+        rect,
         patch.master_db,
         matrix.limits,
         words::MAIN_LEVEL,
     ) {
-        edits.push(Edit::Set(PatchProperty::MasterDb { value: db }));
+        edits.push(PatchProperty::MasterDb { value: db });
     }
-    let rect = at(LABEL_W + 2.0, STRIP_BOX_Y, LEVEL_W - 6.0, ROW_H - 2.0);
+    let rect = pane.at(LABEL_W + 2.0, STRIP_BOX_Y, LEVEL_W - 6.0, ROW_H - 2.0);
     let shown = levels::text(patch.master_db);
-    if let Some(typed) = level_box(ui, state, look, words::MAIN_LEVEL, &shown, rect, look.text) {
-        edits.push(typed_level(typed, matrix.limits, |value| {
-            PatchProperty::MasterDb { value }
-        }));
+    if let Some(typed) = level_box(
+        &mut pane.ui,
+        state,
+        look,
+        words::MAIN_LEVEL,
+        &shown,
+        rect,
+        look.text,
+    ) {
+        edits.extend(
+            levels::typed(&typed, matrix.limits).map(|value| PatchProperty::MasterDb { value }),
+        );
     }
     centred(
         &painter,
-        at(main_mid - 24.0, STRIP_LABEL_Y, 48.0, 14.0),
+        pane.at(main_mid - 24.0, STRIP_LABEL_Y, 48.0, 14.0),
         words::ROUTING_MAIN,
         medium(LEVEL_FONT),
         look.label,
     );
-    let caption = at(4.0, CAPTION_Y, LABEL_W - 8.0, 18.0);
+    let caption = pane.at(4.0, CAPTION_Y, LABEL_W - 8.0, 18.0);
     painter.text(
         pos2(caption.right(), caption.center().y),
         Align2::RIGHT_CENTER,
@@ -292,14 +387,29 @@ fn draw(
     );
     centred(
         &painter,
-        at(LABEL_W + 2.0, CAPTION_Y, LEVEL_W - 6.0, 18.0),
+        pane.at(LABEL_W + 2.0, CAPTION_Y, LEVEL_W - 6.0, 18.0),
         words::ROUTING_INPUTS,
         small.clone(),
         look.label_dim,
     );
+}
+
+/// A strip over each device output's column.
+fn strips(
+    pane: &mut Pane,
+    state: &mut State,
+    look: &Look,
+    matrix: &Matrix<'_>,
+    width: f32,
+    edits: &mut Vec<PatchProperty>,
+) {
+    let patch = matrix.patch;
+    let painter = pane.ui.painter().clone();
+    let small = FontId::proportional(LEVEL_FONT);
+    painter.rect_filled(pane.at(CROSS_X, 0.0, width, HEADER_H), 0.0, look.window);
     if matrix.columns > 0 {
         painter.text(
-            origin + vec2(CROSS_X + 2.0, CAPTION_Y + 9.0),
+            pane.origin + vec2(CROSS_X + 2.0, CAPTION_Y + 9.0),
             Align2::LEFT_CENTER,
             words::ROUTING_CROSSPOINTS,
             small.clone(),
@@ -310,19 +420,20 @@ fn draw(
         let now = patch.device_output(d);
         let mid = CROSS_X + (d as f32 + 0.5) * CELL_W;
         let name = words::device_output(d);
+        let rect = pane.at(mid - FADER_W / 2.0, FADER_Y, FADER_W, FADER_H);
         if let Some(value) = fader(
-            ui,
+            &mut pane.ui,
             look,
             Id::unique(("patch device fader", patch.id.0, d)),
-            at(mid - FADER_W / 2.0, FADER_Y, FADER_W, FADER_H),
+            rect,
             now.level_db,
             matrix.limits,
             &name,
         ) {
-            edits.push(Edit::Set(PatchProperty::DeviceOutputLevel {
+            edits.push(PatchProperty::DeviceOutputLevel {
                 device_output: d,
                 value,
-            }));
+            });
         }
         let toggles = [
             (
@@ -339,9 +450,9 @@ fn draw(
             ),
         ];
         for (k, (x, short, long, on)) in toggles.into_iter().enumerate() {
-            let rect = at(x, TOGGLE_Y, TOGGLE_W, TOGGLE_H);
+            let rect = pane.at(x, TOGGLE_Y, TOGGLE_W, TOGGLE_H);
             let id = Id::unique(("patch toggle", patch.id.0, d, k));
-            let response = ui.interact(rect, id, Sense::click());
+            let response = pane.ui.interact(rect, id, Sense::click());
             let lit = if k == 0 { look.red } else { look.yellow };
             toggle(
                 &painter,
@@ -355,7 +466,7 @@ fn draw(
             let said = format!("{long} {name}");
             response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &said));
             if response.clicked() {
-                edits.push(Edit::Set(if k == 0 {
+                edits.push(if k == 0 {
                     PatchProperty::DeviceOutputMute {
                         device_output: d,
                         value: !on,
@@ -365,10 +476,10 @@ fn draw(
                         device_output: d,
                         value: !on,
                     }
-                }));
+                });
             }
         }
-        let rect = at(
+        let rect = pane.at(
             mid - (CELL_W - 4.0) / 2.0,
             STRIP_BOX_Y,
             CELL_W - 4.0,
@@ -376,7 +487,7 @@ fn draw(
         );
         let field = words::device_output_level(d);
         if let Some(typed) = level_box(
-            ui,
+            &mut pane.ui,
             state,
             look,
             &field,
@@ -384,29 +495,24 @@ fn draw(
             rect,
             look.text,
         ) {
-            edits.push(typed_level(typed, matrix.limits, |value| {
+            edits.extend(levels::typed(&typed, matrix.limits).map(|value| {
                 PatchProperty::DeviceOutputLevel {
                     device_output: d,
                     value,
                 }
             }));
         }
-        let label = at(CROSS_X + d as f32 * CELL_W, STRIP_LABEL_Y, CELL_W, 14.0);
+        let label = pane.at(CROSS_X + d as f32 * CELL_W, STRIP_LABEL_Y, CELL_W, 14.0);
         if now.mute {
             let text = words::muted_column(d + 1);
             centred(&painter, label, &text, medium(LEVEL_FONT), look.red);
         } else {
-            let colour = if d < matrix.usable {
-                look.label
-            } else {
-                look.red
-            };
             centred(
                 &painter,
                 label,
                 &(d + 1).to_string(),
                 medium(LEVEL_FONT),
-                colour,
+                look.label,
             );
         }
     }
@@ -414,49 +520,19 @@ fn draw(
 
 /// What typing in a crosspoint's box sends: nothing when nothing changes, else its new value,
 /// `None` taking it out of the list where the mapping already routes it so, as the list stays as
-/// short as the routing allows. `-` or nothing is no route. `Err` for a level outside the limits.
+/// short as the routing allows.
 pub(super) fn typed_cross(
-    typed: String,
+    typed: &str,
     limits: LevelLimits,
     mapped: bool,
     listed: Option<f64>,
-) -> Option<Result<Option<f64>, ()>> {
-    let typed = typed.trim();
-    let wanted = if typed.is_empty() || typed == "-" {
-        SILENCE_DB
-    } else {
-        match typed.parse::<f64>() {
-            Ok(db)
-                if db.is_finite()
-                    && (limits.min_db.min(SILENCE_DB)..=limits.max_db).contains(&db) =>
-            {
-                db.max(SILENCE_DB)
-            }
-            _ => return Some(Err(())),
-        }
-    };
+) -> Option<Option<f64>> {
+    let wanted = levels::typed(typed, limits)?;
     let by_mapping = if mapped { 0.0 } else { SILENCE_DB };
     if wanted == by_mapping {
-        return listed.is_some().then_some(Ok(None));
+        return listed.is_some().then_some(None);
     }
-    (listed != Some(wanted)).then_some(Ok(Some(wanted)))
-}
-
-/// A level typed in a level box, in the workspace's limits.
-fn typed_level(
-    typed: String,
-    limits: LevelLimits,
-    property: impl FnOnce(f64) -> PatchProperty,
-) -> Edit {
-    let typed = typed.trim();
-    match typed.parse::<f64>() {
-        Ok(db)
-            if db.is_finite() && (limits.min_db.min(SILENCE_DB)..=limits.max_db).contains(&db) =>
-        {
-            Edit::Set(property(db))
-        }
-        _ => Edit::OutOfRange,
-    }
+    (listed != Some(wanted)).then_some(Some(wanted))
 }
 
 /// A crosspoint's box: lit with its level where it routes, the field's colour where it does not,
@@ -535,6 +611,7 @@ fn level_box(
             .desired_width(inner.width())
             .margin(egui::Vec2::ZERO),
     );
+    crate::ui::cue_list::select_on_tab(&response);
     super::named(&response, name, &text);
     if response.has_focus() || response.changed() {
         state.draft = Some((id, text));
@@ -644,28 +721,107 @@ fn centred(painter: &egui::Painter, rect: Rect, text: &str, font: FontId, colour
 mod tests {
     use super::*;
 
+    use crate::ui::settings::patch_editor;
+    use crate::ui::tool_window::tests::{
+        click_elsewhere, doc, drawn_on, edits, key, panics, typed_in_each,
+    };
+    use crate::ui::window::{View, Window};
+    use egui::{Event, Key, Modifiers};
+
+    /// Esc in a level box or a name of the patch editor, a window of its own, panics and drops
+    /// what was typed: a 1 on the way to -12 is never a level on a live patch. Return, Tab and a
+    /// click elsewhere keep it.
+    #[test]
+    fn esc_in_a_patchs_level_box_panics_and_sends_no_level() {
+        let doc = doc();
+        let patch = doc.store.workspace().patches[0].id;
+        let draw = |ui: &mut Ui, view: &mut View<'_>| patch_editor::window(ui.ctx(), view);
+        for tab in [
+            patch_editor::Tab::Routing,
+            patch_editor::Tab::CueOutputs,
+            patch_editor::Tab::DeviceOutputs,
+        ] {
+            let set = |w: &mut Window| {
+                w.settings.patch = Some(patch);
+                w.settings.patch_tab = tab;
+            };
+            let esc = [key(Key::Escape, Modifiers::NONE)];
+            for (at, out) in typed_in_each(&doc, &esc, set, draw).iter().enumerate() {
+                assert_eq!((edits(out), panics(out)), (0, 1), "{tab:?} {at}");
+            }
+            for end in [
+                vec![key(Key::Enter, Modifiers::NONE)],
+                vec![key(Key::Tab, Modifiers::NONE)],
+                click_elsewhere(),
+            ] {
+                let fields = typed_in_each(&doc, &end, set, draw);
+                let kept = fields.iter().filter(|out| edits(out) > 0).count();
+                assert!(kept >= 2, "{tab:?} {end:?}: {kept} fields kept");
+            }
+        }
+    }
+
+    /// The same of a crosspoint's box, which Esc also puts away.
+    #[test]
+    fn esc_in_a_patchs_crosspoint_panics_and_puts_the_box_away() {
+        let doc = doc();
+        let patch = doc.store.workspace().patches[0].id;
+        let typed = |end: Vec<Event>| {
+            let frames = vec![
+                Vec::new(),
+                Vec::new(),
+                vec![Event::Text("1".to_owned())],
+                end,
+                Vec::new(),
+                Vec::new(),
+            ];
+            let mut at = 0;
+            drawn_on(
+                &doc,
+                frames,
+                |w| w.settings.patch = Some(patch),
+                |ui, view| {
+                    at += 1;
+                    if at == 2 {
+                        view.win.settings.patch_typing = Some((0, 0));
+                    }
+                    patch_editor::window(ui.ctx(), view);
+                },
+            )
+        };
+        let (out, win) = typed(vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!((edits(&out), panics(&out)), (0, 1));
+        assert_eq!(win.settings.patch_typing, None);
+        let (out, win) = typed(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edits(&out), 1);
+        assert_eq!(win.settings.patch_typing, None);
+    }
+
     const LIMITS: LevelLimits = LevelLimits {
         max_db: 10.0,
         min_db: -60.0,
     };
 
-    fn typed(text: &str, mapped: bool, listed: Option<f64>) -> Option<Result<Option<f64>, ()>> {
-        typed_cross(text.to_owned(), LIMITS, mapped, listed)
+    fn typed(text: &str, mapped: bool, listed: Option<f64>) -> Option<Option<f64>> {
+        typed_cross(text, LIMITS, mapped, listed)
     }
 
     /// A typed crosspoint is sent only when it changes the routing, and the list stays as short as
     /// the routing allows: a level the mapping already gives takes the pair out of it.
     #[test]
     fn a_typed_crosspoint_keeps_the_list_short() {
-        assert_eq!(typed("-6", false, None), Some(Ok(Some(-6.0))));
+        assert_eq!(typed("-6", false, None), Some(Some(-6.0)));
+        assert_eq!(typed("6", false, None), Some(Some(-6.0)));
+        assert_eq!(typed("+6 dB", false, None), Some(Some(6.0)));
         assert_eq!(typed("-6", false, Some(-6.0)), None);
-        assert_eq!(typed("-", false, Some(-6.0)), Some(Ok(None)));
-        assert_eq!(typed("", false, None), None);
+        assert_eq!(typed("-", false, Some(-6.0)), Some(None));
+        assert_eq!(typed("", false, Some(-6.0)), Some(None));
+        assert_eq!(typed(" ", false, Some(-6.0)), None);
         assert_eq!(typed("0", true, None), None);
-        assert_eq!(typed("-", true, None), Some(Ok(Some(SILENCE_DB))));
-        assert_eq!(typed("0", true, Some(SILENCE_DB)), Some(Ok(None)));
-        assert_eq!(typed("40", false, None), Some(Err(())));
-        assert_eq!(typed("loud", false, None), Some(Err(())));
-        assert_eq!(typed("NaN", false, None), Some(Err(())));
+        assert_eq!(typed("-", true, None), Some(Some(SILENCE_DB)));
+        assert_eq!(typed("0", true, Some(SILENCE_DB)), Some(None));
+        assert_eq!(typed("+40", false, None), Some(Some(10.0)));
+        assert_eq!(typed("loud", true, None), Some(Some(SILENCE_DB)));
+        assert_eq!(typed("NaN", false, None), None);
     }
 }

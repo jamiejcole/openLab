@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::decode::{Media, MediaError, MediaInfo, MediaWarning, Seeking, contain, open_source};
+use crate::decode::{
+    Media, MediaError, MediaInfo, MediaWarning, MovieTrack, Seeking, contain, open_source,
+};
 use crate::mixer::{VoiceId, VoiceStart};
 use crate::plan::{Exit, MAX_SLICES, Plays, Slice, StreamLink, total_frames};
 
@@ -1093,6 +1095,34 @@ fn run_opener(queue: &Arc<OpenQueue>, extra: bool) {
 
 /// Opens `media` and builds its decode pipeline, checking it still matches its probe.
 fn open_pipeline(
+    media: Media,
+    seeking: Seeking,
+    info: &MediaInfo,
+    device_rate: u32,
+) -> Result<Pipeline, MediaError> {
+    let held = match &media {
+        Media::Track(t) if t.kept.is_open() => Some(t.clone()),
+        _ => None,
+    };
+    let opened = open_media_pipeline(media, seeking.clone(), info, device_rate);
+    let gone = |t: &MovieTrack| opened.is_err() || t.kept.is_cut_short();
+    let Some(mut track) = held.filter(gone) else {
+        return opened;
+    };
+    // The file held is no longer that movie, whole: the one at its path may be (an export cut
+    // short, then a whole one in its place), and is held from then on.
+    let kept = std::mem::take(&mut track.kept);
+    let fresh = track.kept.clone();
+    match open_media_pipeline(Media::Track(track), seeking, info, device_rate) {
+        Ok(p) => {
+            kept.take_over(&fresh);
+            Ok(p)
+        }
+        Err(_) => opened,
+    }
+}
+
+fn open_media_pipeline(
     media: Media,
     seeking: Seeking,
     info: &MediaInfo,

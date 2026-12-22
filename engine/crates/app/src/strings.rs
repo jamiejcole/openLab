@@ -3,6 +3,7 @@
 //! Every word the app shows, in one place. Our own words: names are like the macOS app's.
 
 use openlab_core::protocol::{ErrorCode, WireCueState};
+use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     AudioDomain, ContinueMode, CueColor, CurveType, DevampMode, FadeCurve, FadeMode, GroupMode,
     NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
@@ -72,6 +73,16 @@ pub fn kind(kind: &str) -> &'static str {
     }
 }
 
+/// A cue's type as its picture shows it: a group's with its mode.
+pub fn cue_type(cue: &openlab_core::CueKind) -> String {
+    match cue {
+        openlab_core::CueKind::Group { mode, .. } => {
+            format!("{}, {}", kind(cue.type_name()), group_mode(*mode).0)
+        }
+        _ => kind(cue.type_name()).to_owned(),
+    }
+}
+
 pub fn wait_name(length: &str) -> String {
     format!("wait {length}")
 }
@@ -109,16 +120,23 @@ pub fn failure(failure: &Failure) -> String {
                 "It was saved by a newer version of openLab. Update openLab, then open it again."
             }
             // The engine says why in words meant to be read.
-            ErrorCode::CommandRefused => {
-                let stop = if body.message.ends_with('.') { "" } else { "." };
-                return format!("That was refused: {}{stop}", body.message);
-            }
+            ErrorCode::CommandRefused => return problems::refusal(&body.message),
             _ => {
                 "Something unexpected went wrong. Try again; if it keeps happening, check the log."
             }
         },
     };
     words.to_owned()
+}
+
+/// Why an edit was not made, as the footer says it.
+pub fn edit_failure(failure: &Failure) -> String {
+    match failure {
+        Failure::Engine(body) if body.code == ErrorCode::CommandRefused => {
+            format!("That change was not made: {}", body.message)
+        }
+        other => self::failure(other),
+    }
 }
 
 /// An alarm's headline and what it means.
@@ -161,6 +179,13 @@ pub fn alarm(alarm: &Alarm) -> (&'static str, String) {
     }
 }
 
+// Load to Time's bar
+pub const LOAD_BAR: &str = "Load to Time";
+pub const LOAD_BAR_HINT: &str = "00:00.00";
+pub const LOAD_BAR_FIELD: &str = "Time to load the standing-by cue to";
+pub const LOAD_BAR_SLIDER: &str = "Scrub the standing-by cue";
+pub const LOAD_BAR_NOTHING: &str = "No cue is standing by. Select a cue to stand it by.";
+
 // The cue list
 pub const NUMBER: &str = "Number";
 pub const NAME: &str = "Name";
@@ -176,7 +201,17 @@ pub const LIST_EMPTY: &str =
     "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
 pub const CUE_GONE: &str = "a deleted cue";
 pub const BROKEN_INSIDE: &str = "A cue in this group has a problem.";
-pub const EDIT_CUES: &str = "Set";
+/// The menu of a row or tile, for the cues chosen and the one clicked.
+pub const ROW_EDIT: &str = "Edit";
+pub const ROW_PREVIEW: &str = "Preview";
+pub const ROW_LOAD: &str = "Load";
+pub const ROW_PANIC: &str = "Panic";
+pub const ROW_MOVE_PLAYHEAD: &str = "Move Playhead to This Cue";
+pub const ROW_REVEAL_FILE: &str = "Show Cue\u{2019}s File in Explorer";
+pub const ROW_OPEN_FILE: &str = "Open Cue\u{2019}s File in Its Default App";
+pub const ROW_FIND_FILE: &str = "Find Missing File\u{2026}";
+pub const ROW_USE_SECOND_COLOUR: &str = "Switch to second color once started";
+pub const ROW_SECOND_COLOUR: &str = "Second Color";
 
 /// A list row for a screen reader.
 pub fn row(title: &str, state: WireCueState, playhead: bool, held_back: bool) -> String {
@@ -198,6 +233,18 @@ pub const HELD_BACK: &str =
     "Its output is switched off in Output Overrides: it runs and sends nothing.";
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
+
+/// A cue's state, then why, as its mark's tooltip says it.
+pub fn state_reason(cue: WireCueState, why: &str) -> String {
+    format!("{}: {why}", state_title(cue))
+}
+
+/// [`state`] as it starts a line.
+pub fn state_title(cue: WireCueState) -> String {
+    let state = state(cue);
+    let (first, rest) = state.split_at_checked(1).unwrap_or((state, ""));
+    format!("{}{rest}", first.to_uppercase())
+}
 
 pub fn state(state: WireCueState) -> &'static str {
     match state {
@@ -234,7 +281,7 @@ pub fn continue_mode(mode: ContinueMode) -> &'static str {
 
 pub fn colour(colour: CueColor) -> &'static str {
     match colour {
-        CueColor::None => "No colour",
+        CueColor::None => "None",
         CueColor::Red => "Red",
         CueColor::Orange => "Orange",
         CueColor::Yellow => "Yellow",
@@ -254,7 +301,7 @@ pub fn colour(colour: CueColor) -> &'static str {
         CueColor::Plum => "Plum",
         CueColor::Raspberry => "Raspberry",
         CueColor::Pink => "Pink",
-        CueColor::Grey => "Grey",
+        CueColor::Grey => "Gray",
     }
 }
 
@@ -308,17 +355,15 @@ pub fn action(action: Action) -> &'static str {
         Action::ResetAll => "Reset All",
         Action::StopAll => "Stop All",
         Action::Panic => "Panic",
-        Action::StartSelected => "Start Selected",
         Action::PauseResumeSelected => "Pause or Resume Selected",
-        Action::StopSelected => "Stop Selected",
         Action::PanicSelected => "Panic Selected",
         Action::LoadSelected => "Load Selected",
-        Action::ResetSelected => "Reset Selected",
         Action::PreviewSelected => "Preview Selected",
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",
         Action::JumpToTargets => "Go to Target",
+        Action::LiveFadePreview => menu::LIVE_FADE_PREVIEW,
         Action::ToggleInspector => "Inspector",
         Action::ToggleToolbar => "Cue Types",
         Action::ToggleMasthead => "GO Area",
@@ -421,7 +466,6 @@ pub const NO_TARGET_TYPE: &str =
     "Only Fade and Reset cues can act on a patch, and only where the workspace has one.";
 pub const SAVED: &str = "Saved.";
 pub const NOTHING_TO_PASTE: &str = "The clipboard holds no cues.";
-pub const NO_SUCH_CUE: &str = "No cue has that number or name.";
 
 pub fn copied(copied: u64, failed: u64) -> String {
     let files = |n: u64| {
@@ -502,14 +546,15 @@ pub const CHOOSE: &str = "Choose\u{2026}";
 pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
 pub const OUTPUT_PATCH: &str = "Output patch";
-pub const PATCH_GONE: &str = "(deleted)";
+pub const PATCH_GONE: &str = "Deleted patch";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
 pub const PLAY_ENDLESS: &str = "Infinite loop";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
-pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
+pub const BAD_CLOCK: &str =
+    "Type a time of day as hours:minutes:seconds (10:30 is ten minutes thirty past midnight).";
 pub const HOTKEY_ON: &str = "Hotkey on";
 pub const HOTKEY_SET: &str = "Set hotkey";
 pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
@@ -582,7 +627,8 @@ pub const MIC_FROM: &str = "from input";
 pub const MIC_NEW_PATCH: &str = "New Input Patch On";
 pub const MIC_SETTINGS: &str = "Audio Inputs Settings\u{2026}";
 pub const MIC_PATCH_GONE: &str = "Deleted patch";
-pub const MIC_PATCH_NONE: &str = "None";
+/// No patch, in the I/O tab's patch menus.
+pub const IO_PATCH_NONE: &str = "None";
 
 /// After the first input: how many inputs the patch's device has.
 pub fn mic_inputs(n: u16) -> String {
@@ -747,6 +793,9 @@ pub const TRIM_ABOUT: &str = "The trim turns the whole cue up or down after its 
 pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
 pub const STOP_TARGET: &str = "Stop target when done";
 pub const PREVIEW: &str = "Preview";
+pub const LIVE_PREVIEW_ON: &str = "Live fade preview is on: edits to this Fade are heard and seen on its playing target. Click to turn it off.";
+pub const LIVE_PREVIEW_OFF: &str =
+    "Live fade preview is off: edits to this Fade wait until it runs. Click to turn it on.";
 pub const FADE_MODE: &str = "Fade mode";
 
 pub fn fade_mode(mode: FadeMode) -> &'static str {
@@ -795,7 +844,7 @@ pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
 pub const WAVEFORM: &str = "Waveform";
 pub const WAVEFORM_MISSING: &str = "The file cannot be found or cannot be read";
 pub const WAVEFORM_FAILED: &str = "The waveform could not be read";
-pub const WAVEFORM_STILL: &str = "A still picture has no timeline";
+pub const WAVEFORM_STILL: &str = "A still image has no timeline";
 pub const HOLD_AT_END: &str = "Keep last frame";
 pub const RATE: &str = "Rate:";
 pub const PLAYBACK_RATE: &str = "Playback rate";
@@ -810,7 +859,7 @@ pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
 pub const BUILT_IN_FADES: &str = "Built-in fades";
 pub const FADE_SHAPE: &str = "Fade shape";
-pub const FADES_TO_TRIMS: &str = "Keep Fades at Start and End";
+pub const FADES_TO_TRIMS: &str = "Keep Fades to Start and End";
 pub const STOP_PREVIEW: &str = "Stop preview";
 pub const RESET_PREVIEW: &str = "Stop the preview and go back to the start";
 pub const NEW_SLICES: &str = "New Slices";
@@ -849,6 +898,11 @@ pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
 pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
 pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
 pub const NO_STAGE: &str = "No stage";
+/// The I/O tab's stage pop-up: its stages' heading, then what opens the Video settings and what
+/// adds a stage for the cue.
+pub const STAGES_HEADING: &str = "Stages";
+pub const STAGE_SETTINGS: &str = "Video Settings\u{2026}";
+pub const STAGE_ADDED_FOR_CUE: &str = "New Stage";
 pub const RESET: &str = "Reset";
 
 pub fn fill_style(style: openlab_core::FillStyle) -> &'static str {
@@ -908,6 +962,10 @@ pub const NO_BACKGROUND: &str = "No background colour";
 pub const TEXT_WIDTH: &str = "Width:";
 pub const AUTO_WIDTH: &str = "auto";
 pub const PICTURE_SIZE_INVALID: &str = "invalid size";
+/// Beside a Text cue's size when its font is not on this computer.
+pub fn font_missing(font: &str) -> String {
+    format!("{font} is not installed; shown in another font")
+}
 pub const LINE_SPACING: &str = "Line Spacing:";
 pub const TEXT_PREVIEW: &str = "Preview:";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
@@ -949,7 +1007,7 @@ pub fn stage_title(name: &str, goes: &[String]) -> String {
 pub fn route_no_display(route: &str) -> String {
     format!("{route}: no display")
 }
-pub const SOUND_FORMAT: &str = "Sound";
+pub const SOUND_FORMAT: &str = "Sound format";
 pub const FIRST_TRACK_PLAYS: &str = "The first track plays.";
 
 pub fn audio_track(n: usize, format: &str) -> String {
@@ -964,9 +1022,28 @@ pub fn pixel_size(width: u32, height: u32) -> String {
     format!("{width} \u{d7} {height}")
 }
 
-/// A picture file as its probe read it.
-pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String {
-    use openlab_core::video_probe::ProbeReport;
+fn video_codec(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "H.264",
+        VideoCodec::Hevc => "HEVC",
+        VideoCodec::ProRes => "ProRes",
+        VideoCodec::Hap => "HAP",
+        VideoCodec::HapAlpha => "HAP Alpha",
+        VideoCodec::HapQ => "HAP Q",
+    }
+}
+
+fn still_format(format: StillFormat) -> &'static str {
+    match format {
+        StillFormat::Png => "PNG",
+        StillFormat::Jpeg => "JPEG",
+        StillFormat::Tiff => "TIFF",
+    }
+}
+
+/// A picture file as its probe read it: its codec, size and frame rate to three decimals (29.97,
+/// 23.976), or its format and size.
+pub fn picture_format(report: &ProbeReport) -> String {
     match report {
         ProbeReport::Video {
             codec,
@@ -974,17 +1051,21 @@ pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String
             height,
             fps,
             ..
-        } => {
-            format!(
-                "{codec:?}, {width}\u{d7}{height}, {} fps",
-                crate::geometry::number((fps * 100.0).round() / 100.0)
-            )
-        }
+        } => format!(
+            "{}, {}, {} fps",
+            video_codec(*codec),
+            pixel_size(*width, *height),
+            crate::geometry::number((fps * 1000.0).round() / 1000.0)
+        ),
         ProbeReport::Still {
             format,
             width,
             height,
-        } => format!("{format:?}, {width}\u{d7}{height}"),
+        } => format!(
+            "{} image, {}",
+            still_format(*format),
+            pixel_size(*width, *height)
+        ),
         ProbeReport::Missing => "No file there".to_owned(),
         ProbeReport::Unsupported { reason } => reason.clone(),
     }
@@ -1134,11 +1215,11 @@ pub fn level_output(output: u32) -> String {
 }
 
 pub fn level_input(input: u32) -> String {
-    format!("Channel {input} input level")
+    format!("File channel {input} input level")
 }
 
 pub fn level_route(input: u32, output: u32) -> String {
-    format!("Channel {input} to output {output}")
+    format!("File channel {input} to output {output}")
 }
 
 pub fn fader(level: &str) -> String {
@@ -1285,6 +1366,9 @@ pub fn patch_outputs(count: usize) -> String {
 pub const SLICES_NOTE: &str = "This media is sliced. Each slice has its own play count: type it \
      below the slice (a number, a letter for endless, 0 to skip).";
 
+/// Under the shared play count of several cues, some of them sliced.
+pub const SLICED_KEEP_COUNTS: &str = "A sliced cue here keeps the counts of its slices.";
+
 /// A built-in fade's stored curve, by the macOS app's names.
 pub fn fade_curve(curve: FadeCurve) -> &'static str {
     match curve {
@@ -1313,6 +1397,7 @@ pub const NOT_A_PATH: &str = "That file's name cannot be used.";
 
 // Questions
 pub const OK: &str = "OK";
+pub const FILES_IMAGES: &str = "Pictures";
 pub const FILES_TEXT: &str = "Text";
 pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
@@ -1396,8 +1481,6 @@ pub const RENUMBER_TITLE: &str = "Renumber the selected cues";
 pub const RENUMBER_START: &str = "First number";
 pub const RENUMBER_STEP: &str = "Step";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
-pub const LOAD_TITLE: &str = "Load the selected cue to a time";
-pub const LOAD_TIME: &str = "Time from its start";
 pub const SELECT_TITLE: &str = "Choose a Cue";
 pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";
 pub const SELECT_PROMPT: &str = "Number of the cue:";
@@ -1427,9 +1510,9 @@ pub fn delete_list_title(name: &str) -> String {
 
 pub fn delete_list_text(cues: usize) -> String {
     match cues {
-        0 => "It has no cues.".to_owned(),
-        1 => "Its cue is deleted with it.".to_owned(),
-        n => format!("Its {n} cues are deleted with it."),
+        0 => "It has no cues. You can undo this.".to_owned(),
+        1 => "Its cue is deleted with it. You can undo this.".to_owned(),
+        n => format!("Its {n} cues are deleted with it. You can undo this."),
     }
 }
 
@@ -1824,6 +1907,7 @@ pub const LOG_OSC_OUT_TIP: &str = "List the records of OSC messages sent by Netw
 pub const LOG_MIDI_IN_TIP: &str = "List the records of MIDI messages received";
 pub const LOG_MIDI_OUT_TIP: &str = "List the records of MIDI messages sent by MIDI cues";
 pub const LOG_SEARCH: &str = "Search";
+pub const SEARCH_CLEAR: &str = "Clear the search";
 pub const LOG_CLEAR: &str = "Empty Log";
 pub const LOG_SHOW: &str = "Show";
 pub const LOG_REFRESH: &str = "Refresh";
@@ -1862,7 +1946,7 @@ pub const PROMPT_MOVE: &str = "Move It Here";
 pub const PROMPT_CLOSE: &str = "Close";
 
 // The Find Missing Files window
-pub const MISSING_INTRO: &str = "Choose a folder to search, sub-folders included, for the files your cues cannot find. Tick the files to use, then Relink.";
+pub const MISSING_INTRO: &str = "Choose a folder to search, sub-folders included, for the files your cues and stages cannot find. Tick the files to use, then Relink.";
 pub const MISSING_CHOOSE: &str = "Choose Folder\u{2026}";
 pub const MISSING_CLOSE: &str = "Close";
 pub const MISSING_COLUMNS: [&str; 3] = ["Use", "Used by", "File found"];

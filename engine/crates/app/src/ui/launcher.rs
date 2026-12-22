@@ -516,13 +516,10 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool, gone: bool) 
     // The Mac's name is the system font's medium weight (LauncherWindowController.swift:52);
     // the nearest drawn here is semibold.
     let name = clipped(painter, name, semibold(13.0), fade(main), width);
-    let folder = clipped(
-        painter,
-        folder,
-        FontId::proportional(11.0),
-        fade(sub),
-        width,
-    );
+    // Cut in the middle, as the Mac's: the last folder tells two shows apart.
+    let small = FontId::proportional(11.0);
+    let folder = super::controls::middle_cut(painter, folder, width, &small);
+    let folder = painter.layout_no_wrap(folder, small, fade(sub));
     let height = name.size().y + 1.0 + folder.size().y;
     let top = rect.center().y - height / 2.0;
     painter.galley(pos2(x, top), name.clone(), fade(main));
