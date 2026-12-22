@@ -294,17 +294,13 @@ impl<'a> Run<'a> {
                     None => self.skip(step, "no such tile drawn"),
                 }
             }
-            "type" if value == "inspector-cart-rows" || value == "inspector-cart-columns" => {
-                let name = if value == "inspector-cart-rows" {
-                    strings::GRID_ROWS
-                } else {
-                    strings::GRID_COLUMNS
-                };
+            "type" if inspector_field(value.as_str()).is_some() => {
+                let name = inspector_field(value.as_str()).unwrap_or_default();
                 let at = (self.s.h)
                     .query_by_role_and_label(Role::TextInput, name)
                     .map(|n| n.rect().center());
                 let Some(at) = at else {
-                    return self.skip(step, "the Grid Size tab is not shown");
+                    return self.skip(step, "the field is not shown");
                 };
                 self.s.click_at(at, Modifiers::NONE);
                 self.s.key_down(Modifiers::COMMAND, Key::A, false);
@@ -1103,6 +1099,7 @@ impl<'a> Run<'a> {
     }
 
     fn key(&mut self, step: &Value, key: &str) {
+        let typed: Vec<char> = key.chars().collect();
         let key = match key {
             "space" | " " => Key::Space,
             "escape" => Key::Escape,
@@ -1127,6 +1124,10 @@ impl<'a> Run<'a> {
                 Some("control") => modifiers |= Modifiers::CTRL,
                 _ => {}
             }
+        }
+        // A keyboard sends the letter with the key, in one frame, for a field that is typed in.
+        if let (true, [c]) = (!modifiers.any(), typed.as_slice()) {
+            self.s.h.event(egui::Event::Text(c.to_string()));
         }
         self.s.key(modifiers, key);
         self.note(format!("key {key:?}"));
@@ -1329,6 +1330,38 @@ impl<'a> Run<'a> {
                 }
             }
             _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
+            "levels-gangs" | "fade-gangs" | "fade-rate" => {
+                let name = match id {
+                    "levels-gangs" => strings::LEVEL_GANGS,
+                    "fade-gangs" => strings::LEVEL_FADE_GANGS,
+                    _ => strings::FADE_RATE,
+                };
+                if self.click_first(name) {
+                    self.note(format!("click {name}"));
+                } else {
+                    self.skip(step, "the control is not drawn");
+                }
+            }
+            "active-cue-pause" => {
+                // Named with its cue: the first active cue's, whichever of the two it reads now.
+                let at = [strings::PAUSE, strings::RESUME].iter().find_map(|name| {
+                    let named = format!("{name}: ");
+                    let of_cue = |n: &egui_kittest::Node<'_>| {
+                        (n.accesskit_node().label()).is_some_and(|l| l.starts_with(&named))
+                    };
+                    (self.s.h.query_all_by_role(Role::Button))
+                        .find(of_cue)
+                        .map(|n| n.rect().center())
+                });
+                match at {
+                    Some(at) => {
+                        self.s.click_at(at, Modifiers::NONE);
+                        self.s.settle();
+                        self.note("click the active cue's pause".into());
+                    }
+                    None => self.skip(step, "no active cue is drawn"),
+                }
+            }
             // A Windows-only step: the first thing drawn with this name.
             label if label.starts_with("label:") => {
                 let label = &label["label:".len()..];
@@ -1570,6 +1603,11 @@ impl Run<'_> {
             // The list's Delete from its menu in the sidebar; a second list first, as the last
             // one cannot be deleted here.
             ("delete_list", name) => {
+                // The Mac's runner answers each one's sheet; here the last one's is still up.
+                if self.s.shows(strings::CANCEL) {
+                    self.s.click(strings::CANCEL);
+                    self.s.settle();
+                }
                 if !self.s.shows(strings::NEW_LIST) {
                     self.act(Action::ToggleSidebar);
                 }
@@ -1618,6 +1656,20 @@ impl Run<'_> {
         self.note(format!("{step} {what}"));
         true
     }
+}
+
+/// The inspector's field a `type` step names, as this app calls it.
+fn inspector_field(id: Option<&str>) -> Option<&'static str> {
+    Some(match id? {
+        "inspector-cart-rows" => strings::GRID_ROWS,
+        "inspector-cart-columns" => strings::GRID_COLUMNS,
+        "inspector-number" => "Number",
+        "inspector-name" => strings::NAME,
+        "inspector-target" => strings::TARGET,
+        "inspector-pre-wait" => "Pre-Wait",
+        "fade-rate-to" => strings::FADE_RATE_TO,
+        _ => return None,
+    })
 }
 
 /// One of the scenario's media files, its kind by its extension, as the Mac's runner makes it: a

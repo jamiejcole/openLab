@@ -1415,16 +1415,7 @@ fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row
     if editing.new {
         editing.new = false;
         response.request_focus();
-        // All of it, so that typing replaces it.
-        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let end = egui::text::CCursor::new(editing.text.chars().count());
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                end,
-            )));
-        TextEdit::store_state(ui.ctx(), id, state);
+        select_all(ui.ctx(), id);
         view.win.editing = Some(editing);
     } else if response.lost_focus() {
         if !ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1433,6 +1424,18 @@ fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row
     } else {
         view.win.editing = Some(editing);
     }
+}
+
+/// All of a field's text selected, so that typing replaces it.
+pub fn select_all(ctx: &egui::Context, field: egui::Id) {
+    let mut state = TextEdit::load_state(ctx, field).unwrap_or_default();
+    // Held within the text where it is read.
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(usize::MAX),
+    );
+    state.cursor.set_char_range(Some(all));
+    TextEdit::store_state(ctx, field, state);
 }
 
 fn press(

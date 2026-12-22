@@ -120,6 +120,10 @@ impl<'a> Chosen<'a> {
         self.all.iter().copied()
     }
 
+    pub fn all(self) -> &'a [&'a Cue] {
+        self.all
+    }
+
     pub fn many(self) -> bool {
         self.all.len() > 1
     }
@@ -306,6 +310,8 @@ pub struct State {
     keys: Vec<Id>,
     /// Put the caret in the notes.
     pub focus_notes: bool,
+    /// Put the caret in this field of the Basics tab, its text selected.
+    pub focus_field: Option<crate::cues::Field>,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
     /// The second colour's lock was opened, and no colour picked yet.
@@ -545,7 +551,12 @@ pub struct Entry<'h> {
     pub faint: bool,
     /// One line, this high rather than the control size's.
     pub high: Option<f32>,
+    /// Drawn faint whole, as an empty field that is off for several cues.
+    pub blank: bool,
 }
+
+/// How much of a field that is off for several cues shows, as the macOS app's.
+const BLANK: f32 = 0.45;
 
 impl<'h> Entry<'h> {
     pub const fn new(width: f32) -> Self {
@@ -558,6 +569,7 @@ impl<'h> Entry<'h> {
             tall: None,
             faint: false,
             high: None,
+            blank: false,
         }
     }
     /// A time or number field, 80 points wide as the macOS app's.
@@ -582,6 +594,10 @@ impl<'h> Entry<'h> {
     }
     pub const fn faint(mut self, faint: bool) -> Self {
         self.faint = faint;
+        self
+    }
+    pub const fn blank(mut self, blank: bool) -> Self {
+        self.blank = blank;
         self
     }
     pub const fn tall(mut self, height: f32) -> Self {
@@ -630,7 +646,7 @@ pub fn entry(
             let focused = ui.memory(|m| m.has_focus(id));
             if ui.is_rect_visible(rect) {
                 let mut painter = ui.painter().clone();
-                painter.set_opacity(1.0);
+                painter.set_opacity(if entry.blank { BLANK } else { 1.0 });
                 ctl::field_bezel(&painter, rect, entry.size, focused, &look);
             }
             let hint = if mixed { strings::MIXED } else { entry.hint };
@@ -658,7 +674,7 @@ pub fn entry(
                 });
             match entry.tall {
                 Some(_) => {
-                    let inner = rect.shrink2(egui::vec2(4.0, 4.0));
+                    let inner = rect.shrink2(egui::vec2(8.0, 5.0));
                     // A child of its own: the bezel already took the room in the row.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                     child.set_opacity(1.0);
@@ -666,10 +682,10 @@ pub fn entry(
                         .id_salt(("entry", id))
                         .auto_shrink(false)
                         .show(&mut child, |ui| {
-                            ui.add_sized(
-                                egui::vec2(inner.width() - 12.0, inner.height()),
-                                edit.desired_width(inner.width() - 12.0),
-                            )
+                            let size = egui::vec2(inner.width() - 12.0, inner.height());
+                            notes_keys(ui, id, edit, |ui, edit| {
+                                ui.add_sized(size, edit.desired_width(size.x))
+                            })
                         })
                         .inner
                 }
@@ -711,6 +727,39 @@ pub fn entry(
             }
         },
     )
+}
+
+/// A cue's notes, wherever they are shown: Return and Tab end the typing and leave the keys to the
+/// list, and only Shift-Return types a new line, as in the macOS app.
+fn notes_keys<'t>(
+    ui: &mut Ui,
+    id: Id,
+    edit: TextEdit<'t>,
+    add: impl FnOnce(&mut Ui, TextEdit<'t>) -> egui::Response,
+) -> egui::Response {
+    let ends = ui.memory(|m| m.has_focus(id))
+        && ui.input_mut(|i| {
+            let end = i.events.iter().position(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })
+                    || matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                        if !modifiers.shift)
+            });
+            // What was typed before it is in; nothing after it is.
+            if let Some(end) = end {
+                let mut at = 0;
+                i.events.retain(|e| {
+                    at += 1;
+                    at <= end || !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))
+                });
+            }
+            end.is_some()
+        });
+    let newline = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+    let response = add(ui, edit.return_key(newline).lock_focus(true));
+    if ends {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+    response
 }
 
 fn typed_in(

@@ -301,6 +301,41 @@ fn cues_are_dragged_up_and_down_and_into_and_out_of_groups() {
     assert_eq!(order(&s)[0], ("1".to_owned(), 0), "{:?}", order(&s));
 }
 
+/// As AppKit's outline, which the macOS app's list is (measured on one).
+#[test]
+fn left_and_right_close_and_open_the_selected_group() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    let name = |n: usize| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&name(2)).center(), NONE);
+    s.click_at(s.row(&name(3)).center(), SHIFT);
+    s.settle();
+    s.menu(strings::menu::CUES, "Group");
+    s.key(NONE, Key::Escape);
+    let group = s.selected();
+    assert_eq!((group.len(), s.row_names().len()), (1, 4));
+
+    s.key(NONE, Key::ArrowLeft);
+    assert_eq!(s.row_names().len(), 2, "closed: {:?}", s.row_names());
+    assert_eq!(s.selected(), group);
+    s.key(NONE, Key::ArrowRight);
+    assert_eq!(s.row_names().len(), 4, "opened: {:?}", s.row_names());
+    // From a cue in it, Left goes to the group and the playhead with it.
+    s.click_at(s.row(&name(3)).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowLeft);
+    assert_eq!(s.selected(), group);
+    assert_eq!(s.row_names().len(), 4);
+    let list = s.window().list;
+    assert_eq!(s.store().playhead(list), s.window().selection.one());
+    // A cue hidden with its group is no longer chosen: Delete would take it unseen.
+    s.click_at(s.row(&name(2)).center(), CTRL);
+    assert_eq!(s.selected().len(), 2);
+    s.key(NONE, Key::ArrowLeft);
+    assert_eq!(s.row_names().len(), 2);
+    assert_eq!(s.selected(), group);
+}
+
 #[test]
 fn every_cell_is_edited_in_the_list() {
     let mut s = Screen::workspace();
@@ -2262,6 +2297,14 @@ fn a_list_windows_row_menu_and_keys_act_on_its_own_selection() {
     let theirs = s.window().list_windows[0].selection();
     assert!(ids.iter().all(|id| theirs.contains(*id)));
     assert_eq!(s.selected(), [names[2].clone()], "the workspace window's");
+    // The notes and the waits of several are the inspector's, which shows the workspace window's cue.
+    for key in [Key::O, Key::E] {
+        s.key(NONE, key);
+        s.type_text("7");
+        s.key(NONE, Key::Enter);
+    }
+    let cue = s.store().cue(ids[2]).unwrap();
+    assert_eq!((cue.notes.as_str(), cue.pre_wait), ("", 0.0));
 
     // Delete, from the row's menu there, takes every chosen cue.
     s.right_click_at(in_window(&s, 3));

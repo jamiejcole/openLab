@@ -210,6 +210,7 @@ impl App {
                 }
             }
             Press::Arrow { down, extend } => self.arrow(key, down, extend),
+            Press::Fold { open, inside } => self.fold(key, open, inside),
             Press::Sequence { next } => {
                 let to = self.with(key, |doc, window| {
                     transport::playhead_by_sequence(&doc.store, window.list, next)
@@ -343,6 +344,47 @@ impl App {
             Some(())
         });
         self.choose(key);
+    }
+
+    /// Left and Right on the selected rows, as AppKit's outline takes them: they close or open the
+    /// groups among them, and Left on one row that is no open group goes to the group around it.
+    fn fold(&mut self, key: DocKey, open: bool, inside: bool) {
+        let moved = self.with(key, |doc, window| {
+            let store = &doc.store;
+            // A cart draws no rows to open.
+            if store.list(window.list)?.is_cart() {
+                return None;
+            }
+            let groups: Vec<CueId> = window
+                .rows
+                .all()
+                .iter()
+                .filter(|r| r.is_group && window.selection.contains(r.cue))
+                .filter(|r| r.open != open || (open && inside))
+                .map(|r| r.cue)
+                .collect();
+            if groups.is_empty() && !open {
+                let around = store.index().ancestors(window.selection.one()?).next()?;
+                window.selection.set(around);
+                window.scroll_to = Some(around);
+                return Some(());
+            }
+            for group in &groups {
+                window.rows.set_open(*group, open);
+            }
+            if inside {
+                for id in store.index().list_order(window.list) {
+                    if store.index().ancestors(id).any(|a| groups.contains(&a)) {
+                        window.rows.set_open(id, open);
+                    }
+                }
+            }
+            window.rows.update(store, window.list);
+            window.selection.keep_shown(&window.rows).then_some(())
+        });
+        if moved.is_some() {
+            self.choose(key);
+        }
     }
 
     fn reveal(&mut self, key: DocKey, cue: CueId) {
@@ -941,14 +983,20 @@ impl App {
                         }
                     }
                 }
+                Action::Edit(field) if window.selection.len() > 1 => {
+                    window.edit_in_inspector(doc, field);
+                }
                 Action::Edit(field) => {
                     let cue = window.selection.lead()?;
                     window.edit_cell(doc, cue, field);
                 }
                 Action::EditNotes => {
-                    window.layout.inspector = true;
-                    window.inspector.open(inspector::Tab::Basics);
-                    window.inspector.focus_notes = true;
+                    // The inspector shows the workspace window's cues, not a list window's.
+                    if window.acting_in.is_none() {
+                        window.layout.inspector = true;
+                        window.inspector.open(inspector::Tab::Basics);
+                        window.inspector.focus_notes = true;
+                    }
                 }
                 Action::JumpToTargets => {
                     let cue = doc.store.cue(window.selection.lead()?)?;

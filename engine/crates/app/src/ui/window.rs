@@ -470,6 +470,23 @@ impl Window {
         self.scroll_to = Some(cue);
     }
 
+    /// An editing key with several cues chosen: a time opens in the inspector's one field for them
+    /// all, where it takes typing; the number, the name and the target open nothing, nor does a
+    /// list window, which has no inspector of its own.
+    pub fn edit_in_inspector(&mut self, doc: &Doc, field: Field) {
+        let one_for_all = matches!(field, Field::PreWait | Field::Duration | Field::PostWait);
+        let store = &doc.store;
+        let selected = self.selected(doc);
+        let cues: Vec<_> = selected.iter().filter_map(|id| store.cue(*id)).collect();
+        let cart = store.list(self.list).is_some_and(|l| l.is_cart());
+        let here = !doc.show_mode() && !cart && self.acting_in.is_none();
+        if one_for_all && here && field.is_typed_for(store, &cues) {
+            self.layout.inspector = true;
+            self.inspector.open(super::inspector::Tab::Basics);
+            self.inspector.focus_field = Some(field);
+        }
+    }
+
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
         self.selection.in_order(&doc.store)
     }

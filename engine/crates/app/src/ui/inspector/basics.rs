@@ -8,7 +8,7 @@ use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueKind, CueProperty, PatchId, TargetType, TextRun,
 };
 
-use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick, typed};
+use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick};
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
@@ -50,16 +50,14 @@ const MIN_HEIGHT: f32 = 148.0;
 
 fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
     let store = &view.doc.store;
-    // Two cues cannot have one number.
-    let on = chosen.iter().all(|c| field.is_typed(store, c))
-        && !(field == Field::Number && chosen.many());
+    let on = field.is_typed_for(store, chosen.all());
     // Off for several cues, the field is empty rather than mixed, as the macOS app's.
     let blank = !on && chosen.many();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         label(ui, LEFT_LABEL, strings::field(field));
         ui.add_enabled_ui(on, |ui| {
-            entry(
+            let response = entry(
                 ui,
                 view,
                 chosen,
@@ -72,8 +70,14 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
                     }
                 },
                 move |store, cue, text| field.command(store, cue, text),
-                Entry::short(),
+                // An auto-following cue's post-wait keeps its box.
+                Entry::short().blank(blank && field != Field::PostWait),
             );
+            let asked = &mut view.win.inspector.focus_field;
+            if asked.take_if(|f| *f == field).is_some() {
+                response.request_focus();
+                crate::ui::cue_list::select_all(ui.ctx(), response.id);
+            }
         });
     });
 }
@@ -159,6 +163,8 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
             file(ui, view, chosen);
         } else if chosen.iter().all(|c| c.kind.has_target()) {
             target(ui, view, chosen);
+        } else if chosen.many() {
+            several_box(ui, 90.0, "", false, &view.look);
         } else {
             let look = view.look;
             let galley = ctl::truncated(
@@ -234,19 +240,21 @@ pub fn notes(
         .id_salt(("notes", ui.scope_id()))
         .max_height(height)
         .show(ui, |ui| {
-            typed(
+            super::typed_in(
                 ui,
                 view,
                 chosen,
                 field,
                 |cue| cue.notes.clone(),
                 notes_command,
-                |text| {
-                    TextEdit::multiline(text)
+                |ui, text, id, _| {
+                    let edit = TextEdit::multiline(text)
+                        .id(id)
                         .hint_text(strings::NOTES)
                         .desired_width(width)
                         .min_size(vec2(width, height))
-                        .desired_rows(1)
+                        .desired_rows(1);
+                    super::notes_keys(ui, id, edit, |ui, edit| ui.add(edit))
                 },
             )
         })
@@ -416,7 +424,15 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         ctl::text_width(ui, words, Size::Small).ceil() + 4.0 + 6.0
     });
     let width = (ui.available_width() - buttons - note_width - 6.0).max(40.0);
-    if mixed || path.is_empty() {
+    if several && choose_button {
+        // The rest of the row, as the Mac's one field for them: what they share, or that they differ.
+        let whole = match path.as_str() {
+            "" => String::new(),
+            path => whole_path(store, path),
+        };
+        let words = if mixed { strings::MIXED } else { &whole };
+        several_box(ui, ui.available_width(), words, !mixed, &look);
+    } else if mixed || path.is_empty() {
         let words = if mixed {
             strings::MIXED
         } else {
@@ -494,6 +510,28 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     if choose.clicked() {
         view.out.push(Do::ChooseFile(chosen.first().id));
     }
+}
+
+/// The Target box of several cues where it takes no typing: `words` in it, as a value or a hint.
+fn several_box(ui: &mut Ui, width: f32, words: &str, value: bool, look: &theme::Look) {
+    let size = Size::Regular;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, size.field_height()), Sense::hover());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, false, strings::TARGET);
+        info.current_text_value = Some(words.to_owned());
+        info
+    });
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(if words.is_empty() { super::BLANK } else { 1.0 });
+    ctl::field_bezel(&painter, rect, size, false, look);
+    let colour = if value {
+        look.text
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let galley = ctl::truncated(ui, words, size, rect.width() - 12.0, colour);
+    let at = egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, colour);
 }
 
 /// What a Fade or Reset cue acts on: a cue, or a patch of the workspace.
@@ -584,6 +622,10 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         |store, cue, text| Field::Target.command(store, cue, text),
         Entry::new(90.0),
     );
+    // The name beside it and its buttons are one cue's.
+    if chosen.many() {
+        return;
+    }
     let target = chosen.same(|c| c.kind.cue_target());
     let shown = match target {
         None => strings::MIXED.to_owned(),
@@ -786,8 +828,9 @@ fn colour(
         egui::pos2(response.rect.left() + 10.0 + 6.0, response.rect.center().y),
         vec2(12.0, 12.0),
     );
-    if now.is_some() || ui.is_enabled() {
-        swatch(ui, dot, now.unwrap_or(CueColor::None), &view.look);
+    // Colours that differ show none, as the macOS app's.
+    if let Some(now) = now {
+        swatch(ui, dot, now, &view.look);
     }
     response.on_hover_text(said);
     if let Some(c) = picked

@@ -194,6 +194,21 @@ impl Selection {
         self.lead = Some(cue);
     }
 
+    /// Forgets cues with no row, hidden in a closed group; true when the selection changed.
+    pub fn keep_shown(&mut self, rows: &Rows) -> bool {
+        let before = self.chosen.len();
+        self.chosen.retain(|id| rows.index(*id).is_some());
+        for end in [&mut self.anchor, &mut self.lead] {
+            *end = end.filter(|id| self.chosen.contains(id));
+        }
+        if self.lead.is_none() {
+            let mut left = rows.all().iter().rev().map(|r| r.cue);
+            self.lead = left.find(|c| self.chosen.contains(c));
+            self.anchor = self.lead;
+        }
+        self.chosen.len() != before
+    }
+
     /// Forgets cues that are gone; true when the selection changed.
     pub fn keep_existing(&mut self, store: &Store) -> bool {
         let before = self.chosen.len();

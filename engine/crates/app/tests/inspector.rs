@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::Screen;
+use common::{Screen, cue_id};
 use eframe::egui::{self, Key, Modifiers, Rect, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::slices;
@@ -285,6 +285,64 @@ fn an_edit_with_several_cues_selected_is_made_to_each_and_undone_at_once() {
         (row(&s, 0).name.as_str(), row(&s, 3).name.as_str()),
         ("Both", "Both")
     );
+}
+
+/// The list has a cell per cue, the inspector one field for them all.
+#[test]
+fn an_editing_key_with_several_cues_selected_opens_the_inspectors_field_for_them_all() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    select(&mut s, &[0, 1]);
+    press(&mut s, Role::Tab, "Triggers");
+    for (key, typed) in [(Key::E, "7"), (Key::D, "9")] {
+        s.key(PLAIN, key);
+        assert!(s.window().editing.is_none(), "{key:?} opened a cell");
+        s.type_text(typed);
+        s.key(PLAIN, Key::Enter);
+    }
+    for at in [0, 1] {
+        assert_eq!(row(&s, at).pre_wait, 7.0);
+        assert_eq!(row(&s, at).kind, CueKind::Wait { duration: 9.0 });
+    }
+    assert_eq!(row(&s, 2).pre_wait, 0.0);
+    // The number, name and target are each cue's own: nothing opens. One cue has its cell.
+    s.key(PLAIN, Key::Q);
+    assert!(s.window().editing.is_none());
+    select(&mut s, &[2]);
+    s.key(PLAIN, Key::E);
+    assert!(s.window().editing.is_some());
+}
+
+/// What differs reads as mixed; what is off for them is empty.
+#[test]
+fn several_cues_waits_that_differ_read_mixed_and_a_target_none_shares_is_an_empty_box() {
+    let mut s = Screen::workspace();
+    for _ in 0..3 {
+        press(&mut s, Role::Button, "Wait");
+    }
+    // A Wait cue's post-wait is its length: one typed sets it.
+    select(&mut s, &[0]);
+    fill(&mut s, "Post-Wait", "4");
+    assert_eq!(row(&s, 0).kind, CueKind::Wait { duration: 4.0 });
+    select(&mut s, &[1]);
+    choose(&mut s, strings::CONTINUE, "Auto-follow");
+    select(&mut s, &[0, 1]);
+    // One that follows on has no post-wait of its own; the other's is still there to be typed.
+    let words = |s: &Screen, name: &str| -> Vec<String> {
+        let at = widget(s, Role::TextInput, name).expand(6.0);
+        let drawn = s.drawn_words().into_iter();
+        let inside = drawn.filter(|(_, p, _)| at.contains(*p));
+        inside.map(|(word, _, _)| word).collect()
+    };
+    assert_eq!(words(&s, "Post-Wait"), [strings::MIXED]);
+    fill(&mut s, "Post-Wait", "6");
+    assert_eq!(row(&s, 0).kind, CueKind::Wait { duration: 6.0 });
+
+    press(&mut s, Role::Button, "Fade");
+    select(&mut s, &[2, 3]);
+    let drawn = s.drawn_words();
+    assert!(!drawn.iter().any(|(w, _, _)| w == strings::TAKES_NO_TARGET));
+    assert_eq!(field(&s, strings::TARGET), "");
 }
 
 /// Two Audio cues of different files, both selected: their numbers and files are not one cue's,
@@ -1478,6 +1536,41 @@ fn duck_level_typed_then_the_duck_box_clicked_keeps_both() {
     let duck = s.store().cue(common::cue_id(1)).unwrap().duck_others;
     assert_eq!(duck.db, -12.0);
     assert!(duck.enabled);
+}
+
+/// Only Shift-Return types a new line in a cue's notes, in the window's top and in the inspector.
+#[test]
+fn return_and_tab_end_typing_in_a_cues_notes_and_esc_drops_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let notes = |s: &Screen| s.store().cue(cue_id(1)).unwrap().notes.clone();
+    s.click_at(s.row("1 \u{b7} cue 1").center(), PLAIN);
+    s.settle();
+    let mut held = String::new();
+    for (name, end) in [
+        ("Notes of the cue standing by", Key::Enter),
+        (strings::NOTES, Key::Tab),
+    ] {
+        let at = widget(&s, Role::TextInput, name).left_top() + egui::vec2(8.0, 8.0);
+        s.click_at(at, PLAIN);
+        s.key(CONTROL, Key::A);
+        s.type_text("one");
+        s.key(Modifiers::SHIFT, Key::Enter);
+        s.type_text(name);
+        s.key(PLAIN, end);
+        held = format!("one\n{name}");
+        assert_eq!(notes(&s), held);
+        // The list has the keys again: a letter is a command, not text.
+        s.key(PLAIN, Key::F);
+        assert_eq!(notes(&s), held);
+    }
+    assert!(!s.store().cue(cue_id(1)).unwrap().flagged, "flagged twice");
+    let at = widget(&s, Role::TextInput, strings::NOTES).left_top() + egui::vec2(8.0, 8.0);
+    s.click_at(at, PLAIN);
+    s.type_text("dropped");
+    s.key(PLAIN, Key::Escape);
+    assert_eq!(notes(&s), held);
+    assert_eq!(field(&s, strings::NOTES), held);
 }
 
 #[test]

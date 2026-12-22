@@ -1073,9 +1073,19 @@ impl Field {
         match self {
             Self::Target => cue.kind.has_target() && cue.kind.target_type().is_cue(),
             Self::Duration => duration_is_typed(cue, store.durations.get(&cue.id)),
-            // An auto-follow cue goes on when it ends; a Wait cue's post-wait is its length.
-            Self::PostWait => !follows_its_length(cue),
+            // An auto-follow cue goes on when it ends. A Wait cue's is its length: typing one sets both.
+            Self::PostWait => cue.continue_mode != ContinueMode::AutoFollow,
             _ => true,
+        }
+    }
+
+    /// Whether the inspector's one field for several cues takes typing: a number is one cue's own,
+    /// and one post-wait that counts is enough, as in the macOS app.
+    pub fn is_typed_for(self, store: &Store, cues: &[&Cue]) -> bool {
+        match self {
+            Self::Number => cues.len() == 1,
+            Self::PostWait => cues.iter().any(|c| self.is_typed(store, c)),
+            _ => cues.iter().all(|c| self.is_typed(store, c)),
         }
     }
 
@@ -1146,10 +1156,6 @@ impl Field {
         };
         Ok(Some(set(cue.id, property)))
     }
-}
-
-fn follows_its_length(cue: &Cue) -> bool {
-    cue.continue_mode == ContinueMode::AutoFollow || matches!(cue.kind, CueKind::Wait { .. })
 }
 
 /// What the Post-Wait column reads while nothing runs.
