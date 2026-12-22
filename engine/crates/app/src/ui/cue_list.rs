@@ -5,7 +5,8 @@
 
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Id, Key, Painter, PointerButton, Pos2, Rect, Response, Role,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2,
+    scroll_area::ScrollBarVisibility, vec2,
 };
 use openlab_core::protocol::{
     CueMediaDuration, ProgressItem, TransportAction, WireCueState, WireProblem,
@@ -364,6 +365,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let fitted = std::mem::replace(&mut view.win.rows_fit, fits);
     if fits && !fitted {
         to = Some(0.0);
+    }
+    // A bar would say that there are cues out of view: the spare rows alone do not ask for one.
+    if fits && to.unwrap_or(view.win.scrolled) <= 0.0 {
+        scroll = scroll.scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
     }
     if let Some(offset) = to {
         // A place past the end of the list as it was in the last frame (taller, or with fewer

@@ -77,7 +77,7 @@ impl Size {
         self.mark().max(self.line())
     }
     /// A check box or radio button's side.
-    fn mark(self) -> f32 {
+    pub fn mark(self) -> f32 {
         match self {
             Self::Regular => 16.0,
             Self::Small => 14.0,

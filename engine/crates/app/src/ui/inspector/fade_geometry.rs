@@ -117,7 +117,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             ui.min_rect().bottom()
         });
         // The Fade's own settings pinned to the column's foot, clear of what is above them.
-        let below = Size::Small.line() + Size::Small.height() + 10.0;
+        let below = Size::Small.mark() + Size::Small.height() + 10.0;
         let foot = egui::Rect::from_min_max(
             egui::pos2(room.left(), (room.bottom() - below).max(top + 16.0)),
             egui::pos2(room.right(), room.bottom().max(top + 16.0 + below)),

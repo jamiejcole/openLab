@@ -1888,6 +1888,66 @@ fn a_list_grown_to_hold_all_its_rows_is_not_left_scrolled() {
     assert_eq!(s.window().scrolled, 0.0);
 }
 
+/// The upright scroll bars drawn between `top` and the window's foot.
+fn upright_bars(s: &Screen, top: f32) -> Vec<eframe::egui::Rect> {
+    let bars = s.h.query_all_by_role(Role::ScrollBar).map(|b| b.rect());
+    bars.filter(|b| b.height() > b.width() && b.top() >= top)
+        .collect()
+}
+
+/// A list that holds every row has no scroll bar for the spare rows under them. Scrolled into
+/// those, or with more rows than its room, it has one.
+#[test]
+fn a_list_that_shows_every_row_has_no_scroll_bar() {
+    let mut s = workspace_at(openlab_app::ui::window::MIN_SIZE);
+    s.add_waits(&[1.0; 4]);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleInspector,
+    ));
+    s.settle();
+    let names = s.row_names();
+    let room = s.window().list_room.expect("the list is drawn");
+    let row = s.row(&names[0]);
+    let fill = (room / row.height()) as usize - names.len();
+    s.add_waits(&vec![1.0; fill]);
+    assert!(s.window().rows_fit);
+    assert_eq!(upright_bars(&s, row.top()), []);
+    let wheel = |s: &mut Screen, dy: f32, phase| {
+        s.h.event(eframe::egui::Event::PointerMoved(row.center()));
+        s.h.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, dy),
+            phase,
+            source: eframe::egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        s.frame();
+    };
+    wheel(&mut s, -row.height(), eframe::egui::TouchPhase::Move);
+    wheel(&mut s, 0.0, eframe::egui::TouchPhase::End);
+    s.settle();
+    assert!(
+        s.window().scrolled > 0.0,
+        "the spare rows can be scrolled to"
+    );
+    assert_eq!(upright_bars(&s, row.top()).len(), 1);
+    s.add_waits(&[1.0; 2]);
+    assert!(!s.window().rows_fit);
+    assert_eq!(upright_bars(&s, row.top()).len(), 1);
+}
+
+/// A Fade's Audio FX tab is as high as its room: nothing to scroll, so no bar.
+#[test]
+fn a_fades_audio_fx_tab_has_no_scroll_bar() {
+    let mut s = workspace_at(openlab_app::ui::window::MIN_SIZE);
+    s.click(strings::kind("fade"));
+    s.settle();
+    s.click("Audio FX");
+    s.settle();
+    let tab = s.h.get_by_role_and_label(Role::Tab, "Audio FX").rect();
+    assert_eq!(upright_bars(&s, tab.top()), []);
+}
+
 /// The cue toolbar runs from the GO button's left edge to the GO area's right edge, so beside an
 /// open sidebar it ends where the GO area does, and its buttons grow to share the row, as QLab's
 /// and the Mac's do: at the least, a middle and a wide window, the sidebar closed and open.

@@ -600,7 +600,7 @@ fn left(
                 );
             }
             // The Fade's own settings at the foot of the column.
-            let below = Size::Small.line() + Size::Small.height() + 8.0;
+            let below = Size::Small.mark() + Size::Small.height() + 8.0;
             let used = ui.min_rect().bottom() - top;
             ui.add_space((height - used - below - 8.0).max(0.0));
             foot(ui, view, chosen);
