@@ -5780,7 +5780,9 @@ fn one_go_of_two_cues_is_not_held_by_the_file_of_one_being_read_again() {
     first.continue_mode = openlab_core::ContinueMode::AutoContinue;
     let mut s = gated_video_show(vec![first, movie_on(2, &b, stage_id())]);
     assert!(
-        s.wait_for(|c| c.pictures_primed() == (2, 2)),
+        s.wait_for(
+            |c| c.pictures_primed() == (2, 2) && c.prepared_streams().iter().all(|h| h.is_primed())
+        ),
         "{}",
         seen(&s)
     );
