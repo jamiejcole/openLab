@@ -901,6 +901,35 @@ impl Screen {
         self.settle();
     }
 
+    /// The words drawn in the last frame, each with where it was drawn and its height.
+    pub fn drawn_words(&self) -> Vec<(String, egui::Pos2, f32)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2, f32)>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => {
+                    let rect = t.visual_bounding_rect();
+                    out.push((t.galley.text().to_owned(), rect.center(), rect.height()));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &self.h.output().shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// The words drawn in a cell of the list.
+    pub fn cell_words(&self, title: &str, column: Field) -> String {
+        let cell = openlab_app::ui::cue_list::column(self.row(title), column);
+        let words = self.drawn_words().into_iter();
+        words
+            .filter(|(_, at, _)| cell.contains(*at))
+            .map(|(text, ..)| text)
+            .collect()
+    }
+
     /// The middle of a cell: the row of a title, under a column's heading.
     pub fn cell(&self, title: &str, column: Field) -> Pos2 {
         let row = self.row(title);

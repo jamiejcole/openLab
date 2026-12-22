@@ -9,9 +9,9 @@ use eframe::egui::{
 use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{Cue, CueColor, CueId};
 
-use crate::store::{Store, is_active};
+use crate::store::Store;
 use crate::ui::controls::{self, Bezel};
-use crate::ui::cue_list::clipped;
+use crate::ui::cue_list::{clipped, loop_pass};
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
@@ -29,12 +29,11 @@ const TIMES: f32 = 14.0;
 const BAR: f32 = 4.0;
 const STACK: f32 = TITLE + 1.0 + TIMES + 1.0 + BAR;
 
-/// Every active or loaded cue but the groups that only hold others, oldest first, or newest first
+/// Every active cue but the groups that only hold others, oldest first, or newest first
 /// where the workspace says so.
 pub fn cues(store: &Store) -> Vec<CueId> {
     let mut found: Vec<(f64, CueId)> = store
         .active()
-        .filter(|(_, run)| is_active(run.state) || run.state == WireCueState::Loaded)
         .map(|(id, _)| {
             let gone = store.progress.get(&id).map_or(0.0, |p| p.elapsed);
             let wait = store
@@ -158,10 +157,15 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     );
 
     let waits = store.waits.get(&cue.id).copied().unwrap_or_default();
-    let (elapsed, remaining) = match (waits.pre, store.progress.get(&cue.id), waits.post) {
-        (Some(w), _, _) | (None, None, Some(w)) => (w.elapsed, Some(w.remaining)),
-        (None, Some(p), _) => (p.elapsed, p.remaining),
-        _ => (0.0, None),
+    // The time gone, how far the bar is and the time left: one looping with no end counts through
+    // its passes, and its bar and time left are the pass's, as in the list's Duration cell.
+    let (elapsed, into, remaining) = match (waits.pre, store.progress.get(&cue.id), waits.post) {
+        (Some(w), _, _) | (None, None, Some(w)) => (w.elapsed, w.elapsed, Some(w.remaining)),
+        (None, Some(p), _) => match loop_pass(store, cue, p) {
+            Some((into, length)) => (p.elapsed, into, Some(length - into)),
+            None => (p.elapsed, p.elapsed, p.remaining),
+        },
+        _ => (0.0, 0.0, None),
     };
     let held = matches!(run.state, WireCueState::Paused | WireCueState::Stopping);
     let times = strings::active_times(
@@ -188,10 +192,10 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     );
     painter.rect_filled(bar, BAR / 2.0, controls::tone(&look, 0.1));
     if let Some(left) = remaining
-        && elapsed + left > 0.0
+        && into + left > 0.0
     {
         #[allow(clippy::cast_possible_truncation)]
-        let part = (elapsed / (elapsed + left)).clamp(0.0, 1.0) as f32;
+        let part = (into / (into + left)).clamp(0.0, 1.0) as f32;
         let done = Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height()));
         if done.width() >= 1.0 {
             let fill = if run.state == WireCueState::Paused {

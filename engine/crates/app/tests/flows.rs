@@ -1158,6 +1158,67 @@ fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
     assert!((0.0..=0.5).contains(&into), "{into}");
 }
 
+/// A click in the timeline loads the cue there, and its Duration cell reads the time from there,
+/// as a paused cue's does (Q565).
+#[test]
+fn a_cue_loaded_in_its_timeline_reads_that_time_in_its_duration_cell() {
+    use openlab_app::cues::Field;
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 4.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let title = "1 \u{b7} a.wav";
+    s.click_at(s.row(title).center(), NONE);
+    s.settle();
+    assert_eq!(s.cell_words(title, Field::Duration), "00:04.00");
+    s.click("Timing & Loops");
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    s.click_at(
+        pos2(wave.left() + wave.width() / 4.0, wave.center().y + 20.0),
+        NONE,
+    );
+    s.settle();
+    s.advance(0.2);
+    let shown = openlab_app::times::parse(&s.cell_words(title, Field::Duration)).unwrap();
+    assert!((shown - 1.0).abs() < 0.05, "{shown}");
+}
+
+/// A cue looping with no end has its time in the pass left, and a bar, in Active Cues, as its
+/// Duration cell does (Q560).
+#[test]
+fn an_endlessly_looping_cue_has_its_passs_time_left_in_active_cues() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 2.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let id = s.window().rows.all()[0].cue;
+    let mut kind = s.store().cue(id).unwrap().kind.clone();
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut kind
+    {
+        *last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    s.edit(Command::SetCueProperty {
+        id,
+        property: openlab_core::CueProperty::Kind { value: kind },
+    });
+    s.key(NONE, Key::Space);
+    s.advance(2.5);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(&strings::active_count_tab(1));
+    let words = s.drawn_words();
+    let times = words.iter().find_map(|(t, ..)| t.split_once("  -"));
+    let (gone, left) = times.unwrap_or_else(|| panic!("no time left: {words:?}"));
+    let read = |t: &str| openlab_app::times::parse(t).unwrap();
+    // Two and a half seconds in, half a second into the second pass.
+    assert!((read(gone) - 2.5).abs() < 0.1, "{gone}");
+    assert!((read(left) - 1.5).abs() < 0.1, "{left}");
+}
+
 #[test]
 fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again() {
     let mut s = Screen::workspace();

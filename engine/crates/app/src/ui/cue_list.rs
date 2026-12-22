@@ -648,28 +648,22 @@ fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
 
 pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
     let store = &view.doc.store;
-    let resting = cues::duration(cue, store.durations.get(&cue.id));
     let gone = view.win.elapsed[1];
-    let state = store.state(cue.id).state;
     let part = |a: f64, b: f64| {
         #[allow(clippy::cast_possible_truncation)]
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
+    let resting = resting_shown(cue, store.durations.get(&cue.id));
     let Some(p) = store.progress.get(&cue.id) else {
-        return (resting_shown(cue, store.durations.get(&cue.id)), None);
+        return (resting, None);
     };
-    if state == WireCueState::Loaded {
-        // Loaded to a time, it stands there.
-        return match resting {
-            Some(length) if p.elapsed > 0.0 => (
-                Some(if gone {
-                    p.elapsed
-                } else {
-                    (length - p.elapsed).max(0.0)
-                }),
-                part(p.elapsed, length),
-            ),
-            _ => (resting, None),
+    if store.state(cue.id).state == WireCueState::Loaded && !store.previewing.contains(&cue.id) {
+        return match loaded_stand(store, cue, p) {
+            Some((at, Some(length))) => {
+                (Some(if gone { at } else { length - at }), part(at, length))
+            }
+            Some((at, None)) => (Some(at), None),
+            None => (resting, None),
         };
     }
     match p.remaining {
@@ -687,17 +681,56 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
     }
 }
 
-/// How far into its slice an endless Audio cue is, and the slice's length.
+/// Where a loaded cue stands in its action (Load to Time, a Load cue, a click in its timeline), and
+/// its length where that is known; `None` for one loaded at its start.
+fn loaded_stand(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, Option<f64>)> {
+    // A click in the timeline stands at a point of the file; the cue's own time starts at its
+    // start trim.
+    let start = match &cue.kind {
+        CueKind::Audio { start_time, .. } => *start_time,
+        CueKind::Video { timing, .. } => timing.start_time,
+        _ => 0.0,
+    };
+    let at = if p.elapsed > 0.0 {
+        p.elapsed
+    } else {
+        p.position.map_or(0.0, |position| position - start)
+    };
+    let length = cues::duration(cue, store.durations.get(&cue.id)).filter(|l| *l > 0.0);
+    (at > 0.0).then(|| (length.map_or(at, |l| at.min(l)), length))
+}
+
+/// How near its pass's end a Video cue held on its last frame is reported (the engine stops a
+/// microsecond short of it).
+const HELD_WITHIN: f64 = 1e-4;
+
+/// How far into its slice an endless Audio or Video cue is, and the slice's length.
 pub fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64)> {
-    let position = p.position?;
-    let CueKind::Audio {
-        start_time,
-        end_time,
-        slices,
-        ..
-    } = &cue.kind
-    else {
+    if p.remaining.is_some() {
         return None;
+    }
+    let position = p.position?;
+    let (start_time, end_time, slices, held) = match &cue.kind {
+        CueKind::Audio {
+            start_time,
+            end_time,
+            slices,
+            ..
+        } => (start_time, end_time, slices, false),
+        // One held on its last frame has no end either, but is in no pass: it counts up.
+        CueKind::Video { timing, .. }
+            if timing.last_slice_play_count == openlab_core::PlayCount::Endless
+                || (timing.slices.iter())
+                    .any(|s| s.play_count == openlab_core::PlayCount::Endless) =>
+        {
+            (
+                &timing.start_time,
+                &timing.end_time,
+                &timing.slices,
+                timing.hold_at_end,
+            )
+        }
+        _ => return None,
     };
     let file = store.durations.get(&cue.id).and_then(|d| d.file);
     let end = end_time.or(file).unwrap_or(position);
@@ -711,14 +744,15 @@ pub fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64
         .map(|s| s.time)
         .filter(|t| *t > position)
         .fold(end, f64::min);
+    if to <= from || held && to - position < HELD_WITHIN {
+        return None;
+    }
     // Seconds as they pass: the file's over the rate it plays at.
     let rate = store.play_rate(cue.id);
-    (to > from).then(|| {
-        (
-            (position - from).clamp(0.0, to - from) / rate,
-            (to - from) / rate,
-        )
-    })
+    Some((
+        (position - from).clamp(0.0, to - from) / rate,
+        (to - from) / rate,
+    ))
 }
 
 /// What a row is drawn with besides its cue: the columns, its place in the list and whether the
