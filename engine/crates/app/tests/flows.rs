@@ -2725,6 +2725,239 @@ fn load_to_time_is_a_bar_that_loads_the_standing_by_cue() {
     assert_eq!(field(&s), None);
 }
 
+/// The first list, three waits with the first standing by, in the workspace window, and a second
+/// list, "b 1" and "b 2", in a list window with its first cue chosen: the list window has the keys.
+/// The second list.
+fn a_list_in_each_window(s: &mut Screen) -> openlab_core::CueListId {
+    use openlab_app::ui::actions::Action;
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    let first = s.store().workspace().cue_lists[0].name.clone();
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    let mut commands = vec![Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
+    }];
+    for n in 0..2 {
+        let mut cue = common::cue(n + 101, CueKind::Wait { duration: 30.0 });
+        cue.name = format!("b {}", n + 1);
+        commands.push(Command::AddCue {
+            at: openlab_core::Position {
+                list: other,
+                parent: None,
+                index: n as usize,
+            },
+            cue,
+            auto_number: false,
+        });
+    }
+    s.edit(Command::Transaction { commands });
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click("Other");
+    s.settle();
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    s.click(&first);
+    s.settle();
+    s.click_at(s.row("b 1").center(), NONE);
+    s.settle();
+    assert_eq!(s.row_names().len(), 3, "the workspace window's list");
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
+    assert_eq!(theirs(s), ["b 1"]);
+    other
+}
+
+/// The titles of the cues chosen in the first list window, in the list's order.
+fn theirs(s: &Screen) -> Vec<String> {
+    let chosen = s.window().list_windows[0].selection().in_order(s.store());
+    let titles = chosen.iter();
+    titles
+        .map(|id| openlab_app::cues::title(s.store(), s.store().cue(*id).unwrap()))
+        .collect()
+}
+
+/// The title of the cue standing by in a list.
+fn head_of(s: &Screen, list: openlab_core::CueListId) -> Option<String> {
+    let cue = s.store().playhead(list)?;
+    Some(openlab_app::cues::title(s.store(), s.store().cue(cue)?))
+}
+
+/// A delete redone in a list window that shows another list leaves the workspace window's cue
+/// chosen and standing by: its next GO starts that cue.
+#[test]
+fn a_redo_in_a_list_window_leaves_the_workspace_windows_standby() {
+    let mut s = Screen::workspace();
+    a_list_in_each_window(&mut s);
+    s.key(NONE, Key::Delete);
+    assert!(!s.shows("b 1"));
+    s.key(CTRL, Key::Z);
+    assert!(s.shows("b 1"));
+    s.key(CTRL | SHIFT, Key::Z);
+    s.settle();
+    assert!(!s.shows("b 1"));
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    s.click(strings::action(openlab_app::ui::actions::Action::Go));
+    s.settle();
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    assert_eq!(s.store().state(cue_id(3)).state, WireCueState::Idle);
+}
+
+/// Cues added, pasted or brought back by a redo in a list window are chosen there and stand by in
+/// its list; the workspace window keeps its own.
+#[test]
+fn cues_made_in_a_list_window_are_chosen_and_stand_by_there() {
+    let mut s = Screen::workspace();
+    let other = a_list_in_each_window(&mut s);
+    let chosen_there = |s: &Screen, what: &str| {
+        let index = s.store().index();
+        let kids = index.kids(openlab_core::CueContainer::List(other));
+        assert_eq!(kids.len(), 3, "{what}");
+        let chosen = s.window().list_windows[0].selection();
+        assert_eq!(chosen.one(), Some(kids[1]), "{what}: after the chosen cue");
+        assert_eq!(s.store().playhead(other), Some(kids[1]), "{what}");
+        assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "{what}");
+        assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"), "{what}");
+    };
+    s.copy();
+    s.paste();
+    s.settle();
+    chosen_there(&s, "pasted");
+    s.key(CTRL, Key::Z);
+    s.key(CTRL | SHIFT, Key::Z);
+    s.settle();
+    chosen_there(&s, "redone");
+    s.key(CTRL, Key::Z);
+    s.click_at(s.row("b 1").center(), NONE);
+    s.settle();
+    s.key(CTRL, Key::Num2);
+    s.settle();
+    chosen_there(&s, "added");
+}
+
+/// With the playhead locked to the selection, undoing an add in a list window leaves nothing chosen
+/// there, not the cue after it: the next paste goes to the end of the list, as in the workspace
+/// window.
+#[test]
+fn an_undone_add_in_a_list_window_leaves_nothing_chosen_there() {
+    let mut s = Screen::workspace();
+    let other = a_list_in_each_window(&mut s);
+    s.copy();
+    s.paste();
+    s.settle();
+    let made = s.window().list_windows[0].selection().one().unwrap();
+    assert_eq!(s.store().playhead(other), Some(made));
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(theirs(&s), Vec::<String>::new());
+    s.paste();
+    s.settle();
+    let index = s.store().index();
+    let kids = index.kids(openlab_core::CueContainer::List(other));
+    let chosen = s.window().list_windows[0].selection().one();
+    assert_eq!((kids.len(), chosen), (3, kids.last().copied()));
+}
+
+/// Another list shown before the engine answers an add, a paste or a redo keeps its own cue chosen
+/// and standing by, and what was made is in the list it was asked for in.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_list_shown_before_cues_are_made_in_another_keeps_its_own_standby() {
+    let mut s = Screen::workspace();
+    let other = a_list_in_each_window(&mut s);
+    let first = s.store().workspace().cue_lists[0].name.clone();
+    // The list's row in the sidebar: the list window's picker does not show the first list's name.
+    let in_sidebar = |s: &Screen, name: &str| {
+        let mut rows = s.h.query_all_by_role_and_label(Role::ListItem, name);
+        rows.next().unwrap().rect().center()
+    };
+    for what in ["add", "paste", "redo"] {
+        let row = all_at(&s, "1 \u{b7} cue 1")[0];
+        s.click_at(pos2(row.left() + 100.0, row.center().y), NONE);
+        s.settle();
+        s.copy();
+        if what == "redo" {
+            s.click(strings::kind("memo"));
+            s.settle();
+            s.key(CTRL, Key::Z);
+            s.settle();
+        }
+        // An undone add leaves the cue after it standing by.
+        let (before, standby) = (s.row_names().len(), s.standby());
+        let paused = s.pause_engine();
+        match what {
+            "add" => s.click(strings::kind("memo")),
+            "paste" => {
+                s.h.event(Event::Paste(s.clipboard.clone()));
+                s.frame();
+            }
+            _ => s.key_unanswered(CTRL | SHIFT, Key::Z),
+        }
+        let to = in_sidebar(&s, "Other");
+        s.click_at(to, NONE);
+        drop(paused);
+        s.settle();
+        s.settle();
+        assert_eq!(s.window().list, other);
+        assert_eq!(s.selected(), ["b 1"], "{what}");
+        assert_eq!(s.standby().as_deref(), Some("b 1"), "{what}");
+        let to = in_sidebar(&s, &first);
+        s.click_at(to, NONE);
+        s.settle();
+        assert_eq!(s.row_names().len(), before + 1, "{what}");
+        assert_eq!(s.standby(), standby, "{what}");
+        assert_eq!(s.selected(), standby.as_slice(), "{what}");
+    }
+}
+
+/// In a list window too, a choice changed back before the engine answers stands by, whether it is
+/// clicked or made with an arrow.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_choice_changed_back_in_a_list_window_before_the_engine_answers_stands_by() {
+    let mut s = Screen::workspace();
+    let other = a_list_in_each_window(&mut s);
+    for by_key in [false, true] {
+        let paused = s.pause_engine();
+        s.click_at(s.row("b 2").center(), NONE);
+        if by_key {
+            s.key_unanswered(NONE, Key::ArrowUp);
+        } else {
+            s.click_at(s.row("b 1").center(), NONE);
+        }
+        drop(paused);
+        s.settle();
+        s.settle();
+        assert_eq!(theirs(&s), ["b 1"], "by key: {by_key}");
+        assert_eq!(head_of(&s, other).as_deref(), Some("b 1"), "{by_key}");
+    }
+}
+
+/// Select Cue's choice of the playhead's cue, asked with a list window in front, is the workspace
+/// window's, as the Mac's: it keeps its list, and the cue is the one standing by when the button is
+/// pressed, not when the sheet came up.
+#[test]
+fn the_playheads_cue_chosen_from_a_list_window_is_the_workspace_windows() {
+    let mut s = Screen::workspace();
+    a_list_in_each_window(&mut s);
+    s.key(CTRL, Key::J);
+    // Moved meanwhile from elsewhere, as by OSC.
+    let (key, list) = (s.window().key, s.window().list);
+    let to = openlab_core::protocol::TransportAction::SetPlayhead {
+        list,
+        cue: Some(cue_id(2)),
+    };
+    s.h.state_mut().client.transport(key, to);
+    s.settle();
+    s.click(strings::PROMPT_PLAYHEAD);
+    s.settle();
+    assert_eq!(s.row_names().len(), 3, "its own list still");
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+}
+
 /// Renumber asked in a list window renumbers that window's cues.
 #[test]
 fn renumber_from_a_list_window_renumbers_its_own_cues() {

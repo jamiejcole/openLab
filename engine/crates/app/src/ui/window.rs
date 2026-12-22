@@ -3,12 +3,12 @@
 //! A workspace's window: what it remembers between frames and how its parts are laid out. It
 //! reads the workspace and leaves what the operator asked for in [`View::out`].
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
 use openlab_core::protocol::Request;
-use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId, Position};
+use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
 
 use super::actions::Action;
 use super::questions::Question;
@@ -44,6 +44,8 @@ pub enum Do {
     Files(Vec<std::path::PathBuf>),
     /// The operator chose cues: the playhead goes with them when it is locked to them.
     Choose,
+    /// Cues were chosen in a list window: its list's playhead goes with them.
+    ChooseIn(u64),
     /// A request with nothing to do but tell of a failure.
     Tell(Request),
     /// A request, and what to do with its answer.
@@ -181,12 +183,8 @@ pub struct Window {
     pub load_bar: super::load_bar::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
-    /// Cues to select as soon as the engine has made them.
-    pub select_when_made: Vec<CueId>,
-    /// Where cues were pasted and how many: they are selected once they are there.
-    pub select_pasted: Option<(Call, Position, usize)>,
-    /// A redo asked for, and the cues the list had before it: those it brings back are selected.
-    pub select_redone: Option<(Call, HashSet<CueId>)>,
+    /// Cues this window asked for: they are selected as soon as the engine has made them.
+    pub awaited: super::awaited::Awaited,
     /// A cart's grid size asked for and not answered yet, and of which cart.
     pub grid_asked: Option<(Call, CueListId)>,
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
@@ -195,17 +193,18 @@ pub struct Window {
     /// The clipboard asked for is for Paste Properties.
     pub paste_properties: bool,
     /// The playhead the selection was last brought to.
-    followed: Option<CueId>,
+    pub(super) followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
     /// on is not followed, so nothing is selected and the next cue added goes to the end.
-    head_removed: bool,
-    /// A playhead move asked for: until it is answered the selection waits for it.
-    pub playhead_asked: Option<(CueId, Call)>,
+    pub(super) head_removed: bool,
+    /// The playhead moves asked for in this workspace's windows and not answered yet, by list:
+    /// until one is answered, the selection in every window that shows the list waits for it.
+    pub playhead_asked: HashMap<CueListId, (CueId, Call)>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
     blocked_seen: u64,
     pub flash_until: f64,
     /// The playhead's cue was selected when the list was shown.
-    placed: bool,
+    pub(super) placed: bool,
     /// The cue list chosen in the sidebar, shown in the inspector in place of the selected cues
     /// until a cue is chosen again, and the selection it was chosen over (noted once the list
     /// shown has selected its playhead's cue).
@@ -267,15 +266,13 @@ impl Window {
             find: super::find::State::default(),
             load_bar: super::load_bar::State::default(),
             show_list_when_made: None,
-            select_when_made: Vec::new(),
-            select_pasted: None,
-            select_redone: None,
+            awaited: super::awaited::Awaited::default(),
             grid_asked: None,
             grid_refusal: None,
             paste_properties: false,
             followed: None,
             head_removed: false,
-            playhead_asked: None,
+            playhead_asked: HashMap::new(),
             blocked_seen: doc.store.go_blocked,
             flash_until: 0.0,
             placed: false,
@@ -321,14 +318,9 @@ impl Window {
             self.editing = None;
         }
 
-        if !self.select_when_made.is_empty()
-            && self
-                .select_when_made
-                .iter()
-                .all(|id| store.cue(*id).is_some())
-        {
-            let made = std::mem::take(&mut self.select_when_made);
-            self.select(doc, &made);
+        let came = self.awaited.arrived(store, self.list);
+        if !came.is_empty() {
+            self.select(doc, &came);
             chose = true;
         }
         if let Some((call, list)) = self.grid_asked.take() {
@@ -347,43 +339,9 @@ impl Window {
         // A refusal goes once the cart's size changes (an accepted size, an undo) or the cart goes.
         self.grid_refusal
             .take_if(|r| store.list(r.list).and_then(|l| l.cart) != r.grid);
-        if let Some((call, at, count)) = self.select_pasted.take() {
-            match call.take() {
-                None => self.select_pasted = Some((call, at, count)),
-                Some(Ok(_)) => {
-                    let container = at.parent.map_or(
-                        openlab_core::CueContainer::List(at.list),
-                        openlab_core::CueContainer::Group,
-                    );
-                    let kids = store.index().kids(container);
-                    let pasted: Vec<CueId> =
-                        kids.iter().skip(at.index).take(count).copied().collect();
-                    self.select(doc, &pasted);
-                    chose = true;
-                }
-                Some(Err(_)) => {}
-            }
-        }
-
-        if let Some((call, before)) = self.select_redone.take() {
-            match call.take() {
-                None => self.select_redone = Some((call, before)),
-                Some(Ok(_)) => {
-                    let mut back = store
-                        .list(self.list)
-                        .map_or_else(Vec::new, |l| super::find::order(&l.cues));
-                    back.retain(|id| !before.contains(id));
-                    if !back.is_empty() {
-                        self.select(doc, &back);
-                        chose = true;
-                    }
-                }
-                Some(Err(_)) => {}
-            }
-        }
 
         self.playhead_asked
-            .take_if(|(_, call)| call.take().is_some());
+            .retain(|_, (_, call)| !call.is_answered());
         let playhead = store.playhead(self.list);
         let locked = store.workspace().settings.lock_playhead;
         if !self.placed {
@@ -393,7 +351,10 @@ impl Window {
         } else if self.head_removed && playhead != self.followed {
             self.head_removed = false;
             self.followed = playhead;
-        } else if self.playhead_asked.is_none() && !held && playhead != self.followed {
+        } else if !self.playhead_asked.contains_key(&self.list)
+            && !held
+            && playhead != self.followed
+        {
             if locked {
                 self.follow(doc, playhead);
             } else {
@@ -479,6 +440,7 @@ impl Window {
             self.chosen_tile = None;
             // The next sync selects its playhead's cue.
             self.placed = false;
+            self.head_removed = false;
         }
     }
 
@@ -487,6 +449,15 @@ impl Window {
         self.placed = true;
         self.followed = doc.store.playhead(self.list);
         self.rows.update(&doc.store, self.list);
+    }
+
+    /// The list the workspace window shows, also while a list window's command is carried out with
+    /// that window's list in its place.
+    pub fn own_list(&self) -> CueListId {
+        let traded = self
+            .acting_in
+            .and_then(|id| self.list_windows.iter().find(|l| l.id == id));
+        traded.map_or(self.list, |l| l.list)
     }
 
     /// Selects cues of the shown list and brings the last into view. The caller moves the

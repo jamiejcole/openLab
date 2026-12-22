@@ -66,6 +66,12 @@ impl App {
                 }
                 Do::Transport(actions) => self.client.transport_all(key, actions),
                 Do::Choose => self.choose(key),
+                Do::ChooseIn(id) => {
+                    let open = |w: &mut super::Window| w.list_windows.iter().any(|l| l.id == id);
+                    if self.window_mut(key).is_some_and(open) {
+                        self.in_list_window(ctx, key, id, |app, _, key| app.choose(key));
+                    }
+                }
                 Do::Tell(request) => self.client.tell(key, request),
                 Do::Ask(request, then) => {
                     let call = self.client.request(key, request);
@@ -152,10 +158,6 @@ impl App {
         id: u64,
         then: impl FnOnce(&mut Self, &Context, DocKey),
     ) {
-        let waiting = self
-            .window_mut(key)
-            .map(|w| std::mem::take(&mut w.select_when_made))
-            .unwrap_or_default();
         self.trade_list_window(key, id);
         let before = self.window_mut(key).and_then(|w| w.acting_in.replace(id));
         then(self, ctx, key);
@@ -163,14 +165,6 @@ impl App {
             window.acting_in = before;
         }
         self.trade_list_window(key, id);
-        if let Some(window) = self.window_mut(key) {
-            let made = std::mem::replace(&mut window.select_when_made, waiting);
-            if let Some(lw) = window.list_windows.iter_mut().find(|l| l.id == id)
-                && !made.is_empty()
-            {
-                lw.select_when_made = made;
-            }
-        }
     }
 
     fn trade_list_window(&mut self, key: DocKey, id: u64) {
@@ -320,7 +314,7 @@ impl App {
             let lead = window.selection.lead()?;
             // With one move on its way, the next is compared with it and not with where the
             // playhead still shows: a choice, another and the first again must end on the first.
-            let now = match &window.playhead_asked {
+            let now = match window.playhead_asked.get(&window.list) {
                 Some((asked, _)) => Some(*asked),
                 None => doc.store.playhead(window.list),
             };
@@ -346,7 +340,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked = Some((cue, call));
+            window.playhead_asked.insert(list, (cue, call));
         }
     }
 
@@ -529,7 +523,7 @@ impl App {
             Some(Ok((command, ids, left_out))) => {
                 self.edit(key, command, None);
                 if let Some(window) = self.window_mut(key) {
-                    window.select_when_made = ids;
+                    window.awaited.made = ids;
                 }
                 if left_out > 0 {
                     self.say(key, strings::left_out(left_out));
@@ -552,7 +546,7 @@ impl App {
             Some((command, at, count)) => {
                 let call = self.client.edit_call(key, command);
                 if let Some(window) = self.window_mut(key) {
-                    window.select_pasted = Some((call, at, count));
+                    window.awaited.paste(call, at, count);
                 }
             }
             None => self.say(key, strings::NOTHING_TO_PASTE),
@@ -644,7 +638,7 @@ impl App {
             Some(Ok((command, id))) => {
                 self.edit(key, command, None);
                 if let Some(window) = self.window_mut(key) {
-                    window.select_when_made = vec![id];
+                    window.awaited.made = vec![id];
                 }
             }
             Some(Err(why)) => self.say(key, why),
@@ -803,11 +797,7 @@ impl App {
                         .doc(key)
                         .zip(self.windows.iter_mut().find(|w| w.key == key))
                     {
-                        let before = doc
-                            .store
-                            .list(window.list)
-                            .map_or_else(Vec::new, |l| super::find::order(&l.cues));
-                        window.select_redone = Some((call, before.into_iter().collect()));
+                        window.awaited.redo(call, &doc.store, window.list);
                     }
                 }
             }
@@ -892,8 +882,11 @@ impl App {
             }
             Action::SelectCue | Action::MovePlayheadToCue => {
                 let kind = if action == Action::SelectCue {
-                    let playhead = self.with(key, |doc, window| doc.store.playhead(window.list));
-                    Kind::SelectCue { playhead }
+                    let standby =
+                        self.with(key, |doc, window| doc.store.playhead(window.own_list()));
+                    Kind::SelectCue {
+                        standby: standby.is_some(),
+                    }
                 } else {
                     Kind::MovePlayhead
                 };
@@ -1126,8 +1119,11 @@ impl App {
                 self.save_notes(notes);
                 stay = true;
             }
-            Kind::SelectCue { playhead } if reply == Reply::Playhead => {
-                if let (Some(key), Some(cue)) = (doc, *playhead) {
+            // The cue standing by now: a GO may have moved the playhead since it was asked.
+            Kind::SelectCue { .. } if reply == Reply::Playhead => {
+                if let Some(key) = doc
+                    && let Some(cue) = self.with(key, |doc, window| doc.store.playhead(window.list))
+                {
                     self.reveal(key, cue);
                 }
             }

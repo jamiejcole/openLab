@@ -6,15 +6,16 @@
 //! closes with its workspace window.
 
 use eframe::egui::{self, Context, FontId, Panel, Rect, Ui, UiBuilder, vec2};
-use openlab_core::protocol::TransportAction;
 use openlab_core::{ContinueMode, CueId, CueListId, CueProperty};
 
+use super::awaited::Awaited;
 use super::controls::{self, Size};
 use super::cue_list;
 use super::keys;
 use super::tool_window::{self, Tool, Which};
 use super::window::{CellEdit, Do, View, Window};
 use crate::rows::{Rows, Selection};
+use crate::store::Store;
 use crate::{cues, strings};
 
 /// The footer's height.
@@ -38,18 +39,16 @@ pub struct ListWindow {
     chosen_tile: Option<openlab_core::CartPosition>,
     tile_under: Option<openlab_core::CartPosition>,
     tile_held: Option<CueId>,
-    /// The list's playhead as last seen here: the selection follows only a change of it, so the
+    /// Cues asked for in this window: they are selected here once they are made.
+    awaited: Awaited,
+    /// The list's playhead was looked at: the selection follows only a change of it, so the
     /// window opens on the selection it starts with.
-    seen_head: Option<Option<CueId>>,
-    /// A playhead move this window asked for, and when: until the engine shows it (or a second
-    /// passes) the selection does not follow an earlier move, which would undo the choice.
-    asked: Option<(CueId, f64)>,
-    /// Cues a command from this window is making: they are selected here once they exist.
-    pub select_when_made: Vec<CueId>,
+    placed: bool,
+    /// The list's playhead as last seen here.
+    followed: Option<CueId>,
+    /// The playhead's cue was removed while it was selected, as [`Window`]'s.
+    head_removed: bool,
 }
-
-/// How long a playhead move asked for holds the following back at most.
-const ASKED_FOR: f64 = 1.0;
 
 impl ListWindow {
     pub fn new(id: u64, list: CueListId) -> Self {
@@ -69,9 +68,10 @@ impl ListWindow {
             chosen_tile: None,
             tile_under: None,
             tile_held: None,
-            seen_head: None,
-            asked: None,
-            select_when_made: Vec::new(),
+            awaited: Awaited::default(),
+            placed: false,
+            followed: None,
+            head_removed: false,
         }
     }
 
@@ -91,49 +91,56 @@ impl ListWindow {
         std::mem::swap(&mut self.chosen_tile, &mut win.chosen_tile);
         std::mem::swap(&mut self.tile_under, &mut win.tile_under);
         std::mem::swap(&mut self.tile_held, &mut win.tile_held);
+        std::mem::swap(&mut self.awaited, &mut win.awaited);
+        std::mem::swap(&mut self.placed, &mut win.placed);
+        std::mem::swap(&mut self.followed, &mut win.followed);
+        std::mem::swap(&mut self.head_removed, &mut win.head_removed);
     }
 
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
 
-    fn select_made(&mut self, store: &crate::store::Store) {
-        if !self.select_when_made.is_empty()
-            && self
-                .select_when_made
-                .iter()
-                .all(|id| store.cue(*id).is_some())
-        {
-            let made = std::mem::take(&mut self.select_when_made);
-            for id in &made {
-                self.rows.reveal(store, *id);
-            }
-            self.rows.update(store, self.list);
-            self.selection.set_all(&made);
-            self.scroll_to = made.last().copied();
+    /// Selects the cues asked for here once they are made. True when it did: the list's playhead
+    /// goes with them.
+    fn select_made(&mut self, store: &Store) -> bool {
+        let came = self.awaited.arrived(store, self.list);
+        if came.is_empty() {
+            return false;
         }
+        for id in &came {
+            self.rows.reveal(store, *id);
+        }
+        self.rows.update(store, self.list);
+        self.selection.set_all(&came);
+        self.scroll_to = came.last().copied();
+        true
+    }
+
+    /// Forgets chosen cues that are gone, and notes when the playhead's was among them.
+    fn keep_existing(&mut self, store: &Store) {
+        self.head_removed |= self
+            .followed
+            .is_some_and(|head| store.cue(head).is_none() && self.selection.contains(head));
+        self.selection.keep_existing(store);
     }
 
     /// With the playhead locked to the selection, the selection goes where the list's playhead
     /// moves (a GO, another window's choice), as the workspace window's does; not while a cell is
-    /// edited or this window's own move is on its way.
-    fn follow(&mut self, store: &crate::store::Store, now: f64) {
+    /// edited or a move of it is on its way (`asked`), nor past an undone add.
+    fn follow(&mut self, store: &Store, asked: bool) {
         let head = store.playhead(self.list);
-        if self
-            .asked
-            .is_some_and(|(cue, at)| head == Some(cue) || now - at > ASKED_FOR)
-        {
-            self.asked = None;
-        }
-        let Some(seen) = self.seen_head else {
-            self.seen_head = Some(head);
-            return;
-        };
-        if head == seen || self.asked.is_some() || self.editing.is_some() {
+        if !self.placed {
+            self.placed = true;
+            self.head_removed = false;
+            self.followed = head;
             return;
         }
-        self.seen_head = Some(head);
-        if !store.workspace().settings.lock_playhead {
+        if head == self.followed || !self.head_removed && (asked || self.editing.is_some()) {
+            return;
+        }
+        self.followed = head;
+        if std::mem::take(&mut self.head_removed) || !store.workspace().settings.lock_playhead {
             return;
         }
         if let Some(cue) = head {
@@ -164,9 +171,12 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         let title = strings::list_window_title(view.doc.name(), list, view.doc.show_mode());
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
-        lw.selection.keep_existing(&view.doc.store);
-        lw.follow(&view.doc.store, view.now);
-        lw.select_made(&view.doc.store);
+        lw.keep_existing(&view.doc.store);
+        let asked = view.win.playhead_asked.contains_key(&lw.list);
+        lw.follow(&view.doc.store, asked);
+        if lw.select_made(&view.doc.store) {
+            view.out.push(Do::ChooseIn(lw.id));
+        }
         if lw
             .editing
             .as_ref()
@@ -266,22 +276,7 @@ fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
     let asked: Vec<Do> = view.out.drain(before..).collect();
     for done in asked {
         match done {
-            Do::Choose => {
-                let locked = view.doc.store.workspace().settings.lock_playhead;
-                // A cart has no playhead: choosing a tile moves none.
-                if let Some(lead) = lw.selection.lead()
-                    && locked
-                    && view.doc.store.workspace().has_playhead(lw.list)
-                    && view.doc.store.playhead(lw.list) != Some(lead)
-                {
-                    lw.asked = Some((lead, view.now));
-                    view.out
-                        .push(Do::Transport(vec![TransportAction::SetPlayhead {
-                            list: lw.list,
-                            cue: Some(lead),
-                        }]));
-                }
-            }
+            Do::Choose => view.out.push(Do::ChooseIn(lw.id)),
             // A command from the list's menu or keys is about this window's selection.
             Do::Act(action) => view.out.push(Do::ActIn(lw.id, action)),
             other => view.out.push(other),
@@ -323,6 +318,7 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
                 lw.selection.clear();
                 lw.editing = None;
                 lw.scroll_to = None;
+                lw.head_removed = false;
             }
         });
     });

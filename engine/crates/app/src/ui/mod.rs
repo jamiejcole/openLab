@@ -8,6 +8,7 @@ mod about;
 pub mod actions;
 mod alarm;
 mod audio_inputs;
+mod awaited;
 pub mod cart;
 pub mod controls;
 mod cue_fonts;

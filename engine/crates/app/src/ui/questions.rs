@@ -43,10 +43,10 @@ pub enum Kind {
     Renumber {
         cues: Vec<CueId>,
     },
-    /// The cue to choose by its number; `playhead`: the cue standing by, for the button that
-    /// takes it.
+    /// The cue to choose by its number; `standby`: a cue stands by, for the button that takes the
+    /// playhead's.
     SelectCue {
-        playhead: Option<CueId>,
+        standby: bool,
     },
     /// The cue to put the playhead on by its number.
     MovePlayhead,
@@ -568,13 +568,12 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             reply = Some(Reply::Yes);
         }
     });
-    if let Kind::SelectCue { playhead } = &question.kind {
+    if let Kind::SelectCue { standby } = question.kind {
         // A rule under the button, then "or" and the button that takes the playhead's cue.
         ui.add_space(5.0);
         let (rule, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
         ui.painter().rect_filled(rule, 0.0, look.line);
         ui.add_space(5.0);
-        let available = playhead.is_some();
         let take = Button::new(strings::PROMPT_PLAYHEAD).width(PROMPT_FIELD);
         let size = take.fitting(ui);
         // "or" at the leading edge and the button after it, as the Mac's row.
@@ -582,10 +581,9 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         ui.allocate_ui_with_layout(egui::vec2(width, size.y), left, |ui| {
             ui.label(egui::RichText::new(strings::PROMPT_OR).color(look.label));
             let pressed = ui
-                .add_enabled_ui(available, |ui| take.show(ui).clicked())
+                .add_enabled_ui(standby, |ui| take.show(ui).clicked())
                 .inner;
-            if pressed || (available && ui.input(|i| i.modifiers.command && i.key_pressed(Key::P)))
-            {
+            if pressed || (standby && ui.input(|i| i.modifiers.command && i.key_pressed(Key::P))) {
                 reply = Some(Reply::Playhead);
             }
         });
