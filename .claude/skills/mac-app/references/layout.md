@@ -9,3 +9,4 @@
 - A table cell that is a bare `NSTextField` draws its line at the row's top: use `TextLineCell`, whose label stands in the middle.
 - A scroll bar that floats over rows takes the press on a control under it: rows with controls at their right edge scroll with `scrollerStyle = .legacy`, which takes its own width (the stage editor's region table, whose titles move in with it).
 - A drawing a view keeps (`WaveformView`'s `drawing`) is dropped when either side of its frame changes: a height change alone moves nothing else that would rebuild it.
+- A row built as an `NSStackView` sets `distribution = .fill` (the I/O tab's `line`): with the default, gravity areas, its views stand at their own widths and which one stretches can differ from one opening to the next.

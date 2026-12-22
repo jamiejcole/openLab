@@ -264,6 +264,8 @@ extension InspectorViewController {
             let s = NSStackView(views: views)
             s.spacing = 8
             s.alignment = .centerY
+            // Without it the views stand at their own widths and which of them stretches is left to chance.
+            s.distribution = .fill
             // A row takes the tab's width; its first control stretches (the path, the patch pop-up).
             s.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
             return s
@@ -309,7 +311,6 @@ extension InspectorViewController {
         v.videoRows = [fileGrid.row(at: 1), fileGrid.row(at: 3)]
         v.soundRow = fileGrid.row(at: 2)
         let patchLine = line([outputPatchPopup, editPatchButton])
-        patchLine.distribution = .fill
         // Under the rule: the patch with Edit, and the patch's output format.
         let outputGrid = grid([
             [labels[4], patchLine],
