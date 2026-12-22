@@ -6,3 +6,4 @@
 - `TargetPathControl` with no room for even its shortened titles shows the file alone, cut in the middle to the width (`fileAlone`), never mid-letter.
 - The masthead notes' hint is drawn only while notes can be typed there (Edit Mode, a cue standing by).
 - An inspector page of side-by-side columns goes through `clipsAtTheBottom` (each column's top pinned), a page of one column through `fillsThePage` (`columnFiller` under its rows), and every vertical stack in one has `distribution = .fill`. A stack that may clip holds its tops no harder than its bottoms, and gravity areas leave the rows' places open (`hasAmbiguousLayout`): popped out and put back, a page then came up over its tabs.
+- A table cell that is a bare `NSTextField` draws its line at the row's top: use `TextLineCell`, whose label stands in the middle.

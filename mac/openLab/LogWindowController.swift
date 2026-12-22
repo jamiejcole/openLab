@@ -475,13 +475,11 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard visible.indices.contains(row), let id = tableColumn?.identifier.rawValue else { return nil }
         let r = visible[row]
-        let field =
-            (tableView.makeView(
-                withIdentifier: tableColumn?.identifier ?? NSUserInterfaceItemIdentifier("log"), owner: nil)
-                as? NSTextField)
-            ?? NSTextField(labelWithString: "")
-        field.identifier = tableColumn?.identifier
-        field.lineBreakMode = .byTruncatingTail
+        let key = NSUserInterfaceItemIdentifier(id)
+        // No margin: the words start under their column's title.
+        let cell = tableView.makeView(withIdentifier: key, owner: nil) as? TextLineCell ?? TextLineCell(margin: 0)
+        cell.identifier = key
+        let field = cell.label
         field.font = .monospacedDigitSystemFont(ofSize: 11, weight: id == "level" ? .semibold : .regular)
         field.textColor = r.level == .error && id != "time" ? .systemRed : .labelColor
         switch id {
@@ -492,6 +490,6 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         default: field.stringValue = r.message
         }
         field.toolTip = id == "message" ? r.message : nil
-        return field
+        return cell
     }
 }
