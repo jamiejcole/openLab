@@ -523,8 +523,10 @@ fn left(
     let muted = shown.iter().any(Levels::any_mute);
     let patch = patch_of(store, chosen.first()).map(|p| p.id);
     let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
-        if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None) {
-            view.win.settings.patch = patch;
+        if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None)
+            && let Some(patch) = patch
+        {
+            view.win.settings.open_patch(patch);
         }
     };
     match side {

@@ -725,6 +725,15 @@ fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     s.click("Timing & Loops");
     typed(&mut s, strings::START_TIME, "1.5");
     typed(&mut s, strings::END_TIME, "4");
+    // An emptied start is no time: refused, the old one kept.
+    let field =
+        s.h.get_by_role_and_label(Role::TextInput, strings::START_TIME)
+            .rect();
+    s.click_at(field.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.key(NONE, Key::Backspace);
+    s.key(NONE, Key::Enter);
+    assert!(s.shows(strings::BAD_TIME));
     let cue = s.store().cue(id).unwrap();
     assert!(matches!(
         cue.kind,
@@ -3649,11 +3658,13 @@ fn set_the_input_and_output_on_the_io_tab() {
         strings::mic_patch_item(DESK, "Big")
     );
     // The output's Edit opens its patch's editor.
+    let patch = s.store().workspace().patches[0].name.clone();
     let edits = all_at(&s, strings::EDIT_PATCH);
     s.click_at(edits[1].center(), NONE);
     s.until("the patch editor", |s| {
-        s.window().settings_open && s.window().settings.patch.is_some()
+        s.shows(&strings::settings::patch_editor_title(&patch))
     });
+    assert!(!s.window().settings_open, "the editor alone");
 }
 
 /// Create an input patch from the cue: the pop-up's new-patch submenu lists this computer's

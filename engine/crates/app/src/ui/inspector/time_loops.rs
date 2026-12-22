@@ -141,11 +141,7 @@ fn commit(
 
 fn start(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
     let seen = seen(cue).ok_or(strings::BAD_TIME)?;
-    let at = if text.trim().is_empty() {
-        0.0
-    } else {
-        times::parse(text).ok_or(strings::BAD_TIME)?
-    };
+    let at = times::parse(text).ok_or(strings::BAD_TIME)?;
     let refusal = seen.start_refusal(at, file_length(store, cue));
     commit(store, cue, refusal.map_or(Ok(Change::Start(at)), Err))
 }

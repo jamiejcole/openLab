@@ -65,11 +65,16 @@ fn channel(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static
     Ok(edit(cue, |c| *c.channel = to))
 }
 
+/// The frame of a time typed with `:`, `;` or `.` between its parts, as the macOS app takes it.
+fn frame(rate: TimecodeRate, text: &str) -> Option<u32> {
+    rate.parse(&text.replace('.', ":"))
+}
+
 fn start(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
     let Some((rate, end)) = read(cue, |c| (*c.rate, *c.end)) else {
         return Ok(None);
     };
-    let frame = rate.parse(text).ok_or(strings::BAD_TIMECODE)?;
+    let frame = frame(rate, text).ok_or(strings::BAD_TIMECODE)?;
     if end.is_some_and(|end| end < frame) {
         return Err(strings::TIMECODE_ORDER);
     }
@@ -84,7 +89,7 @@ fn end(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str
     let to = if text.trim().is_empty() {
         None
     } else {
-        Some(rate.parse(text).ok_or(strings::BAD_TIMECODE)?)
+        Some(frame(rate, text).ok_or(strings::BAD_TIMECODE)?)
     };
     if to.is_some_and(|end| end < start) {
         return Err(strings::TIMECODE_ORDER);

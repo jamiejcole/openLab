@@ -398,7 +398,7 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
             .inner
             .clicked();
         if clicked && let Some(id) = shared {
-            edit_patch(view, id);
+            view.win.settings.open_patch(id);
         }
     });
     if let Some(patch) = shared {
@@ -526,13 +526,6 @@ fn output_format(
         return Some((strings::OUTPUT_FORMAT_NO_DEVICE.to_owned(), true));
     }
     Some((strings::output_format(outputs, rate), false))
-}
-
-/// Opens the patch's editor, which belongs to the settings window here.
-pub fn edit_patch(view: &mut View<'_>, patch: PatchId) {
-    view.win.settings_open = true;
-    view.win.settings_page = crate::ui::settings::Page::Audio;
-    view.win.settings.patch = Some(patch);
 }
 
 #[cfg(test)]

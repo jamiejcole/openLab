@@ -199,7 +199,7 @@ fn a_network_cues_message_is_typed_as_one_line_and_its_fade_chosen() {
 fn a_timecode_cues_times_are_typed_and_kept_at_another_rate() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Timecode", "Settings");
-    fill(&mut s, strings::TIMECODE_START, "0:59:00:10");
+    fill(&mut s, strings::TIMECODE_START, "0:59:00.10");
     fill(&mut s, strings::TIMECODE_END, "0:10:00:00");
     assert!(s.shows("The end cannot come before the start."));
     assert_eq!(field(&s, strings::TIMECODE_END), "2:00:00:00");
@@ -556,6 +556,13 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     assert_eq!(level_box(&s, "Output 2 level"), "0.0");
     assert_eq!(level_box(&s, "Output 1 level"), "-6.0");
 
+    // The patch's editor opens alone: the settings window stays closed.
+    press(&mut s, Role::Button, strings::LEVEL_EDIT_PATCH);
+    let patch = s.store().workspace().patches[0].name.clone();
+    assert!(s.shows(&strings::settings::patch_editor_title(&patch)));
+    assert!(!s.window().settings_open);
+    s.click(strings::settings::DONE);
+    s.settle();
     press(&mut s, Role::Button, "Set All Silent");
     assert_eq!(level_box(&s, "Main level"), "-inf");
     press(&mut s, Role::Button, "Set Default Levels");
