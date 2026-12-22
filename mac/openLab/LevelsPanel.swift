@@ -533,6 +533,20 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         didSet { fromTargetButton.isEnabled = !isLocked && canSetFromTarget }
     }
 
+    /// Set by the inspector: whether the levels shown can hold gangs. Those of a Fade aimed at a patch cannot
+    /// (a letter typed there would be saved nowhere), so the button is not there.
+    var canGang = true {
+        didSet {
+            guard canGang != oldValue else { return }
+            gangsButton.isHidden = !canGang
+            guard !canGang, gangMode else { return }
+            finishTyping(commit: nil)  // a gang's letter, never to be read as a level
+            gangMode = false
+            matrix.gangMode = false
+            refreshStrip()
+        }
+    }
+
     // MARK: Editing
 
     /// Commits text typed in a field and closes its editor: before Save, Close, Quit or Show Mode, and

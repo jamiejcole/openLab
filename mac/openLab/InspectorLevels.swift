@@ -198,6 +198,7 @@ extension InspectorViewController {
             ?? (inputs: 0, outputs: 0)
         let sound = target.flatMap { Self.levels(of: $0, durations: store.mediaDurations) } != nil
         fadeLevels.canSetFromTarget = sound
+        fadeLevels.canGang = true
         // A cue with sound has input levels to fade; with no target yet the boxes are there to set
         // beforehand. A Group's Fade moves none.
         fadeLevels.matrix.showsInputs = target == nil || sound
@@ -234,6 +235,7 @@ extension InspectorViewController {
         let rows = max(set.inputExtent, cueOutputs)
         if onlyIfRowsChange && rows == fadeLevels.matrix.inputs { return }
         fadeLevels.canSetFromTarget = false
+        fadeLevels.canGang = false
         let columns = max(set.outputExtent, cueOutputs, routing?.namedDeviceOutputs ?? 0)
         fadeLevels.show(set, inputs: rows, outputs: min(columns, PatchRouting.maxDeviceOutputs))
     }

@@ -2381,6 +2381,28 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(p.faders[2].doubleValue, 0, "and its fader with it")
     }
 
+    /// A Fade aimed at a patch, whose levels hold no gangs, has no gang button, and one pressed for a Fade
+    /// aimed at a cue lets go when the target becomes a patch; aimed at a cue again, the button is back.
+    func testAFadeAimedAtAPatchHasNoGangsToSet() async throws {
+        func aim(_ fields: [String: JSONValue], at type: String) async throws {
+            guard case .success = await store.send(command: .setProperty(Self.fade, .kindFields(fields))) else {
+                return XCTFail(type)
+            }
+            await assertEventually { self.modelKind(Self.fade)?["target_type"]?.stringValue ?? "cue" == type }
+            await assertEventually { self.vc.cue?.raw["kind"]?["target_type"]?.stringValue ?? "cue" == type }
+        }
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        p.gangsButton.performClick(nil)
+        XCTAssertTrue(p.gangMode)
+        try await aim(["target_type": .string("patch"), "target_patch": .string(Self.patch.raw)], at: "patch")
+        XCTAssertTrue(p.gangsButton.isHiddenOrHasHiddenAncestor, "nothing to press")
+        XCTAssertFalse(p.gangMode)
+        XCTAssertFalse(p.faders[0].isHidden, "the levels are back")
+        try await aim(["target_type": .string("cue")], at: "cue")
+        XCTAssertFalse(p.gangsButton.isHiddenOrHasHiddenAncestor)
+    }
+
     func testFadeControlsLockedInShowMode() async throws {
         vc.setSelection([Self.fade])
         vc.isLocked = true
