@@ -158,7 +158,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         remaining.map(times::running).as_deref(),
     );
     let times = if held {
-        format!("{}  {times}", strings::state(run.state))
+        format!("{}  {times}", strings::state_title(run.state))
     } else {
         times
     };

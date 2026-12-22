@@ -676,13 +676,10 @@ pub fn draw(
                 (tl.x + tr.x + bl.x + br.x) / 4.0,
                 (tl.y + tr.y + bl.y + br.y) / 4.0,
             );
-            painter.text(
-                mid,
-                Align2::CENTER_CENTER,
-                name,
-                ctl::font(Size::Small),
-                PICTURE_EDGE,
-            );
+            let font = ctl::font(Size::Small);
+            let room = (tl.distance(tr) - 8.0).max(0.0);
+            let name = ctl::middle_cut(painter, name, room, &font);
+            painter.text(mid, Align2::CENTER_CENTER, name, font, PICTURE_EDGE);
         }
         // A drawn picture filling the stage needs no outline; an outline alone always has one.
         if !shown.fill_stage || !drawn {

@@ -1097,7 +1097,9 @@ fn paste_label(source: &Cue) -> String {
     let number = source.number.as_deref().filter(|n| !n.is_empty());
     let name = source.display_name();
     let whole = match number {
+        Some(number) if name.is_empty() => number.to_owned(),
         Some(number) => format!("{number} \u{b7} {name}"),
+        None if name.is_empty() => strings::kind(source.kind.type_name()).to_owned(),
         None => name.to_string(),
     };
     let chars: Vec<char> = whole.chars().collect();

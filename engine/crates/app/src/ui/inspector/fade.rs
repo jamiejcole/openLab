@@ -259,14 +259,11 @@ fn side(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &FadeCueCurve
     let used = ui.min_rect().bottom() - top;
     ui.add_space((height - used - below - 10.0).max(0.0));
     if resets
-        && ui
-            .add_enabled_ui(points(&now.rising) || points(&now.falling), |ui| {
-                ctl::Button::new(strings::CURVE_RESET)
-                    .size(Size::Small)
-                    .show(ui)
-            })
-            .inner
+        && ctl::Button::new(strings::CURVE_RESET)
+            .size(Size::Small)
+            .show(ui)
             .clicked()
+        && (points(&now.rising) || points(&now.falling))
     {
         edit_curve(view, chosen, None, |curve| {
             curve.rising.points.clear();

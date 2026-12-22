@@ -315,15 +315,21 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
     // The one count is for cues with no slices: a sliced cue's are its slices' own.
     let whole: Vec<&Cue> = chosen.iter().filter(|c| !sliced(c)).collect();
     if whole.len() < chosen.iter().count() && !chosen.many() {
+        hold(ui, view, chosen, now);
         note(ui, view, strings::SLICES_NOTE, NOTE_WIDTH);
     } else {
         ui.add_enabled_ui(!whole.is_empty(), |ui| {
             plays(ui, view, Chosen::new(&whole).unwrap_or(chosen));
         });
+        hold(ui, view, chosen, now);
         if whole.len() < chosen.iter().count() {
             note(ui, view, strings::SLICED_KEEP_COUNTS, BATCH_NOTE_WIDTH);
         }
     }
+}
+
+/// A Video cue's tick that keeps the last frame up; an Audio cue has none.
+fn hold(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
     if now.hold.is_some() {
         let holds = |c: &Cue| seen(c).and_then(|s| s.hold) == Some(true);
         if let Some(on) = tick_sized(ui, chosen, strings::HOLD_AT_END, Size::Regular, holds) {

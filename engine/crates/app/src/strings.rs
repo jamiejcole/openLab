@@ -228,9 +228,14 @@ pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 
 /// A cue's state, then why, as its mark's tooltip says it.
 pub fn state_reason(cue: WireCueState, why: &str) -> String {
+    format!("{}: {why}", state_title(cue))
+}
+
+/// [`state`] as it starts a line.
+pub fn state_title(cue: WireCueState) -> String {
     let state = state(cue);
     let (first, rest) = state.split_at_checked(1).unwrap_or((state, ""));
-    format!("{}{rest}: {why}", first.to_uppercase())
+    format!("{}{rest}", first.to_uppercase())
 }
 
 pub fn state(state: WireCueState) -> &'static str {
@@ -830,7 +835,7 @@ pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
 pub const WAVEFORM: &str = "Waveform";
 pub const WAVEFORM_MISSING: &str = "The file cannot be found or cannot be read";
 pub const WAVEFORM_FAILED: &str = "The waveform could not be read";
-pub const WAVEFORM_STILL: &str = "A still picture has no timeline";
+pub const WAVEFORM_STILL: &str = "A still image has no timeline";
 pub const HOLD_AT_END: &str = "Keep last frame";
 pub const RATE: &str = "Rate:";
 pub const PLAYBACK_RATE: &str = "Playback rate";
@@ -1467,9 +1472,9 @@ pub fn delete_list_title(name: &str) -> String {
 
 pub fn delete_list_text(cues: usize) -> String {
     match cues {
-        0 => "It has no cues.".to_owned(),
-        1 => "Its cue is deleted with it.".to_owned(),
-        n => format!("Its {n} cues are deleted with it."),
+        0 => "It has no cues. You can undo this.".to_owned(),
+        1 => "Its cue is deleted with it. You can undo this.".to_owned(),
+        n => format!("Its {n} cues are deleted with it. You can undo this."),
     }
 }
 
