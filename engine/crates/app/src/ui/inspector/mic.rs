@@ -172,7 +172,7 @@ fn input_popup(
         })
         .collect();
     let text = match current {
-        None => strings::MIC_PATCH_NONE.to_owned(),
+        None => strings::IO_PATCH_NONE.to_owned(),
         Some(id) => items
             .iter()
             .find(|(item, _)| *item == id)
@@ -190,7 +190,7 @@ fn input_popup(
         if !items.is_empty() {
             ui.separator();
         }
-        if ctl::menu_choice(ui, current.is_none(), strings::MIC_PATCH_NONE).clicked()
+        if ctl::menu_choice(ui, current.is_none(), strings::IO_PATCH_NONE).clicked()
             && current.is_some()
         {
             chose = Some(Chose::Patch(None));

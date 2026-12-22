@@ -151,7 +151,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         // As an Audio cue's, less QLab's Objects and Audio FX, which openLab's Audio cue lacks
         // too; several show the common tabs only, as the Mac's.
         CueKind::Mic { .. } if !chosen.many() => tabs.extend([Tab::Io, Tab::Levels, Tab::Trim]),
-        CueKind::Fade { .. } => {
+        CueKind::Fade { .. } if !chosen.many() => {
             let sides = chosen.same(levels::fade_side);
             let sounds = |c: &Cue| match c.kind {
                 CueKind::Fade {
@@ -163,9 +163,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 }),
                 _ => true,
             };
-            if !chosen.many() {
-                tabs.push(Tab::Curve);
-            }
+            tabs.push(Tab::Curve);
             if sides.is_some() && chosen.iter().all(sounds) {
                 tabs.push(Tab::FadeLevels);
             }
@@ -177,7 +175,11 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             }
         }
         CueKind::Video { .. } => {
-            tabs.extend([Tab::Io, Tab::Geometry, Tab::TimeLoops]);
+            tabs.push(Tab::Io);
+            if !chosen.many() {
+                tabs.push(Tab::Geometry);
+            }
+            tabs.push(Tab::TimeLoops);
             // A movie with sound has its levels too.
             if chosen.iter().all(|c| levels::sounds(store, c)) {
                 tabs.push(Tab::Levels);
@@ -186,13 +188,15 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 }
             }
         }
-        CueKind::Text { .. } => tabs.extend([Tab::Io, Tab::Geometry, Tab::Text, Tab::VideoFx]),
+        CueKind::Text { .. } if !chosen.many() => {
+            tabs.extend([Tab::Io, Tab::Geometry, Tab::Text, Tab::VideoFx])
+        }
         CueKind::Group { .. } => tabs.push(Tab::Mode),
         CueKind::Load { .. } => tabs.push(Tab::LoadTime),
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
         CueKind::Devamp { .. } => tabs.push(Tab::Devamp),
         CueKind::Network { .. } => tabs.push(Tab::Network),
-        CueKind::Midi { .. } => tabs.push(Tab::Midi),
+        CueKind::Midi { .. } if !chosen.many() => tabs.push(Tab::Midi),
         // Several keep their own times and channels.
         CueKind::Timecode { .. } if !chosen.many() => tabs.push(Tab::Timecode),
         _ => {}

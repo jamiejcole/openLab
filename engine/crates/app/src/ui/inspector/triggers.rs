@@ -223,7 +223,10 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                     let on = one.is_some_and(|c| c.triggers.hotkey_enabled) || recording;
                     (text.as_str(), ctl::ink(&look, on && ui.is_enabled()))
                 } else {
-                    (strings::HOTKEY_NONE, look.faint)
+                    // The hint's ink, as an empty text box's.
+                    let on = field_on && one.is_some_and(|c| c.triggers.hotkey_enabled);
+                    let hint = if on { look.label_dim } else { look.faint };
+                    (strings::HOTKEY_NONE, hint)
                 };
                 let galley = ctl::truncated(ui, words, Size::Regular, rect.width() - 12.0, colour);
                 ui.painter().galley(

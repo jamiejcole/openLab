@@ -1252,14 +1252,16 @@ pub fn search(
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let scale = size.font() / 13.0;
     let text_left = 25.5 * scale;
+    // With words in it, a cross in a disc at the right end empties it.
+    let cross = Rect::from_center_size(
+        pos2(rect.right() - 11.5 * scale, rect.center().y),
+        Vec2::splat(13.0 * scale),
+    );
     let inner = Rect::from_min_max(
         pos2(rect.left() + text_left, rect.center().y - size.line() / 2.0),
-        pos2(
-            rect.right() - height / 2.0,
-            rect.center().y + size.line() / 2.0,
-        ),
+        pos2(cross.left() - 2.0, rect.center().y + size.line() / 2.0),
     );
-    let response = ui.put(
+    let mut response = ui.put(
         inner,
         egui::TextEdit::singleline(text)
             .frame(egui::Frame::NONE)
@@ -1268,6 +1270,26 @@ pub fn search(
             .hint_text(egui::RichText::new(hint).color(look.dim))
             .margin(Vec2::ZERO),
     );
+    if !text.is_empty() {
+        let clear = ui.interact(cross, response.id.with("clear"), Sense::click());
+        let enabled = ui.is_enabled();
+        clear.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, enabled, crate::strings::SEARCH_CLEAR)
+        });
+        let painter = &crisp(ui);
+        painter.circle_filled(cross.center(), cross.width() / 2.0, look.dim);
+        let arm = cross.width() * 0.19;
+        let ink = Stroke::new(1.3 * scale, look.window);
+        for (dx, dy) in [(1.0, 1.0), (1.0, -1.0)] {
+            let to = vec2(dx, dy) * arm;
+            painter.line_segment([cross.center() - to, cross.center() + to], ink);
+        }
+        if clear.clicked() {
+            text.clear();
+            response.mark_changed();
+            response.request_focus();
+        }
+    }
     let painter = &crisp(ui);
     let edge = tone(&look, if look.dark { 0.084 } else { 0.09 });
     painter.rect_stroke(

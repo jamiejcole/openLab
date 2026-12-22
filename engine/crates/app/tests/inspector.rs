@@ -504,7 +504,7 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     type_level(&mut s, "Output 1 level", "6");
     assert_eq!(levels(&s).outputs[0].db, -6.0);
     assert_eq!(level_box(&s, "Output 1 level"), "-6.0");
-    type_level(&mut s, "Channel 2 to output 1", "+3");
+    type_level(&mut s, "File channel 2 to output 1", "+3");
     assert!(
         levels(&s)
             .crosspoints
@@ -540,8 +540,8 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     press(&mut s, Role::Button, "Set All Silent");
     assert_eq!(level_box(&s, "Main level"), "-inf");
     press(&mut s, Role::Button, "Set Default Levels");
-    assert_eq!(level_box(&s, "Channel 2 to output 2"), "0.0");
-    assert_eq!(level_box(&s, "Channel 2 to output 1"), "");
+    assert_eq!(level_box(&s, "File channel 2 to output 2"), "0.0");
+    assert_eq!(level_box(&s, "File channel 2 to output 1"), "");
 }
 
 #[test]
@@ -575,12 +575,12 @@ fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
     assert_eq!(level_box(&s, "Main level"), "");
     press(&mut s, Role::Button, strings::LEVEL_FROM_TARGET);
     assert_eq!(fade(&s).master_db, Some(-10.0));
-    assert_eq!(level_box(&s, "Channel 1 to output 1"), "0.0");
+    assert_eq!(level_box(&s, "File channel 1 to output 1"), "0.0");
     // One click, and no second: the Fade leaves that level alone.
-    let at = widget(&s, Role::SpinButton, "Channel 1 to output 1").center();
+    let at = widget(&s, Role::SpinButton, "File channel 1 to output 1").center();
     s.click_at(at, PLAIN);
     s.until("the click to count", |s| fade(s).crosspoints.len() == 1);
-    assert_eq!(level_box(&s, "Channel 1 to output 1"), "");
+    assert_eq!(level_box(&s, "File channel 1 to output 1"), "");
     undo(&mut s);
     assert_eq!(fade(&s).crosspoints.len(), 2);
     undo(&mut s);
@@ -1752,6 +1752,24 @@ fn midi_cue_trigger_fires_once() {
     assert_eq!(t.channel, TriggerChannel::Any);
     assert_eq!((t.byte1, t.byte2), (ByteMatch::Is(1), ByteMatch::Is(127)));
     // Cue 1 stands by and the show is idle: the note starts cue 2 and nothing else moves.
+/// Several Fades, each with its own target's values, have only the tabs every cue has, as the
+/// macOS app's.
+#[test]
+fn several_fades_show_the_tabs_every_cue_has() {
+    let mut s = Screen::workspace();
+    for _ in 0..2 {
+        press(&mut s, Role::Button, "Fade");
+    }
+    let own = |s: &Screen| {
+        let shown = |name| s.h.query_by_role_and_label(Role::Tab, name).is_some();
+        ["Triggers", "Curve", "Levels", "Geometry", "Audio FX"].map(shown)
+    };
+    select(&mut s, &[0]);
+    assert_eq!(own(&s), [true; 5]);
+    select(&mut s, &[0, 1]);
+    assert_eq!(own(&s), [true, false, false, false, false]);
+}
+
     let at = s.row("1 \u{b7} cue 1").center();
     s.click_at(at, PLAIN);
     s.settle();

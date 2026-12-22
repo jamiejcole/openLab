@@ -349,7 +349,7 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
         .collect();
     // Only a Video or Mic cue can play its sound nowhere.
     if video {
-        items.push((None, strings::PATCH_NONE.to_owned()));
+        items.push((None, strings::IO_PATCH_NONE.to_owned()));
     }
     if gone && let Some(id) = now.flatten() {
         items.push((Some(id), strings::PATCH_GONE.to_owned()));

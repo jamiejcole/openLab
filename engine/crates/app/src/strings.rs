@@ -3,6 +3,7 @@
 //! Every word the app shows, in one place. Our own words: names are like the macOS app's.
 
 use openlab_core::protocol::{ErrorCode, WireCueState};
+use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     AudioDomain, ContinueMode, CueColor, CurveType, DevampMode, FadeCurve, FadeMode, GroupMode,
     NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
@@ -553,7 +554,8 @@ pub const PLAY_TIMES: &str = "Play";
 pub const PLAY_ENDLESS: &str = "Infinite loop";
 pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
-pub const BAD_CLOCK: &str = "Type a time of day as hours:minutes:seconds (10:30 is ten minutes thirty past midnight).";
+pub const BAD_CLOCK: &str =
+    "Type a time of day as hours:minutes:seconds (10:30 is ten minutes thirty past midnight).";
 pub const HOTKEY_ON: &str = "Hotkey on";
 pub const HOTKEY_SET: &str = "Set hotkey";
 pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
@@ -1000,7 +1002,7 @@ pub fn stage_title(name: &str, goes: &[String]) -> String {
 pub fn route_no_display(route: &str) -> String {
     format!("{route}: no display")
 }
-pub const SOUND_FORMAT: &str = "Sound";
+pub const SOUND_FORMAT: &str = "Sound format";
 pub const FIRST_TRACK_PLAYS: &str = "The first track plays.";
 
 pub fn audio_track(n: usize, format: &str) -> String {
@@ -1015,9 +1017,28 @@ pub fn pixel_size(width: u32, height: u32) -> String {
     format!("{width} \u{d7} {height}")
 }
 
-/// A picture file as its probe read it.
-pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String {
-    use openlab_core::video_probe::ProbeReport;
+fn video_codec(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "H.264",
+        VideoCodec::Hevc => "HEVC",
+        VideoCodec::ProRes => "ProRes",
+        VideoCodec::Hap => "HAP",
+        VideoCodec::HapAlpha => "HAP Alpha",
+        VideoCodec::HapQ => "HAP Q",
+    }
+}
+
+fn still_format(format: StillFormat) -> &'static str {
+    match format {
+        StillFormat::Png => "PNG",
+        StillFormat::Jpeg => "JPEG",
+        StillFormat::Tiff => "TIFF",
+    }
+}
+
+/// A picture file as its probe read it: its codec, size and frame rate to three decimals (29.97,
+/// 23.976), or its format and size.
+pub fn picture_format(report: &ProbeReport) -> String {
     match report {
         ProbeReport::Video {
             codec,
@@ -1025,17 +1046,21 @@ pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String
             height,
             fps,
             ..
-        } => {
-            format!(
-                "{codec:?}, {width}\u{d7}{height}, {} fps",
-                crate::geometry::number((fps * 100.0).round() / 100.0)
-            )
-        }
+        } => format!(
+            "{}, {}, {} fps",
+            video_codec(*codec),
+            pixel_size(*width, *height),
+            crate::geometry::number((fps * 1000.0).round() / 1000.0)
+        ),
         ProbeReport::Still {
             format,
             width,
             height,
-        } => format!("{format:?}, {width}\u{d7}{height}"),
+        } => format!(
+            "{} image, {}",
+            still_format(*format),
+            pixel_size(*width, *height)
+        ),
         ProbeReport::Missing => "No file there".to_owned(),
         ProbeReport::Unsupported { reason } => reason.clone(),
     }
@@ -1185,11 +1210,11 @@ pub fn level_output(output: u32) -> String {
 }
 
 pub fn level_input(input: u32) -> String {
-    format!("Channel {input} input level")
+    format!("File channel {input} input level")
 }
 
 pub fn level_route(input: u32, output: u32) -> String {
-    format!("Channel {input} to output {output}")
+    format!("File channel {input} to output {output}")
 }
 
 pub fn fader(level: &str) -> String {
@@ -1878,6 +1903,7 @@ pub const LOG_MIDI_IN_TIP: &str = "List the records of MIDI messages received";
 pub const LOG_MIDI_OUT_TIP: &str = "List the records of MIDI messages sent by MIDI cues";
 pub const LOG_SEARCH: &str = "Search";
 pub const LOG_CLEAR: &str = "Empty Log";
+pub const SEARCH_CLEAR: &str = "Clear the search";
 pub const LOG_SHOW: &str = "Show";
 pub const LOG_REFRESH: &str = "Refresh";
 pub const LOG_LEVELS: [&str; 4] = [

@@ -3560,7 +3560,7 @@ fn set_the_input_and_output_on_the_io_tab() {
     assert_eq!(patch.name, DESK);
     let item = strings::mic_patch_item(DESK, DESK);
     assert_eq!(shown_in(&s, strings::MIC_INPUT), item);
-    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_PATCH_NONE]);
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::IO_PATCH_NONE]);
     s.until("broken with no input patch", |s| {
         s.store().state(id).state == WireCueState::Broken
     });
@@ -3594,7 +3594,7 @@ fn set_the_input_and_output_on_the_io_tab() {
             .is_some()
     });
     let output = shown_in(&s, strings::OUTPUT_PATCH);
-    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::PATCH_NONE]);
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::IO_PATCH_NONE]);
     s.until("broken with no output patch", |s| {
         s.store().state(id).state == WireCueState::Broken
     });
@@ -3859,7 +3859,7 @@ fn broken_reasons() {
         assert!(warnings_say(s, &words), "{what}: Warnings says it");
         seen.push(words);
     };
-    choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_PATCH_NONE]);
+    choose_in(&mut s, strings::MIC_INPUT, &[strings::IO_PATCH_NONE]);
     broken(&mut s, "no input patch");
     choose_in(
         &mut s,
@@ -3867,7 +3867,7 @@ fn broken_reasons() {
         &[&strings::mic_patch_item(DESK, DESK)],
     );
     let output = shown_in(&s, strings::OUTPUT_PATCH);
-    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::PATCH_NONE]);
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::IO_PATCH_NONE]);
     broken(&mut s, "no output patch");
     choose_in(&mut s, strings::OUTPUT_PATCH, &[&output]);
     s.until("playable", |s| s.store().problems(id).is_empty());
@@ -3904,7 +3904,7 @@ fn broken_reasons() {
 #[test]
 fn no_output_patch_reason_is_the_mic_cues_own() {
     let (mut s, id) = mic_on(1);
-    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::PATCH_NONE]);
+    choose_in(&mut s, strings::OUTPUT_PATCH, &[strings::IO_PATCH_NONE]);
     play_until(&mut s, "broken with no output patch", |s| {
         !s.store().problems(id).is_empty()
     });
@@ -5795,7 +5795,7 @@ fn cart_inspector_grid_size() {
     // The tab says why in a whole sentence naming the cue as the list does, never by its id,
     // whole inside the tab at the least window.
     let memo = tile_cue(&s, 2, 3).unwrap();
-    let said = "the cart's grid would leave";
+    let said = "The cart's grid would leave";
     let refusal = s.h.query_all_by_label_contains(said).next().unwrap();
     let text = refusal.accesskit_node().value().unwrap().to_owned();
     assert!(text.ends_with("first."), "{text}");

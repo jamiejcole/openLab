@@ -3195,11 +3195,11 @@ fn the_logs_page_searches_and_empties() {
     s.type_text("no record says this");
     s.settle();
     assert!(s.shows(strings::LOG_EMPTY_FILTERED));
-    for _ in 0.."no record says this".len() {
-        s.key(NONE, Key::Backspace);
-    }
+    // The cross at the box's end empties it, and is gone with the words.
+    s.click(strings::SEARCH_CLEAR);
     s.settle();
     assert!(!s.shows(strings::LOG_EMPTY_FILTERED));
+    assert!(!s.shows(strings::SEARCH_CLEAR));
     s.click(strings::LOG_CLEAR);
     s.settle();
     assert!(s.shows(strings::LOG_EMPTY));
