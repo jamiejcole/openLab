@@ -7,7 +7,7 @@ use openlab_core::{NetworkProtocol, OscAddressProblem, QlabCueAction, RouteScali
 
 use crate::ui::settings::transfer::Group;
 
-pub const LAUNCH_QLAB: &str = "New from QLab Workspace";
+pub const LAUNCH_QLAB: &str = "New from QLab";
 pub const FILES_SETTINGS: &str = "openLab workspace settings";
 pub const FILES_QLAB: &str = "QLab 5 workspace";
 

@@ -439,7 +439,8 @@ impl<'a> Button<'a> {
                 let rect = titled;
                 let galley = painter.layout_no_wrap(text.to_owned(), font(self.size), colour);
                 let inner = rect.shrink2(vec2(self.size.pad().min(rect.width() / 4.0), 0.0));
-                let galley = if galley.size().x > inner.width() {
+                // As AppKit's, a title wider than its room runs nearer the edges before it is cut.
+                let galley = if galley.size().x > inner.width().max(rect.width() - 8.0) {
                     truncated(ui, text, self.size, inner.width(), colour)
                 } else {
                     galley
@@ -546,6 +547,37 @@ pub fn text_width(ui: &Ui, text: &str, size: Size) -> f32 {
         .layout_no_wrap(text.to_owned(), font(size), Color32::WHITE)
         .size()
         .x
+}
+
+/// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
+/// that differ only at the end still read apart.
+pub fn middle_cut(painter: &egui::Painter, text: &str, width: f32, font: &FontId) -> String {
+    let w = |s: &str| {
+        painter
+            .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if w(text) <= width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len().saturating_sub(1);
+    while keep > 0 {
+        let head = keep - keep / 2;
+        let tail = keep - head;
+        let candidate: String = chars
+            .iter()
+            .take(head)
+            .chain(std::iter::once(&'\u{2026}'))
+            .chain(chars.iter().skip(chars.len() - tail))
+            .collect();
+        if w(&candidate) <= width {
+            return candidate;
+        }
+        keep -= 1;
+    }
+    "\u{2026}".to_owned()
 }
 
 /// `text` cut at its tail with an ellipsis to fit `width`, as AppKit truncates a title.
@@ -693,6 +725,9 @@ fn mark_and_title(ui: &mut Ui, text: &str, size: Size, role: Role, on: bool) -> 
     mark_and_title_in(ui, text, size, size, role, on)
 }
 
+/// The room a mark's title keeps to: in less it is drawn whole, not as a mere ellipsis.
+const LEAST_TITLE: f32 = 40.0;
+
 /// As [`mark_and_title`], the title in `title`'s font. AppKit keeps a regular mark's gap
 /// for a smaller title.
 fn mark_and_title_in(
@@ -708,6 +743,10 @@ fn mark_and_title_in(
     } else {
         size.mark_gap() + text_width(ui, text, title_size).ceil()
     };
+    // A title too long for its room ends in an ellipsis rather than at the edge.
+    let room = ui.available_width() - size.mark();
+    let cut = title > room + 1.0 && room > LEAST_TITLE;
+    let title = if cut { room } else { title };
     let height = size.mark().max(title_size.line());
     let (rect, response) =
         ui.allocate_exact_size(vec2(size.mark() + title, height), Sense::click());
@@ -715,13 +754,16 @@ fn mark_and_title_in(
     response.widget_info(|| WidgetInfo::selected(role, enabled, on, text));
     if !text.is_empty() && ui.is_rect_visible(rect) {
         let look = Look::from(ui);
-        crisp(ui).text(
-            pos2(rect.left() + size.mark() + size.mark_gap(), rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            font(title_size),
-            ink(&look, enabled),
-        );
+        let left = rect.left() + size.mark() + size.mark_gap();
+        let ink = ink(&look, enabled);
+        if cut {
+            let galley = truncated(ui, text, title_size, title - size.mark_gap(), ink);
+            let top = rect.center().y - galley.size().y / 2.0;
+            crisp(ui).galley(pos2(left, top), galley, ink);
+        } else {
+            let at = pos2(left, rect.center().y);
+            crisp(ui).text(at, Align2::LEFT_CENTER, text, font(title_size), ink);
+        }
     }
     response
 }

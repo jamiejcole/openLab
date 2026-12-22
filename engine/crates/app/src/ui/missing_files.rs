@@ -259,7 +259,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         }
         if let Some(folder) = &folder {
             let room = ui.available_width();
-            let shown = super::status::middle_cut(ui, folder, room);
+            let shown =
+                controls::middle_cut(ui.painter(), folder, room, &controls::font(Size::Regular));
             ui.label(RichText::new(shown).color(look.label_dim))
                 .on_hover_text(folder);
         }
@@ -466,7 +467,12 @@ fn cell_text(
     colour: egui::Color32,
     tip: &str,
 ) {
-    let shown = super::status::middle_cut(ui, text, right - left);
+    let shown = controls::middle_cut(
+        ui.painter(),
+        text,
+        right - left,
+        &controls::font(Size::Regular),
+    );
     let at = ui.painter().text(
         pos2(left, row.center().y),
         egui::Align2::LEFT_CENTER,
@@ -633,7 +639,12 @@ pub fn choice(ui: &mut Ui, choice: &mut Choice) -> Option<Reply> {
                 ui.painter()
                     .rect_filled(rect, 0, controls::row_fill(&look, i, on, true));
                 let colour = if on { look.on_selection } else { look.label };
-                let text = super::status::middle_cut(ui, shown, rect.width() - 8.0);
+                let text = controls::middle_cut(
+                    ui.painter(),
+                    shown,
+                    rect.width() - 8.0,
+                    &controls::font(Size::Regular),
+                );
                 ui.painter().text(
                     pos2(rect.left() + 4.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,

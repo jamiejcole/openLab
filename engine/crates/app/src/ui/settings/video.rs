@@ -358,13 +358,10 @@ fn name_cell(
 /// A small button in its cell.
 fn small_button(ui: &mut Ui, rect: Rect, text: &str, said: &str) -> egui::Response {
     let height = Size::Small.height();
-    // AppKit fits a small button's words in a narrower bezel: one wider than its column spreads
-    // into the gaps beside it rather than cut its words.
-    let button = Button::new(text).size(Size::Small);
-    let width = rect.width().max(button.fitting(ui).x);
-    let at = Rect::from_center_size(rect.center(), vec2(width, height));
+    let at = Rect::from_center_size(rect.center(), vec2(rect.width(), height));
     let mut cell = super::part(ui, at, ui.clip_rect());
-    let response = button.width(width).show(&mut cell);
+    let button = Button::new(text).size(Size::Small).width(rect.width());
+    let response = button.show(&mut cell);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, said));
     response
 }
@@ -373,7 +370,7 @@ fn small_button(ui: &mut Ui, rect: Rect, text: &str, said: &str) -> egui::Respon
 fn remove_button(ui: &mut Ui, rect: Rect, said: &str) -> bool {
     let at = Rect::from_center_size(rect.center(), vec2(REMOVE, REMOVE));
     let mut cell = super::part(ui, at, ui.clip_rect());
-    icons::button(&mut cell, Icon::Close, vec2(REMOVE, REMOVE), said, false).clicked()
+    icons::remove(&mut cell, vec2(REMOVE, REMOVE), said).clicked()
 }
 
 /// Opens this computer's display settings.

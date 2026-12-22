@@ -2459,6 +2459,29 @@ fn a_recent_on_a_disk_that_does_not_answer_is_shown_not_reachable_without_holdin
     s.until("it opens", |s| !s.h.state().windows().is_empty());
 }
 
+/// A recent's long folder is cut in its middle, so the folder that tells two shows apart stays
+/// readable, and the actions beside the list are drawn whole.
+#[test]
+fn a_recents_long_folder_keeps_its_end_in_the_launcher() {
+    let mut s = Screen::new();
+    let folder = "a folder with a long name of its own/another one just as long inside it/act two";
+    let folder = s.dir.path().join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(folder.join("long.openlab"));
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    resize(&mut s, openlab_app::ui::window::LAUNCHER_SIZE);
+    s.settle();
+    let drawn: Vec<String> = s.drawn().into_iter().map(|(text, _)| text).collect();
+    let cut = |t: &String| t.contains('\u{2026}') && t.ends_with("act two");
+    assert!(drawn.iter().any(cut), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t == words::LAUNCH_QLAB), "{drawn:?}");
+}
+
 /// Saves a new workspace under each name in the test's folder and closes it, so the launcher
 /// lists them; their files.
 fn saved_recents(s: &mut Screen, names: &[&str]) -> Vec<PathBuf> {
@@ -3439,7 +3462,10 @@ fn broken_reasons() {
             "{what} has words of its own: {words}"
         );
         assert!(s.shows(&words), "{what}: the inspector says it");
-        assert!(tip_says(s, id, &words), "{what}: the tooltip says it");
+        // The tooltip names the cue first, then its state and why.
+        let named = openlab_app::ui::warnings::labeler(s.store())(strings::problems::Item::Cue(id));
+        let tip = format!("{named}\nBroken: {words}");
+        assert!(tip_says(s, id, &tip), "{what}: the tooltip says it");
         assert!(warnings_say(s, &words), "{what}: Warnings says it");
         seen.push(words);
     };
@@ -3696,6 +3722,15 @@ fn microphone_permission() {
     choose_in(&mut s, strings::MIC_INPUT, &[strings::MIC_SETTINGS]);
     assert!(s.shows(words::INPUTS_ACCESS_DENIED));
     assert!(enabled(&s, Role::Button, words::INPUTS_PRIVACY));
+    // At the settings window's least width the note gives way to the button beside it.
+    use openlab_app::ui::tool_window::{Tool, Which};
+    let window = ("tool window", s.window().key.0, Which::of(Tool::Settings));
+    let window = eframe::egui::Id::unique(window);
+    let frame = s.h.ctx.memory(|m| m.area_rect(window)).unwrap();
+    let corner = frame.max - eframe::egui::vec2(2.0, 2.0);
+    s.drag(corner, corner - eframe::egui::vec2(300.0, 0.0));
+    let button = s.at(words::INPUTS_PRIVACY);
+    assert!(button.right() <= s.at(words::DONE).right(), "{button:?}");
     input_access(&mut s, MicrophoneAccess::Granted);
     play_until(&mut s, "playable with no restart", |s| {
         s.store().problems(id).is_empty()

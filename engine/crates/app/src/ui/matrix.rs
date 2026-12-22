@@ -279,7 +279,7 @@ impl Board<'_> {
             if let Some(g) = gang {
                 text = format!("{text} {}", levels::gang_letter(g));
             }
-            let text = middle_cut(ui, &text, CELL_W - 4.0, &font);
+            let text = ctl::middle_cut(ui.painter(), &text, CELL_W - 4.0, &font);
             painter.text(
                 at.center(),
                 Align2::CENTER_CENTER,
@@ -653,36 +653,6 @@ fn gang_colour(look: &Look, gang: usize) -> Color32 {
 fn level_text(db: f64, muted: bool) -> String {
     let text = levels::text(db);
     if muted { format!("M {text}") } else { text }
-}
-
-/// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
-/// that differ only at the end still read apart.
-fn middle_cut(ui: &Ui, text: &str, width: f32, font: &FontId) -> String {
-    let w = |s: &str| {
-        ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE))
-            .size()
-            .x
-    };
-    if w(text) <= width {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len().saturating_sub(1);
-    while keep > 0 {
-        let head = keep - keep / 2;
-        let tail = keep - head;
-        let candidate: String = chars
-            .iter()
-            .take(head)
-            .chain(std::iter::once(&'\u{2026}'))
-            .chain(chars.iter().skip(chars.len() - tail))
-            .collect();
-        if w(&candidate) <= width {
-            return candidate;
-        }
-        keep -= 1;
-    }
-    "\u{2026}".to_owned()
 }
 
 pub fn box_name(slot: Slot) -> String {

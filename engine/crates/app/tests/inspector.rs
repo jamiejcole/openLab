@@ -1722,6 +1722,32 @@ fn a_duck_level_above_zero_says_boost_as_it_is_typed_and_after() {
     assert!(says(&s, strings::DUCK_OTHERS));
 }
 
+/// In a narrow window a box's title that does not fit ends in an ellipsis, inside its column.
+#[test]
+fn a_boxs_title_ends_in_an_ellipsis_when_it_does_not_fit() {
+    let mut s = Screen::workspace();
+    s.h.set_size(egui::vec2(640.0, 500.0));
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    let start: String = strings::DUCK_OTHERS.chars().take(5).collect();
+    let drawn = s.drawn().into_iter().find(|(t, _)| t.starts_with(&start));
+    let (text, at) = drawn.expect("the box's title");
+    assert!(text.ends_with('\u{2026}'), "{text} {at:?}");
+    assert!(at.right() <= 640.0, "{at:?}");
+}
+
+/// A cue with no name shows its kind, dim, in its empty Name field.
+#[test]
+fn an_unnamed_cues_name_field_shows_its_kind() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Mic", "Basics");
+    let at = widget(&s, Role::TextInput, strings::NAME);
+    assert_eq!(field(&s, strings::NAME), "");
+    let drawn = s.drawn();
+    let hint = |(text, rect): &(String, Rect)| text == "Mic" && at.contains(rect.center());
+    assert!(drawn.iter().any(hint), "{drawn:?}");
+}
+
 /// Only Shift-Return types a new line in a cue's notes, in the window's top and in the inspector.
 #[test]
 fn return_and_tab_end_typing_in_a_cues_notes_and_esc_drops_it() {

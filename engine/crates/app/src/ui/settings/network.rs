@@ -10,7 +10,7 @@ use openlab_core::{Command, NetworkPatch, NetworkPatchId, NetworkPatchProperty, 
 use super::{Form, set};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::window::View;
 
 /// The page's measures: the gap between its parts, the list's inset and its rows' and
@@ -154,15 +154,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 };
                 let x = Rect::from_center_size(last.center(), vec2(DELETE, DELETE));
                 let mut cell = super::part(ui, x, ui.clip_rect());
-                if icons::button(
-                    &mut cell,
-                    Icon::Close,
-                    vec2(DELETE, DELETE),
-                    words::REMOVE,
-                    false,
-                )
-                .clicked()
-                {
+                if icons::remove(&mut cell, vec2(DELETE, DELETE), words::REMOVE).clicked() {
                     remove = Some(patch.id);
                 }
             }

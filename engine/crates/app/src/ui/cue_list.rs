@@ -697,6 +697,16 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
         .then(|| strings::BROKEN_INSIDE.to_owned())
 }
 
+/// The state a cue's mark shows: broken while anything keeps it from playing.
+fn shown_state(store: &Store, cue: CueId) -> WireCueState {
+    let run = store.state(cue);
+    if run.reason.is_none() {
+        WireCueState::Broken
+    } else {
+        run.state
+    }
+}
+
 /// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
 /// Text cue, a Timecode cue, a Mic cue with no duration, a Video cue showing a still), as the Mac's
 /// (CueListViewController.swift:2524); none for a file not yet read.
@@ -1098,10 +1108,15 @@ fn draw_row(
     if let Some(p) = response.hover_pos()
         && p.x < columns.status.1
         && view.win.drag.is_none()
-        && let Some(detail) =
-            state_detail(store, cue.id).or(held_back.then(|| strings::HELD_BACK.to_owned()))
+        && let Some(detail) = state_detail(store, cue.id)
+            .map(|why| strings::state_reason(shown_state(store, cue.id), &why))
+            .or(held_back.then(|| strings::HELD_BACK.to_owned()))
     {
-        response.clone().on_hover_text_at_pointer(detail);
+        // As the Mac's: which cue, then its state and why.
+        let named = super::warnings::labeler(store)(strings::problems::Item::Cue(cue.id));
+        response
+            .clone()
+            .on_hover_text_at_pointer(format!("{named}\n{detail}"));
     }
 
     edit_cell(ui, view, cue, columns, rect, f32::from(row.depth) * INDENT);

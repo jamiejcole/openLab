@@ -14,7 +14,7 @@ use openlab_core::{
 use super::{Form, State, set, tick_of};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::window::View;
 
 /// The page's measures: its stack's gap and the larger one after New Passcode, a port row's
@@ -337,9 +337,7 @@ fn passcodes(ui: &mut Ui, view: &mut View<'_>, table: Rect, access: &OscAccess) 
                 );
                 let mut cell = super::part(ui, x, clip);
                 let said = words::delete_passcode(&row.passcode);
-                if icons::button(&mut cell, Icon::Close, vec2(DELETE, DELETE), &said, false)
-                    .clicked()
-                {
+                if icons::remove(&mut cell, vec2(DELETE, DELETE), &said).clicked() {
                     remove = Some(row.passcode.clone());
                 }
                 y += field_h + ROW_GAP;

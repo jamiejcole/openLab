@@ -13,7 +13,7 @@ use openlab_core::{
 use super::{Form, set, tell};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons;
 use crate::ui::window::View;
 
 /// Where a patch plays, as the device menu offers it.
@@ -199,7 +199,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let mut cell = super::part(ui, x, ui.clip_rect());
                 let removed = cell
                     .add_enabled_ui(patches.len() > 1, |ui| {
-                        icons::button(ui, Icon::Close, vec2(REMOVE, REMOVE), words::REMOVE, false)
+                        icons::remove(ui, vec2(REMOVE, REMOVE), words::REMOVE)
                     })
                     .inner
                     .on_hover_text(words::REMOVE_PATCH_HELP);

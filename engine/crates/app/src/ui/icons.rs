@@ -458,30 +458,27 @@ fn draw_kind(pen: &Pen, kind: &str) {
     }
 }
 
-/// A button that is only an icon, with its name for the tooltip and for screen readers.
-pub fn button(ui: &mut Ui, icon: Icon, size: Vec2, label: &str, on: bool) -> Response {
+/// A table row's remove button: a ringed cross 13 points wide, as the Mac's.
+pub fn remove(ui: &mut Ui, size: Vec2, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     if ui.is_rect_visible(rect) {
         let look = Look::from(ui);
         let style = ui.style().interact(&response);
-        let lit = on || response.hovered() || response.is_pointer_button_down_on();
+        let lit = response.hovered() || response.is_pointer_button_down_on();
         if lit {
             ui.painter().rect_filled(rect, 4.0, style.bg_fill);
         }
         let colour = if !enabled {
             look.dim.gamma_multiply(0.5)
-        } else if on {
-            look.blue
         } else {
             look.text
         };
-        let side = (rect.height() * 0.62).min(rect.width() * 0.62);
         draw(
             ui.painter(),
-            Rect::from_center_size(rect.center(), vec2(side, side)),
-            icon,
+            Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
+            Icon::Close,
             colour,
         );
     }

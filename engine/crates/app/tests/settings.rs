@@ -661,6 +661,10 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     let on_none = s.store().workspace().routes[0].name.clone();
     assert!(s.shows(&openlab_app::strings::route_no_display(&on_none)));
     assert!(s.shows(words::STAGE_SHOWN_NOWHERE));
+    // Its two buttons stand apart.
+    let stage = s.store().workspace().stages[0].name.clone();
+    let gap = s.at(&words::monitor_of(&stage)).left() - s.at(&words::edit_named(&stage)).right();
+    assert!(gap >= 4.0, "{gap} between Edit and Monitor");
     go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
     s.settle();
     let routes = s.store().workspace().routes.len();

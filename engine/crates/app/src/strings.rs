@@ -226,6 +226,13 @@ pub const HELD_BACK: &str =
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 
+/// A cue's state, then why, as its mark's tooltip says it.
+pub fn state_reason(cue: WireCueState, why: &str) -> String {
+    let state = state(cue);
+    let (first, rest) = state.split_at_checked(1).unwrap_or((state, ""));
+    format!("{}{rest}: {why}", first.to_uppercase())
+}
+
 pub fn state(state: WireCueState) -> &'static str {
     match state {
         WireCueState::Idle => "not playing",

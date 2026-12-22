@@ -145,7 +145,7 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
         let hint = if chosen.many() {
             String::new()
         } else {
-            cues::name(store, cue).into_owned()
+            cues::label(store, cue).into_owned()
         };
         entry(
             ui,

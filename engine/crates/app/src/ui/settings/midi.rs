@@ -176,15 +176,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     vec2(REMOVE, REMOVE),
                 );
                 let mut cell = super::part(ui, remove_rect, ui.clip_rect());
-                if icons::button(
-                    &mut cell,
-                    Icon::Close,
-                    vec2(REMOVE, REMOVE),
-                    words::REMOVE,
-                    false,
-                )
-                .clicked()
-                {
+                if icons::remove(&mut cell, vec2(REMOVE, REMOVE), words::REMOVE).clicked() {
                     remove = Some(patch.id);
                 }
             }
