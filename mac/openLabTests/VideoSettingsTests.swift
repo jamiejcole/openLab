@@ -3938,6 +3938,32 @@ extension VideoSettingsTests {
         XCTAssertEqual(editor.drawing, rows == 0)
     }
 
+    /// The region table and the region box beside it fill the window's width, with regions and with none.
+    func testTheRegionTableKeepsItsWidthWithNoRegions() async throws {
+        let (rig, sc) = try await openRouted(
+            routes: [(route1, "Output 1", 1920, 1080)], width: 1920, regions: [(regionA, route1, 0, 960)])
+        let editor = sc.openStageEditor(ModelID(stageA))
+        await editorSettled(sc, editor) { editor.regionRows.count == 1 }
+        let window = try XCTUnwrap(editor.window)
+        let content = try XCTUnwrap(window.contentView)
+        func table() throws -> NSRect {
+            window.layoutIfNeeded()
+            let scroll = try XCTUnwrap(editor.regionList.enclosingScrollView)
+            return scroll.convert(scroll.bounds, to: content)
+        }
+        for width in [window.contentMinSize.width, 1300] {
+            window.setContentSize(NSSize(width: width, height: 900))
+            let with = try table()
+            let filled = content.bounds.width - 32 - 12 - StageEditorWindowController.regionBoxWidth
+            XCTAssertEqual(with.width, filled, accuracy: 1, "one region, \(width) pt wide")
+            _ = await rig.store.send(command: .removeRegion(stage: ModelID(stageA), ModelID(regionA)))
+            await editorSettled(sc, editor) { editor.regionRows.isEmpty }
+            XCTAssertEqual(try table(), with, "no region, \(width) pt wide")
+            _ = await rig.store.undo()
+            await editorSettled(sc, editor) { editor.regionRows.count == 1 }
+        }
+    }
+
     /// Resize with an anchor: regions kept at their size show the 3 x 3 picker (not for Scale),
     /// the centre chosen; top left keeps the stage's left and top edges and the regions' places
     /// there, the new space added right and below; bottom right keeps the other corner; a shrink

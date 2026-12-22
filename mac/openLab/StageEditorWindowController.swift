@@ -438,7 +438,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         tableBox.spacing = 2
         let middle = NSStackView(views: [tableBox, regionBox, warping.box])
         middle.alignment = .top
+        middle.distribution = .fill
         middle.spacing = 12
+        // With no row in it the table asks for no width of its own: it still takes what is left.
+        tableBox.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         tableBox.heightAnchor.constraint(equalTo: regionBox.heightAnchor).isActive = true
         listScroll.widthAnchor.constraint(equalTo: tableBox.widthAnchor).isActive = true
         tableBox.arrangedSubviews[0].widthAnchor.constraint(equalTo: tableBox.widthAnchor).isActive = true
