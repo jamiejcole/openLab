@@ -319,6 +319,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",
         Action::JumpToTargets => "Go to Target",
+        Action::LiveFadePreview => menu::LIVE_FADE_PREVIEW,
         Action::ToggleInspector => "Inspector",
         Action::ToggleToolbar => "Cue Types",
         Action::ToggleMasthead => "GO Area",
@@ -747,6 +748,9 @@ pub const TRIM_ABOUT: &str = "The trim turns the whole cue up or down after its 
 pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
 pub const STOP_TARGET: &str = "Stop target when done";
 pub const PREVIEW: &str = "Preview";
+pub const LIVE_PREVIEW_ON: &str = "Live fade preview is on: edits to this Fade are heard and seen on its playing target. Click to turn it off.";
+pub const LIVE_PREVIEW_OFF: &str =
+    "Live fade preview is off: edits to this Fade wait until it runs. Click to turn it on.";
 pub const FADE_MODE: &str = "Fade mode";
 
 pub fn fade_mode(mode: FadeMode) -> &'static str {

@@ -1902,6 +1902,7 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::DELETE_NUMBERS,
                 m::JUMP_TO_TARGETS,
                 m::FIND_MISSING,
+                m::LIVE_FADE_PREVIEW,
             ],
         ),
         (

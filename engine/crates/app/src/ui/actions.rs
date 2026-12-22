@@ -68,6 +68,8 @@ pub enum Action {
     Renumber,
     DeleteNumbers,
     JumpToTargets,
+    /// Edits of a Fade are heard and seen on its playing target at once.
+    LiveFadePreview,
 
     ToggleInspector,
     ToggleToolbar,
@@ -138,6 +140,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::SelectAll, CTRL, Key::A),
     (Action::LoadToTime, CTRL, Key::T),
     (Action::JumpToTargets, CTRL_ALT, Key::J),
+    (Action::LiveFadePreview, CTRL_SHIFT, Key::P),
     (Action::Overrides, CTRL_SHIFT, Key::O),
     (Action::TimecodeStatus, CTRL_SHIFT, Key::E),
     (Action::Launcher, CTRL_SHIFT, Key::Num1),

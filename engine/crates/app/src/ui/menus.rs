@@ -193,6 +193,18 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
     ui.separator();
     items.item(ui, Action::FindMissing, words::FIND_MISSING, edit);
+    ui.separator();
+    let (live, bound) = (
+        items.view.doc.store.document.live_fade_preview,
+        items.view.bound,
+    );
+    items.ticked(
+        ui,
+        Action::LiveFadePreview,
+        words::LIVE_FADE_PREVIEW,
+        live,
+        bound,
+    );
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {

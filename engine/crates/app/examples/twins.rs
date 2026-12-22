@@ -1332,8 +1332,17 @@ impl<'a> Run<'a> {
                 }
             }
             _ if id.starts_with("time-loops-") => self.time_loops(step, "click", id),
-            "levels-gangs" | "fade-gangs" | "fade-rate" => {
+            "levels-gangs"
+            | "fade-gangs"
+            | "fade-rate"
+            | "fade-preview"
+            | "fade-geometry-preview"
+            | "fade-from-target"
+            | "fade-silent" => {
                 let name = match id {
+                    "fade-preview" | "fade-geometry-preview" => strings::PREVIEW,
+                    "fade-from-target" => strings::LEVEL_FROM_TARGET,
+                    "fade-silent" => strings::LEVEL_SILENT,
                     "levels-gangs" => strings::LEVEL_GANGS,
                     "fade-gangs" => strings::LEVEL_FADE_GANGS,
                     _ => strings::FADE_RATE,

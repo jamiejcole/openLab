@@ -945,8 +945,10 @@ impl App {
     /// The commands that change only what the window shows.
     fn in_window(&mut self, key: DocKey, action: Action) -> bool {
         let mut jump = None;
+        let mut live = None;
         let done = self.with(key, |doc, window| {
             match action {
+                Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
                 Action::SelectAll => {
                     let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
                     window.selection.set_all(&all);
@@ -1008,6 +1010,9 @@ impl App {
         });
         if let Some(target) = jump {
             self.reveal(key, target);
+        }
+        if let Some(on) = live {
+            self.client.tell(key, Request::SetLiveFadePreview { on });
         }
         done.is_some() || matches!(action, Action::Edit(_) | Action::JumpToTargets)
     }

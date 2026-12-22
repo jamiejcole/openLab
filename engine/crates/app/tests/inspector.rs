@@ -583,6 +583,28 @@ fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
     assert_eq!(fade(&s).master_db, None);
 }
 
+/// A Fade's Preview button switches the live preview; it never runs the Fade, which a show would hear.
+#[test]
+fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    let fade = cue(&s).id;
+    press(&mut s, Role::Tab, "Levels");
+    press(&mut s, Role::Button, strings::LEVEL_FROM_TARGET);
+    for (tab, on) in [("Levels", true), ("Audio FX", false)] {
+        press(&mut s, Role::Tab, tab);
+        press(&mut s, Role::Button, strings::PREVIEW);
+        s.settle();
+        s.advance(0.2);
+        assert_eq!(s.store().state(fade).state, WireCueState::Idle, "{tab}");
+        assert_eq!(s.store().document.live_fade_preview, on, "{tab}");
+    }
+    s.menu(strings::menu::TOOLS, strings::menu::LIVE_FADE_PREVIEW);
+    assert!(s.store().document.live_fade_preview);
+}
+
 fn fade_curve(s: &Screen) -> openlab_core::FadeCueCurve {
     match &cue(s).kind {
         CueKind::Fade { curve, .. } => curve.clone(),

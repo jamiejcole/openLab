@@ -4,7 +4,7 @@
 //! left, the board of faders and boxes on the right.
 
 use eframe::egui::{self, Align2, RichText, ScrollArea, TextEdit, Ui, vec2};
-use openlab_core::protocol::{PatchLiveLevel, TransportAction};
+use openlab_core::protocol::PatchLiveLevel;
 use openlab_core::{
     Cue, CueKind, FadeMode, LevelLimits, MAX_CHANNELS, MAX_DB, MAX_DEVICE_OUTPUTS, OutputPatch,
     SILENCE_DB, TargetType,
@@ -15,9 +15,10 @@ use crate::cues;
 use crate::levels::{self, Levels, Side, Slot};
 use crate::store::Store;
 use crate::strings;
+use crate::ui::actions::Action;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::matrix::{self, Board, Event};
-use crate::ui::window::{Do, View};
+use crate::ui::window::View;
 
 pub const SIDE: f32 = 170.0;
 /// Room beside a scrolling column for its scroll bar, and under the board for its own.
@@ -650,7 +651,7 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 });
             }
         });
-        preview(ui, view, chosen, half);
+        preview(ui, view, half);
     });
 }
 
@@ -682,17 +683,22 @@ pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     }
 }
 
-/// A Fade's Preview button, `width` wide.
-pub fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, width: f32) {
-    let preview = ctl::Button::new(strings::PREVIEW)
+/// A Fade's Preview button, `width` wide: the workspace's live fade preview, on or off. It runs
+/// nothing.
+pub fn preview(ui: &mut Ui, view: &mut View<'_>, width: f32) {
+    let on = view.doc.store.document.live_fade_preview;
+    let button = ctl::Button::new(strings::PREVIEW)
         .size(Size::Small)
         .width(width)
-        .show(ui);
-    if preview.clicked() {
-        let previews = chosen
-            .iter()
-            .map(|c| TransportAction::Preview { cue: c.id });
-        view.out.push(Do::Transport(previews.collect()));
+        .crossed(!on);
+    let tip = if on {
+        strings::LIVE_PREVIEW_ON
+    } else {
+        strings::LIVE_PREVIEW_OFF
+    };
+    let shown = ui.add_enabled_ui(view.bound, |ui| button.show(ui)).inner;
+    if shown.on_hover_text(tip).clicked() {
+        view.act(Action::LiveFadePreview);
     }
 }
 

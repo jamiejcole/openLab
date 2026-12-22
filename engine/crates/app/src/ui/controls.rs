@@ -254,6 +254,7 @@ pub struct Button<'a> {
     width: Option<f32>,
     height: Option<f32>,
     tint: Option<Color32>,
+    crossed: bool,
 }
 
 impl<'a> Button<'a> {
@@ -267,7 +268,13 @@ impl<'a> Button<'a> {
             width: None,
             height: None,
             tint: None,
+            crossed: false,
         }
+    }
+    /// Switched off: a cross before the title and a red outline.
+    pub const fn crossed(mut self, crossed: bool) -> Self {
+        self.crossed = crossed;
+        self
     }
     pub fn icon(drawing: &'static str, name: &'a str) -> Self {
         Self {
@@ -416,8 +423,20 @@ impl<'a> Button<'a> {
         } else {
             ink(&look, state != State::Disabled)
         };
+        let mut titled = rect;
+        if self.crossed {
+            let edge = Stroke::new(1.5, look.red);
+            painter.rect_stroke(rect, rounded(5.0), edge, StrokeKind::Inside);
+            let arm = 3.5;
+            let at = pos2(rect.left() + 15.0, rect.center().y);
+            for way in [vec2(arm, arm), vec2(arm, -arm)] {
+                painter.line_segment([at - way, at + way], Stroke::new(1.25, colour));
+            }
+            titled.min.x += 13.0;
+        }
         match self.content {
             Content::Text(text) => {
+                let rect = titled;
                 let galley = painter.layout_no_wrap(text.to_owned(), font(self.size), colour);
                 let inner = rect.shrink2(vec2(self.size.pad().min(rect.width() / 4.0), 0.0));
                 let galley = if galley.size().x > inner.width() {
