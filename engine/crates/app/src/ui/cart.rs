@@ -19,7 +19,7 @@ use super::actions::Action;
 use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
-use super::window::{Do, View};
+use super::window::{Do, SIDEWAYS_BAR, View};
 use crate::{cues, strings, times};
 
 /// The room round the grid and between its tiles.
@@ -37,14 +37,15 @@ pub fn tile_height(size: RowSize) -> f32 {
     }
 }
 
-/// The least height a cart's area keeps, as the Mac's: one whole row of its tiles, of medium ones
-/// where its tiles are large, so the least window still shows a row whole.
+/// The height a cart's area asks for at the least, as the Mac's: one whole row of its tiles, of
+/// medium ones where its tiles are large, and the sideways scroll bar under it, so the least
+/// window still shows a row whole.
 pub fn least_height(size: RowSize) -> f32 {
     let size = match size {
         RowSize::Large => RowSize::Medium,
         other => other,
     };
-    tile_height(size) + 2.0 * INSET
+    tile_height(size) + 2.0 * INSET + SIDEWAYS_BAR
 }
 
 pub fn tile_least_width(size: RowSize) -> f32 {

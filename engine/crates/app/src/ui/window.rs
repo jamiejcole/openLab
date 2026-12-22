@@ -589,7 +589,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     // height as the window grows and leaves the list its least height.
     if !show_mode && view.win.layout.inspector && !view.win.inspector.popped {
         let room = ui.available_height();
-        let most = (room - ABOVE_LIST - list_least(view)).max(INSPECTOR_LEAST);
+        let most = (room - ABOVE_LIST - list_least(view, room)).max(INSPECTOR_LEAST);
         // As the Mac's soft height: what was dragged is what the inspector asks for, a short
         // window squeezes it, and it is that again once there is room. The panel keeps the size
         // it was last drawn at, so a squeezed size is let go of to be asked for again.
@@ -721,17 +721,24 @@ pub const SIDEBAR_LEAST: f32 = 250.0;
 /// The inspector: its height when first shown and the least a drag leaves it.
 pub const INSPECTOR_HEIGHT: f32 = 320.0;
 pub const INSPECTOR_LEAST: f32 = 180.0;
+/// What the inspector's Basics tab needs to be drawn whole, its message line included.
+const INSPECTOR_WHOLE: f32 = 223.0;
+/// The room kept for a sideways scroll bar, as the Mac's.
+pub const SIDEWAYS_BAR: f32 = 15.0;
 /// The least the cue list keeps beside the sidebar and above the inspector: one row and the
 /// sideways scroll bar under it, under the header.
 pub const LIST_LEAST_WIDTH: f32 = 200.0;
-pub const LIST_LEAST_HEIGHT: f32 = 71.0;
-/// The least height the shown list keeps above the inspector: a cart's one whole row of tiles,
-/// a cue list's [`LIST_LEAST_HEIGHT`].
-fn list_least(view: &View<'_>) -> f32 {
+pub const LIST_LEAST_HEIGHT: f32 = 56.0 + SIDEWAYS_BAR;
+/// The least height the shown list keeps above the inspector, where the two and what stands over
+/// them share `room`: a cue list's [`LIST_LEAST_HEIGHT`]; a cart's one whole row of tiles, though
+/// no more than leaves the inspector its Basics tab whole (the tiles shrink instead).
+fn list_least(view: &View<'_>, room: f32) -> f32 {
     let store = &view.doc.store;
     if store.list(view.win.list).is_some_and(|l| l.is_cart()) {
         let size = store.workspace().settings.cart_tile_size;
-        super::cart::least_height(size).max(LIST_LEAST_HEIGHT)
+        super::cart::least_height(size)
+            .min(room - ABOVE_LIST - INSPECTOR_WHOLE)
+            .max(LIST_LEAST_HEIGHT)
     } else {
         LIST_LEAST_HEIGHT
     }

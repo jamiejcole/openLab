@@ -6216,3 +6216,49 @@ fn at_the_least_window_a_cart_shows_a_whole_row_of_tiles() {
     let inspector = s.at(strings::GRID_TAB).top();
     assert!(first.height() < 160.0 && first.bottom() <= inspector);
 }
+
+/// At the least window a grid that scrolls sideways has its bar's room under the first row, as
+/// on the Mac, so the next row is seen to go on above it; and the inspector keeps what its
+/// Basics tab needs, down to the foot of Continue and of the notes.
+#[test]
+fn at_the_least_window_a_wide_cart_shows_its_next_row_and_basics_whole() {
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = workspace_at(MIN_SIZE);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart", |s| shown_is_cart(s));
+    let id = s.window().list;
+    s.edit(Command::SetCartGrid {
+        id,
+        grid: openlab_core::CartGrid {
+            rows: 15,
+            columns: 15,
+        },
+    });
+    for size in [openlab_core::RowSize::Small, openlab_core::RowSize::Medium] {
+        s.edit(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::CartTileSize { value: size },
+        });
+        s.settle();
+        resize(&mut s, MIN_SIZE);
+        let inspector = s.at(strings::GRID_TAB).top() - 4.0;
+        if size == openlab_core::RowSize::Small {
+            let next = tile(&s, 2, 1).top();
+            assert!(
+                inspector - next >= 15.0,
+                "the second row starts at {next}, the inspector at {inspector}"
+            );
+        }
+        // The footer is 36 points high, the inspector's message line above it 22.
+        let foot = MIN_SIZE.y - 36.0 - 22.0;
+        let mode = strings::continue_mode(openlab_core::ContinueMode::DoNotContinue);
+        let drawn = s.at(mode).bottom();
+        assert!(
+            drawn <= foot,
+            "{size:?}: Continue ends at {drawn} of {foot}"
+        );
+    }
+}
