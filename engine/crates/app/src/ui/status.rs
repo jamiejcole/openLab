@@ -143,6 +143,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) {
         vec2(width, Size::Regular.height()),
     );
     let chosen = Page::ALL.iter().position(|p| *p == view.win.status.page);
+    // The bar interrupts the box's line.
+    painter.rect_filled(tabs, 4, look.window);
     let clicked = ui
         .scope_builder(UiBuilder::new().max_rect(tabs), |ui| {
             controls::segments(ui, "status pages", &parts, chosen, Size::Regular, None)

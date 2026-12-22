@@ -282,6 +282,15 @@ impl<'a> Run<'a> {
             {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
+            "scroll" if value == "patch-editor-matrix" => {
+                // The caption over the row labels stays in place however far the boxes scroll.
+                let at = (self.s.drawn_words().into_iter())
+                    .find(|(w, ..)| w == openlab_app::strings::settings::ROUTING_CUE_OUTPUTS);
+                match at {
+                    Some((_, at, _)) => self.wheel(step, at + vec2(0.0, 30.0)),
+                    None => self.skip(step, "the routing is not shown"),
+                }
+            }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
             "set_media" => self.set_media(step, value.as_str().unwrap_or("")),
             "tile_menu" => {
@@ -345,9 +354,14 @@ impl<'a> Run<'a> {
         let Some(bar) = bar else {
             return self.skip(step, "the board fits its tab: no scroll bar");
         };
+        self.wheel(step, pos2(main.center().x, bar.center().y));
+    }
+
+    /// The wheel turned by the step's `dx` and `dy` with the pointer at `at`.
+    fn wheel(&mut self, step: &Value, at: egui::Pos2) {
         let dx = step["dx"].as_f64().unwrap_or(0.0) as f32;
         let dy = step["dy"].as_f64().unwrap_or(0.0) as f32;
-        self.s.h.hover_at(pos2(main.center().x, bar.center().y));
+        self.s.h.hover_at(at);
         // A mouse wheel's step, then its end: no trackpad bounce past the board's ends.
         for (delta, phase) in [
             (vec2(dx, dy), egui::TouchPhase::Move),

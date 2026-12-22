@@ -286,6 +286,13 @@ pub const ROUTING_NO_DEVICE: &str = "Pick a device to route this patch.";
 pub const ROUTING_NOT_CONNECTED: &str =
     "This device is not connected: the routing is kept and heard when it is back.";
 
+/// A device with more outputs than the clock device.
+pub fn routing_usable(usable: u32, has: u32) -> String {
+    format!(
+        "openLab uses the first {usable} of this device's {has} outputs (as many as the clock device has)."
+    )
+}
+
 /// Routing kept for device outputs the device does not have.
 pub fn routing_beyond(has: u32, shown: u32) -> String {
     format!(

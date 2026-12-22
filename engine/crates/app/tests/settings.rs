@@ -462,6 +462,62 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     assert_eq!(patches(&s)[1].outputs[2].name, "Sub");
 }
 
+/// Routing to device outputs past the device's two is kept with the show: the editor has their
+/// columns and says up to which, and Unmute All takes off a mute among them. The rows of a patch
+/// with more cue outputs than fit stay inside the matrix.
+#[test]
+fn routing_past_the_devices_outputs_is_shown_in_the_patch_editor() {
+    use openlab_core::PatchProperty;
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    let patch = s.store().workspace().patches[0].clone();
+    for property in [
+        PatchProperty::ChannelCount { value: 24 },
+        PatchProperty::Crosspoint {
+            output: 0,
+            device_output: 2,
+            value: Some(-3.0),
+        },
+        PatchProperty::DeviceOutputMute {
+            device_output: 5,
+            value: true,
+        },
+    ] {
+        s.edit(Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        });
+    }
+    s.click(&words::patch_edit_for(&patch.name));
+    s.settle();
+    s.click(words::TAB_ROUTING);
+    s.settle();
+    assert!(s.shows(&words::routing_beyond(2, 6)));
+    let name = words::crosspoint(0, 2);
+    let cell = s.h.get_by_label(&name);
+    assert_eq!(cell.accesskit_node().value().as_deref(), Some("-3.0"));
+    let foot = s.at(words::COPY_ROUTING).top();
+    let rows = s.h.output().shapes.iter().filter(
+        |c| matches!(&c.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "20" | "24")),
+    );
+    for row in rows {
+        assert!(row.clip_rect.bottom() < foot, "{:?}", row.clip_rect);
+    }
+    s.click(words::UNMUTE_ALL);
+    s.settle();
+    let now = s.store().workspace().patches[0].clone();
+    assert!(!now.device_output(5).mute);
+    s.click(words::TAB_DEVICE_OUTPUTS);
+    s.settle();
+    let drawn = s.drawn_words();
+    for d in [0, 2] {
+        let title = words::device_output_title(d);
+        assert!(drawn.iter().any(|(w, ..)| *w == title), "{title}");
+    }
+}
+
 #[test]
 fn the_patch_editor_meters_a_cue_output_only_while_sound_goes_through_it() {
     let mut s = Screen::workspace();

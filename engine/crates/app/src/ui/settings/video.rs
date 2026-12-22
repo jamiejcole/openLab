@@ -304,8 +304,7 @@ fn warning_line(ui: &mut Ui, cells: &[Rect], text: &str, colour: Color32) -> f32
     let h = super::text_height(ui, text, row.width(), font.clone());
     let rect = Rect::from_min_size(row.left_bottom() + vec2(0.0, 2.0), vec2(row.width(), h));
     let mut cell = super::part(ui, rect, ui.clip_rect());
-    controls::label(&mut cell, text, font, colour, Some(row.width()));
-    2.0 + h
+    2.0 + Form::new(&cell).words(&mut cell, 0.0, row.width(), text, font, colour)
 }
 
 /// A cell's words in the small font, one line cut at its end, whole in its tip.

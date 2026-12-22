@@ -220,6 +220,8 @@ fn contents(
         pos2(whole.center().x - widths / 2.0, whole.top() + TABS_TOP),
         vec2(widths, tab_h),
     );
+    // The bar interrupts the box's line.
+    painter.rect_filled(bar, 4, look.window);
     let mut bar_ui = settings::part(ui, bar, whole);
     let chosen = match tab {
         Tab::General => 0,
@@ -286,18 +288,7 @@ fn help(
     colour: Option<egui::Color32>,
 ) -> f32 {
     let colour = colour.unwrap_or(look.label_dim);
-    // AppKit sets a wrapping small label's lines 14 points apart, a point more than the font's
-    // own line (measured on the Mac's Preferences window).
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        controls::font(Size::Small),
-        colour,
-        width - 2.0 * controls::LABEL_INSET,
-    );
-    if let Some(section) = job.sections.first_mut() {
-        section.format.line_height = Some(Size::Small.line() + 1.0);
-    }
-    let galley = ui.painter().layout_job(job);
+    let galley = ui.painter().layout_job(help_job(text, width, colour));
     let rect = Rect::from_min_size(pos2(left, top), vec2(width, galley.size().y));
     let response = ui.interact(
         rect,
@@ -653,15 +644,23 @@ fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
 const LIST_HELP_GAP: f32 = 8.0;
 
 fn text_height(ui: &Ui, text: &str, width: f32) -> f32 {
-    ui.painter()
-        .layout(
-            text.to_owned(),
-            controls::font(Size::Small),
-            egui::Color32::WHITE,
-            width - 2.0 * controls::LABEL_INSET,
-        )
-        .size()
-        .y
+    let job = help_job(text, width, egui::Color32::WHITE);
+    ui.painter().layout_job(job).size().y
+}
+
+/// A help text `width` wide. AppKit sets a wrapping small label's lines 14 points apart, a point
+/// more than the font's own line (measured on the Mac's Preferences window).
+fn help_job(text: &str, width: f32, colour: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        controls::font(Size::Small),
+        colour,
+        width - 2.0 * controls::LABEL_INSET,
+    );
+    if let Some(section) = job.sections.first_mut() {
+        section.format.line_height = Some(Size::Small.line() + 1.0);
+    }
+    job
 }
 
 /// The output devices in a bordered list: each one's name over its outputs, and its buffer size

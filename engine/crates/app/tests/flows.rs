@@ -993,7 +993,7 @@ fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
 fn a_cue_on_its_way_out_shows_turning_dots() {
     use eframe::egui::Shape;
     let mut s = Screen::workspace();
-    let file = sounds(&mut s, &["tone.wav"], 20.0);
+    let file = sounds(&s, &["tone.wav"], 20.0);
     s.drop_files(&file);
     s.until("its length", |s| !s.store().durations.is_empty());
     s.key(NONE, Key::Space);
