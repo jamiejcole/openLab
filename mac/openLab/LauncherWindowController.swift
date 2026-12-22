@@ -152,10 +152,20 @@ private final class LauncherActionButton: NSButton {
         NSSize(width: NSView.noIntrinsicMetric, height: 44)
     }
 
+    /// `colour` at half strength: dimmed but still legible in light mode. Worked out as it is drawn:
+    /// `withAlphaComponent` alone fixes the colour of the appearance current when it is called, which
+    /// left white text on a light window.
+    private static func half(_ colour: NSColor) -> NSColor {
+        NSColor(name: nil) { look in
+            var dimmed = colour
+            look.performAsCurrentDrawingAppearance { dimmed = colour.withAlphaComponent(0.5) }
+            return dimmed
+        }
+    }
+
     private func refresh() {
-        // Half strength: dimmed but still legible in light mode.
-        let main: NSColor = isEnabled ? .labelColor : NSColor.labelColor.withAlphaComponent(0.5)
-        let sub: NSColor = isEnabled ? .secondaryLabelColor : NSColor.secondaryLabelColor.withAlphaComponent(0.5)
+        let main: NSColor = isEnabled ? .labelColor : Self.half(.labelColor)
+        let sub: NSColor = isEnabled ? .secondaryLabelColor : Self.half(.secondaryLabelColor)
         let text = NSMutableAttributedString(
             string: heading + "\n", attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: main])
         text.append(
@@ -166,7 +176,7 @@ private final class LauncherActionButton: NSButton {
         style.lineBreakMode = .byTruncatingTail
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
         attributedTitle = text
-        contentTintColor = isEnabled ? .secondaryLabelColor : NSColor.secondaryLabelColor.withAlphaComponent(0.5)
+        contentTintColor = isEnabled ? .secondaryLabelColor : Self.half(.secondaryLabelColor)
     }
 }
 
