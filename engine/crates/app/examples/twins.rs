@@ -70,7 +70,14 @@ impl<'a> Run<'a> {
             pictures: true,
             scale,
         };
-        let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = common::launch(dir.path());
+        if let Some(displays) = plan["displays"].as_str() {
+            launch
+                .arguments
+                .extend(["--virtual-displays".into(), displays.into()]);
+        }
+        let mut s = Screen::starting(launch, look, dir);
         let mut log = String::new();
         match plan["show"].as_str().unwrap_or("new") {
             "new" => {
@@ -1573,6 +1580,41 @@ impl Run<'_> {
     }
 }
 
+/// One of the scenario's media files, its kind by its extension, as the Mac's runner makes it: a
+/// tone, or a movie at 25 fps or a still made by the stage host built with test support.
+fn make_media(path: &Path, spec: &Value) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let seconds = spec
+        .as_f64()
+        .or_else(|| spec["seconds"].as_f64())
+        .unwrap_or(5.0);
+    let codec = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "mov" => "h264",
+        "mp4" => "hevc",
+        "png" => "png",
+        "jpg" | "jpeg" => "jpeg",
+        "tif" | "tiff" => "tiff",
+        _ => return wav(path, seconds),
+    };
+    let host = common::stage_host().expect("openlab-stage built beside the test engine");
+    let mut tool = std::process::Command::new(host);
+    let sound = spec["sound"].as_str().map(|s| format!("+{s}"));
+    tool.arg("--make-test-media")
+        .arg(format!("{codec}{}", sound.unwrap_or_default()))
+        .arg(path);
+    if matches!(codec, "h264" | "hevc") {
+        let frames = (seconds * 25.0).round().max(1.0);
+        tool.args([format!("{frames:.0}"), "25".into()]);
+    }
+    let made = tool.output().unwrap();
+    assert!(
+        made.status.success(),
+        "{}: {}",
+        path.display(),
+        String::from_utf8_lossy(&made.stderr)
+    );
+}
+
 /// Copies a show (a test show's name, or a file beside the scenario) with its folder into the
 /// screen's folder, writes the scenario's media into it, and hands it to the app to open.
 fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
@@ -1587,10 +1629,8 @@ fn open_copy(s: &mut Screen, show: &str, base: &Path, plan: &Value) -> PathBuf {
     let into = s.dir.path().join("show");
     copy_dir(&folder, &into);
     if let Some(media) = plan["media"].as_object() {
-        for (path, seconds) in media {
-            if path.ends_with(".wav") {
-                wav(&into.join(path), seconds.as_f64().unwrap_or(5.0));
-            }
+        for (path, spec) in media {
+            make_media(&into.join(path), spec);
         }
     }
     let file = into.join(name);
