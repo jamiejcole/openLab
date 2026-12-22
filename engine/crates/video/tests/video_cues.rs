@@ -2220,7 +2220,9 @@ fn reopened(c: &openlab_engine::control::Control) -> Vec<String> {
 /// short further in: its reader fails or its frames run out mid-play, it is opened again at
 /// most once and fails again there, and only its own cue breaks, with `decode_failed` and a notice, while another cue
 /// on the stage plays on. (b) A file that turns to noise after its probe fails at its open on
-/// the stage host, which is never tried again.
+/// the stage host, which is never tried again. (c) One that turns to noise once it is open ahead
+/// of its GO, before the media watch looks again, plays what was read of it and then breaks its
+/// cue.
 #[test]
 fn a_damaged_file_breaks_its_cue_with_no_loop_of_reopens() {
     let dir = tempfile::tempdir().unwrap();
@@ -2283,7 +2285,13 @@ fn a_damaged_file_breaks_its_cue_with_no_loop_of_reopens() {
     // (b) Damaged after its probe: the stage host's open fails, and nothing is tried again.
     let noise = dir.path().join("noise.mov");
     std::fs::copy(&fine, &noise).unwrap();
-    let mut s = video_show(vec![video_cue(3, Some(&noise))]);
+    // Not opened ahead: the stage host would have the file open before it is damaged.
+    let mut s = video_show_config(
+        workspace(vec![video_cue(3, Some(&noise))]),
+        &[],
+        |_| {},
+        |c| c.prime_cues = 0,
+    );
     assert_eq!(problems(&s, 3), vec![], "probed as playable");
     std::fs::write(&noise, vec![0x5a; 64 * 1024]).unwrap();
     s.take_outbound();
@@ -2305,6 +2313,34 @@ fn a_damaged_file_breaks_its_cue_with_no_loop_of_reopens() {
         "an open that fails is not tried again\n{}",
         seen(&s)
     );
+
+    // (c) Damaged once it is open ahead of its GO.
+    // Too large for its reader to have read it all by then.
+    let late = movie!(dir.path(), "late.mov", (250, 25), "prores");
+    let mut s = video_show(vec![video_cue(4, Some(&late))]);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "{}",
+        seen(&s)
+    );
+    std::fs::write(&late, vec![0x5a; 64 * 1024]).unwrap();
+    s.take_outbound();
+    let at = go(&mut s);
+    for step in 1..=36 {
+        run_to(&mut s, at + samples(0.25 * f64::from(step)));
+        shown(&mut s);
+        s.run(BLOCK);
+        if state(&s, 4) == CueState::Broken {
+            break;
+        }
+    }
+    expect_state(&s, 4, CueState::Broken, "damaged while open ahead");
+    assert_eq!(
+        s.control().engine().broken_reason(id(4)),
+        Some(openlab_core::BrokenReason::DecodeFailed)
+    );
+    assert!(notices(&mut s).iter().any(|c| c == "video_decode_failed"));
+    assert_eq!(s.stalls(), 0, "no wait gave up");
 }
 
 /// Flow: a Video cue plays; its decoder fails once mid-stream → the picture comes back at the
