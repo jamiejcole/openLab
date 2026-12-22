@@ -12,7 +12,7 @@ use openlab_core::{
     MidiPatchId, MscCommand, PITCH_BEND_MAX, msc_field_problem,
 };
 
-use super::{Chosen, caption, change, label_sized, pick, popup_width, short, typed};
+use super::{Chosen, Entry, caption, change, entry, label_sized, pick, popup_width, typed};
 use crate::cues::{self, Field};
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi as shared;
@@ -45,6 +45,8 @@ fn edit(view: &mut View<'_>, chosen: Chosen<'_>, edit: impl Fn(&mut MidiCue)) {
     });
 }
 
+/// The tab starts this much lower than the others.
+const TOP: f32 = 4.0;
 /// Between the column's lines; the patch line keeps its problem close under it.
 const SPACING: f32 = 10.0;
 const UNDER_TOP: f32 = 4.0;
@@ -58,7 +60,8 @@ const FIELD_NAME: f32 = 9.0;
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     shared::ask_devices(view);
     ui.spacing_mut().item_spacing.y = SPACING;
-    ui.spacing_mut().interact_size.y = Size::Small.field_height();
+    ui.spacing_mut().interact_size.y = Size::Small.height();
+    ui.add_space(TOP);
     let top = patch(ui, view, chosen);
     ui.add_space(UNDER_TOP - SPACING);
     if !chosen.many()
@@ -246,7 +249,7 @@ fn number(
     value: fn(&MidiCue) -> u32,
     write: fn(&mut MidiCue, u32),
 ) {
-    typed(
+    entry(
         ui,
         view,
         chosen,
@@ -263,14 +266,8 @@ fn number(
                 }
             }))
         },
-        move |text| centred(text, width),
+        Entry::new(width).small().centred(),
     );
-}
-
-fn centred(text: &mut String, width: f32) -> TextEdit<'_> {
-    short(text)
-        .desired_width(width)
-        .align(egui::Align2::CENTER_CENTER)
 }
 
 /// A voice message's number with its name small under it.
@@ -400,14 +397,14 @@ fn fade(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, command: MidiComma
         let fading = chosen.iter().all(|c| message(c).is_some_and(|m| m.fade));
         ui.add_enabled_ui(fading, |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
-            typed(
+            entry(
                 ui,
                 view,
                 chosen,
                 strings::MIDI_FADE_TIME,
                 |cue| Field::Duration.text(store, cue),
                 |store, cue, text| Field::Duration.command(store, cue, text),
-                |text| centred(text, 80.0),
+                Entry::new(80.0).small().centred(),
             );
             caption(ui, strings::MIDI_FADE_TO);
             let (top, why): (u32, &'static str) = if command == MidiCommand::PitchBend {
@@ -506,7 +503,7 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, top: f32) {
             if name != strings::MIDI_Q_NUMBER {
                 caption(ui, name);
             }
-            typed(
+            entry(
                 ui,
                 view,
                 chosen,
@@ -526,7 +523,7 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, top: f32) {
                         }
                     }))
                 },
-                |text| short(text).desired_width(MSC_FIELD),
+                Entry::new(MSC_FIELD).small(),
             );
         }
     });

@@ -328,10 +328,10 @@ impl Board<'_> {
     }
 
     /// A bar just right of an output's fader, from the floor to full scale, drawn while the cue
-    /// sends sound (and while that falls away).
+    /// has a level for the output: its track, and the level in it.
     fn meter(&self, ui: &mut Ui, look: &Look, output: u32, track: Rect, db: Option<f32>) {
-        let db = db.filter(|d| d.is_finite()).unwrap_or(METER_FLOOR_DB);
-        let part = meter_fill(db);
+        let db = db.filter(|d| d.is_finite());
+        let part = db.map_or(0.0, meter_fill);
         let response = ui.interact(
             track,
             self.id.with(("meter", output)),
@@ -346,9 +346,7 @@ impl Board<'_> {
             info.value = Some(f64::from(part));
             info
         });
-        if part <= 0.0 {
-            return;
-        }
+        let Some(db) = db else { return };
         let painter = ui.painter_at(track);
         painter.rect_filled(track, 0, quaternary(look));
         let mut bar = track;

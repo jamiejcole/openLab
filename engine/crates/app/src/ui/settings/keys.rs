@@ -217,9 +217,12 @@ fn row(
     let Some((_, why)) = refusal.filter(|(of, _)| *of == key) else {
         return height.max(field_h);
     };
-    let galley = ui
-        .painter()
-        .layout(why.clone(), controls::font(Size::Small), look.red, room);
+    let galley = ui.painter().layout(
+        why.clone(),
+        controls::font(Size::Small),
+        look.red,
+        room + 4.0,
+    );
     let size = vec2(room, galley.size().y);
     form.y += height + REASON_GAP;
     let mut cell = form.cell(ui, bx, size.x, size.y);
@@ -259,7 +262,9 @@ pub fn record(
     }
     let mut cues = workspace.cues();
     if let Some(cue) = cues.find(|cue| cue.triggers.active_hotkey() == Some(&pressed)) {
-        return Err(words::key_of_cue(&crate::cues::title(store, cue)));
+        return Err(words::key_of_cue(&crate::ui::warnings::cue_title(
+            store, cue,
+        )));
     }
     let setting = WorkspaceSetting::Hotkey {
         key,

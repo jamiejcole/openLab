@@ -328,37 +328,67 @@ fn fall(db: &mut [f32], seconds: f32) {
     }
 }
 
-/// What a meter held when it was last drawn, and when.
+/// How long a cue that sends no sound still shows its empty meters, in seconds.
+const METER_IDLE: f32 = 2.0;
+
+/// What a meter held when it was last drawn, and when: a level for each output the cue has sent
+/// of late, silent ones too, and how long all of them have been silent.
 #[derive(Clone, Default)]
 struct Held {
     db: Vec<f32>,
+    silent: f32,
     count: u64,
     time: f64,
 }
 
+impl Held {
+    /// Lets `seconds` go by: the levels fall, and outputs long silent are forgotten.
+    fn run(&mut self, seconds: f32) {
+        fall(&mut self.db, seconds);
+        if self.db.iter().any(|db| *db > matrix::METER_FLOOR_DB) {
+            self.silent = 0.0;
+        } else {
+            self.silent += seconds;
+            if self.silent > METER_IDLE {
+                self.db.clear();
+            }
+        }
+    }
+
+    /// Takes a cue's peaks, at most one for each of the board's `outputs`.
+    fn take(&mut self, peaks: &[f32], outputs: usize) {
+        let sent = peaks.len().min(outputs);
+        if sent > self.db.len() {
+            self.db.resize(sent, matrix::METER_FLOOR_DB);
+        }
+        for (db, peak) in self.db.iter_mut().zip(peaks) {
+            if peak.is_finite() && *peak > 0.0 {
+                *db = db.max(20.0 * peak.log10());
+                self.silent = 0.0;
+            }
+        }
+    }
+}
+
 /// The level each output's meter shows for the chosen cues: a peak the engine sent holds, then
 /// falls on the app's own clock, so a stopped cue (which the engine stops reporting) runs down.
+/// An output the cue sends nothing for has none; one it sends silence for is at the floor.
 fn held_meters(ui: &Ui, store: &Store, chosen: Chosen<'_>, outputs: u32) -> Vec<f32> {
-    let floor = matrix::METER_FLOOR_DB;
     let ids: Vec<_> = chosen.iter().map(|c| c.id).collect();
     let id = egui::Id::unique(("cue meter", ids.clone()));
     let now = ui.input(|i| i.time);
     let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    held.db.resize(outputs as usize, floor);
-    fall(&mut held.db, (now - held.time).max(0.0) as f32);
+    held.run((now - held.time).max(0.0) as f32);
+    held.db.truncate(outputs as usize);
     let meters = &store.meters;
     if meters.count != held.count {
         for m in meters.cues.iter().filter(|m| ids.contains(&m.cue)) {
-            for (db, peak) in held.db.iter_mut().zip(&m.peaks) {
-                if peak.is_finite() && *peak > 0.0 {
-                    *db = db.max(20.0 * peak.log10());
-                }
-            }
+            held.take(&m.peaks, outputs as usize);
         }
         held.count = meters.count;
     }
     held.time = now;
-    if held.db.iter().any(|db| *db > floor) {
+    if !held.db.is_empty() {
         ui.ctx().request_repaint();
     }
     let shown = held.db.clone();
@@ -716,5 +746,20 @@ mod tests {
         }
         assert!((db[0] - -30.0).abs() < 1e-3, "{db:?}");
         assert_eq!(db[1], matrix::METER_FLOOR_DB);
+    }
+
+    #[test]
+    fn a_silent_output_keeps_its_meter_until_the_cue_has_been_quiet_a_while() {
+        let mut held = Held::default();
+        held.take(&[1.0, 0.0, 1.0], 2);
+        assert_eq!(held.db, vec![0.0, matrix::METER_FLOOR_DB]);
+        held.run(4.0);
+        assert_eq!(held.db, vec![matrix::METER_FLOOR_DB; 2]);
+        // Silence still sent does not bring it back once the cue has been quiet too long.
+        held.take(&[0.0, 0.0], 2);
+        held.run(1.0);
+        assert_eq!(held.db.len(), 2);
+        held.run(1.5);
+        assert!(held.db.is_empty(), "{:?}", held.db);
     }
 }

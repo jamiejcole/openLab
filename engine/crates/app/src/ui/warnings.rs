@@ -666,11 +666,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         // AppKit's line for 13-point text is a point taller than egui's.
         vec2(right - left, Size::Regular.line() + 1.0),
     );
-    painter.galley(
-        summary_rect.min,
-        galley,
-        look.label,
-    );
+    painter.galley(summary_rect.min, galley, look.label);
     ui.interact(
         summary_rect,
         ui.scope_id().with("warnings summary"),
