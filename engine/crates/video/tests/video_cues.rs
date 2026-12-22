@@ -4763,6 +4763,7 @@ fn a_movies_sound_tracks_are_probed_with_their_format() {
             path: two.clone(),
             track,
             fit: None,
+            kept: openlab_audio::KeptFile::default(),
         });
         let all = openlab_audio::preload(media).unwrap();
         let channels = usize::from(all.info().channels);
@@ -4788,6 +4789,7 @@ fn a_movies_sound_tracks_are_probed_with_their_format() {
                 real: 96_000,
                 frames,
             }),
+            kept: openlab_audio::KeptFile::default(),
         });
         openlab_audio::preload(media).unwrap()
     };
@@ -9075,6 +9077,7 @@ fn mutated_movies_with_sound_give_the_audio_probe_an_answer() {
                             path: file.clone(),
                             track: n as u32,
                             fit: None,
+                            kept: openlab_audio::KeptFile::default(),
                         });
                         let _ = openlab_audio::preload(media);
                     }

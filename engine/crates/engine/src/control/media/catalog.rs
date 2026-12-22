@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use openlab_audio::{Fit, Media, MediaError, MovieSound, MovieTrack, Preloaded, Probed};
+use openlab_audio::{Fit, KeptFile, Media, MediaError, MovieSound, MovieTrack, Preloaded, Probed};
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Cue, CueId, CueIndex, CueKind, Footprint, IndexChange, MediaRef, MediaStatus, Workspace,
@@ -1243,6 +1243,7 @@ impl MediaCatalog {
             path: found.ready.path.clone(),
             track: number,
             fit: Some(found.fit),
+            kept: KeptFile::default(),
         });
         Some((Arc::clone(&found.ready), media))
     }
