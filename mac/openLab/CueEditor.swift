@@ -159,6 +159,29 @@ final class CueEditor {
         return !isLocked()
     }
 
+    /// `begin` for an edit of the list shown, whose places and selected cues are that list's: the list, or nil
+    /// too when another one came up while what was typed was being saved (a Delete would take the cues
+    /// selected there).
+    func beginInList() async -> ModelID? {
+        let list = cueList?.listID
+        guard await begin(), let list else { return nil }
+        guard cueList?.listID == list else {
+            NSSound.beep()
+            return nil
+        }
+        return list
+    }
+
+    /// Selects `cues` as a click would, once the engine has answered an edit asked for in `list`: only while
+    /// that list is still the one shown. In another list the selection, and the playhead with it, are not
+    /// this edit's to move: the next GO would start the wrong cue. Every selection made after an answer goes
+    /// through here; `cues` is read only then, as it is read from the list shown.
+    func selectAnswered(in list: ModelID?, _ cues: () -> [ModelID]) {
+        guard let cueList, let list, cueList.listID == list else { return }
+        let ids = cues()
+        if !ids.isEmpty { cueList.selectAsUser(ids) }
+    }
+
     /// `cues` (nil: the selection) that are still in the list.
     func selectedNodes(of cues: [ModelID]? = nil) -> [CueNode] {
         (cues ?? cueList?.selectedIDs() ?? []).compactMap { cueList?.node($0) }
@@ -179,7 +202,7 @@ final class CueEditor {
     )
         async -> ModelID?
     {
-        guard await begin(), let list = cueList?.listID else { return nil }
+        guard let list = await beginInList() else { return nil }
         // A cart holds no Group cue (QLab 5, manual p. 136); the engine refuses one too.
         let cart = cueList?.showsCart == true
         if cart, kind == .group {
@@ -230,13 +253,13 @@ final class CueEditor {
         }
         let all = Command.transaction(setup + [command]) ?? command
         guard report(await store.send(command: all)) else { return nil }
-        cueList?.selectAsUser([id])
+        selectAnswered(in: list) { [id] }
         return id
     }
 
     /// Deletes `cues` (nil: the selection). The selection moves on only if it was on them.
     func deleteSelection(of cues: [ModelID]? = nil) async {
-        guard await begin() else { return }
+        guard let list = await beginInList() else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         guard !nodes.isEmpty else { return }
         // The cue that takes the selection: the one after the last deleted, else the one before the first.
@@ -254,15 +277,16 @@ final class CueEditor {
         cueList?.successorOnDelete = selectionGoes ? successor : nil
         defer { cueList?.successorOnDelete = nil }
         guard report(await store.send(command: command)) else { return }
-        if selectionGoes, let successor, cueList?.node(successor) != nil, cueList?.selectedIDs().isEmpty == true {
-            cueList?.selectAsUser([successor])
+        guard selectionGoes, let successor else { return }
+        selectAnswered(in: list) {
+            cueList?.node(successor) != nil && cueList?.selectedIDs().isEmpty == true ? [successor] : []
         }
     }
 
     func renumberSelection(
         of cues: [ModelID]? = nil, start: Double, increment: Double, prefix: String = "", suffix: String = ""
     ) async {
-        guard await begin() else { return }
+        guard await beginInList() != nil else { return }
         let ids = selectedNodes(of: cues).map(\.id)
         guard !ids.isEmpty else { return }
         guard start.isFinite, increment.isFinite, start >= 0, increment > 0 else {
@@ -277,7 +301,7 @@ final class CueEditor {
     /// Moves the selected cues one place up (`by` -1) or down (+1) among their siblings. A cue
     /// already at the end of its group stays; the others of the selection still move.
     func moveSelection(by step: Int, of cues: [ModelID]? = nil) async {
-        guard await begin() else { return }
+        guard await beginInList() != nil else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         var commands: [Command] = []
         let ordered = step < 0 ? nodes : nodes.reversed()
@@ -307,7 +331,7 @@ final class CueEditor {
     /// they have), as one undo step. Only the cues' places in the list change: a child that is playing keeps
     /// playing.
     func shuffleChildren(of group: ModelID) async {
-        guard await begin(), let node = cueList?.node(group), node.isGroup else { return }
+        guard await beginInList() != nil, let node = cueList?.node(group), node.isGroup else { return }
         let ids = node.children.map(\.id)
         guard ids.count > 1 else { return }
         var order = shuffler(ids)
@@ -327,7 +351,7 @@ final class CueEditor {
 
     /// A drop in the outline (already validated): `ids` go before child `index` of `parent`.
     func move(_ ids: [ModelID], to parent: ModelID?, at index: Int) async {
-        guard await begin(), let list = cueList?.listID else { return }
+        guard let list = await beginInList() else { return }
         let parentNode = parent.flatMap { cueList?.node($0) }
         if parent != nil && parentNode == nil { return }
         let dragged = Self.topLevel(ids.compactMap { cueList?.node($0) })
@@ -489,18 +513,14 @@ final class CueEditor {
         _ = report(await store.undo())
     }
 
-    func redo() async {
-        guard await begin() else { return }
-        let before = cueList?.nodeIDs ?? []
-        if report(await store.redo()) { selectBroughtBack(since: before) }
-    }
-
     /// Cues a redo brought back (a redone add) are selected, so the list and the inspector agree on what
     /// the operator is looking at.
-    private func selectBroughtBack(since before: Set<ModelID>) {
-        guard let cueList else { return }
-        let added = cueList.nodeIDs.subtracting(before)
-        if !added.isEmpty { cueList.selectAsUser(Array(added)) }
+    func redo() async {
+        guard await begin() else { return }
+        let list = cueList?.listID
+        let before = cueList?.nodeIDs ?? []
+        guard report(await store.redo()) else { return }
+        selectAnswered(in: list) { Array((cueList?.nodeIDs ?? []).subtracting(before)) }
     }
 
     var canUndo: Bool { !isLocked() && store.document?.canUndo == true }

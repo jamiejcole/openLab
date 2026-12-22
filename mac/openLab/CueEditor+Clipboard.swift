@@ -88,7 +88,7 @@ extension CueEditor {
         // The inspector commit below can take a while and the list can change meanwhile: remember the cue
         // the drop landed before and find its place again afterwards.
         let anchor = children(of: parent).dropFirst(max(0, index)).first?.id
-        guard await begin(), let list = cueList?.listID else { return [] }
+        guard let list = await beginInList() else { return [] }
         let siblings = children(of: parent)
         if let parent, cueList?.node(parent) == nil { return [] }
         let index = anchor.flatMap { a in siblings.firstIndex { $0.id == a } } ?? siblings.count
@@ -120,7 +120,7 @@ extension CueEditor {
         guard let command = Command.transaction(commands), report(await store.send(command: command)) else {
             return []
         }
-        cueList?.selectAsUser(ids)
+        selectAnswered(in: list) { ids }
         // Say what a mixed drop left out, so the operator does not think a file was lost.
         if skipped > 0 {
             notify(String(format: loc(skipped == 1 ? "edit.drop.skipped.one" : "edit.drop.skipped"), skipped))
@@ -151,7 +151,7 @@ extension CueEditor {
     /// Puts `cues` (nil: the selection), with their children, on the pasteboard.
     @discardableResult
     func copySelection(of cues: [ModelID]? = nil) async -> Bool {
-        guard await begin() else { return false }
+        guard await beginInList() != nil else { return false }
         return writePasteboard(Self.topLevel(selectedNodes(of: cues)))
     }
 
@@ -185,7 +185,7 @@ extension CueEditor {
 
     /// Copy, then delete (a running cue stops, as for Delete).
     func cutSelection(of cues: [ModelID]? = nil) async {
-        guard await begin() else { return }
+        guard await beginInList() != nil else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         guard writePasteboard(nodes) else { return }
         await deleteSelection(of: cues)
@@ -194,7 +194,7 @@ extension CueEditor {
     /// Pastes after `cues` (nil: the selection; see `insertion`) as one undo step, with fresh ids and
     /// automatic numbers.
     func paste(after cues: [ModelID]? = nil) async {
-        guard await begin(), let list = cueList?.listID else { return }
+        guard let list = await beginInList() else { return }
         guard let text = pasteboard.string(forType: Self.pasteType), var clipboard = Self.decodeClipboard(text) else {
             return NSSound.beep()
         }
@@ -215,8 +215,9 @@ extension CueEditor {
         else { return }
         // The engine made the ids; the cues it added are the ones now at the place pasted to (its
         // `model_changed` arrives before the result).
-        let pasted = children(of: place.parent).dropFirst(place.index).prefix(clipboard.count).map(\.id)
-        if !pasted.isEmpty { cueList?.selectAsUser(Array(pasted)) }
+        selectAnswered(in: list) {
+            children(of: place.parent).dropFirst(place.index).prefix(clipboard.count).map(\.id)
+        }
     }
 
     /// Copied cues as a paste into a cart lays them out: the first on `tile` when one is chosen, the others
@@ -265,7 +266,7 @@ extension CueEditor {
 
     /// Clears the number of every selected cue (QLab: Tools > Delete Numbers of Selected Cues, Cmd-D).
     func deleteNumbers(of cues: [ModelID]? = nil) async {
-        guard await begin() else { return }
+        guard await beginInList() != nil else { return }
         let ids = selectedNodes(of: cues).filter { $0.cue.number != nil }.map(\.id)
         guard !ids.isEmpty else { return }
         _ = report(await store.send(command: .clearNumbers(ids)))
