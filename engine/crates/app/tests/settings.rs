@@ -1992,6 +1992,28 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
     assert!(!s.shows(words::QLAB_NOTES_DONE));
 }
 
+/// The import sheet's pop-ups leave the row's own ground between one row's and the next's, as the
+/// Mac's small ones do.
+#[test]
+fn the_qlab_choices_pop_ups_stand_apart_from_row_to_row() {
+    let mut s = Screen::new();
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qlab-synthetic/outputs-and-notes.qlab5");
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    let all: Vec<_> = (s.h.query_all_by_role(Role::ComboBox))
+        .map(|n| n.rect())
+        .collect();
+    let [patch, display] = all.as_slice() else {
+        panic!("the patch, the display: {all:?}");
+    };
+    assert!(
+        display.top() - patch.bottom() >= 5.0,
+        "{patch:?} over {display:?}"
+    );
+}
+
 /// The open workspace's first audio patch on this computer: what plays it, and why not.
 fn first_patch(s: &mut Screen) -> PatchMappingEntry {
     let key = s.window().key;

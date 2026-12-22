@@ -808,8 +808,21 @@ pub fn popup<R>(
     pulls_down: bool,
     menu: impl FnOnce(&mut Ui) -> R,
 ) -> (Response, Option<R>) {
+    popup_titled(ui, chosen, width, (size, size), pulls_down, menu)
+}
+
+/// As [`popup`], its words in the font of the second size: a small pop-up in a table keeps the
+/// rows' font.
+pub fn popup_titled<R>(
+    ui: &mut Ui,
+    chosen: &str,
+    width: Option<f32>,
+    (size, title): (Size, Size),
+    pulls_down: bool,
+    menu: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<R>) {
     let (left, right) = size.popup_insets();
-    let want = width.unwrap_or_else(|| text_width(ui, chosen, size).ceil() + left + right);
+    let want = width.unwrap_or_else(|| text_width(ui, chosen, title).ceil() + left + right);
     let (rect, response) = ui.allocate_exact_size(vec2(want, size.height()), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| {
@@ -828,7 +841,7 @@ pub fn popup<R>(
         }
         let colour = ink(&look, state != State::Disabled);
         let text_room = (rect.width() - left - right + 8.0).max(0.0);
-        let galley = truncated(ui, chosen, size, text_room, colour);
+        let galley = truncated(ui, chosen, title, text_room, colour);
         painter.galley(
             pos2(rect.left() + left, rect.center().y - galley.size().y / 2.0).round(),
             galley,

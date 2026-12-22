@@ -355,6 +355,8 @@ impl App {
 /// The sheet's height, the table's row, and its buttons' least width.
 const HEIGHT: f32 = 460.0;
 const ROW: f32 = 26.0;
+/// A row's pop-up: small, so that the row shows above and under it, in the row's own font.
+const POPUP: (Size, Size) = (Size::Small, Size::Regular);
 const BUTTON: f32 = 80.0;
 
 /// The choices as the macOS app's sheet, in two pages: first what becomes of each cue openLab
@@ -616,11 +618,11 @@ fn cues_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
             cell(ui, row, reason, words::qlab_reason(cue.reason), look.label);
             let mut picked = None;
             in_cell(ui, row, action, |ui| {
-                controls::popup(
+                controls::popup_titled(
                     ui,
                     words::qlab_action(*choice),
                     Some(action.1 - action.0),
-                    Size::Regular,
+                    POPUP,
                     false,
                     |ui| {
                         for value in [QlabCueAction::Delete, QlabCueAction::Placeholder] {
@@ -672,26 +674,19 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
                     PatchChoice::SystemOutput => words::QLAB_SYSTEM_OUTPUT,
                     PatchChoice::Device(name) => name.as_str(),
                 };
-                controls::popup(
-                    ui,
-                    shown,
-                    Some(device.1 - device.0),
-                    Size::Regular,
-                    false,
-                    |ui| {
-                        if ui.button(words::QLAB_NOT_MAPPED).clicked() {
-                            picked = Some(PatchChoice::NotMapped);
+                controls::popup_titled(ui, shown, Some(device.1 - device.0), POPUP, false, |ui| {
+                    if ui.button(words::QLAB_NOT_MAPPED).clicked() {
+                        picked = Some(PatchChoice::NotMapped);
+                    }
+                    if ui.button(words::QLAB_SYSTEM_OUTPUT).clicked() {
+                        picked = Some(PatchChoice::SystemOutput);
+                    }
+                    for d in devices.iter() {
+                        if ui.button(&d.name).clicked() {
+                            picked = Some(PatchChoice::Device(d.name.clone()));
                         }
-                        if ui.button(words::QLAB_SYSTEM_OUTPUT).clicked() {
-                            picked = Some(PatchChoice::SystemOutput);
-                        }
-                        for d in devices.iter() {
-                            if ui.button(&d.name).clicked() {
-                                picked = Some(PatchChoice::Device(d.name.clone()));
-                            }
-                        }
-                    },
-                );
+                    }
+                });
             });
             if let Some(value) = picked {
                 *chosen = value;
@@ -719,23 +714,16 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
                     .as_ref()
                     .and_then(|id| displays.iter().find(|d| d.id == *id))
                     .map_or(words::QLAB_NOT_MAPPED, |d| d.name.as_str());
-                controls::popup(
-                    ui,
-                    shown,
-                    Some(device.1 - device.0),
-                    Size::Regular,
-                    false,
-                    |ui| {
-                        if ui.button(words::QLAB_NOT_MAPPED).clicked() {
-                            picked = Some(None);
+                controls::popup_titled(ui, shown, Some(device.1 - device.0), POPUP, false, |ui| {
+                    if ui.button(words::QLAB_NOT_MAPPED).clicked() {
+                        picked = Some(None);
+                    }
+                    for d in displays.iter() {
+                        if ui.button(&d.name).clicked() {
+                            picked = Some(Some(d.id.clone()));
                         }
-                        for d in displays.iter() {
-                            if ui.button(&d.name).clicked() {
-                                picked = Some(Some(d.id.clone()));
-                            }
-                        }
-                    },
-                );
+                    }
+                });
             });
             if let Some(value) = picked {
                 *chosen = value;
