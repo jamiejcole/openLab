@@ -827,6 +827,42 @@ fn a_video_cue_with_sound_shows_its_waveform() {
     s.until("the sound's waveform", |s| wave_columns(s, wave) > 200);
 }
 
+/// Two Video cues' I/O tab: the picture and sound formats they share are said, those that differ
+/// are mixed.
+#[test]
+fn several_video_cues_say_the_formats_they_share() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movies = [("a.mov", 50), ("b.mov", 25)].map(|(name, fps)| {
+        let movie = s.dir.path().join(name);
+        common::make_movie(&host, &movie, "h264+pcm:2:48000", 2 * fps, fps).map(|_| movie)
+    });
+    let [Ok(first), Ok(second)] = movies else {
+        return common::skip(&format!("no test movies here: {movies:?}"));
+    };
+    s.drop_files(&[first, second]);
+    s.until("both files read", |s| {
+        let read = &s.store().durations;
+        read.len() == 2 && read.values().all(|d| d.picture.is_some())
+    });
+    select(&mut s, &[0, 1]);
+    press(&mut s, Role::Tab, "I/O");
+    let beside = |s: &Screen, title: &str| {
+        let words = s.drawn_words();
+        let at = words.iter().find(|(w, ..)| w == title).map(|w| w.1);
+        let at = at.unwrap_or_else(|| panic!("no {title} in {words:?}"));
+        let on_row = |p: egui::Pos2| (p.y - at.y).abs() < 6.0 && p.x > at.x;
+        let mut row = words.iter().filter(|(w, p, _)| w != title && on_row(*p));
+        row.next().map(|(w, ..)| w.clone())
+    };
+    let sound = beside(&s, strings::SOUND_FORMAT);
+    assert_eq!(sound.as_deref(), Some("PCM, 2 channels, 48 kHz"));
+    let picture = beside(&s, strings::VIDEO_FORMAT);
+    assert_eq!(picture.as_deref(), Some(strings::MIXED));
+}
+
 #[test]
 fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() {
     let mut s = Screen::workspace();
@@ -1009,42 +1045,6 @@ fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     assert_eq!(field(&s, "Angle about Z"), "0");
 }
 
-#[test]
-fn the_geometry_preview_draws_a_text_cues_words_and_names_a_picture_not_read() {
-    let mut s = Screen::workspace();
-    with_cue(&mut s, "Text", "Geometry");
-    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
-    let words = match &cue(&s).kind {
-        CueKind::Text { style, .. } => style.text.clone(),
-        _ => panic!("a Text cue"),
-    };
-    // The words themselves fill the stage, not a label naming the cue.
-    let big = s
-        .drawn_words()
-        .into_iter()
-        .find(|(t, at, h)| *t == words && stage.contains(*at) && *h > stage.height() / 4.0);
-    assert!(big.is_some(), "{:?}", s.drawn_words());
-
-    // A Video cue with no file yet: the stage's own shape, named, as the Mac draws it.
-    with_cue(&mut s, "Video", "Geometry");
-    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
-    let name = openlab_app::cues::label(s.store(), cue(&s)).into_owned();
-    let named = s
-        .drawn_words()
-        .into_iter()
-        .any(|(t, at, _)| t == name && stage.contains(at));
-    assert!(named, "{name:?} {:?}", s.drawn_words());
-}
-
-#[test]
-fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
-    let mut s = Screen::workspace();
-    with_cue(&mut s, "Text", strings::TEXT_TAB);
-    let at = widget(&s, Role::TextInput, "Text cue's text").center();
-    s.click_at(at, PLAIN);
-    s.key(CONTROL, Key::A);
-    s.type_text("Act One");
-    // Leaving the text sends it: the font button opens the font's name and size.
 /// Presses at `from` and moves by `by` in two steps, the button still down.
 fn hold(s: &mut Screen, from: egui::Pos2, by: egui::Vec2) {
     s.h.event(egui::Event::PointerMoved(from));
@@ -1103,6 +1103,42 @@ fn geometry_numbers_and_the_picture_are_dragged_live() {
     assert_eq!(picture(&s).translation.x, moved);
 }
 
+#[test]
+fn the_geometry_preview_draws_a_text_cues_words_and_names_a_picture_not_read() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let words = match &cue(&s).kind {
+        CueKind::Text { style, .. } => style.text.clone(),
+        _ => panic!("a Text cue"),
+    };
+    // The words themselves fill the stage, not a label naming the cue.
+    let big = s
+        .drawn_words()
+        .into_iter()
+        .find(|(t, at, h)| *t == words && stage.contains(*at) && *h > stage.height() / 4.0);
+    assert!(big.is_some(), "{:?}", s.drawn_words());
+
+    // A Video cue with no file yet: the stage's own shape, named, as the Mac draws it.
+    with_cue(&mut s, "Video", "Geometry");
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let name = openlab_app::cues::label(s.store(), cue(&s)).into_owned();
+    let named = s
+        .drawn_words()
+        .into_iter()
+        .any(|(t, at, _)| t == name && stage.contains(at));
+    assert!(named, "{name:?} {:?}", s.drawn_words());
+}
+
+#[test]
+fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    let at = widget(&s, Role::TextInput, "Text cue's text").center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("Act One");
+    // Leaving the text sends it: the font button opens the font's name and size.
     press(&mut s, Role::Button, strings::FONT_BUTTON);
     let size = widget(&s, Role::TextInput, strings::FONT_SIZE).center();
     s.click_at(size, PLAIN);
@@ -1290,6 +1326,9 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     let now = values(&s);
     assert!(now.fade_opacity && !now.fade_translation);
     assert_eq!(now.opacity, 0.4);
+    let from = widget(&s, Role::TextInput, "Opacity, percent").center();
+    s.drag(from, from + egui::vec2(0.0, 10.0));
+    assert_eq!(values(&s).opacity, 0.3);
     // A single-axis turn takes more than a whole turn.
     choose(&mut s, "How the rotation turns the picture", "Turn about Z");
     fill(&mut s, "Degrees to turn about the axis", "720");
@@ -1326,9 +1365,6 @@ fn a_fades_name_and_tabs_follow_what_it_is_aimed_at() {
         assert!(has(&s, tab), "{tab}");
     }
 }
-    let from = widget(&s, Role::TextInput, "Opacity, percent").center();
-    s.drag(from, from + egui::vec2(0.0, 10.0));
-    assert_eq!(values(&s).opacity, 0.3);
 
 #[test]
 fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_step() {
@@ -2551,5 +2587,48 @@ fn the_inspector_pops_out_to_a_window_of_its_own_and_back() {
         s.h.query_all_by_role_and_label(Role::TextInput, "Pre-Wait")
             .count(),
         1
+    );
+}
+
+/// The I/O tab's stage pop-up, as the Mac's: under the stages it opens the Video settings, and
+/// adds a stage that the cue is put on, one undo step.
+#[test]
+fn the_stage_pop_up_adds_a_stage_and_opens_the_video_settings() {
+    let mut s = Screen::workspace_with_display();
+    with_cue(&mut s, "Video", "I/O");
+    let stages = s.store().workspace().stages.len();
+    let stage = |s: &Screen| match &cue(s).kind {
+        CueKind::Video { stage, .. } => *stage,
+        _ => panic!("a Video cue"),
+    };
+    let before = stage(&s);
+    let open = |s: &mut Screen| {
+        let at = widget(s, Role::ComboBox, strings::STAGE);
+        s.click_at(at.center(), PLAIN);
+        s.settle();
+    };
+    open(&mut s);
+    assert!(s.shows(strings::STAGES_HEADING));
+    let sub = s.at(strings::STAGE_ADDED_FOR_CUE).center();
+    s.h.hover_at(sub);
+    s.until("the submenu", |s| {
+        s.shows(strings::settings::ADD_EMPTY_STAGE)
+    });
+    s.click(strings::settings::ADD_EMPTY_STAGE);
+    s.settle();
+    assert_eq!(s.store().workspace().stages.len(), stages + 1);
+    let added = s.store().workspace().stages.last().map(|s| s.id);
+    assert_eq!(stage(&s), added);
+    undo(&mut s);
+    assert_eq!(s.store().workspace().stages.len(), stages);
+    assert_eq!(stage(&s), before);
+
+    open(&mut s);
+    s.click(strings::STAGE_SETTINGS);
+    s.settle();
+    assert!(s.window().settings_open);
+    assert_eq!(
+        s.window().settings_page,
+        openlab_app::ui::settings::Page::Video
     );
 }

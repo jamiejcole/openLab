@@ -444,14 +444,16 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         };
         let words = if mixed { strings::MIXED } else { &whole };
         several_box(ui, ui.available_width(), words, !mixed, &look);
-    } else if mixed || path.is_empty() {
-        let words = if mixed {
-            strings::MIXED
-        } else {
-            strings::NO_FILE_YET
+    } else if mixed {
+        let words = ctl::PathItem {
+            icon: ctl::PathIcon::None,
+            title: strings::MIXED.to_owned(),
         };
         let height = Size::Small.field_height();
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+        ctl::path_control(ui, &[words], width, strings::TARGET);
+    } else if path.is_empty() {
+        let words = strings::NO_FILE_YET;
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, false, strings::TARGET);
             info.current_text_value = Some(words.to_owned());

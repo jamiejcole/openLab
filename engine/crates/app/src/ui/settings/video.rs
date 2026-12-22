@@ -11,7 +11,7 @@ use crate::ui::theme::{Look, semibold};
 use eframe::egui::{
     self, Align, Color32, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use openlab_core::protocol::{Request, RouteEntry, StageEntry, WireCueState};
+use openlab_core::protocol::{Request, RouteEntry, WireCueState};
 use openlab_core::stage_link::{Display, RouteState};
 use openlab_core::{
     Command, Cue, CueKind, GuideColour, OutputRoute, Partial, Region, RegionId, RouteId,
@@ -532,7 +532,6 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
         view.win.settings.open_stage(added);
     }
     let table = table(ui, view, &mut form, &STAGE_COLS, NAME);
-    let entries = view.win.settings.route_displays.clone();
     let mut remove = None;
     let mut moved = None;
     let mut rects = Vec::new();
@@ -586,7 +585,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                 view.win.settings.video_row = Some(stage.id.0);
                 view.win.settings.open_stage(stage.id);
             }
-            let open = monitor_open(entries.as_ref().map(|(_, s)| s.as_slice()), stage.id);
+            // Opens the stage's monitor window, or brings it to the front, as the macOS app's.
             let said = words::monitor_of(&stage.name);
             if small_button(ui, *monitor, words::MONITOR, &said)
                 .on_hover_text(words::MONITOR_TIP)
@@ -596,7 +595,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                     view,
                     Request::SetStageMonitor {
                         stage: stage.id,
-                        open: !open,
+                        open: true,
                     },
                 );
             }
@@ -679,17 +678,12 @@ fn form_cell(ui: &mut Ui, x: f32, w: f32, h: f32) -> Ui {
     super::part(ui, rect, ui.clip_rect())
 }
 
-/// A new stage, "Stage N": empty at 1920 x 1080, or sized as a route with one region on it.
-fn add_stage(view: &mut View<'_>, stages: &[Stage], routes: &[OutputRoute], new: NewStage) {
+/// The next "Stage N": empty at 1920 x 1080, or sized as a route with one region on it.
+pub fn new_stage(stages: &[Stage], route: Option<&OutputRoute>) -> Stage {
     let names: Vec<&str> = stages.iter().map(|s| s.name.as_str()).collect();
     let name = next_name(words::STAGE_NAME, &names);
-    let id = StageId(uuid::Uuid::new_v4());
-    let route = match new {
-        NewStage::Empty => None,
-        NewStage::OnRoute(route) => routes.iter().find(|r| r.id == route),
-    };
     let (width, height) = route.map_or((1920, 1080), |r| (r.width, r.height));
-    let mut stage = Stage::new(id, name, width, height);
+    let mut stage = Stage::new(StageId(uuid::Uuid::new_v4()), name, width, height);
     if let Some(route) = route {
         let region = Region::whole(
             RegionId(uuid::Uuid::new_v4()),
@@ -699,6 +693,16 @@ fn add_stage(view: &mut View<'_>, stages: &[Stage], routes: &[OutputRoute], new:
         );
         stage.regions.push(region);
     }
+    stage
+}
+
+fn add_stage(view: &mut View<'_>, stages: &[Stage], routes: &[OutputRoute], new: NewStage) {
+    let route = match new {
+        NewStage::Empty => None,
+        NewStage::OnRoute(route) => routes.iter().find(|r| r.id == route),
+    };
+    let stage = new_stage(stages, route);
+    let id = stage.id;
     let index = stages.len();
     set(view, Command::AddStage { index, stage });
     view.win.settings.video_row = Some(id.0);
@@ -706,10 +710,6 @@ fn add_stage(view: &mut View<'_>, stages: &[Stage], routes: &[OutputRoute], new:
     if route.is_none() {
         view.win.settings.stage_added = Some(id);
     }
-}
-
-fn monitor_open(entries: Option<&[StageEntry]>, stage: StageId) -> bool {
-    entries.is_some_and(|stages| stages.iter().any(|s| s.stage == stage && s.monitor))
 }
 
 // MARK: Output Routing

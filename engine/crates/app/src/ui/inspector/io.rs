@@ -7,11 +7,13 @@ use eframe::egui::{self, Ui};
 use openlab_core::protocol::{
     DeviceEntry, OutputState, OutputStatus, PatchMappingEntry, Request, ResultData, WireResolution,
 };
-use openlab_core::{CueKind, CueProperty, PatchId, StageId, VideoClock};
+use openlab_core::{Command, CueKind, CueProperty, OutputRoute, PatchId, StageId, VideoClock};
 
 use super::{Chosen, basics, change, label_sized, pick, set};
 use crate::strings;
+use crate::ui::actions::Action;
 use crate::ui::controls::{self as ctl, Size};
+use crate::ui::settings;
 use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
 
@@ -47,8 +49,27 @@ pub(super) fn row(ui: &mut Ui, labels: f32, title: &str, height: f32, add: impl 
 
 /// A value of the grid in the small font.
 pub(super) fn value(ui: &mut Ui, text: &str, height: f32) {
-    let look = Look::from(ui);
-    let galley = ctl::truncated(ui, text, Size::Small, ui.available_width(), look.label);
+    let colour = Look::from(ui).label;
+    value_in(ui, text, height, colour);
+}
+
+/// What stands for a value there is none of, or that differs between the cues.
+fn no_value(ui: &mut Ui, text: &str, height: f32) {
+    let colour = Look::from(ui).label_dim;
+    value_in(ui, text, height, colour);
+}
+
+/// A format the chosen cues share, or that they differ, or that it is not read.
+fn format_value(ui: &mut Ui, shared: Option<Option<String>>, height: f32) {
+    match shared {
+        Some(Some(format)) => value(ui, &format, height),
+        Some(None) => no_value(ui, strings::NOT_READ, height),
+        None => no_value(ui, strings::MIXED, height),
+    }
+}
+
+fn value_in(ui: &mut Ui, text: &str, height: f32, colour: egui::Color32) {
+    let galley = ctl::truncated(ui, text, Size::Small, ui.available_width(), colour);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(galley.size().x + 4.0, height),
         egui::Sense::hover(),
@@ -56,7 +77,7 @@ pub(super) fn value(ui: &mut Ui, text: &str, height: f32) {
     ui.painter().galley(
         egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        look.label,
+        colour,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
@@ -140,13 +161,11 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
         .iter()
         .all(|c| matches!(c.kind, CueKind::Video { .. }));
     let one = (!chosen.many()).then(|| chosen.first());
-    let media = one.and_then(|cue| store.durations.get(&cue.id));
     if video {
-        let format = match media.and_then(|m| m.picture.as_ref()) {
-            Some(picture) => strings::picture_format(picture),
-            None if chosen.many() => strings::MIXED.to_owned(),
-            None => strings::NOT_READ.to_owned(),
-        };
+        let format = chosen.same(|c| {
+            let picture = store.durations.get(&c.id)?.picture.as_ref()?;
+            Some(strings::picture_format(picture))
+        });
         row(ui, labels, strings::VIDEO_FORMAT, line, |ui| {
             // The clock pop-up keeps its whole title at the row's right; the format takes the rest.
             let clock_width = [strings::CLOCK_VIDEO, strings::CLOCK_AUDIO]
@@ -155,7 +174,7 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
                 .fold(0.0, f32::max)
                 + CLOCK_INSETS;
             let room = (ui.available_width() - clock_width - 8.0).max(40.0);
-            ui.allocate_ui(egui::vec2(room, line), |ui| value(ui, &format, line));
+            ui.allocate_ui(egui::vec2(room, line), |ui| format_value(ui, format, line));
             let items = [
                 (VideoClock::Video, strings::CLOCK_VIDEO.to_owned()),
                 (VideoClock::Audio, strings::CLOCK_AUDIO.to_owned()),
@@ -177,16 +196,31 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
             });
         });
     } else if chosen.iter().all(|c| c.kind.media().is_some()) {
-        let format = match media.and_then(|m| m.audio_file.as_ref()) {
-            Some(f) => strings::sound_format(&f.codec, f.channels, f.sample_rate),
-            None if chosen.many() => strings::MIXED.to_owned(),
-            None => strings::NOT_READ.to_owned(),
-        };
+        let format = chosen.same(|c| {
+            let f = store.durations.get(&c.id)?.audio_file.as_ref()?;
+            Some(strings::sound_format(&f.codec, f.channels, f.sample_rate))
+        });
         row(ui, labels, strings::FORMAT, 16.0, |ui| {
-            value(ui, &format, 16.0)
+            format_value(ui, format, 16.0)
         });
     }
-    let (Some(cue), Some(media)) = (one, media) else {
+    // Of several cues that all have sound, the track each plays: chosen one cue at a time.
+    if video && chosen.many() && chosen.iter().all(|c| super::levels::sounds(store, c)) {
+        let format = chosen.same(|c| {
+            let media = store.durations.get(&c.id)?;
+            let played = media.audio_track.unwrap_or_default() as usize;
+            let track = (media.audio_tracks.get(played)).or_else(|| media.audio_tracks.first())?;
+            Some(strings::sound_format(
+                &track.codec,
+                track.channels,
+                track.sample_rate,
+            ))
+        });
+        row(ui, labels, strings::SOUND_FORMAT, line, |ui| {
+            format_value(ui, format, line)
+        });
+    }
+    let (Some(cue), Some(media)) = (one, one.and_then(|c| store.durations.get(&c.id))) else {
         return;
     };
     let tracks = &media.audio_tracks;
@@ -282,9 +316,7 @@ fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) 
             .as_ref()
             .map_or(0.0, |s| ctl::text_width(ui, s, Size::Small).ceil() + 4.0);
         let width = (ui.available_width() - buttons - size_width - 3.0 * 8.0).max(200.0);
-        if let Some(stage) = pick(ui, strings::STAGE, width, now.as_ref(), &items) {
-            set(view, chosen, |_| CueProperty::Stage { value: stage });
-        }
+        stage_popup(ui, view, chosen, width, now, &items);
         // Watching and opening the editor change no cue: they work in Show Mode too.
         let monitor = ui
             .add_enabled_ui(watched.is_some() && video, |ui| {
@@ -316,6 +348,91 @@ fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) 
             edit_stage(view, stage);
         }
     });
+}
+
+/// What the stage pop-up was asked for.
+enum StageChoice {
+    Stage(Option<StageId>),
+    Settings,
+    /// A new stage: empty, or on a route.
+    New(Option<OutputRoute>),
+}
+
+/// The stage pop-up, as the Mac's: no stage, then the stages under their heading, then what opens
+/// the Video settings and what adds a stage that the cues are put on.
+fn stage_popup(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    width: f32,
+    now: Option<Option<StageId>>,
+    items: &[(Option<StageId>, String)],
+) {
+    let store = &view.doc.store;
+    let title = match now {
+        None => strings::MIXED,
+        Some(now) => (items.iter().find(|(id, _)| *id == now)).map_or("", |(_, t)| t.as_str()),
+    };
+    let mut asked = None;
+    let (response, _) = ctl::popup(ui, title, Some(width), Size::Small, false, |ui| {
+        for (at, (id, text)) in items.iter().enumerate() {
+            if ctl::menu_choice(ui, now == Some(*id), text).clicked() && now != Some(*id) {
+                asked = Some(StageChoice::Stage(*id));
+            }
+            if at == 0 {
+                ctl::menu_separator(ui);
+                ui.add_enabled(false, egui::Button::new(strings::STAGES_HEADING));
+            }
+        }
+        ctl::menu_separator(ui);
+        if ctl::menu_choice(ui, false, strings::STAGE_SETTINGS).clicked() {
+            asked = Some(StageChoice::Settings);
+        }
+        let text = (ctl::mark_atom(Some(false)), strings::STAGE_ADDED_FOR_CUE);
+        ctl::submenu(ui, text, |ui| {
+            if ui.button(strings::settings::ADD_EMPTY_STAGE).clicked() {
+                asked = Some(StageChoice::New(None));
+            }
+            let routes = &store.workspace().routes;
+            if !routes.is_empty() {
+                ctl::menu_separator(ui);
+            }
+            for route in routes {
+                if ui.button(store.route_title(route)).clicked() {
+                    asked = Some(StageChoice::New(Some(route.clone())));
+                }
+            }
+        });
+    });
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, strings::STAGE);
+        info.current_text_value = Some(title.to_owned());
+        info
+    });
+    match asked {
+        None => {}
+        Some(StageChoice::Stage(stage)) => {
+            set(view, chosen, |_| CueProperty::Stage { value: stage });
+        }
+        Some(StageChoice::Settings) => {
+            let page = Action::SettingsPage(settings::Page::Video);
+            view.out.push(Do::Act(page));
+        }
+        Some(StageChoice::New(route)) => {
+            let stages = &store.workspace().stages;
+            let stage = settings::video::new_stage(stages, route.as_ref());
+            let value = Some(stage.id);
+            let index = stages.len();
+            let mut commands = vec![Command::AddStage { index, stage }];
+            commands.extend(
+                chosen
+                    .iter()
+                    .map(|cue| crate::cues::set(cue.id, CueProperty::Stage { value })),
+            );
+            view.edit(Command::Transaction { commands });
+        }
+    }
 }
 
 /// Opens the stage's monitor window, or brings it to the front; a refusal is said.

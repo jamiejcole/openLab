@@ -898,6 +898,11 @@ pub const RANGE_CROP: &str = "Crop is from 0 to 16384 pixels.";
 pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
 pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
 pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
+/// The I/O tab's stage pop-up: its stages' heading, then what opens the Video settings and what
+/// adds a stage for the cue.
+pub const STAGES_HEADING: &str = "Stages";
+pub const STAGE_SETTINGS: &str = "Video Settings\u{2026}";
+pub const STAGE_ADDED_FOR_CUE: &str = "New Stage";
 pub const NO_STAGE: &str = "No stage";
 pub const RESET: &str = "Reset";
 

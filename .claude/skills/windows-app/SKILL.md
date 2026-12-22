@@ -147,6 +147,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
   The store keeps the engine's input list and microphone access (`input_devices`, asked once per window by `ui/audio_inputs.rs`; the engine pushes changes). Its Levels and Trim tabs are the Audio cue's, an input row per channel.
 - The I/O tab's stage row (Video and Text) names each stage by where it goes (`strings::stage_title`, the Mac's display, absent or no-display wording), then Monitor (the stage's monitor; off with no stage or no stage host), the stage's size and Edit… (its stage editor alone, as on the Mac).
 - The I/O rows are 20 high as the Mac's grid; the file row is the small path control with clear and reveal (the file in Explorer, its folder when it is gone, looked for on a thread of its own).
+  Its pop-up lists no stage, the stages, then what opens the Video settings and a submenu that adds a stage (empty or on a route) and puts the cues on it, one undo step. Several cues say the formats they share, else mixed.
 - Each line of the Triggers tab is as high as what is in it, and rows higher than the tab take its margins before they scroll, so the least window shows them all, as the Mac's.
 - The Triggers tab's duck box says boost while the level, as typed too, is above 0 dB.
 - The Triggers tab's Time of day is read from the right, as the Mac reads it: `10:30` is 00:10:30 and `5` 00:00:05. On a 12-hour face the hour is 0 to 12 in the half shown (12 is noon or midnight, 13 is refused). Typing a time never switches its trigger on or off.

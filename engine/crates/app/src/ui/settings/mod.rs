@@ -27,7 +27,7 @@ mod stage_tools;
 mod stage_warp;
 mod templates;
 pub mod transfer;
-mod video;
+pub(super) mod video;
 mod warp_tools;
 
 use eframe::egui::{
