@@ -1,5 +1,5 @@
 {
-  "about": "Application preferences, General tab (#637): the launch choice and the backups-kept row.",
+  "about": "Application preferences, General tab (#637): the launch choice, the autosave interval, log level and duplicate OSC window; no backup row (backups are the workspace's, settings-backups-off).",
   "show": "Demo",
   "steps": [
     {"focus": "preferences"},
