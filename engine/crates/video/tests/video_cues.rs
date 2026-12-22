@@ -6279,21 +6279,25 @@ fn a_cue_whose_movie_went_or_is_half_exported_goes_on_in_the_file_it_holds() {
 
 /// Flow: a Video cue plays or is paused → its movie is exported again into the same file, with
 /// the same kind of sound → it is sought, its slices are edited or a Fade changes its rate: it
-/// goes on in what the file holds now, picture and sound in step.
+/// goes on in what the file holds now, picture and sound in step. So it does in the whole export
+/// that takes the place of one cut short there.
 #[test]
 fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a_rate_fade() {
     use openlab_core::PlayCount;
     let dir = tempfile::tempdir().unwrap();
     let mut noticed = false;
-    for (was, size, sound) in [
-        ("pcm:2:48000", (200, 25), "pcm:2:48000"),
-        ("pcm:2:48000", (250, 50), "pcm:2:48000"),
-        ("aac:2:48000", (200, 25), "aac:2:48000"),
+    for (was, size, sound, cut) in [
+        ("pcm:2:48000", (200, 25), "pcm:2:48000", false),
+        ("pcm:2:48000", (250, 50), "pcm:2:48000", false),
+        ("aac:2:48000", (200, 25), "aac:2:48000", false),
+        ("pcm:2:48000", (200, 25), "pcm:2:48000", true),
     ] {
         for paused in [true, false] {
             for act in ["seek", "slices", "rate"] {
                 noticed = !noticed;
-                let what = format!("{size:?} {sound}, paused {paused}, {act}, noticed {noticed}");
+                let what = format!(
+                    "{size:?} {sound}, cut {cut}, paused {paused}, {act}, noticed {noticed}"
+                );
                 let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), was);
                 let new = sound_movie!(dir.path(), "new.mov", size, sound);
                 let fade = rate_fade(2, 1, 0.5, 2.0, false);
@@ -6306,7 +6310,11 @@ fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a
                     s.transport(TransportAction::Pause { cue: id(1) });
                     s.run(samples(0.2));
                 }
-                export_over(&new, &movie, true);
+                if cut {
+                    let bytes = std::fs::read(&new).unwrap();
+                    std::fs::write(&movie, &bytes[..bytes.len() / 2]).unwrap();
+                }
+                export_over(&new, &movie, !cut);
                 if noticed {
                     watch_sees_the_change(&mut s);
                     s.settle_media();
@@ -6345,23 +6353,30 @@ fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a
 }
 
 /// A file written over in its place with sound of another kind, or only half written: the sound
-/// cannot go on, so an action that opens it again breaks the cue and says why, never leaving it
-/// with sound and picture apart. A playing cue's slice edit is given up instead, and told.
+/// cannot go on, so an action that opens it again breaks the cue at once and says why, never
+/// leaving it with noise, or with sound and picture apart. (Half written, a playing cue is left
+/// out: its picture meets the cut and breaks it moments later, whatever is asked.)
 #[test]
 fn a_movie_written_over_with_another_kind_of_sound_never_breaks_its_cue_in_silence() {
     use openlab_core::PlayCount;
     let dir = tempfile::tempdir().unwrap();
     for half in [false, true] {
-        for (paused, act, state, told) in [
-            (false, "seek", CueState::Broken, "movie_lost"),
-            (true, "seek", CueState::Broken, "movie_lost"),
-            (false, "slices", CueState::Running, "move_delayed"),
-            (true, "slices", CueState::Broken, "movie_lost"),
+        for (paused, act) in [
+            (false, "seek"),
+            (true, "seek"),
+            (false, "slices"),
+            (true, "slices"),
+            (false, "rate"),
+            (true, "rate"),
         ] {
+            if half && !paused && act != "seek" {
+                continue;
+            }
             let what = format!("half {half}, paused {paused}, {act}");
             let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
             let new = sound_movie!(dir.path(), "new.mov", (250, 25), "pcm:2:44100");
-            let mut s = video_show(vec![sounding_cue(1, &movie)]);
+            let fade = rate_fade(2, 1, 0.5, 2.0, false);
+            let mut s = video_show(vec![sounding_cue(1, &movie), fade]);
             let at = go(&mut s);
             run_to(&mut s, at + samples(0.5));
             if paused {
@@ -6372,19 +6387,25 @@ fn a_movie_written_over_with_another_kind_of_sound_never_breaks_its_cue_in_silen
             let bytes = std::fs::read(if half { &movie } else { &new }).unwrap();
             let kept = if half { bytes.len() / 2 } else { bytes.len() };
             std::fs::write(&movie, &bytes[..kept]).unwrap();
-            if act == "seek" {
-                seek(&mut s, 1, 1.0);
-            } else {
-                let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
-                set_slices(&mut s, 1, &[(0.65, twice)], PlayCount::ONCE);
+            match act {
+                "seek" => seek(&mut s, 1, 1.0),
+                "slices" => {
+                    let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+                    set_slices(&mut s, 1, &[(0.65, twice)], PlayCount::ONCE);
+                }
+                _ => {
+                    start(&mut s, 2);
+                }
             }
             s.run(samples(0.1));
             if paused {
                 s.transport(TransportAction::Resume { cue: id(1) });
             }
             s.run(samples(0.2));
-            expect_state(&s, 1, state, &what);
-            assert_eq!(notices(&mut s), [told], "{what}");
+            expect_state(&s, 1, CueState::Broken, &what);
+            assert_eq!(notices(&mut s), ["movie_lost"], "{what}");
+            s.run(samples(0.1));
+            assert_eq!(outputs_at(&s, s.rendered() - 1), (0.0, 0.0), "{what}");
         }
     }
 }

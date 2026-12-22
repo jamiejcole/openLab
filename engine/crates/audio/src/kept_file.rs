@@ -3,23 +3,26 @@
 //! A movie's file kept open from the first stream that reads it, so every later stream of the
 //! same voice (a seek, an edited plan, another device) reads that very file, whatever has taken
 //! its place at its path since. That file written over in its place is read as it is then, as its
-//! picture is; whoever opens a stream of it checks that its sound is still of the same kind.
+//! picture is; whoever opens a stream of it checks that its sound is still of the same kind, and
+//! if it no longer opens or is cut short tries the one at its path, kept from then on if that
+//! opens.
 
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
 use symphonia::core::io::MediaSource;
 
 use crate::decode::MediaError;
+use crate::mp4_check::cut_short;
 
 /// The file its first stream opened, shared by its clones. Every default one is its own: two
 /// voices never share a file through it.
 #[derive(Clone, Default)]
-pub struct KeptFile(Arc<OnceLock<Arc<Kept>>>);
+pub struct KeptFile(Arc<Mutex<Option<Arc<Kept>>>>);
 
 /// Always equal: a `MovieTrack` names the same track of the same path whether or not its file is
 /// open yet.
@@ -33,7 +36,7 @@ impl Eq for KeptFile {}
 
 impl fmt::Debug for KeptFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "KeptFile({})", self.0.get().is_some())
+        write!(f, "KeptFile({})", self.is_open())
     }
 }
 
@@ -66,16 +69,41 @@ impl Drop for Kept {
 }
 
 impl KeptFile {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Kept>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a stream has opened the file.
+    pub(crate) fn is_open(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    /// Whether the file kept is a movie only partly written, so its streams end early or never
+    /// start. Blocking.
+    pub(crate) fn is_cut_short(&self) -> bool {
+        (self.reader(|| Err(MediaError::Worker))).is_ok_and(|mut f| cut_short(&mut f))
+    }
+
+    /// Keeps the file `other` keeps from now on, for every clone.
+    pub(crate) fn take_over(&self, other: &Self) {
+        let file = other.lock().clone();
+        *self.lock() = file;
+    }
+
     /// Reads the file kept, or the one `open` opens, which is kept from then on. Blocking.
     pub(crate) fn reader(
         &self,
         open: impl FnOnce() -> Result<File, MediaError>,
     ) -> Result<KeptReader, MediaError> {
-        if self.0.get().is_none() {
-            // Another stream may have opened it meanwhile: that one is kept.
-            let _ = self.0.set(Arc::new(Kept(Some(open()?))));
-        }
-        let kept = Arc::clone(self.0.get().ok_or(MediaError::Changed)?);
+        let held = self.lock().clone();
+        let kept = match held {
+            Some(kept) => kept,
+            None => {
+                let file = Arc::new(Kept(Some(open()?)));
+                // Another stream may have opened it meanwhile: that one is kept.
+                Arc::clone(self.lock().get_or_insert(file))
+            }
+        };
         let len = (kept.file())
             .and_then(File::metadata)
             .map_err(|e| MediaError::Io(e.to_string()))?

@@ -1318,24 +1318,31 @@ impl Voices {
     /// ([`Self::give_up_move`]), never cut short. If the cue now names another file of the
     /// same sound (relinked to where the file was moved), that voice reads it from now on and
     /// the move is tried again at once; a seek, or a paused move with no voice playing, reads
-    /// it instead. With no such file a paused one fails its run, as any stream failure does.
+    /// it instead. With no such file a paused one fails its run, as any stream failure does; so
+    /// does a movie's whose file now holds sound of another kind, playing or not.
     /// `true` if `id` was such a move.
     fn lost_file(&mut self, id: VoiceId, env: &Env<'_>, fx: &mut Effects) -> bool {
         let Some(r) = self.recs.get(&id) else {
             return false;
         };
-        let failed = r.reads_kept()
-            && !r.stream_failed
-            && matches!(&r.phase, Phase::Waiting { prepared: Some(p), .. }
-                if p.stream.handle.error().is_some());
-        if !failed {
+        let error = match &r.phase {
+            Phase::Waiting {
+                prepared: Some(p), ..
+            } if r.reads_kept() && !r.stream_failed => p.stream.handle.error(),
+            _ => None,
+        };
+        let Some(error) = error else {
             return false;
-        }
+        };
+        // Its movie was written over with sound of another kind: the voice playing reads that
+        // too, as noise, so there is nothing to play on.
+        let noise = r.source.as_ref().is_some_and(|s| s.is_movie())
+            && error == openlab_audio::MediaError::Changed;
         let other = other_file(r, env);
         let seek = !r.relocated && !r.hands_over;
         // A seek is not tried again: the operator asks for another if they like.
         let retry = !seek && matches!(other, Other::Probing);
-        let playing = r.replaces.filter(|o| self.recs.contains_key(o));
+        let playing = (r.replaces).filter(|o| !noise && self.recs.contains_key(o));
         let kept = r.media.clone();
         match (playing, other) {
             (Some(old), Other::Same(source)) if !seek => {
