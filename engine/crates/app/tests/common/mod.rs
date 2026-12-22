@@ -249,6 +249,29 @@ impl Screen {
         screen
     }
 
+    /// The app with a new workspace open and the stage host up, showing on a display that is only
+    /// drawn in memory, V1.
+    pub fn workspace_with_display() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = launch(dir.path());
+        launch
+            .arguments
+            .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
+        let mut screen = Self::starting(launch, Look::default(), dir);
+        // Asking for the displays starts the host; on a loaded machine it is up only after the
+        // engine answers.
+        screen.until("the stage host lists V1", |s| {
+            let body = s.request(Request::ListDisplays).unwrap();
+            matches!(
+                body.data,
+                Some(ResultData::Displays { displays, .. }) if displays.iter().any(|d| d.id == "V1")
+            )
+        });
+        screen.click("New Workspace");
+        screen.until("the new workspace", |s| !s.h.state().windows().is_empty());
+        screen
+    }
+
     pub fn with(look: Look, dir: tempfile::TempDir) -> Self {
         Self::starting(launch(dir.path()), look, dir)
     }
@@ -1144,12 +1167,19 @@ pub fn skip(why: &str) {
         .unwrap();
 }
 
-/// A movie of `frames` frames at `fps` made at `path` by the stage host (`--make-test-media`,
-/// the system's H.264 encoder), or why this machine cannot make it. A hung tool is killed.
-pub fn make_movie(host: &Path, path: &Path, frames: u16, fps: u16) -> Result<(), String> {
+/// A movie of `frames` frames at `fps` made at `path` by the stage host (`--make-test-media`;
+/// `kind` is `h264`, the system's encoder, with its sound tracks after it), or why this machine
+/// cannot make it. A hung tool is killed.
+pub fn make_movie(
+    host: &Path,
+    path: &Path,
+    kind: &str,
+    frames: u16,
+    fps: u16,
+) -> Result<(), String> {
     let mut tool = std::process::Command::new(host);
     tool.arg("--make-test-media")
-        .arg("h264")
+        .arg(kind)
         .arg(path)
         .arg(frames.to_string())
         .arg(fps.to_string());

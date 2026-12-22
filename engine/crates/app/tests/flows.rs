@@ -2761,9 +2761,9 @@ fn a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops() {
     let Some(host) = common::stage_host() else {
         return common::skip("openlab-stage is not built beside the test engine");
     };
-    let dir = tempfile::tempdir().unwrap();
-    let movie = dir.path().join("clip.mov");
-    if let Err(why) = common::make_movie(&host, &movie, 100, 25) {
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264", 100, 25) {
         return common::skip(&format!("no test movie here: {why}"));
     }
     match common::decodes_reliably(&host, &movie) {
@@ -2774,25 +2774,6 @@ fn a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops() {
         Ok(false) => {}
         Err(why) => panic!("the decoder test: {why}"),
     }
-    let mut launch = common::launch(dir.path());
-    launch
-        .arguments
-        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
-    let mut s = Screen::starting(launch, Look::default(), dir);
-    // The flow reads V1 back, which needs the stage host up: on a loaded machine it starts
-    // after the engine answers.
-    s.until("the stage host lists V1", |s| {
-        let body = s
-            .request(openlab_core::protocol::Request::ListDisplays)
-            .unwrap();
-        matches!(
-            body.data,
-            Some(openlab_core::protocol::ResultData::Displays { displays, .. })
-                if displays.iter().any(|d| d.id == "V1")
-        )
-    });
-    s.click("New Workspace");
-    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
 
     s.drop_files(&[movie]);
     s.until("the movie's length", |s| s.store().durations.len() == 1);

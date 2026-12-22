@@ -12,7 +12,7 @@ use openlab_core::protocol::{
     MAX_WAVEFORM_BUCKETS, ProgressItem, Request, ResultData, TransportAction, WaveformData,
     WireProblem,
 };
-use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, PlayCount};
+use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, MediaRef, PlayCount};
 
 use super::{Chosen, Entry, change, entry, label, popup_width, tick_sized};
 use crate::slices::{self, Change, Seen};
@@ -46,6 +46,8 @@ const GLYPH: f32 = 15.0;
 #[derive(Default)]
 pub struct WaveState {
     cue: Option<CueId>,
+    /// The sound drawn: another file, length or track of the cue's starts the picture afresh.
+    sound: Option<Sound>,
     marks: Marks,
     peaks: Option<Box<WaveformData>>,
     /// The peaks asked for and not yet come: cue, stretch and width.
@@ -59,6 +61,25 @@ pub struct WaveState {
     /// The engine's last report of the cue's progress, and the position line it leaves drawn.
     heard: Option<ProgressItem>,
     shown: Option<f64>,
+}
+
+/// The sound a picture draws: its file and length, and which of a movie's tracks.
+#[derive(Clone, PartialEq)]
+struct Sound {
+    file: Option<MediaRef>,
+    length: Option<f64>,
+    track: Option<u32>,
+}
+
+/// The sound of the cue's file: `None` with no file or length, and for a movie without any.
+fn sound(store: &Store, cue: &Cue) -> Option<Sound> {
+    let media = store.durations.get(&cue.id)?;
+    let heard = matches!(cue.kind, CueKind::Audio { .. }) || !media.audio_tracks.is_empty();
+    heard.then(|| Sound {
+        file: cue.kind.media().cloned(),
+        length: media.file,
+        track: media.audio_track,
+    })
 }
 
 /// How near a reported position must be to a clicked one to be that click's.
@@ -563,7 +584,7 @@ fn picture(
     let cue = chosen.first();
     let store = &view.doc.store;
     let file = file_length(store, cue);
-    let audio = matches!(cue.kind, CueKind::Audio { .. });
+    let sound = sound(store, cue);
     // Each report is taken once, as it comes: the last one is still in the store while a click
     // is on its way to the engine.
     let report = store.progress.get(&cue.id).copied();
@@ -574,6 +595,13 @@ fn picture(
         state.shown = follow_reports(&mut state.marks.insertion, &mut state.seeks, at);
     }
     let position = state.shown;
+    if sound != state.sound {
+        state.sound = sound;
+        state.peaks = None;
+        state.failed = false;
+        state.asked = None;
+    }
+    let sounds = state.sound.is_some();
     let id = egui::Id::unique(("waveform", cue.id.0));
     view.win.inspector.take_keys(id);
     let peaks = view.win.inspector.wave.peaks.take();
@@ -590,7 +618,7 @@ fn picture(
     };
     // The peaks for the stretch shown at this width.
     let state = &view.win.inspector.wave;
-    if audio
+    if sounds
         && !state.failed
         && state.asked.is_none()
         && view.bound
@@ -665,6 +693,7 @@ fn empty_words(store: &Store, cue: &Cue, failed: bool) -> &'static str {
 }
 
 fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) {
+    let sound = view.win.inspector.wave.sound.clone();
     view.out.push(Do::Ask(
         Request::Waveform {
             cue,
@@ -677,10 +706,10 @@ fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) 
                 return;
             };
             let state = &mut window.inspector.wave;
-            state.asked = None;
-            if state.cue != Some(cue) {
+            if state.cue != Some(cue) || state.sound != sound {
                 return;
             }
+            state.asked = None;
             match answer {
                 Ok(body) => {
                     if let Some(ResultData::Waveform(data)) = body.data {

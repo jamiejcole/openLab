@@ -711,6 +711,41 @@ fn a_cue_keeps_its_play_count_through_an_infinite_loop() {
     assert_eq!((last(&s, 0), last(&s, 1)), (times(3), times(2)));
 }
 
+/// How many columns of a waveform are drawn inside `wave`: upright lines of any height.
+fn wave_columns(s: &Screen, wave: Rect) -> usize {
+    fn walk(shape: &eframe::egui::Shape, wave: Rect) -> usize {
+        match shape {
+            eframe::egui::Shape::Vec(all) => all.iter().map(|s| walk(s, wave)).sum(),
+            eframe::egui::Shape::LineSegment { points: [a, b], .. } => {
+                let inside = wave.shrink(8.0).contains(*a) && wave.shrink(8.0).contains(*b);
+                usize::from(a.x == b.x && inside)
+            }
+            _ => 0,
+        }
+    }
+    let shapes = &s.h.output().shapes;
+    shapes.iter().map(|c| walk(&c.shape, wave)).sum()
+}
+
+/// A Video cue whose movie has sound shows that sound's waveform, as an Audio cue does.
+#[test]
+fn a_video_cue_with_sound_shows_its_waveform() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("talk.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264+pcm:2:48000", 50, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    s.drop_files(&[movie]);
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let wave = widget(&s, Role::Image, "Waveform");
+    s.until("the sound's waveform", |s| wave_columns(s, wave) > 200);
+}
+
 #[test]
 fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() {
     let mut s = Screen::workspace();
@@ -967,16 +1002,7 @@ fn a_font_this_computer_lacks_is_named_on_the_text_tab() {
     if common::stage_host().is_none() {
         return common::skip("openlab-stage is not built beside the test engine");
     }
-    let dir = tempfile::tempdir().unwrap();
-    let mut launch = common::launch(dir.path());
-    launch
-        .arguments
-        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
-    let mut s = Screen::starting(launch, common::Look::default(), dir);
-    s.request(openlab_core::protocol::Request::ListDisplays)
-        .unwrap();
-    s.click("New Workspace");
-    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    let mut s = Screen::workspace_with_display();
     with_cue(&mut s, "Text", strings::TEXT_TAB);
     press(&mut s, Role::Button, strings::FONT_BUTTON);
     fill(&mut s, strings::FONT, "NoSuchFont-Bold");

@@ -1757,16 +1757,7 @@ fn a_stages_missing_mask_is_found_in_a_folder_and_relinked() {
     if common::stage_host().is_none() {
         return common::skip("openlab-stage is not built beside the test engine");
     }
-    let dir = tempfile::tempdir().unwrap();
-    let mut launch = common::launch(dir.path());
-    launch
-        .arguments
-        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
-    let mut s = Screen::starting(launch, common::Look::default(), dir);
-    // Asking for the displays starts the stage host, which looks at each stage's mask.
-    s.request(Request::ListDisplays).unwrap();
-    s.click("New Workspace");
-    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    let mut s = Screen::workspace_with_display();
     let found = s.dir.path().join("found");
     std::fs::create_dir_all(&found).unwrap();
     std::fs::write(found.join("mask.png"), b"found by its name").unwrap();
