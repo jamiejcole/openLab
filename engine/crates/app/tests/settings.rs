@@ -244,6 +244,9 @@ fn a_workspace_key_is_set_by_pressing_it_and_a_taken_key_is_refused() {
 #[test]
 fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
+    // Where a console is to be pointed.
+    let own = words::addresses(&openlab_app::addresses::ipv4());
+    s.until("this computer's addresses", |s| s.shows(&own));
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
     // As the Mac's, the page's only ticks are OSC control and the passcodes' rights: what the

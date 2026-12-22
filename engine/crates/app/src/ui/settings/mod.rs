@@ -183,6 +183,9 @@ pub struct State {
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
     pub osc_state: Option<OscState>,
+    /// This computer's addresses, once read; and the read under way, off this thread.
+    addresses: Option<Vec<std::net::Ipv4Addr>>,
+    addresses_reading: Option<std::sync::mpsc::Receiver<Vec<std::net::Ipv4Addr>>>,
     pub displays: Option<Vec<Display>>,
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
     /// The output route whose settings show under its row (its Edit button is on).
@@ -535,6 +538,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
             mappings(view);
         }
         Page::Osc => {
+            osc::read_addresses(&mut view.win.settings);
             // An engine with no OSC listener refuses the question: that is said as the state.
             let port = view.doc.store.workspace().settings.osc_port;
             view.out.push(Do::Ask(

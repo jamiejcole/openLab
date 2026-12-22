@@ -3,13 +3,15 @@
 //! OSC Access: whether OSC reaches the workspace, its ports, what a peer may do with and without
 //! a passcode, and what the log records of it.
 
+use std::sync::mpsc::TryRecvError;
+
 use crate::ui::theme::semibold;
 use eframe::egui::{Color32, FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{
     Command, MAX_OSC_PASSCODES, OscAccess, OscRights, OscRightsTarget, WorkspaceSetting,
 };
 
-use super::{Form, set, tick_of};
+use super::{Form, State, set, tick_of};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
 use crate::ui::icons::{self, Icon};
@@ -118,6 +120,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     };
     status(ui, &mut form, &line, colour, small.clone());
 
+    // The computer's addresses: a console is pointed at one of them.
+    let line = addresses(ui, &mut view.win.settings);
+    status(ui, &mut form, &line, look.label_dim, small.clone());
+
     // New Passcode and the note beside it.
     let access = settings.osc_access.clone();
     let add = Button::new(words::NEW_PASSCODE);
@@ -177,6 +183,37 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.y = bottom - page.top();
     form.right = width;
     form.end(ui);
+}
+
+/// Starts reading this computer's addresses, afresh each time the page is shown.
+pub(super) fn read_addresses(state: &mut State) {
+    let (send, receive) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("own addresses".into())
+        .spawn(move || {
+            // The page may be gone by the time they are known: nobody to tell is fine.
+            let _ = send.send(crate::addresses::ipv4());
+        });
+    state.addresses_reading = started.is_ok().then_some(receive);
+}
+
+/// The line that tells the computer's addresses, empty until they are read.
+fn addresses(ui: &Ui, state: &mut State) -> String {
+    if let Some(reading) = &state.addresses_reading {
+        match reading.try_recv() {
+            Ok(found) => {
+                state.addresses = Some(found);
+                state.addresses_reading = None;
+            }
+            Err(TryRecvError::Empty) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(TryRecvError::Disconnected) => state.addresses_reading = None,
+        }
+    }
+    let found = state.addresses.as_deref();
+    found.map_or_else(String::new, words::addresses)
 }
 
 /// A port's label and field on one row: the port typed, once it is one.

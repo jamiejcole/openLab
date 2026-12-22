@@ -15,6 +15,7 @@
 //! Beside them: [`cues`], [`rows`] and [`times`] (what the list shows and what edits it makes,
 //! pure), [`prefs`] (what this computer remembers) and [`instance`] (one app at a time).
 
+pub mod addresses;
 pub mod applog;
 pub mod client;
 pub mod cues;

@@ -157,6 +157,15 @@ pub const PASSCODE_INVALID: &str = "A passcode is four digits.";
 pub const PASSCODE_TAKEN: &str = "That passcode is already in the table.";
 pub const OSC_NOT_RUNNING: &str = "OSC is not running in this engine.";
 
+/// This computer's network addresses, as one line.
+pub fn addresses(found: &[std::net::Ipv4Addr]) -> String {
+    if found.is_empty() {
+        return "This computer has no network address.".to_owned();
+    }
+    let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+    format!("This computer's addresses: {}", found.join(", "))
+}
+
 /// A passcode row's Delete button.
 pub fn delete_passcode(passcode: &str) -> String {
     format!("Delete passcode {passcode}")
