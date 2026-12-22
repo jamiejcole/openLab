@@ -1417,10 +1417,64 @@ final class InspectorWindowFrameTests: XCTestCase {
                 // no two things side by side share a place.
                 let content = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
                 XCTAssertEqual(sideways(content, depth: 3), [], "tab \(id) of cue \(cue) is cut or overlapping")
+                XCTAssertEqual(pastTheTop(content), [], "tab \(id) of cue \(cue) covers the tabs")
                 XCTAssertGreaterThan(wc.sidebar.view.frame.width, 150, "the sidebar has its room")
                 if id == "fadeGeometry" { try assertStageShape(wc.inspector.fadeGeometry.thumbnail, tab: id) }
                 if id == "geometry" { try assertStageShape(wc.inspector.geometry.thumbnail, tab: id) }
             }
+        }
+    }
+
+    /// The Timing & Loops tab of a cue as it is cut into slices, as the sidebar opens and closes and the
+    /// inspector is made shorter and taller: the timeline takes the height that is left and the page
+    /// keeps its top under the tabs.
+    func testTheTimingPageStaysUnderItsTabsAsTheSidebarOpensAndTheInspectorIsResized() async throws {
+        await select(audio)
+        try clickTab("timeLoops")
+        let panel = wc.inspector.timeLoops
+        let content = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
+        func assertInside(_ when: String) {
+            XCTAssertEqual(pastTheTop(content), [], "\(when): over the tabs")
+            let unsure = panel.view.arrangedSubviews.filter(\.hasAmbiguousLayout).count
+            XCTAssertEqual(unsure, 0, "\(when): a row's height is left to chance")
+            let wave = panel.waveform.convert(panel.waveform.bounds, to: content)
+            let row = panel.addSliceButton.convert(panel.addSliceButton.bounds, to: content)
+            XCTAssertGreaterThanOrEqual(wave.minY, row.maxY - 0.5, "\(when): the slice buttons are under the timeline")
+            let middles = [panel.rateLabel, panel.rateField, panel.pitchCheck, panel.fadeCheck].map {
+                $0.convert($0.bounds, to: content).midY
+            }
+            XCTAssertLessThan(middles.max()! - middles.min()!, 2, "\(when): the rate's row is level")
+        }
+        assertInside("as opened")
+        await assertEventually("the waveform is read") { panel.waveform.duration != nil && !panel.waveform.isReading }
+        for t in [0.3, 0.6] as [CGFloat] {
+            let count = panel.sliceMarks.count + 1
+            panel.waveform.click(atX: panel.waveform.bounds.width * t)
+            panel.addSliceButton.performClick(nil)
+            await assertEventually("\(count) slice markers") { panel.sliceMarks.count == count }
+            settleLayout()
+            assertInside("\(count) markers")
+        }
+        // A cue started and paused redraws the buttons under the timeline.
+        let list = try XCTUnwrap(rig.store.model?.cueLists.first?.id)
+        guard case .success = await rig.store.go(list: list) else { return XCTFail("go") }
+        try await rig.advance(0.2)
+        settleLayout()
+        assertInside("playing")
+        guard case .success = await rig.store.transport(.pauseAll) else { return XCTFail("pause") }
+        try await rig.advance(0.2)
+        settleLayout()
+        assertInside("paused")
+        let sidebar = try XCTUnwrap(wc.footer.toggles[.sidebar])
+        let split = wc.verticalSplit
+        let opened = split.subviews[0].frame.height
+        for up in [0, 90, -200, 40] as [CGFloat] {
+            split.setPosition(opened - up, ofDividerAt: 0)
+            settleLayout()
+            assertInside("inspector \(up) pt taller")
+            sidebar.performClick(nil)
+            settleLayout()
+            assertInside("inspector \(up) pt taller, sidebar toggled")
         }
     }
 
@@ -1552,6 +1606,21 @@ final class InspectorWindowFrameTests: XCTestCase {
             let inside = t.bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
             XCTAssertTrue(inside, "\(tab): the \(name) is inside the view", line: line)
         }
+    }
+
+    /// The views shown in a tab's `content` (not those a scroll view clips) that run past its top, over the tabs.
+    private func pastTheTop(_ content: NSView) -> [String] {
+        var over: [String] = []
+        func walk(_ view: NSView) {
+            for kid in view.subviews where !kid.isHidden && kid.frame.width > 0 && kid.frame.height > 0 {
+                let frame = kid.convert(kid.bounds, to: content)
+                let past = content.isFlipped ? content.bounds.minY - frame.minY : frame.maxY - content.bounds.maxY
+                if past > 0.5 { over.append("\(kid.className) \(kid.accessibilityIdentifier()) by \(past)") }
+                if !(kid is NSScrollView) && !(kid is NSControl) { walk(kid) }
+            }
+        }
+        walk(content)
+        return over
     }
 
     /// Where `view`'s visible children (down `depth` levels) run past it on the left or right, or lie

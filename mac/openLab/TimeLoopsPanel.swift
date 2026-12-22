@@ -297,7 +297,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     /// the pitch is kept at it; beside the built-in fades, as QLab's row has them.
     let rateField = GeometryField()
     let pitchCheck = NSButton(checkboxWithTitle: loc("timeLoops.preservePitch"), target: nil, action: nil)
-    private let rateLabel = NSTextField(labelWithString: loc("timeLoops.rate"))
+    let rateLabel = NSTextField(labelWithString: loc("timeLoops.rate"))
     /// The drag on the rate field under way, whose edits share an undo step.
     private(set) var rateGesture: Int?
     /// A still's fade lengths, typed (it has no timeline to drag them on); shown only for a still.
@@ -617,12 +617,12 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             view.addArrangedSubview(v)
             v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
         }
-        // The timeline takes the height the two rows under it leave, whatever they need.
-        top.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        buttons.setContentHuggingPriority(.required, for: .vertical)
-        fades.setContentHuggingPriority(.required, for: .vertical)
-        buttons.setContentCompressionResistancePriority(.required, for: .vertical)
-        fades.setContentCompressionResistancePriority(.required, for: .vertical)
+        // The timeline takes the height the two rows under it leave, whatever they need. A stack view has no
+        // size of its own: its hugging priority, not its content's, says which of the three gives way.
+        // With all three alike any of them could take the height, and the timeline ran up over the tabs.
+        // Below required: a row's own centring comes first.
+        top.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        for v in [buttons, fades] { v.setHuggingPriority(.defaultHigh, for: .vertical) }
     }
 
     /// The left column's width: the fields and radios above, the slice buttons below.
