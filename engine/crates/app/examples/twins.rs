@@ -363,13 +363,7 @@ impl<'a> Run<'a> {
                     return self.skip(step, "the field is not shown");
                 };
                 self.s.click_at(at, Modifiers::NONE);
-                self.s.key_down(Modifiers::COMMAND, Key::A, false);
-                self.s.type_text(step["text"].as_str().unwrap_or(""));
-                if step["enter"] != Value::Bool(false) {
-                    self.s.key(Modifiers::NONE, Key::Enter);
-                }
-                self.s.settle();
-                self.note(format!("type {name} {}", step["text"]));
+                self.typed(step);
             }
             _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
             _ if self.control_step(step, &action, value.as_str().unwrap_or("")) => {}

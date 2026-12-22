@@ -19,6 +19,11 @@ use super::{Run, tool_shots};
 /// The virtual outputs of the test engine, in the Mac runner's order.
 const OUTPUTS: [&str; 2] = ["openlab:virtual", "openlab:virtual-2"];
 
+/// What the Mac's patch board holds left of and over its crosspoints, and its whole width.
+const PATCH_NAMES: f32 = 164.0;
+const PATCH_FADERS: f32 = 191.0;
+const PATCH_WIDTH: f32 = 544.0;
+
 /// What a control is and what it is called.
 type Named = (Role, String);
 
@@ -502,7 +507,6 @@ impl Run<'_> {
             self.skip(step, "the board is not drawn");
             return None;
         }
-        // The board starts left of and over its boxes by its rows' names and its columns'.
         let bars = self
             .s
             .h
@@ -517,7 +521,14 @@ impl Run<'_> {
             .filter(|b| b.width() > b.height() && b.top() >= whole.top())
             .map(|b| b.bottom())
             .fold(whole.bottom(), f32::max);
-        let board = Rect::from_min_max(whole.min - vec2(60.0, 20.0), pos2(right, bottom));
+        // The Mac's levels board is its boxes alone. Its patch board has the names and levels left of
+        // the crosspoints, the faders over them and the empty pane right of them too.
+        let board = if step["double_click"] == "patch-editor-matrix" {
+            let least = whole.min - vec2(PATCH_NAMES, PATCH_FADERS);
+            Rect::from_min_max(least, pos2(least.x + PATCH_WIDTH, bottom))
+        } else {
+            Rect::from_min_max(whole.min, pos2(right, bottom))
+        };
         let part = &step["at"];
         let x = part[0].as_f64().unwrap_or(0.5) as f32;
         let y = part[1].as_f64().unwrap_or(0.5) as f32;
