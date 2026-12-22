@@ -514,7 +514,7 @@ fn a_stuck_recheck_of_a_failed_file_keeps_its_failure_and_lets_a_later_reprobe_r
     let (_, status) = cat.answer(next_answer(&rx)).expect("answered");
     assert_eq!(status, MediaStatus::Missing);
     let watch = cat.entries[key].watch;
-    assert!(cat.recheck(key, watch));
+    assert!(cat.recheck(key, watch, None));
     HANG.wait_entered(1);
     advance(&ms, 31);
     // It stays reported missing: what is known is not replaced with a guess.
@@ -559,7 +559,7 @@ fn at_the_cap_a_watch_event_still_asks_and_a_file_gone_starts_over() {
 
     // The file changed on disk: the watch's word is not a stream failing again.
     let watch = cat.entries[key].watch;
-    assert!(cat.recheck(key, watch));
+    assert!(cat.recheck(key, watch, None));
     assert!(cat.entries[key].ticket > asked);
     HANG.wait_entered(MAX_STUCK_JOBS_PER_FILE + 1);
 

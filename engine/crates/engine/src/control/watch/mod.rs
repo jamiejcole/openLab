@@ -56,6 +56,14 @@ pub struct Fingerprint {
     pub modified_ms: i64,
 }
 
+impl Fingerprint {
+    /// Whether `other` is this very file with nothing but its modified time moved (a touch, a
+    /// copy over itself). Never on Windows, which gives no file id to tell.
+    pub fn only_touched(&self, other: &Self) -> bool {
+        self.ino != 0 && (self.dev, self.ino, self.size) == (other.dev, other.ino, other.size)
+    }
+}
+
 /// One stat of a media path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
@@ -196,6 +204,13 @@ pub enum WatchJob {
         key: String,
         id: u64,
         missing: bool,
+    },
+    /// The catalog's probe of `key` read the file `fp`: what the watch compares the path with,
+    /// so a file replaced since that probe is reported even before the first stat of it.
+    Probed {
+        key: String,
+        id: u64,
+        fp: Fingerprint,
     },
 }
 

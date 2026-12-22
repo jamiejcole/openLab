@@ -8,7 +8,7 @@ use openlab_core::protocol::LogLevel;
 use openlab_core::{CueState, Input, SampleTime, seconds_to_samples};
 
 use super::devices::OutputKey;
-use super::voices::{Effects, STREAM_FAILED_AHEAD};
+use super::voices::{Effects, MOVIE_LOST, STREAM_FAILED_AHEAD};
 use super::watch::WatchEvent;
 use super::{Control, DocCx, DocId, PROBE_HOLD_LIMIT, STREAM_START_LIMIT, media};
 
@@ -61,10 +61,10 @@ impl Control {
         self.each_doc(|cx| cx.fonts_tick());
         self.eng.stages_alive();
         self.eng.answer_late_stand_backs();
-        self.eng.prune_pictures();
+        let gone = self.eng.prune_pictures();
         let now = self.eng.now();
         self.eng.try_held_back_pictures(now);
-        if self.eng.trials_ended() {
+        if self.eng.trials_ended() || gone {
             self.reprime();
         }
         self.eng.picture_clock(false);
@@ -396,7 +396,8 @@ impl DocCx<'_> {
         // notice.
         let engine = self.doc.model.engine();
         fx.notices.retain(|&(code, _, cue)| {
-            code != STREAM_FAILED_AHEAD || cue.is_none_or(|c| engine.state(c) != CueState::Broken)
+            !matches!(code, STREAM_FAILED_AHEAD | MOVIE_LOST)
+                || cue.is_none_or(|c| engine.state(c) != CueState::Broken)
         });
         let start_limit = seconds_to_samples(STREAM_START_LIMIT.as_secs_f64(), self.eng.rate);
         self.doc.voices.poll_streams(now, start_limit, &mut fx);
@@ -477,10 +478,11 @@ impl DocCx<'_> {
                     self.doc.pending_media.push(status);
                 }
             }
-            WatchEvent::Back { key, id, .. }
-            | WatchEvent::Changed { key, id, .. }
-            | WatchEvent::Unreadable { key, id, .. } => {
-                self.doc.media.recheck(&key, id);
+            WatchEvent::Back { key, id, fp } | WatchEvent::Changed { key, id, fp } => {
+                self.doc.media.recheck(&key, id, Some(&fp));
+            }
+            WatchEvent::Unreadable { key, id, .. } => {
+                self.doc.media.recheck(&key, id, None);
             }
         }
     }

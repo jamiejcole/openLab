@@ -114,11 +114,16 @@ impl DocCx<'_> {
         // nothing to prime: it takes no share of the pool from the cues that do.
         wanted.retain(|c| !self.known_silent(*c));
         // Their files are probed first (H2: a restart mid-show must not leave the cue at the
-        // playhead behind a hundred others).
-        let keys: Vec<String> = wanted
-            .iter()
+        // playhead behind a hundred others), those with and without sound in turn, after the
+        // files that starts already wait for.
+        let near = (0..wanted.len().max(pictured.len()))
+            .flat_map(|i| [wanted.get(i), pictured.get(i)])
+            .flatten()
+            .copied();
+        let keys: Vec<String> = (self.held_picture_cues().into_iter())
+            .chain(near)
             .filter_map(
-                |c| match &self.doc.media.index().locate(self.doc.model.ws(), *c)?.kind {
+                |c| match &self.doc.media.index().locate(self.doc.model.ws(), c)?.kind {
                     CueKind::Audio { media: Some(m), .. }
                     | CueKind::Video { media: Some(m), .. } => Some(m.as_str().to_owned()),
                     _ => None,

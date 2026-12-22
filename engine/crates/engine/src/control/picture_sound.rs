@@ -74,31 +74,39 @@ impl DocCx<'_> {
         Some(ready.probed.info)
     }
 
-    /// The output patch `cue` sounds on: an Audio cue's, or that of a Video cue whose probed
-    /// movie has sound. A Video cue without sound is on no patch and no device.
+    /// The output patch `cue` sounds on: an Audio cue's, or that of a Video cue whose movie has
+    /// sound: the one its run plays, though that file is gone or another took its place, or
+    /// else its cue's as probed. A Video cue without sound is on no patch and no device.
     pub(super) fn cue_patch(&self, cue: CueId) -> Option<PatchId> {
         let kind = &self.doc.model.ws().find_cue(cue)?.kind;
         match kind {
             CueKind::Audio { patch, .. } => Some(*patch),
             CueKind::Mic { patch, .. } => *patch,
-            CueKind::Video { sound, .. } => sound.patch.filter(|_| self.sound_info(cue).is_some()),
+            CueKind::Video { sound, .. } => {
+                sound
+                    .patch
+                    .filter(|_| match self.doc.model.engine().run_of(cue) {
+                        Some(run) => self.run_has_sound(cue, run),
+                        None => self.sound_info(cue).is_some(),
+                    })
+            }
             _ => None,
         }
     }
 
     /// Carries out a voice action of a Video cue's run on its sound, if its movie has any.
     pub(super) fn sound_action(&mut self, action: &Action, fx: &mut Effects) {
-        let cue = match action {
-            Action::LoadVoice { cue, .. }
-            | Action::UnloadVoice { cue, .. }
-            | Action::StartVoice { cue, .. }
-            | Action::SeekVoice { cue, .. }
-            | Action::StopVoice { cue, .. }
-            | Action::PauseVoice { cue, .. }
-            | Action::ResumeVoice { cue, .. }
-            | Action::Ramp { cue, .. }
-            | Action::DuckVoice { cue, .. }
-            | Action::DevampVoice { cue, .. } => *cue,
+        let (cue, run) = match action {
+            Action::LoadVoice { cue, run, .. }
+            | Action::UnloadVoice { cue, run, .. }
+            | Action::StartVoice { cue, run, .. }
+            | Action::SeekVoice { cue, run, .. }
+            | Action::StopVoice { cue, run, .. }
+            | Action::PauseVoice { cue, run, .. }
+            | Action::ResumeVoice { cue, run, .. }
+            | Action::Ramp { cue, run, .. }
+            | Action::DuckVoice { cue, run, .. }
+            | Action::DevampVoice { cue, run, .. } => (*cue, *run),
             _ => return,
         };
         // A voice is made only for a movie with sound; one already there is seen through
@@ -112,10 +120,19 @@ impl DocCx<'_> {
         {
             return;
         }
-        if makes && self.sound_info(cue).is_none() {
+        if makes && !(self.is_video(cue) && self.run_has_sound(cue, run)) {
             return;
         }
         self.on_sound(fx, |voices, env, own| voices.apply(action, env, own));
+    }
+
+    /// Whether Video cue `cue`'s sound is open ahead, as a start from the top would take it.
+    pub(super) fn sound_prime_open(&mut self, cue: CueId) -> bool {
+        let mut open = false;
+        self.on_sound(&mut Effects::default(), |voices, env, _| {
+            open = voices.prime_open(cue, env);
+        });
+        open
     }
 
     /// Loads the sound of run `run` of Video cue `cue` from its top on its primed stream, if it
@@ -131,8 +148,18 @@ impl DocCx<'_> {
         took
     }
 
+    /// Whether the movie that run `run` of Video cue `cue` plays has sound: the one its picture
+    /// was loaded from, whatever is in its place now.
+    pub(super) fn run_has_sound(&self, cue: CueId, run: RunId) -> bool {
+        match self.picture_file(run) {
+            Some(file) => !file.sound.is_empty(),
+            None => self.sound_info(cue).is_some(),
+        }
+    }
+
     /// Moves the sound of a Video cue's run `from` to `to` as run `run` from sample `at` (a
-    /// seek), if its movie has sound: a run whose sound has ended gets a voice again.
+    /// seek), if its movie has sound: a run whose sound has ended gets a voice again. It goes on
+    /// in the file the run's sound started with, as its picture does.
     pub(super) fn sound_seek(
         &mut self,
         cue: CueId,
@@ -141,11 +168,12 @@ impl DocCx<'_> {
         to: SeekTo,
         fx: &mut Effects,
     ) {
-        if self.sound_info(cue).is_none() {
+        if !self.run_has_sound(cue, run) {
             return;
         }
+        let started = self.picture_sound(cue, run);
         self.on_sound(fx, |voices, env, own| {
-            voices.seek(cue, run, from, at, to, env, own);
+            voices.seek(cue, run, from, at, to, started, env, own);
         });
     }
 

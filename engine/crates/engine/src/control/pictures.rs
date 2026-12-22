@@ -26,6 +26,11 @@
 //! is sent to the stage host until the answer, the cue starts late (`cold_start`) when it
 //! comes, and breaks only on a probe that fails or on no answer within `PROBE_HOLD_LIMIT`.
 //!
+//! Picture and sound always come from one and the same file. While a file found changed is
+//! probed again, a cue with both open ahead plays those at once; any other waits, and one whose
+//! file played at its last answer plays at the limit instead of breaking. A run plays the file
+//! it started with to its end, whatever takes its place at its path.
+//!
 //! A start whose picture is not open on the stage host yet (a GO on a cue that was not loaded or
 //! standing by, or one the probe held) waits for its open, its first frame decoded, before
 //! picture and sound start together on that sample, late by the wait (counted into its length),
@@ -59,8 +64,8 @@ use openlab_core::{
 use super::plan::{PlanSpec, cue_slices, picture_info};
 
 use super::voices::{
-    Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, new_end,
-    replanned, respeed, rest_of_table,
+    Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, Source,
+    new_end, replanned, respeed, rest_of_table,
 };
 use super::{DocCx, DocId, Engine};
 
@@ -110,8 +115,11 @@ struct Live {
     run: RunId,
     /// The `load` it was given, to send again to a new stage host.
     load: ToStage,
-    /// The probe of the file that load opens (a Text cue has none).
+    /// The probe of the file that load opens (a Text cue has none): what the run plays to its
+    /// end, whatever takes that file's place at its path meanwhile.
     file: Option<Arc<PictureReady>>,
+    /// The file its sound reads, once it has started, for a seek after that sound has ended.
+    sound: Option<Arc<Source>>,
     /// Its first `play`, likewise: it dates when the picture is first drawn and its place in
     /// the stacking, so a picture paused (or stopping) when the stage host starts again comes
     /// back where it was.
@@ -1037,10 +1045,11 @@ impl Engine {
 
     /// Pictures whose stop is over by the clock the stage host draws by (heard, so after the
     /// engine's own clock by the device's latency) are forgotten. One whose stop is still held
-    /// stays: its stop has yet to go, and the clock must reach that stop's end.
-    pub(super) fn prune_pictures(&mut self) {
+    /// stays: its stop has yet to go, and the clock must reach that stop's end. Whether any was:
+    /// its cue may be opened ahead again.
+    pub(super) fn prune_pictures(&mut self) -> bool {
         if self.pictures.live.is_empty() {
-            return;
+            return false;
         }
         let now = self.picture_sample();
         let before = self.pictures.live.len();
@@ -1054,13 +1063,15 @@ impl Engine {
         }
         // The clock past their ends, so the stage host drops them now: with no picture left up
         // no more clocks go, and one held short of an end would keep its last frame drawn.
-        if self.pictures.live.len() < before {
+        let gone = self.pictures.live.len() < before;
+        if gone {
             self.picture(ToStage::Clock {
                 sample: now,
                 rate: self.rate.get(),
             });
             self.pictures.clock_sent = Some(now);
         }
+        gone
     }
 
     /// A doc closed: its pictures go.
@@ -1270,10 +1281,7 @@ impl DocCx<'_> {
         }
         let Some(CueKind::Video {
             media: Some(media),
-            stage: Some(stage),
-            duration,
-            geometry,
-            timing,
+            stage: Some(_),
             ..
         }) = self.cue(cue).map(|c| &c.kind)
         else {
@@ -1288,6 +1296,22 @@ impl DocCx<'_> {
                 Some(_) if self.doc.media.probing(key) => Refused::Pending,
                 Some(_) => Refused::Failed("its file cannot be played"),
             });
+        };
+        self.plays_file(cue, ready)
+    }
+
+    /// What `cue`, a Video cue on a stage, plays of the file `ready`.
+    fn plays_file(&self, cue: CueId, ready: &Arc<PictureReady>) -> Result<Plays, Refused> {
+        let Some(CueKind::Video {
+            stage: Some(stage),
+            duration,
+            geometry,
+            timing,
+            sound,
+            ..
+        }) = self.cue(cue).map(|c| &c.kind)
+        else {
+            return Err(Refused::Failed("the cue has no file or stage"));
         };
         let path = ready
             .path
@@ -1305,8 +1329,10 @@ impl DocCx<'_> {
                 length: None,
                 still_fades: PictureFades::NONE,
                 movie: Some((
-                    self.sound_info(cue)
-                        .unwrap_or_else(|| picture_info(d, self.eng.rate)),
+                    (ready.sound_track(sound.audio_track)).map_or_else(
+                        || picture_info(d, self.eng.rate),
+                        |(_, t)| t.ready.probed.info,
+                    ),
                     (**timing).clone(),
                 )),
                 text: None,
@@ -1333,19 +1359,72 @@ impl DocCx<'_> {
         })
     }
 
-    /// What `cue` plays if it starts or loads now: as [`Self::plays`], but a file the watch has
-    /// found changed waits for its new probe. The last answer stands for what is up already, but
-    /// a start on it could show the old file, open ahead, under the sound of the new one.
-    fn plays_afresh(&self, cue: CueId) -> Result<Plays, Refused> {
-        let plays = self.plays(cue)?;
-        match self.cue(cue).map(|c| &c.kind) {
-            Some(CueKind::Video { media: Some(m), .. })
-                if self.doc.media.picture_changing(m.as_str()) =>
-            {
-                Err(Refused::Pending)
-            }
-            _ => Ok(plays),
+    /// What picture `id` of `cue` plays on: of the file it was loaded from, which it holds open,
+    /// whatever has become of that file at its path since. A Text cue's has none.
+    fn run_plays(&self, id: u64, cue: CueId) -> Result<Plays, Refused> {
+        match self.eng.pictures.live.get(&id).map(|l| &l.file) {
+            Some(Some(file)) => self.plays_file(cue, file),
+            _ => self.plays(cue),
         }
+    }
+
+    /// The times a Video cue's movie plays by, as the cue has them now.
+    fn movie_timing(&self, cue: CueId) -> Option<&openlab_core::VideoTiming> {
+        match &self.cue(cue)?.kind {
+            CueKind::Video { timing, .. } => Some(timing),
+            _ => None,
+        }
+    }
+
+    /// Whether the watch found another file at Video cue `cue`'s path and the probe of it is
+    /// still to answer. Until then what is open, picture and sound, is of the file before, and
+    /// what would be opened is of the new one: only a cue with both open plays.
+    pub(super) fn file_changing(&self, cue: CueId) -> bool {
+        matches!(self.cue(cue).map(|c| &c.kind),
+            Some(CueKind::Video { media: Some(m), .. })
+                if self.doc.media.picture_changing(m.as_str()))
+    }
+
+    /// This doc's cues with a run waiting for its file's probe.
+    pub(super) fn held_picture_cues(&self) -> Vec<CueId> {
+        (self.eng.pictures.held.iter())
+            .filter(|h| h.doc == self.doc.id)
+            .map(|h| h.cue)
+            .collect()
+    }
+
+    /// The file run `run`'s picture was loaded from (none for a Text cue, or no picture).
+    pub(super) fn picture_file(&self, run: RunId) -> Option<&Arc<PictureReady>> {
+        let id = self.eng.pictures.find(self.doc.id, run)?;
+        self.eng.pictures.live.get(&id)?.file.as_ref()
+    }
+
+    /// What the sound of run `run` of `cue` goes on with: the track its cue chooses now, of the
+    /// file the run's sound started with. `None` if it has not started.
+    pub(super) fn picture_sound(&self, cue: CueId, run: RunId) -> Option<Arc<Source>> {
+        let id = self.eng.pictures.find(self.doc.id, run)?;
+        let live = self.eng.pictures.live.get(&id)?;
+        let started = live.sound.as_ref()?;
+        match self.cue(cue).map(|c| &c.kind) {
+            Some(CueKind::Video { sound, .. }) => {
+                started.of_track(live.file.as_ref()?, sound.audio_track)
+            }
+            _ => Some(Arc::clone(started)),
+        }
+    }
+
+    /// Whether `cue`'s picture and, if it has one, its sound are both open ahead for a start
+    /// `offset` into its action that loads `load` of `file`.
+    fn stands_by(
+        &mut self,
+        cue: CueId,
+        offset: SampleTime,
+        load: &ToStage,
+        file: Option<&Arc<PictureReady>>,
+    ) -> bool {
+        offset == 0
+            && self.eng.picture_prime_open(self.doc.id, cue, load, file)
+            && (self.sound_info(cue).is_none() || self.sound_prime_open(cue))
     }
 
     /// Whether `action` is a voice action of a Video cue's run (carried out here, not by the
@@ -1478,7 +1557,7 @@ impl DocCx<'_> {
                 self.picture_action(&stop, fx)
             }
             Action::LoadVoice { cue, run, offset } => match self.load_picture(cue, run, offset) {
-                Ok(()) => self.sound_action(action, fx),
+                Ok(()) => self.load_sound(cue, run, offset, fx),
                 Err(Refused::Pending) => self.eng.pictures.held.push(Held {
                     doc,
                     cue,
@@ -1568,7 +1647,7 @@ impl DocCx<'_> {
                 if waits {
                     self.sound_action(&Action::UnloadVoice { cue, run: paused }, fx);
                     let from = self.picture_wait(id).map_or(offset, |w| w.from);
-                    self.load_sound_for_wait(cue, run, from, fx);
+                    self.load_sound(cue, run, from, fx);
                     self.start_if_open(id, fx);
                     return;
                 }
@@ -1760,7 +1839,13 @@ impl DocCx<'_> {
         if !file.is_finite() {
             return None;
         }
-        let (info, timing) = self.plays(cue).ok()?.movie?;
+        let up = (self.doc.model.engine().run_of(cue))
+            .and_then(|run| self.eng.pictures.find(self.doc.id, run));
+        let plays = match up {
+            Some(id) => self.run_plays(id, cue),
+            None => self.plays(cue),
+        };
+        let (info, timing) = plays.ok()?.movie?;
         let (top, _) = movie_table(&info, &timing, self.eng.rate).ok()?;
         Some(action_at(
             &passes(&top, speed_of(&timing), self.eng.rate.get()),
@@ -1908,7 +1993,7 @@ impl DocCx<'_> {
         }
         let started = group.is_none() && self.start_if_open(id, fx);
         if !started && load_sound {
-            self.load_sound_for_wait(cue, run, from, fx);
+            self.load_sound(cue, run, from, fx);
         }
     }
 
@@ -1953,9 +2038,10 @@ impl DocCx<'_> {
         }
     }
 
-    /// Loads the sound of a start that waits for its picture's open, so its stream fills
-    /// meanwhile: on its primed stream for a start from the top, if it has one.
-    fn load_sound_for_wait(&mut self, cue: CueId, run: RunId, from: SampleTime, fx: &mut Effects) {
+    /// Loads the sound of a run loaded, or waiting for its picture's open, so its stream fills
+    /// meanwhile: on its primed stream from the top, if it has one (it may be of the file its
+    /// picture was opened ahead from, which another has replaced since).
+    fn load_sound(&mut self, cue: CueId, run: RunId, from: SampleTime, fx: &mut Effects) {
         if from == 0 && self.load_primed_sound(cue, run, fx) {
             return;
         }
@@ -2139,50 +2225,52 @@ impl DocCx<'_> {
                 continue;
             };
             match self.load_picture(h.cue, h.run, h.offset) {
-                Ok(()) => {}
-                Err(Refused::Pending) => {
-                    self.eng.pictures.held.push(h);
-                    continue;
-                }
+                Ok(()) => self.go_on_held(h, now, &mut fx),
+                Err(Refused::Pending) => self.eng.pictures.held.push(h),
                 Err(Refused::Failed(why)) => {
                     self.picture_refused(h.cue, h.run, why, h.start.is_some(), &mut fx);
-                    continue;
-                }
-            }
-            if let (Some((at, offset)), false) = (h.start, h.paused) {
-                // From its head, as a held audio start: what it waited is late. It waits in
-                // its sequence, which goes once its file is open too.
-                let from = offset;
-                let was = self.eng.pictures.sequence.set_batch(h.group);
-                self.start_or_wait(h.cue, h.run, (at, offset), from, true, &mut fx);
-                self.eng.pictures.sequence.set_batch(was);
-                if let Some(group) = h.group {
-                    self.start_sequence_if_open(group, &mut fx);
-                }
-            } else if h.paused && h.since.is_some() {
-                // A start paused before its file was known waits, paused, for its open: the
-                // resume plays it from where its action stood once the file is open.
-                let live = (self.eng.pictures.find(doc, h.run))
-                    .and_then(|id| self.eng.pictures.live.get_mut(&id));
-                if let Some(l) = live {
-                    l.wait = Some(Wait {
-                        at: now,
-                        offset: h.offset,
-                        from: h.offset,
-                        since: now,
-                        paused: true,
-                        devamp: None,
-                        glide: None,
-                        group: None,
-                    });
                 }
             }
         }
         self.follow(fx, now);
     }
 
-    /// Starts that have waited for their file's probe since before `now - limit` fail: the cue
-    /// goes broken instead of showing as running with nothing on stage.
+    /// The run `h`, its picture loaded now, goes on as it was asked to while it waited.
+    fn go_on_held(&mut self, h: Held, now: SampleTime, fx: &mut Effects) {
+        if let (Some((at, offset)), false) = (h.start, h.paused) {
+            // From its head, as a held audio start: what it waited is late. It waits in
+            // its sequence, which goes once its file is open too.
+            let from = offset;
+            let was = self.eng.pictures.sequence.set_batch(h.group);
+            self.start_or_wait(h.cue, h.run, (at, offset), from, true, fx);
+            self.eng.pictures.sequence.set_batch(was);
+            if let Some(group) = h.group {
+                self.start_sequence_if_open(group, fx);
+            }
+        } else if h.paused && h.since.is_some() {
+            // A start paused before its file was known waits, paused, for its open: the
+            // resume plays it from where its action stood once the file is open.
+            let live = (self.eng.pictures.find(self.doc.id, h.run))
+                .and_then(|id| self.eng.pictures.live.get_mut(&id));
+            if let Some(l) = live {
+                l.wait = Some(Wait {
+                    at: now,
+                    offset: h.offset,
+                    from: h.offset,
+                    since: now,
+                    paused: true,
+                    devamp: None,
+                    glide: None,
+                    group: None,
+                });
+            }
+        }
+    }
+
+    /// Starts that have waited for their file's probe since before `now - limit`: one whose file
+    /// played at its last answer plays now, picture and sound opened together from what is
+    /// there; any other fails: the cue goes broken instead of showing as running with nothing
+    /// on stage.
     pub(super) fn expire_held_pictures(
         &mut self,
         now: SampleTime,
@@ -2203,6 +2291,19 @@ impl DocCx<'_> {
             let Some(h) = self.eng.pictures.take_held(doc, run) else {
                 continue;
             };
+            // Whatever is open of the file before goes: only what is there now is opened.
+            self.eng.let_go_primes_of(doc, h.cue);
+            self.doc.voices.drop_prime(h.cue);
+            if self.load_picture_now(h.cue, h.run, h.offset).is_ok() {
+                self.log(
+                    LogLevel::Warn,
+                    "a video file that has changed is still being read: its cue plays it as it \
+                     was last read"
+                        .to_owned(),
+                );
+                self.go_on_held(h, now, fx);
+                continue;
+            }
             fx.feedback.push(Input::StartFailed {
                 cue: h.cue,
                 run: h.run,
@@ -2219,7 +2320,7 @@ impl DocCx<'_> {
     /// What `cue`'s picture loads `offset` into its action (picture id 0), and what it plays (its
     /// path and text gone into the load).
     fn picture_load(&self, cue: CueId, offset: SampleTime) -> Result<(ToStage, Plays), Refused> {
-        let mut plays = self.plays_afresh(cue)?;
+        let mut plays = self.plays(cue)?;
         let rate = self.eng.rate.get();
         // A movie opens on the frame its plan is at there (inside its trims and loops).
         let at_file = match &plays.movie {
@@ -2241,9 +2342,27 @@ impl DocCx<'_> {
         Ok((load, plays))
     }
 
-    /// Loads the run's picture `offset` into its action: the cue's picture opened ahead if it
-    /// opens the same point, else a new one.
+    /// Loads the run's picture `offset` into its action. While its file is probed again only a
+    /// cue whose picture and sound both stand by loads, on those; any other waits for the answer,
+    /// as one of a file never probed does.
     fn load_picture(&mut self, cue: CueId, run: RunId, offset: SampleTime) -> Result<(), Refused> {
+        if self.file_changing(cue) {
+            let (load, Plays { file, .. }) = self.picture_load(cue, offset)?;
+            if !self.stands_by(cue, offset, &load, file.as_ref()) {
+                return Err(Refused::Pending);
+            }
+        }
+        self.load_picture_now(cue, run, offset)
+    }
+
+    /// Loads the run's picture `offset` into its action from its file as last probed: the cue's
+    /// picture opened ahead if it opens the same point, else a new one.
+    fn load_picture_now(
+        &mut self,
+        cue: CueId,
+        run: RunId,
+        offset: SampleTime,
+    ) -> Result<(), Refused> {
         let (
             mut load,
             Plays {
@@ -2272,6 +2391,7 @@ impl DocCx<'_> {
                 run,
                 load: load.clone(),
                 file,
+                sound: None,
                 first: None,
                 now: None,
                 stop: None,
@@ -2403,8 +2523,9 @@ impl DocCx<'_> {
         }
     }
 
-    /// Whether picture `id` is still of what `cue` plays now: the same file, probed and
-    /// playable (one replaced under the same name since it was loaded is not), or the same text.
+    /// Whether picture `id`, loaded for `cue`, is what a start of it plays now: the same file,
+    /// probed and playable (one replaced under the same name since it was loaded is not), or the
+    /// same text. While that file is probed again it is, once picture and sound are both open.
     fn still_plays(&self, id: u64, cue: CueId) -> bool {
         let Some(l) = self.eng.pictures.live.get(&id) else {
             return false;
@@ -2412,8 +2533,11 @@ impl DocCx<'_> {
         let ToStage::Load { text, .. } = &l.load else {
             return false;
         };
-        matches!(self.plays_afresh(cue), Ok(p)
-            if same_file(l.file.as_ref(), p.file.as_ref()) && p.text == *text)
+        let open =
+            l.opened && (self.sound_info(cue).is_none() || self.doc.voices.loaded_open(l.run));
+        (open || !self.file_changing(cue))
+            && matches!(self.plays(cue), Ok(p)
+                if same_file(l.file.as_ref(), p.file.as_ref()) && p.text == *text)
     }
 
     /// Plays the run's picture from sample `at`, `offset` into its action; `late` is how much
@@ -2439,25 +2563,11 @@ impl DocCx<'_> {
         let Some(id) = self.eng.pictures.find(doc, run) else {
             return;
         };
-        let plays = match self.plays(cue) {
+        let plays = match self.run_plays(id, cue) {
             Ok(p) => p,
+            // Nothing waits for a probe here: a run goes by the file it holds, a text has none.
             Err(Refused::Pending) => {
-                // Probed again (its file changed or came back): it waits, unseen, and starts
-                // from its head when the answer comes, as a start held by its probe does.
-                self.eng.drop_live(id);
-                self.eng.picture(ToStage::Unload { picture: id });
-                self.sound_action(&Action::UnloadVoice { cue, run }, fx);
-                self.eng.pictures.held.push(Held {
-                    doc,
-                    cue,
-                    run,
-                    offset,
-                    start: Some((at, offset)),
-                    since: None,
-                    paused: false,
-                    group: self.eng.pictures.sequence.batch(),
-                });
-                return self.hold_start(cue, run, fx);
+                return self.picture_refused(cue, run, "its file is not known", fresh, fx);
             }
             Err(Refused::Failed(why)) => return self.picture_refused(cue, run, why, fresh, fx),
         };
@@ -2602,6 +2712,10 @@ impl DocCx<'_> {
                 offset: p,
             };
             self.sound_action(&start, fx);
+            let source = self.doc.voices.source_of(run);
+            if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+                l.sound = source;
+            }
         }
         // The action's length from its start: a movie's plan, a still's duration; none while
         // it loops for ever or holds its last frame. A late start is counted in.
@@ -2631,8 +2745,7 @@ impl DocCx<'_> {
         let Some(id) = self.eng.pictures.find(self.doc.id, run) else {
             return fx.picture_says(ignored);
         };
-        let hold =
-            matches!(&self.plays(cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
+        let hold = matches!(&self.run_plays(id, cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
         let Some(l) = self.eng.pictures.live.get_mut(&id) else {
             return fx.picture_says(ignored);
         };
@@ -2742,14 +2855,10 @@ impl DocCx<'_> {
         if ids.is_empty() {
             return;
         }
-        let Ok(Plays {
-            movie: Some((_, timing)),
-            ..
-        }) = self.plays(cue)
+        let Some((end, hold)) = (self.movie_timing(cue)).map(|t| (t.end_time, t.hold_at_end))
         else {
             return;
         };
-        let (end, hold) = (timing.end_time, timing.hold_at_end);
         for id in ids {
             let Some(l) = self.eng.pictures.live.get_mut(&id) else {
                 continue;
@@ -2893,7 +3002,7 @@ impl DocCx<'_> {
         let Some(cue) = self.eng.pictures.live.get(&id).map(|l| l.cue) else {
             return;
         };
-        let plays = self.plays(cue);
+        let plays = self.run_plays(id, cue);
         let spec = match &plays {
             Ok(Plays {
                 movie: Some((_, timing)),
@@ -2926,7 +3035,6 @@ impl DocCx<'_> {
         }
         let (
             Ok(Plays {
-                path,
                 movie: Some((_, timing)),
                 ..
             }),
@@ -2935,8 +3043,12 @@ impl DocCx<'_> {
         else {
             return;
         };
-        let sound = self.sound_info(cue).is_some();
+        let sound = self.run_has_sound(cue, run);
         let hands_over = sound && self.sound_can_hand_over(run);
+        let named = match self.cue(cue).map(|c| &c.kind) {
+            Some(CueKind::Video { media: Some(m), .. }) => self.doc.media.path(m.as_str()),
+            _ => None,
+        };
         // Never inside the commit window, so a hand-over's stream always has a tick to be ready.
         let lead = seconds_to_samples(MOVE_LEAD, rate).max(self.eng.block);
         let crossfade = seconds_to_samples(SEEK_CROSSFADE, rate);
@@ -2944,7 +3056,7 @@ impl DocCx<'_> {
             return;
         };
         // Pointed at another file since it started: it plays its own to its end.
-        if !matches!(&l.load, ToStage::Load { file, .. } if file == path) {
+        if l.file.as_ref().map(|f| &f.path) != named.as_ref() {
             return;
         }
         let (paused, held) = match l.motion {
@@ -3157,9 +3269,8 @@ impl DocCx<'_> {
             w.glide = Some(ask);
             return;
         }
-        let hold =
-            matches!(&self.plays(cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
-        let sound = self.sound_info(cue).is_some();
+        let hold = matches!(&self.run_plays(id, cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
+        let sound = self.run_has_sound(cue, run);
         let hands_over = sound && self.sound_can_hand_over(run);
         let lead = seconds_to_samples(MOVE_LEAD, rate).max(self.eng.block);
         let Some(l) =
@@ -3329,12 +3440,8 @@ impl DocCx<'_> {
     /// that is waiting for its sound is let go first, so the end is followed by the plan that
     /// plays (picture and sound), and the edit's plan is then planned again from it.
     pub(super) fn hand_back_for_end(&mut self, cue: CueId, fx: &mut Effects) {
-        let end = match self.plays(cue) {
-            Ok(Plays {
-                movie: Some((_, timing)),
-                ..
-            }) => timing.end_time,
-            _ => return,
+        let Some(end) = self.movie_timing(cue).map(|t| t.end_time) else {
+            return;
         };
         let doc = self.doc.id;
         let ids: Vec<u64> = (self.eng.pictures.live.iter())

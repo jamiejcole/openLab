@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use openlab_audio::{Fit, Media, MediaError, MovieSound, MovieTrack, Preloaded, Probed};
+use openlab_audio::{Fit, KeptFile, Media, MediaError, MovieSound, MovieTrack, Preloaded, Probed};
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Cue, CueId, CueIndex, CueKind, Footprint, IndexChange, MediaRef, MediaStatus, Workspace,
@@ -66,10 +66,67 @@ impl PictureReady {
         Arc::ptr_eq(self, now)
             || (self.path == now.path && self.file.is_some() && self.file == now.file)
     }
+
+    /// Whether a new probe that found `now` found this again: the same file with the same
+    /// media. A movie whose modified time alone moved is; a still is not, as one drawn over in
+    /// its place can keep its size and shape.
+    fn found_again(&self, now: &Self) -> bool {
+        let file =
+            (self.file.is_some() && self.file == now.file) || self.only_touched(now.file.as_ref());
+        file && self.path == now.path && self.report == now.report && self.sound == now.sound
+    }
+
+    /// Whether this is a movie whose file, now `now`, only had its modified time moved: it is
+    /// taken for the movie it was, though it is read again.
+    fn only_touched(&self, now: Option<&Fingerprint>) -> bool {
+        matches!(self.report, ProbeReport::Video { .. })
+            && matches!((&self.file, now), (Some(was), Some(is)) if was.only_touched(is))
+    }
+
+    /// The same answer as another record: what was opened from this one is opened again.
+    fn afresh(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            report: self.report.clone(),
+            sound: (self.sound.iter())
+                .map(|t| SoundTrack {
+                    codec: t.codec.clone(),
+                    ready: Arc::new(Ready {
+                        path: t.ready.path.clone(),
+                        probed: t.ready.probed.clone(),
+                    }),
+                    fit: t.fit,
+                })
+                .collect(),
+            file: None,
+        }
+    }
+
+    /// Sound track `track` (from 0; a number the file does not have is its first track): its
+    /// number and what it is. `None` for a file without sound.
+    pub fn sound_track(&self, track: u32) -> Option<(u32, &SoundTrack)> {
+        match usize::try_from(track).ok().and_then(|n| self.sound.get(n)) {
+            Some(found) => Some((track, found)),
+            None => Some((0, self.sound.first()?)),
+        }
+    }
+
+    /// What a voice reads of sound track `track` ([`Self::sound_track`]), fitted to the movie's
+    /// length, from the file `kept` holds once it is open.
+    pub fn sound_media(&self, track: u32, kept: KeptFile) -> Option<(Arc<Ready>, Media)> {
+        let (number, found) = self.sound_track(track)?;
+        let media = Media::Track(MovieTrack {
+            path: found.ready.path.clone(),
+            track: number,
+            fit: Some(found.fit),
+            kept,
+        });
+        Some((Arc::clone(&found.ready), media))
+    }
 }
 
 /// One sound track of a movie, fitted to the movie's length: what a Video cue's voice plays.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct SoundTrack {
     /// The four-character code of its sample format, for the inspector.
     pub codec: String,
@@ -109,7 +166,7 @@ fn sound_tracks(
         .collect()
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Ready {
     pub path: PathBuf,
     pub probed: Probed,
@@ -128,7 +185,7 @@ pub(super) struct Entry {
     /// The watchdog gave up on its job (a late answer still counts).
     timed_out: bool,
     /// The watch found the file changed, back or unreadable since the last answer: that answer
-    /// is about a file that is not there any more.
+    /// is about a file that is not there any more. Not a movie only touched.
     changed: bool,
     /// Its probes the watchdog gave up on with no answer since.
     stuck_jobs: usize,
@@ -382,6 +439,13 @@ pub enum KeyChange {
         key: String,
         id: u64,
         missing: bool,
+    },
+    /// The file's probe read `fp`: a file replaced since is told apart from it, even before the
+    /// watch first looked.
+    Probed {
+        key: String,
+        id: u64,
+        fp: Fingerprint,
     },
 }
 
@@ -907,6 +971,11 @@ impl MediaCatalog {
         }
     }
 
+    /// Where `key`'s file is, whether it is there or not.
+    pub fn path(&self, key: &str) -> Option<PathBuf> {
+        media_path(&MediaRef::new(key), self.show_dir.as_deref())
+    }
+
     /// Whether the volume `path` is on is held back as stalled (the stalled-volume gate): work
     /// that can wait, such as opening a picture ahead, leaves it alone.
     pub fn volume_stalled(&self, path: &Path) -> bool {
@@ -938,7 +1007,7 @@ impl MediaCatalog {
 
     /// [`Self::request`] of a file probed as a picture (`picture`) or as audio.
     fn request_as(&mut self, key: String, picture: bool) {
-        let path = media_path(&MediaRef::new(key.clone()), self.show_dir.as_deref());
+        let path = self.path(&key);
         self.request_at(key, path, picture);
     }
 
@@ -1015,6 +1084,13 @@ impl MediaCatalog {
         };
         e.timed_out = true;
         e.stuck_jobs += 1;
+        // Changed, and never read since: what is open is of the old file and what opens now is
+        // of the new one, so both are opened again together.
+        if e.changed
+            && let Probe::Picture(was) = &e.probe
+        {
+            e.probe = Probe::Picture(Arc::new(was.afresh()));
+        }
         if matches!(e.probe, Probe::Pending) {
             e.probe = Probe::Failed;
             self.plan_changes.keys.insert(key.to_owned());
@@ -1106,7 +1182,22 @@ impl MediaCatalog {
                     })
                 });
                 let (probe, status) = match result {
-                    Ok(ready) => (Probe::Picture(Arc::new(ready)), MediaStatus::Available),
+                    Ok(ready) => {
+                        if let Some(fp) = ready.file {
+                            self.key_changes.push(KeyChange::Probed {
+                                key: key.clone(),
+                                id: entry.watch,
+                                fp,
+                            });
+                        }
+                        // The same file found again keeps its record, so everything open from
+                        // it, picture and sound, stays good.
+                        let ready = match &entry.probe {
+                            Probe::Picture(was) if was.found_again(&ready) => Arc::clone(was),
+                            _ => Arc::new(ready),
+                        };
+                        (Probe::Picture(ready), MediaStatus::Available)
+                    }
                     Err(e) => {
                         self.key_changes.push(KeyChange::ProbeFailed {
                             key: key.clone(),
@@ -1171,8 +1262,9 @@ impl MediaCatalog {
 
     /// The watch found `key`'s file back, changed or unreadable (its watch `id`): probes it
     /// afresh, even if a probe is under way (it may have read what was there before). The last
-    /// answer stands until then. `false` for an event of an earlier watch.
-    pub fn recheck(&mut self, key: &str, id: u64) -> bool {
+    /// answer stands until then, for a movie only touched (`now`: what is there) as if nothing
+    /// had changed ([`Self::picture_changing`]). `false` for an event of an earlier watch.
+    pub fn recheck(&mut self, key: &str, id: u64, now: Option<&Fingerprint>) -> bool {
         let Some(picture) = self
             .entries
             .get(key)
@@ -1181,9 +1273,10 @@ impl MediaCatalog {
         else {
             return false;
         };
+        let touched = (self.picture(key)).is_some_and(|was| was.only_touched(now));
         self.request_as(key.to_owned(), picture);
         if let Some(e) = self.entries.get_mut(key) {
-            e.changed = true;
+            e.changed = !touched;
         }
         true
     }
@@ -1234,17 +1327,7 @@ impl MediaCatalog {
     /// number the file does not have is its first track), fitted to the movie's length. `None`
     /// for a file that is not a probed movie or has no sound.
     pub fn sound(&self, key: &str, track: u32) -> Option<(Arc<Ready>, Media)> {
-        let tracks = &self.picture(key)?.sound;
-        let (number, found) = match usize::try_from(track).ok().and_then(|n| tracks.get(n)) {
-            Some(found) => (track, found),
-            None => (0, tracks.first()?),
-        };
-        let media = Media::Track(MovieTrack {
-            path: found.ready.path.clone(),
-            track: number,
-            fit: Some(found.fit),
-        });
-        Some((Arc::clone(&found.ready), media))
+        self.picture(key)?.sound_media(track, KeptFile::default())
     }
 
     /// Whether the movie `key` is probed and has sound.
