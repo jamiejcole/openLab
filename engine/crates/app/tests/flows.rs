@@ -2650,19 +2650,56 @@ fn chosen_in_both(s: &mut Screen, ours: usize, theirs: usize) -> Vec<openlab_cor
     ids
 }
 
-/// Load to Time asked in a list window loads that window's cue, not the workspace window's.
+/// Load to Time is a bar in the cue toolbar's place: a time typed in it, or its slider let go,
+/// loads the standing-by cue; another cue standing by starts it afresh.
 #[test]
-fn load_to_time_from_a_list_window_loads_its_own_cue() {
+fn load_to_time_is_a_bar_that_loads_the_standing_by_cue() {
     let mut s = Screen::workspace();
-    let ids = chosen_in_both(&mut s, 0, 2);
+    s.add_waits(&[10.0, 5.0]);
+    let names = s.row_names();
+    s.click_at(s.row(&names[0]).center(), NONE);
+    s.settle();
+    let first = s.window().selection.one().unwrap();
+    let field = |s: &Screen| {
+        let node = (s.h).query_by_role_and_label(Role::TextInput, strings::LOAD_BAR_FIELD);
+        node.map(|n| n.accesskit_node().value().unwrap_or_default())
+    };
+    let cell = |s: &Screen| s.cell_words(&names[0], Field::Duration);
+    // Opened, then typed in at the second press; the chosen cue's list stays as it is.
     s.key(CTRL, Key::T);
-    assert!(s.shows(strings::LOAD_TITLE));
-    s.type_text("2");
+    assert_eq!(field(&s).as_deref(), Some(""));
+    s.key(CTRL, Key::T);
+    s.type_text("2.5");
     s.key(NONE, Key::Enter);
-    s.until("the list window's cue is loaded", |s| {
-        s.store().state(ids[2]).state == WireCueState::Loaded
-    });
-    assert_eq!(s.store().state(ids[0]).state, WireCueState::Idle);
+    s.until("loaded to 2.5 s", |s| cell(s) == "00:02.50");
+    // From the end; then words that are no time, which go back to the last time.
+    s.key(CTRL, Key::A);
+    s.type_text("-1");
+    s.key(NONE, Key::Enter);
+    // The engine tells of a time changed on its next tick.
+    s.advance(0.2);
+    s.until("a second before the end", |s| cell(s) == "00:09.00");
+    s.key(CTRL, Key::A);
+    s.type_text("soon");
+    s.key(NONE, Key::Enter);
+    assert_eq!(field(&s).as_deref(), Some("-1"));
+    assert!(s.shows(strings::BAD_TIME));
+    // The slider, let go in its middle.
+    let slider =
+        s.h.get_by_role_and_label(Role::Slider, strings::LOAD_BAR_SLIDER);
+    let (from, to) = (slider.rect().left_center(), slider.rect().center());
+    s.drag(from + eframe::egui::vec2(10.0, 0.0), to);
+    s.advance(0.2);
+    s.until("half way", |s| cell(s) == "00:05.00");
+    assert_eq!(s.store().state(first).state, WireCueState::Loaded);
+    // Another cue stands by.
+    s.click_at(s.row(&names[1]).center(), NONE);
+    s.settle();
+    assert_eq!(field(&s).as_deref(), Some(""));
+    // The keys again, and it is closed from its field.
+    s.key(CTRL, Key::T);
+    s.key(CTRL, Key::T);
+    assert_eq!(field(&s), None);
 }
 
 /// Renumber asked in a list window renumbers that window's cues.

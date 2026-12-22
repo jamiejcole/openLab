@@ -16,7 +16,7 @@ use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
-use crate::{cues, paste, strings, times};
+use crate::{cues, paste, strings};
 
 /// What the window commands of the Window and View menus do to the system's window.
 fn window_command(ctx: &Context, id: ViewportId, action: Action) {
@@ -781,6 +781,7 @@ impl App {
                     let typing_here = window.find.typing;
                     let open = window.find.open;
                     if action == Action::Find || !open {
+                        window.load_bar.close();
                         window.find.toggle(typing_here);
                     }
                     Some(open)
@@ -880,16 +881,21 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Action::LoadToTime | Action::SelectCue | Action::MovePlayheadToCue => {
+            Action::LoadToTime => {
+                if self.locked(key) {
+                    return;
+                }
+                if let Some(window) = self.window_mut(key) {
+                    window.find.close();
+                    window.load_bar.toggle();
+                }
+            }
+            Action::SelectCue | Action::MovePlayheadToCue => {
                 let kind = if action == Action::SelectCue {
                     let playhead = self.with(key, |doc, window| doc.store.playhead(window.list));
                     Kind::SelectCue { playhead }
-                } else if action == Action::MovePlayheadToCue {
-                    Kind::MovePlayhead
-                } else if let Some(cue) = self.selected(key).last().copied() {
-                    Kind::LoadToTime { cue }
                 } else {
-                    return;
+                    Kind::MovePlayhead
                 };
                 self.questions.push_back((Some(key), Question::new(kind)));
             }
@@ -1161,16 +1167,6 @@ impl App {
                     _ => again = Some(strings::RENUMBER_BAD),
                 }
             }
-            Kind::LoadToTime { cue } => match (doc, times::parse(&question.text)) {
-                (Some(key), Some(at)) => {
-                    if self.doc(key).is_some_and(|d| d.store.cue(*cue).is_some()) {
-                        let cue = *cue;
-                        self.client
-                            .transport(key, TransportAction::Load { cue, at });
-                    }
-                }
-                _ => again = Some(strings::BAD_TIME),
-            },
             // The sheet closes and a notice says why nothing was chosen, as the Mac's does.
             Kind::SelectCue { .. } | Kind::MovePlayhead => {
                 let text = question.text.trim();

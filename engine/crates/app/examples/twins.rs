@@ -209,6 +209,19 @@ impl<'a> Run<'a> {
                 self.s.settle();
                 self.note(format!("type find {}", step["text"]));
             }
+            "type" if value == "load-time-field" => {
+                let field = (self.s.h)
+                    .query_by_role_and_label(Role::TextInput, strings::LOAD_BAR_FIELD)
+                    .map(|n| n.rect().center());
+                let Some(at) = field else {
+                    return self.skip(step, "the bar is not open");
+                };
+                self.s.click_at(at, Modifiers::NONE);
+                self.s.key_down(Modifiers::COMMAND, Key::A, false);
+                self.s.type_text(step["text"].as_str().unwrap_or(""));
+                self.s.key(Modifiers::NONE, Key::Enter);
+                self.note(format!("type load time {}", step["text"]));
+            }
             "engine" if value == "stop" => {
                 let launch = common::launch(self.s.dir.path());
                 if let Ok(info) = openlab_app::processes::read_info(&launch.info_path()) {

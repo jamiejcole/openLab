@@ -96,6 +96,8 @@ pub struct Store {
     pub waits: HashMap<CueId, Waits>,
     pub patch_levels: HashMap<PatchId, Vec<PatchLiveLevel>>,
     pub durations: HashMap<CueId, CueMediaDuration>,
+    /// Counts the changes to `durations`.
+    pub durations_changed: u64,
     /// Workspace notices in force.
     pub warnings: Vec<WireWarning>,
     /// What went wrong while running, oldest first.
@@ -193,6 +195,7 @@ impl Store {
             waits: HashMap::new(),
             patch_levels: HashMap::new(),
             durations: HashMap::new(),
+            durations_changed: 0,
             warnings: snapshot.warnings,
             runtime_warnings: VecDeque::new(),
             go_protected: false,
@@ -637,6 +640,7 @@ impl Store {
             RuntimeChange::Warning { warning } => self.warned(warning),
             RuntimeChange::MediaDuration(duration) => {
                 self.durations.insert(duration.cue, duration);
+                self.durations_changed += 1;
             }
             RuntimeChange::TimecodeInput(status) => self.timecode_input(status),
         }

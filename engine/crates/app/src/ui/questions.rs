@@ -43,10 +43,6 @@ pub enum Kind {
     Renumber {
         cues: Vec<CueId>,
     },
-    /// The cue to load: the last chosen in the window it was asked from.
-    LoadToTime {
-        cue: CueId,
-    },
     /// The cue to choose by its number; `playhead`: the cue standing by, for the button that
     /// takes it.
     SelectCue {
@@ -434,7 +430,6 @@ fn title(kind: &Kind) -> String {
         Kind::Recovery { .. } => strings::RECOVERY_TITLE.to_owned(),
         Kind::Recover { .. } => strings::RECOVER_TITLE.to_owned(),
         Kind::Renumber { .. } => strings::RENUMBER_TITLE.to_owned(),
-        Kind::LoadToTime { .. } => strings::LOAD_TITLE.to_owned(),
         Kind::SelectCue { .. } => strings::SELECT_TITLE.to_owned(),
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
@@ -487,10 +482,6 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         Kind::Renumber { .. } => {
             field(ui, question, strings::RENUMBER_START, false);
             field(ui, question, strings::RENUMBER_STEP, true);
-            confirm(ui, question, &mut reply, enter);
-        }
-        Kind::LoadToTime { .. } => {
-            field(ui, question, strings::LOAD_TIME, false);
             confirm(ui, question, &mut reply, enter);
         }
         Kind::RenameList { .. } => {

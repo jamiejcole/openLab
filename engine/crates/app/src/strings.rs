@@ -171,6 +171,13 @@ pub fn alarm(alarm: &Alarm) -> (&'static str, String) {
     }
 }
 
+// Load to Time's bar
+pub const LOAD_BAR: &str = "Load to Time";
+pub const LOAD_BAR_HINT: &str = "00:00.00";
+pub const LOAD_BAR_FIELD: &str = "Time to load the standing-by cue to";
+pub const LOAD_BAR_SLIDER: &str = "Scrub the standing-by cue";
+pub const LOAD_BAR_NOTHING: &str = "No cue is standing by. Select a cue to stand it by.";
+
 // The cue list
 pub const NUMBER: &str = "Number";
 pub const NAME: &str = "Name";
@@ -1424,8 +1431,6 @@ pub const RENUMBER_TITLE: &str = "Renumber the selected cues";
 pub const RENUMBER_START: &str = "First number";
 pub const RENUMBER_STEP: &str = "Step";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
-pub const LOAD_TITLE: &str = "Load the selected cue to a time";
-pub const LOAD_TIME: &str = "Time from its start";
 pub const SELECT_TITLE: &str = "Choose a Cue";
 pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";
 pub const SELECT_PROMPT: &str = "Number of the cue:";

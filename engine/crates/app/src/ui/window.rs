@@ -178,6 +178,7 @@ pub struct Window {
     /// The audio input devices were asked for.
     pub inputs_asked: bool,
     pub find: super::find::State,
+    pub load_bar: super::load_bar::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
     /// Cues to select as soon as the engine has made them.
@@ -264,6 +265,7 @@ impl Window {
             midi_asked: false,
             inputs_asked: false,
             find: super::find::State::default(),
+            load_bar: super::load_bar::State::default(),
             show_list_when_made: None,
             select_when_made: Vec::new(),
             select_pasted: None,
@@ -676,14 +678,21 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     );
     if show_mode {
         view.win.find.close();
+        view.win.load_bar.close();
     }
-    // Find takes the cue toolbar's row while it is open.
+    // Find and Load to Time take the cue toolbar's row while they are open.
     if view.win.find.open {
         Panel::top("find")
             .frame(plain)
             .exact_size(BAR_HEIGHT)
             .show_separator_line(false)
             .show(ui, |ui| super::find::bar(ui, view));
+    } else if view.win.load_bar.open {
+        Panel::top("load to time")
+            .frame(plain)
+            .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| super::load_bar::bar(ui, view));
     } else if !show_mode && view.win.layout.toolbar {
         Panel::top("toolbar")
             .frame(plain)

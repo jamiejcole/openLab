@@ -1090,6 +1090,19 @@ pub fn field(
     name: &str,
     hint: &str,
 ) -> Response {
+    field_aligned(ui, text, width, size, name, hint, egui::Align::Min)
+}
+
+/// [`field`] with its text at `align`.
+pub fn field_aligned(
+    ui: &mut Ui,
+    text: &mut String,
+    width: f32,
+    size: Size,
+    name: &str,
+    hint: &str,
+    align: egui::Align,
+) -> Response {
     let look = Look::from(ui);
     let height = size.field_height();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -1102,6 +1115,7 @@ pub fn field(
             .font(font(size))
             .text_color(ink(&look, ui.is_enabled()))
             .hint_text(egui::RichText::new(hint).color(look.dim))
+            .align(egui::Align2([align, egui::Align::Min]))
             .margin(Vec2::ZERO),
     );
     crisp(ui).set(bezel, bezel_shapes(rect, size, response.has_focus(), &look));
