@@ -6067,6 +6067,39 @@ fn tile_size_scrolling_and_narrow_window() {
     }
 }
 
+/// In the least window the inspector gives a cart's row its room, and keeps to that height when
+/// the tiles are made small, so more of their second row shows; a cue list gives it back.
+#[test]
+fn small_tiles_keep_the_room_a_carts_row_took() {
+    let mut s = workspace_at(openlab_app::ui::window::MIN_SIZE);
+    s.add_waits(&[5.0]);
+    let inspector_top = |s: &Screen| s.at("Basics").top();
+    let over_a_list = inspector_top(&s);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart", |s| shown_is_cart(s));
+    memo_at(&mut s, 1, 1);
+    let over_medium = inspector_top(&s);
+    assert!(over_medium > over_a_list + 20.0, "{over_medium}");
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::CartTileSize {
+            value: openlab_core::RowSize::Small,
+        },
+    });
+    s.frame();
+    assert_eq!(inspector_top(&s), over_medium);
+    let main = s.store().workspace().cue_lists[0].name.clone();
+    let row = s.h.get_by_role_and_label(Role::ListItem, &main).rect();
+    s.click_at(row.center(), NONE);
+    s.settle();
+    s.frame();
+    assert!(!shown_is_cart(&s));
+    assert_eq!(inspector_top(&s), over_a_list);
+}
+
 #[test]
 fn playing_and_looping_cues_in_a_cart() {
     let mut s = with_cart();

@@ -154,6 +154,9 @@ pub struct Window {
     /// The inspector's height as last dragged: a window too short for it squeezes it, and it
     /// takes this back when the window grows again.
     pub inspector_height: f32,
+    /// The most room the shown cart's tiles have asked for since it was shown, 0 for a cue list:
+    /// as on the Mac, smaller tiles do not give the inspector its height back.
+    cart_room: f32,
     /// The window under its top: where its own little windows stay, so none hides GO or the cue
     /// standing by.
     pub below_go: egui::Rect,
@@ -250,6 +253,7 @@ impl Window {
             list_room: None,
             rows_fit: false,
             inspector_height: INSPECTOR_HEIGHT,
+            cart_room: 0.0,
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),
             drag: None,
@@ -735,14 +739,17 @@ pub const LIST_LEAST_HEIGHT: f32 = 56.0 + SIDEWAYS_BAR;
 /// The least height the shown list keeps above the inspector, where the two and what stands over
 /// them share `room`: a cue list's [`LIST_LEAST_HEIGHT`]; a cart's one whole row of tiles, though
 /// no more than leaves the inspector its Basics tab whole (the tiles shrink instead).
-fn list_least(view: &View<'_>, room: f32) -> f32 {
+fn list_least(view: &mut View<'_>, room: f32) -> f32 {
     let store = &view.doc.store;
     if store.list(view.win.list).is_some_and(|l| l.is_cart()) {
         let size = store.workspace().settings.cart_tile_size;
-        super::cart::least_height(size)
+        let asked = super::cart::least_height(size);
+        view.win.cart_room = view.win.cart_room.max(asked);
+        (view.win.cart_room)
             .min(room - ABOVE_LIST - INSPECTOR_WHOLE)
             .max(LIST_LEAST_HEIGHT)
     } else {
+        view.win.cart_room = 0.0;
         LIST_LEAST_HEIGHT
     }
 }
