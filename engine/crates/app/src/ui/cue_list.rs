@@ -273,7 +273,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let mut scroll = ScrollArea::vertical()
         .id_salt(("cue-list", view.win.list.0))
+        // As short as the room: egui's least (64) runs on under the inspector in a least window,
+        // and the end of the list with it.
+        .min_scrolled_height(0.0)
         .auto_shrink(false);
+    let mut to = None;
     if let Some(row) = view
         .win
         .scroll_to
@@ -285,14 +289,20 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         #[allow(clippy::cast_precision_loss)]
         let top = row as f32 * height;
         let room = area.height();
-        // In view with a row to spare each way, or the list moves the least that shows it.
-        if top < offset + height {
-            scroll = scroll.vertical_scroll_offset((top - height).max(0.0));
-        } else if top + 2.0 * height > offset + room {
-            scroll = scroll.vertical_scroll_offset(top + 2.0 * height - room);
+        // The list moves the least that shows the whole row, as AppKit's does.
+        if top < offset {
+            to = Some(top);
+        } else if top + height > offset + room {
+            to = Some((top + height - room).min(top));
         }
     }
     if let Some(offset) = keep_selection_in_view(view, area.height(), height) {
+        to = Some(offset);
+    }
+    if let Some(offset) = to {
+        // A place past the end of the list as it was in the last frame (taller, or with fewer
+        // rows) is not a pull past its end: egui would spring it back and coast on.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let mut drop_at: Option<Drop> = None;

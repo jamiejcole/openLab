@@ -1359,6 +1359,46 @@ fn a_window_made_shorter_keeps_the_selected_row_in_view() {
     assert!((s.window().scrolled - before).abs() < 0.5 || s.window().scrolled < before);
 }
 
+/// At the least window the list has room for hardly two rows: the row of the cue just selected, or
+/// selected and then cut off by the shrink, is whole in it, as the Mac's is.
+#[test]
+fn the_selected_row_is_whole_in_the_least_window() {
+    use openlab_app::ui::window::{MENU_BAR, MIN_SIZE};
+    let mut s = workspace_at(eframe::egui::vec2(1200.0, 1100.0 + MENU_BAR));
+    s.add_waits(&[1.0; 27]);
+    let names = s.row_names();
+    let whole = |s: &Screen, name: &str| {
+        let row = s.row(name);
+        let (header, inspector) = (s.window().below_go.top(), s.at("Basics").top());
+        assert!(
+            row.top() >= header + 64.0 - 0.5 && row.bottom() <= inspector,
+            "{name}: {row:?} from {header} to {inspector}"
+        );
+    };
+    let at = s.row(&names[20]).center();
+    s.click_at(at, eframe::egui::Modifiers::NONE);
+    s.settle();
+    for _ in 0..3 {
+        s.key(NONE, Key::ArrowDown);
+        s.settle();
+    }
+    resize(&mut s, MIN_SIZE);
+    s.settle();
+    whole(&s, &names[23]);
+    // Up, a row at a time: each one the arrow key reaches is whole.
+    for name in names[20..23].iter().rev() {
+        s.key(NONE, Key::ArrowUp);
+        s.settle();
+        assert_eq!(s.selected(), vec![name.clone()]);
+        whole(&s, name);
+    }
+    for name in &names[21..25] {
+        s.key(NONE, Key::ArrowDown);
+        s.settle();
+        whole(&s, name);
+    }
+}
+
 /// The cue toolbar runs from the GO button's left edge to the GO area's right edge, so beside an
 /// open sidebar it ends where the GO area does, and its buttons grow to share the row, as QLab's
 /// and the Mac's do: at the least, a middle and a wide window, the sidebar closed and open.
