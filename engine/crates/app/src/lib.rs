@@ -21,6 +21,9 @@ pub mod cues;
 pub mod geometry;
 pub mod instance;
 pub mod levels;
+/// The engine's own: the computer's offset from UTC, which std does not give.
+#[path = "../../engine/src/platform/local_time.rs"]
+pub mod local_time;
 pub mod message;
 pub mod paste;
 pub mod prefs;

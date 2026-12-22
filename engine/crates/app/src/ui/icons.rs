@@ -175,6 +175,33 @@ pub fn drawing(icon: Icon) -> Option<&'static str> {
     })
 }
 
+/// The list's mark of a cue on its way out: a ring of eight dots round one of four with a
+/// brightness sweeping round them clockwise, one turn in 0.8 s, so a fade-out reads as something
+/// happening. `time` is the app's clock, which every such row shares.
+pub fn turning_dots(painter: &Painter, rect: Rect, colour: Color32, time: f64) {
+    use std::f64::consts::TAU;
+    const TURN: f64 = 0.8;
+    const DIMMEST: f64 = 0.25;
+    /// Dots in a ring, its radius and a dot's, as shares of half the mark.
+    const RINGS: [(u8, f32, f32); 2] = [(8, 0.78, 0.17), (4, 0.36, 0.16)];
+    let half = rect.width().min(rect.height()) / 2.0;
+    let head = (time / TURN).rem_euclid(1.0);
+    for (count, radius, dot) in RINGS {
+        for k in 0..count {
+            let place = f64::from(k) / f64::from(count);
+            // How far the dot trails the sweep: 0 at its head, near 1 just ahead of it.
+            let behind = (head - place).rem_euclid(1.0);
+            let light = DIMMEST + (1.0 - DIMMEST) * (1.0 - behind).powi(2);
+            #[allow(clippy::cast_possible_truncation)]
+            let (x, y) = ((place * TAU).cos() as f32, (place * TAU).sin() as f32);
+            #[allow(clippy::cast_possible_truncation)]
+            let colour = colour.gamma_multiply(light as f32);
+            let at = rect.center() + Vec2::new(x, y) * half * radius;
+            painter.circle_filled(at, half * dot, colour);
+        }
+    }
+}
+
 pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
     if let Some(name) = drawing(icon)
         && super::svg::paint(painter, rect, name, colour)

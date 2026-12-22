@@ -987,6 +987,37 @@ fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     assert!(!s.h.state().has_ended());
 }
 
+/// A panicked cue's mark is the two rings of dots, turning, until it has stopped.
+#[test]
+fn a_cue_on_its_way_out_shows_turning_dots() {
+    use eframe::egui::Shape;
+    let mut s = Screen::workspace();
+    let file = sounds(&mut s, &["tone.wav"], 20.0);
+    s.drop_files(&file);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    let dots = |s: &Screen| -> Vec<_> {
+        let row = s.row(&s.row_names()[0]);
+        let shapes = s.h.output().shapes.iter();
+        shapes
+            .filter_map(|c| match &c.shape {
+                Shape::Circle(dot) if row.contains(dot.center) => Some(dot.fill),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(dots(&s).len(), 0, "a play mark while it runs");
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    let before = dots(&s);
+    assert_eq!(before.len(), 12);
+    s.advance(0.2);
+    assert_ne!(dots(&s), before, "they turn");
+    s.advance(10.0);
+    assert_eq!(dots(&s).len(), 0, "stopped");
+}
+
 /// The Active Cues tab lists cues in the order they started, also when one paused since has been
 /// running for less time than those after it.
 #[test]

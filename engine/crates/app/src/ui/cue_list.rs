@@ -959,7 +959,12 @@ fn draw_row(
             vec2(side.min(w), side),
         )
     };
-    if let Some((icon, colour)) = state_mark(run.state, &look) {
+    if run.state == WireCueState::Stopping {
+        let time = ui.input(|i| i.time);
+        icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    } else if let Some((icon, colour)) = state_mark(run.state, &look) {
         icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
     } else if store.has_broken_child(cue.id) {
         icons::draw(

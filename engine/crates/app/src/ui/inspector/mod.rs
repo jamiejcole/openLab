@@ -31,7 +31,7 @@ use openlab_core::{Command, Cue, CueId, CueKind};
 
 use super::controls::{self as ctl, Size};
 use super::keys;
-use super::theme::Look;
+use super::theme::{self, Look};
 use super::tool_window::{self, Spec, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Doc;
@@ -999,9 +999,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let Some(chosen) = chosen else {
         // Nothing chosen: no tabs, the one sentence in the middle.
+        strip(ui, view, whole, &[], None);
         let galley = ui.painter().layout(
             strings::INSPECT_NONE.to_owned(),
-            egui::FontId::proportional(24.0),
+            theme::semibold(24.0),
             look.faint,
             (whole.width() - 2.0 * TAB_MARGIN.left as f32).max(1.0),
         );

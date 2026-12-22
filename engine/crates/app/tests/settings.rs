@@ -2663,6 +2663,16 @@ fn the_logs_page_searches_and_empties() {
     s.settle();
     assert!(!s.shows(strings::LOG_EMPTY));
     assert!(!s.shows(strings::LOG_EMPTY_FILTERED));
+    // Its time is the computer's own, as a clock in the room has it.
+    let ms = s.store().log[0].1.time_ms;
+    let zone = openlab_app::local_time::utc_offset_at(ms / 1_000).expect("the computer's zone");
+    let minutes = (ms / 60_000 + zone / 60).rem_euclid(24 * 60);
+    let at = format!("{:02}:{:02}:", minutes / 60, minutes % 60);
+    let words = s.drawn_words();
+    assert!(
+        words.iter().any(|(w, ..)| w.starts_with(&at)),
+        "{at} {words:?}"
+    );
     s.click(strings::LOG_SEARCH);
     s.type_text("no record says this");
     s.settle();
