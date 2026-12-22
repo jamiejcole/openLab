@@ -1078,6 +1078,33 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     assert_eq!(values(&s).translation.x, 0.0);
 }
 
+/// An unnamed Fade is named after the cue it is aimed at; aimed at a patch, it has no name of
+/// that cue's, which it would not fade. With its target deleted it has every tab a Fade can have.
+#[test]
+fn a_fades_name_and_tabs_follow_what_it_is_aimed_at() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    let shown = |s: &Screen| openlab_app::cues::name(s.store(), cue(s)).into_owned();
+    assert!(shown(&s).contains("tone"), "{}", shown(&s));
+    let has = |s: &Screen, tab: &str| s.h.query_by_role_and_label(Role::Tab, tab).is_some();
+    assert!(!has(&s, "Geometry"), "aimed at a sound");
+    choose(&mut s, "Target type", "Patch");
+    assert_eq!(cue(&s).kind.target_type(), openlab_core::TargetType::Patch);
+    assert_eq!(shown(&s), "");
+    assert!(!s.row_names()[1].contains("tone"), "{:?}", s.row_names());
+    undo(&mut s);
+
+    select(&mut s, &[0]);
+    s.key(PLAIN, Key::Delete);
+    s.until("the target gone", |s| s.row_names().len() == 1);
+    select(&mut s, &[0]);
+    for tab in ["Geometry", "Levels", "Audio FX"] {
+        assert!(has(&s, tab), "{tab}");
+    }
+}
+
 #[test]
 fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_step() {
     let mut s = Screen::workspace();

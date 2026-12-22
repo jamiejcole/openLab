@@ -47,8 +47,11 @@ fn name_at<'s>(store: &'s Store, cue: &'s Cue, depth: u8) -> Cow<'s, str> {
         CueKind::Midi { message, .. } => return strings::midi_cue_name(message).into(),
         _ => {}
     }
-    let target = cue.kind.cue_target().and_then(|id| store.cue(id));
-    match target.filter(|_| depth < 8) {
+    // A cue aimed at a patch is not named after the cue it keeps for when it is aimed at one again.
+    let target = (cue.kind.cue_target())
+        .filter(|_| depth < 8 && cue.kind.target_type().is_cue())
+        .and_then(|id| store.cue(id));
+    match target {
         Some(target) => {
             let mut shown = name_at(store, target, depth + 1);
             if shown.is_empty() {
