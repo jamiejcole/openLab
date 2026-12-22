@@ -1215,7 +1215,8 @@ final class ScenarioRunner {
             guard let at = pane.shown?.firstIndex(where: { $0.name == name }), let row = pane.shown?[at] else {
                 throw Failure("no stage named \"\(name)\" on the Video Outputs page")
             }
-            let users = VideoSettingsPane.cues(onStage: row.id, in: rig.store.model)
+            let users = VideoSettingsPane.labels(
+                of: VideoSettingsPane.cues(onStage: row.id, in: rig.store.model), in: rig.store.model)
             if answer == "show" && users.isEmpty {
                 // The app asks nothing for a stage no cue is on.
                 alertWindow = nil
