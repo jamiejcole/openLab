@@ -275,6 +275,7 @@ fn add_passcode(view: &mut View<'_>, access: &OscAccess) {
             break code;
         }
     };
+    view.win.settings.osc_added = Some(passcode.clone());
     set(
         view,
         Command::AddOscPasscode {
@@ -318,6 +319,10 @@ fn passcodes(ui: &mut Ui, view: &mut View<'_>, table: Rect, access: &OscAccess) 
             y += CHECK_ROW + ROW_GAP;
             let field_h = Size::Regular.field_height();
             for (at, row) in access.passcodes.iter().enumerate() {
+                let added = &mut view.win.settings.osc_added;
+                if added.take_if(|code| *code == row.passcode).is_some() {
+                    ui.scroll_to_rect(cell_at(0, y, CODE_FIELD, field_h), None);
+                }
                 let mut cell = super::part(ui, cell_at(0, y, CODE_FIELD, field_h), clip);
                 let name = words::row_field(words::PASSCODE, at);
                 let state = &mut view.win.settings;

@@ -75,7 +75,7 @@ pub const STOP_ALL: &str = "Hard stop all (fixed)";
 pub const ESC_TWICE: &str = "Esc twice";
 pub const PRESS_A_KEY: &str = "Press a key";
 pub const NO_KEY: &str = "none";
-pub const KEY_UNUSABLE: &str = "openLab has no name for that key, so it cannot be used.";
+pub const KEY_UNUSABLE: &str = "openLab has no name for that key, so it cannot be used here.";
 pub const KEY_RESERVED: &str = "Esc and the up and down arrows cannot be used.";
 
 /// What the key map's slot does, by its show-file name.
@@ -100,6 +100,22 @@ pub fn transport_key(name: &str) -> &'static str {
         "cycle_target_type" => "Switch target type",
         _ => "",
     }
+}
+
+/// Why a key was not taken: `name`, another slot of the key map, has it.
+pub fn key_of_action(name: &str) -> String {
+    format!("Already the key of {}.", transport_key(name))
+}
+
+/// As [`key_of_action`], a cue has it as its hotkey: its title, cut so the sentence stays short.
+pub fn key_of_cue(title: &str) -> String {
+    const MOST: usize = 24;
+    let mut shown: String = title.chars().take(MOST).collect();
+    if title.chars().count() > MOST {
+        shown.pop();
+        shown.push('\u{2026}');
+    }
+    format!("Already the hotkey of cue \u{201c}{shown}\u{201d}.")
 }
 
 pub fn capture_for(name: &str) -> String {
@@ -130,13 +146,21 @@ pub fn osc_capture_for(action: &str) -> String {
     format!("Take the address of the next OSC message for {action}")
 }
 
-pub fn osc_address(problem: OscAddressProblem) -> String {
+pub fn osc_address(address: &str, problem: OscAddressProblem) -> String {
     let text = problem.to_string();
     let mut chars = text.chars();
     match chars.next() {
-        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        Some(first) => osc_address_refused(
+            address,
+            &format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        ),
         None => String::new(),
     }
+}
+
+/// An action's typed address was not taken, and why.
+pub fn osc_address_refused(address: &str, why: &str) -> String {
+    format!("The address \u{201c}{address}\u{201d} was not kept. {why}")
 }
 
 // OSC Access
@@ -1197,7 +1221,15 @@ pub const PANIC_TIME: &str = "Panic fade time";
 pub const SECONDS: &str = "seconds";
 pub const OPEN_CUE_NUMBER: &str = "When the workspace opens, start cue number:";
 /// A ticked open or close cue box left with no number given.
-pub const START_CUE_EMPTY: &str = "Type the number of a cue.";
+pub const START_CUE_EMPTY: &str = "Enter the number of a cue.";
+/// Under a ticked open or close cue whose cue was deleted, or has lost its number.
+pub const START_CUE_GONE: &str = "That cue is no longer in the workspace: choose another, or Undo.";
+pub const START_CUE_UNNUMBERED: &str =
+    "That cue has no number now: give it one, or choose another.";
+/// The open or close cue's field was given a number no cue has.
+pub fn no_cue_with_number(typed: &str) -> String {
+    format!("No cue has the number \u{201c}{typed}\u{201d}.")
+}
 pub const CLOSE_CUE_NUMBER: &str = "Before the workspace closes, offer cue number:";
 pub const AUTOSAVE_THIS: &str = "Autosave this workspace";
 pub const BACKUP_COPIES: &str = "Automatically make backup copies of this workspace";

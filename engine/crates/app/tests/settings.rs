@@ -129,13 +129,9 @@ fn the_settings_window_closed_and_opened_again_is_on_the_page_it_was_left_on() {
 #[test]
 fn closing_the_settings_window_leaves_its_editors_open() {
     let close = |s: &mut Screen| {
-        let title = {
-            let app = s.h.state();
-            words::settings_title(app.client.doc(app.windows()[0].key).unwrap().name())
-        };
         // Brought to the front, off the editor over its close button.
         s.key(CTRL, Key::Comma);
-        close_front(s, &title);
+        close_front(s, Which::of(Tool::Settings));
         s.settle();
         assert!(!s.window().settings_open);
     };
@@ -257,12 +253,17 @@ fn a_workspace_key_is_set_by_pressing_it_and_a_taken_key_is_refused() {
     click_nth(&mut s, words::CAPTURE, 0);
     s.key(NONE, Key::L);
     assert_eq!(go(&s).unwrap().key, "f5");
-    assert!(!notices(&s).is_empty());
+    // The reason is under GO's name, and goes when its next wait ends with no key.
+    let taken = words::key_of_action("load_selected");
+    let name = s.h.get_by_role_and_label(Role::Label, "GO").rect();
+    assert!(s.at(&taken).top() >= name.bottom() - 1.0);
+    assert!((s.at(&taken).left() - name.left()).abs() < 1.0);
 
     // Esc while waiting is panic, never a key.
     click_nth(&mut s, words::CAPTURE, 0);
     s.key(NONE, Key::Escape);
     assert!(!s.shows(words::PRESS_A_KEY));
+    assert!(!s.shows(&taken));
     assert_eq!(go(&s).unwrap().key, "f5");
 
     // Clear takes it away; Undo puts it back.
@@ -326,6 +327,19 @@ fn osc_access_takes_a_passcode_and_its_rights() {
     s.settle();
     assert!(access(&s).entry("2468").is_none());
 
+    // A full table shows the row just added, under those in view before.
+    while access(&s).passcodes.len() < 16 {
+        s.click(words::NEW_PASSCODE);
+        s.settle();
+    }
+    s.frame();
+    let last = s.at(&words::row_field(words::PASSCODE, 15));
+    assert!(last.bottom() < s.at(words::DONE).top(), "{last:?}");
+    s.click(&words::delete_passcode(
+        &access(&s).passcodes[15].passcode.clone(),
+    ));
+    s.settle();
+
     // A port outside 1 to 65535 is said, and the old one stays.
     let port = s.store().workspace().settings.osc_port;
     typed(&mut s, words::OSC_PORT, "70000");
@@ -348,7 +362,8 @@ fn an_osc_address_is_typed_for_an_action_and_a_bad_one_is_refused() {
     assert_eq!(go(&s).as_deref(), Some("/desk/go"));
     typed(&mut s, "GO", "no slash");
     assert_eq!(go(&s).as_deref(), Some("/desk/go"));
-    assert!(s.shows("starts with a slash"));
+    let why = openlab_core::OscAddressProblem::NoLeadingSlash;
+    assert!(s.shows(&words::osc_address("no slash", why)));
     // An emptied field clears the address.
     let at = s.h.get_by_role_and_label(Role::TextInput, "GO").rect();
     s.click_at(at.center(), NONE);
@@ -790,7 +805,8 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     s.click_at(field.center(), NONE);
     s.key_down(CTRL, Key::A, false);
     s.type_text("200");
-    close_front(&mut s, &words::stage_editor_title(&name));
+    let stage = s.store().workspace().stages.last().unwrap().id.0.as_u128();
+    close_front(&mut s, Which::part(Tool::StageEditor, stage));
     s.settle();
     assert_eq!(new(&s).width, 200);
     assert!(!s.shows(&words::stage_editor_title(&name)));
@@ -809,16 +825,12 @@ fn shown_in(s: &Screen, name: &str) -> String {
 }
 
 /// Closes a window by its title bar's button.
-fn close_front(s: &mut Screen, title: &str) {
-    let bar = s.at(title);
-    let close =
-        s.h.query_all_by_label("Close window")
-            .map(|n| n.rect())
-            .min_by(|a, b| {
-                let away = |r: &egui::Rect| (r.center().y - bar.center().y).abs();
-                away(a).total_cmp(&away(b))
-            })
-            .unwrap();
+fn close_front(s: &mut Screen, which: Which) {
+    let id = egui::Id::unique(("tool window", s.window().key.0, which));
+    let frame = s.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let away = |r: &egui::Rect| r.center().distance_sq(frame.right_top());
+    let all = s.h.query_all_by_label("Close window").map(|n| n.rect());
+    let close = all.min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
     s.click_at(close.center(), NONE);
 }
 
@@ -1462,6 +1474,11 @@ fn the_open_cue_box_is_ticked_first_then_takes_a_number_and_unticking_keeps_the_
     s.settle();
     assert!(s.shows(words::START_CUE_EMPTY));
     assert!(!s.store().workspace().settings.close_cue_on);
+
+    // The open cue deleted: the box says so until it is back.
+    assert!(!s.shows(words::START_CUE_GONE));
+    s.edit(Command::RemoveCue { id: cue_id(1) });
+    assert!(s.shows(words::START_CUE_GONE));
 }
 
 /// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.

@@ -60,7 +60,18 @@ impl App {
                 }
                 Do::Settings(command) => {
                     self.forget_refusals(key, refused);
-                    let held = sent::whole(&command).then(|| command.clone());
+                    let whole = sent::whole(&command);
+                    if !whole && self.window_mut(key).is_some_and(|w| w.settings_open) {
+                        // The settings window covers the footer: it says a refusal itself.
+                        let call = self.client.settings_call(key, command, None);
+                        self.then(call, move |app, answer| {
+                            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                                window.settings.say(crate::strings::failure(&why));
+                            }
+                        });
+                        continue;
+                    }
+                    let held = whole.then(|| command.clone());
                     let call = self.client.edit_settings(key, command, None);
                     self.hold(key, held, call);
                 }
@@ -263,16 +274,18 @@ impl App {
                 self.paste_properties(key, &text);
             }
             Press::Record(hotkey) if self.capturing(key) => {
-                let edit = self.with(key, |_, window| {
+                let edit = self.with(key, |doc, window| {
                     let slot = window.settings.capture.take()?;
-                    Some(super::settings::record_key(slot, hotkey))
-                });
-                match edit {
-                    Some(Ok(command)) => {
-                        self.client.edit_settings(key, command, None);
+                    let edit = super::settings::record_key(&doc.store, slot, hotkey);
+                    if let Err(why) = &edit {
+                        window.settings.key_refusal = Some((slot, why.clone()));
                     }
-                    Some(Err(why)) => self.say(key, why),
-                    None => {}
+                    Some((slot, edit.ok()?))
+                });
+                if let Some((slot, command)) = edit {
+                    let call = self.client.settings_call(key, command, None);
+                    let then = super::settings::key_answered(slot);
+                    self.then(call, move |app, answer| then(app, key, answer));
                 }
             }
             Press::Record(hotkey) => {

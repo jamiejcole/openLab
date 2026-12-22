@@ -41,7 +41,7 @@ use openlab_core::stage_link::Display;
 use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
 
 pub(crate) use general::{open_in_its_app, reveal};
-pub(crate) use keys::record as record_key;
+pub(crate) use keys::{answered as key_answered, record as record_key};
 pub(crate) use stage_editor::take_canvas_keys;
 
 use super::controls::{self, Button, Segment};
@@ -172,8 +172,13 @@ pub struct State {
     draft: Option<(Id, String)>,
     /// The next key pressed becomes this action's key.
     pub capture: Option<TransportKey>,
+    /// Why the key last pressed for an action was not taken: said under the action's name until an
+    /// edit is taken, or its next wait ends with no key.
+    pub(crate) key_refusal: Option<(TransportKey, String)>,
     /// The next OSC message's address becomes this action's.
     pub osc_capture: Option<OscControlAction>,
+    /// A passcode just added, brought into view once the table has it.
+    osc_added: Option<String>,
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
@@ -257,7 +262,14 @@ impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
         self.draft = None;
-        self.capture = None;
+        self.end_capture();
+    }
+
+    /// The wait for a key ends with none pressed; what was said of the last one is done with.
+    fn end_capture(&mut self) {
+        if let Some(key) = self.capture.take() {
+            self.key_refusal.take_if(|(of, _)| *of == key);
+        }
     }
 
     /// Says something at the window's foot, as a refusal is said.
@@ -495,6 +507,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     if view.win.settings.asked != Some(view.win.settings_page) {
         view.win.settings.asked = Some(view.win.settings_page);
         view.win.settings.problem = None;
+        view.win.settings.key_refusal = None;
         ask_for(view, view.win.settings_page);
     }
     let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);

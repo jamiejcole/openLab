@@ -4,22 +4,25 @@
 //! the cue-editing actions in the other, each a row of the key, Capture, Clear and the action's
 //! name; Esc's two fixed actions under the first column. A key is set by pressing it after
 //! Capture. Esc is panic and cannot be taken. The engine refuses a key another action or a cue
-//! already has; the refusal is said and the old key stays.
+//! already has; the refusal is said under the action's name and the old key stays.
 
 use crate::ui::theme::semibold;
 use eframe::egui::{Align2, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, Hotkey, TransportKey, WorkspaceSetting};
 
 use super::Form;
+use crate::store::Store;
 use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Bezel, Button, Size};
-use crate::ui::window::{Do, View};
+use crate::ui::window::{Do, Then, View};
 
 /// The key's box, the room between a row's parts and between rows, and between the columns.
 const KEY_BOX: f32 = 84.0;
 const SPACING: f32 = 6.0;
 const ROW_GAP: f32 = 2.0;
 const COLUMN_GAP: f32 = 16.0;
+/// Between an action's name and why its last key was refused.
+const REASON_GAP: f32 = 1.0;
 
 /// The slots of the key map, as the show file names them, with what each does.
 pub fn key_of(name: &str) -> Option<TransportKey> {
@@ -169,7 +172,7 @@ fn row(
     let pressed = pressed.on_hover_text(words::capture_for(name));
     toggle |= pressed.clicked();
     if waiting && !toggle && pressed.clicked_elsewhere() && !response.clicked() {
-        view.win.settings.capture = None;
+        view.win.settings.end_capture();
     }
     bx += capture_w + SPACING;
     let clear = Button::new(words::CLEAR)
@@ -185,12 +188,14 @@ fn row(
     form.y -= by;
     bx += clear_w + SPACING;
     if toggle {
+        view.win.settings.end_capture();
         view.win.settings.capture = (!waiting).then_some(key);
     }
     if cleared {
         let setting = WorkspaceSetting::Hotkey { key, value: None };
+        let command = Command::SetWorkspaceSetting { setting };
         view.out
-            .push(Do::Settings(Command::SetWorkspaceSetting { setting }));
+            .push(Do::SettingsThen(command, None, answered(key)));
     }
 
     // The name, on the key's baseline, wrapped in the room left.
@@ -208,14 +213,53 @@ fn row(
     let (_, label) = cell.allocate_exact_size(vec2(room, height), Sense::hover());
     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
     cell.painter().galley(at, galley, look.label);
-    height.max(field_h)
+    let refusal = view.win.settings.key_refusal.as_ref();
+    let Some((_, why)) = refusal.filter(|(of, _)| *of == key) else {
+        return height.max(field_h);
+    };
+    let galley = ui
+        .painter()
+        .layout(why.clone(), controls::font(Size::Small), look.red, room);
+    let size = vec2(room, galley.size().y);
+    form.y += height + REASON_GAP;
+    let mut cell = form.cell(ui, bx, size.x, size.y);
+    form.y -= height + REASON_GAP;
+    let (rect, said) = cell.allocate_exact_size(size, Sense::hover());
+    said.widget_info(|| WidgetInfo::labeled(Role::Label, true, why));
+    cell.painter().galley(rect.min, galley, look.red);
+    (height + REASON_GAP + size.y).max(field_h)
+}
+
+/// What is done with the engine's answer to an edit of an action's key: a refusal is said under
+/// the action's name, and an edit taken ends the last one said, whichever action's it was.
+pub fn answered(key: TransportKey) -> Then {
+    Box::new(move |app, doc, answer| {
+        if let Some(window) = app.window_mut(doc) {
+            window.settings.key_refusal = answer.err().map(|why| (key, strings::failure(&why)));
+        }
+    })
 }
 
 /// The edit a key pressed while waiting makes, or why it cannot be.
-pub fn record(key: TransportKey, pressed: Option<Hotkey>) -> Result<Command, &'static str> {
+pub fn record(
+    store: &Store,
+    key: TransportKey,
+    pressed: Option<Hotkey>,
+) -> Result<Command, String> {
     let pressed = pressed.ok_or(words::KEY_UNUSABLE)?;
     if openlab_core::is_reserved_key(&pressed) {
-        return Err(words::KEY_RESERVED);
+        return Err(words::KEY_RESERVED.to_owned());
+    }
+    let workspace = store.workspace();
+    let mut slots = workspace.settings.hotkeys.slots().into_iter();
+    if let Some((name, _)) =
+        slots.find(|(name, bound)| bound.as_ref() == Some(&pressed) && key_of(name) != Some(key))
+    {
+        return Err(words::key_of_action(name));
+    }
+    let mut cues = workspace.cues();
+    if let Some(cue) = cues.find(|cue| cue.triggers.active_hotkey() == Some(&pressed)) {
+        return Err(words::key_of_cue(&crate::cues::title(store, cue)));
     }
     let setting = WorkspaceSetting::Hotkey {
         key,

@@ -466,7 +466,6 @@ pub const NO_TARGET_TYPE: &str =
     "Only Fade and Reset cues can act on a patch, and only where the workspace has one.";
 pub const SAVED: &str = "Saved.";
 pub const NOTHING_TO_PASTE: &str = "The clipboard holds no cues.";
-pub const NO_SUCH_CUE: &str = "No cue has that number or name.";
 
 pub fn copied(copied: u64, failed: u64) -> String {
     let files = |n: u64| {
@@ -898,12 +897,12 @@ pub const RANGE_CROP: &str = "Crop is from 0 to 16384 pixels.";
 pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
 pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
 pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
+pub const NO_STAGE: &str = "No stage";
 /// The I/O tab's stage pop-up: its stages' heading, then what opens the Video settings and what
 /// adds a stage for the cue.
 pub const STAGES_HEADING: &str = "Stages";
 pub const STAGE_SETTINGS: &str = "Video Settings\u{2026}";
 pub const STAGE_ADDED_FOR_CUE: &str = "New Stage";
-pub const NO_STAGE: &str = "No stage";
 pub const RESET: &str = "Reset";
 
 pub fn fill_style(style: openlab_core::FillStyle) -> &'static str {
