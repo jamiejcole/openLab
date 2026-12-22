@@ -16,6 +16,9 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
+#[path = "twins/controls.rs"]
+mod controls;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +85,13 @@ impl<'a> Run<'a> {
             launch
                 .arguments
                 .extend(["--virtual-displays".into(), displays.into()]);
+        }
+        // The computer's settings (which display each output route is on), as the Mac's runner
+        // gives them to the engine it starts.
+        if let Some(settings) = plan.get("settings") {
+            let file = dir.path().join("openLab/settings.json");
+            std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+            std::fs::write(file, settings.to_string()).unwrap();
         }
         let mut s = Screen::starting(launch, look, dir);
         let mut log = String::new();
@@ -154,6 +164,7 @@ impl<'a> Run<'a> {
                 "find_missing_files",
                 "tile_menu",
                 "set_media",
+                "remove_stage",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -274,6 +285,12 @@ impl<'a> Run<'a> {
                 match value.as_str() {
                     Some("plug") => self.s.plug(name, step["output"].as_bool() == Some(true)),
                     Some("unplug") => self.s.unplug(name),
+                    Some("play") => {
+                        let bytes = step["bytes"].as_array().cloned().unwrap_or_default();
+                        let byte = |b: &Value| b.as_u64().and_then(|b| u8::try_from(b).ok());
+                        let bytes: Vec<u8> = bytes.iter().filter_map(byte).collect();
+                        self.s.play(name, &bytes);
+                    }
                     _ => return self.skip(step, "MIDI step"),
                 }
                 self.s.advance(0.1);
@@ -355,6 +372,7 @@ impl<'a> Run<'a> {
                 self.note(format!("type {name} {}", step["text"]));
             }
             _ if self.status_step(&action, value.as_str().unwrap_or("")) => {}
+            _ if self.control_step(step, &action, value.as_str().unwrap_or("")) => {}
             _ => self.skip(step, "no counterpart in this app's runner"),
         }
     }
@@ -732,11 +750,7 @@ impl<'a> Run<'a> {
                 if id != "time-loops-slice-count" {
                     self.s.click_at(at, Modifiers::NONE);
                 }
-                self.s.key(Modifiers::COMMAND, Key::A);
-                self.s.type_text(step["text"].as_str().unwrap_or(""));
-                self.s.key(Modifiers::NONE, Key::Enter);
-                self.s.settle();
-                self.note(format!("type {name} {}", step["text"]));
+                self.typed(step);
             }
             ("open_menu", "inspector-midi-patch") => {
                 let combo = self
@@ -1175,6 +1189,15 @@ impl<'a> Run<'a> {
                 _ => {}
             }
         }
+        // Close goes to the window in front, which here shares the workspace window's keys: its
+        // own close button does the same.
+        if key == Key::W
+            && modifiers == Modifiers::COMMAND
+            && let Some(which) = tool_shots::which(&self.s, &self.focus)
+        {
+            tool_shots::close(&mut self.s, which);
+            return self.note(format!("close {which:?}"));
+        }
         // A keyboard sends the letter with the key, in one frame, for a field that is typed in.
         if let (true, [c]) = (!modifiers.any(), typed.as_slice()) {
             self.s.h.event(egui::Event::Text(c.to_string()));
@@ -1429,6 +1452,7 @@ impl<'a> Run<'a> {
                 self.click_first(label);
                 self.note(format!("click {label}"));
             }
+            _ if self.control_step(step, "click", id) => {}
             _ => self.skip(step, "no counterpart for this control"),
         }
     }
@@ -1443,7 +1467,12 @@ impl<'a> Run<'a> {
             }
             "workspace" => {
                 // The Settings command only brings the window to the front: Done closes it.
-                if self.focus == "settings" {
+                // The patch editor is drawn over the settings: its Done first.
+                if self.focus == "patch-editor" {
+                    self.click_first(words::DONE);
+                    self.s.settle();
+                }
+                if matches!(self.focus.as_str(), "settings" | "patch-editor") {
                     self.click_first(words::DONE);
                 }
                 // The Mac's other windows are windows of their own, out of the workspace
@@ -1554,6 +1583,14 @@ impl<'a> Run<'a> {
             "patch-editor" => {
                 self.note("focus patch-editor (drawn over the settings)".into());
                 self.focus = "patch-editor".into();
+            }
+            "stage-editor" | "route-editor" | "resize-stage" => {
+                self.s.settle();
+                if tool_shots::which(&self.s, what).is_none() {
+                    return self.skip(step, "that window is not open");
+                }
+                self.focus = what.into();
+                self.note(format!("focus {what}"));
             }
             _ if self.status_step("focus", what) => {}
             _ => self.skip(step, "no such window here"),
@@ -1876,7 +1913,7 @@ mod tool_shots {
                     let want = SIZES.with(|m| m.borrow().get(&which).copied());
                     // The inspector's window opens at a size made from the workspace window's,
                     // as the Mac's does: that size, not the room the workspace window leaves it.
-                    if want.is_none() {
+                    if want.is_none() && which.tool.spec().resizable {
                         let size = if which.tool == Tool::Inspector {
                             self.s.window().inspector.popped_size()
                         } else {
@@ -1968,6 +2005,11 @@ mod tool_shots {
         }
     }
 
+    /// The stage whose editor is in front.
+    fn stage(window: &openlab_app::ui::window::Window) -> Option<u128> {
+        window.settings.open_stages().last().map(|s| s.0.as_u128())
+    }
+
     /// The tool window a focus name stands for, if it is one.
     pub fn which(s: &Screen, focus: &str) -> Option<Which> {
         let window = s.h.state().windows().first().map(|_| s.window())?;
@@ -1981,7 +2023,9 @@ mod tool_shots {
             "inspector-window" => Which::of(Tool::Inspector),
             "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
             "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
-            "stage-editor" => Which::part(Tool::StageEditor, window.settings.stage?.0.as_u128()),
+            "stage-editor" => Which::part(Tool::StageEditor, stage(window)?),
+            "resize-stage" => Which::part(Tool::ResizeStage, stage(window)?),
+            "route-editor" => Which::of(Tool::RouteEditor),
             _ => return None,
         })
     }
@@ -1991,6 +2035,12 @@ mod tool_shots {
         let owner = owner(s, which.tool);
         let id = egui::Id::unique(("tool window", owner, which));
         s.h.ctx.memory(|m| m.area_rect(id))
+    }
+
+    pub fn shown(s: &Screen, which: Which) -> bool {
+        let id = egui::Id::unique(("tool window", owner(s, which.tool), which));
+        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        s.h.ctx.memory(|m| m.areas().is_visible(&layer))
     }
 
     /// Whose a tool window is: Preferences and the timecode windows are the app's, not a
@@ -2016,6 +2066,8 @@ mod tool_shots {
     /// Makes the workspace window large enough for a tool window `inside` big, then drags the
     /// tool window's corner until its inside is that size.
     pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
+        // The system stops a window at its least size.
+        let inside = inside.max(which.tool.spec().least);
         let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
         if ROOM.with(std::cell::Cell::get).is_none() {
             let was = s.h.ctx.content_rect().size();
@@ -2042,6 +2094,21 @@ mod tool_shots {
         Some(egui::vec2(at.width(), at.height() - title_bar(s)))
     }
 
+    /// Closes a tool window by its title bar's button.
+    pub fn close(s: &mut Screen, which: Which) {
+        let Some(at) = frame(s, which) else { return };
+        // egui's close button sits at the title bar's right, inside the window margin.
+        let style = s.h.ctx.global_style();
+        let margin = f32::from(style.spacing.window_margin.right);
+        let button = style.spacing.interact_size.y;
+        let x = egui::pos2(
+            at.right() - margin - button / 2.0,
+            at.top() + title_bar(s) / 2.0,
+        );
+        s.click_at(x, Modifiers::NONE);
+        s.settle();
+    }
+
     /// Closes the status, Preferences, About and list windows drawn over the workspace window,
     /// by their title bars' close buttons: the ones closed.
     pub fn close_all(s: &mut Screen) -> Vec<Tool> {
@@ -2061,27 +2128,11 @@ mod tool_shots {
         .map(Which::of);
         for which in tools.into_iter().chain(lists) {
             let tool = which.tool;
-            let shown = |s: &Screen| {
-                let owner = owner(s, tool);
-                let id = egui::Id::unique(("tool window", owner, which));
-                let layer = egui::LayerId::new(egui::Order::Middle, id);
-                s.h.ctx.memory(|m| m.areas().is_visible(&layer))
-            };
-            if !shown(s) {
+            if !shown(s, which) {
                 continue;
             }
-            let Some(at) = frame(s, which) else { continue };
-            // egui's close button sits at the title bar's right, inside the window margin.
-            let style = s.h.ctx.global_style();
-            let margin = f32::from(style.spacing.window_margin.right);
-            let button = style.spacing.interact_size.y;
-            let x = egui::pos2(
-                at.right() - margin - button / 2.0,
-                at.top() + title_bar(s) / 2.0,
-            );
-            s.click_at(x, Modifiers::NONE);
-            s.settle();
-            if !shown(s) {
+            close(s, which);
+            if !shown(s, which) {
                 closed.push(tool);
             }
         }
