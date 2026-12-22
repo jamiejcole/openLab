@@ -170,20 +170,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             ui.allocate_rect(Rect::from_min_max(room.min, pos2(x, end)), Sense::hover());
         });
     if patches.is_empty() {
-        let at = Rect::from_min_size(
-            pos2(list.left() + LIST_INSET, list.top() + 56.0),
-            vec2(list.width() - 2.0 * LIST_INSET, Size::Regular.line()),
-        );
-        let mut cell = super::part(ui, at, list);
-        cell.vertical_centered(|ui| {
-            controls::label(
-                ui,
-                words::NETWORK_EMPTY,
-                controls::font(Size::Regular),
-                look.label_dim,
-                None,
-            );
-        });
+        super::empty_over(ui, look, list, 56.0, words::NETWORK_EMPTY);
     }
     if let Some((id, index)) = moved {
         set(view, Command::MoveNetworkPatch { id, index });

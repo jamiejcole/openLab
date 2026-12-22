@@ -1004,6 +1004,28 @@ pub(super) fn list_border(ui: &Ui, rect: Rect) {
         .rect_stroke(rect, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
 }
 
+/// What a bordered list with nothing in it says, `top` points down it: centred, and wrapped 24
+/// points in from its sides.
+pub(super) fn empty_over(
+    ui: &mut Ui,
+    look: crate::ui::theme::Look,
+    list: Rect,
+    top: f32,
+    text: &str,
+) {
+    let mut cell = part(
+        ui,
+        Rect::from_min_max(list.min + vec2(24.0, top), list.max - vec2(24.0, 0.0)),
+        list,
+    );
+    cell.vertical_centered(|ui| {
+        let text = egui::RichText::new(text)
+            .font(controls::font(controls::Size::Regular))
+            .color(look.label_dim);
+        ui.add(egui::Label::new(text).wrap().selectable(false));
+    });
+}
+
 /// The height of `text` wrapped at `width` in `font`, as [`Form::words`] lays it out.
 pub(super) fn text_height(ui: &Ui, text: &str, width: f32, font: egui::FontId) -> f32 {
     let line = (font.size * 1.19).ceil();

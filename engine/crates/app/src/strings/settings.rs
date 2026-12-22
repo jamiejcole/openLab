@@ -202,6 +202,7 @@ pub fn osc_text_state(port: u16, open: bool, error: Option<&str>) -> String {
 
 // Network Outputs
 pub const NETWORK_NOTE: &str = "Each destination is a device or program that Network cues send to, and the connection it is sent from.";
+pub const AUDIO_EMPTY: &str = "No output patches yet. Choose New Patch to add one: Audio cues, and Video cues with sound, play through a patch to an audio device.";
 pub const NETWORK_EMPTY: &str = "No network destinations yet. Choose New Destination to add one, then send messages to it from Network cues.";
 pub const NETWORK_NAME: &str = "Network";
 pub const NEW_DESTINATION: &str = "New Destination";

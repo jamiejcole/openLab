@@ -354,6 +354,44 @@ fn the_osc_controls_page_goes_to_osc_access() {
     assert!(s.shows(words::OSC_ENABLED));
 }
 
+/// A page's list with nothing in it says so and how to add one, whole and inside the list.
+#[test]
+fn a_list_with_no_patches_says_so_inside_it() {
+    use openlab_app::ui::tool_window::{Tool, Which};
+    let mut s = settings(words::PAGE_NETWORK);
+    // The window at its narrowest.
+    let id = eframe::egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings)));
+    let frame = s.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let corner = frame.max - egui::vec2(2.0, 2.0);
+    s.drag(corner, corner - egui::vec2(200.0, 0.0));
+    let said = |s: &Screen, text: &str, button: &str| {
+        let drawn = s.drawn().into_iter().find(|(t, _)| t == text);
+        let rect = drawn.unwrap_or_else(|| panic!("not said: {text}")).1;
+        let (left, right) = (s.at(button).left(), s.at(words::DONE).right());
+        assert!(
+            left < rect.left() && rect.right() < right,
+            "{rect:?} in {left} to {right}"
+        );
+    };
+    for patch in s.store().workspace().network_patches.clone() {
+        s.edit(Command::RemoveNetworkPatch {
+            id: patch.id,
+            even_if_used: false,
+        });
+    }
+    s.settle();
+    said(&s, words::NETWORK_EMPTY, words::NEW_DESTINATION);
+    go_to(&mut s, words::PAGE_AUDIO);
+    for patch in s.store().workspace().patches.clone() {
+        s.edit(Command::RemovePatch {
+            id: patch.id,
+            even_if_used: false,
+        });
+    }
+    s.settle();
+    said(&s, words::AUDIO_EMPTY, words::NEW_PATCH);
+}
+
 #[test]
 fn a_network_destination_is_added_and_edited() {
     let mut s = settings(words::PAGE_NETWORK);

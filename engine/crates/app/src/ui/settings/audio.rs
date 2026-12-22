@@ -115,6 +115,9 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
     let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
     let mut remove = None;
     let mut moved = None;
+    if patches.is_empty() {
+        super::empty_over(ui, look, list, 48.0, words::AUDIO_EMPTY);
+    }
     ScrollArea::vertical()
         .id_salt("audio patches")
         .auto_shrink(false)
