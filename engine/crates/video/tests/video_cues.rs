@@ -5863,6 +5863,27 @@ fn go_on_a_cue_not_ready_whose_movie_was_only_touched_starts_at_once() {
     expect_state(&s, 1, CueState::Idle, "to its end");
 }
 
+/// Cues that played to their natural end, the playhead still at them, are opened ahead again, so
+/// their next GO waits for nothing.
+#[test]
+fn cues_that_played_to_their_end_are_opened_ahead_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = sound_movie!(dir.path(), "a.mov", (25, 25), "pcm:2:48000");
+    let b = movie!(dir.path(), "b.mov", (25, 25));
+    let mut s = video_show(vec![sounding_cue(1, &a), video_cue(2, Some(&b))]);
+    let ready = |s: &mut OfflineShow| {
+        let ready = s.wait_for(|c| c.pictures_primed() == (2, 2));
+        assert!(ready, "{}", seen(s));
+    };
+    ready(&mut s);
+    start(&mut s, 1);
+    start(&mut s, 2);
+    s.run(samples(1.5));
+    expect_state(&s, 1, CueState::Idle, "ended");
+    expect_state(&s, 2, CueState::Idle, "ended");
+    ready(&mut s);
+}
+
 /// Flow: a Video cue is loaded → its file is touched, or exported again, and is being read again
 /// → a start plays what is loaded at once, and so do a pause and a resume. A cue loaded
 /// meanwhile takes what stands by.

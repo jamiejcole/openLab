@@ -1047,10 +1047,11 @@ impl Engine {
 
     /// Pictures whose stop is over by the clock the stage host draws by (heard, so after the
     /// engine's own clock by the device's latency) are forgotten. One whose stop is still held
-    /// stays: its stop has yet to go, and the clock must reach that stop's end.
-    pub(super) fn prune_pictures(&mut self) {
+    /// stays: its stop has yet to go, and the clock must reach that stop's end. Whether any was:
+    /// its cue may be opened ahead again.
+    pub(super) fn prune_pictures(&mut self) -> bool {
         if self.pictures.live.is_empty() {
-            return;
+            return false;
         }
         let now = self.picture_sample();
         let before = self.pictures.live.len();
@@ -1064,13 +1065,15 @@ impl Engine {
         }
         // The clock past their ends, so the stage host drops them now: with no picture left up
         // no more clocks go, and one held short of an end would keep its last frame drawn.
-        if self.pictures.live.len() < before {
+        let gone = self.pictures.live.len() < before;
+        if gone {
             self.picture(ToStage::Clock {
                 sample: now,
                 rate: self.rate.get(),
             });
             self.pictures.clock_sent = Some(now);
         }
+        gone
     }
 
     /// A doc closed: its pictures go.
