@@ -14,7 +14,7 @@ use openlab_core::{
     quad,
 };
 
-use super::{Chosen, Entry, change, entry, pick, short};
+use super::{Chosen, Entry, change, entry, pick, scrub, short};
 use crate::geometry::{self, Field, Reset};
 use crate::store::Store;
 use crate::strings;
@@ -115,7 +115,7 @@ fn edit(
 fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: f32) -> Response {
     let name = strings::geometry_field(f);
     // A small text field, its number at the right (InspectorGeometry.swift:217-221).
-    entry(
+    let response = entry(
         ui,
         view,
         chosen,
@@ -133,7 +133,17 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
             }
         },
         Entry::new(width).small().right().high(FIELD_H),
-    )
+    );
+    if f != Field::Layer {
+        scrub::number(ui, view, chosen, &response, |kind, up| {
+            let mut kind = kind.clone();
+            if let Some(g) = geometry::geometry_mut(&mut kind) {
+                *g = f.dragged(g, up);
+            }
+            kind
+        });
+    }
+    response
 }
 
 /// A value's text box `height` high: flat, its number at the right in the small font.
@@ -289,6 +299,9 @@ pub fn glyph(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> Response {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
+    let held = view.win.inspector.scrubbed(ui, chosen.first().id);
+    let held = held.as_ref();
+    let chosen = held.as_ref().map_or(chosen, Chosen::one);
     let g = shape(chosen.first());
     let custom = chosen.same(|c| shape(c).fill_stage) == Some(false);
     let preview_rect = columns(ui, MIDDLE_W, |ui, board| {
@@ -503,43 +516,24 @@ fn preview(
         return;
     };
     let (area, fit) = stage_area(rect, stage);
-    let response = ui.interact(
-        area,
-        egui::Id::unique(("geometry-preview", cue.id.0)),
-        Sense::drag(),
-    );
-    response.widget_info(|| WidgetInfo::labeled(Role::Image, movable, strings::STAGE_PREVIEW));
-    // A drag shows where the picture goes until it is let go.
-    let held = egui::Id::unique(("geometry-drag", cue.id.0));
-    let mut shown = *g;
-    if movable {
-        if response.dragged() {
-            let delta = response.drag_delta() / fit;
-            let mut moved: (f64, f64) = ui
-                .data(|d| d.get_temp(held))
-                .unwrap_or((g.translation.x, g.translation.y));
-            moved.0 = (moved.0 + f64::from(delta.x))
-                .round()
-                .clamp(-MAX_TRANSLATION, MAX_TRANSLATION);
-            moved.1 = (moved.1 - f64::from(delta.y))
-                .round()
-                .clamp(-MAX_TRANSLATION, MAX_TRANSLATION);
-            ui.data_mut(|d| d.insert_temp(held, moved));
-        }
-        if let Some(moved) = ui.data(|d| d.get_temp::<(f64, f64)>(held)) {
-            shown.translation.x = moved.0;
-            shown.translation.y = moved.1;
-        }
-        if response.drag_stopped() {
-            ui.data_mut(|d| d.remove::<(f64, f64)>(held));
-            let (x, y) = (shown.translation.x, shown.translation.y);
-            if (x, y) != (g.translation.x, g.translation.y) {
-                edit(view, chosen, None, move |g| {
-                    g.translation.x = x;
-                    g.translation.y = y;
-                });
+    let id = egui::Id::unique(("geometry-preview", cue.id.0));
+    let response = if movable {
+        scrub::picture(ui, view, chosen, (id, rect), |kind, way| {
+            let mut kind = kind.clone();
+            if let Some(g) = geometry::geometry_mut(&mut kind) {
+                let by = |points: f32| f64::from(points) / f64::from(fit);
+                let held = |v: f64| v.round().clamp(-MAX_TRANSLATION, MAX_TRANSLATION);
+                g.translation.x = held(g.translation.x + by(way.x));
+                g.translation.y = held(g.translation.y - by(way.y));
             }
-        }
+            kind
+        })
+    } else {
+        scrub::end(view, id);
+        ui.interact(rect, id, Sense::hover())
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Image, movable, strings::STAGE_PREVIEW));
+    if movable {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if response.hovered() && scroll != 0.0 {
             let by = (1.0 + f64::from(scroll) / 400.0).clamp(0.5, 2.0);
@@ -553,7 +547,7 @@ fn preview(
     let picture = shown_picture(&painter, store, cue, stage);
     let name = crate::cues::label(store, cue);
     let text = super::text::style(cue);
-    draw(&painter, area, fit, stage, picture, &shown, &name, text);
+    draw(&painter, area, fit, stage, picture, g, &name, text);
 }
 
 /// The picture the preview places: a Text cue's as its lines measure in its font, a file's as

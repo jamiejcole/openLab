@@ -995,7 +995,9 @@ fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
     // The picture dragged on its stage moves it, in one step.
     let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
     let from = stage.center();
-    s.drag(from, from + egui::vec2(stage.width() / 4.0, 0.0));
+    // The stage takes four fifths of the preview's height or width.
+    let pixel = (stage.width() / 1920.0).min(stage.height() / 1080.0) * 0.8;
+    s.drag(from, from + egui::vec2(480.0 * pixel, 0.0));
     let moved = picture(&s).translation;
     assert!(
         (moved.x - 480.0).abs() < 4.0 && moved.y.abs() < 4.0,
@@ -1043,6 +1045,64 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     s.key(CONTROL, Key::A);
     s.type_text("Act One");
     // Leaving the text sends it: the font button opens the font's name and size.
+/// Presses at `from` and moves by `by` in two steps, the button still down.
+fn hold(s: &mut Screen, from: egui::Pos2, by: egui::Vec2) {
+    s.h.event(egui::Event::PointerMoved(from));
+    s.h.drag_at(from);
+    s.frame();
+    for part in [0.5, 1.0] {
+        s.h.hover_at(from + by * part);
+        s.settle();
+    }
+}
+
+/// A Geometry number dragged up and down changes while it is dragged, on the stage too, as one
+/// undo step; pressed and let go it takes typing over all it holds. The picture dragged in the
+/// preview moves as it goes.
+#[test]
+fn geometry_numbers_and_the_picture_are_dragged_live() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    choose(&mut s, "Placement", "Custom");
+    let at = |s: &Screen, name: &str| widget(s, Role::TextInput, name).center();
+    let let_go = |s: &mut Screen, at: egui::Pos2| {
+        s.h.drop_at(at);
+        s.frame();
+        s.settle();
+    };
+    let (across, up) = ("Position across, pixels", egui::vec2(0.0, -40.0));
+    let from = at(&s, across);
+    hold(&mut s, from, up);
+    assert_eq!(picture(&s).translation.x, 40.0, "before it is let go");
+    assert_eq!(field(&s, across), "40");
+    let_go(&mut s, from + up);
+    assert_eq!(picture(&s).translation.x, 40.0);
+    undo(&mut s);
+    assert_eq!(picture(&s).translation.x, 0.0, "one undo step");
+    // With the lock both sides follow; the drag back to where it began leaves it so.
+    let from = at(&s, "Scale up");
+    hold(&mut s, from, egui::vec2(0.0, -50.0));
+    assert_eq!((picture(&s).scale.x, picture(&s).scale.y), (1.5, 1.5));
+    s.h.hover_at(from);
+    s.frame();
+    let_go(&mut s, from);
+    assert_eq!((picture(&s).scale.x, picture(&s).scale.y), (1.0, 1.0));
+    // A press alone: what is typed replaces the number.
+    let from = at(&s, across);
+    s.click_at(from, PLAIN);
+    s.type_text("25");
+    s.key(PLAIN, Key::Enter);
+    assert_eq!(picture(&s).translation.x, 25.0);
+
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let from = stage.center();
+    hold(&mut s, from, egui::vec2(20.0, 0.0));
+    let moved = picture(&s).translation.x;
+    assert!(moved > 25.0, "before it is let go: {moved}");
+    let_go(&mut s, from + egui::vec2(20.0, 0.0));
+    assert_eq!(picture(&s).translation.x, moved);
+}
+
     press(&mut s, Role::Button, strings::FONT_BUTTON);
     let size = widget(&s, Role::TextInput, strings::FONT_SIZE).center();
     s.click_at(size, PLAIN);
@@ -1266,6 +1326,9 @@ fn a_fades_name_and_tabs_follow_what_it_is_aimed_at() {
         assert!(has(&s, tab), "{tab}");
     }
 }
+    let from = widget(&s, Role::TextInput, "Opacity, percent").center();
+    s.drag(from, from + egui::vec2(0.0, 10.0));
+    assert_eq!(values(&s).opacity, 0.3);
 
 #[test]
 fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_step() {

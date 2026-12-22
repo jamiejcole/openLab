@@ -8,7 +8,7 @@
 use eframe::egui::{self, Rect, Role, Sense, Ui, WidgetInfo, vec2};
 use openlab_core::{Axis, Cue, CueKind, FadeGeometry, FadeMode};
 
-use super::{Chosen, change, geometry as picture, levels, pick, typed};
+use super::{Chosen, change, geometry as picture, levels, pick, scrub, typed};
 use crate::geometry::{self, Fade, Field};
 use crate::store::Store;
 use crate::strings;
@@ -65,7 +65,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
         _ => strings::geometry_field(f),
     };
     let fill = on.then_some(TICKED);
-    picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
+    let response = picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
         typed(
             ui,
             view,
@@ -92,10 +92,20 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
             },
         )
     });
+    scrub::number(ui, view, chosen, &response, |kind, up| {
+        let mut kind = kind.clone();
+        if let CueKind::Fade { geometry, .. } = &mut kind {
+            **geometry = geometry::fade_dragged(f, geometry, up);
+        }
+        kind
+    });
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
+    let held = view.win.inspector.scrubbed(ui, chosen.first().id);
+    let held = held.as_ref();
+    let chosen = held.as_ref().map_or(chosen, Chosen::one);
     let preview_rect = picture::columns(ui, MIDDLE, |ui, board| {
         let room = picture::left_room(board);
         let top = picture::within(ui, room, |ui| {

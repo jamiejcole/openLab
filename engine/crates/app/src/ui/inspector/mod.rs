@@ -17,6 +17,7 @@ mod list;
 mod mic;
 mod midi;
 mod network;
+mod scrub;
 mod text;
 mod time_loops;
 mod timecode;
@@ -306,6 +307,8 @@ pub struct State {
     draft: Option<Draft>,
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
+    /// The drag of a Geometry tab's number or picture under way.
+    scrub: Option<scrub::Scrub>,
     levels: levels::Picked,
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
@@ -734,10 +737,9 @@ pub fn entry(
                         }
                         ui.painter().layout_job(job)
                     };
-                    child.add_sized(
-                        inner.size(),
-                        edit.desired_width(inner.width()).layouter(&mut layouter),
-                    )
+                    let edit = edit.desired_width(inner.width()).layouter(&mut layouter);
+                    // What it is to its caller is the whole field, its bezel too.
+                    child.add_sized(inner.size(), edit).with_new_rect(rect)
                 }
             }
         },
