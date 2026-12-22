@@ -271,7 +271,10 @@ fn crosspoints(
             if typing {
                 let name = words::crosspoint(o as u32, d);
                 let id = pane.ui.make_persistent_id(&name);
-                let was = matches!(&state.draft, Some((k, _)) if *k == id);
+                // Selected once, as the box opens: the draft is kept from its second frame, and selecting
+                // there again would let the next key replace the first.
+                let was = matches!(&state.draft, Some((k, _)) if *k == id)
+                    || pane.ui.memory(|m| m.has_focus(id));
                 let shown = level.map(levels::text).unwrap_or_default();
                 let typed = level_box(&mut pane.ui, state, look, &name, &shown, cell, look.text);
                 if !was {
