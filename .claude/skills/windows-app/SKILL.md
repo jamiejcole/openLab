@@ -146,6 +146,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - The I/O rows are 20 high as the Mac's grid; the file row is the small path control with clear and reveal (the file in Explorer, its folder when it is gone, looked for on a thread of its own).
 - Each line of the Triggers tab is as high as what is in it, and rows higher than the tab take its margins before they scroll, so the least window shows them all, as the Mac's.
 - The Triggers tab's duck box says boost while the level, as typed too, is above 0 dB.
+- The Triggers tab's Time of day is read from the right, as the Mac reads it: `10:30` is 00:10:30 and `5` 00:00:05. On a 12-hour face the hour is 0 to 12 in the half shown (12 is noon or midnight, 13 is refused). Typing a time never switches its trigger on or off.
 - The Triggers tab's second-trigger-on-release box is off for one cue without a hotkey (several cues: always on), as the Mac's.
 - A one-line inspector field not being typed in ends a value too wide for it in an ellipsis, as AppKit's.
 - A Fade aimed at an Audio or Video cue, or at none, has an Audio FX tab (`inspector/fade_rate.rs`) with the rate fade box and its target rate.

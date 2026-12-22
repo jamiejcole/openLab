@@ -1691,6 +1691,48 @@ fn trigger(s: &Screen, n: u128) -> openlab_core::MidiTrigger {
     s.store().cue(common::cue_id(n)).unwrap().triggers.midi
 }
 
+/// A time of day is read from the right, so `10:30` is ten minutes thirty past midnight and `5` is
+/// five seconds past, on the half of the day a 12-hour face shows; typing one leaves the trigger
+/// off, as it was.
+#[test]
+fn a_time_of_day_is_read_from_the_right_and_does_not_switch_its_trigger_on() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Wait", "Triggers");
+    let time = |s: &Screen| {
+        let clock = &cue(s).triggers.wall_clock;
+        (clock.hours, clock.minutes, clock.seconds)
+    };
+    fill(&mut s, strings::CLOCK, "10:30");
+    assert_eq!(time(&s), (0, 10, 30));
+    assert_eq!(field(&s, strings::CLOCK), "00:10:30");
+    assert!(!cue(&s).triggers.wall_clock.enabled);
+    press(&mut s, Role::CheckBox, strings::CLOCK_ON);
+    assert_eq!(time(&s), (0, 10, 30));
+    fill(&mut s, strings::CLOCK, "5");
+    assert_eq!(time(&s), (0, 0, 5));
+    fill(&mut s, strings::CLOCK, "25:00:00");
+    assert!(s.shows(strings::BAD_CLOCK));
+    assert_eq!(time(&s), (0, 0, 5));
+    choose(&mut s, strings::CLOCK_FACE, strings::CLOCK_PM);
+    assert_eq!(field(&s, strings::CLOCK), "12:00:05");
+    fill(&mut s, strings::CLOCK, "7:25:00");
+    assert_eq!(time(&s), (19, 25, 0));
+    assert_eq!(field(&s, strings::CLOCK), "7:25:00");
+    // Twelve is noon or midnight by the half shown; an hour past it is refused on this face.
+    fill(&mut s, strings::CLOCK, "12:00:00");
+    assert_eq!(time(&s), (12, 0, 0));
+    fill(&mut s, strings::CLOCK, "13:00:00");
+    assert!(s.shows(strings::BAD_CLOCK));
+    assert_eq!(time(&s), (12, 0, 0));
+    choose(&mut s, strings::CLOCK_FACE, strings::CLOCK_AM);
+    assert_eq!(time(&s), (0, 0, 0));
+    fill(&mut s, strings::CLOCK, "12:30:00");
+    assert_eq!(time(&s), (0, 30, 0));
+    fill(&mut s, strings::CLOCK, "7:25:00");
+    assert_eq!(time(&s), (7, 25, 0));
+    assert!(cue(&s).triggers.wall_clock.enabled);
+}
+
 #[test]
 fn midi_cue_trigger_fires_once() {
     let mut s = Screen::workspace();

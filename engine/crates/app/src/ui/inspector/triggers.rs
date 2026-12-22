@@ -378,41 +378,53 @@ fn face(clock: &WallClockTrigger) -> Option<bool> {
     clock.twelve_hour.then_some(clock.hours >= 12)
 }
 
+/// The time as the field shows it: `19:25:00` on 24 hours, `7:25:00` on 12 (its pop-up says which
+/// half of the day).
 fn clock_text(clock: &WallClockTrigger) -> String {
-    let hours = if clock.twelve_hour {
-        match clock.hours % 12 {
+    let (minutes, seconds) = (clock.minutes, clock.seconds);
+    if clock.twelve_hour {
+        let hours = match clock.hours % 12 {
             0 => 12,
             h => h,
-        }
+        };
+        format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
-        clock.hours
-    };
-    format!("{hours:02}:{:02}:{:02}", clock.minutes, clock.seconds)
+        format!("{:02}:{minutes:02}:{seconds:02}", clock.hours)
+    }
 }
 
+/// The time of day typed, read from the right: `10:30` is ten minutes thirty past midnight, `5`
+/// five seconds past. On a 12-hour face the hour is 0 to 12 and keeps the half shown.
+fn clock_typed(text: &str, now: &WallClockTrigger) -> Option<(u8, u8, u8)> {
+    let mut read = [0_u8; 3];
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() > read.len() {
+        return None;
+    }
+    for (to, part) in read.iter_mut().rev().zip(parts.iter().rev()) {
+        if part.len() > 2 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *to = part.parse().ok()?;
+    }
+    let [hours, minutes, seconds] = read;
+    if minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let hours = match now.twelve_hour {
+        true if hours <= 12 => hours % 12 + if now.hours >= 12 { 12 } else { 0 },
+        false if hours <= 23 => hours,
+        _ => return None,
+    };
+    Some((hours, minutes, seconds))
+}
+
+/// A typed time leaves the trigger on or off, as it was.
 fn clock_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
     let now = &cue.triggers.wall_clock;
-    let parts: Option<Vec<u8>> = text
-        .trim()
-        .split([':', '.'])
-        .map(|p| p.trim().parse().ok())
-        .collect();
-    let (mut hours, minutes, seconds) = match parts.as_deref() {
-        Some([h]) => (*h, 0, 0),
-        Some([h, m]) => (*h, *m, 0),
-        Some([h, m, s]) => (*h, *m, *s),
-        _ => return Err(strings::BAD_CLOCK),
-    };
-    if hours > 23 || minutes > 59 || seconds > 59 {
-        return Err(strings::BAD_CLOCK);
-    }
-    // On a 12-hour face an hour past 12 says which half it means; another keeps the half shown.
-    if now.twelve_hour && hours <= 12 {
-        hours = hours % 12 + if now.hours >= 12 { 12 } else { 0 };
-    }
+    let (hours, minutes, seconds) = clock_typed(text, now).ok_or(strings::BAD_CLOCK)?;
     Ok(Some(set_triggers(cue, |t| {
         t.wall_clock = WallClockTrigger {
-            enabled: true,
             hours,
             minutes,
             seconds,
