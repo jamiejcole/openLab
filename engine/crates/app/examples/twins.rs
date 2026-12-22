@@ -305,7 +305,9 @@ impl<'a> Run<'a> {
                 self.s.click_at(at, Modifiers::NONE);
                 self.s.key_down(Modifiers::COMMAND, Key::A, false);
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
-                self.s.key(Modifiers::NONE, Key::Enter);
+                if step["enter"] != Value::Bool(false) {
+                    self.s.key(Modifiers::NONE, Key::Enter);
+                }
                 self.s.settle();
                 self.note(format!("type {name} {}", step["text"]));
             }
@@ -1668,6 +1670,7 @@ fn inspector_field(id: Option<&str>) -> Option<&'static str> {
         "inspector-target" => strings::TARGET,
         "inspector-pre-wait" => "Pre-Wait",
         "fade-rate-to" => strings::FADE_RATE_TO,
+        "inspector-duck-others-db" => strings::DUCK_LEVEL,
         _ => return None,
     })
 }

@@ -408,6 +408,12 @@ impl State {
         (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
     }
 
+    /// What is typed in a field of these cues now.
+    fn typed_text(&self, chosen: Chosen<'_>, name: &str) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        (draft.id == field_id(chosen.key, name)).then_some(draft.text.as_str())
+    }
+
     fn take_keys(&mut self, id: Id) {
         self.keys.push(id);
     }

@@ -948,9 +948,20 @@ fn duck_level(db: f64) -> String {
     }
 }
 
+/// A duck level as typed, "dB" after it or not.
+fn typed_level(text: &str) -> Option<f64> {
+    let text = text.trim().to_ascii_lowercase();
+    let number = text.trim_end_matches("db").trim().replace('\u{2212}', "-");
+    number.parse::<f64>().ok().filter(|db| db.is_finite())
+}
+
 fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    // The words follow the sign: a level above 0 dB boosts.
-    let boost = chosen.iter().all(|c| c.duck_others.db > 0.0);
+    // The words follow the sign, as it is typed too: a level above 0 dB boosts.
+    let level = match view.win.inspector.typed_text(chosen, strings::DUCK_LEVEL) {
+        Some(text) => typed_level(text),
+        None => chosen.same(|c| c.duck_others.db),
+    };
+    let boost = level.is_some_and(|db| db > 0.0);
     let words = if boost {
         strings::BOOST_OTHERS
     } else {
@@ -960,9 +971,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let on = ui
         .horizontal_top(|ui| {
             cell(ui, check_width(ui, words).min(room), LINE, |ui| {
-                tick_sized(ui, chosen, strings::DUCK_OTHERS, Size::Regular, |c| {
-                    c.duck_others.enabled
-                })
+                tick_sized(ui, chosen, words, Size::Regular, |c| c.duck_others.enabled)
             })
         })
         .inner;
@@ -986,16 +995,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 strings::DUCK_LEVEL,
                 |cue| duck_level(cue.duck_others.db),
                 |_, cue, text| {
-                    let number = text
-                        .trim()
-                        .to_ascii_lowercase()
-                        .trim_end_matches("db")
-                        .trim()
-                        .replace('\u{2212}', "-")
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|db| db.is_finite())
-                        .ok_or(strings::BAD_LEVEL)?;
+                    let number = typed_level(text).ok_or(strings::BAD_LEVEL)?;
                     let value = DuckOthers {
                         db: number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB),
                         ..cue.duck_others

@@ -1538,6 +1538,25 @@ fn duck_level_typed_then_the_duck_box_clicked_keeps_both() {
     assert!(duck.enabled);
 }
 
+#[test]
+fn a_duck_level_above_zero_says_boost_as_it_is_typed_and_after() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    press(&mut s, Role::CheckBox, strings::DUCK_OTHERS);
+    let says =
+        |s: &Screen, words: &str| (s.h.query_by_role_and_label(Role::CheckBox, words)).is_some();
+    assert!(says(&s, strings::DUCK_OTHERS));
+    type_over(&mut s, strings::DUCK_LEVEL, "6");
+    s.frame();
+    assert!(says(&s, strings::BOOST_OTHERS), "while it is typed");
+    s.key(PLAIN, Key::Enter);
+    assert!(says(&s, strings::BOOST_OTHERS));
+    type_over(&mut s, strings::DUCK_LEVEL, "-3");
+    s.frame();
+    assert!(says(&s, strings::DUCK_OTHERS));
+}
+
 /// Only Shift-Return types a new line in a cue's notes, in the window's top and in the inspector.
 #[test]
 fn return_and_tab_end_typing_in_a_cues_notes_and_esc_drops_it() {
