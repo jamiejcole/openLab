@@ -838,10 +838,17 @@ fn wire_device_state(d: &super::devices::Device) -> DeviceState {
     }
 }
 
-/// How a log line names a cue: its number and name, or its name alone when it has no number.
+/// How a log line names a cue: its number and the name shown for it (its own or its file's), the one
+/// it has when it has only one, or its type when it has neither.
 pub(super) fn cue_label_of(cue: &Cue) -> String {
-    match &cue.number {
-        Some(n) if !n.is_empty() => format!("cue {n} \"{}\"", cue.name),
-        _ => format!("cue \"{}\"", cue.name),
+    let name = cue.display_name();
+    match cue.number.as_deref().filter(|n| !n.is_empty()) {
+        Some(number) if name.is_empty() => format!("cue {number}"),
+        Some(number) => format!("cue {number} \"{name}\""),
+        None if name.is_empty() => format!(
+            "a {} cue with no number or name",
+            cue.kind.type_name().replace('_', " ")
+        ),
+        None => format!("cue \"{name}\""),
     }
 }

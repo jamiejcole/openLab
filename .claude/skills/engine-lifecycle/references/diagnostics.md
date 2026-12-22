@@ -5,6 +5,7 @@ Show log, system status and local crash capture. Nothing here runs on the audio 
 ## Show log
 
 One structured record per event, made on the control thread (`control/observe.rs`) from what the loop does. Common fields: `time_ms` (wall clock UTC from `EpochClock`), `show_time` (seconds of audio rendered), `level`, `kind`, `message`.
+A message names a cue by `cue_label_of`: its number and the name shown for it (`Cue::display_name`, so a file cue with no name of its own goes by its file), only the one it has, or its type when it has neither.
 
 | `kind` | When |
 |---|---|

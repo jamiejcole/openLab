@@ -6,11 +6,11 @@
 
 use crate::common::env;
 use crate::show::*;
-use openlab_core::CueState;
 use openlab_core::protocol::{
     ClientMessage, LogEntry, LogKind, LogLevel, OkBody, Outcome, Request, ResultData,
     ServerMessage, TransportAction,
 };
+use openlab_core::{CueKind, CueState};
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, Inbox, ManualClock, OscLogTicket};
 use openlab_engine::diag::{LogLimits, LogSink, LogWriter, ShowLog};
@@ -173,6 +173,41 @@ fn other_transport_actions_are_logged_with_the_cue_they_name() {
     // One start for the cue, not one more for the resume.
     let starts = log.iter().filter(|e| e.kind == LogKind::CueStart).count();
     assert_eq!(starts, 1, "{log:#?}");
+}
+
+/// A cue with no name of its own is logged by the name shown for it, or by what else tells it apart.
+#[test]
+fn a_cue_with_no_name_is_logged_by_its_files_name_its_number_or_its_type() {
+    let path = wav(&dc(800, 0.5));
+    let mut cues = vec![
+        audio(1, &path, 0),
+        cue(2, CueKind::Memo),
+        cue(3, CueKind::Memo),
+    ];
+    for cue in &mut cues {
+        cue.name.clear();
+    }
+    cues[2].number = None;
+    let ws = workspace(cues);
+    let (c, _) = timed(&ws);
+    let mut s = show_with(ws, c);
+    for n in 1..=3 {
+        start(&mut s, n);
+    }
+    let file = path.file_name().unwrap().to_str().unwrap();
+    let logged: Vec<String> = events(&mut s)
+        .into_iter()
+        .filter(|e| e.kind == LogKind::Transport)
+        .map(|e| e.message)
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            format!("start: cue 1 \"{file}\""),
+            "start: cue 2".to_owned(),
+            "start: a memo cue with no number or name".to_owned(),
+        ]
+    );
 }
 
 #[test]
