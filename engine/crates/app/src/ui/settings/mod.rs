@@ -189,9 +189,9 @@ pub struct State {
     route_dialog: Option<route_dialog::Dialog>,
     /// The question whether to delete a stage cues are on, while it is up.
     deleting: Option<(StageId, Kind)>,
-    /// The window was open in the frame before: its editors go when it closes, but one opened
-    /// from the inspector stands without it.
-    was_open: bool,
+    /// This window was closed with something typed in it: it is drawn once more, for that to be
+    /// kept.
+    closing: Option<Which>,
     template: Option<&'static str>,
     /// The Cue Templates page's tab.
     template_tab: crate::ui::inspector::Tab,
@@ -273,6 +273,25 @@ impl State {
         }
     }
 
+    /// Whether a window of it that was closed goes now. With something typed it stays for one
+    /// more drawing, in which its field ends the typing and what was typed is kept.
+    fn goes(&mut self, which: Which) -> bool {
+        if self.closing.take() == Some(which) || !self.typing() {
+            return true;
+        }
+        self.closing = Some(which);
+        false
+    }
+
+    /// Takes the keys from the field typed in, in the last drawing of a window that was closed.
+    fn end_typing(&self, ui: &Ui, which: Which) {
+        if self.closing == Some(which)
+            && let Some(field) = ui.ctx().memory(|m| m.focused())
+        {
+            ui.ctx().memory_mut(|m| m.surrender_focus(field));
+        }
+    }
+
     /// Whether text is being typed in one of its fields.
     pub fn typing(&self) -> bool {
         self.draft.is_some()
@@ -281,6 +300,12 @@ impl State {
     /// The page's answers are asked for again when it is next drawn.
     pub fn refresh(&mut self) {
         self.asked = None;
+    }
+
+    /// Opens the patch's editor, or brings it to the front. The settings window stays as it is.
+    pub fn open_patch(&mut self, patch: PatchId) {
+        self.patch = Some(patch);
+        self.patch_fronted = None;
     }
 
     /// Opens the stage's editor, or brings the one it has to the front.
@@ -350,37 +375,37 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.out.push(Do::OscCapture(false));
     }
     if !view.win.settings_open {
-        view.win.settings.asked = None;
         view.win.settings.capture = None;
-        // The editors and the dialog go with the settings window.
-        view.win.settings.patch = None;
+        // The dialogs go with the settings window; the patch and stage editors stand without it.
         view.win.settings.route_dialog = None;
         view.win.settings.deleting = None;
-        if std::mem::take(&mut view.win.settings.was_open) {
-            stage_editor::close_all(view);
+        if view.win.settings.patch.is_none() {
+            view.win.settings.asked = None;
+        } else if view.win.settings.asked != Some(Page::Audio) {
+            view.win.settings.asked = Some(Page::Audio);
+            ask_for(view, Page::Audio);
         }
+        patch_editor::window(ctx, view);
         stage_editor::window(ctx, view);
         return;
     }
-    view.win.settings.was_open = true;
     let mut open = true;
     let title = words::settings_title(view.doc.name());
-    tool_window::show(
-        ctx,
-        view,
-        Which::of(Tool::Settings),
-        &title,
-        &mut open,
-        |ui, view| {
-            let whole = inside(ui);
-            if frame(ui, view, whole) {
-                view.win.settings_open = false;
-            }
-        },
-    );
+    let which = Which::of(Tool::Settings);
+    let last = view.win.settings.closing == Some(which);
+    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
+        view.win.settings.end_typing(ui, which);
+        let whole = inside(ui);
+        if frame(ui, view, whole) {
+            view.win.settings_open = false;
+        }
+    });
     view.win.settings_open &= open;
+    if last || !view.win.settings_open {
+        view.win.settings_open = !view.win.settings.goes(which);
+    }
     if std::mem::take(&mut view.win.settings.front) {
-        to_front(ctx, view.win.key.0, Which::of(Tool::Settings));
+        to_front(ctx, view.win.key.0, which);
     }
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);

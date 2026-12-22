@@ -148,8 +148,9 @@ impl Editor {
         self.message.clear();
     }
 
-    /// Sends an edit of the stage.
+    /// Sends an edit of the stage, after a drag's step that still waits.
     pub(super) fn edit(&mut self, view: &mut View<'_>, command: Command) {
+        self.flush(view, true);
         self.send(view, command, None);
     }
 
@@ -222,6 +223,10 @@ impl Editor {
 
     /// A step of a drag: every step of one drag has the same `key`, so they are one undo step.
     pub(super) fn drag(&mut self, view: &mut View<'_>, command: Command, key: &str) {
+        // The last step of the drag before it is not this one's to replace.
+        if self.folded.as_ref().is_some_and(|(_, k)| k != key) {
+            self.flush(view, true);
+        }
         if self.dragging.is_some() {
             self.folded = Some((command, key.to_owned()));
         } else {
@@ -229,10 +234,10 @@ impl Editor {
         }
     }
 
-    /// Sends the newest step of a drag once the one before it is answered, or at once when the
-    /// window closes.
-    fn flush(&mut self, view: &mut View<'_>, closing: bool) {
-        if (closing || self.dragging.is_none())
+    /// Sends the newest step of a drag once the one before it is answered, or `now`: before
+    /// another edit, or as the window closes.
+    fn flush(&mut self, view: &mut View<'_>, now: bool) {
+        if (now || self.dragging.is_none())
             && let Some((command, key)) = self.folded.take()
         {
             self.dragging = Some(self.send(view, command, Some(key)));
@@ -404,13 +409,6 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let mut editors = std::mem::take(&mut view.win.settings.editors);
     editors.retain_mut(|editor| show(ctx, view, editor));
     view.win.settings.editors = editors;
-}
-
-/// The settings window closed, and its editors with it.
-pub fn close_all(view: &mut View<'_>) {
-    for mut editor in std::mem::take(&mut view.win.settings.editors) {
-        editor.flush(view, true);
-    }
 }
 
 /// Draws one stage's editor. False when it closed, or its stage went.

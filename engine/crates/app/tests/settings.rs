@@ -124,6 +124,37 @@ fn the_settings_window_closed_and_opened_again_is_on_the_page_it_was_left_on() {
     assert!(s.shows(words::NEW_PATCH), "back on the Audio Outputs page");
 }
 
+/// The settings window closed leaves the patch and stage editors it opened open, as the macOS
+/// app's does, and the patch editor then says a refusal itself.
+#[test]
+fn closing_the_settings_window_leaves_its_editors_open() {
+    let close = |s: &mut Screen| {
+        let title = {
+            let app = s.h.state();
+            words::settings_title(app.client.doc(app.windows()[0].key).unwrap().name())
+        };
+        // Brought to the front, off the editor over its close button.
+        s.key(CTRL, Key::Comma);
+        close_front(s, &title);
+        s.settle();
+        assert!(!s.window().settings_open);
+    };
+    let mut s = stage_editor();
+    let stage = s.store().workspace().stages[0].name.clone();
+    close(&mut s);
+    assert!(s.shows(&words::stage_editor_title(&stage)));
+
+    let mut s = settings(words::PAGE_AUDIO);
+    let patch = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&patch));
+    s.settle();
+    close(&mut s);
+    assert!(s.shows(&words::patch_editor_title(&patch)));
+    typed(&mut s, words::OUTPUT_COUNT, "0");
+    let most = f64::from(openlab_core::MAX_CUE_OUTPUTS);
+    assert!(s.shows(&words::out_of_range(1.0, most)));
+}
+
 /// Ctrl+, shows Workspace Settings and never hides it: pressed with the window open, it stays
 /// open and comes in front of the workspace's other windows.
 #[test]
@@ -858,6 +889,52 @@ fn a_region_is_dragged_sized_and_drawn_on_the_stages_canvas() {
     assert_eq!(shown_in(&s, words::REGION_WIDTH), drawn.width.to_string());
 }
 
+/// A drag's last step made while the engine is slow to answer is sent before the drag of another
+/// region and before the next edit, so none of them puts an older place back.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_drags_last_step_goes_out_before_the_edits_made_after_it() {
+    let mut s = stage_editor();
+    let on =
+        |s: &Screen, x: f32, y: f32| canvas_point(s, words::CANVAS, (1920.0, 1080.0), 12.0, (x, y));
+    let at = |s: &Screen, n: usize| {
+        let r = &s.store().workspace().stages[0].regions[n];
+        (r.x, r.y, r.width, r.height)
+    };
+    // The first region on the right half; one drawn at the top left.
+    let (from, to) = (on(&s, 0.0, 0.7), on(&s, 0.505, 0.7));
+    s.drag(from, to);
+    s.click(words::MODE_DRAW);
+    s.settle();
+    let (from, to) = (on(&s, 0.0, 0.0), on(&s, 0.25, 0.5));
+    s.drag(from, to);
+    s.click(words::MODE_MOVE);
+    s.settle();
+    assert_eq!(at(&s, 0), (960, 0, 960, 1080));
+
+    let paused = s.pause_engine();
+    let drag = |s: &mut Screen, from: egui::Pos2, to: egui::Pos2| {
+        s.h.event(egui::Event::PointerMoved(from));
+        s.h.drag_at(from);
+        s.frame();
+        for part in [0.3, 0.6, 1.0] {
+            s.h.hover_at(from + (to - from) * part);
+            s.frame();
+        }
+        s.h.drop_at(to);
+        s.frame();
+    };
+    let (from, to) = (on(&s, 0.75, 0.7), on(&s, 0.5, 0.7));
+    drag(&mut s, from, to);
+    let (from, to) = (on(&s, 0.125, 0.25), on(&s, 0.125, 0.75));
+    drag(&mut s, from, to);
+    s.key_unanswered(NONE, Key::ArrowUp);
+    drop(paused);
+    s.settle();
+    assert_eq!(at(&s, 0), (480, 0, 960, 1080));
+    assert_eq!(at(&s, 1).1, 539);
+}
+
 /// A region past the most a stage has is refused in the engine's words, and the one chosen stays
 /// chosen and in view; the rows past the list's foot are cut there, off the buttons under it.
 #[test]
@@ -1140,6 +1217,35 @@ fn a_stage_with_cues_on_it_asks_before_it_is_deleted() {
     s.click(strings::action(Action::Delete));
     s.settle();
     assert!(s.store().workspace().stages.is_empty());
+}
+
+/// A stage a cue is on that waits to play cannot go: said at once, with no question.
+#[test]
+fn a_stage_a_cue_is_using_is_refused_without_a_question() {
+    let mut s = Screen::workspace_with_display();
+    s.menu(strings::menu::CUES, strings::kind("text"));
+    s.settle();
+    let (id, number) = {
+        let cue = s.store().workspace().cues().next().unwrap();
+        (cue.id, cue.number.clone().unwrap())
+    };
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::PreWait { value: 30.0 },
+    });
+    s.key(NONE, Key::Space);
+    s.until("it waits", |s| {
+        s.store().state(id).state == WireCueState::PreWaiting
+    });
+    s.key(CTRL, Key::Comma);
+    go_to(&mut s, words::PAGE_VIDEO);
+    s.settle();
+    let stage = s.store().workspace().stages[0].name.clone();
+    s.click(&words::remove_named(&stage));
+    s.frame();
+    assert!(!s.shows(&words::delete_stage_title(&stage)));
+    assert!(s.shows(&words::stage_in_use(&stage, &number)));
+    assert_eq!(s.store().workspace().stages.len(), 1);
 }
 
 #[test]

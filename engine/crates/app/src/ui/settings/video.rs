@@ -11,12 +11,11 @@ use crate::ui::theme::{Look, semibold};
 use eframe::egui::{
     self, Align, Color32, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use openlab_core::protocol::Request;
-use openlab_core::protocol::{RouteEntry, StageEntry};
+use openlab_core::protocol::{Request, RouteEntry, StageEntry, WireCueState};
 use openlab_core::stage_link::{Display, RouteState};
 use openlab_core::{
-    Command, CueKind, GuideColour, OutputRoute, Partial, Region, RegionId, RouteId, RouteProperty,
-    Stage, StageId,
+    Command, Cue, CueKind, GuideColour, OutputRoute, Partial, Region, RegionId, RouteId,
+    RouteProperty, Stage, StageId,
 };
 
 use super::route_dialog::Dialog;
@@ -627,7 +626,8 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
     }
 }
 
-/// A stage no cue is on goes at once; one that cues are on asks first, naming them.
+/// A stage no cue is on goes at once; one that cues are on asks first, naming them. One a cue on it
+/// is loaded or playing on is refused at once, as the engine would refuse it after the question.
 fn remove_stage(view: &mut View<'_>, stage: &Stage) {
     let store = &view.doc.store;
     let id = stage.id;
@@ -638,13 +638,32 @@ fn remove_stage(view: &mut View<'_>, stage: &Stage) {
                 if *s == id
         )
     };
-    let name = labeler(store);
-    let cues: Vec<String> = store
+    let users: Vec<&Cue> = store
         .workspace()
         .cues()
         .filter(|cue| on(&cue.kind))
-        .map(|cue| name(Item::Cue(cue.id)))
         .collect();
+    let holds = |cue: &&&Cue| {
+        matches!(
+            store.state(cue.id).state,
+            WireCueState::Loaded
+                | WireCueState::PreWaiting
+                | WireCueState::Running
+                | WireCueState::Paused
+                | WireCueState::Fading
+                | WireCueState::Stopping
+        )
+    };
+    if let Some(cue) = users.iter().find(holds) {
+        let number = cue.number.clone().filter(|n| !n.is_empty());
+        let cue = number.unwrap_or_else(|| crate::cues::label(store, cue).into_owned());
+        view.win
+            .settings
+            .say(words::stage_in_use(&stage.name, &cue));
+        return;
+    }
+    let name = labeler(store);
+    let cues: Vec<String> = users.iter().map(|cue| name(Item::Cue(cue.id))).collect();
     if cues.is_empty() {
         set(view, Command::RemoveStage { id });
     } else {

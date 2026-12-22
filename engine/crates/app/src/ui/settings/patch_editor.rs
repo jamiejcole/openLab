@@ -63,10 +63,10 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let mut open = true;
     let title = words::patch_editor_title(&patch.name);
     let which = Which::part(Tool::PatchEditor, id.0.as_u128());
-    tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
-        if content(ui, view, patch) {
-            view.win.settings.patch = None;
-        }
+    let last = view.win.settings.closing == Some(which);
+    let done = tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
+        view.win.settings.end_typing(ui, which);
+        content(ui, view, patch)
     });
     if view.win.settings.patch_fronted != Some(id) {
         view.win.settings.patch_fronted = Some(id);
@@ -74,7 +74,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.settings.patch_typing = None;
         super::to_front(ctx, view.win.key.0, which);
     }
-    if !open {
+    if (last || !open || done == Some(true)) && view.win.settings.goes(which) {
         view.win.settings.patch = None;
     }
 }
@@ -200,6 +200,13 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
     let done_w = done.fitting(&page).x;
     let mut cell = form.cell(&mut page, inner.width() - done_w, done_w, bottom_h);
     let finished = done.show(&mut cell).clicked();
+    let said = view.win.settings.problem.clone().unwrap_or_default();
+    if !said.is_empty() {
+        let x = copy_w + FOOT_GAP + unmute_w + FOOT_GAP;
+        let w = (inner.width() - done_w - FOOT_GAP - x).max(0.0);
+        let mut cell = form.cell(&mut page, x, w, bottom_h);
+        super::message_line(&mut cell, view, &said, w);
+    }
 
     let tabs_top = inner.top() + bottom_top - GAP;
     let top = inner.top() + top_end;

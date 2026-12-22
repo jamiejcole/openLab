@@ -775,6 +775,10 @@ pub fn scaling_note(scaling: RouteScaling) -> &'static str {
 }
 
 // Deleting a stage that cues are on
+pub fn stage_in_use(name: &str, cue: &str) -> String {
+    format!("\u{201c}{name}\u{201d} cannot be removed while cue {cue} uses it. Stop the cue first.")
+}
+
 pub fn delete_stage_title(name: &str) -> String {
     format!("Delete the stage \u{201c}{name}\u{201d}?")
 }
