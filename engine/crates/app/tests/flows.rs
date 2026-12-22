@@ -333,7 +333,6 @@ fn cues_are_dragged_up_and_down_and_into_and_out_of_groups() {
     assert_eq!(order(&s)[0], ("1".to_owned(), 0), "{:?}", order(&s));
 }
 
-/// As AppKit's outline, which the macOS app's list is (measured on one).
 /// A nested cue's name is typed where it stands, past its groups' frames, and no row moves.
 #[test]
 fn a_nested_cues_name_is_typed_where_it_stands() {
@@ -421,6 +420,8 @@ fn a_rows_menu_offers_what_can_be_done() {
     assert_eq!(seconds(&s), [CueColor::None, CueColor::None]);
 }
 
+/// Left and Right on groups, as AppKit's outline takes them, which the macOS app's list is (measured
+/// on one).
 #[test]
 fn left_and_right_close_and_open_the_selected_group() {
     let mut s = Screen::workspace();
@@ -1670,6 +1671,59 @@ fn the_least_windows_time_columns_hold_their_titles_marks_and_an_hour() {
     s.settle();
     let words: Vec<String> = s.drawn().into_iter().map(|(text, _)| text).collect();
     assert!(words.iter().any(|w| w == "1:01:39.99"), "{words:?}");
+}
+
+/// A file replaced by one over an hour long gives the time columns room for hours once its length
+/// is known, though no more lengths are known than before.
+#[test]
+fn a_file_replaced_by_one_over_an_hour_widens_the_time_columns() {
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = workspace_at(MIN_SIZE);
+    // No room to spare: the time columns are at their least.
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let short = sounds(&s, &["tone"], 4.0);
+    s.drop_files(&short);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    // 3700 seconds of silence at 8 kHz, 8 bits: a hole on the disk after the header.
+    let long = s.dir.path().join("long.wav");
+    let bytes: u32 = 3700 * 8000;
+    let mut head = b"RIFF".to_vec();
+    head.extend((36 + bytes).to_le_bytes());
+    head.extend(b"WAVEfmt ");
+    head.extend(16u32.to_le_bytes());
+    head.extend(1u16.to_le_bytes());
+    head.extend(1u16.to_le_bytes());
+    head.extend(8000u32.to_le_bytes());
+    head.extend(8000u32.to_le_bytes());
+    head.extend(1u16.to_le_bytes());
+    head.extend(8u16.to_le_bytes());
+    head.extend(b"data");
+    head.extend(bytes.to_le_bytes());
+    std::fs::write(&long, &head).unwrap();
+    let file = std::fs::File::options().write(true).open(&long).unwrap();
+    file.set_len(u64::from(bytes) + head.len() as u64).unwrap();
+    let row = s.row_names()[0].clone();
+    let at = |s: &Screen, words: &str| {
+        // The header is over the row, the inspector under it.
+        let row = s.row(&s.row_names()[0]);
+        let drawn = s.drawn().into_iter();
+        let mut found = drawn.filter(|(text, at)| {
+            text == words && at.center().x < row.right() && at.center().y < row.bottom()
+        });
+        found.next().unwrap_or_else(|| panic!("no {words}")).1
+    };
+    s.picks.borrow_mut().push_back(long);
+    s.click_at(s.cell(&row, Field::Target), NONE);
+    s.until("the new length", |s| {
+        s.drawn().iter().any(|(text, _)| text == "1:01:40.00")
+    });
+    let (title, time) = (at(&s, strings::DURATION), at(&s, "1:01:40.00"));
+    assert!(
+        time.left() >= title.left() - 4.0,
+        "{time:?} under {title:?}"
+    );
 }
 
 /// A dragged divider sets the height the inspector asks for: squeezed and grown again, the window

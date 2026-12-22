@@ -258,6 +258,7 @@ impl Store {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
         new.edits = self.edits + 1;
+        new.durations_changed = self.durations_changed + 1;
         new.go_blocked = self.go_blocked;
         new.status = self.status.take();
         new.log = std::mem::take(&mut self.log);

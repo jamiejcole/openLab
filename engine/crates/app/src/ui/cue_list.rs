@@ -231,7 +231,7 @@ fn has_hours(store: &Store, list: openlab_core::CueListId) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fitted {
     edits: u64,
-    lengths: usize,
+    lengths: u64,
     size: RowSize,
     target: f32,
     hours: bool,
@@ -272,7 +272,7 @@ fn target_width(ui: &Ui, store: &Store, list: openlab_core::CueListId, size: Row
 fn fitted(ui: &Ui, view: &mut View<'_>, size: RowSize) -> Fitted {
     let store = &view.doc.store;
     let list = view.win.list;
-    let (edits, lengths) = (store.edits(), store.durations.len());
+    let (edits, lengths) = (store.edits(), store.durations_changed);
     let kept = view.win.fitted.get(&list).copied();
     let mut fitted = match kept {
         Some(f) if (f.edits, f.lengths, f.size) == (edits, lengths, size) => f,
