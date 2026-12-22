@@ -230,11 +230,15 @@ fn row_heads(
         }
         if let Some(peak) = matrix.peaks.get(o).filter(|p| p.is_finite() && **p > 0.0) {
             let db = 20.0 * peak.log10();
-            let bar = pane.at(LABEL_W + LEVEL_W + 2.0, y + 4.0, METER_W - 8.0, ROW_H - 8.0);
-            painter.rect_filled(bar, 2.0, look.well);
+            // As the Mac's: one meter down the rows, each row's bar a point from the next.
+            let rows = patch.outputs.len() as f32;
+            let tall = (rows_h - 6.0 - (rows - 1.0)) / rows;
+            let top = HEADER_H + 4.0 + o as f32 * (tall + 1.0);
+            let bar = pane.at(LABEL_W + LEVEL_W + 2.0, top, METER_W - 8.0, tall);
+            painter.rect_filled(bar, 0.0, matrix::quaternary(look));
             let mut fill = bar;
             fill.set_width(bar.width() * matrix::meter_fill(db));
-            painter.rect_filled(fill, 2.0, matrix::meter_colour(look, db));
+            painter.rect_filled(fill, 0.0, matrix::meter_colour(look, db));
         }
     }
 }

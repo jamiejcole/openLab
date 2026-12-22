@@ -124,7 +124,7 @@ pub enum Event {
 }
 
 /// AppKit's quaternary label colour: an off level's box, a meter's empty track.
-fn quaternary(look: &Look) -> Color32 {
+pub fn quaternary(look: &Look) -> Color32 {
     if look.dark {
         Color32::from_white_alpha(26)
     } else {
