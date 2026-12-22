@@ -15,7 +15,8 @@ use crate::mov::write as mov;
 
 /// `--make-test-media <kind> <path> [frames fps]`: `kind` is `h264`, `hevc`, `prores`, or
 /// `prores4444` (the card's right half below the barcode at half alpha), or `hap` (Snappy),
-/// `hap-alpha` (Snappy; alpha as `prores4444`'s) or `hap-q` (in Snappy chunks), any HAP kind
+/// `hap-alpha` (Snappy; alpha as `prores4444`'s), `hap-q` (in Snappy chunks) or `hap-half`
+/// (`hap` at half the card's width and height), any HAP kind
 /// with `@<n>` after it to have every frame from `n` on damaged ([`damage`]) (with a frame count
 /// and rate), a movie kind with `~still:<n>` or `~sound:<n>` after its codec to end as [`Tail`]
 /// says, each with `+<format>:<channels>:<rate>` after it for every sound track it is to have
@@ -107,14 +108,17 @@ pub fn pcm(s: &Sound, track: usize, from: u64, to: u64) -> Vec<u8> {
     pcm
 }
 
-/// A HAP test movie's frames: the flavour, how they are packed, and the first damaged frame.
+/// A HAP test movie's frames: the flavour, how they are packed, what part of the card's width
+/// and height they have (1: all, 2: half), and the first damaged frame.
 pub struct Hap {
     pub variant: Variant,
     pub pack: Pack,
+    pub part: usize,
     pub damaged_from: Option<u16>,
 }
 
-/// The HAP kind `kind` names (`hap`, `hap-alpha`, `hap-q`, each optionally `@<n>`), if it is one.
+/// The HAP kind `kind` names (`hap`, `hap-alpha`, `hap-q`, `hap-half`, each optionally `@<n>`),
+/// if it is one.
 pub fn hap_kind(kind: &str) -> Result<Option<Hap>, String> {
     let (name, damaged_from) = match kind.split_once('@') {
         Some((name, from)) => (
@@ -123,16 +127,18 @@ pub fn hap_kind(kind: &str) -> Result<Option<Hap>, String> {
         ),
         None => (kind, None),
     };
-    let (variant, pack) = match name {
-        "hap" => (Variant::Hap, Pack::Snappy),
-        "hap-alpha" => (Variant::HapAlpha, Pack::Snappy),
-        "hap-q" => (Variant::HapQ, Pack::Chunks(4)),
+    let (variant, pack, part) = match name {
+        "hap" => (Variant::Hap, Pack::Snappy, 1),
+        "hap-alpha" => (Variant::HapAlpha, Pack::Snappy, 1),
+        "hap-q" => (Variant::HapQ, Pack::Chunks(4), 1),
+        "hap-half" => (Variant::Hap, Pack::Snappy, 2),
         _ if damaged_from.is_some() => return Err(format!("unknown HAP kind {name}")),
         _ => return Ok(None),
     };
     Ok(Some(Hap {
         variant,
         pack,
+        part,
         damaged_from,
     }))
 }
@@ -266,6 +272,16 @@ pub fn sound_tracks(sounds: &[Sound], frames: u16, fps: i32, tail: Tail) -> Vec<
         .collect()
 }
 
+/// The card's pixels `rgba` at one `part`th of its width and height.
+fn reduced(rgba: &[u8], part: usize) -> Vec<u8> {
+    let (px, _) = rgba.as_chunks::<4>();
+    (px.chunks(card::WIDTH).step_by(part))
+        .flat_map(|row| row.iter().step_by(part))
+        .flatten()
+        .copied()
+        .collect()
+}
+
 /// Writes a HAP movie of `frames` cards at `fps` to `path`.
 pub fn write_hap_movie(
     path: &Path,
@@ -278,18 +294,18 @@ pub fn write_hap_movie(
     if sounds.iter().any(|s| s.aac) {
         return Err("a HAP test movie's sound is PCM".into());
     }
-    let (w, ht) = (card::WIDTH as u32, card::HEIGHT as u32);
+    let (w, ht) = (card::WIDTH / h.part, card::HEIGHT / h.part);
     let data = (0..frames)
         .map(|frame| {
-            let rgba = card_rgba(frame, h.variant == Variant::HapAlpha);
-            let mut bytes = write::frame(h.variant, w, ht, &rgba, h.pack)?;
+            let rgba = reduced(&card_rgba(frame, h.variant == Variant::HapAlpha), h.part);
+            let mut bytes = write::frame(h.variant, w as u32, ht as u32, &rgba, h.pack)?;
             if h.damaged_from.is_some_and(|from| frame >= from) {
                 damage(&mut bytes, frame);
             }
             Ok(bytes)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let size = (card::WIDTH as u16, card::HEIGHT as u16);
+    let size = (w as u16, ht as u16);
     let mut tracks = vec![mov::Track {
         entry: mov::picture_entry(h.variant.code(), size),
         size: Some(size),

@@ -17,6 +17,7 @@ use openlab_core::{
 use crate::persist::media_path;
 
 use super::super::inbox::ProbeAnswer;
+use super::super::watch::Fingerprint;
 use super::pool::*;
 use super::{Job, MAX_STUCK_JOBS_PER_FILE};
 
@@ -53,6 +54,18 @@ pub struct PictureReady {
     /// A video's sound tracks, in file order (none: no sound). Every one plays: a movie with a
     /// track that cannot be decoded fails its probe as a whole.
     pub sound: Vec<SoundTrack>,
+    /// The file the probe read, if it could be told.
+    file: Option<Fingerprint>,
+}
+
+impl PictureReady {
+    /// Whether a picture opened from `self` shows what one opened from `now` would: both are of
+    /// one probe, or of two that read the same unchanged file (one probed again after a failed
+    /// stream, a Save As or a media edit undone).
+    pub fn same_file(self: &Arc<Self>, now: &Arc<Self>) -> bool {
+        Arc::ptr_eq(self, now)
+            || (self.path == now.path && self.file.is_some() && self.file == now.file)
+    }
 }
 
 /// One sound track of a movie, fitted to the movie's length: what a Video cue's voice plays.
@@ -114,6 +127,9 @@ pub(super) struct Entry {
     urgent: bool,
     /// The watchdog gave up on its job (a late answer still counts).
     timed_out: bool,
+    /// The watch found the file changed, back or unreadable since the last answer: that answer
+    /// is about a file that is not there any more.
+    changed: bool,
     /// Its probes the watchdog gave up on with no answer since.
     stuck_jobs: usize,
     /// How many cues use the file, and how many of them ask for it to be preloaded.
@@ -387,6 +403,7 @@ impl Entry {
             asking: asked,
             urgent: false,
             timed_out: false,
+            changed: false,
             stuck_jobs: 0,
             users: 0,
             preloaders: 0,
@@ -1026,6 +1043,7 @@ impl MediaCatalog {
                     .get_mut(&key)
                     .filter(|e| e.ticket == ticket && e.asking)?;
                 entry.asking = false;
+                entry.changed = false;
                 entry.stuck_jobs = 0;
                 let (probe, status) = match result {
                     Ok((path, probed)) => (
@@ -1061,6 +1079,7 @@ impl MediaCatalog {
                 key,
                 ticket,
                 result,
+                file,
                 sound,
             } => {
                 let entry = self
@@ -1068,6 +1087,7 @@ impl MediaCatalog {
                     .get_mut(&key)
                     .filter(|e| e.ticket == ticket && e.asking)?;
                 entry.asking = false;
+                entry.changed = false;
                 entry.stuck_jobs = 0;
                 // A movie whose sound cannot be played does not play its picture silently: it
                 // is unsupported as a whole, with the track's reason.
@@ -1082,6 +1102,7 @@ impl MediaCatalog {
                         path,
                         report,
                         sound,
+                        file,
                     })
                 });
                 let (probe, status) = match result {
@@ -1132,6 +1153,7 @@ impl MediaCatalog {
         self.next_ticket += 1;
         entry.ticket = self.next_ticket;
         entry.asking = false;
+        entry.changed = false;
         entry.urgent = false;
         entry.timed_out = false;
         entry.stuck_jobs = 0;
@@ -1160,6 +1182,9 @@ impl MediaCatalog {
             return false;
         };
         self.request_as(key.to_owned(), picture);
+        if let Some(e) = self.entries.get_mut(key) {
+            e.changed = true;
+        }
         true
     }
 
@@ -1186,6 +1211,15 @@ impl MediaCatalog {
     /// last answer meanwhile).
     pub fn probing(&self, key: &str) -> bool {
         self.entries.get(key).is_some_and(|e| e.asking)
+    }
+
+    /// Whether the watch found another file at Video file `key` than the one its last answer is
+    /// about, and the probe of it is still to answer. A probe given up on leaves the last answer
+    /// standing ([`Self::give_up`]).
+    pub fn picture_changing(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|e| e.picture && e.changed && e.asking && !e.timed_out)
     }
 
     /// The probe of a Video cue's file `key`, if it plays.
