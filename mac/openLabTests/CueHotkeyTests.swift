@@ -476,6 +476,9 @@ final class TriggersTabTests: XCTestCase {
         XCTAssertFalse(sameLine(vc.fadeOthersCheck, vc.fadeOthersTimeField, in: root), "the time wraps under")
         XCTAssertFalse(sameLine(vc.wallClockField, vc.wallClockDaysPopup, in: root), "the days wrap under")
         XCTAssertFalse(sameLine(vc.secondTriggerPopup, vc.secondTriggerQuestion, in: root))
+        XCTAssertGreaterThanOrEqual(
+            vc.duckCheck.frame.width, vc.duckCheck.intrinsicContentSize.width.rounded(.down),
+            "the duck label is whole: there is room to its right")
         let all: [NSView] = [
             vc.hotkeyEnableCheck, vc.hotkeyField, vc.hotkeyClear, vc.wallClockCheck, vc.wallClockField,
             vc.wallClockFormatPopup, vc.wallClockDaysPopup, vc.fadeOthersCheck, vc.fadeOthersScopePopup,

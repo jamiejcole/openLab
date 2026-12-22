@@ -169,7 +169,12 @@ final class KeyMapPageTests: XCTestCase {
         let other = try XCTUnwrap(sc.keyCaptureButtons[.editName])
         let field = try XCTUnwrap(sc.keyFields[.editNotes])
         XCTAssertEqual(button.state, .off)
+        let clear = try XCTUnwrap(sc.keyClearButtons[.editNotes])
+        sc.window?.contentView?.layoutSubtreeIfNeeded()
+        let clearAt = clear.frame
         button.performClick(nil)
+        sc.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(clear.frame, clearAt, "nothing in the row moves")
         XCTAssertEqual(button.state, .on, "the waiting row's button is pushed in")
         XCTAssertEqual(button.title, loc("settings.keys.waiting"), "and says so")
         XCTAssertEqual(other.title, loc("settings.keys.capture"))

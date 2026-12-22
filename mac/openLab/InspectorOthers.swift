@@ -98,7 +98,8 @@ extension InspectorViewController {
         }
         // The wording follows the sign: kept to one line, so a long translation truncates.
         duckCheck.lineBreakMode = .byTruncatingTail
-        duckCheck.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        // Under a window's hold on its own size (500): it takes the room there is and widens nothing.
+        duckCheck.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
         func small(_ text: String) -> NSTextField {
             let label = NSTextField(labelWithString: text)
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)

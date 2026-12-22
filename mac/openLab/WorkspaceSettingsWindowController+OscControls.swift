@@ -106,6 +106,7 @@ extension WorkspaceSettingsWindowController {
             label: String(format: loc("settings.oscControls.captureFor"), title))
         capture.setContentHuggingPriority(.required, for: .horizontal)
         capture.setContentCompressionResistancePriority(.required, for: .horizontal)
+        capture.holdWidth(for: [loc("settings.oscControls.capture"), loc("settings.oscControls.waiting")])
         oscCaptureButtons[action] = capture
         return [name, field, capture, NSGridCell.emptyContentView, NSGridCell.emptyContentView]
     }

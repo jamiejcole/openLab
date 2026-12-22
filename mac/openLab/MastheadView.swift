@@ -85,7 +85,6 @@ final class MastheadView: NSView, NSTextViewDelegate {
         notesView.textContainer?.widthTracksTextView = true
         notesScroll.drawsBackground = false
         notesScroll.borderType = .noBorder
-        notesView.placeholder = loc("masthead.notes.placeholder")
         notesView.textContainerInset = NSSize(width: 4, height: 3)
 
         goFlash.wantsLayer = true
@@ -228,6 +227,8 @@ final class MastheadView: NSView, NSTextViewDelegate {
         let on = !isLocked && cueID != nil
         notesView.isEditable = on
         notesView.isSelectable = on
+        // The hint says notes can be typed here: none in Show Mode or with no cue standing by, as QLab 5.
+        notesView.placeholder = on ? loc("masthead.notes.placeholder") : nil
         if !on, notesView.window?.firstResponder === notesView { notesView.window?.makeFirstResponder(nil) }
     }
 

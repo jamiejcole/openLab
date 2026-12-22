@@ -1323,7 +1323,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // A cart's cue never continues (CL-04): its mode reads "do not continue" and cannot be changed.
         continuePopup.isEnabled = !isLocked && cue.cartPosition == nil
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
-        postWaitField.isEnabled = mode != "auto_follow"
+        // Nor is a cart's cue's: nothing follows it.
+        postWaitField.isEnabled = mode != "auto_follow" && cue.cartPosition == nil
         let shownTriggers = (cueForEdit ?? cue).raw["triggers"]
         let hotkey = shownTriggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
         hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""

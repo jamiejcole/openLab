@@ -414,6 +414,13 @@ final class ListWindowTests: ListWindowHarness {
                         "no icon is clipped by its column (\(size), image \(image.frame), cell \(status.frame))")
                     XCTAssertLessThanOrEqual(image.frame.height, status.bounds.height + 0.5, "nor by its row")
                 }
+                let targetColumn = vc.outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier("target"))
+                let target = try XCTUnwrap(
+                    vc.outlineView.view(atColumn: targetColumn, row: row, makeIfNecessary: true) as? CueCell)
+                target.layoutSubtreeIfNeeded()
+                XCTAssertEqual(
+                    target.chooseButton.frame.size, NSSize(width: size.iconSide, height: size.iconSide),
+                    "the Target icon too")
             }
             seen.append(size.rowHeight)
         }
@@ -1009,16 +1016,19 @@ final class CartTests: ListWindowHarness {
         await assertEventually { self.wc.inspector.cueListView.isHidden }
         let popup = wc.inspector.continuePopup
         XCTAssertFalse(popup.isEnabled)
+        XCTAssertFalse(wc.inspector.postWaitField.isEnabled, "nor its post-wait, which leads to nothing")
         XCTAssertEqual(
             popup.indexOfSelectedItem, InspectorViewController.continueModes.firstIndex(of: "do_not_continue"))
         // Several tiles at once: the same.
         wc.cueList.cartPressed(at(1, 1), [.shift])
         await assertEventually { self.wc.cueList.selectedIDs().count == 2 }
         XCTAssertFalse(wc.inspector.continuePopup.isEnabled)
+        XCTAssertFalse(wc.inspector.postWaitField.isEnabled)
         // A list's cue still chooses its own.
         wc.cueList.showList(list)
         wc.cueList.select([one])
         await assertEventually { self.wc.inspector.continuePopup.isEnabled }
+        XCTAssertTrue(wc.inspector.postWaitField.isEnabled)
     }
 
     func testRulesForWhatACartHolds() async throws {

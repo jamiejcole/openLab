@@ -53,6 +53,8 @@ extension WorkspaceSettingsWindowController {
         // title bar fits a 1024 x 768 screen under the menu bar.
         grid.columnSpacing = 10
         grid.rowSpacing = 5
+        // A row's words are level with the text in its box.
+        grid.yPlacement = .center
         var rules: [NSGridRow] = []
         func rule() {
             let line = NSBox()

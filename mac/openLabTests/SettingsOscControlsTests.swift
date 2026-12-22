@@ -185,7 +185,11 @@ final class SettingsOscControlsTests: XCTestCase {
         let panic = try field(.panicAll, sc)
         let button = try capture(.panicAll, sc)
         let client = try XCTUnwrap(OscTcpClient(port: port))
+        sc.window?.contentView?.layoutSubtreeIfNeeded()
+        let width = panic.frame.width
         button.performClick(nil)
+        sc.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(panic.frame.width, width, "the fields keep their width")
         XCTAssertEqual(button.state, .on)
         XCTAssertEqual(button.title, loc("settings.oscControls.waiting"))
         var n: Int32 = 0

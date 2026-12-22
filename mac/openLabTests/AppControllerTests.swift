@@ -1582,9 +1582,11 @@ final class AppControllerTests: XCTestCase {
     func testNoReadOnlyTextViewCanTakeFocusAndSwallowTransportKeys() async throws {
         let wc = try XCTUnwrap(app.windows["1"])
         // Masthead notes are typed in Edit Mode; in Show Mode they are read-only and take no focus.
+        XCTAssertNotNil(wc.masthead.notesView.placeholder, "a hint while notes can be typed")
         wc.setShowMode(true)
         await assertEventually { wc.masthead.isLocked }
         XCTAssertFalse(wc.masthead.notesView.acceptsFirstResponder)
+        XCTAssertNil(wc.masthead.notesView.placeholder, "no hint where none can be typed")
         XCTAssertTrue(wc.window?.initialFirstResponder === wc.cueList.outlineView)
     }
 
