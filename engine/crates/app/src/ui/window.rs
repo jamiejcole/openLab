@@ -282,6 +282,7 @@ impl Window {
             .take_if(|id| store.list(*id).is_some())
         {
             self.show_list(made);
+            self.inspect_list(made);
         }
         if store.list(self.list).is_none()
             && let Some(first) = first_list(doc)

@@ -4769,6 +4769,9 @@ fn create_a_cart_from_the_sidebar() {
     assert!(s.shows(strings::PREVIEW));
     assert!(s.shows(strings::NOTHING_STANDING_BY));
     assert_eq!(s.standby(), None);
+    // The inspector shows the new cart, not "no cue selected".
+    let grid = s.h.query_by_role_and_label(Role::Tab, "Grid Size");
+    assert!(grid.is_some(), "the cart's own tabs");
     // A second cart is numbered.
     s.click(strings::NEW_CART);
     s.settle();
