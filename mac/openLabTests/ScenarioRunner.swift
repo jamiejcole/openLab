@@ -1221,22 +1221,30 @@ final class ScenarioRunner {
                 // The app asks nothing for a stage no cue is on.
                 alertWindow = nil
                 note("remove_stage \(name): no confirmation (no cue is on it)")
-            } else if answer == "show" {
-                let alert = VideoSettingsPane.removeStageAlert(stage: name, cues: users)
-                alert.layout()
-                alertWindow = alert.window
-                note(
-                    "remove_stage \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]"
-                )
             } else {
-                alertWindow = nil
-                let kept = pane.presentAlert
-                pane.presentAlert = { _ in answer == "delete" ? .alertSecondButtonReturn : .alertFirstButtonReturn }
+                // The app's own button and question: a stage in use by a playing cue is refused, unasked.
                 guard at < pane.removeButtons.count else { throw Failure("the stage's remove button is not there") }
+                alertWindow = nil
+                var asked: NSAlert?
+                let kept = pane.presentAlert
+                pane.presentAlert = { alert in
+                    asked = alert
+                    return answer == "delete" ? .alertSecondButtonReturn : .alertFirstButtonReturn
+                }
                 pane.removeButtons[at].performClick(nil)
                 await pane.pending?.value
                 pane.presentAlert = kept
-                note("remove_stage \(name): \(answer) (\(users.count) cue(s) on it)")
+                guard let alert = asked else {
+                    note("remove_stage \(name): not asked: \"\(pane.messageLabel.stringValue)\"")
+                    break
+                }
+                if answer == "show" {
+                    alert.layout()
+                    alertWindow = alert.window
+                }
+                note(
+                    "remove_stage \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))] \(answer) (\(users.count) cue(s) on it)"
+                )
             }
         case .list(let name):
             let sidebar = wc.sidebar
