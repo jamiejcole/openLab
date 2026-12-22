@@ -400,8 +400,8 @@ extension InspectorViewController {
 }
 
 /// A file cue's Target drawn as a path; a double-click chooses another file. When the path does not fit,
-/// the middle folders give way to one ellipsis item (the home folder and the file stay), never a name cut
-/// mid-word; the tooltip holds the whole path.
+/// the middle folders give way to one ellipsis item (the home folder and the file stay), then every folder
+/// does, and the file's own name is cut with an ellipsis; the tooltip holds the whole path.
 final class TargetPathControl: NSPathControl {
     var onDoubleClick: (() -> Void)?
     /// The bordered field the path sits in: rows hold this, not the control, and it hides with it.
@@ -507,7 +507,8 @@ final class TargetPathControl: NSPathControl {
     /// The file's path is the value VoiceOver reads and a test finds the file by.
     override func accessibilityValue() -> Any? { url?.path }
     private var fullItems: [NSPathControlItem] = []
-    private var shownCount = -1
+    /// What `fitItems` last drew: the folders kept and, with the file alone, its name as cut.
+    private var shownFit: String?
 
     /// The width one item takes: its icon, gaps and separator around the title.
     static func itemWidth(_ title: String, font: NSFont) -> CGFloat {
@@ -559,7 +560,7 @@ final class TargetPathControl: NSPathControl {
             if short != item.title { item.title = short }
         }
         fullItems = items
-        shownCount = -1
+        shownFit = nil
         pathItems = items
         needsLayout = true
     }
@@ -569,14 +570,34 @@ final class TargetPathControl: NSPathControl {
         fitItems()
     }
 
+    /// The file's name as drawn with no folder before it, cut to the room there is: when even the ellipsis
+    /// for its folders leaves it too little. `nil` when it is drawn after its folders.
+    private func fileAlone(_ titles: [String], font: NSFont) -> String? {
+        guard shownURL != nil, let name = titles.last else { return nil }
+        let widths = titles.map { Self.itemWidth($0, font: font) }
+        let folders = titles.count > 2 ? Self.itemWidth("\u{2026}", font: font) : widths.dropLast().reduce(0, +)
+        guard widths.reduce(0, +) > bounds.width, widths[widths.count - 1] + folders > bounds.width else { return nil }
+        let room = bounds.width - Self.itemWidth("", font: font)
+        return LevelMatrixView.middleCut(name, width: room, font: font)
+    }
+
     private func fitItems() {
         let font = self.font ?? .systemFont(ofSize: NSFont.smallSystemFontSize)
         let titles = fullItems.map(\.title)
         guard !titles.isEmpty, bounds.width > 0 else { return }
+        if let name = fileAlone(titles, font: font), let file = fullItems.last {
+            guard shownFit != "file \(name)" else { return }
+            shownFit = "file \(name)"
+            let item = NSPathControlItem()
+            item.title = name
+            item.image = file.image
+            pathItems = [item]
+            return
+        }
         let kept = Self.keptTail(titles: titles, width: bounds.width, font: font)
-        let key = kept.map { ($0.head ? 1000 : 0) + $0.tail } ?? -1
-        guard key != shownCount else { return }
-        shownCount = key
+        let key = kept.map { "\($0.head) \($0.tail)" } ?? "all"
+        guard key != shownFit else { return }
+        shownFit = key
         guard let kept else {
             pathItems = fullItems
             return
