@@ -264,8 +264,6 @@ extension InspectorViewController {
             let s = NSStackView(views: views)
             s.spacing = 8
             s.alignment = .centerY
-            // Without it the views stand at their own widths and which of them stretches is left to chance.
-            s.distribution = .fill
             // A row takes the tab's width; its first control stretches (the path, the patch pop-up).
             s.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
             return s
@@ -298,19 +296,23 @@ extension InspectorViewController {
             g.column(at: 1).xPlacement = .fill
             return g
         }
+        let stageLine = line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])
+        // Else, alone in the grid (a Text cue), the row opens at its views' own widths.
+        stageLine.distribution = .fill
         // The file, then its format: the Basics tab's path field with its clear and show-in-Finder buttons.
         let fileGrid = grid(
             [
                 [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
                 [labels[1], line([v.formatLabel, v.clockPopup])],
                 [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
-                [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
+                [labels[3], stageLine],
             ] + mic)
         micIO.rows = (0..<mic.count).map { fileGrid.row(at: 4 + $0) }
         v.fileRow = fileGrid.row(at: 0)
         v.videoRows = [fileGrid.row(at: 1), fileGrid.row(at: 3)]
         v.soundRow = fileGrid.row(at: 2)
         let patchLine = line([outputPatchPopup, editPatchButton])
+        patchLine.distribution = .fill
         // Under the rule: the patch with Edit, and the patch's output format.
         let outputGrid = grid([
             [labels[4], patchLine],

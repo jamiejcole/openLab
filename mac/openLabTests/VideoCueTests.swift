@@ -700,6 +700,10 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(v.soundRow?.isHidden, true, "this movie has no sound")
         XCTAssertEqual(v.patchRow?.isHidden, true)
         XCTAssertTrue(v.stagePopup.isEnabled)
+        inspector.view.layoutSubtreeIfNeeded()
+        for c in [v.filePath.box, v.formatLabel, v.stagePopup] as [NSView] {
+            XCTAssertLessThan(c.convert(c.bounds, to: io.view).minX, 130, "each row starts beside its label")
+        }
 
         // The side screen: its size follows.
         pickStage(try XCTUnwrap(stageMenu(v).first { $0.hasPrefix("Side screen (") }), v)

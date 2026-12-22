@@ -184,6 +184,7 @@ extension InspectorViewController {
         m.firstPopup.target = self
         m.firstPopup.action = #selector(micFirstChosen)
         let inputLine = line([m.inputPopup, m.editButton])
+        inputLine.distribution = .fill
         return [
             [label("inspector.io.mic.input"), inputLine],
             [label("inspector.io.mic.channels"), line([m.channelsPopup, m.fromLabel, m.firstPopup, m.deviceLabel])],
