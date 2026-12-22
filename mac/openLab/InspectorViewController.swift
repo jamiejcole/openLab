@@ -1232,6 +1232,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     func setPoppedOut(_ on: Bool) {
         isPoppedOut = on
+        fadeGeometry.isPoppedOut = on
         showPopButton()
     }
 

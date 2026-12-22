@@ -1511,6 +1511,39 @@ final class InspectorWindowFrameTests: XCTestCase {
             await select(id)
             try everyTab(what)
         }
+        // A Fade's Geometry page in Path mode: at the least size every row shows and none covers another.
+        let video = try await addVideoCue()
+        let pathFade = try await addFade(aimedAt: video)
+        guard
+            case .success = await rig.store.send(
+                command: .setProperty(pathFade, .kindFields(["path": .object(["on": .bool(true)])])))
+        else { return XCTFail("the engine takes Path mode") }
+        await select(pathFade)
+        try clickTab("fadeGeometry")
+        let geometry = wc.inspector.fadeGeometry
+        await assertEventually { geometry.pathOn }
+        try popOutAndBack("fadeGeometry in Path mode") { geometry.view }
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        popped.setContentSize(InspectorWindowController.leastContentSize)
+        popped.layoutIfNeeded()
+        func place(_ v: NSView) -> NSRect { v.convert(v.bounds, to: geometry.view) }
+        for foot in [geometry.path.zoomOutButton, geometry.path.zoomInButton, geometry.path.resetPointsButton] {
+            for row in [geometry.path.smoothCheck, geometry.path.loopCheck] {
+                XCTAssertFalse(
+                    place(foot).intersects(place(row)), "\(foot.accessibilityIdentifier()) covers \(row.title)")
+            }
+        }
+        for control in [
+            geometry.stopCheck, geometry.modePopup, geometry.previewButton, geometry.path.loopCheck,
+            geometry.path.zoomInButton,
+        ] as [NSView] {
+            XCTAssertTrue(
+                geometry.view.bounds.contains(place(control)),
+                "\(control.accessibilityIdentifier()) at \(place(control))")
+        }
+        wc.popInInspector()
+        settleLayout()
         wc.cueList.selectAsUser([audio, "00000000-0000-0000-0000-000000000100"])
         await assertEventually { self.wc.inspector.cueForEdit == nil && self.wc.inspector.cue == nil }
         settleLayout()

@@ -283,6 +283,10 @@ extension VideoCueTests {
         let document = try XCTUnwrap(column.documentView)
         XCTAssertGreaterThan(document.frame.height, column.contentView.bounds.height, "the column scrolls")
         for t in tools { XCTAssertTrue(t.isDescendant(of: document), "\(t.accessibilityIdentifier()) in the column") }
+        // The settings beside it scroll too: their buttons keep under the boxes.
+        let settings = pathPanel.zoomInButton.convert(pathPanel.zoomInButton.bounds, to: pathPanel.view)
+        let boxes = pathPanel.loopCheck.convert(pathPanel.loopCheck.bounds, to: pathPanel.view)
+        XCTAssertGreaterThan(settings.minY, boxes.maxY, "the zoom buttons are clear of the boxes")
         window.setFrame(wide, display: true)
     }
 
