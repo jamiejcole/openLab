@@ -70,6 +70,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// The region table's rows, rebuilt when the regions or routes change.
     let regionList = NSStackView()
     private(set) var regionRows: [RegionRowView] = []
+    /// The region table's rows scroll in this, under its titles.
+    let listScroll = NSScrollView()
+    private static let regionListHeight: CGFloat = 128
+    private let regionTitles = NSStackView()
     private(set) var regionLetters: [NSTextField] = []
     /// Each row's colour dot (a click selects the region).
     private(set) var regionChips: [RegionChip] = []
@@ -334,9 +338,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         let listHolder = FlippedView()
         regionList.translatesAutoresizingMaskIntoConstraints = false
         listHolder.addSubview(regionList)
-        let listScroll = NSScrollView()
         listScroll.hasVerticalScroller = true
         listScroll.autohidesScrollers = true
+        // One floating over the rows would take the press on a row's remove button.
+        listScroll.scrollerStyle = .legacy
         listScroll.borderType = .bezelBorder
         listScroll.drawsBackground = false
         listHolder.translatesAutoresizingMaskIntoConstraints = false
@@ -351,7 +356,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             regionList.trailingAnchor.constraint(equalTo: listHolder.trailingAnchor),
             regionList.bottomAnchor.constraint(equalTo: listHolder.bottomAnchor),
             listScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
-            listScroll.heightAnchor.constraint(equalToConstant: 128),
+            listScroll.heightAnchor.constraint(equalToConstant: Self.regionListHeight),
         ])
 
         // The selected region's box.
@@ -432,7 +437,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         // The box keeps its own width; the table takes the rest of the row, as QLab 5's does.
         regionBox.widthAnchor.constraint(equalToConstant: Self.regionBoxWidth).isActive = true
         regionBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let tableBox = NSStackView(views: [regionHeader(), listScroll])
+        let tableBox = NSStackView(views: [buildRegionTitles(), listScroll])
         tableBox.orientation = .vertical
         tableBox.alignment = .leading
         tableBox.spacing = 2
@@ -792,7 +797,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// The region table's column titles, laid out as a row is: the letter and colour dot, the
     /// thumbnail, the route, the Grid box, the remove button.
-    private func regionHeader() -> NSView {
+    private func buildRegionTitles() -> NSView {
         func title(_ key: String, width: CGFloat? = nil) -> NSTextField {
             let l = NSTextField(labelWithString: loc(key))
             l.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
@@ -806,11 +811,14 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         route.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         let blank = NSView()
         blank.widthAnchor.constraint(equalToConstant: 6).isActive = true
-        let row = NSStackView(views: [
+        let row = regionTitles
+        for v in [
             title("stageEditor.column.region", width: 42),
             title("stageEditor.column.preview", width: RegionThumbnail.size.width),
             route, title("stageEditor.column.grid", width: 24), blank,
-        ])
+        ] {
+            row.addArrangedSubview(v)
+        }
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -903,6 +911,14 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             gridChecks.append(gridCheck)
             regionRemoveButtons.append(remove)
         }
+        keepTitlesOverRows()
+    }
+
+    /// With more rows than the table shows, its scroll bar takes room from them and not from their titles above.
+    private func keepTitlesOverRows() {
+        let overflows = regionList.fittingSize.height > Self.regionListHeight - 2  // its border
+        let bar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        regionTitles.edgeInsets.right = 6 + (overflows ? bar : 0)
     }
 
     /// The new-region pop-up: a region on each route, or on none. Rebuilt only when its items

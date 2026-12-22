@@ -2035,6 +2035,32 @@ extension VideoSettingsTests {
         XCTAssertEqual(editor.regions.map(\.id), [regionC], "region B went, C stayed")
     }
 
+    /// More regions than the table shows: a press on a region's remove button reaches the button, not the scroll
+    /// bar, and the Grid title moves in with its boxes.
+    func testTheRemoveButtonsOfManyRegionsStandClearOfTheScrollBar() async throws {
+        let (_, sc) = try await openTwoStages()
+        let editor = sc.openStageEditor(ModelID(stageA))
+        await editorSettled(sc, editor) { editor.regionRemoveButtons.count == 3 }
+        func titleOffBoxes() throws -> CGFloat {
+            editor.window?.layoutIfNeeded()
+            let rows = try XCTUnwrap(editor.listScroll.superview as? NSStackView).arrangedSubviews
+            let title = try XCTUnwrap(rows.first as? NSStackView).arrangedSubviews[3]
+            let box = try XCTUnwrap(editor.gridChecks.first)
+            return title.convert(title.bounds, to: nil).midX - box.convert(box.bounds, to: nil).midX
+        }
+        let before = try titleOffBoxes()
+        for n in 4...6 {
+            editor.newRegionPopup.selectItem(at: editor.newRegionPopup.numberOfItems - 1)
+            editor.newRegionPopup.sendAction(editor.newRegionPopup.action, to: editor.newRegionPopup.target)
+            await editorSettled(sc, editor) { editor.regionRemoveButtons.count == n }
+        }
+        XCTAssertEqual(try titleOffBoxes(), before, accuracy: 0.5)
+        let bar = try XCTUnwrap(editor.listScroll.verticalScroller)
+        for button in editor.regionRemoveButtons {
+            XCTAssertLessThanOrEqual(editor.listScroll.convert(button.bounds, from: button).maxX, bar.frame.minX)
+        }
+    }
+
     /// The GD11 workspace: Stage 1 (G4) with regions A on Output 1 (V1), B on Output 2 (V2) and C on
     /// none; Stage 2 with one region on Output 3 (no display), used by no other stage.
     private func openTwoStages() async throws -> (Rig, WorkspaceSettingsWindowController) {
