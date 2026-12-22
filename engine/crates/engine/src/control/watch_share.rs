@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use super::DocId;
 use super::media::{KeyChange, KeyHashes, text_hash};
-use super::watch::{MediaWatch, WatchBatch, WatchEvent};
+use super::watch::{Fingerprint, MediaWatch, WatchBatch, WatchEvent};
 
 /// Key changes taken, new files the watch thread is told of, and closed docs' keys let go of, in
 /// one control wake (each its own count). Each costs about a microsecond on the slowest runner,
@@ -147,6 +147,8 @@ struct Watched {
     /// A subscriber's probe failed before the watch thread was told of it (`missing`: no
     /// file): told right after it.
     failed: Option<bool>,
+    /// The files its subscribers' probes read before the watch thread was told of it, likewise.
+    probed: Vec<Fingerprint>,
     /// Every doc key that names this file, with that doc's watch id for it.
     subs: Subs,
 }
@@ -400,7 +402,30 @@ impl WatchShare {
                     self.unsubscribe(&mut keys, doc, hash, &key, out);
                 }
                 KeyChange::ProbeFailed { key, id, missing } => {
-                    self.probe_failed(&keys, doc, &key, id, missing, out);
+                    if let Some(file) = self.file_of(&keys, doc, &key, id) {
+                        if file.told {
+                            out.push(KeyChange::ProbeFailed {
+                                key: file.key.text.to_string(),
+                                id: file.id,
+                                missing,
+                            });
+                        } else {
+                            file.failed = Some(missing);
+                        }
+                    }
+                }
+                KeyChange::Probed { key, id, fp } => {
+                    if let Some(file) = self.file_of(&keys, doc, &key, id) {
+                        if file.told {
+                            out.push(KeyChange::Probed {
+                                key: file.key.text.to_string(),
+                                id: file.id,
+                                fp,
+                            });
+                        } else if !file.probed.contains(&fp) {
+                            file.probed.push(fp);
+                        }
+                    }
                 }
             }
         }
@@ -492,6 +517,11 @@ impl WatchShare {
                         missing,
                     });
                 }
+                out.extend(file.probed.drain(..).map(|fp| KeyChange::Probed {
+                    key: key.text.to_string(),
+                    id,
+                    fp,
+                }));
             }
             self.gone.keys.push(key);
         }
@@ -580,6 +610,7 @@ impl WatchShare {
                     id: self.next_id,
                     told: false,
                     failed: None,
+                    probed: Vec::new(),
                     subs: Subs::default(),
                 },
             );
@@ -631,37 +662,14 @@ impl WatchShare {
         self.gone.subs.push(sub);
     }
 
-    /// Doc `doc`'s probe of its key's file failed: the watch is told, under its own key and
-    /// id (once it is told of the file), if the key still names the file under that watch id.
-    fn probe_failed(
-        &mut self,
-        keys: &DocKeys,
-        doc: DocId,
-        key: &str,
-        id: u64,
-        missing: bool,
-        out: &mut Vec<KeyChange>,
-    ) {
-        let Some((doc_key, watch_key)) =
-            keys.get_key_value(&lookup(text_hash(key), key) as &dyn Hashed)
-        else {
-            return;
-        };
-        let Some(file) = self.files.get_mut(watch_key) else {
-            return;
-        };
-        if file.subs.get(&(doc, Arc::clone(&doc_key.text))) != Some(id) {
-            return;
-        }
-        if file.told {
-            out.push(KeyChange::ProbeFailed {
-                key: watch_key.text.to_string(),
-                id: file.id,
-                missing,
-            });
-        } else {
-            file.failed = Some(missing);
-        }
+    /// The file a probe of doc `doc`'s key `key` was of, if the key still names it under watch
+    /// id `id`: what the probe found is told to the watch under the file's own key and id, once
+    /// it is told of the file.
+    fn file_of(&mut self, keys: &DocKeys, doc: DocId, key: &str, id: u64) -> Option<&mut Watched> {
+        let (doc_key, watch_key) =
+            keys.get_key_value(&lookup(text_hash(key), key) as &dyn Hashed)?;
+        (self.files.get_mut(watch_key))
+            .filter(|f| f.subs.get(&(doc, Arc::clone(&doc_key.text))) == Some(id))
     }
 
     /// `sub`, no longer in the share's keys, lets go of its file `key`; the last one to do so
@@ -975,6 +983,44 @@ mod tests {
                 .any(|(d, e)| *d == A && matches!(e, WatchEvent::Back { id: 5, .. })),
             "{events:?}"
         );
+    }
+
+    /// Two docs' probes read a file before and after it was replaced: whichever answers first,
+    /// and whether or not the watch thread knows the file yet, both hear that it changed.
+    #[test]
+    fn a_file_replaced_between_two_docs_probes_is_reported_to_both() {
+        use super::super::watch::WatchFs;
+        for told in [true, false] {
+            for old_first in [true, false] {
+                let (mut s, fs) = share();
+                let read = || fs.stat(std::path::Path::new("/show/a.wav")).unwrap().fp;
+                fs.put("/show/a.wav", 1);
+                let old = read();
+                fs.replace("/show/a.wav");
+                let new = read();
+                if !told {
+                    // This wake has nothing left to tell the watch thread of.
+                    s.budget = 0;
+                }
+                let probed = |fp| KeyChange::Probed {
+                    key: "a.wav".into(),
+                    id: 1,
+                    fp,
+                };
+                let (a, b) = if old_first { (old, new) } else { (new, old) };
+                s.apply(A, vec![watch("a.wav", "/show/a.wav", 1), probed(a)]);
+                s.apply(B, vec![watch("a.wav", "/show/a.wav", 1), probed(b)]);
+                assert_eq!(s.watched_files(), usize::from(told));
+                wake(&mut s);
+                assert!(pass(&mut s).is_empty(), "seen once");
+                let events = pass(&mut s);
+                assert_eq!(events.len(), 2, "told {told}, old {old_first}: {events:?}");
+                assert!(
+                    (events.iter()).all(|(_, e)| matches!(e, WatchEvent::Changed { .. })),
+                    "{events:?}"
+                );
+            }
+        }
     }
 
     fn many(from: u64, to: u64) -> Vec<KeyChange> {

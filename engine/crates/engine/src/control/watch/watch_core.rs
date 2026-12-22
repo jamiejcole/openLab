@@ -4,8 +4,8 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ItemState {
-    /// Not statted since it was watched: the probe is under way anyway, so a file found is
-    /// taken silently.
+    /// Not statted since it was watched, nor said by a probe what it read: the probe is under
+    /// way anyway, so a file found is taken silently.
     Unknown,
     Present,
     Gone,
@@ -18,7 +18,8 @@ pub(super) struct WatchItem {
     bucket: String,
     id: u64,
     state: ItemState,
-    /// The file as it was last accepted.
+    /// The file as it was last accepted, or as its probe read it (`None` while present: the two
+    /// differ, so the next file seen twice is reported).
     seen: Option<Fingerprint>,
     /// A different file seen on the last pass, waiting for a second identical one.
     candidate: Option<Fingerprint>,
@@ -124,6 +125,21 @@ impl WatchCore {
                         item.candidate = None;
                     } else if item.state == ItemState::Unreadable {
                         item.stale = true;
+                    }
+                }
+            }
+            WatchJob::Probed { key, id, fp } => {
+                if let Some(item) = self.items.get_mut(&key).filter(|i| i.id == id) {
+                    match item.state {
+                        ItemState::Unknown => {
+                            item.state = ItemState::Present;
+                            item.seen = Some(fp);
+                        }
+                        // Not the file seen here (or another doc's probe read): one of them is
+                        // out of date, so whatever is there once it has settled is reported.
+                        ItemState::Present if item.seen != Some(fp) => item.seen = None,
+                        // A file seen since the probe is reported as back.
+                        ItemState::Present | ItemState::Gone | ItemState::Unreadable => {}
                     }
                 }
             }

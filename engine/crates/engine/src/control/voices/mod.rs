@@ -554,7 +554,7 @@ struct Ready {
 
 /// A file a voice's stream reads: its probe and what the disk worker opens. The catalog may
 /// forget a file once no cue names it (a relink), while a voice still plays it.
-struct Source {
+pub(super) struct Source {
     probe: Arc<media::Ready>,
     /// Never `Media::Reader` (it cannot be read twice).
     media: Media,
@@ -567,6 +567,20 @@ impl Source {
             probe: Arc::clone(probe),
             media: reopen(media)?,
         }))
+    }
+
+    /// Sound track `track` of the movie `file`, read from the very file this one reads.
+    pub(super) fn of_track(&self, file: &media::PictureReady, track: u32) -> Option<Arc<Self>> {
+        let Media::Track(t) = &self.media else {
+            return None;
+        };
+        let (probe, media) = file.sound_media(track, t.kept.clone())?;
+        Some(Arc::new(Self { probe, media }))
+    }
+
+    /// Whether it is a movie's sound, whose picture reads the same file.
+    fn is_movie(&self) -> bool {
+        matches!(self.media, Media::Track(_))
     }
 
     /// Whether it is a live input (a Mic cue's), which ends only when its input goes.
@@ -653,17 +667,32 @@ impl VoiceRec {
         failure(self.cue, self.run, reason, unplayed)
     }
 
-    /// A move to another device, or an Audio cue's seek, reading the file its voice plays: a
-    /// stream that cannot open it is dealt with as the move goes on (`Voices::lost_file`), as
-    /// the voice it moves from may play on.
+    /// A move to another device or to an edited plan, or an Audio cue's seek, reading the file
+    /// its voice plays: a stream that cannot open it is dealt with as the move goes on
+    /// (`Voices::lost_file`), as the voice it moves from may play on. A Video cue's seek has
+    /// moved its picture already, and its file is kept open: one that cannot be read was written
+    /// over in its place, and fails the run, never leaving the sound apart from the picture.
     fn reads_kept(&self) -> bool {
-        self.relocated || (self.moved && self.source.is_some())
+        self.relocated
+            || self.hands_over
+            || (self.moved && self.source.as_ref().is_some_and(|s| !s.is_movie()))
+    }
+
+    /// The movie its stream made ahead reads: another made in its place reads the same file, as
+    /// its picture was opened with it.
+    fn ahead(&self) -> Option<Arc<Source>> {
+        match &self.phase {
+            Phase::Waiting {
+                prepared: Some(p), ..
+            } => p.source.clone().filter(|s| s.is_movie()),
+            _ => None,
+        }
     }
 
     /// What its stream is made from ([`Voices::prepare`]).
     fn reads(&self) -> Reads {
         Reads {
-            own: self.source.clone(),
+            own: self.source.clone().or_else(|| self.ahead()),
             kept: self.planned.clone().filter(|_| self.keeps_plan),
             speed: self.speed,
             line: self.line.clone(),
@@ -857,6 +886,25 @@ impl Voices {
                 })
                 .count()
             + self.primes.len()
+    }
+
+    /// The file run `run`'s voice reads, or its stream made ahead will.
+    pub fn source_of(&self, run: RunId) -> Option<Arc<Source>> {
+        let r = self.recs.get(self.by_run.get(&run)?)?;
+        match &r.phase {
+            Phase::Waiting {
+                prepared: Some(p), ..
+            } => p.source.clone(),
+            _ => r.source.clone(),
+        }
+    }
+
+    /// Whether run `run`, loaded, has its stream open and filled.
+    pub fn loaded_open(&self, run: RunId) -> bool {
+        (self.by_run.get(&run).and_then(|id| self.recs.get(id))).is_some_and(|r| {
+            matches!(&r.phase, Phase::Waiting { prepared: Some(p), .. }
+                if p.stream.handle.is_primed())
+        })
     }
 
     pub fn primed(&self) -> impl Iterator<Item = CueId> + '_ {

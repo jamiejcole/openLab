@@ -118,6 +118,15 @@ impl DocCx<'_> {
         self.on_sound(fx, |voices, env, own| voices.apply(action, env, own));
     }
 
+    /// Whether Video cue `cue`'s sound is open ahead, as a start from the top would take it.
+    pub(super) fn sound_prime_open(&mut self, cue: CueId) -> bool {
+        let mut open = false;
+        self.on_sound(&mut Effects::default(), |voices, env, _| {
+            open = voices.prime_open(cue, env);
+        });
+        open
+    }
+
     /// Loads the sound of run `run` of Video cue `cue` from its top on its primed stream, if it
     /// has sound and a prime that still matches; `false` otherwise (nothing loaded).
     pub(super) fn load_primed_sound(&mut self, cue: CueId, run: RunId, fx: &mut Effects) -> bool {
@@ -131,8 +140,18 @@ impl DocCx<'_> {
         took
     }
 
+    /// Whether the movie that run `run` of Video cue `cue` plays has sound: the one its picture
+    /// was loaded from, whatever is in its place now.
+    pub(super) fn run_has_sound(&self, cue: CueId, run: RunId) -> bool {
+        match self.picture_file(run) {
+            Some(file) => !file.sound.is_empty(),
+            None => self.sound_info(cue).is_some(),
+        }
+    }
+
     /// Moves the sound of a Video cue's run `from` to `to` as run `run` from sample `at` (a
-    /// seek), if its movie has sound: a run whose sound has ended gets a voice again.
+    /// seek), if its movie has sound: a run whose sound has ended gets a voice again. It goes on
+    /// in the file the run's sound started with, as its picture does.
     pub(super) fn sound_seek(
         &mut self,
         cue: CueId,
@@ -141,11 +160,12 @@ impl DocCx<'_> {
         to: SeekTo,
         fx: &mut Effects,
     ) {
-        if self.sound_info(cue).is_none() {
+        if !self.run_has_sound(cue, run) {
             return;
         }
+        let started = self.picture_sound(cue, run);
         self.on_sound(fx, |voices, env, own| {
-            voices.seek(cue, run, from, at, to, env, own);
+            voices.seek(cue, run, from, at, to, started, env, own);
         });
     }
 

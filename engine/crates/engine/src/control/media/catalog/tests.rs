@@ -124,7 +124,10 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
     cat.reprobe(key);
     assert!(cat.probing(key) && !cat.picture_changing(key), "not known");
     let again = answered(&mut cat, print(1));
-    assert!(!Arc::ptr_eq(&first, &again) && first.same_file(&again));
+    assert!(Arc::ptr_eq(&first, &again), "found again");
+    let told: Vec<KeyChange> = cat.take_key_changes();
+    let probed = |c: &&KeyChange| matches!(c, KeyChange::Probed { id, fp, .. } if *id == watch && Some(*fp) == print(1));
+    assert_eq!(told.iter().filter(probed).count(), 2, "{told:?}");
 
     assert!(cat.recheck(key, watch));
     assert!(cat.picture_changing(key));
@@ -146,7 +149,61 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
     let ticket = cat.entries[key].ticket;
     cat.give_up(key, ticket, &mut Vec::new());
     assert!(!cat.picture_changing(key), "given up on");
-    assert!(cat.picture(key).is_some());
+    let after = Arc::clone(cat.picture(key).expect("the last answer stands"));
+    assert!(
+        !unknown_too.same_file(&after),
+        "what was open is of the file before: it is opened again"
+    );
+}
+
+/// A movie whose modified time alone moved is the same movie, so nothing is opened again; a
+/// still is read again, as it may have been drawn over in its place.
+#[test]
+fn a_touched_movie_keeps_its_record_and_a_touched_still_does_not() {
+    let print = |ino, size, modified_ms| Fingerprint {
+        dev: 1,
+        ino,
+        size,
+        modified_ms,
+    };
+    let ready = |report: ProbeReport, file| PictureReady {
+        path: "/abs/a".into(),
+        report,
+        sound: Vec::new(),
+        file: Some(file),
+    };
+    let movie = |duration| ProbeReport::Video {
+        codec: openlab_core::video_probe::VideoCodec::H264,
+        width: 10,
+        height: 10,
+        fps: 25.0,
+        duration,
+    };
+    let still = || ProbeReport::Still {
+        format: openlab_core::video_probe::StillFormat::Png,
+        width: 10,
+        height: 10,
+    };
+    let was = ready(movie(3.0), print(7, 10, 5));
+    assert!(was.found_again(&ready(movie(3.0), print(7, 10, 6))));
+    assert!(
+        !was.found_again(&ready(movie(3.0), print(8, 10, 5))),
+        "another file"
+    );
+    assert!(
+        !was.found_again(&ready(movie(3.0), print(7, 11, 6))),
+        "another size"
+    );
+    assert!(
+        !was.found_again(&ready(movie(2.0), print(7, 10, 6))),
+        "another length"
+    );
+    let was = ready(still(), print(7, 10, 5));
+    assert!(was.found_again(&ready(still(), print(7, 10, 5))));
+    assert!(!was.found_again(&ready(still(), print(7, 10, 6))));
+    // No file id (Windows): a moved time may be another file.
+    let was = ready(movie(3.0), print(0, 10, 5));
+    assert!(!was.found_again(&ready(movie(3.0), print(0, 10, 6))));
 }
 
 #[test]
@@ -295,6 +352,9 @@ fn follow_keys(cat: &mut MediaCatalog, watched: &mut BTreeMap<String, u64>) {
                     Some(&id),
                     "a failed probe of a watched file"
                 );
+            }
+            KeyChange::Probed { key, id, .. } => {
+                assert_eq!(watched.get(&key), Some(&id), "a probe of a watched file");
             }
         }
     }

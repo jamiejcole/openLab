@@ -31,7 +31,7 @@ impl Voices {
                 from,
                 at,
                 position,
-            } => self.seek(cue, run, from, at, SeekTo::File(position), env, fx),
+            } => self.seek(cue, run, from, at, SeekTo::File(position), None, env, fx),
             Action::RelocateVoice {
                 cue,
                 run,
@@ -211,7 +211,8 @@ impl Voices {
     /// one's stream is ready, then the two crossfade; a paused one is let go at once and the
     /// moved one waits for the resume. Seeks that come faster than that replace the one waiting,
     /// so a burst costs one stream and at most two sounding voices of the cue. A run with no
-    /// voice (its sound has ended) gets one.
+    /// voice (its sound has ended) gets one. The moved voice reads `started` (a Video cue's: the
+    /// file its sound started with), or the file the run's voice reads, or else the cue's.
     #[allow(clippy::too_many_arguments)]
     pub fn seek(
         &mut self,
@@ -220,6 +221,7 @@ impl Voices {
         from: RunId,
         at: SampleTime,
         to: SeekTo,
+        started: Option<Arc<Source>>,
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) {
@@ -243,7 +245,7 @@ impl Voices {
         };
         let mut gave_up = 0;
         let cue_file = cue_media(env.ws, cue);
-        let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
+        let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), started, false);
         let mut fades = None;
         let (mut speed, line) = match &to {
             SeekTo::Plan { speed, line, .. } => (Some(*speed), line.clone()),
@@ -275,14 +277,15 @@ impl Voices {
                 if handed_on && planned.is_none() {
                     planned = r.planned_now().cloned().map(Box::new);
                 }
-                // An Audio cue's moved voice goes on in the file this one plays (as a move to
-                // another device does), which a relink since its start does not change: the
-                // cue's new file is for its next start. Relinked, the cue's trims and slices are
-                // the new file's: the point is planned with the plan this one plays. (A Video
-                // cue's sound follows its cue's file still.)
-                if r.source.is_some() && !handed_on {
-                    (media, source) = (r.media.clone(), r.source.clone());
-                    if r.media != cue_file {
+                // The moved voice goes on in the file this one plays (as a move to another
+                // device does), which a relink since its start, or another file exported under
+                // the same name, does not change: the cue's new file is for its next start.
+                // Relinked, an Audio cue's trims and slices are the new file's: the point is
+                // planned with the plan this one plays (a Video cue's plan is handed on).
+                if source.is_some() || r.source.is_some() {
+                    media = r.media.clone();
+                    source = source.or_else(|| r.source.clone());
+                    if r.media != cue_file && !handed_on {
                         planned = r.planned_now().cloned().map(Box::new);
                         keeps_plan = planned.is_some();
                     }
@@ -778,6 +781,7 @@ impl Voices {
         // A stream made for another device rate than its patch's device has now (the patch was
         // moved to a device at another rate since) would play at the wrong pitch: made again.
         let rate = self.recs.get(&id).map(|r| rate_for(env, r.cue));
+        let ahead = self.recs.get(&id).and_then(VoiceRec::ahead);
         if let Some(r) = self.recs.get_mut(&id)
             && let Phase::Waiting { prepared, .. } = &mut r.phase
             && prepared
@@ -785,6 +789,7 @@ impl Voices {
                 .is_some_and(|p| Some(p.scale.local_rate()) != rate)
         {
             *prepared = None;
+            r.source = r.source.take().or(ahead);
         }
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run, offset) = (r.cue, r.run, r.offset);
