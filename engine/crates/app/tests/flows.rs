@@ -1495,6 +1495,25 @@ fn the_selected_row_is_whole_in_the_least_window() {
     }
 }
 
+/// Show Mode hides the inspector: the first cue, which may be the one playing, is back in view.
+#[test]
+fn a_list_grown_to_hold_all_its_rows_is_not_left_scrolled() {
+    use openlab_app::ui::actions::Action;
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = workspace_at(MIN_SIZE);
+    s.add_waits(&[1.0; 11]);
+    let names = s.row_names();
+    s.click_at(s.row(&names[1]).center(), NONE);
+    s.settle();
+    for _ in 1..10 {
+        s.key(NONE, Key::ArrowDown);
+    }
+    assert!(s.window().scrolled > 100.0);
+    s.click(strings::action(Action::ShowMode));
+    s.settle();
+    assert_eq!(s.window().scrolled, 0.0);
+}
+
 /// The cue toolbar runs from the GO button's left edge to the GO area's right edge, so beside an
 /// open sidebar it ends where the GO area does, and its buttons grow to share the row, as QLab's
 /// and the Mac's do: at the least, a middle and a wide window, the sidebar closed and open.

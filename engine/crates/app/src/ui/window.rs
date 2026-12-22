@@ -138,6 +138,8 @@ pub struct Window {
     pub scrolled: f32,
     /// The height the list's rows had when last drawn.
     pub list_room: Option<f32>,
+    /// The list held every one of its rows in the last frame.
+    pub rows_fit: bool,
     /// The inspector's height as last dragged: a window too short for it squeezes it, and it
     /// takes this back when the window grows again.
     pub inspector_height: f32,
@@ -231,6 +233,7 @@ impl Window {
             scroll_to: None,
             scrolled: 0.0,
             list_room: None,
+            rows_fit: false,
             inspector_height: INSPECTOR_HEIGHT,
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),

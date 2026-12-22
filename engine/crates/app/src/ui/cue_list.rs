@@ -299,6 +299,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if let Some(offset) = keep_selection_in_view(view, area.height(), height) {
         to = Some(offset);
     }
+    // Come to hold every row (taller, or with fewer), the list shows them all: only the spare rows
+    // are past its foot.
+    #[allow(clippy::cast_precision_loss)]
+    let fits = count as f32 * height <= area.height();
+    let fitted = std::mem::replace(&mut view.win.rows_fit, fits);
+    if fits && !fitted {
+        to = Some(0.0);
+    }
     if let Some(offset) = to {
         // A place past the end of the list as it was in the last frame (taller, or with fewer
         // rows) is not a pull past its end: egui would spring it back and coast on.

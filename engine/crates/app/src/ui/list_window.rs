@@ -33,6 +33,7 @@ pub struct ListWindow {
     scroll_to: Option<CueId>,
     scrolled: f32,
     list_room: Option<f32>,
+    rows_fit: bool,
     elapsed: [bool; 3],
     chosen_tile: Option<openlab_core::CartPosition>,
     tile_under: Option<openlab_core::CartPosition>,
@@ -62,6 +63,7 @@ impl ListWindow {
             scroll_to: None,
             scrolled: 0.0,
             list_room: None,
+            rows_fit: false,
             // As the workspace window's, the time columns start counting up.
             elapsed: [true; 3],
             chosen_tile: None,
@@ -84,6 +86,7 @@ impl ListWindow {
         std::mem::swap(&mut self.scroll_to, &mut win.scroll_to);
         std::mem::swap(&mut self.scrolled, &mut win.scrolled);
         std::mem::swap(&mut self.list_room, &mut win.list_room);
+        std::mem::swap(&mut self.rows_fit, &mut win.rows_fit);
         std::mem::swap(&mut self.elapsed, &mut win.elapsed);
         std::mem::swap(&mut self.chosen_tile, &mut win.chosen_tile);
         std::mem::swap(&mut self.tile_under, &mut win.tile_under);
