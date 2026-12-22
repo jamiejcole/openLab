@@ -344,8 +344,9 @@ struct Held {
 impl Held {
     /// Lets `seconds` go by: the levels fall, and outputs long silent are forgotten.
     fn run(&mut self, seconds: f32) {
+        let sounding = self.db.iter().any(|db| *db > matrix::METER_FLOOR_DB);
         fall(&mut self.db, seconds);
-        if self.db.iter().any(|db| *db > matrix::METER_FLOOR_DB) {
+        if sounding {
             self.silent = 0.0;
         } else {
             self.silent += seconds;
