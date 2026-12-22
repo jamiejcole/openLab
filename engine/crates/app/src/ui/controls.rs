@@ -152,7 +152,7 @@ pub fn tone(look: &Look, alpha: f32) -> Color32 {
 /// The painter a control draws with. A disabled `Ui` fades everything in it by half; AppKit
 /// draws a disabled control with its own colours instead, which these controls choose, so the
 /// fade is taken off again.
-fn crisp(ui: &Ui) -> egui::Painter {
+pub(super) fn crisp(ui: &Ui) -> egui::Painter {
     let mut painter = ui.painter().clone();
     if !ui.is_enabled() {
         let fade = ui.visuals().disabled_alpha();

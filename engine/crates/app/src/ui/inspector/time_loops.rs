@@ -835,11 +835,13 @@ fn glyph(ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> bool {
         let colour = if enabled {
             look.accent
         } else {
-            look.accent.gamma_multiply(0.35)
+            // Off, it is dim but can still be read, as the Mac's in each appearance.
+            look.accent
+                .gamma_multiply(if look.dark { 0.5 } else { 0.35 })
         };
         let side = GLYPH;
         icons::draw(
-            ui.painter(),
+            &ctl::crisp(ui),
             Rect::from_center_size(response.rect.center(), vec2(side, side)),
             icon,
             colour,
