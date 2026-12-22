@@ -57,11 +57,16 @@ extension InspectorViewController {
 
         // Under a Fade's level buttons, at the foot of the column: whether the target stops when the
         // fade is done, then how the levels are read and Preview.
-        fadePreviewButton.setAX("fade-preview")
-        fadePreviewButton.controlSize = .small
-        fadePreviewButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        fadePreviewButton.target = self
-        fadePreviewButton.action = #selector(previewClicked)
+        for (button, id) in [(fadePreviewButton, "fade-preview"), (fadeCurvePreviewButton, "fade-curve-preview")] {
+            button.setAX(id)
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            button.target = self
+            button.action = #selector(previewClicked)
+        }
+        // The same switch at the foot of the Curve tab's column, under the stop flag (as QLab 5 has it).
+        fadeSettings.side.addArrangedSubview(fadeCurvePreviewButton)
+        fadeCurvePreviewButton.widthAnchor.constraint(equalTo: fadeSettings.side.widthAnchor).isActive = true
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         let foot = NSStackView(views: [fadeSettings.modePopup, fadePreviewButton])

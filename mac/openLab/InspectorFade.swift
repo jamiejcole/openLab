@@ -262,6 +262,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     let modePopup = NSPopUpButton()
 
     let view = NSStackView()
+    /// The left column; the inspector adds the Preview button at its foot.
+    let side = NSStackView()
     let durationField = NSTextField()
     /// The shape of both graphs.
     let curvePopup = NSPopUpButton()
@@ -378,9 +380,9 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         }
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        let side = NSStackView(views: [
-            curvePopup, intensityRow, domainRow, durationRow, spacer, resetButton, stopCheck,
-        ])
+        for v in [curvePopup, intensityRow, domainRow, durationRow, spacer, resetButton, stopCheck] {
+            side.addArrangedSubview(v)
+        }
         side.orientation = .vertical
         side.distribution = .fill
         side.alignment = .leading
