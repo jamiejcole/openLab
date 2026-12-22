@@ -5780,4 +5780,14 @@ fn at_the_least_window_a_cart_shows_a_whole_row_of_tiles() {
         "the tile ends at {} under the inspector at {inspector}",
         first.bottom()
     );
+    // Large tiles do not fit there: they shrink rather than have their row cut.
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::CartTileSize {
+            value: openlab_core::RowSize::Large,
+        },
+    });
+    s.settle();
+    let first = tile(&s, 1, 1);
+    let inspector = s.at(strings::GRID_TAB).top();
+    assert!(first.height() < 160.0 && first.bottom() <= inspector);
 }
