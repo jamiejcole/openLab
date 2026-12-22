@@ -208,6 +208,7 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
         if find.focus {
             find.focus = false;
             response.request_focus();
+            super::cue_list::select_all(ui.ctx(), response.id);
         }
         if response.changed() {
             find.current = None;

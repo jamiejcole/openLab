@@ -584,11 +584,6 @@ fn mapping(view: &View<'_>, patch: PatchId) -> Option<openlab_core::PatchMapping
         .clone()
 }
 
-fn level_range(view: &View<'_>) -> std::ops::RangeInclusive<f64> {
-    let settings = &view.doc.store.workspace().settings;
-    SILENCE_DB.min(settings.output_min_db)..=settings.output_max_db
-}
-
 /// The routing matrix, and under it what keeps some of it from being heard.
 fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     let look = view.look;
@@ -623,14 +618,8 @@ fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     }
     let mut inside = super::part(ui, room, room);
     let edits = patch_routing::show(&mut inside, &mut view.win.settings, &look, &matrix);
-    for edit in edits {
-        match edit {
-            patch_routing::Edit::Set(property) => put(view, patch.id, property),
-            patch_routing::Edit::OutOfRange => {
-                let range = level_range(view);
-                view.win.settings.problem = Some(words::out_of_range(*range.start(), *range.end()));
-            }
-        }
+    for property in edits {
+        put(view, patch.id, property);
     }
 }
 

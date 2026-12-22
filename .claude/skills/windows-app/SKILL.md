@@ -41,6 +41,8 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 
 ## Where things go
 - An inspector tab: one file in `ui/inspector/`, a `Tab`, and its place in `tabs()`. A field that is typed in uses `typed()`, which keeps the draft and commits on Enter, Tab or a click elsewhere.
+- A field that opens with a value, by a double click, Return, a key or as its dialog opens, opens with all of it selected (`cue_list::select_all`), and so does a one-line field Tab goes to (`select_on_tab`), as AppKit's; a click in a field already shown places the caret, and notes and a Text cue's words keep theirs. A test types into an opened field without selecting first, or it hides the fault.
+- A level typed on the patch board is read as a cue's is (`levels::typed`): no sign is below 0 dB, above the most is held there, words are silence, spaces alone change nothing.
 - A settings page: one file in `ui/settings/` and a `Page`; its words in `strings/settings.rs`.
 - Everything the settings window and the tool windows hold (drafts, a key or OSC address being captured, the open patch and stage editors, the route dialog, the engine's answers) is in `settings::State` on the window.
 - `settings::text` and `number` keep a draft and give the value when typing ends; a number out of range is said at the top and not sent. `ask` puts an answer in the state, `tell` asks again after a change, `set` is a settings edit. Closing the window leaves its patch and stage editors open, as the Mac's; a window closed with text typed in it is drawn once more so that is kept (`State::goes`).

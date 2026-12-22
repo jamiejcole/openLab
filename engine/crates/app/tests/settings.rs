@@ -190,7 +190,8 @@ fn typed(s: &mut Screen, field: &str, text: &str) {
     s.settle();
 }
 
-/// Types a level into a crosspoint's box: a double-click on the box opens its field.
+/// Types a level into a crosspoint's box: a double-click on the box opens its field with the
+/// level selected, so typing replaces it.
 fn on_board(s: &mut Screen, field: &str, text: &str) {
     let at =
         s.h.get_by_role_and_label(Role::SpinButton, field)
@@ -199,7 +200,6 @@ fn on_board(s: &mut Screen, field: &str, text: &str) {
     s.double_click_at(at);
     s.settle();
     s.h.get_by_role_and_label(Role::TextInput, field);
-    s.key_down(CTRL, Key::A, false);
     s.type_text(text);
     s.key(NONE, Key::Enter);
     s.settle();
@@ -517,9 +517,18 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     s.settle();
     s.click(words::COPY_DEFAULTS);
     s.until("the defaults", |s| patches(s)[1].crosspoints.is_empty());
-    // A cue output's level outside the limits is said and not sent.
-    typed(&mut s, &words::output_level(0), "40");
-    assert_eq!(patches(&s)[1].outputs[0].level_db, 0.0);
+    // A level is read as a cue's is: above the most it is held there, with no sign it is below
+    // 0 dB, words are silence, spaces alone change nothing.
+    let most = s.store().workspace().settings.limits().max_db;
+    for (text, db) in [
+        ("+40", most),
+        ("4", -4.0),
+        ("  ", -4.0),
+        ("loud", openlab_core::SILENCE_DB),
+    ] {
+        typed(&mut s, &words::output_level(0), text);
+        assert_eq!(patches(&s)[1].outputs[0].level_db, db, "{text:?}");
+    }
     typed(&mut s, &words::output_level(0), "-3");
     assert_eq!(patches(&s)[1].outputs[0].level_db, -3.0);
     // Another patch's routing comes over with this one's names kept.
@@ -1070,9 +1079,13 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.click(words::RESIZE);
     s.settle();
     // The width typed takes the height along; what cannot be is said as it is typed.
-    typed_in(&mut s, words::WIDTH_PIXELS, "960");
+    // It opens with the width selected to type over, and Tab goes to the height the same way.
+    s.type_text("960");
+    assert_eq!(shown_in(&s, words::WIDTH_PIXELS), "960");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "540");
-    typed_in(&mut s, words::HEIGHT_PIXELS, "0");
+    s.key(NONE, Key::Tab);
+    s.type_text("0");
+    assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "0");
     let refused = words::bad_stage_size(openlab_core::MAX_STAGE_PIXELS);
     assert!(s.shows(&refused));
     s.key(NONE, Key::Enter);
@@ -2665,6 +2678,19 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     s.key(NONE, Key::Enter);
     s.settle();
     assert_eq!(s.selected(), ["1 \u{b7} rain.wav"]);
+    // Ctrl-F back into the bar takes its words to type over.
+    s.click_at(s.row("2 \u{b7} thunder.wav").center(), NONE);
+    s.settle();
+    s.key(CTRL, Key::F);
+    s.type_text("thunder");
+    s.settle();
+    assert_eq!(s.window().find.query, "thunder");
+    s.key(CTRL, Key::F);
+    s.key(CTRL, Key::F);
+    s.type_text("rain");
+    s.settle();
+    s.click_at(s.row("1 \u{b7} rain.wav").center(), NONE);
+    s.settle();
     s.key(CTRL | Modifiers::SHIFT, Key::G);
     s.settle();
     assert_eq!(s.selected(), ["3 \u{b7} more rain.wav"]);

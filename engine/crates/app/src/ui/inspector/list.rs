@@ -199,6 +199,7 @@ fn field(
         })
         .desired_width(inner.width());
     let response = child.add_sized(inner.size(), edit);
+    crate::ui::cue_list::select_on_tab(&response);
     let shown = text.clone();
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(egui::Role::TextInput, true, name);
