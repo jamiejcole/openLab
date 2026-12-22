@@ -147,6 +147,7 @@ impl<'a> Run<'a> {
                 "engine",
                 "find_missing_files",
                 "tile_menu",
+                "set_media",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -235,12 +236,11 @@ impl<'a> Run<'a> {
                     wav(&path, 1.0);
                 }
                 self.act(Action::FindMissing);
-                self.s
-                    .until("a missing file", |s| !s.shows(words::NOTHING_MISSING));
                 self.s.picks.borrow_mut().push_back(dir);
                 self.s.click(strings::MISSING_CHOOSE);
                 self.s.settle();
                 self.focus = "missing".into();
+                self.note(format!("find missing files in {folder}"));
             }
             "paste_properties" => {
                 let number = value.as_str().unwrap_or("");
@@ -283,6 +283,7 @@ impl<'a> Run<'a> {
                 self.time_loops(step, &action, value.as_str().unwrap_or(""));
             }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
+            "set_media" => self.set_media(step, value.as_str().unwrap_or("")),
             "tile_menu" => {
                 let at = value.as_str().and_then(tile_at);
                 match at.and_then(|(row, column)| self.tile(row, column)) {
@@ -864,6 +865,26 @@ impl<'a> Run<'a> {
                 .query_by_label(&strings::empty_tile(row, column))
                 .map(|n| n.rect()),
         }
+    }
+
+    /// A cue's file set as an edit; a file that is not there leaves the cue missing it.
+    fn set_media(&mut self, step: &Value, number: &str) {
+        let cue = (self.s.store().workspace().cues())
+            .find(|c| c.number.as_deref() == Some(number))
+            .map(|c| c.id);
+        let Some(id) = cue else {
+            return self.skip(step, "no such cue");
+        };
+        let file = step["file"].as_str().unwrap_or("");
+        let value = Some(openlab_core::MediaRef::new(file));
+        let property = openlab_core::CueProperty::Media { value };
+        self.s.edit(openlab_app::cues::set(id, property));
+        // Its probe answers as device time moves.
+        for _ in 0..5 {
+            self.s.advance(0.1);
+        }
+        self.s.until("the media looked at", media_looked_at);
+        self.note(format!("set_media {number}: {file}"));
     }
 
     fn click_first(&mut self, name: &str) -> bool {
@@ -1492,6 +1513,25 @@ impl Run<'_> {
                 self.act(action);
                 self.focus = "cue-prompt".into();
             }
+            ("click", "missing-files-relink") => {
+                self.s.click(words::RELINK);
+                self.s.settle();
+            }
+            // The tick boxes of the table's rows, top to bottom.
+            ("click", id) if id.starts_with("missing-files-use-") => {
+                let row = id["missing-files-use-".len()..].parse::<usize>();
+                let table = tool_shots::frame(&self.s, tool_shots::MISSING);
+                let mut boxes: Vec<egui::Rect> = (self.s.h.query_all_by_role(Role::CheckBox))
+                    .map(|n| n.rect())
+                    .filter(|r| table.is_some_and(|t| t.contains_rect(*r)))
+                    .collect();
+                boxes.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                let Some(at) = row.ok().and_then(|n| boxes.get(n)) else {
+                    return false;
+                };
+                self.s.click_at(at.center(), Modifiers::NONE);
+                self.s.settle();
+            }
             ("click", "missing-file-choice-use") => {
                 self.s.click(words::FOUND_USE);
                 self.s.settle();
@@ -1683,6 +1723,8 @@ mod tool_shots {
     use super::*;
     use openlab_app::ui::tool_window::{Tool, Which};
 
+    pub const MISSING: Which = Which::of(Tool::MissingFiles);
+
     thread_local! {
         /// The size each tool window was last asked to be, at least its own size.
         static SIZES: std::cell::RefCell<std::collections::HashMap<Which, egui::Vec2>> =
@@ -1820,6 +1862,7 @@ mod tool_shots {
             "preferences" => Which::of(Tool::Preferences),
             "timecode-status" => Which::of(Tool::TimecodeStatus),
             "status" => Which::of(Tool::Status),
+            "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
             "inspector-window" => Which::of(Tool::Inspector),
             "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
@@ -1830,7 +1873,7 @@ mod tool_shots {
     }
 
     /// The tool window's frame as drawn, egui's title bar included.
-    fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
+    pub fn frame(s: &Screen, which: Which) -> Option<egui::Rect> {
         let owner = owner(s, which.tool);
         let id = egui::Id::unique(("tool window", owner, which));
         s.h.ctx.memory(|m| m.area_rect(id))
@@ -1899,6 +1942,7 @@ mod tool_shots {
             Tool::About,
             Tool::TimecodeStatus,
             Tool::TimecodeMonitor,
+            Tool::MissingFiles,
         ]
         .map(Which::of);
         for which in tools.into_iter().chain(lists) {

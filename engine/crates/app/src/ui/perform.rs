@@ -45,6 +45,7 @@ impl App {
                 }),
                 Do::Press(press) => self.press(ctx, key, press),
                 Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
+                Do::Relink(command, owners) => self.relink_found(key, command, owners),
                 Do::CartGrid(list, grid) => {
                     let call = self
                         .client

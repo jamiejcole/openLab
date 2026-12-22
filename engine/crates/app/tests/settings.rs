@@ -1667,7 +1667,6 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
     });
     s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
-    assert!(s.shows(&words::missing_count(1)));
     s.picks.borrow_mut().push_back(found.clone());
     s.click(strings::MISSING_CHOOSE);
     s.until("the search", |s| s.shows(&strings::missing_found(1, 1)));
@@ -1687,6 +1686,61 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
     // Close puts the window away, as the Mac's.
     s.click(strings::MISSING_CLOSE);
     assert!(!s.shows(strings::MISSING_CHOOSE));
+}
+
+/// A stage's missing mask is found and relinked as a cue's file is: the Warnings row leads to the
+/// window, which lists the stage's mask after the cues, ticked, and Relink points it at the file.
+#[test]
+fn a_stages_missing_mask_is_found_in_a_folder_and_relinked() {
+    if common::stage_host().is_none() {
+        return common::skip("openlab-stage is not built beside the test engine");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch
+        .arguments
+        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    // Asking for the displays starts the stage host, which looks at each stage's mask.
+    s.request(Request::ListDisplays).unwrap();
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    let found = s.dir.path().join("found");
+    std::fs::create_dir_all(&found).unwrap();
+    std::fs::write(found.join("mask.png"), b"found by its name").unwrap();
+    let stage = s.store().workspace().stages[0].clone();
+    let gone = s.dir.path().join("elsewhere").join("mask.png");
+    s.edit(Command::SetStageProperty {
+        id: stage.id,
+        property: openlab_core::StageProperty::Mask {
+            value: Some(MediaRef::new(gone.to_str().unwrap())),
+        },
+    });
+    // The stage host's word on the mask is taken in as device time moves.
+    s.advance(1.0);
+    s.until("the missing mask", |s| {
+        s.store().stages.iter().any(|e| e.mask_missing)
+    });
+    // From its row on the Warnings page, as the operator meets it.
+    s.key(CTRL, Key::B);
+    let title = strings::problems::mask_title(&stage.name);
+    assert!(warning_row(&s, &title).is_some());
+    s.click(strings::WARNINGS_RELINK);
+    s.settle();
+    s.picks.borrow_mut().push_back(found);
+    s.click(strings::MISSING_CHOOSE);
+    s.until("the search", |s| s.shows(&strings::missing_found(1, 1)));
+    let row = s.h.get_by_role_and_label(Role::CheckBox, &title);
+    assert_eq!(
+        row.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    s.click(words::RELINK);
+    s.until("the mask relinked", |s| {
+        let mask = s.store().workspace().stages[0].mask.as_ref();
+        mask.is_some_and(|m| m.as_str().ends_with("found/mask.png"))
+    });
+    assert!(s.shows(&words::relinked(1, 0)));
 }
 
 #[test]
@@ -1735,6 +1789,9 @@ fn a_file_found_twice_asks_which_one_and_relinks_the_one_chosen() {
             .map(|n| n.rect())
             .min_by(|a, b| a.height().total_cmp(&b.height()))
             .unwrap();
+    // How many there are stands at the column's left, not against the button.
+    let several = s.at(&words::found_several(2));
+    assert!(several.right() + 40.0 < pick.left(), "{several} {pick}");
     s.click_at(pick.center(), Modifiers::NONE);
     s.until("the sheet again", |s| s.shows(words::FOUND_USE));
     s.click(&format!("b{}gone.wav", std::path::MAIN_SEPARATOR));

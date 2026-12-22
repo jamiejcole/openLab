@@ -660,7 +660,6 @@ pub const MISSING_TITLE: &str = "Find Missing Files";
 pub fn missing_title(workspace: &str) -> String {
     format!("{MISSING_TITLE} \u{2014} {workspace}")
 }
-pub const NOTHING_MISSING: &str = "No cue is missing its file.";
 pub const SEARCHING: &str = "Searching\u{2026}";
 pub const FOUND_PICK: &str = "Choose\u{2026}";
 pub const FOUND_CHANGE: &str = "Change\u{2026}";
@@ -677,19 +676,33 @@ pub fn found_question(cue: &str, count: usize, name: &str) -> String {
     )
 }
 pub const RELINK: &str = "Relink";
-pub const SEARCH_CUT_SHORT: &str =
-    "The search stopped early: the folder holds too much. Choose a smaller one.";
+pub const SEARCH_CUT_SHORT: &str = "The folder was too large to search in full, so the search stopped early: choose a smaller folder to look further.";
+pub const SEARCH_CAPPED: &str =
+    "Not every match fits in the list: relink these, then search again for the rest.";
 
-pub fn missing_count(count: usize) -> String {
-    if count == 1 {
-        "1 cue is missing its file.".to_owned()
-    } else {
-        format!("{count} cues are missing their files.")
-    }
+pub fn search_failed(why: &str) -> String {
+    format!("The search did not finish. {why}")
+}
+
+pub fn relink_failed(why: &str) -> String {
+    format!("The ticked files were not relinked. {why}")
 }
 
 pub fn not_found(count: usize) -> String {
-    format!("Not found: {count}.")
+    format!("{count} not found.")
+}
+
+/// What Relink did, and how many files are missing still.
+pub fn relinked(done: usize, left: usize) -> String {
+    let done = match done {
+        1 => "Relinked 1 file.".to_owned(),
+        _ => format!("Relinked {done} files."),
+    };
+    match left {
+        0 => format!("{done} No file is missing now."),
+        1 => format!("{done} 1 file is still missing."),
+        _ => format!("{done} {left} files are still missing."),
+    }
 }
 
 // Overrides and copying media

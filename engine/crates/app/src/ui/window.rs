@@ -34,6 +34,8 @@ pub enum Do {
     Edit(Command, Option<String>),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
+    /// Points the missing files' owners at the files found for them.
+    Relink(Command, Vec<super::missing_files::Owner>),
     /// A cart's grid size asked for in its Grid Size tab: a refusal is said in that tab.
     CartGrid(CueListId, CartGrid),
     Transport(Vec<TransportAction>),
