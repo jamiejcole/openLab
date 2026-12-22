@@ -162,16 +162,16 @@ jobs:
       # the Intel job 33+ min). The same commit took 16 min on one Intel VM and 23 on another, and
       # two slower ones were cut off at 25 with the video tests still passing one by one (December
       # 2026); twice the slow time, so a slow VM is not a red run.
-      # On Windows the video crate's tests run in `video-windows` instead, beside this job: they need
-      # Media Foundation installed and take about 12 minutes of their own.
-      - run: ../scripts/rust-checks.sh ${{ matrix.os == 'windows-2025' && 'test-no-video' || 'test' }}
+      # The video crate's tests run beside this job, on machines of their own: `video-mac` (after enough
+      # movies are opened on one hosted macOS VM every further open waits 30 s, #751) and `video-windows`
+      # (they need Media Foundation installed and take about 12 minutes).
+      - run: ../scripts/rust-checks.sh test-no-video
         timeout-minutes: 45
       # Release builds skip debug-only checks (the cue engine's full model check on every call,
       # debug_assert!s) and optimise differently, so the suite also runs as shipped. In this job
       # rather than a separate one: it reuses the job's checkout, toolchain and cache, and runs on
       # every PR; arm64 is the fastest runner.
-      # The video crate's release tests run in the `video-release` job instead: on this VM, after the
-      # tests above, every movie open waits 30 s (#751).
+      # The video crate's release tests run in the `video-release` job instead.
       - name: Tests (release)
         if: matrix.os == 'macos-26'
         timeout-minutes: 25
@@ -207,10 +207,32 @@ jobs:
           OPENLAB_SOAK_RT_SECS: "180"
         run: ../scripts/soak-rt-ci.sh
 
-  # The video crate's tests, optimised, on a fresh hosted arm64 VM. On the VM that has just run the rest
-  # of the tests, every movie open waits 30 s and the suite runs past any limit; on a fresh one the build
-  # and the tests take 18-19 minutes (December 2026, #751). Not on pull requests (they run the video tests in
-  # debug in `rust`), to spare a macOS runner per push (owner decision 2026-11-18).
+  # The video crate's tests on macOS, on a fresh hosted VM: once enough movies have been opened on one VM,
+  # by any tests, every further open waits 30 s and the suite runs past any limit (#751). Intel as in `rust`,
+  # never on a pull request.
+  video-mac:
+    name: Video (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"macOS arm64","os":"macos-26"}]' || '[{"name":"macOS arm64","os":"macos-26"},{"name":"macOS Intel","os":"macos-26-intel"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      # No rust-cache, as in `video-release`.
+      - run: ../scripts/rust-checks.sh test-video
+        timeout-minutes: 45
+
+  # The video crate's tests, optimised, on a fresh hosted arm64 VM, as in `video-mac`: the build and the
+  # tests take 18-19 minutes (December 2026, #751). Not on pull requests (they run the video tests in debug
+  # in `video-mac`), to spare a macOS runner per push (owner decision 2026-11-18).
   video-release:
     name: Video (release, macOS arm64)
     needs: changes
@@ -543,7 +565,7 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [changes, checks, rust, video-release, video-windows, cargo-deny, fuzz, sanitizers, mac, windows-package]
+    needs: [changes, checks, rust, video-mac, video-release, video-windows, cargo-deny, fuzz, sanitizers, mac, windows-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

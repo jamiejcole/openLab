@@ -14,10 +14,10 @@
 #   test             the workspace tests, every failure listed, then every test skipped (a test that
 #                    cannot run on this machine records why in $OPENLAB_TEST_SKIPS; without that
 #                    variable it fails instead) and what the machine reported, passing or not
-#   test-no-video    test without the openlab-video crate: what CI's Windows `rust` job runs
+#   test-no-video    test without the openlab-video crate: what CI's `rust` job runs
 #   test-video       the openlab-video crate's tests (builds the engine with test-support first: its stage
 #                    tests start it), then the app's flow that plays a movie on the stage host. CI runs it
-#                    on Windows in a job of its own, `video-windows`
+#                    in jobs of their own, `video-mac` and `video-windows`
 #   test-release     the same, optimised (debug-only checks off)
 #   test-release-no-video  test-release without the openlab-video crate: what CI's `rust` job runs
 #   test-release-video  the openlab-video crate's tests, optimised (builds the engine with test-support first:
