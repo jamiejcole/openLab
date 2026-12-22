@@ -1234,7 +1234,7 @@ fn a_stage_with_cues_on_it_asks_before_it_is_deleted() {
 /// A stage a cue is on that waits to play cannot go: said at once, with no question.
 #[test]
 fn a_stage_a_cue_is_using_is_refused_without_a_question() {
-    let mut s = Screen::workspace_with_display();
+    let mut s = Screen::workspace();
     s.menu(strings::menu::CUES, strings::kind("text"));
     s.settle();
     let (id, number) = {

@@ -2594,7 +2594,7 @@ fn the_inspector_pops_out_to_a_window_of_its_own_and_back() {
 /// adds a stage that the cue is put on, one undo step.
 #[test]
 fn the_stage_pop_up_adds_a_stage_and_opens_the_video_settings() {
-    let mut s = Screen::workspace_with_display();
+    let mut s = Screen::workspace();
     with_cue(&mut s, "Video", "I/O");
     let stages = s.store().workspace().stages.len();
     let stage = |s: &Screen| match &cue(s).kind {
