@@ -133,6 +133,46 @@ impl Choices {
             })
             .collect()
     }
+
+    /// The import asked for. Only the cues that differ from the rest are named, as on the Mac: a
+    /// large show's whole list is over the size a message may have, which ends the connection.
+    fn request(&self) -> Request {
+        let report = &self.report;
+        let deleted = (self.cues.iter())
+            .filter(|a| **a == QlabCueAction::Delete)
+            .count();
+        let other_cues = if deleted * 2 > self.cues.len() {
+            QlabCueAction::Delete
+        } else {
+            QlabCueAction::Placeholder
+        };
+        let cues = report
+            .unsupported
+            .iter()
+            .zip(&self.cues)
+            .filter(|(_, action)| **action != other_cues)
+            .map(|(cue, action)| QlabCueChoice {
+                qlab_id: cue.qlab_id.clone(),
+                action: *action,
+            })
+            .collect();
+        let video_outputs = report
+            .video_outputs
+            .iter()
+            .zip(&self.outputs)
+            .map(|(output, display)| QlabOutputChoice {
+                qlab_id: output.qlab_id.clone(),
+                display: display.clone(),
+            })
+            .collect();
+        Request::ImportQlab {
+            path: self.path.clone(),
+            cues,
+            other_cues,
+            audio_patches: self.patch_choices(),
+            video_outputs,
+        }
+    }
 }
 
 /// What the new workspace comes with, for the notes shown once it is open.
@@ -294,34 +334,8 @@ impl App {
 
     /// Opens the converted workspace.
     pub(super) fn import_qlab(&mut self, choices: &Choices) {
-        let report = &choices.report;
-        let cues = report
-            .unsupported
-            .iter()
-            .zip(&choices.cues)
-            .map(|(cue, action)| QlabCueChoice {
-                qlab_id: cue.qlab_id.clone(),
-                action: *action,
-            })
-            .collect();
-        let audio_patches = choices.patch_choices();
-        let video_outputs = report
-            .video_outputs
-            .iter()
-            .zip(&choices.outputs)
-            .map(|(output, display)| QlabOutputChoice {
-                qlab_id: output.qlab_id.clone(),
-                display: display.clone(),
-            })
-            .collect();
         let notes = Notes::of(choices);
-        let request = Request::ImportQlab {
-            path: choices.path.clone(),
-            cues,
-            other_cues: QlabCueAction::Placeholder,
-            audio_patches,
-            video_outputs,
-        };
+        let request = choices.request();
         self.opening += 1;
         let call = self.client.document_request(request);
         self.then(call, move |app, answer| {
@@ -938,6 +952,61 @@ mod tests {
                 Some(PatchMapping::system_output(vec![0, 1, 2, 3]))
             ]
         );
+    }
+
+    /// A file with as many cues as can be read, none of which openLab makes: the import asked for
+    /// fits the engine's frame limit whatever the rows say (a larger one costs the connection),
+    /// and says for each cue what its row does.
+    #[test]
+    fn a_large_files_import_fits_a_message_and_says_what_each_row_does() {
+        use openlab_core::protocol::{ClientMessage, MAX_CLIENT_FRAME_BYTES, RequestId};
+        let unsupported = (0..openlab_core::MAX_QLAB_CUES as u128)
+            .map(|n| QlabUnsupported {
+                qlab_id: uuid::Uuid::from_u128(n).to_string(),
+                number: String::new(),
+                name: String::new(),
+                qlab_type: "Light".to_owned(),
+                reason: QlabUnsupportedReason::CueType,
+            })
+            .collect();
+        let report = QlabReport {
+            unsupported,
+            ..QlabReport::default()
+        };
+        let mut c = Choices::new(String::new(), report, Vec::new(), Vec::new());
+        let mixed: Vec<_> = (0..c.cues.len())
+            .map(|i| match i % 3 {
+                0 => QlabCueAction::Placeholder,
+                _ => QlabCueAction::Delete,
+            })
+            .collect();
+        let uniform = |action| vec![action; mixed.len()];
+        for rows in [
+            uniform(QlabCueAction::Delete),
+            uniform(QlabCueAction::Placeholder),
+            mixed.clone(),
+        ] {
+            c.cues = rows;
+            let request = c.request();
+            let Request::ImportQlab {
+                cues, other_cues, ..
+            } = &request
+            else {
+                panic!("not an import");
+            };
+            let named: std::collections::HashMap<_, _> =
+                cues.iter().map(|c| (&c.qlab_id, c.action)).collect();
+            for (cue, action) in c.report.unsupported.iter().zip(&c.cues) {
+                let done = named.get(&cue.qlab_id).unwrap_or(other_cues);
+                assert_eq!(done, action, "{}", cue.qlab_id);
+            }
+            let message = ClientMessage::Request {
+                id: RequestId(1),
+                request,
+            };
+            let size = serde_json::to_vec(&message).unwrap().len();
+            assert!(size <= MAX_CLIENT_FRAME_BYTES, "{size} bytes");
+        }
     }
 
     /// The first page as the Mac's: every row Delete, the default is Delete All and the other
