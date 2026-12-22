@@ -1382,6 +1382,20 @@ final class InspectorWindowFrameTests: XCTestCase {
         XCTAssertEqual(window.frame, small)
         try clickTab("curve")
         XCTAssertEqual(window.frame, small, "the window neither grows nor shrinks")
+        // The shapes with a row of their own: the strength field, the reset button.
+        let panel = wc.inspector.fadeSettings
+        for kind in [FadeCurveSpec.Kind.parametric, .custom] {
+            let at = try XCTUnwrap(FadeCurveSpec.Kind.allCases.firstIndex(of: kind))
+            panel.curvePopup.selectItem(at: at)
+            panel.curvePopup.sendAction(panel.curvePopup.action, to: panel.curvePopup.target)
+            await assertEventually { self.rig.store.model?.cue(self.fade)?.raw["kind"]?["curve"] != nil }
+            settleLayout()
+            XCTAssertEqual(panel.resetButton.isHidden, kind != .custom)
+            XCTAssertEqual(window.frame, small, "\(kind)")
+            let foot = wc.inspector.fadeCurvePreviewButton
+            let inspector = wc.inspector.view
+            XCTAssertTrue(inspector.bounds.contains(foot.convert(foot.bounds, to: inspector)), "\(kind)")
+        }
     }
 
     /// Opening the sidebar (the footer's toggle) on each tab of each kind at the least window size: the

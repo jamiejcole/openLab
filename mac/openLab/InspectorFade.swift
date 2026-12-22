@@ -386,7 +386,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         side.orientation = .vertical
         side.distribution = .fill
         side.alignment = .leading
-        side.spacing = 10
+        side.spacing = 8  // the most rows a shape shows fit the least inspector
         side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth).isActive = true
         curvePopup.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
         view.orientation = .horizontal
