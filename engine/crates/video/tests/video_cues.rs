@@ -6292,6 +6292,14 @@ fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a
         ("aac:2:48000", (200, 25), "aac:2:48000", false),
         ("pcm:2:48000", (200, 25), "pcm:2:48000", true),
     ] {
+        // Windows makes no AAC test track: that case is left out there, the others still run.
+        if cfg!(windows)
+            && let Some(codec) = play_codec()
+            && let Err(why) = try_fixture(&format!("{codec}+{was}"), Some((125, 25)))
+        {
+            skipped(&format!("{codec}+{was}: {why}"));
+            continue;
+        }
         for paused in [true, false] {
             for act in ["seek", "slices", "rate"] {
                 noticed = !noticed;
