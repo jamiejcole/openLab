@@ -94,16 +94,31 @@ pub fn again(path: &str, held: &Arc<File>) -> Arc<File> {
     }
 }
 
-/// Whether two open files are one and the same; not when the volume gives no number to tell by.
+/// Whether two open files are one and the same; not when the volume tells nothing about them.
 fn same(a: &File, b: &File) -> bool {
-    let number = |file: &File| {
+    let about = |file: &File| {
         let mut about = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: a live file's handle, and a local the answer is written to during the call.
         unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.ok()?;
-        let file = (about.nFileIndexHigh, about.nFileIndexLow);
-        (file != (0, 0)).then_some((about.dwVolumeSerialNumber, file))
+        Some(about)
     };
-    number(a).is_some_and(|a| number(b) == Some(a))
+    (about(a).zip(about(b))).is_some_and(|(a, b)| told_the_same(&a, &b))
+}
+
+/// Whether what a volume tells of two open files is of one file: by its number, or by its length
+/// and times where the volume gives no number (all zeros, or all ones for one too long to tell).
+fn told_the_same(a: &BY_HANDLE_FILE_INFORMATION, b: &BY_HANDLE_FILE_INFORMATION) -> bool {
+    let number = |of: &BY_HANDLE_FILE_INFORMATION| {
+        Some((of.nFileIndexHigh, of.nFileIndexLow))
+            .filter(|n| ![(0, 0), (u32::MAX, u32::MAX)].contains(n))
+    };
+    let length = |of: &BY_HANDLE_FILE_INFORMATION| (of.nFileSizeHigh, of.nFileSizeLow);
+    a.dwVolumeSerialNumber == b.dwVolumeSerialNumber
+        && number(a) == number(b)
+        && (number(a).is_some()
+            || (length(a) == length(b)
+                && a.ftCreationTime == b.ftCreationTime
+                && a.ftLastWriteTime == b.ftLastWriteTime))
 }
 
 fn failed(e: &std::io::Error) -> HRESULT {
@@ -291,6 +306,30 @@ mod tests {
         assert_eq!(read(), ("over".to_owned(), true));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(read(), ("over".to_owned(), true));
+    }
+
+    /// A volume that numbers its files is believed whatever else it tells; one that does not
+    /// (all zeros or all ones) is asked the files' length and times.
+    #[test]
+    fn two_open_files_are_told_apart_by_number_or_by_length_and_times() {
+        let file = |number: u32, length, written| BY_HANDLE_FILE_INFORMATION {
+            nFileIndexHigh: number,
+            nFileIndexLow: number,
+            nFileSizeLow: length,
+            ftLastWriteTime: windows::Win32::Foundation::FILETIME {
+                dwLowDateTime: written,
+                dwHighDateTime: 0,
+            },
+            ..Default::default()
+        };
+        assert!(told_the_same(&file(7, 10, 1), &file(7, 20, 2)));
+        assert!(!told_the_same(&file(7, 10, 1), &file(8, 10, 1)));
+        for none in [0, u32::MAX] {
+            assert!(told_the_same(&file(none, 10, 1), &file(none, 10, 1)));
+            assert!(!told_the_same(&file(none, 10, 1), &file(none, 20, 1)));
+            assert!(!told_the_same(&file(none, 10, 1), &file(none, 10, 2)));
+            assert!(!told_the_same(&file(none, 10, 1), &file(7, 10, 1)));
+        }
     }
 
     /// A file cut short under the stream reads as zeros up to the length it is kept at, which
