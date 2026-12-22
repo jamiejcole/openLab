@@ -491,9 +491,11 @@ impl Run<'_> {
     /// The box of a board nearest to where the Mac's step points: the boards hold the same boxes
     /// at the same places.
     fn box_at(&mut self, step: &Value) -> Option<Rect> {
+        // A box half past the window's edge can be told of too, but not clicked.
+        let window = self.s.h.ctx.content_rect();
         let boxes: Vec<Rect> = (self.s.h.query_all_by_role(Role::SpinButton))
             .map(|n| n.rect())
-            .filter(|r| self.in_front(*r) && r.width() < 80.0)
+            .filter(|r| self.in_front(*r) && window.contains(r.center()) && r.width() < 80.0)
             .collect();
         let whole = boxes.iter().fold(Rect::NOTHING, |all, r| all.union(*r));
         if !whole.is_positive() {
@@ -695,6 +697,7 @@ fn of_inspector(id: &str) -> Option<Named> {
         "inspector-target-jump" => (Role::Button, strings::SHOW_TARGET),
         "inspector-output-patch" => (Role::ComboBox, strings::OUTPUT_PATCH),
         "inspector-io-stage" => (Role::ComboBox, strings::STAGE),
+        "inspector-io-audio-track" => (Role::ComboBox, strings::SOUND_FORMAT),
         "inspector-io-monitor" => (Role::Button, strings::STAGE_MONITOR),
         "inspector-new-target" => (Role::TextInput, strings::NEW_TARGET),
         "inspector-midi-q-number" => (Role::TextInput, strings::MIDI_Q_NUMBER),
