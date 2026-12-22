@@ -697,7 +697,6 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
         .then(|| strings::BROKEN_INSIDE.to_owned())
 }
 
-/// The time a Duration cell shows, and how much of the cue is gone.
 /// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
 /// Text cue, a Timecode cue, a Mic cue with no duration, a Video cue showing a still), as the Mac's
 /// (CueListViewController.swift:2524); none for a file not yet read.
@@ -712,6 +711,7 @@ fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     cues::duration(cue, media).or(still.then_some(0.0))
 }
 
+/// The time a Duration cell shows, and how much of the cue is gone.
 pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
     let store = &view.doc.store;
     let gone = view.win.elapsed[1];

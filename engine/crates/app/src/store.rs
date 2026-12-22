@@ -717,7 +717,18 @@ impl Store {
             gauges.insert(item.cue, gauge);
         }
         self.gauges = gauges;
-        self.progress = items.into_iter().map(|item| (item.cue, item)).collect();
+        // A sound fading out after its cue has ended (a panic) is still reported, and nothing is
+        // once all is quiet: taken for the ended cue, the item would stand for good.
+        self.progress = items
+            .into_iter()
+            .filter(|item| {
+                let state = self.state(item.cue).state;
+                is_running(state)
+                    || state == WireCueState::Loaded
+                    || self.previewing.contains(&item.cue)
+            })
+            .map(|item| (item.cue, item))
+            .collect();
         self.waits.clear();
         for wait in waits {
             let both = self.waits.entry(wait.cue).or_default();

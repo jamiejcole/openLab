@@ -987,7 +987,8 @@ fn return_at_the_quit_question_keeps_cues_playing_and_esc_puts_it_away() {
     assert!(!s.h.state().has_ended());
 }
 
-/// A panicked cue's mark is the two rings of dots, turning, until it has stopped.
+/// A panicked cue's mark is the two rings of dots, turning, until it has stopped; then its
+/// Duration is its length again, whatever is still reported of its fading sound.
 #[test]
 fn a_cue_on_its_way_out_shows_turning_dots() {
     use eframe::egui::Shape;
@@ -1016,6 +1017,8 @@ fn a_cue_on_its_way_out_shows_turning_dots() {
     assert_ne!(dots(&s), before, "they turn");
     s.advance(10.0);
     assert_eq!(dots(&s).len(), 0, "stopped");
+    let title = s.row_names()[0].clone();
+    assert_eq!(s.cell_words(&title, Field::Duration), "00:20.00");
 }
 
 /// The Active Cues tab lists cues in the order they started, also when one paused since has been
