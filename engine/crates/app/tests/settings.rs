@@ -22,7 +22,9 @@ use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
 use openlab_app::ui::settings::Page;
 use openlab_app::ui::tool_window::{Tool, Which};
-use openlab_core::protocol::{Request, TransportAction, WireCueState};
+use openlab_core::protocol::{
+    PatchMappingEntry, Request, ResultData, TransportAction, WireCueState, WireResolution,
+};
 use openlab_core::{
     Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights, Position,
 };
@@ -1833,6 +1835,50 @@ fn a_qlab_workspace_opens_as_a_new_workspace_after_its_choices() {
     s.click(words::QLAB_NOTES_DONE);
     s.settle();
     assert!(!s.shows(words::QLAB_NOTES_DONE));
+}
+
+/// The open workspace's first audio patch on this computer: what plays it, and why not.
+fn first_patch(s: &mut Screen) -> PatchMappingEntry {
+    let key = s.window().key;
+    let call = (s.h.state_mut().client).request(key, Request::ListPatchMappings);
+    let mut answer = None;
+    s.until("the patches", |_| {
+        answer = call.take();
+        answer.is_some()
+    });
+    match answer.unwrap().unwrap().data {
+        Some(ResultData::PatchMappings { patches }) => patches[0].clone(),
+        other => panic!("not the patches: {other:?}"),
+    }
+}
+
+/// An imported patch whose device this computer lacks plays on nothing (Q1394): the sheet shows
+/// it unmapped and not found, and GO on a cue of it makes no sound on another device.
+#[test]
+fn an_imported_patch_whose_device_is_missing_plays_on_nothing() {
+    let mut s = Screen::new();
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qlab-synthetic/outputs-and-notes.qlab5");
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    let shown: Vec<_> = (s.h.query_all_by_role(Role::ComboBox))
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    assert_eq!(shown, [words::QLAB_NOT_MAPPED; 2], "the patch, the display");
+    s.click(words::QLAB_CREATE);
+    s.until("the notes", |s| s.shows(words::QLAB_NOTES_DONE));
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+    let patch = first_patch(&mut s);
+    assert_eq!(
+        (patch.mapping, patch.resolution),
+        (None, Some(WireResolution::Unmapped))
+    );
+    let sound = s.dir.path().join("sound.wav");
+    wav(&sound, 5.0);
+    s.drop_files(&[sound]);
+    s.until("the cue is broken", |s| s.shows("sound.wav, broken"));
 }
 
 #[test]

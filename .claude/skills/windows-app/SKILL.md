@@ -58,7 +58,8 @@ Must not break: Esc (panic) works in every window and never depends on what has 
    after a search a sheet asks which one, a cue after the other (Skip leaves it, Use This File ticks it); the rows are in cue-list order, titled number, two spaces, name; relink as one edit), Output Overrides, About openLab (Help menu);
   File: Preferences (this computer's: the launch choice and the open-cue question, kept by the app in `prefs.rs`, then the engine's autosave, repeated-OSC and log values; 509 by 446 as the Mac's fitted window).
   File: New from QLab Workspace (inspect, then a 720 by 460 sheet as the Mac's in two pages: the cues it cannot convert, each Delete (the default) or Placeholder, with Delete All / Leave All as Placeholders, or Continue when the rows differ; then where each output plays, Back and Create Workspace; then import).
-  A patch whose device this computer lists by that name (exactly, then ignoring case) and a video output whose display has its name are filled in when the lists arrive, unless chosen already.
+  The sheet comes once this computer's devices and displays are listed (not in Show Mode). A patch is on the device of its name (exactly, then ignoring case), QLab's system output on System Output, any other on Not mapped, and a video output the same by its display.
+  Every patch goes in `import_qlab`, an unmapped one with no mapping: the engine maps a patch the request leaves out as a new workspace's, on this computer's own output.
   When the new workspace is open a 620 by 420 Conversion Notes sheet tells what was converted, kept as placeholders and deleted, and the notes a row each with a severity mark; Save Notes writes them as text (the sheet stays), Done puts it away (`Kind::QlabNotes`).
   Copy Media into Show Folder starts the copy; its end is a footer notice. There is no pre-show check window (the Mac has none).
 - The workspace status window (`ui/status.rs`, `Tool::Status`, "Workspace Status: <name>") has three pages.

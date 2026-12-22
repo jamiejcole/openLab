@@ -708,12 +708,14 @@ pub const QLAB_TITLE: &str = "New from a QLab Workspace";
 pub const QLAB_NOT_READ: &str = "The QLab workspace was not opened";
 pub const QLAB_UNSUPPORTED_TEXT: &str = "openLab has no equivalent for these cues. Delete removes a cue. Placeholder keeps its number, name, notes and waits as a red Memo cue, so the cue list keeps its shape.";
 pub const QLAB_OUTPUTS_HEADING: &str = "Where should the outputs play?";
-pub const QLAB_OUTPUTS_TEXT: &str = "Each audio patch and video output of the QLab workspace gets a device or display here. Change a choice or leave an output as it is; you can set it later in Workspace Settings.";
+pub const QLAB_OUTPUTS_TEXT: &str = "Each audio patch and video output of the QLab workspace is matched by name to a device or display connected now. Change a choice or leave an output unmapped; you can set it later in Workspace Settings.";
 pub const QLAB_CUE_COLUMNS: [&str; 5] = ["Number", "Name", "QLab cue type", "Reason", "Action"];
 pub const QLAB_OUTPUT_COLUMNS: [&str; 5] =
     ["QLab output", "Type", "Size", "openLab Output", "Match"];
 pub const QLAB_AUDIO: &str = "Audio";
 pub const QLAB_VIDEO: &str = "Video";
+pub const QLAB_NOT_MAPPED: &str = "Not mapped";
+pub const QLAB_SYSTEM_OUTPUT: &str = "System Output";
 pub const QLAB_MATCHED: &str = "Matched";
 pub const QLAB_NOT_FOUND: &str = "Device not found";
 pub const QLAB_BACK: &str = "Back";
@@ -754,8 +756,6 @@ pub fn qlab_all(action: Option<QlabCueAction>) -> &'static str {
         None => "Continue",
     }
 }
-
-pub const AS_NEW: &str = "As a new workspace's";
 
 pub fn qlab_action(action: QlabCueAction) -> &'static str {
     match action {
