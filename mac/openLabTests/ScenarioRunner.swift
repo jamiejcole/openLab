@@ -723,6 +723,9 @@ final class ScenarioRunner {
                     throw Failure("step \(i + 1) (\(Self.describe(step))): \(f.description)")
                 }
             }
+            let broken = rig.store.cueStates.filter { $0.value.state == .broken }.keys
+                .compactMap { rig.store.model?.cue($0) }.map { $0.number ?? $0.name }.sorted()
+            note("broken cues at the end: \(broken.isEmpty ? "none" : broken.joined(separator: ", "))")
             note("done: \(shots) shot(s) in \(out.path)")
         } catch {
             note("FAILED: \(error)")
@@ -2619,6 +2622,10 @@ final class ScenarioShotTests: XCTestCase {
         try await runner.run()
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted(), before)
         XCTAssertEqual(try Data(contentsOf: show), bytes)
+        // The copy has the media the original has: only the cue whose file is missing there, and the group it is
+        // in, are broken.
+        let log = try String(contentsOf: out.appendingPathComponent("steps.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("\nbroken cues at the end: 2, 2.3\n"), log)
     }
 
     /// A press that raises a question no step answers stops the run at once with the question's words.

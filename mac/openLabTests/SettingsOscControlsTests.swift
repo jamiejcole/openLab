@@ -6,10 +6,6 @@ import XCTest
 
 @testable import openLab
 
-/// Workspace Settings, Controls, OSC: an address of the user's own for each workspace action,
-/// typed or captured from the next message, against the real engine with the workspace listening on
-/// a port of its own (given through the OSC Access page). A console is an `OscTcpClient` on that
-/// port. One test per flow of the page.
 /// The line in `column` beside each group of workspace controls (the selected cue's, then the whole
 /// workspace's) is as tall as the group's rows, and the note after it starts at the group's top.
 @MainActor
@@ -34,6 +30,10 @@ func assertGroupLines(in grid: NSGridView, column: Int, rowsAbove: Int, line: UI
     }
 }
 
+/// Workspace Settings, Controls, OSC: an address of the user's own for each workspace action,
+/// typed or captured from the next message, against the real engine with the workspace listening on
+/// a port of its own (given through the OSC Access page). A console is an `OscTcpClient` on that
+/// port. One test per flow of the page.
 @MainActor
 final class SettingsOscControlsTests: XCTestCase {
     typealias H = CueListHarness
