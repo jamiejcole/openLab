@@ -224,6 +224,13 @@ pub struct Window {
 }
 
 impl Window {
+    /// Esc: what is being typed in the inspector or a settings field is dropped, and a wait for a
+    /// key there ends.
+    pub fn drop_typed(&mut self) {
+        self.inspector.cancel_typing();
+        self.settings.cancel();
+    }
+
     pub fn new(doc: &Doc, layout: Layout) -> Self {
         Self {
             key: doc.key,

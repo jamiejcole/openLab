@@ -262,6 +262,7 @@ impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
         self.draft = None;
+        self.patch_typing = None;
         self.end_capture();
     }
 

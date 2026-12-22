@@ -216,9 +216,8 @@ impl App {
                     midi_capture = window.midi_wait.take().is_some();
                     window.editing = None;
                     window.drag = None;
-                    window.inspector.cancel_typing();
+                    window.drop_typed();
                     window.inspector.recording = None;
-                    window.settings.cancel();
                     osc_capture = window.settings.osc_capture.take().is_some();
                 }
                 self.client.panic();
