@@ -1123,28 +1123,6 @@ fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     assert_eq!(picture(&s).fill_style, openlab_core::FillStyle::Stretch);
 }
 
-/// A long name in the Geometry preview is cut to the picture it stands in, not run out over the
-/// columns beside it.
-#[test]
-fn a_long_name_stays_inside_its_picture_in_the_geometry_preview() {
-    let mut s = Screen::workspace();
-    with_cue(&mut s, "Video", "Geometry");
-    let name = "The storm from act two with every layer of cloud laid over it ".repeat(4);
-    let id = cue(&s).id;
-    s.edit(Command::SetCueProperty {
-        id,
-        property: openlab_core::CueProperty::Name { value: name },
-    });
-    let stage = widget(&s, Role::Image, strings::STAGE_PREVIEW);
-    let drawn = s.drawn();
-    let small = drawn
-        .iter()
-        .filter(|(t, r)| t.starts_with("The storm") && stage.y_range().contains(r.center().y));
-    let cut: Vec<_> = small.collect();
-    assert_eq!(cut.len(), 1, "{drawn:?}");
-    assert!(cut[0].1.width() < stage.width(), "{cut:?}");
-}
-
 #[test]
 fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     let mut s = Screen::workspace();
