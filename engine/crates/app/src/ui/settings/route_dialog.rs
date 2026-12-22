@@ -492,7 +492,7 @@ fn popup<T: AsRef<str>>(
 ) -> Option<usize> {
     let (response, picked) = controls::popup(ui, shown, Some(width), Size::Regular, false, |ui| {
         titles.iter().enumerate().fold(None, |picked, (i, title)| {
-            let on = ui.button(title.as_ref()).clicked();
+            let on = controls::menu_choice(ui, title.as_ref() == shown, title.as_ref()).clicked();
             picked.or(on.then_some(i))
         })
     });

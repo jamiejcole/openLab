@@ -18,6 +18,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - The look follows the macOS app: its palette (AppKit's system colours, `theme::Look`), type scale, controls, layout and sizes; the window's frame and fonts stay Windows'. Text of 20 points and more uses the display cut (`theme::display`), as AppKit's.
 - `ui/controls.rs` holds a twin of each AppKit control the macOS app uses, at AppKit's sizes, insets, corners, faces and focus ring for every state.
   - Buttons (push, round-rect, inline, textured, square, small square, help), check and radio, pop-up, segments, tab strip, field, search, stepper (AppKit's regular 20 x 26 and small 17 x 22, `stepper_sized`), slider, disclosure, colour well, spinner, the Target path box, labels (`label`, 2 points in, label colours `look.label` and `label_dim`), table header cells and columns.
+  - A pop-up's menu is at least as wide as it and ticks the choice in force (`menu_choice`); its rows, separators and submenus are `menu_rows`, `menu_separator` and `submenu`.
   - egui's own widgets take the same faces until a surface uses these.
 - A control draws with `crisp`, which keeps a disabled control's own measured colours instead of egui's fade.
 - Icons are the Mac's own SVG drawings, read from `mac/openLab/Assets.xcassets/Icons` and rasterised at the size shown (`ui/svg.rs`, `icons::drawing`); a few still drawn as shapes (`ui/icons.rs`).
@@ -124,6 +125,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - A Fade's Preview button (Curve, Levels, Geometry, Audio FX) is the workspace's live fade preview switch, as Tools > Live Fade Preview (Ctrl+Shift+P): a red outline and a cross while off. It runs nothing, and works in Show Mode.
 - In Timing & Loops the chosen fade point is drawn larger and Delete removes it.
 - A value the app or the engine refuses leaves the stored one in its field; the app checks only what it needs to draw (`slices.rs`, `geometry.rs`), and the engine stays the judge.
+  A refusal is said as the engine states it, as a sentence (`strings::failure`); a refused edit in the footer after "That change was not made:" (`strings::edit_failure`).
   What the app refuses itself (`Do::Refuse`) stands in red at the inspector's foot (`message`), or in the footer with the inspector hidden, until the next edit or another choice of cues (`perform::forget_refusals`); the settings windows' line goes with the next edit there too. An engine's refusal is a footer notice.
 - A play count is remembered while its loop is endless (`time_loops.rs` `Counts`), so back on Play it is as it was; cues with slices take no count for the whole cue.
 - A Fade or Reset aimed at a patch is not named after the cue it had before, and a Fade whose target cue is gone still has its Geometry tab.

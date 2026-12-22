@@ -150,11 +150,10 @@ fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .collect();
     let dim = view.look.dim;
     let (response, chose) = ctl::popup(ui, text, Some(width), Size::Small, false, |ui| {
-        ui.set_min_width(width);
         let mut chose = Chose::Nothing;
         for (item, text) in &items {
             let on = now.as_ref() == Some(item);
-            if ui.selectable_label(on, text).clicked() && !on {
+            if ctl::menu_choice(ui, on, text).clicked() && !on {
                 chose = Chose::Patch(*item);
             }
         }

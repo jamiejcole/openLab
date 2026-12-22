@@ -180,20 +180,17 @@ fn input_popup(
     };
     let offered = inputs::offered(devices);
     let (response, chose) = ctl::popup(ui, &text, Some(width), Size::Small, false, |ui| {
-        ui.set_min_width(width);
         let mut chose = None;
         for (id, title) in &items {
             let on = current == Some(*id);
-            if ui.selectable_label(on, title).clicked() && !on {
+            if ctl::menu_choice(ui, on, title).clicked() && !on {
                 chose = Some(Chose::Patch(Some(*id)));
             }
         }
         if !items.is_empty() {
             ui.separator();
         }
-        if ui
-            .selectable_label(current.is_none(), strings::MIC_PATCH_NONE)
-            .clicked()
+        if ctl::menu_choice(ui, current.is_none(), strings::MIC_PATCH_NONE).clicked()
             && current.is_some()
         {
             chose = Some(Chose::Patch(None));

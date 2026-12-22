@@ -294,8 +294,12 @@ fn draw(
     };
     let (response, picked) =
         controls::popup(&mut cell, shown, Some(wide), Size::Regular, false, |ui| {
-            let scale = ui.button(words::RESIZE_SCALE).clicked().then_some(false);
-            let crop = ui.button(words::RESIZE_CROP).clicked().then_some(true);
+            let scale = controls::menu_choice(ui, !dialog.crop, words::RESIZE_SCALE)
+                .clicked()
+                .then_some(false);
+            let crop = controls::menu_choice(ui, dialog.crop, words::RESIZE_CROP)
+                .clicked()
+                .then_some(true);
             scale.or(crop)
         });
     name_popup(&response, words::RESIZE_REGIONS, shown);

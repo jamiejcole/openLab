@@ -207,7 +207,9 @@ pub struct State {
     /// this thread, since a folder of thousands of backups on a slow disk takes a while.
     pub(super) backups_size: Option<u64>,
     pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
-    /// A stage just added, whose editor opens once the engine has it.
+    /// The stage or route whose row on the Video pages is selected.
+    video_row: Option<uuid::Uuid>,
+    /// An empty stage just added, whose editor opens once the engine has it.
     stage_added: Option<StageId>,
     /// What went wrong with the last request of the page.
     pub problem: Option<String>,

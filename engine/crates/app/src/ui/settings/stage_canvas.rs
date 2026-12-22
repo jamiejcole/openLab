@@ -397,9 +397,12 @@ fn labels(painter: &Painter, scene: &Scene<'_>, rects: &[Rect], stage: Rect) {
         let text = scene
             .route(region.route)
             .map_or(letter.clone(), |r| words::region_on(&letter, &r.name));
-        // One over the stage's middle has its label under the stage's own.
+        // One over the stage's middle has its label under the stage's own; where two meet in the
+        // middle, the one right of it or under it does.
         let mut at = rect.center();
-        if rect.contains(stage.center()) && rect.height() > 60.0 {
+        let middle = stage.center();
+        let over = rect.contains(middle) && middle.x < rect.right() && middle.y < rect.bottom();
+        if over && rect.height() > 60.0 {
             at.y += 26.0;
         }
         let font = if scene.chosen == Some(i) {

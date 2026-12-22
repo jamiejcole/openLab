@@ -379,7 +379,8 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         false,
         |ui| {
             for choice in Launch::ALL {
-                if ui.button(words::launch(choice)).clicked() {
+                if controls::menu_choice(ui, choice == own.launch, words::launch(choice)).clicked()
+                {
                     own.launch = choice;
                 }
             }
@@ -515,7 +516,7 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         false,
         |ui| {
             for value in 0..=3 {
-                if ui.button(words::log_level(value)).clicked() {
+                if controls::menu_choice(ui, value == level, words::log_level(value)).clicked() {
                     level = value;
                 }
             }
@@ -575,11 +576,12 @@ fn audio(ui: &mut Ui, view: &mut View<'_>, state: &mut State, page: Rect) {
         Size::Regular,
         false,
         |ui| {
-            if ui.button(words::SYSTEM_DEFAULT).clicked() {
+            if controls::menu_choice(ui, primary.is_none(), words::SYSTEM_DEFAULT).clicked() {
                 chosen = None;
             }
             for device in &devices {
-                if ui.button(&device.name).clicked() {
+                let on = primary.as_ref() == Some(&device.name);
+                if controls::menu_choice(ui, on, &device.name).clicked() {
                     chosen = Some(device.name.clone());
                 }
             }
@@ -750,7 +752,7 @@ fn device_list(
                     false,
                     |ui| {
                         for size in &sizes {
-                            if ui.button(size.to_string()).clicked() {
+                            if controls::menu_choice(ui, *size == now, size.to_string()).clicked() {
                                 picked = Some(*size);
                             }
                         }

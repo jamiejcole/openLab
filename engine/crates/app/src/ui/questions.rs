@@ -995,10 +995,9 @@ fn quick_sets(
         |ui| {
             let mut picked = None;
             for preset in paste::Preset::ALL {
-                if ui
-                    .selectable_label(preset == *default, strings::paste_default_name(preset))
-                    .clicked()
-                {
+                let on = preset == *default;
+                let name = strings::paste_default_name(preset);
+                if super::controls::menu_choice(ui, on, name).clicked() {
                     picked = Some(preset);
                     ui.close();
                 }

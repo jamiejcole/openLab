@@ -354,14 +354,15 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
     let mut chosen = now.clone();
     let shown = choice_text(&now).to_owned();
     let (response, _) = controls::popup(ui, &shown, Some(width), Size::Regular, false, |ui| {
-        if ui.button(words::NO_DEVICE).clicked() {
+        if controls::menu_choice(ui, now == Choice::Nothing, words::NO_DEVICE).clicked() {
             chosen = Choice::Nothing;
         }
-        if ui.button(words::SYSTEM_OUTPUT).clicked() {
+        if controls::menu_choice(ui, now == Choice::System, words::SYSTEM_OUTPUT).clicked() {
             chosen = Choice::System;
         }
         for device in &devices {
-            if ui.button(&device.name).clicked() {
+            let on = matches!(&now, Choice::Device(n) if *n == device.name);
+            if controls::menu_choice(ui, on, &device.name).clicked() {
                 chosen = Choice::Device(device.name.clone());
             }
         }

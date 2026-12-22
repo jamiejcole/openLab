@@ -64,6 +64,8 @@ pub struct Editor {
     pub(super) region: Option<RegionId>,
     /// The chosen region went (an undo of its adding): it is chosen again when it comes back.
     vanished: Option<RegionId>,
+    /// The region chosen before the newest was added: chosen again if the adding is refused.
+    pub(super) before_added: Option<RegionId>,
     pub(super) warping: bool,
     /// Draw mode; not decided until the stage is first shown.
     pub(super) drawing: Option<bool>,
@@ -110,6 +112,7 @@ impl Editor {
             stage,
             region: None,
             vanished: None,
+            before_added: None,
             warping: false,
             drawing: None,
             message: String::new(),
@@ -202,12 +205,18 @@ impl Editor {
     }
 
     fn answered(&mut self, ticket: u64, answer: Answer) {
-        self.sent.retain(|(t, _)| *t != ticket);
+        let at = self.sent.iter().position(|(t, _)| *t == ticket);
+        let command = at.map(|at| self.sent.remove(at).1);
         if self.dragging == Some(ticket) {
             self.dragging = None;
         }
         if let Err(failure) = answer {
             self.message = strings::failure(&failure);
+            if let Some(Command::AddRegion { region, .. }) = command
+                && self.region == Some(region.id)
+            {
+                self.region = self.before_added.take();
+            }
         }
     }
 
@@ -427,7 +436,10 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
     let mut open = true;
     let closing = editor.closing;
     tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
+        // Laid out at its least size where the window is smaller for a moment (as one put away is).
         let whole = super::inside(ui);
+        let least = Tool::StageEditor.spec().least;
+        let whole = Rect::from_min_size(whole.min, whole.size().max(least));
         if closing {
             let field = ui.ctx().memory(|m| m.focused());
             if let Some(field) = field {
@@ -630,7 +642,7 @@ fn name_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, stage: &Stage
     // From the right: the black box, the layer with its stepper, and the name takes the rest.
     let black = check_width(ui, words::KEEP_BLACK);
     let mut x = row.right() - black;
-    let mut cell = part(ui, centred(x, black, Size::Small.height(), cy), row);
+    let mut cell = part(ui, centred(x, black, Size::Small.check(), cy), row);
     let tick = super::tick_of(stage.keep_black);
     if controls::check(&mut cell, tick, words::KEEP_BLACK, Size::Small)
         .on_hover_text(words::KEEP_BLACK_TIP)
@@ -853,7 +865,7 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     let mut cell = part(ui, Rect::from_min_size(row.min, vec2(w, row.height())), row);
     let response = button.show(&mut cell);
     egui::Popup::from_toggle_button_response(&response)
-        .align(egui::RectAlign::TOP)
+        .align(egui::RectAlign::TOP_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| grid_settings(ui, view, editor, scene));
 
@@ -882,11 +894,7 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
         _ => controls::Tick::Mixed,
     };
     let w = check_width(ui, words::GUIDES_OF_STAGE);
-    let mut cell = part(
-        ui,
-        Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height())),
-        row,
-    );
+    let mut cell = part(ui, centred(x, w, Size::Small.check(), row.center().y), row);
     if guided.is_empty() {
         cell.disable();
     }
@@ -916,10 +924,12 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     );
     let (response, picked) =
         controls::popup(&mut cell, &shown, Some(w), Size::Small, false, |ui| {
-            controls::menu_rows(ui);
-            let fit = ui.button(words::SCALE_FIT).clicked().then_some(None);
+            let fit = controls::menu_choice(ui, editor.scale.is_none(), words::SCALE_FIT)
+                .clicked()
+                .then_some(None);
             SCALES.iter().fold(fit, |picked, p| {
-                let on = ui.button(words::percent(*p)).clicked();
+                let on = controls::menu_choice(ui, editor.scale == Some(*p), words::percent(*p))
+                    .clicked();
                 picked.or(on.then_some(Some(*p)))
             })
         });

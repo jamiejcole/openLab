@@ -626,7 +626,13 @@ fn cues_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
                     false,
                     |ui| {
                         for value in [QlabCueAction::Delete, QlabCueAction::Placeholder] {
-                            if ui.button(words::qlab_action(value)).clicked() {
+                            if controls::menu_choice(
+                                ui,
+                                value == *choice,
+                                words::qlab_action(value),
+                            )
+                            .clicked()
+                            {
                                 picked = Some(value);
                             }
                         }
@@ -669,20 +675,34 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
             );
             let mut picked = None;
             in_cell(ui, row, device, |ui| {
+                let chosen = &*chosen;
                 let shown = match chosen {
                     PatchChoice::NotMapped => words::QLAB_NOT_MAPPED,
                     PatchChoice::SystemOutput => words::QLAB_SYSTEM_OUTPUT,
                     PatchChoice::Device(name) => name.as_str(),
                 };
                 controls::popup_titled(ui, shown, Some(device.1 - device.0), POPUP, false, |ui| {
-                    if ui.button(words::QLAB_NOT_MAPPED).clicked() {
+                    if controls::menu_choice(
+                        ui,
+                        *chosen == PatchChoice::NotMapped,
+                        words::QLAB_NOT_MAPPED,
+                    )
+                    .clicked()
+                    {
                         picked = Some(PatchChoice::NotMapped);
                     }
-                    if ui.button(words::QLAB_SYSTEM_OUTPUT).clicked() {
+                    if controls::menu_choice(
+                        ui,
+                        *chosen == PatchChoice::SystemOutput,
+                        words::QLAB_SYSTEM_OUTPUT,
+                    )
+                    .clicked()
+                    {
                         picked = Some(PatchChoice::SystemOutput);
                     }
                     for d in devices.iter() {
-                        if ui.button(&d.name).clicked() {
+                        let on = matches!(chosen, PatchChoice::Device(n) if *n == d.name);
+                        if controls::menu_choice(ui, on, &d.name).clicked() {
                             picked = Some(PatchChoice::Device(d.name.clone()));
                         }
                     }
@@ -715,11 +735,13 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
                     .and_then(|id| displays.iter().find(|d| d.id == *id))
                     .map_or(words::QLAB_NOT_MAPPED, |d| d.name.as_str());
                 controls::popup_titled(ui, shown, Some(device.1 - device.0), POPUP, false, |ui| {
-                    if ui.button(words::QLAB_NOT_MAPPED).clicked() {
+                    if controls::menu_choice(ui, chosen.is_none(), words::QLAB_NOT_MAPPED).clicked()
+                    {
                         picked = Some(None);
                     }
                     for d in displays.iter() {
-                        if ui.button(&d.name).clicked() {
+                        let on = chosen.as_ref() == Some(&d.id);
+                        if controls::menu_choice(ui, on, &d.name).clicked() {
                             picked = Some(Some(d.id.clone()));
                         }
                     }

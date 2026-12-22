@@ -306,7 +306,7 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             let mut chosen = None;
             controls::popup(ui, shown, None, Size::Small, false, |ui| {
                 for (id, name) in &lists {
-                    if ui.selectable_label(*id == lw.list, name).clicked() {
+                    if controls::menu_choice(ui, *id == lw.list, name).clicked() {
                         chosen = Some(*id);
                     }
                 }

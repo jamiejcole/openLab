@@ -393,7 +393,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                 false,
                 |ui| {
                     for (i, name) in strings::LOG_LEVELS.iter().enumerate() {
-                        if ui.selectable_label(i == least, *name).clicked() {
+                        if controls::menu_choice(ui, i == least, *name).clicked() {
                             least = i;
                         }
                     }

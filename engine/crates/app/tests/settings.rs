@@ -731,6 +731,23 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     s.settle();
     assert_eq!((new(&s).blend.auto, new(&s).blend.left), (false, 10));
 
+    // A region's grid shows once ticked, and the grids' settings open over their button.
+    let grid = words::region_grid("A");
+    s.click(&grid);
+    s.advance(0.2);
+    let ticked = |s: &Screen| s.h.get_by_label(&grid).accesskit_node().toggled();
+    assert_eq!(ticked(&s), Some(egui::accesskit::Toggled::True));
+    let button = s.at(words::GRID_SETTINGS);
+    s.click(words::GRID_SETTINGS);
+    s.settle();
+    let hide = s.at(words::GRID_HIDE_ALL);
+    assert!(hide.bottom() <= button.top(), "{hide:?} over {button:?}");
+    s.click(words::GRID_HIDE_ALL);
+    s.advance(0.2);
+    assert_eq!(ticked(&s), Some(egui::accesskit::Toggled::False));
+    s.key(NONE, Key::Escape);
+    s.settle();
+
     // Esc drops what was typed; closing the window keeps it.
     let field = s.at(words::REGION_WIDTH);
     s.click_at(field.center(), NONE);
@@ -841,6 +858,60 @@ fn a_region_is_dragged_sized_and_drawn_on_the_stages_canvas() {
     assert_eq!(shown_in(&s, words::REGION_WIDTH), drawn.width.to_string());
 }
 
+/// A region past the most a stage has is refused in the engine's words, and the one chosen stays
+/// chosen and in view; the rows past the list's foot are cut there, off the buttons under it.
+#[test]
+fn a_seventeenth_region_is_refused_and_the_sixteenth_stays_chosen() {
+    let mut s = stage_editor();
+    let regions = |s: &Screen| s.store().workspace().stages[0].regions.len();
+    let (stage, first) = {
+        let stage = &s.store().workspace().stages[0];
+        (stage.id, stage.regions[0].clone())
+    };
+    for n in regions(&s)..15 {
+        let mut region = first.clone();
+        region.id = openlab_core::RegionId(uuid::Uuid::from_u128(100 + n as u128));
+        region.route = None;
+        s.edit(Command::AddRegion {
+            stage,
+            index: n,
+            region,
+        });
+    }
+    let foot =
+        s.h.get_by_role_and_label(Role::ComboBox, words::NEW_REGION)
+            .rect()
+            .top();
+    let cut = |s: &Screen| {
+        let rows: Vec<_> = (s.h.output().shapes.iter())
+            .filter(
+                |c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == words::NO_ROUTE),
+            )
+            .map(|c| c.clip_rect.bottom())
+            .collect();
+        assert!(!rows.is_empty());
+        rows.iter().all(|bottom| *bottom <= foot)
+    };
+    assert!(cut(&s), "rows drawn over the buttons");
+    let sixteenth = words::region("P");
+    let chosen = |s: &Screen| {
+        let row = s.h.get_by_role_and_label(Role::RadioButton, &sixteenth);
+        row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let add = |s: &mut Screen| {
+        combo(s, words::NEW_REGION);
+        s.click(words::NEW_REGION_NONE);
+        s.settle();
+    };
+    add(&mut s);
+    assert_eq!(regions(&s), 16);
+    assert!(chosen(&s));
+    add(&mut s);
+    assert_eq!(regions(&s), 16);
+    assert!(s.shows("A stage has at most 16 regions."));
+    assert!(chosen(&s));
+}
+
 /// A corner dragged on the Warping tab warps the region in one undo step, and takes the points
 /// linked to it along; the resets put it back.
 #[test]
@@ -947,6 +1018,42 @@ fn a_stages_size_is_changed_in_its_dialog() {
 }
 
 /// Edit on a route opens its dialog: nothing changes before OK, which is one undo step.
+#[test]
+fn a_press_on_a_video_row_selects_it_and_so_does_adding_one() {
+    let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
+    let grey = openlab_app::ui::theme::Look::of(true).selection_behind;
+    // The row drawn as the selected one, by its name field.
+    let selected = |s: &Screen| -> Option<usize> {
+        let boxes: Vec<_> = (s.h.output().shapes.iter())
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == grey => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        (0..s.store().workspace().routes.len()).find(|i| {
+            let name = words::row_field(words::COL_NAME, *i);
+            let field = s.h.get_by_role_and_label(Role::TextInput, &name).rect();
+            boxes.iter().any(|b| b.contains(field.center()))
+        })
+    };
+    assert_eq!(selected(&s), None);
+    let routes = s.store().workspace().routes.len();
+    s.click(words::NEW_ROUTE);
+    s.settle();
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| {
+        s.store().workspace().routes.len() == routes + 1
+    });
+    s.settle();
+    assert_eq!(selected(&s), Some(routes));
+    // On the first row, over its size, which is no control.
+    let first = words::row_field(words::COL_NAME, 0);
+    let first = s.h.get_by_role_and_label(Role::TextInput, &first).rect();
+    s.click_at(first.right_center() + egui::vec2(12.0, 0.0), NONE);
+    s.settle();
+    assert_eq!(selected(&s), Some(0));
+}
+
 #[test]
 fn a_route_is_edited_in_its_dialog() {
     let mut s = settings(words::PAGE_VIDEO_OUTPUTS);

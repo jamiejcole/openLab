@@ -119,16 +119,23 @@ pub fn failure(failure: &Failure) -> String {
                 "It was saved by a newer version of openLab. Update openLab, then open it again."
             }
             // The engine says why in words meant to be read.
-            ErrorCode::CommandRefused => {
-                let stop = if body.message.ends_with('.') { "" } else { "." };
-                return format!("That was refused: {}{stop}", body.message);
-            }
+            ErrorCode::CommandRefused => return problems::refusal(&body.message),
             _ => {
                 "Something unexpected went wrong. Try again; if it keeps happening, check the log."
             }
         },
     };
     words.to_owned()
+}
+
+/// Why an edit was not made, as the footer says it.
+pub fn edit_failure(failure: &Failure) -> String {
+    match failure {
+        Failure::Engine(body) if body.code == ErrorCode::CommandRefused => {
+            format!("That change was not made: {}", body.message)
+        }
+        other => self::failure(other),
+    }
 }
 
 /// An alarm's headline and what it means.

@@ -935,9 +935,8 @@ pub fn pick_sized<T: PartialEq + Clone>(
     };
     let mut picked = None;
     let (response, _) = ctl::popup(ui, text, Some(width), size, false, |ui| {
-        ui.set_min_width(width);
         for (item, text) in items {
-            if ui.selectable_label(now == Some(item), text).clicked() && now != Some(item) {
+            if ctl::menu_choice(ui, now == Some(item), text).clicked() && now != Some(item) {
                 picked = Some(item.clone());
             }
         }

@@ -301,7 +301,7 @@ fn copy_popup(
                 picked = Some(CopyFrom::Defaults);
             }
             if !others.is_empty() {
-                controls::separator(ui, ui.available_width());
+                controls::menu_separator(ui);
             }
             for (id, name) in &others {
                 if ui.button(words::copy_from(name)).clicked() {

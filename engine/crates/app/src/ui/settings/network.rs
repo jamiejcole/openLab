@@ -209,7 +209,9 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
         false,
         |ui| {
             for value in [NetworkProtocol::Udp, NetworkProtocol::Tcp] {
-                if ui.button(words::protocol(value)).clicked() {
+                if controls::menu_choice(ui, value == patch.protocol, words::protocol(value))
+                    .clicked()
+                {
                     protocol = value;
                 }
             }
@@ -246,7 +248,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
         false,
         |ui| {
             for (title, value) in &choices {
-                if ui.button(title).clicked() {
+                if controls::menu_choice(ui, *value == patch.interface, title).clicked() {
                     chosen = Some(value.clone());
                 }
             }

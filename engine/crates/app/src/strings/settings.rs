@@ -450,6 +450,10 @@ pub fn drag_to_move(name: &str) -> String {
     format!("Drag to move \u{201c}{name}\u{201d}")
 }
 
+pub fn guides_of(name: &str) -> String {
+    format!("Guides on \u{201c}{name}\u{201d}")
+}
+
 pub fn guide_colour_of(name: &str) -> String {
     format!("Guide colour of \u{201c}{name}\u{201d}")
 }

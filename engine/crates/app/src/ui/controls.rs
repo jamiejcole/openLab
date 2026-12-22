@@ -781,6 +781,43 @@ pub fn menu_rows(ui: &mut Ui) {
     spacing.button_padding = vec2(8.0, 2.5);
 }
 
+/// The room for a tick before a menu item's words.
+pub const MENU_MARK: f32 = 14.0;
+
+/// An item of a pop-up's menu, with a tick by the one that is chosen now.
+pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
+    let text = text.into();
+    let item = (mark_atom(Some(on)), text.clone());
+    let response = ui.add(eframe::egui::Button::new(item));
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
+    response
+}
+
+/// The line between two groups of a menu's items.
+pub fn menu_separator(ui: &mut Ui) {
+    ui.add(eframe::egui::Separator::default().spacing(9.0));
+}
+
+/// The room for a mark, with a tick for all of the cues and a dash for some of them.
+pub fn mark_atom(mark: Option<bool>) -> eframe::egui::Atom<'static> {
+    eframe::egui::Atom::paint(vec2(MENU_MARK, MENU_MARK), move |ui, at| {
+        let (centre, colour) = (at.rect.center(), at.fallback_text_color);
+        match mark {
+            Some(false) => {}
+            Some(true) => {
+                let font = font(Size::Regular);
+                ui.painter()
+                    .text(centre, Align2::CENTER_CENTER, "\u{2713}", font, colour);
+            }
+            None => {
+                let x = centre.x - 4.0..=centre.x + 4.0;
+                ui.painter().hline(x, centre.y, Stroke::new(1.5, colour));
+            }
+        }
+    })
+}
+
 /// An item of a menu that opens a submenu, as AppKit's: the submenu is anchored at the item's
 /// right end, so where the screen has no room right of a wide menu it opens over the menu's right
 /// side at the item, not over the menu's other items at its left.
@@ -861,7 +898,14 @@ pub fn popup_titled<R>(
     }
     let shown = egui::Popup::menu(&response)
         .gap(2.0)
-        .show(menu)
+        .show(|ui| {
+            menu_rows(ui);
+            // A pop-up's menu is as wide as it, inside the menu's own margins.
+            if !pulls_down {
+                ui.set_min_width(rect.width() - 12.0);
+            }
+            menu(ui)
+        })
         .map(|inner| inner.inner);
     (response, shown)
 }

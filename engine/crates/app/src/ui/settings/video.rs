@@ -7,7 +7,7 @@
 //! size, layer, regions, warps, blends and mask are edited in the stage editor; its monitor window
 //! is drawn by the stage host.
 
-use crate::ui::theme::semibold;
+use crate::ui::theme::{Look, semibold};
 use eframe::egui::{
     self, Align, Color32, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -20,6 +20,7 @@ use openlab_core::{
 };
 
 use super::route_dialog::Dialog;
+use super::stage_editor::name_popup;
 use super::{Form, set, tell};
 use crate::strings::problems::Item;
 use crate::strings::settings as words;
@@ -277,8 +278,9 @@ fn rows(
     table: &Table,
     salt: &str,
     count: usize,
+    selected: Option<usize>,
     mut draw: impl FnMut(&mut Ui, usize, f32, &[Rect]) -> f32,
-) {
+) -> Option<usize> {
     let mut inner = super::part(ui, table.inner, table.inner);
     let right = table.columns.last().map_or(0.0, |(x, w)| x + w + INSET);
     ScrollArea::both()
@@ -286,6 +288,15 @@ fn rows(
         .auto_shrink(false)
         .show(&mut inner, |ui| {
             let origin = ui.max_rect().min;
+            // Under the rows' controls, which take their own clicks.
+            let under = ui.interact(
+                ui.clip_rect(),
+                ui.make_persistent_id("rows"),
+                Sense::click(),
+            );
+            let pressed = under.interact_pointer_pos().filter(|_| under.clicked());
+            let highlight = ui.painter().add(egui::Shape::Noop);
+            let mut chosen = None;
             let mut y = INSET;
             for i in 0..count {
                 let row_h = Size::Small.field_height();
@@ -294,11 +305,38 @@ fn rows(
                     .iter()
                     .map(|(x, w)| Rect::from_min_size(origin + vec2(*x, y), vec2(*w, row_h)))
                     .collect();
+                let top = y;
                 y += draw(ui, i, y, &cells) + ROW_GAP;
+                let block = Rect::from_min_max(
+                    pos2(
+                        ui.clip_rect().left() + INSET / 2.0,
+                        origin.y + top - ROW_GAP / 2.0,
+                    ),
+                    pos2(
+                        ui.clip_rect().right() - INSET / 2.0,
+                        origin.y + y - ROW_GAP / 2.0,
+                    ),
+                );
+                if selected == Some(i) {
+                    let fill = Look::of(ui.visuals().dark_mode).selection_behind;
+                    let shape = egui::Shape::rect_filled(block, 4, fill);
+                    ui.painter().set(highlight, shape);
+                }
+                if pressed.is_some_and(|p| block.y_range().contains(p.y)) {
+                    chosen = Some(i);
+                }
             }
             let size = vec2(right, y - ROW_GAP + INSET);
             ui.allocate_rect(Rect::from_min_size(origin, size), Sense::hover());
-        });
+            chosen
+        })
+        .inner
+}
+
+/// Where the selected row is among `ids`.
+fn selected_row(view: &View<'_>, mut ids: impl Iterator<Item = uuid::Uuid>) -> Option<usize> {
+    let id = view.win.settings.video_row?;
+    ids.position(|i| i == id)
 }
 
 /// A warning under the row of `cells`, across the table. Gives the height it added to the row.
@@ -452,11 +490,14 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                     chosen = Some(NewStage::Empty);
                 }
                 if !routes.is_empty() {
-                    controls::separator(ui, ui.available_width());
+                    controls::menu_separator(ui);
                     ui.add_enabled(false, egui::Button::new(words::ADD_STAGE_ON_ROUTE));
                 }
                 for route in &routes {
-                    if ui.button(format!("   {}", route.name)).clicked() {
+                    if ui
+                        .button(format!("   {}", doc.store.route_title(route)))
+                        .clicked()
+                    {
                         chosen = Some(NewStage::OnRoute(route.id));
                     }
                 }
@@ -484,7 +525,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
     if let Some(new) = picked {
         add_stage(view, &stages, &routes, new);
     }
-    // A stage just added opens in its editor, as the macOS app opens it.
+    // An empty stage just added opens in its editor, as the macOS app opens it.
     if let Some(added) = view.win.settings.stage_added
         && stages.iter().any(|s| s.id == added)
     {
@@ -496,11 +537,13 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
     let mut remove = None;
     let mut moved = None;
     let mut rects = Vec::new();
-    rows(
+    let selected = selected_row(view, stages.iter().map(|s| s.id.0));
+    let pressed = rows(
         ui,
         &table,
         "video stages",
         stages.len(),
+        selected,
         |ui, at, _, cells| {
             let [grip, name, size, places, edit, monitor, cross] = cells else {
                 return 0.0;
@@ -541,6 +584,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                 .on_hover_text(&said)
                 .clicked()
             {
+                view.win.settings.video_row = Some(stage.id.0);
                 view.win.settings.open_stage(stage.id);
             }
             let open = monitor_open(entries.as_ref().map(|(_, s)| s.as_slice()), stage.id);
@@ -569,6 +613,9 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             }
         },
     );
+    if let Some(stage) = pressed.and_then(|at| stages.get(at)) {
+        view.win.settings.video_row = Some(stage.id.0);
+    }
     if stages.is_empty() {
         empty(ui, view, table.empty_at, words::NO_STAGES);
     }
@@ -635,7 +682,11 @@ fn add_stage(view: &mut View<'_>, stages: &[Stage], routes: &[OutputRoute], new:
     }
     let index = stages.len();
     set(view, Command::AddStage { index, stage });
-    view.win.settings.stage_added = Some(id);
+    view.win.settings.video_row = Some(id.0);
+    // One on a route is ready to use.
+    if route.is_none() {
+        view.win.settings.stage_added = Some(id);
+    }
 }
 
 fn monitor_open(entries: Option<&[StageEntry]>, stage: StageId) -> bool {
@@ -685,7 +736,7 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                     }
                 }
                 if !displays.is_empty() {
-                    controls::separator(ui, ui.available_width());
+                    controls::menu_separator(ui);
                 }
                 if ui.button(words::ADD_ROUTE_NONE).clicked() {
                     chosen = Some(NewRoute::Nowhere);
@@ -718,11 +769,13 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
     let mut remove = None;
     let mut moved = None;
     let mut rects = Vec::new();
-    rows(
+    let selected = selected_row(view, routes.iter().map(|r| r.id.0));
+    let pressed = rows(
         ui,
         &table,
         "video routes",
         routes.len(),
+        selected,
         |ui, at, _, cells| {
             let [grip, name, size, display, layout, guides, edit, cross] = cells else {
                 return 0.0;
@@ -749,13 +802,14 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                 look.label,
             );
             display_popup(ui, view, *display, at, route, entry, &displays);
-            layout_popup(ui, view, *layout, route, entry, &displays);
+            layout_popup(ui, view, at, *layout, route, entry, &displays);
             guides_cell(ui, view, *guides, route, entry);
             let said = words::edit_named(&route.name);
             if small_button(ui, *edit, words::PATCH_EDIT, &said)
                 .on_hover_text(&said)
                 .clicked()
             {
+                view.win.settings.video_row = Some(route.id.0);
                 view.win.settings.route_dialog =
                     Some(Dialog::new(route, entry.cloned(), displays.clone()));
             }
@@ -770,6 +824,9 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             height
         },
     );
+    if let Some(route) = pressed.and_then(|at| routes.get(at)) {
+        view.win.settings.video_row = Some(route.id.0);
+    }
     if routes.is_empty() {
         empty(ui, view, table.empty_at, words::NO_ROUTES);
     }
@@ -815,6 +872,7 @@ fn add_route(view: &mut View<'_>, routes: &[OutputRoute], new: NewRoute) {
             regions: Vec::new(),
         },
     );
+    view.win.settings.video_row = Some(id.0);
     if let NewRoute::On(display) = new {
         tell(
             view,
@@ -855,19 +913,18 @@ fn display_popup(
         false,
         |ui| {
             let mut chosen = None;
-            if ui.button(words::NO_DISPLAY).clicked() {
+            if controls::menu_choice(ui, now.is_none(), words::NO_DISPLAY).clicked() {
                 chosen = Some(None);
             }
             for d in displays {
-                if ui
-                    .button(words::display(&d.name, d.width, d.height))
-                    .clicked()
-                {
+                let on = now.is_some_and(|m| m.display == d.id);
+                let words = words::display(&d.name, d.width, d.height);
+                if controls::menu_choice(ui, on, &words).clicked() {
                     chosen = Some(Some(d.id.clone()));
                 }
             }
             if let Some(m) = now.filter(|_| !connected)
-                && ui.button(words::display_absent(&m.name)).clicked()
+                && controls::menu_choice(ui, true, words::display_absent(&m.name)).clicked()
             {
                 chosen = Some(Some(m.display.clone()));
             }
@@ -900,6 +957,7 @@ fn display_popup(
 fn layout_popup(
     ui: &mut Ui,
     view: &mut View<'_>,
+    at: usize,
     rect: Rect,
     route: &OutputRoute,
     entry: Option<&RouteEntry>,
@@ -915,7 +973,7 @@ fn layout_popup(
     let inner = cell.add_enabled_ui(enabled, |ui| {
         controls::popup(ui, &title, Some(rect.width()), Size::Small, true, |ui| {
             let mut chosen = None;
-            if ui.button(words::LAYOUT_FULL).clicked() {
+            if layout_item(ui, now.is_none(), None, words::LAYOUT_FULL).clicked() {
                 chosen = Some(None);
             }
             let groups: [(String, Vec<(u8, u8)>); 5] = [
@@ -932,21 +990,26 @@ fn layout_popup(
                 (words::layout_rows(4), (2..=4).map(|c| (c, 4)).collect()),
             ];
             for (header, layouts) in groups {
-                controls::separator(ui, ui.available_width());
+                controls::menu_separator(ui);
                 ui.add_enabled(false, egui::Button::new(header));
                 for (columns, rows) in layouts {
-                    ui.menu_button(words::layout_name(columns, rows), |ui| {
+                    let whole = (columns, rows, None);
+                    let title = (
+                        controls::mark_atom(Some(false)),
+                        layout_icon(Some(whole)),
+                        words::layout_name(columns, rows),
+                    );
+                    controls::submenu(ui, title, |ui| {
+                        controls::menu_rows(ui);
                         for index in 0..columns * rows {
                             let part = Partial {
                                 columns,
                                 rows,
                                 index,
                             };
-                            let mut text = words::layout_part(index);
-                            if now == Some(part) {
-                                text = format!("\u{2713} {text}");
-                            }
-                            if ui.button(text).clicked() {
+                            let on = now == Some(part);
+                            let icon = Some((columns, rows, Some(index)));
+                            if layout_item(ui, on, icon, &words::layout_part(index)).clicked() {
                                 chosen = Some(Some(part));
                             }
                         }
@@ -957,6 +1020,7 @@ fn layout_popup(
         })
     });
     let (response, chosen) = inner.inner;
+    name_popup(&response, &words::row_field(words::COL_LAYOUT, at), &title);
     let _ = response.on_hover_text(words::LAYOUT_TIP);
     if let (Some(chosen), Some(mapping)) = (chosen.flatten(), mapping)
         && chosen != now
@@ -973,6 +1037,46 @@ fn layout_popup(
     }
 }
 
+/// A layout's or a part's item: a tick for the one in use, then its picture and its name.
+fn layout_item(ui: &mut Ui, on: bool, of: Option<LayoutPicture>, name: &str) -> egui::Response {
+    let item = (
+        controls::mark_atom(Some(on)),
+        layout_icon(of),
+        name.to_owned(),
+    );
+    ui.add(egui::Button::new(item))
+}
+
+/// A split display's columns and rows, and the part of it that is filled.
+type LayoutPicture = (u8, u8, Option<u8>);
+
+/// A small picture of a display: whole and filled, or cut into its parts.
+fn layout_icon(of: Option<LayoutPicture>) -> egui::Atom<'static> {
+    egui::Atom::paint(vec2(22.0, 12.0), move |ui, at| {
+        let colour = at.fallback_text_color;
+        let frame = Rect::from_center_size(at.rect.center() - vec2(2.0, 0.0), vec2(17.0, 11.0));
+        let painter = ui.painter();
+        let Some((columns, rows, part)) = of else {
+            painter.rect_filled(frame, 1.5, colour);
+            return;
+        };
+        let (columns, rows) = (columns.max(1), rows.max(1));
+        let cell = frame.size() / vec2(columns.into(), rows.into());
+        if let Some(part) = part {
+            let at = vec2((part % columns).into(), (part / columns).into());
+            painter.rect_filled(Rect::from_min_size(frame.min + cell * at, cell), 0, colour);
+        }
+        painter.rect_stroke(frame, 1.5, Stroke::new(1.0, colour), StrokeKind::Middle);
+        let line = Stroke::new(0.75, colour);
+        for c in 1..columns {
+            painter.vline(frame.left() + cell.x * f32::from(c), frame.y_range(), line);
+        }
+        for r in 1..rows {
+            painter.hline(frame.x_range(), frame.top() + cell.y * f32::from(r), line);
+        }
+    })
+}
+
 /// A route's guides: a box that shows them on its display, and the swatch of their colour.
 fn guides_cell(
     ui: &mut Ui,
@@ -986,7 +1090,7 @@ fn guides_cell(
     let check_w = rect.width() - SWATCH - 4.0;
     let at = Rect::from_min_size(rect.min, vec2(check_w, rect.height()));
     let mut cell = super::part(ui, at, ui.clip_rect());
-    cell.allocate_ui_with_layout(
+    let laid = cell.allocate_ui_with_layout(
         at.size(),
         egui::Layout::left_to_right(Align::Center),
         |ui| {
@@ -997,6 +1101,10 @@ fn guides_cell(
                 Size::Small,
             )
             .on_hover_text(words::GUIDES_TIP);
+            let name = words::guides_of(&route.name);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, shown, &name)
+            });
             if response.clicked() {
                 tell(
                     view,
@@ -1007,6 +1115,7 @@ fn guides_cell(
                 );
                 super::route_displays(view);
             }
+            response.rect.right()
         },
     );
     let colour = entry
@@ -1014,7 +1123,7 @@ fn guides_cell(
         .or(route.guide_colour)
         .map(|GuideColour([r, g, b])| Color32::from_rgb(r, g, b));
     let swatch = Rect::from_center_size(
-        pos2(rect.right() - SWATCH / 2.0, rect.center().y),
+        pos2(laid.inner + 4.0 + SWATCH / 2.0, rect.center().y),
         vec2(SWATCH, SWATCH),
     );
     let id = Id::unique(("guide swatch", route.id.0));
@@ -1022,8 +1131,11 @@ fn guides_cell(
     let said = words::guide_colour_of(&route.name);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
     let painter = ui.painter();
-    painter.rect_filled(swatch, 2, colour.unwrap_or(look.well));
-    painter.rect_stroke(swatch, 2, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    let radius = SWATCH / 2.0 - 1.0;
+    if let Some(colour) = colour {
+        painter.circle_filled(swatch.center(), radius, colour);
+    }
+    painter.circle_stroke(swatch.center(), radius, Stroke::new(1.0, look.label_dim));
     let response = response.on_hover_text(words::GUIDE_COLOUR_TIP);
     egui::Popup::from_toggle_button_response(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1059,6 +1171,7 @@ pub fn devices(ui: &mut Ui, view: &mut View<'_>) {
         &table,
         "video devices",
         displays.len(),
+        None,
         |ui, at, _, cells| {
             let [number, name, size, rate] = cells else {
                 return 0.0;

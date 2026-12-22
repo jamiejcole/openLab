@@ -282,10 +282,9 @@ fn row(
     let name = words::row_field(words::COL_INPUT_DEVICE, at);
     let mut chosen = None;
     let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
-        ui.set_min_width(DEVICE);
         for choice in &choices {
             let on = *choice == patch.device;
-            if ui.selectable_label(on, title(choice)).clicked() && !on {
+            if controls::menu_choice(ui, on, title(choice)).clicked() && !on {
                 chosen = Some(choice.clone());
             }
         }

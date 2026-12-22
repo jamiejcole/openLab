@@ -101,11 +101,15 @@ fn channel(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiCon
         Size::Regular,
         false,
         |ui| {
-            if ui.button(words::MIDI_ANY_CHANNEL).clicked() {
+            if controls::menu_choice(ui, controls.channel.is_none(), words::MIDI_ANY_CHANNEL)
+                .clicked()
+            {
                 picked = Some(None);
             }
             for n in 1..=16u8 {
-                if ui.button(words::midi_channel(n)).clicked() {
+                if controls::menu_choice(ui, controls.channel == Some(n), words::midi_channel(n))
+                    .clicked()
+                {
                     picked = Some(Some(n));
                 }
             }
@@ -400,11 +404,12 @@ fn command(
     });
     let mut picked: Option<Option<MidiCommand>> = None;
     let (response, _) = controls::popup(ui, shown, Some(MESSAGE_WIDTH), Size::Small, false, |ui| {
-        if ui.button(words::MIDI_NONE).clicked() {
+        if controls::menu_choice(ui, shown == words::MIDI_NONE, words::MIDI_NONE).clicked() {
             picked = Some(None);
         }
         for command in COMMANDS {
-            if ui.button(crate::strings::midi_command(command)).clicked() {
+            let words = crate::strings::midi_command(command);
+            if controls::menu_choice(ui, shown == words, words).clicked() {
                 picked = Some(Some(command));
             }
         }

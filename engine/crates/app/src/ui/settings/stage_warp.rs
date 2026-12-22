@@ -217,7 +217,7 @@ pub fn fields(
     for (row, (label, y, names, now)) in rows.into_iter().enumerate() {
         words_at(
             ui,
-            (left + label_w, Align::Max),
+            (left, Align::Min),
             at(y),
             label,
             small.clone(),
@@ -254,7 +254,7 @@ pub fn fields(
     words_at(
         ui,
         (mesh + side + 4.0, Align::Min),
-        at(70.0),
+        at(67.0),
         "\u{d7}",
         small.clone(),
         look.label,
@@ -316,7 +316,7 @@ pub fn fields(
     }
     rule(
         ui,
-        Rect::from_min_max(pos2(left, at(103.0)), pos2(end, at(104.0))),
+        Rect::from_min_max(pos2(left, at(103.0)), pos2(end - 6.0, at(104.0))),
     );
 
     // Both give one cell filling the route: a region always fills its route, its place on the
@@ -479,7 +479,8 @@ pub fn tools(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scen
     let title = words::warp_kind(kind);
     let (response, picked) = controls::popup(&mut cell, title, Some(w), Size::Small, false, |ui| {
         kinds.into_iter().fold(None, |picked, kind| {
-            let on = ui.button(words::warp_kind(kind)).clicked();
+            let words = words::warp_kind(kind);
+            let on = controls::menu_choice(ui, words == title, words).clicked();
             picked.or(on.then_some(kind))
         })
     });
@@ -587,7 +588,12 @@ pub fn guide_lines(
     let (response, picked) =
         controls::popup(&mut cell, &title, Some(w), Size::Small, false, |ui| {
             choices.iter().fold(None, |picked, (c, r)| {
-                let on = ui.button(words::guide_lines(*c, *r)).clicked();
+                let on = controls::menu_choice(
+                    ui,
+                    editor.guides == (*c, *r),
+                    words::guide_lines(*c, *r),
+                )
+                .clicked();
                 picked.or(on.then_some((*c, *r)))
             })
         });
@@ -821,6 +827,9 @@ fn pointer(
     }
 }
 
+/// The place of a warp's point, as the model holds it, and where it went.
+type MovedPoint = ([u32; 2], P);
+
 /// The dragged region's warp with the pointer at `p`, and the point that moved, if one alone did:
 /// its place before, as the model holds it, and after. Shift makes the move a tenth as long; a
 /// point goes to the guide lines and the route's edges near it unless Ctrl is held.
@@ -831,7 +840,7 @@ fn dragged(
     p: Pos2,
     modifiers: egui::Modifiers,
     guides: (u8, u8),
-) -> Option<(Warp, Option<([u32; 2], P)>)> {
+) -> Option<(Warp, Option<MovedPoint>)> {
     let start = gesture
         .starts
         .iter()

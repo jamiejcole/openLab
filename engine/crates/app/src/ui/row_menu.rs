@@ -4,7 +4,7 @@
 //! chosen cues, then what can be done with them and with the clicked cue's file. An item with
 //! nothing to do is greyed.
 
-use eframe::egui::{Align2, Atom, Button, Separator, Stroke, Ui, vec2};
+use eframe::egui::{Button, Ui};
 use openlab_core::protocol::{TransportAction, WireProblem};
 use openlab_core::{ContinueMode, Cue, CueColor, CueId, CueProperty};
 
@@ -13,9 +13,6 @@ use super::inspector::basics::{open_file, reveal_file, whole_path};
 use super::window::{Do, View};
 use super::{controls, transport};
 use crate::{cues, strings};
-
-/// The room left of an Edit item's words for its mark.
-const MARK: f32 = 14.0;
 
 /// The menu for `clicked`, one of the chosen cues.
 pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
@@ -51,7 +48,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     controls::submenu(ui, strings::ROW_EDIT, |ui| {
         ui.add_enabled_ui(editable, |ui| edit(ui, view, &ids, cart));
     });
-    separator(ui);
+    controls::menu_separator(ui);
     let item = |ui: &mut Ui, title: &str, on: bool| {
         let clicked = ui.add_enabled(on, Button::new(title)).clicked();
         if clicked {
@@ -69,7 +66,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
             view.act(action);
         }
     }
-    separator(ui);
+    controls::menu_separator(ui);
     // A cart has no playhead.
     if !cart && item(ui, strings::ROW_MOVE_PLAYHEAD, !is_playhead) {
         let cue = Some(clicked);
@@ -92,7 +89,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     if item(ui, strings::ROW_FIND_FILE, missing && editable) {
         view.act(Action::FindMissing);
     }
-    separator(ui);
+    controls::menu_separator(ui);
     for (action, on) in [
         (Action::Cut, chosen && editable),
         (Action::Copy, chosen && editable),
@@ -106,10 +103,6 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     }
 }
 
-fn separator(ui: &mut Ui) {
-    ui.add(Separator::default().spacing(9.0));
-}
-
 /// What the chosen cues have of something: all, none, or (`None`) some of them.
 fn mark(chosen: &[&Cue], has: impl Fn(&Cue) -> bool) -> Option<bool> {
     let n = chosen.iter().filter(|c| has(c)).count();
@@ -120,25 +113,6 @@ fn mark(chosen: &[&Cue], has: impl Fn(&Cue) -> bool) -> Option<bool> {
     }
 }
 
-/// The room for a mark, with a tick for all of the cues and a dash for some of them.
-fn mark_atom(mark: Option<bool>) -> Atom<'static> {
-    Atom::paint(vec2(MARK, MARK), move |ui, at| {
-        let (centre, colour) = (at.rect.center(), at.fallback_text_color);
-        match mark {
-            Some(false) => {}
-            Some(true) => {
-                let font = controls::font(controls::Size::Regular);
-                ui.painter()
-                    .text(centre, Align2::CENTER_CENTER, "\u{2713}", font, colour);
-            }
-            None => {
-                let x = centre.x - 4.0..=centre.x + 4.0;
-                ui.painter().hline(x, centre.y, Stroke::new(1.5, colour));
-            }
-        }
-    })
-}
-
 /// What is set on every chosen cue at once.
 fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
     let store = &view.doc.store;
@@ -146,7 +120,8 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
     let mut set = None;
     controls::menu_rows(ui);
     let item = |ui: &mut Ui, title: &str, now: Option<bool>| {
-        ui.add(Button::new((mark_atom(now), title))).clicked()
+        ui.add(Button::new((controls::mark_atom(now), title)))
+            .clicked()
     };
     // A cart's cues never continue, so a tile's menu has no continue modes.
     if !cart {
@@ -160,7 +135,7 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
                 set = Some(CueProperty::ContinueMode { value });
             }
         }
-        separator(ui);
+        controls::menu_separator(ui);
     }
     let flagged = mark(&chosen, |c| c.flagged);
     if item(ui, strings::FLAGGED, flagged) {
@@ -172,8 +147,8 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
         let value = armed != Some(true);
         set = Some(CueProperty::Armed { value });
     }
-    separator(ui);
-    let room = || mark_atom(Some(false));
+    controls::menu_separator(ui);
+    let room = || controls::mark_atom(Some(false));
     controls::submenu(ui, (room(), strings::INSPECTOR_COLOUR), |ui| {
         controls::menu_rows(ui);
         // On while a second colour is set: choosing it takes the colour away, and one picked
@@ -190,7 +165,7 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
                 set = Some(CueProperty::SecondColor { value });
             }
         });
-        separator(ui);
+        controls::menu_separator(ui);
         if let Some(value) = colours(ui, &chosen, |c| c.color) {
             set = Some(CueProperty::Color { value });
         }
@@ -207,10 +182,10 @@ fn colours(ui: &mut Ui, chosen: &[&Cue], of: fn(&Cue) -> CueColor) -> Option<Cue
     let mut picked = None;
     for value in CueColor::ALL {
         if matches!(value, CueColor::Red | CueColor::DarkRed) {
-            separator(ui);
+            controls::menu_separator(ui);
         }
         let now = mark(chosen, |c| of(c) == value);
-        let button = Button::new((mark_atom(now), strings::colour(value)));
+        let button = Button::new((controls::mark_atom(now), strings::colour(value)));
         if ui.add(button).clicked() {
             picked = Some(value);
         }

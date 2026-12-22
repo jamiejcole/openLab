@@ -587,7 +587,7 @@ impl Client {
         if report == Report::No {
             return;
         }
-        let text = crate::strings::failure(failure);
+        let text = crate::strings::edit_failure(failure);
         if conn == APP {
             // Meant for every workspace (a panic, a hotkey).
             if self.docs.is_empty() {

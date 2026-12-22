@@ -310,7 +310,9 @@ fn editor(
                 ContinueMode::AutoContinue,
                 ContinueMode::AutoFollow,
             ] {
-                if ui.button(strings::continue_mode(value)).clicked() && value != now {
+                if controls::menu_choice(ui, value == now, strings::continue_mode(value)).clicked()
+                    && value != now
+                {
                     edits.push(CueProperty::ContinueMode { value });
                 }
             }
@@ -467,7 +469,9 @@ fn colour(ui: &mut Ui, now: CueColor) -> Option<CueColor> {
     let mut chosen = None;
     let (response, _) = controls::popup(ui, "", Some(SWATCH_WIDTH), Size::Small, false, |ui| {
         for value in CueColor::ALL {
-            if ui.button(strings::colour(value)).clicked() && value != now {
+            if controls::menu_choice(ui, value == now, strings::colour(value)).clicked()
+                && value != now
+            {
                 chosen = Some(value);
             }
         }

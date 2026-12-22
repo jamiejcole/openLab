@@ -111,6 +111,8 @@ fn row(
     let stage = scene.stage.id;
     let letter = stage_tools::letter(i);
     let cy = row.center().y;
+    // What a row's parts are cut to: a row half scrolled out shows its half.
+    let clip = row.intersect(ui.clip_rect());
     let on = editor.region == Some(region.id);
     if on {
         ui.painter().rect_filled(row, 0, look.selection_behind);
@@ -156,7 +158,7 @@ fn row(
         centred(x, grid - GAP - x, Size::Small.height(), cy),
     );
     let shown = scene.grids.contains(&region.id);
-    let mut cell = part(ui, centred(grid, GRID, Size::Small.height(), cy), row);
+    let mut cell = part(ui, centred(grid, GRID, Size::Small.check(), cy), clip);
     let response = cell
         .push_id("grid", |ui| {
             controls::check(ui, super::tick_of(shown), "", Size::Small)
@@ -175,7 +177,7 @@ fn row(
             },
         );
     }
-    let mut cell = part(ui, centred(remove, REMOVE, REMOVE, cy), row);
+    let mut cell = part(ui, centred(remove, REMOVE, REMOVE, cy), clip);
     if icons::remove(
         &mut cell,
         vec2(REMOVE, REMOVE),
@@ -236,16 +238,20 @@ fn route_popup(
     let shown = scene
         .route(region.route)
         .map_or(words::NO_ROUTE.to_owned(), |r| store.route_title(r));
-    let mut cell = part(ui, rect, rect);
+    let mut cell = part(ui, rect, ui.clip_rect());
     let (response, picked) = cell
         .push_id(region.id.0, |ui| {
             controls::popup(ui, &shown, Some(rect.width()), Size::Small, false, |ui| {
-                let none = ui.button(words::NO_ROUTE).clicked().then_some(None);
+                let none =
+                    controls::menu_choice(ui, scene.route(region.route).is_none(), words::NO_ROUTE)
+                        .clicked()
+                        .then_some(None);
                 if !scene.routes.is_empty() {
-                    controls::separator(ui, ui.available_width());
+                    controls::menu_separator(ui);
                 }
                 scene.routes.iter().fold(none, |picked, route| {
-                    let on = ui.button(store.route_title(route)).clicked();
+                    let now = region.route == Some(route.id);
+                    let on = controls::menu_choice(ui, now, store.route_title(route)).clicked();
                     picked.or(on.then_some(Some(route.id)))
                 })
             })
@@ -536,7 +542,7 @@ fn blends(
     let at = centred(
         middle - check_width(ui, words::BLEND_AUTO) / 2.0,
         width,
-        Size::Small.height(),
+        Size::Small.check(),
         boxed.top() + 119.5,
     );
     let mut cell = part(ui, at, boxed);
@@ -616,7 +622,7 @@ pub fn tools(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scen
                 }
             }
             if !scene.routes.is_empty() {
-                controls::separator(ui, ui.available_width());
+                controls::menu_separator(ui);
             }
             if ui.button(words::NEW_REGION_NONE).clicked() {
                 picked = Some(None);
@@ -692,5 +698,6 @@ pub fn add(view: &mut View<'_>, editor: &mut Editor, scene: &Scene<'_>, region: 
         region,
     };
     editor.edit(view, command);
+    editor.before_added = editor.region;
     editor.choose(id);
 }
