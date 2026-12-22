@@ -1104,7 +1104,7 @@ fn draw_row(
         response.clone().on_hover_text_at_pointer(detail);
     }
 
-    edit_cell(ui, view, cue, columns, rect);
+    edit_cell(ui, view, cue, columns, rect, f32::from(row.depth) * INDENT);
     press(ui, view, cue, row, columns, disclosure, response);
     drop_on(ui, view, cue, row, rect, columns)
 }
@@ -1460,13 +1460,23 @@ fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
     }
 }
 
-fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row: Rect) {
+/// `nested`: how far in the row's name is, for the groups it is in.
+fn edit_cell(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    cue: &Cue,
+    columns: &Columns,
+    row: Rect,
+    nested: f32,
+) {
     let Some(mut editing) = view.win.editing.take_if(|e| e.cue == cue.id) else {
         return;
     };
     let mut cell = Columns::cell(columns.of(editing.field), row);
     if editing.field == Field::Name {
-        // The name's field is at least wide enough to type in, whatever the column's width.
+        // The name's field is where the name is, the frames of its groups in view beside it, and
+        // at least wide enough to type in, whatever the column's width.
+        cell.set_left(cell.left() + nested + NAME_IN - TEXT_IN);
         cell.set_right(cell.right().max(cell.left() + NAME_EDITOR_LEAST));
     }
     let rect = cell.shrink2(vec2(0.0, 1.0));
@@ -1480,7 +1490,9 @@ fn edit_cell(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, columns: &Columns, row
             (rect.height() - font_size(size) * 1.3).max(0.0) / 2.0,
         ))
         .desired_width(rect.width());
-    let response = ui.put(rect, edit);
+    // In a place of its own: a field taller than its row moves nothing under it.
+    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = place.put(rect, edit);
     response
         .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, strings::field(editing.field)));
     if editing.new {
@@ -1585,90 +1597,10 @@ fn press(
             view.act(Action::CycleContinue);
         }
     }
-    response.context_menu(|ui| row_menu(ui, view, editable));
+    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
 }
 
 use super::window::Window;
-
-pub(super) fn row_menu(ui: &mut Ui, view: &mut View<'_>, editable: bool) {
-    for action in [
-        Action::StartSelected,
-        Action::PreviewSelected,
-        Action::PauseResumeSelected,
-        Action::PanicSelected,
-        Action::StopSelected,
-        Action::LoadSelected,
-        Action::ResetSelected,
-    ] {
-        if ui.button(strings::action(action)).clicked() {
-            view.act(action);
-            ui.close();
-        }
-    }
-    ui.separator();
-    for action in [Action::Cut, Action::Copy, Action::Paste, Action::Delete] {
-        let on = editable || action == Action::Copy;
-        let button = egui::Button::new(strings::action(action));
-        if ui.add_enabled(on, button).clicked() {
-            view.act(action);
-            ui.close();
-        }
-    }
-    ui.separator();
-    ui.add_enabled_ui(editable, |ui| {
-        ui.menu_button(strings::EDIT_CUES, |ui| edit_menu(ui, view));
-    });
-}
-
-/// What is set on every selected cue at once.
-fn edit_menu(ui: &mut Ui, view: &mut View<'_>) {
-    let ids = view.win.selected(view.doc);
-    let chosen: Vec<&Cue> = ids
-        .iter()
-        .filter_map(|id| view.doc.store.cue(*id))
-        .collect();
-    let mut set = None;
-    // A cart's cues never continue (CL-04), so a tile's menu has no continue modes.
-    let cart = view
-        .doc
-        .store
-        .list(view.win.list)
-        .is_some_and(|l| l.is_cart());
-    if !cart {
-        for mode in [
-            ContinueMode::DoNotContinue,
-            ContinueMode::AutoContinue,
-            ContinueMode::AutoFollow,
-        ] {
-            let on = chosen.iter().all(|c| c.continue_mode == mode);
-            if ui.radio(on, strings::continue_mode(mode)).clicked() {
-                set = Some(CueProperty::ContinueMode { value: mode });
-            }
-        }
-        ui.separator();
-    }
-    let mut flagged = chosen.iter().all(|c| c.flagged);
-    if ui.checkbox(&mut flagged, strings::FLAGGED).clicked() {
-        set = Some(CueProperty::Flagged { value: flagged });
-    }
-    let mut armed = chosen.iter().all(|c| c.armed);
-    if ui.checkbox(&mut armed, strings::ARMED).clicked() {
-        set = Some(CueProperty::Armed { value: armed });
-    }
-    ui.separator();
-    ui.menu_button(strings::COLOUR, |ui| {
-        for colour in CueColor::ALL {
-            let on = chosen.iter().all(|c| c.color == colour);
-            if ui.radio(on, strings::colour(colour)).clicked() {
-                set = Some(CueProperty::Color { value: colour });
-            }
-        }
-    });
-    if let Some(command) = set.and_then(|property| cues::set_all(&ids, property)) {
-        view.edit(command);
-        ui.close();
-    }
-}
 
 /// Where a drag over this row would put its cues.
 fn drop_on(

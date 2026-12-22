@@ -207,6 +207,8 @@ pub struct Look {
     pub well: Color32,
     /// Lines between parts (`separatorColor`).
     pub line: Color32,
+    /// Between a window's areas, as a split view's divider: never seen through.
+    pub divider: Color32,
     /// Text (`labelColor`) and quieter text (`secondaryLabelColor`).
     pub text: Color32,
     pub dim: Color32,
@@ -264,6 +266,7 @@ impl Look {
                 bar: rgb(30, 30, 30),
                 well: rgb(30, 30, 30),
                 line: ink(true, 0.098),
+                divider: Color32::BLACK,
                 text: ink(true, 0.847),
                 dim: ink(true, 0.549),
                 faint: ink(true, 0.247),
@@ -292,6 +295,7 @@ impl Look {
                 bar: Color32::WHITE,
                 well: Color32::WHITE,
                 line: ink(false, 0.098),
+                divider: Color32::from_gray(230),
                 text: ink(false, 0.847),
                 dim: ink(false, 0.498),
                 faint: ink(false, 0.259),

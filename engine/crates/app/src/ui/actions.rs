@@ -56,12 +56,9 @@ pub enum Action {
     ResetAll,
     StopAll,
     Panic,
-    StartSelected,
     PauseResumeSelected,
-    StopSelected,
     PanicSelected,
     LoadSelected,
-    ResetSelected,
     PreviewSelected,
 
     LoadToTime,

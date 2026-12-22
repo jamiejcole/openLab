@@ -632,12 +632,18 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .resizable(true)
             .default_size(wanted)
             .size_range(INSPECTOR_LEAST..=most)
+            .show_separator_line(false)
             .frame(plain)
             .show(ui, |ui| {
                 // A panel is as high as what is in it: kept where it was dragged to.
                 ui.set_min_size(ui.available_size());
                 inspector::show(ui, view);
             });
+        // The divider, a point of the Mac's own colour: nothing is under a panel's own line, so
+        // one that can be seen through would show whatever is behind the window.
+        let top = shown.response.rect.top();
+        let line = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top - 0.5..=top + 0.5);
+        ui.painter().rect_filled(line, 0, look.divider);
         // Only a drag of its divider (the panel's own resize handle) sets the height asked for.
         let dragged = ui
             .ctx()

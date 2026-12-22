@@ -292,6 +292,20 @@ impl<'a> Run<'a> {
                 }
             }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
+            "row_menu" => {
+                let number = value.as_str().unwrap_or("");
+                let rows = self.s.row_names().into_iter();
+                let Some(row) = { rows }.find(|r| r.starts_with(&format!("{number} \u{b7} ")))
+                else {
+                    return self.skip(step, "no such row");
+                };
+                self.s.key(Modifiers::NONE, Key::Escape);
+                self.s.right_click_at(self.s.row(&row).center());
+                let path = step["path"].as_array().cloned().unwrap_or_default();
+                let path: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+                self.s.choose_in_menu(&path);
+                self.note(format!("row menu {number} {}", step["path"]));
+            }
             "set_media" => self.set_media(step, value.as_str().unwrap_or("")),
             "tile_menu" => {
                 let at = value.as_str().and_then(tile_at);

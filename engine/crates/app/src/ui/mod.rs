@@ -33,6 +33,7 @@ mod perform;
 pub mod preferences;
 mod qlab_import;
 pub mod questions;
+mod row_menu;
 pub mod self_check;
 pub mod sent;
 pub mod settings;

@@ -953,6 +953,27 @@ impl Screen {
         egui::pos2(x, row.center().y)
     }
 
+    /// The item of the open context menu, or of its open submenu: the one of its name that is
+    /// over the window.
+    pub fn menu_item<'t>(&'t self, item: &'t str) -> egui_kittest::Node<'t> {
+        let over = |at: Pos2| {
+            let layer = self.h.ctx.layer_id_at(at);
+            layer.is_some_and(|l| l.order == egui::Order::Foreground)
+        };
+        let mut all = self.h.query_all_by_label(item);
+        let found = all.find(|n| over(n.rect().center()));
+        found.unwrap_or_else(|| panic!("the menu has no {item}"))
+    }
+
+    /// Chooses an item of the open context menu through its submenus.
+    pub fn choose_in_menu(&mut self, path: &[&str]) {
+        for item in path {
+            let at = self.menu_item(item).rect().center();
+            self.click_at(at, Modifiers::NONE);
+        }
+        self.settle();
+    }
+
     /// Chooses a menu's command with the pointer.
     pub fn menu(&mut self, menu: &str, item: &str) {
         self.menu_path(&[menu, item]);

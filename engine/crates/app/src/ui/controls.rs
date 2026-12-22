@@ -726,10 +726,23 @@ fn mark_and_title_in(
     response
 }
 
+/// Sets a menu's rows as close as AppKit's, 21 points apart, so that a long one fits the least
+/// window. Called first in the menu.
+pub fn menu_rows(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing.y = 0.0;
+    spacing.interact_size.y = 21.0;
+    spacing.button_padding = vec2(8.0, 2.5);
+}
+
 /// An item of a menu that opens a submenu, as AppKit's: the submenu is anchored at the item's
 /// right end, so where the screen has no room right of a wide menu it opens over the menu's right
 /// side at the item, not over the menu's other items at its left.
-pub fn submenu<R>(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+pub fn submenu<'a, R>(
+    ui: &mut Ui,
+    text: impl eframe::egui::IntoAtoms<'a>,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     use eframe::egui::containers::menu::{SubMenu, SubMenuButton};
     let button = eframe::egui::Button::new(text).right_text(SubMenuButton::arrow_atom(None));
     let response = ui.add(button);

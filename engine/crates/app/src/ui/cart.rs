@@ -16,7 +16,7 @@ use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
 
 use super::actions::Action;
-use super::cue_list::{duration_shown, held_back, kind_icon, row_menu, state_detail, state_mark};
+use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, View};
@@ -424,7 +424,7 @@ fn tile_press(
     if response.drag_started_by(PointerButton::Primary) && editable && !on_button {
         view.win.drag = Some(vec![cue.id]);
     }
-    response.context_menu(|ui| row_menu(ui, view, editable));
+    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
 }
 
 /// A press on an empty tile chooses it as where a paste or a new cue goes, and the cues are no

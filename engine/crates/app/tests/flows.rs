@@ -21,7 +21,7 @@ use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::strings;
 use openlab_core::protocol::WireCueState;
-use openlab_core::{Command, ContinueMode, CueKind};
+use openlab_core::{Command, ContinueMode, CueColor, CueKind};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -334,6 +334,93 @@ fn cues_are_dragged_up_and_down_and_into_and_out_of_groups() {
 }
 
 /// As AppKit's outline, which the macOS app's list is (measured on one).
+/// A nested cue's name is typed where it stands, past its groups' frames, and no row moves.
+#[test]
+fn a_nested_cues_name_is_typed_where_it_stands() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let (inside, below) = ("1 \u{b7} cue 1", "2 \u{b7} cue 2");
+    s.click_at(s.row(inside).center(), NONE);
+    s.menu(strings::menu::CUES, "Group");
+    s.key(NONE, Key::Escape);
+    let place = |s: &Screen| -> f32 {
+        let row = s.row(inside);
+        // The field is drawn over the row's own words.
+        let mut drawn = s.drawn().into_iter().rev();
+        let name = drawn.find(|(word, at)| word == "cue 1" && row.contains(at.center()));
+        name.expect("the name").1.left()
+    };
+    s.click_at(s.row(inside).center(), NONE);
+    s.settle();
+    let (before, under) = (place(&s), s.row(below));
+    s.key(NONE, Key::Q);
+    assert!(s.window().editing.is_some());
+    let typed = place(&s);
+    assert!((typed - before).abs() < 1.5, "{typed} for {before}");
+    assert_eq!(s.row(below), under);
+}
+
+/// The menu of a cue's row: what can be done with it is live and the rest greyed, and its Edit
+/// submenu sets the chosen cues, a mark by what they have.
+#[test]
+fn a_rows_menu_offers_what_can_be_done() {
+    let mut s = Screen::workspace();
+    let file = sounds(&s, &["tone.wav"], 5.0);
+    s.drop_files(&file);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    s.add_waits(&[1.0]);
+    let names = s.row_names();
+    let (tone, wait) = (names[0].clone(), names[1].clone());
+    let live = |s: &Screen, item: &str| !s.menu_item(item).accesskit_node().is_disabled();
+    s.click_at(s.row(&tone).center(), NONE);
+    s.settle();
+    s.right_click_at(s.row(&tone).center());
+    for (item, on) in [
+        (strings::ROW_PREVIEW, true),
+        (strings::ROW_LOAD, true),
+        (strings::ROW_PANIC, false),
+        (strings::ROW_MOVE_PLAYHEAD, false),
+        (strings::ROW_REVEAL_FILE, true),
+        (strings::ROW_OPEN_FILE, true),
+        (strings::ROW_FIND_FILE, false),
+        ("Paste", false),
+        ("Delete", true),
+    ] {
+        assert_eq!(live(&s, item), on, "{item}");
+    }
+    // Both cues are given a second colour, then lose it by the switch.
+    s.key(NONE, Key::Escape);
+    s.key(CTRL, Key::A);
+    let seconds = |s: &Screen| -> Vec<CueColor> {
+        let ids = s.window().rows.all().iter().map(|r| r.cue);
+        ids.map(|id| s.store().cue(id).unwrap().second_color)
+            .collect()
+    };
+    let into = |s: &mut Screen, path: &[&str]| {
+        s.right_click_at(s.row(&wait).center());
+        s.choose_in_menu(path);
+    };
+    into(
+        &mut s,
+        &[
+            strings::ROW_EDIT,
+            strings::INSPECTOR_COLOUR,
+            strings::ROW_SECOND_COLOUR,
+            "Navy",
+        ],
+    );
+    assert_eq!(seconds(&s), [CueColor::Navy, CueColor::Navy]);
+    into(
+        &mut s,
+        &[
+            strings::ROW_EDIT,
+            strings::INSPECTOR_COLOUR,
+            strings::ROW_USE_SECOND_COLOUR,
+        ],
+    );
+    assert_eq!(seconds(&s), [CueColor::None, CueColor::None]);
+}
+
 #[test]
 fn left_and_right_close_and_open_the_selected_group() {
     let mut s = Screen::workspace();
@@ -4592,9 +4679,7 @@ fn timecode_returns_after_a_stop() {
     let title = openlab_app::cues::title(s.store(), s.store().cue(second).unwrap());
     let at = s.row(&title).center();
     s.right_click_at(at);
-    s.click(strings::action(
-        openlab_app::ui::actions::Action::StopSelected,
-    ));
+    s.click(strings::ROW_PANIC);
     s.settle();
     play_until(&mut s, "cue 2 stopped", |s| {
         s.store().state(second).state == WireCueState::Idle

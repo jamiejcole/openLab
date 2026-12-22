@@ -186,7 +186,17 @@ pub const LIST_EMPTY: &str =
     "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
 pub const CUE_GONE: &str = "a deleted cue";
 pub const BROKEN_INSIDE: &str = "A cue in this group has a problem.";
-pub const EDIT_CUES: &str = "Set";
+/// The menu of a row or tile, for the cues chosen and the one clicked.
+pub const ROW_EDIT: &str = "Edit";
+pub const ROW_PREVIEW: &str = "Preview";
+pub const ROW_LOAD: &str = "Load";
+pub const ROW_PANIC: &str = "Panic";
+pub const ROW_MOVE_PLAYHEAD: &str = "Move Playhead to This Cue";
+pub const ROW_REVEAL_FILE: &str = "Show Cue\u{2019}s File in Explorer";
+pub const ROW_OPEN_FILE: &str = "Open Cue\u{2019}s File in Its Default App";
+pub const ROW_FIND_FILE: &str = "Find Missing File\u{2026}";
+pub const ROW_USE_SECOND_COLOUR: &str = "Switch to second color once started";
+pub const ROW_SECOND_COLOUR: &str = "Second Color";
 
 /// A list row for a screen reader.
 pub fn row(title: &str, state: WireCueState, playhead: bool, held_back: bool) -> String {
@@ -244,7 +254,7 @@ pub fn continue_mode(mode: ContinueMode) -> &'static str {
 
 pub fn colour(colour: CueColor) -> &'static str {
     match colour {
-        CueColor::None => "No colour",
+        CueColor::None => "None",
         CueColor::Red => "Red",
         CueColor::Orange => "Orange",
         CueColor::Yellow => "Yellow",
@@ -264,7 +274,7 @@ pub fn colour(colour: CueColor) -> &'static str {
         CueColor::Plum => "Plum",
         CueColor::Raspberry => "Raspberry",
         CueColor::Pink => "Pink",
-        CueColor::Grey => "Grey",
+        CueColor::Grey => "Gray",
     }
 }
 
@@ -318,12 +328,9 @@ pub fn action(action: Action) -> &'static str {
         Action::ResetAll => "Reset All",
         Action::StopAll => "Stop All",
         Action::Panic => "Panic",
-        Action::StartSelected => "Start Selected",
         Action::PauseResumeSelected => "Pause or Resume Selected",
-        Action::StopSelected => "Stop Selected",
         Action::PanicSelected => "Panic Selected",
         Action::LoadSelected => "Load Selected",
-        Action::ResetSelected => "Reset Selected",
         Action::PreviewSelected => "Preview Selected",
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",

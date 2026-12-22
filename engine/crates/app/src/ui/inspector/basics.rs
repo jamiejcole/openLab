@@ -356,29 +356,38 @@ fn file_note(store: &Store, cue: &Cue) -> Option<(&'static str, String)> {
 }
 
 /// Shows the file selected in this computer's file browser, or its folder when the file is gone.
-/// Looked for on a thread of its own: a stalled disk never holds the window.
-fn reveal_file(path: String) {
+pub fn reveal_file(path: String) {
+    with_file(path, "showing it in the file browser", |file| {
+        if file.is_file() {
+            crate::ui::settings::reveal(file, false)
+        } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
+            crate::ui::settings::reveal(folder, true)
+        } else {
+            Ok(())
+        }
+    });
+}
+
+/// Opens the file in the app this computer has for it.
+pub fn open_file(path: String) {
+    with_file(path, "opening it", crate::ui::settings::open_in_its_app);
+}
+
+/// Does something with a file on a thread of its own: a stalled disk never holds the window.
+fn with_file(
+    path: String,
+    what: &'static str,
+    act: impl FnOnce(&std::path::Path) -> std::io::Result<()> + Send + 'static,
+) {
     let spawned = std::thread::Builder::new()
-        .name("reveal file".to_owned())
+        .name("cue file".to_owned())
         .spawn(move || {
-            let file = std::path::PathBuf::from(&path);
-            let shown = if file.is_file() {
-                crate::ui::settings::reveal(&file, false)
-            } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
-                crate::ui::settings::reveal(folder, true)
-            } else {
-                Ok(())
-            };
-            if let Err(error) = shown {
-                crate::applog::log(&format!(
-                    "showing {path} in the file browser failed: {error}"
-                ));
+            if let Err(error) = act(std::path::Path::new(&path)) {
+                crate::applog::log(&format!("{path}: {what} failed: {error}"));
             }
         });
     if let Err(error) = spawned {
-        crate::applog::log(&format!(
-            "showing a file in the file browser failed: {error}"
-        ));
+        crate::applog::log(&format!("a cue's file: {what} failed: {error}"));
     }
 }
 

@@ -391,6 +391,22 @@ pub(crate) fn reveal(path: &Path, folder: bool) -> std::io::Result<()> {
     command.spawn().map(drop)
 }
 
+/// Opens `file` in the app this computer has for it.
+pub(crate) fn open_in_its_app(file: &Path) -> std::io::Result<()> {
+    if !file.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = std::process::Command::new(program);
+    command.arg(file).spawn().map(drop)
+}
+
 /// A number box, its number at the right: `None` until typing ends with a number in `range`.
 fn number_box(
     ui: &mut Ui,
