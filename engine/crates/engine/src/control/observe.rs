@@ -846,7 +846,7 @@ pub(super) fn cue_label_of(cue: &Cue) -> String {
         Some(number) if name.is_empty() => format!("cue {number}"),
         Some(number) => format!("cue {number} \"{name}\""),
         None if name.is_empty() => format!(
-            "a {} cue with no number or name",
+            "{} cue with no number or name",
             cue.kind.type_name().replace('_', " ")
         ),
         None => format!("cue \"{name}\""),

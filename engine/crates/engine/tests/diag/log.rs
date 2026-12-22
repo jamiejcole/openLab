@@ -205,7 +205,7 @@ fn a_cue_with_no_name_is_logged_by_its_files_name_its_number_or_its_type() {
         [
             format!("start: cue 1 \"{file}\""),
             "start: cue 2".to_owned(),
-            "start: a memo cue with no number or name".to_owned(),
+            "start: memo cue with no number or name".to_owned(),
         ]
     );
 }

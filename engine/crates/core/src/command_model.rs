@@ -2237,7 +2237,7 @@ fn cue_label(cue: &crate::cue::Cue) -> String {
         (Some(number), true) => format!("cue {number}"),
         (None, false) => format!("cue “{name}”"),
         (None, true) => format!(
-            "a {} cue with no number or name",
+            "{} cue with no number or name",
             cue.kind.type_name().replace('_', " ")
         ),
     }
