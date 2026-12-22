@@ -21,7 +21,8 @@ use crate::mov::write as mov;
 /// and rate), a movie kind with `~still:<n>` or `~sound:<n>` after its codec to end as [`Tail`]
 /// says, each with `+<format>:<channels>:<rate>` after it for every sound track it is to have
 /// (`h264+pcm:2:48000`, `h264+aac:2:44100+pcm:6:48000`; see [`sound_sample`] for what a track
-/// carries), or `png`, `jpeg`, `tiff` (frame 0's card), `huge-png` (a black
+/// carries; `pcmb` is `pcm` carrying what a later track does, so a test tells it from another
+/// file's), or `png`, `jpeg`, `tiff` (frame 0's card), `huge-png` (a black
 /// PNG of 16384 x 8192 pixels, one bit each: small on disk, too many pixels to play), or the
 /// geometry tests' PNGs: `wide-png` (400 x 100, four bands left to right: red, green, blue,
 /// yellow), `tall-png` (100 x 400, the bands top to bottom), `alpha-png` (200 x 100, left half
@@ -48,6 +49,8 @@ pub fn parse(
 /// One sound track of a test movie.
 pub struct Sound {
     pub aac: bool,
+    /// It carries what the track after it would ([`sound_sample`]).
+    pub other: bool,
     pub channels: u32,
     pub rate: u32,
 }
@@ -60,9 +63,10 @@ pub fn sounds(specs: &[&str]) -> Result<Vec<Sound>, String> {
             let [format, channels, rate] = parts.as_slice() else {
                 return Err(format!("bad sound track {spec}"));
             };
-            let aac = match *format {
-                "aac" => true,
-                "pcm" => false,
+            let (aac, other) = match *format {
+                "aac" => (true, false),
+                "pcm" => (false, false),
+                "pcmb" => (false, true),
                 _ => return Err(format!("unknown sound format {format}")),
             };
             let channels: u32 = channels.parse().map_err(|_| "bad channel count")?;
@@ -72,6 +76,7 @@ pub fn sounds(specs: &[&str]) -> Result<Vec<Sound>, String> {
             }
             Ok(Sound {
                 aac,
+                other,
                 channels,
                 rate,
             })
@@ -98,6 +103,7 @@ pub fn sound_sample(track: usize, channel: u32, frame: u64, rate: u32) -> f32 {
 
 /// Frames `from..to` of sound track `track` as 16-bit little-endian PCM.
 pub fn pcm(s: &Sound, track: usize, from: u64, to: u64) -> Vec<u8> {
+    let track = track + usize::from(s.other);
     let mut pcm = Vec::with_capacity((to - from) as usize * s.channels as usize * 2);
     for frame in from..to {
         for channel in 0..s.channels {
