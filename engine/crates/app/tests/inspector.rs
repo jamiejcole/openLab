@@ -953,6 +953,38 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     assert_eq!(field(&s, strings::TEXT_WIDTH), "");
     undo(&mut s);
     assert_eq!(style(&s).width, Some(600.0));
+    // Wider than any picture a stage plays: said in the size's place.
+    fill(&mut s, strings::TEXT_WIDTH, "1000000");
+    assert!(s.shows(strings::PICTURE_SIZE_INVALID));
+    undo(&mut s);
+    assert!(!s.shows(strings::PICTURE_SIZE_INVALID));
+}
+
+/// A Text cue in a font this computer lacks names it beside the picture's size. The stage host,
+/// which draws it, is what says so.
+#[test]
+fn a_font_this_computer_lacks_is_named_on_the_text_tab() {
+    if common::stage_host().is_none() {
+        return common::skip("openlab-stage is not built beside the test engine");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch
+        .arguments
+        .extend(["--virtual-displays".into(), "V1:1920x1080".into()]);
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    s.request(openlab_core::protocol::Request::ListDisplays)
+        .unwrap();
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    press(&mut s, Role::Button, strings::FONT_BUTTON);
+    fill(&mut s, strings::FONT, "NoSuchFont-Bold");
+    let said = strings::font_missing("NoSuchFont-Bold");
+    s.until("the font is named", |s| s.shows(&said));
+    // Beside the size, clear of the line spacing's controls.
+    let spacing = widget(&s, Role::TextInput, strings::LINE_SPACING);
+    assert!(s.at(&said).right() < spacing.left());
 }
 
 /// The Text tab's bar as the Mac's: the stepper moves the line spacing a tenth, the background

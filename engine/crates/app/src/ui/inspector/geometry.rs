@@ -91,8 +91,8 @@ pub fn picture_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
                 .unwrap_or(style.font_size * 0.55 * longest as f64);
             let height = style.font_size * 1.2 * style.line_spacing * lines as f64;
             Some((
-                width.clamp(1.0, 16384.0) as u32,
-                height.clamp(1.0, 16384.0) as u32,
+                width.clamp(1.0, f64::from(u32::MAX)) as u32,
+                height.clamp(1.0, f64::from(u32::MAX)) as u32,
             ))
         }
         _ => None,

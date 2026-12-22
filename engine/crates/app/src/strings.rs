@@ -922,6 +922,10 @@ pub const NO_BACKGROUND: &str = "No background colour";
 pub const TEXT_WIDTH: &str = "Width:";
 pub const AUTO_WIDTH: &str = "auto";
 pub const PICTURE_SIZE_INVALID: &str = "invalid size";
+/// Beside a Text cue's size when its font is not on this computer.
+pub fn font_missing(font: &str) -> String {
+    format!("{font} is not installed; shown in another font")
+}
 pub const LINE_SPACING: &str = "Line Spacing:";
 pub const TEXT_PREVIEW: &str = "Preview:";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";

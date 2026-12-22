@@ -1013,7 +1013,10 @@ fn a_cue_on_its_way_out_shows_turning_dots() {
     s.advance(0.1);
     let before = dots(&s);
     assert_eq!(before.len(), 12);
-    s.advance(0.2);
+    // They turn on the app's clock.
+    let now = s.h.ctx.input(|i| i.time);
+    s.h.input_mut().time = Some(now + 0.2);
+    s.frame();
     assert_ne!(dots(&s), before, "they turn");
     s.advance(10.0);
     assert_eq!(dots(&s).len(), 0, "stopped");
