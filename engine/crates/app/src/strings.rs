@@ -547,7 +547,7 @@ pub const CHOOSE: &str = "Choose\u{2026}";
 pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
 pub const OUTPUT_PATCH: &str = "Output patch";
-pub const PATCH_GONE: &str = "(deleted)";
+pub const PATCH_GONE: &str = "Deleted patch";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
@@ -628,7 +628,8 @@ pub const MIC_FROM: &str = "from input";
 pub const MIC_NEW_PATCH: &str = "New Input Patch On";
 pub const MIC_SETTINGS: &str = "Audio Inputs Settings\u{2026}";
 pub const MIC_PATCH_GONE: &str = "Deleted patch";
-pub const MIC_PATCH_NONE: &str = "None";
+/// No patch, in the I/O tab's patch menus.
+pub const IO_PATCH_NONE: &str = "None";
 
 /// After the first input: how many inputs the patch's device has.
 pub fn mic_inputs(n: u16) -> String {
@@ -859,7 +860,7 @@ pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
 pub const BUILT_IN_FADES: &str = "Built-in fades";
 pub const FADE_SHAPE: &str = "Fade shape";
-pub const FADES_TO_TRIMS: &str = "Keep Fades at Start and End";
+pub const FADES_TO_TRIMS: &str = "Keep Fades to Start and End";
 pub const STOP_PREVIEW: &str = "Stop preview";
 pub const RESET_PREVIEW: &str = "Stop the preview and go back to the start";
 pub const NEW_SLICES: &str = "New Slices";
@@ -1902,8 +1903,8 @@ pub const LOG_OSC_OUT_TIP: &str = "List the records of OSC messages sent by Netw
 pub const LOG_MIDI_IN_TIP: &str = "List the records of MIDI messages received";
 pub const LOG_MIDI_OUT_TIP: &str = "List the records of MIDI messages sent by MIDI cues";
 pub const LOG_SEARCH: &str = "Search";
-pub const LOG_CLEAR: &str = "Empty Log";
 pub const SEARCH_CLEAR: &str = "Clear the search";
+pub const LOG_CLEAR: &str = "Empty Log";
 pub const LOG_SHOW: &str = "Show";
 pub const LOG_REFRESH: &str = "Refresh";
 pub const LOG_LEVELS: [&str; 4] = [

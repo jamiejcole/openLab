@@ -360,8 +360,20 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
     }
     s.drop_files(&files);
     s.until("their lengths", |s| s.store().durations.len() == 2);
+    // A cue with no name of its own has its file's in the box; left as it is, it stays unnamed.
+    let name = strings::field(openlab_app::cues::Field::Name);
+    select(&mut s, &[0]);
+    assert_eq!(field(&s, name), "one.wav");
+    let at = widget(&s, Role::TextInput, name).center();
+    s.click_at(at, PLAIN);
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(cue(&s).name, "");
     select(&mut s, &[0, 1]);
     assert_eq!(s.selected().len(), 2);
+    let at = widget(&s, Role::TextInput, name).expand(6.0);
+    let mut words = s.drawn_words().into_iter();
+    assert!(words.any(|(w, p, _)| w == strings::MIXED && at.contains(p)));
     assert_eq!(
         field(&s, strings::field(openlab_app::cues::Field::Number)),
         ""
@@ -373,6 +385,13 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
             "{name}"
         );
     }
+    // The I/O tab keeps its two in their place, off.
+    press(&mut s, Role::Tab, "I/O");
+    for name in [strings::CLEAR_TARGET, strings::REVEAL_FILE] {
+        let node = s.h.get_by_role_and_label(Role::Button, name);
+        assert!(node.accesskit_node().is_disabled(), "{name}");
+    }
+    press(&mut s, Role::Tab, "Basics");
     // One cue again has its number and its buttons.
     select(&mut s, &[0]);
     assert_ne!(
@@ -1733,6 +1752,24 @@ fn a_time_of_day_is_read_from_the_right_and_does_not_switch_its_trigger_on() {
     assert!(cue(&s).triggers.wall_clock.enabled);
 }
 
+/// Several Fades, each with its own target's values, have only the tabs every cue has, as the
+/// macOS app's.
+#[test]
+fn several_fades_show_the_tabs_every_cue_has() {
+    let mut s = Screen::workspace();
+    for _ in 0..2 {
+        press(&mut s, Role::Button, "Fade");
+    }
+    let own = |s: &Screen| {
+        let shown = |name| s.h.query_by_role_and_label(Role::Tab, name).is_some();
+        ["Triggers", "Curve", "Levels", "Geometry", "Audio FX"].map(shown)
+    };
+    select(&mut s, &[0]);
+    assert_eq!(own(&s), [true; 5]);
+    select(&mut s, &[0, 1]);
+    assert_eq!(own(&s), [true, false, false, false, false]);
+}
+
 #[test]
 fn midi_cue_trigger_fires_once() {
     let mut s = Screen::workspace();
@@ -1752,24 +1789,6 @@ fn midi_cue_trigger_fires_once() {
     assert_eq!(t.channel, TriggerChannel::Any);
     assert_eq!((t.byte1, t.byte2), (ByteMatch::Is(1), ByteMatch::Is(127)));
     // Cue 1 stands by and the show is idle: the note starts cue 2 and nothing else moves.
-/// Several Fades, each with its own target's values, have only the tabs every cue has, as the
-/// macOS app's.
-#[test]
-fn several_fades_show_the_tabs_every_cue_has() {
-    let mut s = Screen::workspace();
-    for _ in 0..2 {
-        press(&mut s, Role::Button, "Fade");
-    }
-    let own = |s: &Screen| {
-        let shown = |name| s.h.query_by_role_and_label(Role::Tab, name).is_some();
-        ["Triggers", "Curve", "Levels", "Geometry", "Audio FX"].map(shown)
-    };
-    select(&mut s, &[0]);
-    assert_eq!(own(&s), [true; 5]);
-    select(&mut s, &[0, 1]);
-    assert_eq!(own(&s), [true, false, false, false, false]);
-}
-
     let at = s.row("1 \u{b7} cue 1").center();
     s.click_at(at, PLAIN);
     s.settle();
@@ -2355,6 +2374,11 @@ fn a_still_picture_has_no_rate_to_set() {
             audio_track: None,
         },
     );
+    s.settle();
+    let duration = strings::field(openlab_app::cues::Field::Duration);
+    assert_eq!(field(&s, duration), "00:00.000", "none set");
+    press(&mut s, Role::Tab, "I/O");
+    assert!(s.shows("PNG image, 4 \u{d7} 4"));
     press(&mut s, Role::Tab, "Timing & Loops");
     let rate = s.h.get_by_role_and_label(Role::TextInput, "Playback rate");
     assert!(rate.accesskit_node().is_disabled());

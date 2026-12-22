@@ -2071,6 +2071,24 @@ fn a_double_click_in_the_toolbox_adds_that_cue() {
     assert_eq!(s.row_names().len(), 1);
 }
 
+/// A type dragged in the toolbox goes where the line shows, however far down.
+#[test]
+fn a_type_dragged_down_the_toolbox_stays_where_it_is_let_go() {
+    let mut s = Screen::workspace();
+    s.key(CTRL, Key::K);
+    let row = |s: &Screen, kind: &str| *all_at(s, strings::kind(kind)).last().unwrap();
+    // Six rows down: under Fade, over Network.
+    let to = row(&s, "fade").center_bottom();
+    s.drag(row(&s, "group").center(), to);
+    s.settle();
+    let (fade, group) = (row(&s, "fade"), row(&s, "group"));
+    let network = row(&s, "network");
+    assert!(
+        fade.top() < group.top() && group.top() < network.top(),
+        "{fade:?} {group:?} {network:?}"
+    );
+}
+
 /// The sidebar's transport buttons pause, resume and panic every cue; its Cue Lists tab opens a
 /// list to show its cues, and a click on one selects it in the list.
 #[test]

@@ -18,6 +18,11 @@ use crate::strings;
 pub const WIDTH: f32 = 164.0;
 pub const ROW: f32 = 24.0;
 const BETWEEN: f32 = 1.0;
+/// The room over the first row and under the last, and at each side of a row: its cell's, and the
+/// picked row's box's.
+const PAD: f32 = 10.0;
+const SIDE: f32 = 16.0;
+const BOX_SIDE: f32 = 10.0;
 /// The picture's place and size, the room after it, and the key's room at the right.
 const ICON_X: f32 = 6.0;
 const ICON: f32 = 16.0;
@@ -58,12 +63,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut State) {
     let look = view.look;
     let width = ui.available_width();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(PAD);
     let top = ui.cursor().top();
     let mut released = None;
     for (row, kind) in kinds.iter().enumerate() {
         let (rect, response) =
             ui.allocate_exact_size(vec2(width, ROW + BETWEEN), Sense::click_and_drag());
-        let cell = Rect::from_min_size(rect.min, vec2(width, ROW));
+        let cell = Rect::from_min_size(rect.min + vec2(SIDE, 0.0), vec2(width - 2.0 * SIDE, ROW));
         let name = strings::kind(kind);
         response.widget_info(|| {
             WidgetInfo::selected(Role::Button, true, state.picked == Some(row), name)
@@ -72,7 +79,8 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
         // The keys stay with the cue list, so a picked row is drawn as a list without focus.
         let picked = state.picked == Some(row);
         if picked {
-            painter.rect_filled(cell, 0.0, look.selection_behind);
+            let picked = cell.expand2(vec2(SIDE - BOX_SIDE, 0.0));
+            painter.rect_filled(picked, 5.0, look.selection_behind);
         }
         let icon = Rect::from_min_size(
             pos2(cell.left() + ICON_X, cell.center().y - ICON / 2.0),
@@ -122,6 +130,7 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
         };
         let _ = response.on_hover_text(tip);
     }
+    ui.add_space(PAD);
     // While a row is dragged, a line shows where it goes; on release it moves there.
     let pointer = ui.ctx().pointer_interact_pos();
     let target = pointer.map(|p| drop_row(p.y - top, kinds.len()));

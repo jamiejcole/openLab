@@ -671,12 +671,12 @@ pub fn held_back(store: &Store, cue: &Cue) -> bool {
 pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     Some(match state {
         WireCueState::Idle => return None,
-        WireCueState::Loaded => (Icon::Loaded, look.yellow),
+        WireCueState::Loaded => (Icon::Loaded, look.caution),
         WireCueState::PreWaiting
         | WireCueState::Running
         | WireCueState::PostWaiting
         | WireCueState::Fading => (Icon::Running, look.green),
-        WireCueState::Paused => (Icon::Paused, look.yellow),
+        WireCueState::Paused => (Icon::Paused, look.caution),
         WireCueState::Stopping => (Icon::Stopping, look.text),
         WireCueState::Broken => (Icon::Broken, look.red),
     })
@@ -896,7 +896,7 @@ fn draw_row(
     } else {
         cue.color
     };
-    if let Some(tint) = theme::cue_colour(colour) {
+    if let Some(tint) = theme::cue_colour(colour, &look) {
         painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.22));
     }
     let on_accent = selected && parts.emphasised;

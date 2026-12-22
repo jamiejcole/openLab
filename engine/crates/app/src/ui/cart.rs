@@ -239,7 +239,7 @@ fn draw_tile(
     } else {
         cue.color
     };
-    if let Some(tint) = theme::cue_colour(colour) {
+    if let Some(tint) = theme::cue_colour(colour, &look) {
         painter.rect_filled(body, 5.0, faded(tint, if selected { 0.6 } else { 0.45 }));
     }
     let (time, part) = duration_shown(view, &cue);

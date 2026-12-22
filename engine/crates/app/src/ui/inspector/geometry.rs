@@ -216,7 +216,8 @@ pub fn columns(ui: &mut Ui, middle: f32, add: impl FnOnce(&mut Ui, Rect)) -> Rec
                     board.y_range(),
                 );
                 ui.painter().rect_filled(rule, 0, look.line);
-                add(ui, board);
+                // In a part of its own: below the board nothing is left over to scroll to.
+                ui.scope_builder(egui::UiBuilder::new().max_rect(board), |ui| add(ui, board));
             });
     });
     let edge = Rect::from_x_y_ranges(fields.right()..=fields.right() + 1.0, whole.y_range());

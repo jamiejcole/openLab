@@ -485,7 +485,7 @@ fn colour(ui: &mut Ui, now: CueColor) -> Option<CueColor> {
     let look = theme::Look::from(&*ui);
     let centre = pos2(response.rect.left() + 10.0, response.rect.center().y);
     let line = eframe::egui::Stroke::new(1.0, look.label_dim);
-    match theme::cue_colour(now) {
+    match theme::cue_colour(now, &look) {
         Some(fill) => ui.painter().circle(centre, 5.5, fill, line),
         None => ui.painter().circle_stroke(centre, 5.5, line),
     };

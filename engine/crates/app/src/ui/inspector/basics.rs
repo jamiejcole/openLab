@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Align, Layout, Sense, Stroke, TextEdit, Ui, vec2};
 use openlab_core::protocol::WireProblem;
+use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueKind, CueProperty, PatchId, TargetType, TextRun,
 };
@@ -84,14 +85,24 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
 }
 
 /// A field's text in the Basics tab: a cue with no duration of its own reads zero there, as the
-/// macOS app's field does; an Audio or a Video cue whose file is not read yet reads nothing.
+/// macOS app's field does, a still too; an Audio or a Video cue whose file is not read yet reads
+/// nothing. A name is the one the cue goes by, though a Timecode cue's own label is only a hint.
 fn shown(store: &Store, field: Field, cue: &Cue) -> String {
     let text = field.text(store, cue);
-    let media = matches!(cue.kind, CueKind::Audio { .. } | CueKind::Video { .. });
-    if field == Field::Duration && text.is_empty() && !media {
-        times::precise(0.0)
-    } else {
-        text
+    match field {
+        Field::Duration if text.is_empty() => {
+            let read = match cue.kind {
+                CueKind::Audio { .. } => false,
+                CueKind::Video { .. } => matches!(
+                    (store.durations.get(&cue.id)).and_then(|m| m.picture.as_ref()),
+                    Some(ProbeReport::Still { .. })
+                ),
+                _ => true,
+            };
+            if read { times::precise(0.0) } else { text }
+        }
+        Field::Name if matches!(cue.kind, CueKind::Timecode { .. }) => cue.name.clone(),
+        _ => text,
     }
 }
 
@@ -152,8 +163,8 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
             view,
             chosen,
             strings::NAME,
-            |cue| cue.name.clone(),
-            name_command,
+            |cue| shown(store, Field::Name, cue),
+            |store, cue, text| Field::Name.command(store, cue, text),
             Entry::new(ui.available_width()).hint(&hint),
         );
     });
@@ -216,18 +227,6 @@ fn problems(
         .iter()
         .map(|p| strings::problem(p, kind, &label))
         .collect()
-}
-
-/// An emptied name follows the file or the target again.
-fn name_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
-    Ok((text != cue.name).then(|| {
-        cues::set(
-            cue.id,
-            CueProperty::Name {
-                value: text.to_owned(),
-            },
-        )
-    }))
 }
 
 /// The chosen cues' notes in a field of the size given; the window's top has one too.
@@ -424,9 +423,10 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     } else {
         file_note(store, chosen.first())
     };
-    // The buttons keep their room; the path takes the rest. Several cues' files show in one plain
-    // box, without the buttons, as the macOS app's.
-    let several = chosen.many();
+    // The buttons keep their room; the path takes the rest. Several cues' files show in the Basics
+    // tab in one plain box, without the buttons, and in the I/O tab with the buttons off, as the
+    // macOS app's.
+    let several = chosen.many() && choose_button;
     let buttons = if several {
         0.0
     } else {
@@ -436,7 +436,7 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         ctl::text_width(ui, words, Size::Small).ceil() + 4.0 + 6.0
     });
     let width = (ui.available_width() - buttons - note_width - 6.0).max(40.0);
-    if several && choose_button {
+    if several {
         // The rest of the row, as the Mac's one field for them: what they share, or that they differ.
         let whole = match path.as_str() {
             "" => String::new(),
@@ -492,18 +492,15 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         return;
     }
     ui.spacing_mut().item_spacing.x = 4.0;
+    let single = !path.is_empty() && !chosen.many();
     let clear = ui
-        .add_enabled_ui(!path.is_empty() && !mixed, |ui| {
-            glyph(ui, "field-clear", strings::CLEAR_TARGET)
-        })
+        .add_enabled_ui(single, |ui| glyph(ui, "field-clear", strings::CLEAR_TARGET))
         .inner;
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Media { value: None });
     }
     let reveal = ui
-        .add_enabled_ui(!path.is_empty() && !mixed, |ui| {
-            glyph(ui, "field-reveal", strings::REVEAL_FILE)
-        })
+        .add_enabled_ui(single, |ui| glyph(ui, "field-reveal", strings::REVEAL_FILE))
         .inner;
     if reveal.clicked() {
         reveal_file(whole_path(store, &path));
@@ -855,7 +852,7 @@ fn colour(
 /// A colour's swatch: a circle with a thin secondary edge, filled with the colour if any.
 fn swatch(ui: &Ui, rect: egui::Rect, colour: CueColor, look: &theme::Look) {
     let r = rect.width() / 2.0 - 0.75;
-    if let Some(fill) = theme::cue_colour(colour) {
+    if let Some(fill) = theme::cue_colour(colour, look) {
         ui.painter().circle_filled(rect.center(), r, fill);
     }
     ui.painter()

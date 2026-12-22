@@ -277,17 +277,22 @@ fn notes(
         }
         _ => {
             let text = cue.map_or("", |c| c.notes.as_str());
-            egui::ScrollArea::vertical()
-                .id_salt("show-notes")
-                .max_height(inner.height())
-                .auto_shrink([false, false])
-                .show(&mut child, |ui| {
-                    if text.is_empty() {
-                        ui.label(RichText::new(strings::NOTES).color(look.faint));
-                    } else {
-                        ui.label(RichText::new(text).color(look.text));
-                    }
-                });
+            // Where the field has them, and the hint in the field's own ink.
+            let at = inner.with_min_x(inner.left() + child.spacing().button_padding.x);
+            let hint = child.visuals().weak_text_color();
+            child.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("show-notes")
+                    .max_height(at.height())
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if text.is_empty() {
+                            ui.label(RichText::new(strings::NOTES).color(hint));
+                        } else {
+                            ui.label(RichText::new(text).color(look.text));
+                        }
+                    });
+            });
         }
     }
 }

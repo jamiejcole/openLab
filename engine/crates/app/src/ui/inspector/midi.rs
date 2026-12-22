@@ -17,7 +17,7 @@ use crate::cues::{self, Field};
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi as shared;
 use crate::ui::settings::Page;
-use crate::ui::theme::Look;
+use crate::ui::theme::{self, Look};
 use crate::ui::window::{Do, View};
 use crate::{strings, ui::cue_list};
 
@@ -543,7 +543,7 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         },
         |text| {
             TextEdit::multiline(text)
-                .font(egui::FontId::monospace(Size::Small.font()))
+                .font(theme::fixed(Size::Small.font()))
                 .hint_text(strings::MIDI_SYSEX_HINT)
                 .desired_width(size.x)
                 .min_size(size)

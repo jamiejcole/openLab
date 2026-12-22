@@ -67,6 +67,30 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD.into()))
 }
 
+/// The family whose letters are all as wide as each other, as AppKit's
+/// `.monospacedSystemFont` (SysEx bytes, whose hex pairs then stand in line). egui's own
+/// monospace family is the text one here: numbers alone line up in it, as on the Mac.
+pub const FIXED: &str = "fixed";
+
+/// Text in [`FIXED`].
+pub fn fixed(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FIXED.into()))
+}
+
+/// The system's fixed-width fonts, the first there is.
+fn fixed_files() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let windows =
+            std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
+        ["CascadiaMono.ttf", "consola.ttf"]
+            .iter()
+            .map(|name| windows.join("Fonts").join(name))
+            .collect()
+    } else {
+        vec![PathBuf::from("/System/Library/Fonts/SFNSMono.ttf")]
+    }
+}
+
 /// The files of the heavier weights on Windows: Segoe UI Semibold and Bold. On macOS the
 /// system font is one variable file, whose weight is set instead.
 fn weight_files() -> [(&'static str, PathBuf); 2] {
@@ -157,6 +181,21 @@ pub fn install(ctx: &egui::Context) -> bool {
         list.extend(names.iter().cloned());
         fonts.families.insert(FontFamily::Name(family.into()), list);
     }
+    let mut fixed = Vec::new();
+    let found = fixed_files().into_iter().find_map(|file| {
+        let bytes = std::fs::read(&file).ok().filter(|b| is_font(b))?;
+        Some((file.to_string_lossy().into_owned(), bytes))
+    });
+    if let Some((face, bytes)) = found {
+        fonts
+            .font_data
+            .insert(face.clone(), Arc::new(FontData::from_owned(bytes)));
+        fixed.push(face);
+    } else {
+        crate::applog::log("font: no fixed-width face; SysEx is drawn in the text font");
+    }
+    fixed.extend(names.iter().cloned());
+    fonts.families.insert(FontFamily::Name(FIXED.into()), fixed);
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.insert(family, names.clone());
     }
@@ -385,31 +424,33 @@ pub fn mix(a: Color32, b: Color32, part: f32) -> Color32 {
     a.lerp_to_gamma(b, part)
 }
 
-/// A cue colour as it is shown; `None` for no colour.
-pub fn cue_colour(colour: CueColor) -> Option<Color32> {
+/// A cue colour's tint, as the macOS app's (CueRowStyle.swift): the system's own colours where
+/// there is one, so they follow dark and light, and fixed ones for the rest.
+pub fn cue_colour(colour: CueColor, look: &Look) -> Option<Color32> {
     let rgb = Color32::from_rgb;
+    let system = |dark: Color32, light: Color32| if look.dark { dark } else { light };
     Some(match colour {
         CueColor::None => return None,
-        CueColor::Red => rgb(226, 62, 56),
-        CueColor::Orange => rgb(240, 140, 38),
-        CueColor::Yellow => rgb(232, 200, 44),
-        CueColor::Green => rgb(66, 178, 84),
+        CueColor::Red => look.red,
+        CueColor::Orange => look.orange,
+        CueColor::Yellow => look.yellow,
+        CueColor::Green => look.green,
         CueColor::Cyan => rgb(51, 199, 219),
-        CueColor::Blue => rgb(58, 122, 232),
-        CueColor::Purple => rgb(146, 84, 210),
+        CueColor::Blue => system(rgb(0, 145, 255), rgb(0, 136, 255)),
+        CueColor::Purple => system(rgb(219, 52, 242), rgb(203, 48, 224)),
         CueColor::Magenta => rgb(224, 51, 209),
         CueColor::DarkRed => rgb(158, 26, 31),
-        CueColor::Apricot => rgb(246, 184, 132),
-        CueColor::Olive => rgb(134, 138, 44),
-        CueColor::DarkGreen => rgb(26, 102, 52),
-        CueColor::LightBlue => rgb(138, 190, 244),
-        CueColor::Navy => rgb(30, 54, 128),
-        CueColor::Indigo => rgb(82, 72, 184),
-        CueColor::Lilac => rgb(190, 164, 232),
-        CueColor::Plum => rgb(112, 42, 108),
-        CueColor::Raspberry => rgb(194, 34, 96),
-        CueColor::Pink => rgb(246, 148, 186),
-        CueColor::Grey => rgb(142, 146, 152),
+        CueColor::Apricot => rgb(250, 176, 120),
+        CueColor::Olive => rgb(140, 143, 31),
+        CueColor::DarkGreen => rgb(26, 115, 46),
+        CueColor::LightBlue => rgb(140, 199, 255),
+        CueColor::Navy => rgb(51, 69, 168),
+        CueColor::Indigo => rgb(92, 51, 184),
+        CueColor::Lilac => rgb(199, 163, 235),
+        CueColor::Plum => rgb(143, 66, 128),
+        CueColor::Raspberry => rgb(219, 31, 102),
+        CueColor::Pink => rgb(255, 153, 194),
+        CueColor::Grey => rgb(143, 143, 148),
     })
 }
 
@@ -443,6 +484,26 @@ mod tests {
         assert!(
             widths[1] > widths[0] && widths[2] > widths[1],
             "semibold and bold are drawn heavier: {widths:?}"
+        );
+    }
+
+    /// In the fixed-width family a space and an `i` are as wide as a `W`.
+    #[test]
+    fn the_fixed_family_gives_every_letter_one_width() {
+        let ctx = egui::Context::default();
+        assert!(install(&ctx), "no system font could be read");
+        let mut widths = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for text in ["i i", "WWW", "43 "] {
+                let ink = Color32::WHITE;
+                let galley = (ui.painter()).layout_no_wrap(text.to_owned(), fixed(11.0), ink);
+                widths.push(galley.size().x);
+            }
+        });
+        out.textures_delta.clear();
+        assert!(
+            widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.1),
+            "{widths:?}"
         );
     }
 

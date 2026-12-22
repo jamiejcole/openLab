@@ -75,13 +75,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, active: &[CueId]) {
             }
         });
     if active.is_empty() {
-        let note = Rect::from_center_size(area.center(), vec2(area.width() - 24.0, 60.0));
-        ui.put(
-            note,
+        // Not `Ui::put`: its layout justifies, which spreads a wrapped line's letters.
+        let note = Rect::from_center_size(area.center(), vec2(area.width() - 24.0, 32.0));
+        let layout = egui::Layout::top_down(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(note).layout(layout));
+        child.add(
             Label::new(
                 RichText::new(strings::NO_ACTIVE_CUES)
                     .size(13.0)
-                    .color(look.dim),
+                    .color(look.label_dim),
             )
             .wrap()
             .halign(egui::Align::Center),
@@ -108,7 +110,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     } else {
         cue.color
     };
-    if let Some(tint) = theme::cue_colour(colour) {
+    if let Some(tint) = theme::cue_colour(colour, &look) {
         painter.rect_filled(
             Rect::from_min_size(rect.min, vec2(STRIPE, rect.height())),
             0.0,
