@@ -2035,6 +2035,32 @@ extension VideoSettingsTests {
         XCTAssertEqual(editor.regions.map(\.id), [regionC], "region B went, C stayed")
     }
 
+    /// More regions than the table shows: a press on a region's remove button reaches the button, not the scroll
+    /// bar, and the Grid title moves in with its boxes.
+    func testTheRemoveButtonsOfManyRegionsStandClearOfTheScrollBar() async throws {
+        let (_, sc) = try await openTwoStages()
+        let editor = sc.openStageEditor(ModelID(stageA))
+        await editorSettled(sc, editor) { editor.regionRemoveButtons.count == 3 }
+        func titleOffBoxes() throws -> CGFloat {
+            editor.window?.layoutIfNeeded()
+            let rows = try XCTUnwrap(editor.listScroll.superview as? NSStackView).arrangedSubviews
+            let title = try XCTUnwrap(rows.first as? NSStackView).arrangedSubviews[3]
+            let box = try XCTUnwrap(editor.gridChecks.first)
+            return title.convert(title.bounds, to: nil).midX - box.convert(box.bounds, to: nil).midX
+        }
+        let before = try titleOffBoxes()
+        for n in 4...6 {
+            editor.newRegionPopup.selectItem(at: editor.newRegionPopup.numberOfItems - 1)
+            editor.newRegionPopup.sendAction(editor.newRegionPopup.action, to: editor.newRegionPopup.target)
+            await editorSettled(sc, editor) { editor.regionRemoveButtons.count == n }
+        }
+        XCTAssertEqual(try titleOffBoxes(), before, accuracy: 0.5)
+        let bar = try XCTUnwrap(editor.listScroll.verticalScroller)
+        for button in editor.regionRemoveButtons {
+            XCTAssertLessThanOrEqual(editor.listScroll.convert(button.bounds, from: button).maxX, bar.frame.minX)
+        }
+    }
+
     /// The GD11 workspace: Stage 1 (G4) with regions A on Output 1 (V1), B on Output 2 (V2) and C on
     /// none; Stage 2 with one region on Output 3 (no display), used by no other stage.
     private func openTwoStages() async throws -> (Rig, WorkspaceSettingsWindowController) {
@@ -3936,6 +3962,32 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { editor.window?.isVisible == true }
         let rows = editor.regionRows.count
         XCTAssertEqual(editor.drawing, rows == 0)
+    }
+
+    /// The region table and the region box beside it fill the window's width, with regions and with none.
+    func testTheRegionTableKeepsItsWidthWithNoRegions() async throws {
+        let (rig, sc) = try await openRouted(
+            routes: [(route1, "Output 1", 1920, 1080)], width: 1920, regions: [(regionA, route1, 0, 960)])
+        let editor = sc.openStageEditor(ModelID(stageA))
+        await editorSettled(sc, editor) { editor.regionRows.count == 1 }
+        let window = try XCTUnwrap(editor.window)
+        let content = try XCTUnwrap(window.contentView)
+        func table() throws -> NSRect {
+            window.layoutIfNeeded()
+            let scroll = try XCTUnwrap(editor.regionList.enclosingScrollView)
+            return scroll.convert(scroll.bounds, to: content)
+        }
+        for width in [window.contentMinSize.width, 1300] {
+            window.setContentSize(NSSize(width: width, height: 900))
+            let with = try table()
+            let filled = content.bounds.width - 32 - 12 - StageEditorWindowController.regionBoxWidth
+            XCTAssertEqual(with.width, filled, accuracy: 1, "one region, \(width) pt wide")
+            _ = await rig.store.send(command: .removeRegion(stage: ModelID(stageA), ModelID(regionA)))
+            await editorSettled(sc, editor) { editor.regionRows.isEmpty }
+            XCTAssertEqual(try table(), with, "no region, \(width) pt wide")
+            _ = await rig.store.undo()
+            await editorSettled(sc, editor) { editor.regionRows.count == 1 }
+        }
     }
 
     /// Resize with an anchor: regions kept at their size show the 3 x 3 picker (not for Scale),

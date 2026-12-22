@@ -53,6 +53,8 @@ extension WorkspaceSettingsWindowController {
 
         oscGrid.rowSpacing = 8
         oscGrid.columnSpacing = 8
+        // A code's field is taller than the boxes beside it.
+        oscGrid.yPlacement = .center
         for grid in [oscGrid, header] {
             grid.column(at: 0).width = 130
             for c in 1...4 {

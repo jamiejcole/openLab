@@ -77,6 +77,7 @@ final class MidiTriggerRow: NSObject, NSTextFieldDelegate {
         func stacked(_ field: NSTextField, _ name: NSTextField) -> NSStackView {
             let s = NSStackView(views: [field, name])
             s.orientation = .vertical
+            s.distribution = .fill
             s.spacing = 1
             return s
         }
@@ -271,6 +272,7 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
         name.alignment = .center
         let s = NSStackView(views: [field, name])
         s.orientation = .vertical
+        s.distribution = .fill
         s.spacing = 1
         return s
     }
@@ -348,6 +350,7 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
         fadeLine = fade
         voiceView.setViews([commandLine, fade], in: .leading)
         voiceView.orientation = .vertical
+        voiceView.distribution = .fill
         voiceView.alignment = .leading
         voiceView.spacing = 12
 
@@ -410,11 +413,13 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
         sysexNote.textColor = .secondaryLabelColor
         sysexView.setViews([sysexField, sysexNote], in: .leading)
         sysexView.orientation = .vertical
+        sysexView.distribution = .fill
         sysexView.alignment = .leading
         sysexView.spacing = 6
 
         let column = NSStackView(views: [top, problemLabel, voiceView, mscView, sysexView])
         column.orientation = .vertical
+        column.distribution = .fill
         column.alignment = .leading
         column.spacing = 10
         column.setCustomSpacing(4, after: top)

@@ -122,6 +122,31 @@ final class LauncherPreferencesTests: XCTestCase {
         XCTAssertEqual(window.contentMinSize, LauncherWindowController.leastSize)
     }
 
+    /// New and Open while they cannot be used are dimmed but can be read, in a window of either
+    /// appearance whatever the app's own: their text is dark on a light window, light on a dark one.
+    func testTheDimmedNewAndOpenCanBeReadInEitherAppearance() throws {
+        let launcher = LauncherWindowController()
+        launcher.apply(state: .failed(loc("launcher.notResponding")))
+        let content = try XCTUnwrap(launcher.window?.contentView)
+        for id in [AX.launcherNew, AX.launcherOpen] {
+            let button = try XCTUnwrap(label(id, in: content) as? NSButton)
+            XCTAssertFalse(button.isEnabled)
+            let text = button.attributedTitle
+            for (name, dark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+                let look = try XCTUnwrap(NSAppearance(named: name))
+                for at in [0, text.length - 1] {
+                    let colour = try XCTUnwrap(
+                        text.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor)
+                    var white: CGFloat = dark ? 0 : 1
+                    look.performAsCurrentDrawingAppearance {
+                        white = colour.usingColorSpace(.genericGray)?.whiteComponent ?? white
+                    }
+                    XCTAssertEqual(white > 0.5, dark, "\(id) in \(name.rawValue): white \(white)")
+                }
+            }
+        }
+    }
+
     /// Every visible control's frame lies inside `root`: nothing is clipped at the window's edge.
     private func assertInside(_ root: NSView, name: String) throws {
         func walk(_ v: NSView) {

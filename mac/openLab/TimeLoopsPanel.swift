@@ -276,6 +276,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     let loopMark = NSTextField(labelWithString: SlicePlay.endlessMark)
     private var playRow = NSStackView()
     private var loopRow = NSStackView()
+    /// The column beside the timeline: the trims, the play count and a Video cue's keep-last-frame box.
+    private let left = NSStackView()
     /// The count each cue last played a fixed number of times, which its greyed field keeps while
     /// the infinite choice is on (the show stores one number: 0 is infinite).
     var keptCounts: [ModelID: Int] = [:]
@@ -297,7 +299,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     /// the pitch is kept at it; beside the built-in fades, as QLab's row has them.
     let rateField = GeometryField()
     let pitchCheck = NSButton(checkboxWithTitle: loc("timeLoops.preservePitch"), target: nil, action: nil)
-    private let rateLabel = NSTextField(labelWithString: loc("timeLoops.rate"))
+    let rateLabel = NSTextField(labelWithString: loc("timeLoops.rate"))
     /// The drag on the rate field under way, whose edits share an undo step.
     private(set) var rateGesture: Int?
     /// A still's fade lengths, typed (it has no timeline to drag them on); shown only for a still.
@@ -544,13 +546,12 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             b.controlSize = .small
             b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        let left = NSStackView(views: [
+        for v in [
             row(loc("timeLoops.start"), startField), row(loc("timeLoops.end"), endField), playRow, loopRow,
             holdCheck, slicesNote,
-        ])
+        ] { left.addArrangedSubview(v) }
         left.orientation = .vertical
         left.alignment = .leading
-        left.spacing = 8
         left.widthAnchor.constraint(equalToConstant: Self.leftWidth).isActive = true
         // The column holds its rows at the top and takes the height the timeline has, so the slice buttons
         // under it stay level with the timeline's own buttons.
@@ -617,12 +618,12 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             view.addArrangedSubview(v)
             v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
         }
-        // The timeline takes the height the two rows under it leave, whatever they need.
-        top.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        buttons.setContentHuggingPriority(.required, for: .vertical)
-        fades.setContentHuggingPriority(.required, for: .vertical)
-        buttons.setContentCompressionResistancePriority(.required, for: .vertical)
-        fades.setContentCompressionResistancePriority(.required, for: .vertical)
+        // The timeline takes the height the two rows under it leave, whatever they need. A stack view has no
+        // size of its own: its hugging priority, not its content's, says which of the three gives way.
+        // With all three alike any of them could take the height, and the timeline ran up over the tabs.
+        // Below required: a row's own centring comes first.
+        top.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        for v in [buttons, fades] { v.setHuggingPriority(.defaultHigh, for: .vertical) }
     }
 
     /// The left column's width: the fields and radios above, the slice buttons below.
@@ -686,6 +687,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         silent = media == .still || media == .movie(track: nil)
         still = media == .still
         holdCheck.isHidden = media == .sound
+        left.spacing = holdCheck.isHidden ? 8 : 4  // the box's row fits the least window's inspector
         // Only an Audio cue's built-in fades have a shape of their own (and its lock).
         shapesOffered = media == .sound
         waveform.fadePointsEditable = shapesOffered

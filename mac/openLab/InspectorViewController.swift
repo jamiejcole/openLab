@@ -244,7 +244,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let messageLabel = NSTextField(labelWithString: "")
     /// The same for a Fade, on its Levels tab where its levels are set.
     let fadePreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
-    /// The same switch at the foot of a Fade's Audio FX tab.
+    /// The same switch at the foot of a Fade's Curve tab's column.
+    let fadeCurvePreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
+    /// And at the foot of its Audio FX tab's.
     let fadeFxPreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// Choose... next to an Audio cue's file: opens the file chooser (set by the window controller).
     let chooseButton = NSButton(title: loc("inspector.target.choose"), target: nil, action: nil)
@@ -487,6 +489,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             label.textColor = .secondaryLabelColor
             let s = NSStackView(views: [label, control])
             s.orientation = .vertical
+            s.distribution = .fill
             s.alignment = .leading
             s.spacing = 2
             return s
@@ -494,6 +497,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         func column(_ views: [NSView], width: CGFloat? = nil) -> NSStackView {
             let s = NSStackView(views: views)
             s.orientation = .vertical
+            s.distribution = .fill
             s.alignment = .leading
             s.spacing = 8
             if let width { s.widthAnchor.constraint(equalToConstant: width).isActive = true }
@@ -631,6 +635,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         right.addArrangedSubview(Self.columnFiller())
         let foot = NSStackView(views: [autoLoadCheck, armedCheck, skipCheck])
         foot.orientation = .vertical
+        foot.distribution = .fill
         foot.alignment = .leading
         foot.spacing = 4
         right.addArrangedSubview(foot)
@@ -650,7 +655,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         columns.spacing = 8
-        columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
 
         let item = NSTabViewItem(identifier: "basics")
         item.label = loc("inspector.tab.basics")
@@ -887,6 +891,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         wireTimecodeTrigger()
         let left = NSStackView(views: [hotkeyRow.view, midiRow.view, clockRow.view, timecodeRow.view])
         left.orientation = .vertical
+        left.distribution = .fill
         left.alignment = .leading
         left.spacing = 10
         let (right, rightRows) = othersColumn()
@@ -898,7 +903,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         columns.alignment = .height
         columns.spacing = 12
         Self.clipsAtTheBottom(columns)
-        columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         let item = NSTabViewItem(identifier: "triggers")
         item.label = loc("inspector.tab.triggers")
         item.view = columns
@@ -919,11 +923,27 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         return item
     }
 
-    /// A tab's columns in a short inspector: they keep their tops and are cut at the bottom. Left to
-    /// insist on their whole height, a column taller than the tab was laid out from the bottom up
-    /// instead, its first fields pushed up over the tabs.
+    static let pageInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+
+    /// A tab's columns, side by side, in a short inspector: they keep their tops and are cut at the bottom.
+    /// Left to insist on their whole height, a column taller than the tab was laid out from the bottom up
+    /// instead, its first fields pushed up over the tabs. A stack view that may clip holds its columns' tops
+    /// no harder than it holds their bottoms, so which of the two gave way was left to chance: each top is
+    /// pinned here.
     static func clipsAtTheBottom(_ columns: NSStackView) {
+        columns.edgeInsets = pageInsets
         columns.setClippingResistancePriority(.defaultLow, for: .vertical)
+        for column in columns.arrangedSubviews {
+            column.topAnchor.constraint(equalTo: columns.topAnchor, constant: pageInsets.top).isActive = true
+        }
+    }
+
+    /// A tab that is one column: its rows stand together at the top and the height left over is under them.
+    static func fillsThePage(_ column: NSStackView) {
+        column.edgeInsets = pageInsets
+        column.distribution = .fill
+        column.addArrangedSubview(columnFiller())
+        column.setClippingResistancePriority(.defaultLow, for: .vertical)
     }
 
     /// The target's field or path keeps 90 pt where there is room, but gives that up (down to 40 pt)
@@ -969,6 +989,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         intro.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         let radios = NSStackView(views: groupModeRadios)
         radios.orientation = .vertical
+        radios.distribution = .fill
         radios.alignment = .leading
         radios.spacing = 6
         groupModeTitle.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
@@ -979,6 +1000,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Loop and shuffle are the playlist's own options: drawn only while the mode is a playlist.
         let about = NSStackView(views: [groupModeTitle, groupModeAbout, groupLoopCheck, groupShuffleCheck])
         about.orientation = .vertical
+        about.distribution = .fill
         about.alignment = .leading
         about.spacing = 6
         let choices = NSStackView(views: [radios, about])
@@ -986,7 +1008,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         choices.alignment = .top
         choices.spacing = 24
         let columns = column([intro, choices], nil)
-        columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(columns)
         let item = NSTabViewItem(identifier: "mode")
         item.label = loc("inspector.tab.mode")
         item.view = columns
@@ -998,7 +1020,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         row: (String, NSView) -> NSView, column: ([NSView], CGFloat?) -> NSStackView
     ) -> NSTabViewItem {
         let content = column([row(loc("inspector.loadTime"), loadTimeField)], nil)
-        content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(content)
         let item = NSTabViewItem(identifier: "loadTime")
         item.label = loc("inspector.tab.loadTime")
         item.view = content
@@ -1019,7 +1041,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let line = NSStackView(views: [newTargetField, about])
         line.spacing = 12
         let content = column([row(loc("inspector.newTarget"), line)], nil)
-        content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(content)
         let item = NSTabViewItem(identifier: "newTarget")
         item.label = loc("inspector.tab.newTarget")
         item.view = content
@@ -1210,6 +1232,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     func setPoppedOut(_ on: Bool) {
         isPoppedOut = on
+        fadeGeometry.isPoppedOut = on
         showPopButton()
     }
 
@@ -1323,7 +1346,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // A cart's cue never continues (CL-04): its mode reads "do not continue" and cannot be changed.
         continuePopup.isEnabled = !isLocked && cue.cartPosition == nil
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
-        postWaitField.isEnabled = mode != "auto_follow"
+        // Nor is a cart's cue's: nothing follows it.
+        postWaitField.isEnabled = mode != "auto_follow" && cue.cartPosition == nil
         let shownTriggers = (cueForEdit ?? cue).raw["triggers"]
         let hotkey = shownTriggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
         hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""
@@ -1366,9 +1390,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let active = cue.map { store.previewing.contains($0.id) } ?? false
         // A template is no cue to play.
         let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
-        fadePreviewButton.isEnabled = cue?.kindType == "fade" && on
-        fadeFxPreviewButton.isEnabled = cue?.kindType == "fade" && on
-        fadeGeometry.previewButton.isEnabled = cue?.kindType == "fade" && on
+        for button in fadePreviewButtons { button.isEnabled = cue?.kindType == "fade" && on }
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
     }
 
@@ -1378,10 +1400,15 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         onChooseFile?(cue.id)
     }
 
+    /// The Preview button of each of a Fade's tabs that has one.
+    private var fadePreviewButtons: [NSButton] {
+        [fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton]
+    }
+
     /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
     /// 246): off they show a red outline and a cross, on they are plain.
     func showLiveFadePreview(_ on: Bool) {
-        for button in [fadePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton] {
+        for button in fadePreviewButtons {
             button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
             button.imagePosition = on ? .noImage : .imageLeading
             button.wantsLayer = true

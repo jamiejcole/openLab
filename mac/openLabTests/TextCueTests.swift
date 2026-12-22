@@ -293,6 +293,30 @@ extension VideoCueTests {
         XCTAssertEqual(width(via: "triggers"), direct, accuracy: 1)
     }
 
+    /// The I/O tab opened for the first time in the least window: the stage menu takes the room up to Monitor, the
+    /// size and Edit, which end at the tab's right edge.
+    func testTheStageMenuFillsItsRowTheFirstTimeTheIOTabIsOpened() async throws {
+        try await openNewWorkspace()
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        _ = try await addTextCue()
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "io")
+        window.layoutIfNeeded()
+        let tab = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
+        let io = wc.inspector.videoIO
+        for (what, row) in [("first", 0), ("after Text", 1)] {
+            if row == 1 {
+                wc.inspector.tabView.selectTabViewItem(withIdentifier: "text")
+                window.layoutIfNeeded()
+                wc.inspector.tabView.selectTabViewItem(withIdentifier: "io")
+                window.layoutIfNeeded()
+            }
+            let edit = io.editStageButton.convert(io.editStageButton.bounds, to: tab)
+            XCTAssertEqual(edit.maxX, tab.bounds.maxX - 12, accuracy: 4, "\(what): Edit at the right edge")
+            XCTAssertGreaterThan(io.stagePopup.frame.width, 400, "\(what): the menu fills the row")
+        }
+    }
+
     /// The editing area stays black whatever the cue's background (that colour is behind the text only), keeps a
     /// vertical scroller, and a Text cue with no text has no name in the masthead either.
     func testTheEditingAreaStaysBlackAndAnEmptyTextCueHasNoName() async throws {

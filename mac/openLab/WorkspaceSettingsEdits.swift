@@ -15,7 +15,7 @@ final class SettingsEdits {
     /// The refusals shown until their control's next edit is taken, its field is reverted or left, or the
     /// page is: an edit of something else does not hide them. One with no field to revert (`passing`: a
     /// button's, a row's that is gone) goes at the next edit.
-    private var refused: [(key: String, text: String, serial: Int, passing: Bool)] = []
+    private var refused: [(key: String, text: String, serial: Int, passing: Bool, field: SettingsField?)] = []
     private var serial = 0
     /// Called after each answer; true when it was a refusal.
     var onAnswer: @MainActor (Bool) -> Void = { _ in }
@@ -24,7 +24,11 @@ final class SettingsEdits {
 
     /// Runs `step` (false: refused, the reason in the model's message) after the edits before it.
     /// `key` names the control it came from, which goes on showing it (`text`) until it is answered.
-    func add(_ key: String, showing text: String? = nil, _ step: @escaping @MainActor () async -> Bool) {
+    /// `field`: the one its text was typed in.
+    func add(
+        _ key: String, showing text: String? = nil, from field: SettingsField? = nil,
+        _ step: @escaping @MainActor () async -> Bool
+    ) {
         if unanswered == 0 {
             refused.removeAll(where: \.passing)
             model.message = refused.last?.text
@@ -41,7 +45,7 @@ final class SettingsEdits {
             if !taken {
                 serial += 1
                 let text = model.message ?? ""
-                refused.append((key, text, serial, !isField || text == loc("settings.rowGone")))
+                refused.append((key, text, serial, !isField || text == loc("settings.rowGone"), field))
             }
             if let newest = refused.last {
                 model.message = newest.text
@@ -74,6 +78,14 @@ final class SettingsEdits {
         guard refused.contains(where: { $0.key == key }) else { return }
         refused.removeAll { $0.key == key }
         model.message = refused.last?.text
+    }
+
+    /// The refusals about rows that are gone since (deleted here, by an undo or by another client): there is
+    /// nothing left to put right. The line saying that an edit's own row was gone stays.
+    func forgetGoneRows() {
+        let before = refused.count
+        refused.removeAll { !$0.passing && $0.field?.isRowGone == true }
+        if refused.count < before { model.message = refused.last?.text }
     }
 
     /// The page or the window the refusals were about is left.
@@ -115,6 +127,8 @@ final class SettingsField: NSTextField {
     let row: String?
     /// The engine's text for it now; nil when its row is gone.
     var engineText: @MainActor () -> String? = { nil }
+    /// It stands for a table row the engine no longer has.
+    var isRowGone: Bool { row != nil && engineText() == nil }
     /// Sends what was typed in it; false: refused, the reason in the model's message.
     var send: @MainActor (String) async -> Bool = { _ in true }
     /// The text it was last drawn with or that was last committed.

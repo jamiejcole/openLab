@@ -94,6 +94,7 @@ extension WorkspaceSettingsWindowController {
             "\(AX.settingsKeys)-clear-\(key.rawValue)", label: String(format: loc("settings.keys.clearKey"), title))
         // A pushed Capture button is the one whose field waits for a key.
         capture.setButtonType(.pushOnPushOff)
+        capture.holdWidth(for: [loc("settings.keys.capture"), loc("settings.keys.waiting")])
         field.onWaiting = { [weak capture] waiting in
             capture?.state = waiting ? .on : .off
             capture?.title = loc(waiting ? "settings.keys.waiting" : "settings.keys.capture")

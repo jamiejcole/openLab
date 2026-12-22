@@ -1,0 +1,16 @@
+{
+  "about": "The workspace's three backup boxes on the General settings page: as a show starts, all off, and one on again (#773).",
+  "show": "Demo",
+  "appearance": "dark",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "general"},
+    {"shot": "as-opened"},
+    {"click": "settings-backup-automatically"},
+    {"click": "settings-backup-before-saving"},
+    {"click": "settings-rotate-backups"},
+    {"shot": "toggled"},
+    {"click": "settings-backup-automatically"},
+    {"shot": "automatic-back"}
+  ]
+}

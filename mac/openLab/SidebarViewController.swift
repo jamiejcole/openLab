@@ -553,18 +553,26 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if let id = menuListID { onOpenInWindow?(id) }
     }
 
+    /// Shows a list just added, once the engine has accepted it: not when the operator has gone from `shown`
+    /// (the list on screen when they asked) to another list meanwhile, whose cue the next GO is for.
+    private func showAdded(_ id: ModelID, askedOver shown: ModelID?) {
+        guard shownList == shown else { return }
+        onSelectList?(id)
+        onChooseList?(id)
+    }
+
     /// Adds an empty list after the last and shows it once the engine accepts; nothing in Show Mode.
     func addList() {
         guard !listEditLocked else { return }
         let id = ModelID(UUID().uuidString.lowercased())
         let index = lists.count
         let name = String(format: loc("sidebar.newList.name"), index + 1)
+        let shown = shownList
         Task { [weak self] in
             guard let self else { return }
             let sent = await store.send(command: .addCueList(id: id, name: name, index: index))
             if case .success = sent {
-                onSelectList?(id)
-                onChooseList?(id)
+                showAdded(id, askedOver: shown)
             }
         }
     }
@@ -577,13 +585,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let index = lists.count
         let carts = lists.filter(\.isCart).count
         let name = carts == 0 ? loc("sidebar.newCart.name") : String(format: loc("sidebar.newCart.numbered"), carts + 1)
+        let shown = shownList
         Task { [weak self] in
             guard let self else { return }
             let sent = await store.send(
                 command: .addCart(id: id, name: name, index: index, grid: CartGrid(rows: 4, columns: 4)))
             if case .success = sent {
-                onSelectList?(id)
-                onChooseList?(id)
+                showAdded(id, askedOver: shown)
             } else {
                 report(sent)
             }

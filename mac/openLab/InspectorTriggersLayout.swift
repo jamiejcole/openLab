@@ -25,6 +25,7 @@ final class WrappingRow {
         second.edgeInsets = NSEdgeInsets(top: 0, left: indent, bottom: 0, right: 0)
         view = NSStackView(views: [first, second])
         view.orientation = .vertical
+        view.distribution = .fill
         view.alignment = .leading
         view.spacing = 4
         setWrapped(false)

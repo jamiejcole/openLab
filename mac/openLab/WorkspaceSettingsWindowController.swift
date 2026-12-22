@@ -562,6 +562,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         renderOscControls()
         renderGeneral()
         renderPatches(forced: forced)
+        edits.forgetGoneRows()
         messageLabel.stringValue = model.message ?? ""
     }
 
@@ -719,10 +720,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? SettingsField else { return }
         if let text = field.takeTyped() {
-            edits.add(field.key, showing: text) {
-                [model, row = field.row, engineText = field.engineText, send = field.send] in
-                if row != nil, engineText() == nil { return model.rowGone() }
-                return await send(text)
+            edits.add(field.key, showing: text, from: field) { [model] in
+                if field.isRowGone { return model.rowGone() }
+                return await field.send(text)
             }
         } else if !edits.isWaiting(field.key) {
             edits.forgetRefusal(of: field.key)

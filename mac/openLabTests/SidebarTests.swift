@@ -303,6 +303,30 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(sent.first?.json["index"], .int(1))
     }
 
+    /// Another list chosen while the engine still has a New List or New Cart: the window stays on the list
+    /// chosen since, whose cue the next GO is for.
+    func testAListAddedAfterAnotherListWasChosenIsNotShown() async throws {
+        let wired = try await Rig.open()
+        let wc = WorkspaceWindowController(store: wired.store)
+        let side = try XCTUnwrap(wc.sidebar)
+        let main = try XCTUnwrap(wc.cueList.listID)
+        let second: ModelID = "00000000-0000-0000-0000-0000000000c1"
+        guard case .success = await wired.store.send(command: .addCueList(id: second, name: "Second", index: 1))
+        else { return XCTFail("the second list") }
+        for (n, add) in [side.addList, side.addCart].enumerated() {
+            wc.cueList.showList(main)
+            wired.wire.holdResults = true
+            add()
+            await assertEventually("added, not answered") { wired.store.model?.cueLists.count == 3 + n }
+            wc.cueList.showList(second)
+            wired.wire.holdResults = false
+            wired.wire.releaseResults()
+            await wired.sync()
+            for _ in 0..<50 { await Task.yield() }
+            XCTAssertEqual(wc.cueList.listID, second)
+        }
+    }
+
     /// Show Mode locks every way to add, rename or delete a list: New List (button and its action),
     /// rename and delete refuse, a press adds nothing and the window stays on its list.
     /// Choosing another existing list still works there; back in Edit Mode New List adds again.

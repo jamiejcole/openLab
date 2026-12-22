@@ -279,7 +279,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
             side.addArrangedSubview(b)
             b.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
         }
-        side.setCustomSpacing(isFade ? 16 : 8, after: buttons[buttons.count - 1])
+        side.setCustomSpacing(isFade ? 10 : 8, after: buttons[buttons.count - 1])
         for v in chosen { side.addArrangedSubview(v) }
         side.widthAnchor.constraint(equalToConstant: Self.sideWidth).isActive = true
         side.setHuggingPriority(.defaultHigh, for: .vertical)
@@ -531,6 +531,20 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     /// Set by the inspector: whether there is a target cue whose levels can be copied (Fade only).
     var canSetFromTarget = false {
         didSet { fromTargetButton.isEnabled = !isLocked && canSetFromTarget }
+    }
+
+    /// Set by the inspector: whether the levels shown can hold gangs. Those of a Fade aimed at a patch cannot
+    /// (a letter typed there would be saved nowhere), so the button is not there.
+    var canGang = true {
+        didSet {
+            guard canGang != oldValue else { return }
+            gangsButton.isHidden = !canGang
+            guard !canGang, gangMode else { return }
+            finishTyping(commit: nil)  // a gang's letter, never to be read as a level
+            gangMode = false
+            matrix.gangMode = false
+            refreshStrip()
+        }
     }
 
     // MARK: Editing

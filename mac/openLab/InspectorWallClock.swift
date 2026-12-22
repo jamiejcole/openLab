@@ -72,11 +72,11 @@ extension InspectorViewController {
     }
 
     /// Several cues: the box ticked, unticked or mixed; the time, clock and days shown when every
-    /// cue has the same (`renderBatch` fills the time field).
+    /// cue has the same (`renderBatch` fills the time field), the time faint while every cue's is off.
     func renderBatchWallClock(_ cues: [Cue]) {
         let triggers = cues.map { WallClockTrigger(json: $0.raw["triggers"]?["wall_clock"]) }
         showTicks(wallClockCheck, triggers.map(\.enabled))
-        wallClockField.textColor = .controlTextColor
+        wallClockField.textColor = triggers.contains(where: \.enabled) ? .controlTextColor : .disabledControlTextColor
         showChoice(
             wallClockFormatPopup, Self.wallClockFormats, triggers.map { Self.wallClockFormats[Self.formatIndex($0)] })
         showDays(triggers.map(\.days))
