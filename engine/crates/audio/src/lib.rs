@@ -15,7 +15,6 @@ mod ltc;
 mod ltc_read;
 mod meter;
 mod mixer;
-mod movie_facts;
 mod mp4_check;
 mod mp4_priming;
 mod negotiate;
@@ -85,8 +84,8 @@ pub use speed::{MAX_RATE, MIN_RATE, Speed};
 pub use stream::{
     DEFAULT_BUFFER_MS, DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_EXIT_BUDGET_BYTES, DEFAULT_EXIT_BYTES,
     DEFAULT_EXIT_MS, DEFAULT_LOOP_CACHE_BYTES, DEFAULT_MAX_STREAMS, DEFAULT_OPENERS,
-    DEFAULT_STEP_FRAMES, DEFAULT_WORKERS, DiskStreamer, FileCheck, MAX_EXTRA_OPENERS,
-    PreparedStream, StreamHandle, StreamRequest, StreamerConfig,
+    DEFAULT_STEP_FRAMES, DEFAULT_WORKERS, DiskStreamer, MAX_EXTRA_OPENERS, PreparedStream,
+    StreamHandle, StreamRequest, StreamerConfig,
 };
 pub use varispeed::Gliding;
 

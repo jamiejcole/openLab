@@ -120,8 +120,6 @@ struct Live {
     file: Option<Arc<PictureReady>>,
     /// The file its sound reads, once it has started, for a seek after that sound has ended.
     sound: Option<Arc<Source>>,
-    /// A seek of it was refused, and told (`hold_seeks`).
-    seek_refused: bool,
     /// Its first `play`, likewise: it dates when the picture is first drawn and its place in
     /// the stacking, so a picture paused (or stopping) when the stage host starts again comes
     /// back where it was.
@@ -1378,21 +1376,6 @@ impl DocCx<'_> {
         }
     }
 
-    /// The picture of `cue`'s run and the sound track that a seek of it opens again, once its
-    /// sound has started.
-    pub(super) fn held_track(&self, cue: CueId) -> Option<(u64, openlab_audio::MovieTrack)> {
-        let run = self.doc.model.engine().run_of(cue)?;
-        let id = self.eng.pictures.find(self.doc.id, run)?;
-        let live = (self.eng.pictures.live.get(&id)).filter(|l| l.ends.is_none())?;
-        Some((id, live.sound.as_ref()?.track()?.clone()))
-    }
-
-    /// Whether this is the first seek of picture `id` that was refused.
-    pub(super) fn first_refused_seek(&mut self, id: u64) -> bool {
-        (self.eng.pictures.live.get_mut(&id))
-            .is_some_and(|l| !std::mem::replace(&mut l.seek_refused, true))
-    }
-
     /// Whether the watch found another file at Video cue `cue`'s path and the probe of it is
     /// still to answer. Until then what is open, picture and sound, is of the file before, and
     /// what would be opened is of the new one: only a cue with both open plays.
@@ -2409,7 +2392,6 @@ impl DocCx<'_> {
                 load: load.clone(),
                 file,
                 sound: None,
-                seek_refused: false,
                 first: None,
                 now: None,
                 stop: None,

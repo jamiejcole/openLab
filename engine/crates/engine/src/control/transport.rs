@@ -19,39 +19,20 @@ impl DocCx<'_> {
             // The panic_cue items after the first are one press with it: a child an earlier
             // item's group set fading is not pressed a second time (PB-03).
             let mut panicked = false;
-            // Its seeks move together too: if one must have its file looked at first, all wait.
-            let waits = (actions.iter())
-                .any(|a| matches!(a, TransportAction::Seek { cue, .. } if self.checks_seek(*cue)));
-            let mut seeks = Vec::new();
             for item in actions {
-                if let (true, TransportAction::Seek { cue, position }) = (waits, &item) {
-                    seeks.push((*cue, *position));
-                } else if item.batch_cue().is_some() {
+                if item.batch_cue().is_some() {
                     let panic_cue = matches!(item, TransportAction::PanicCue { .. });
                     self.transport_one(item, now, panicked);
                     panicked |= panic_cue;
                 }
             }
-            if waits {
-                self.hold_seeks(seeks, now);
-            }
             return;
-        }
-        if let TransportAction::Seek { cue, position } = action
-            && self.checks_seek(cue)
-        {
-            return self.hold_seeks(vec![(cue, position)], now);
         }
         self.transport_one(action, now, false);
     }
 
     /// One transport action; `later_panic`: a `panic_cue` after another of the same batch.
-    pub(super) fn transport_one(
-        &mut self,
-        action: TransportAction,
-        now: SampleTime,
-        later_panic: bool,
-    ) {
+    fn transport_one(&mut self, action: TransportAction, now: SampleTime, later_panic: bool) {
         // A seek names a time in the cue's file; the cue engine counts a Video cue's into its
         // action, where its plan (trims, slices, loops) first stands there.
         let action = match action {

@@ -6277,161 +6277,167 @@ fn a_cue_whose_movie_went_or_is_half_exported_goes_on_in_the_file_it_holds() {
     }
 }
 
-/// Another movie written over the one a cue plays, in its place: what a seek would play there is
-/// not what the cue plays, so the seek is refused with a notice before anything moves, and the
-/// cue is where it was, picture and sound; never the new sound under the old picture.
+/// Flow: a Video cue plays or is paused → its movie is exported again into the same file, with
+/// the same kind of sound → it is sought, its slices are edited or a Fade changes its rate: it
+/// goes on in what the file holds now, picture and sound in step.
 #[test]
-fn a_seek_of_a_playing_movie_written_over_in_place_never_plays_the_new_sound() {
+fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a_rate_fade() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let mut noticed = false;
+    for (was, size, sound) in [
+        ("pcm:2:48000", (200, 25), "pcm:2:48000"),
+        ("pcm:2:48000", (250, 50), "pcm:2:48000"),
+        ("aac:2:48000", (200, 25), "aac:2:48000"),
+    ] {
+        for paused in [true, false] {
+            for act in ["seek", "slices", "rate"] {
+                noticed = !noticed;
+                let what = format!("{size:?} {sound}, paused {paused}, {act}, noticed {noticed}");
+                let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), was);
+                let new = sound_movie!(dir.path(), "new.mov", size, sound);
+                let fade = rate_fade(2, 1, 0.5, 2.0, false);
+                let mut s = video_show(vec![sounding_cue(1, &movie), fade]);
+                stands_by(&mut s);
+                assert!(!s.watch_pass(), "nothing has changed yet");
+                let at = go(&mut s);
+                run_to(&mut s, at + samples(0.6));
+                if paused {
+                    s.transport(TransportAction::Pause { cue: id(1) });
+                    s.run(samples(0.2));
+                }
+                export_over(&new, &movie, true);
+                if noticed {
+                    watch_sees_the_change(&mut s);
+                    s.settle_media();
+                }
+                s.take_outbound();
+                match act {
+                    "seek" => seek(&mut s, 1, 1.0),
+                    "slices" => {
+                        let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+                        set_slices(&mut s, 1, &[(1.9, PlayCount::ONCE)], twice);
+                    }
+                    _ => {
+                        start(&mut s, 2);
+                    }
+                }
+                s.run(samples(0.2));
+                if paused {
+                    s.transport(TransportAction::Resume { cue: id(1) });
+                }
+                for _ in 0..3 {
+                    s.run(samples(0.4));
+                    expect_state(&s, 1, CueState::Running, &what);
+                    let sound = sound_now(&s, RATE).unwrap_or(f64::NAN);
+                    let frame = f64::from(on_stage(&mut s, &what)) / f64::from(size.1);
+                    // An AAC ramp is not read to the millisecond.
+                    let apart = sound - frame;
+                    assert!(
+                        (-0.02..0.06).contains(&apart),
+                        "{what}: picture at {frame} s, sound at {sound} s"
+                    );
+                }
+                assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
+            }
+        }
+    }
+}
+
+/// A file written over in its place with sound of another kind, or only half written: the sound
+/// cannot go on, so an action that opens it again breaks the cue and says why, never leaving it
+/// with sound and picture apart. A playing cue's slice edit is given up instead, and told.
+#[test]
+fn a_movie_written_over_with_another_kind_of_sound_never_breaks_its_cue_in_silence() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    for half in [false, true] {
+        for (paused, act, state, told) in [
+            (false, "seek", CueState::Broken, "movie_lost"),
+            (true, "seek", CueState::Broken, "movie_lost"),
+            (false, "slices", CueState::Running, "move_delayed"),
+            (true, "slices", CueState::Broken, "movie_lost"),
+        ] {
+            let what = format!("half {half}, paused {paused}, {act}");
+            let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
+            let new = sound_movie!(dir.path(), "new.mov", (250, 25), "pcm:2:44100");
+            let mut s = video_show(vec![sounding_cue(1, &movie)]);
+            let at = go(&mut s);
+            run_to(&mut s, at + samples(0.5));
+            if paused {
+                s.transport(TransportAction::Pause { cue: id(1) });
+                s.run(samples(0.1));
+            }
+            s.take_outbound();
+            let bytes = std::fs::read(if half { &movie } else { &new }).unwrap();
+            let kept = if half { bytes.len() / 2 } else { bytes.len() };
+            std::fs::write(&movie, &bytes[..kept]).unwrap();
+            if act == "seek" {
+                seek(&mut s, 1, 1.0);
+            } else {
+                let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+                set_slices(&mut s, 1, &[(0.65, twice)], PlayCount::ONCE);
+            }
+            s.run(samples(0.1));
+            if paused {
+                s.transport(TransportAction::Resume { cue: id(1) });
+            }
+            s.run(samples(0.2));
+            expect_state(&s, 1, state, &what);
+            assert_eq!(notices(&mut s), [told], "{what}");
+        }
+    }
+}
+
+/// Flow: a Video cue plays or is paused, its movie on a volume slow to open files → it is
+/// sought: its picture is at the point at once. Its sound joins it there once it is open.
+#[test]
+fn a_seek_on_a_slow_volume_shows_its_picture_at_once() {
     let dir = tempfile::tempdir().unwrap();
     for paused in [false, true] {
         let what = format!("paused {paused}");
         let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
-        // Longer, with the same first frames, so the picture reads on for the while looked at:
-        // what is told apart here is the sound.
-        let new = sound_movie!(dir.path(), "new.mov", (250, 25), "pcmb:2:48000");
-        let mut s = video_show(vec![sounding_cue(1, &movie)]);
-        stands_by(&mut s);
+        let ws = workspace(vec![sounding_cue(1, &movie)]);
+        let set = |c: &mut ControlConfig| c.streamer.before_open = gated_open;
+        let mut s = video_show_config(ws, &[], |_| {}, set);
         let at = go(&mut s);
         run_to(&mut s, at + samples(0.5));
         if paused {
             s.transport(TransportAction::Pause { cue: id(1) });
             s.run(samples(0.1));
         }
-        s.take_outbound();
-        let before = shown(&mut s);
-        export_over(&new, &movie, true);
+        s.wait_for_pictures(false);
+        gate(&movie);
         seek(&mut s, 1, 3.0);
-        s.run(samples(0.2));
-        assert_eq!(notices(&mut s), ["seek_refused"], "{what}");
+        s.run_holding_prepared(samples(0.03));
+        let frame = on_stage(&mut s, &what);
+        assert!((75..=76).contains(&frame), "{what}: frame {frame}");
+        s.run_holding_prepared(samples(0.1));
+        release(&movie);
+        s.wait_for_pictures(true);
         if paused {
-            expect_state(&s, 1, CueState::Paused, &what);
-            assert_eq!(shown(&mut s), before, "{what}");
             s.transport(TransportAction::Resume { cue: id(1) });
-            s.run(samples(0.2));
         }
-        expect_state(&s, 1, CueState::Running, &what);
-        let sound = in_step(&mut s, RATE, 25.0, &what);
-        assert!((sound - 0.7).abs() < 0.03, "{what}: {sound}");
-        for t in (at..s.rendered()).step_by(480) {
-            assert!(outputs_at(&s, t).1 >= 0.0, "{what}: the new sound at {t}");
-        }
+        s.run(samples(0.5));
+        in_step(&mut s, RATE, 25.0, &what);
+        assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
     }
 }
 
-/// The same with an edit of its slices: a playing cue plays on as it was, with a notice. A paused
-/// one has no sound to go on from but what is in that file, so it breaks, and says why.
-#[test]
-fn a_slice_edit_of_a_movie_written_over_in_place_is_not_followed_or_breaks_it_with_a_notice() {
-    use openlab_core::PlayCount;
-    let dir = tempfile::tempdir().unwrap();
-    for (paused, state, told) in [
-        (false, CueState::Running, "move_delayed"),
-        (true, CueState::Broken, "movie_lost"),
-    ] {
-        let what = format!("paused {paused}");
-        let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
-        // Longer, with the same first frames, so the picture reads on for the while looked at:
-        // what is told apart here is the sound.
-        let new = sound_movie!(dir.path(), "new.mov", (250, 25), "pcmb:2:48000");
-        let mut s = video_show(vec![sounding_cue(1, &movie)]);
-        let at = go(&mut s);
-        run_to(&mut s, at + samples(0.5));
-        if paused {
-            s.transport(TransportAction::Pause { cue: id(1) });
-            s.run(samples(0.1));
-        }
-        s.take_outbound();
-        export_over(&new, &movie, true);
-        let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
-        set_slices(&mut s, 1, &[(0.65, twice)], PlayCount::ONCE);
-        s.run(samples(0.2));
-        expect_state(&s, 1, state, &what);
-        assert_eq!(notices(&mut s), [told], "{what}");
-        if !paused {
-            let sound = in_step(&mut s, RATE, 25.0, &what);
-            assert!((sound - 0.7).abs() < 0.03, "{what}: {sound}");
-        }
-    }
-}
-
-/// Flow: a Video cue plays → the volume of its movie stops answering → it is sought: it plays
-/// on where it was, picture and sound, and after a second the seek is refused with a notice.
-/// Once the volume answers it is sought as ever.
-#[test]
-fn a_seek_whose_file_cannot_be_looked_at_in_time_is_refused_and_the_cue_plays_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
-    let ws = workspace(vec![sounding_cue(1, &movie)]);
-    let set = |c: &mut ControlConfig| c.streamer.before_check = gated_open;
-    let mut s = video_show_config(ws, &[], |_| {}, set);
-    let at = go(&mut s);
-    run_to(&mut s, at + samples(0.5));
-    s.take_outbound();
-    s.wait_for_pictures(false);
-    gate(&movie);
-    seek(&mut s, 1, 3.0);
-    s.run(samples(0.5));
-    // The later one takes its place, and its look at the file.
-    seek(&mut s, 1, 3.5);
-    s.run(samples(0.9));
-    let sound = in_step(&mut s, RATE, 25.0, "still waiting");
-    assert!((sound - 1.9).abs() < 0.03, "{sound}");
-    assert_eq!(notices(&mut s), Vec::<String>::new());
-    s.run(samples(0.2));
-    assert_eq!(notices(&mut s), ["seek_refused"]);
-    let sound = in_step(&mut s, RATE, 25.0, "refused");
-    assert!((sound - 2.1).abs() < 0.03, "{sound}");
-    release(&movie);
-    s.wait_for_pictures(true);
-    s.run(samples(0.2));
-    in_step(&mut s, RATE, 25.0, "a late answer moves nothing");
-    seek(&mut s, 1, 0.5);
-    s.run(samples(0.5));
-    let sound = in_step(&mut s, RATE, 25.0, "sought again");
-    assert!((sound - 1.0).abs() < 0.03, "{sound}");
-}
-
-/// Cues sought together move on one sample, though the movie of only one of them has sound and
-/// its file is looked at first; one stopped before the answer is left stopped.
-#[test]
-fn cues_sought_together_wait_for_each_others_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let sounds = sound_movie!(dir.path(), "a.mov", (125, 25), "pcm:2:48000");
-    let other = sound_movie!(dir.path(), "b.mov", (125, 25), "pcm:2:48000");
-    let silent = movie!(dir.path(), "c.mov", (125, 25));
-    let cues = vec![
-        sounding_cue(1, &sounds),
-        video_cue(2, Some(&silent)),
-        sounding_cue(3, &other),
-    ];
-    let set = |c: &mut ControlConfig| c.streamer.before_check = gated_open;
-    let mut s = video_show_config(workspace(cues), &[], |_| {}, set);
-    for n in 1..=3 {
-        start(&mut s, n);
-    }
-    s.run(samples(0.5));
-    s.wait_for_pictures(false);
-    gate(&sounds);
-    let actions = (1..=3)
-        .map(|n| TransportAction::Seek {
-            cue: id(n),
-            position: 3.0,
-        })
-        .collect();
-    s.transport(TransportAction::Batch { actions });
-    s.transport(TransportAction::HardStop { cue: id(3) });
-    let until = s.now() + samples(0.3);
-    let (_, _, waits) = progress_at(&mut s, 2, until).unwrap();
-    assert!(near(waits.unwrap(), 0.8), "{waits:?}: waits for the other");
-    release(&sounds);
-    assert!(s.wait_for(|c| c.seeks_waiting() == 0));
-    let until = s.now() + samples(0.5);
-    let (_, _, two) = progress_at(&mut s, 2, until).unwrap();
-    let until = s.now() + samples(0.2);
-    let (_, _, one) = progress_at(&mut s, 1, until).unwrap();
-    assert!(near(two.unwrap(), 3.5), "{two:?}");
-    assert!(near(one.unwrap(), 3.7), "{one:?}");
-    expect_state(&s, 3, CueState::Idle, "stopped meanwhile");
+/// Moves the patch of a device show's cues to its second device.
+fn move_to_fake_2(s: &mut show::device::DeviceShow) {
+    let rid = s.request_id();
+    s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::SetPatchMapping {
+            patch: patch_id(),
+            mapping: Some(openlab_core::PatchMapping {
+                device: "Fake 2".into(),
+                channels: vec![0, 1],
+                system: false,
+            }),
+        },
+    });
 }
 
 /// Flow: a Video cue plays → its movie is exported again under the same name → its patch is
@@ -6465,22 +6471,45 @@ fn a_device_move_of_a_playing_movie_exported_again_stays_in_the_movie_it_started
                 }
                 s.wait_until(|c| c.probes_pending() == 0);
             }
-            let rid = s.request_id();
-            s.send(ClientMessage::Request {
-                id: rid,
-                request: Request::SetPatchMapping {
-                    patch: patch_id(),
-                    mapping: Some(openlab_core::PatchMapping {
-                        device: "Fake 2".into(),
-                        channels: vec![0, 1],
-                        system: false,
-                    }),
-                },
-            });
+            move_to_fake_2(&mut s);
             s.run(samples(1.5));
             let running = s.control().engine().state(id(1));
             assert_eq!(running, CueState::Running, "{what}");
             device_in_step(&mut s, "Fake 2", "fake:2", 25.0, &what);
+        }
+    }
+}
+
+/// The same with its movie exported again into the same file, playing and paused: it goes on
+/// there in what the file holds now, in step.
+#[test]
+fn a_device_move_of_a_movie_exported_again_in_its_place_is_in_step_on_the_new_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let two = [("fake:1", "Fake 1", RATE), ("fake:2", "Fake 2", 44_100)];
+    for paused in [true, false] {
+        for size in [(200, 25), (250, 50)] {
+            let what = format!("paused {paused}, {size:?}");
+            let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
+            let new = sound_movie!(dir.path(), "new.mov", size, "pcm:2:48000");
+            let ws = workspace(vec![sounding_cue(1, &movie)]);
+            let mut s = device_video_show(ws, &two, &[(patch_id(), "Fake 1")]);
+            s.transport(TransportAction::Start { cue: id(1) });
+            s.wait_until(|c| c.pictures_waiting() == 0);
+            s.run(samples(1.0));
+            if paused {
+                s.transport(TransportAction::Pause { cue: id(1) });
+                s.run(samples(0.2));
+            }
+            export_over(&new, &movie, true);
+            move_to_fake_2(&mut s);
+            if paused {
+                s.run(samples(0.2));
+                s.transport(TransportAction::Resume { cue: id(1) });
+            }
+            s.run(samples(1.5));
+            let running = s.control().engine().state(id(1));
+            assert_eq!(running, CueState::Running, "{what}");
+            device_in_step(&mut s, "Fake 2", "fake:2", f64::from(size.1), &what);
         }
     }
 }

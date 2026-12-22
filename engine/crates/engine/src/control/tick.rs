@@ -379,7 +379,6 @@ impl DocCx<'_> {
         let now = self.now();
         self.picture_failures(now);
         self.flush_media(now);
-        self.follow_held_seeks(now);
         let mut fx = Effects::default();
         let muted = self.eng.timecode_disabled();
         self.doc

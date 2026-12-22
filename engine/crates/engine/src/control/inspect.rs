@@ -374,11 +374,6 @@ impl Control {
         self.eng.pictures_waiting()
     }
 
-    /// Seeks waiting for a look at their movies' files, every doc's.
-    pub fn seeks_waiting(&self) -> usize {
-        self.docs.iter().map(|d| d.held_seeks.len()).sum()
-    }
-
     /// Memory taken from the first doc's preload budget.
     pub fn preload_reserved(&self) -> u64 {
         self.first().map_or(0, |d| d.media.preload_reserved())

@@ -23,9 +23,7 @@ use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::decode::{
-    Media, MediaError, MediaInfo, MediaWarning, MovieTrack, Seeking, contain, open_source,
-};
+use crate::decode::{Media, MediaError, MediaInfo, MediaWarning, Seeking, contain, open_source};
 use crate::mixer::{VoiceId, VoiceStart};
 use crate::plan::{Exit, MAX_SLICES, Plays, Slice, StreamLink, total_frames};
 
@@ -115,9 +113,6 @@ pub struct StreamerConfig {
     /// support only: not in a shipped build.
     #[cfg(any(test, feature = "test-support"))]
     pub before_open: fn(&Path),
-    /// Likewise just before it checks a movie's file ([`DiskStreamer::check`]).
-    #[cfg(any(test, feature = "test-support"))]
-    pub before_check: fn(&Path),
     /// Called by a fill worker after it published a stream's failure and before it lets go of
     /// the stream's ring: tests hold the worker there, so a voice can meet the failure at the
     /// slowest point. Test support only: not in a shipped build.
@@ -142,8 +137,6 @@ impl StreamerConfig {
             exit_budget_bytes: DEFAULT_EXIT_BUDGET_BYTES,
             #[cfg(any(test, feature = "test-support"))]
             before_open: |_| {},
-            #[cfg(any(test, feature = "test-support"))]
-            before_check: |_| {},
             #[cfg(any(test, feature = "test-support"))]
             after_failure: || {},
         }
@@ -707,22 +700,6 @@ impl DiskStreamer {
         })
     }
 
-    /// Checks, on the opener pool, whether the file `track`'s streams read still holds the
-    /// movie they opened, so another stream of it would play the same. One not open yet does.
-    pub fn check(&self, track: MovieTrack) -> Result<FileCheck, MediaError> {
-        let shared = Arc::new(Shared::default());
-        let job = OpenJob {
-            volume: self.config.volume_of.map(|of| of(&track.path)),
-            media: Media::Track(track),
-            shared: Arc::clone(&shared),
-            work: Work::Check,
-            #[cfg(any(test, feature = "test-support"))]
-            before: self.config.before_check,
-        };
-        self.opener.push(job).ok_or(MediaError::Worker)?;
-        Ok(FileCheck(shared))
-    }
-
     /// [`Self::task_at`] at the configured device rate.
     #[cfg(test)]
     fn task(
@@ -790,16 +767,14 @@ impl DiskStreamer {
                     .push(OpenJob {
                         volume,
                         media,
+                        seeking: seeking.clone(),
+                        info,
+                        device_rate,
                         shared: Arc::clone(&shared),
-                        work: Work::Open {
-                            seeking: seeking.clone(),
-                            info,
-                            device_rate,
-                            reply,
-                            wake: wake.clone(),
-                        },
+                        reply,
+                        wake: wake.clone(),
                         #[cfg(any(test, feature = "test-support"))]
-                        before: self.config.before_open,
+                        before_open: self.config.before_open,
                     })
                     .ok_or(MediaError::Worker)?;
                 Opening::Away(rx)
@@ -1070,54 +1045,20 @@ impl OpenQueue {
     }
 }
 
-/// A file to open or check, for the opener pool.
+/// A stream's file to open, for the opener pool.
 struct OpenJob {
     /// The volume its file is on, when known ([`StreamerConfig::volume_of`]).
     volume: Option<String>,
     media: Media,
-    /// Cancelled: nobody wants it any more.
+    seeking: Seeking,
+    info: MediaInfo,
+    device_rate: u32,
     shared: Arc<Shared>,
-    work: Work,
-    /// Called with the file's path first.
+    reply: Sender<Result<Pipeline, MediaError>>,
+    /// The stream's fill worker, woken when the answer is in.
+    wake: Sender<Msg>,
     #[cfg(any(test, feature = "test-support"))]
-    before: fn(&Path),
-}
-
-enum Work {
-    /// Open a stream's file.
-    Open {
-        seeking: Seeking,
-        info: MediaInfo,
-        device_rate: u32,
-        reply: Sender<Result<Pipeline, MediaError>>,
-        /// The stream's fill worker, woken when the answer is in.
-        wake: Sender<Msg>,
-    },
-    /// Check a movie's file ([`DiskStreamer::check`]): done, or the error, goes in `shared`.
-    Check,
-}
-
-/// A check of the file a movie's sound is read from ([`DiskStreamer::check`]). Dropping it
-/// lets go of a check not begun.
-#[derive(Debug)]
-pub struct FileCheck(Arc<Shared>);
-
-impl FileCheck {
-    /// Whether another stream can read the file as those before it did, or why not; `None`
-    /// until the check is done.
-    pub fn answer(&self) -> Option<Result<(), MediaError>> {
-        let st = self.0.lock();
-        match &st.error {
-            Some(e) => Some(Err(e.clone())),
-            None => st.finished.then_some(Ok(())),
-        }
-    }
-}
-
-impl Drop for FileCheck {
-    fn drop(&mut self) {
-        self.0.cancelled.store(true, Ordering::Release);
-    }
+    before_open: fn(&Path),
 }
 
 /// An opener: takes the oldest job the per-volume cap allows and opens its file. An open that
@@ -1128,43 +1069,25 @@ fn run_opener(queue: &Arc<OpenQueue>, extra: bool) {
     while let Some(job) = queue.take(extra) {
         #[cfg(any(test, feature = "test-support"))]
         match &job.media {
-            Media::Path(path) => (job.before)(path),
-            Media::Track(t) => (job.before)(&t.path),
+            Media::Path(path) => (job.before_open)(path),
+            Media::Track(t) => (job.before_open)(&t.path),
             Media::Reader(..) | Media::Preloaded(_) | Media::Timecode(_) | Media::Live(_) => {}
         }
         let OpenJob {
             volume,
             media,
-            shared,
-            work,
+            seeking,
+            info,
+            device_rate,
+            reply,
+            wake,
             ..
         } = job;
-        match work {
-            Work::Open {
-                seeking,
-                info,
-                device_rate,
-                reply,
-                wake,
-            } => {
-                let opened = contain(|| open_pipeline(media, seeking, &info, device_rate));
-                queue.done(volume.as_deref());
-                // The stream may have gone meanwhile; then nobody needs the answer.
-                let _ = reply.send(opened);
-                let _ = wake.send(Msg::Wake);
-            }
-            Work::Check => {
-                let checked = contain(|| match &media {
-                    Media::Track(t) => t.kept.check(),
-                    _ => Ok(()),
-                });
-                queue.done(volume.as_deref());
-                shared.update(|st| match checked {
-                    Ok(()) => st.finished = true,
-                    Err(e) => st.error = Some(e),
-                });
-            }
-        }
+        let opened = contain(|| open_pipeline(media, seeking, &info, device_rate));
+        queue.done(volume.as_deref());
+        // The stream may have gone meanwhile; then nobody needs the answer.
+        let _ = reply.send(opened);
+        let _ = wake.send(Msg::Wake);
     }
 }
 

@@ -580,17 +580,9 @@ impl Source {
         Some(Arc::new(Self { probe, media }))
     }
 
-    /// The movie's sound track it is.
-    pub(super) fn track(&self) -> Option<&openlab_audio::MovieTrack> {
-        match &self.media {
-            Media::Track(t) => Some(t),
-            _ => None,
-        }
-    }
-
     /// Whether it is a movie's sound, whose picture reads the same file.
     fn is_movie(&self) -> bool {
-        self.track().is_some()
+        matches!(self.media, Media::Track(_))
     }
 
     /// Whether it is a live input (a Mic cue's), which ends only when its input goes.
@@ -689,8 +681,8 @@ impl VoiceRec {
     /// A move to another device or to an edited plan, or an Audio cue's seek, reading the file
     /// its voice plays: a stream that cannot open it is dealt with as the move goes on
     /// (`Voices::lost_file`), as the voice it moves from may play on. A Video cue's seek has
-    /// moved its picture already, its file looked at just before (`hold_seeks`): one that cannot
-    /// be read after all fails the run, never leaving the sound apart from the picture.
+    /// moved its picture already, and its file is kept open: one that cannot be read there now
+    /// fails the run, never leaving the sound apart from the picture.
     fn reads_kept(&self) -> bool {
         self.relocated
             || self.hands_over
@@ -955,7 +947,6 @@ mod rate;
 pub(in crate::control) use rate::respeed;
 mod replan;
 
-pub(super) use actions::seek_refused;
 pub(super) use end_time::{Planned, new_end};
 pub(super) use replan::replanned;
 
