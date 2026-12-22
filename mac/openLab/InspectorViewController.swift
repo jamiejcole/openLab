@@ -487,6 +487,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             label.textColor = .secondaryLabelColor
             let s = NSStackView(views: [label, control])
             s.orientation = .vertical
+            s.distribution = .fill
             s.alignment = .leading
             s.spacing = 2
             return s
@@ -494,6 +495,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         func column(_ views: [NSView], width: CGFloat? = nil) -> NSStackView {
             let s = NSStackView(views: views)
             s.orientation = .vertical
+            s.distribution = .fill
             s.alignment = .leading
             s.spacing = 8
             if let width { s.widthAnchor.constraint(equalToConstant: width).isActive = true }
@@ -631,6 +633,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         right.addArrangedSubview(Self.columnFiller())
         let foot = NSStackView(views: [autoLoadCheck, armedCheck, skipCheck])
         foot.orientation = .vertical
+        foot.distribution = .fill
         foot.alignment = .leading
         foot.spacing = 4
         right.addArrangedSubview(foot)
@@ -650,7 +653,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         columns.spacing = 8
-        columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
 
         let item = NSTabViewItem(identifier: "basics")
         item.label = loc("inspector.tab.basics")
@@ -887,6 +889,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         wireTimecodeTrigger()
         let left = NSStackView(views: [hotkeyRow.view, midiRow.view, clockRow.view, timecodeRow.view])
         left.orientation = .vertical
+        left.distribution = .fill
         left.alignment = .leading
         left.spacing = 10
         let (right, rightRows) = othersColumn()
@@ -898,7 +901,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         columns.alignment = .height
         columns.spacing = 12
         Self.clipsAtTheBottom(columns)
-        columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         let item = NSTabViewItem(identifier: "triggers")
         item.label = loc("inspector.tab.triggers")
         item.view = columns
@@ -919,11 +921,26 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         return item
     }
 
-    /// A tab's columns in a short inspector: they keep their tops and are cut at the bottom. Left to
-    /// insist on their whole height, a column taller than the tab was laid out from the bottom up
-    /// instead, its first fields pushed up over the tabs.
+    static let pageInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+
+    /// A tab's columns, side by side, in a short inspector: they keep their tops and are cut at the bottom.
+    /// Left to insist on their whole height, a column taller than the tab was laid out from the bottom up
+    /// instead, its first fields pushed up over the tabs. A stack view that may clip holds its columns' tops
+    /// no harder than it holds their bottoms, so which of the two gave way was left to chance: each top is
+    /// pinned here.
     static func clipsAtTheBottom(_ columns: NSStackView) {
+        columns.edgeInsets = pageInsets
         columns.setClippingResistancePriority(.defaultLow, for: .vertical)
+        for column in columns.arrangedSubviews {
+            column.topAnchor.constraint(equalTo: columns.topAnchor, constant: pageInsets.top).isActive = true
+        }
+    }
+
+    /// A tab that is one column: its rows stand together at the top and the height left over is under them.
+    static func fillsThePage(_ column: NSStackView) {
+        column.edgeInsets = pageInsets
+        column.addArrangedSubview(columnFiller())
+        column.setClippingResistancePriority(.defaultLow, for: .vertical)
     }
 
     /// The target's field or path keeps 90 pt where there is room, but gives that up (down to 40 pt)
@@ -969,6 +986,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         intro.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         let radios = NSStackView(views: groupModeRadios)
         radios.orientation = .vertical
+        radios.distribution = .fill
         radios.alignment = .leading
         radios.spacing = 6
         groupModeTitle.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
@@ -979,6 +997,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Loop and shuffle are the playlist's own options: drawn only while the mode is a playlist.
         let about = NSStackView(views: [groupModeTitle, groupModeAbout, groupLoopCheck, groupShuffleCheck])
         about.orientation = .vertical
+        about.distribution = .fill
         about.alignment = .leading
         about.spacing = 6
         let choices = NSStackView(views: [radios, about])
@@ -986,7 +1005,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         choices.alignment = .top
         choices.spacing = 24
         let columns = column([intro, choices], nil)
-        columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(columns)
         let item = NSTabViewItem(identifier: "mode")
         item.label = loc("inspector.tab.mode")
         item.view = columns
@@ -998,7 +1017,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         row: (String, NSView) -> NSView, column: ([NSView], CGFloat?) -> NSStackView
     ) -> NSTabViewItem {
         let content = column([row(loc("inspector.loadTime"), loadTimeField)], nil)
-        content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(content)
         let item = NSTabViewItem(identifier: "loadTime")
         item.label = loc("inspector.tab.loadTime")
         item.view = content
@@ -1019,7 +1038,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let line = NSStackView(views: [newTargetField, about])
         line.spacing = 12
         let content = column([row(loc("inspector.newTarget"), line)], nil)
-        content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(content)
         let item = NSTabViewItem(identifier: "newTarget")
         item.label = loc("inspector.tab.newTarget")
         item.view = content

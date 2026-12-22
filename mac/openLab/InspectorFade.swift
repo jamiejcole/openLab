@@ -382,6 +382,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
             curvePopup, intensityRow, domainRow, durationRow, spacer, resetButton, stopCheck,
         ])
         side.orientation = .vertical
+        side.distribution = .fill
         side.alignment = .leading
         side.spacing = 10
         side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth).isActive = true

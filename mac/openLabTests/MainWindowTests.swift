@@ -1425,6 +1425,92 @@ final class InspectorWindowFrameTests: XCTestCase {
         }
     }
 
+    /// Every page of the inspector popped out into its window, made larger and smaller there, and put back at
+    /// the least window size: nothing on it runs over the tabs, with no change of tab or cue to mend it.
+    func testEveryPageStaysUnderItsTabsAsTheInspectorIsPoppedOutAndPutBack() async throws {
+        let list = try XCTUnwrap(rig.store.model?.cueLists.first?.id)
+        let network = CueEditor.defaultNetworkPatch(id: ModelID(UUID().uuidString.lowercased()))
+        guard case .success = await rig.store.send(command: .addNetworkPatch(network, index: 0)) else {
+            return XCTFail("the engine adds a destination")
+        }
+        await assertEventually { self.rig.store.model?.networkPatches.isEmpty == false }
+        let model = try XCTUnwrap(rig.store.model)
+        window.setFrame(NSRect(origin: userFrame.origin, size: window.minSize), display: true)
+        settleLayout()
+        var seen: Set<String> = []
+        var wrong: [String] = []
+        func popOutAndBack(_ page: String, _ content: () throws -> NSView) throws {
+            func check(_ when: String) throws {
+                let shown = try content()
+                shown.window?.layoutIfNeeded()
+                wrong += pastTheTop(shown).map { "\(page), \(when): \($0)" }
+                // Where layout leaves a column's place open, whether it lands over the tabs is chance: a pass
+                // here would prove nothing.
+                guard when.hasPrefix("put back") else { return }
+                let columns = (shown as? NSStackView).map { $0.orientation == .horizontal ? $0.arrangedSubviews : [] }
+                for (n, view) in ([shown] + (columns ?? [])).enumerated() where view.hasAmbiguousLayout {
+                    wrong.append("\(page), \(when): \(n == 0 ? "the page" : "column \(n)") has no fixed place")
+                }
+            }
+            try check("as opened")
+            wc.popOutInspector(present: false)
+            try check("popped out")
+            let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+            popped.setContentSize(NSSize(width: 1400, height: 400))
+            try check("popped out large")
+            popped.setContentSize(InspectorWindowController.leastContentSize)
+            try check("popped out at its least size")
+            popped.setContentSize(NSSize(width: 1400, height: 400))
+            popped.layoutIfNeeded()
+            wc.popInInspector()
+            settleLayout()
+            try check("put back")
+            wc.popOutInspector(present: false)
+            wc.inspectorWindow?.window?.layoutIfNeeded()
+            wc.popInInspector()
+            settleLayout()
+            try check("put back at once")
+        }
+        func everyTab(_ what: String) throws {
+            for tab in wc.inspector.tabView.tabViewItems.compactMap({ $0.identifier as? String }) {
+                seen.insert(tab)
+                try clickTab(tab)
+                try popOutAndBack("\(tab) of \(what)") {
+                    try XCTUnwrap(self.wc.inspector.tabView.selectedTabViewItem?.view)
+                }
+                XCTAssertEqual(wc.inspector.tabView.selectedTabViewItem?.identifier as? String, tab)
+            }
+        }
+        for (n, kind) in NewCueKind.allCases.enumerated() {
+            let id = ModelID(String(format: "00000000-0000-0000-0000-0000000001%02x", n))
+            let cue = try XCTUnwrap(
+                kind.cueJSON(id: id, patch: model.patches.first, networkPatch: model.networkPatches.first))
+            guard case .success = await rig.store.send(command: .addCue(cue, list: list, parent: nil, index: 0)) else {
+                XCTFail("the engine adds a \(kind) cue")
+                continue
+            }
+            await assertEventually { self.rig.store.model?.cue(id) != nil }
+            await select(id)
+            try everyTab("a \(kind) cue")
+        }
+        for (id, what) in [(audio, "a cue with a file"), (fade, "a Fade with a target"), (group, "a group with cues")] {
+            await select(id)
+            try everyTab(what)
+        }
+        wc.cueList.selectAsUser([audio, "00000000-0000-0000-0000-000000000100"])
+        await assertEventually { self.wc.inspector.cueForEdit == nil && self.wc.inspector.cue == nil }
+        settleLayout()
+        try everyTab("two audio cues")
+        wc.inspector.showCueList(list)
+        settleLayout()
+        try popOutAndBack("a cue list's basics") {
+            try XCTUnwrap(self.wc.inspector.cueListView.basicsPane.subviews.first)
+        }
+        XCTAssertEqual(wrong, [], "a page covers the inspector's tabs")
+        let all = Set(NewCueKind.allCases.flatMap { InspectorTabs.ids(forKind: $0.wireType) })
+        XCTAssertEqual(all.subtracting(seen), [], "every page was looked at")
+    }
+
     /// The Timing & Loops tab of a cue as it is cut into slices, as the sidebar opens and closes and the
     /// inspector is made shorter and taller: the timeline takes the height that is left and the page
     /// keeps its top under the tabs.
@@ -1611,6 +1697,10 @@ final class InspectorWindowFrameTests: XCTestCase {
     /// The views shown in a tab's `content` (not those a scroll view clips) that run past its top, over the tabs.
     private func pastTheTop(_ content: NSView) -> [String] {
         var over: [String] = []
+        // The page itself can be laid out past the place it is shown in.
+        let place = content.superview.map { content.convert($0.bounds, from: $0) } ?? content.bounds
+        let above = content.isFlipped ? place.minY - content.bounds.minY : content.bounds.maxY - place.maxY
+        if above > 0.5 { over.append("the page itself by \(above)") }
         func walk(_ view: NSView) {
             for kid in view.subviews where !kid.isHidden && kid.frame.width > 0 && kid.frame.height > 0 {
                 let frame = kid.convert(kid.bounds, to: content)

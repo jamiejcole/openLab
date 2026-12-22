@@ -180,7 +180,7 @@ extension InspectorViewController {
         devampModePopup.action = #selector(devampChanged(_:))
         let content = column(
             [row(loc("inspector.devampMode"), devampModePopup), devampStartNextCheck, devampStopCheck], nil)
-        content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        Self.fillsThePage(content)
         let item = NSTabViewItem(identifier: "devamp")
         item.label = loc("inspector.tab.devamp")
         item.view = content

@@ -132,6 +132,7 @@ extension InspectorViewController {
         let column = NSStackView(views: [heading, fadeRow.view, duckCheck, duckBy, second.view, onReleaseCheck])
         column.setCustomSpacing(12, after: duckBy)
         column.orientation = .vertical
+        column.distribution = .fill
         column.alignment = .leading
         column.spacing = 6
         return (column, [fadeRow, second])

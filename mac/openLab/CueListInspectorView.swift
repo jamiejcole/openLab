@@ -28,7 +28,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     /// A list has no colour in openLab; the row is drawn off, as every cue's Basics has one.
     let colourPopup = NSPopUpButton()
     let triggersNote = NSTextField(wrappingLabelWithString: loc("inspector.cueList.noTriggers"))
-    private let basicsPane = NSView()
+    let basicsPane = NSView()
     private let triggersPane = NSView()
     /// The Timecode tab (`CueListTimecodePane`); the inspector draws it from the list and the store.
     let timecodePane = CueListTimecodePane()
@@ -318,6 +318,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         func row(_ title: String, _ control: NSView) -> NSView {
             let s = NSStackView(views: [small(title), control])
             s.orientation = .vertical
+            s.distribution = .fill
             s.alignment = .leading
             s.spacing = 2
             control.widthAnchor.constraint(equalTo: s.widthAnchor).isActive = true
@@ -326,6 +327,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         func column(_ views: [NSView], width: CGFloat? = nil) -> NSStackView {
             let s = NSStackView(views: views)
             s.orientation = .vertical
+            s.distribution = .fill
             s.alignment = .leading
             s.spacing = 8
             if let width { s.widthAnchor.constraint(equalToConstant: width).isActive = true }
@@ -369,6 +371,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         right.addArrangedSubview(InspectorViewController.columnFiller())
         let foot = NSStackView(views: [autoLoadCheck, armedCheck])
         foot.orientation = .vertical
+        foot.distribution = .fill
         foot.alignment = .leading
         foot.spacing = 4
         right.addArrangedSubview(foot)
@@ -391,7 +394,6 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         }
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        basicsRow.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         pin(basicsRow, in: basicsPane)
 
         triggersNote.textColor = .secondaryLabelColor
