@@ -5797,51 +5797,70 @@ fn one_go_of_two_cues_is_not_held_by_the_file_of_one_being_read_again() {
     s.settle_media();
 }
 
-/// GO on a cue with nothing open yet while its file is read again: it waits, told to the
-/// operator, and at the limit plays, picture and sound of the file that is there: a file that
+/// GO on a cue with nothing open yet while its file, replaced, is read again: it waits, told to
+/// the operator, and at the limit plays, picture and sound of the file that is there: a file that
 /// played at its last answer never breaks its cue for a slow probe. (A file read for the first
 /// time still does.)
 #[test]
 fn go_on_a_cue_not_ready_whose_files_probe_is_slow_plays_it_at_the_hold_limit() {
     let dir = tempfile::tempdir().unwrap();
-    for replaced in [false, true] {
-        let what = if replaced { "replaced" } else { "touched" };
-        let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
-        let ws = workspace(vec![sounding_cue(1, &movie)]);
-        let mut s = gated_video_show_config(ws, |_| {}, |c| c.prime_cues = 0);
-        assert!(!s.watch_pass(), "nothing has changed yet");
-        if replaced {
-            let new = sound_movie!(dir.path(), "new.mov", (150, 50), "pcmb:2:48000");
-            export_over(&new, &movie, false);
-        } else {
-            touch(&movie);
-        }
-        GATED.lock().unwrap().push(movie.clone());
-        watch_sees_the_change(&mut s);
-        s.take_outbound();
-        let at = go(&mut s);
-        run_to(&mut s, at + samples(4.9));
-        expect_state(&s, 1, CueState::Running, "waits");
-        assert_eq!(shown(&mut s), None, "{what}: nothing shown yet");
-        assert!(silent(&s, at, s.rendered()), "{what}: nor heard");
-        assert!(notices(&mut s).iter().any(|c| c == "probe_wait"));
-        run_to(&mut s, at + samples(5.0) + BLOCK);
-        assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
-        let started = s.now();
-        run_to(&mut s, started + samples(1.1));
-        expect_state(&s, 1, CueState::Running, "plays, not broken");
-        let heard = heard(&s).1;
-        let frame = on_stage(&mut s, what);
-        if replaced {
-            assert!((53..=56).contains(&frame) && heard < 0.0, "{frame} {heard}");
-        } else {
-            in_step(&mut s, RATE, 25.0, what);
-        }
-        release_probe(&movie);
-        s.settle_media();
-        run_to(&mut s, started + samples(3.2));
-        expect_state(&s, 1, CueState::Idle, "to its end");
-    }
+    let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+    let ws = workspace(vec![sounding_cue(1, &movie)]);
+    let mut s = gated_video_show_config(ws, |_| {}, |c| c.prime_cues = 0);
+    assert!(!s.watch_pass(), "nothing has changed yet");
+    let new = sound_movie!(dir.path(), "new.mov", (150, 50), "pcmb:2:48000");
+    export_over(&new, &movie, false);
+    GATED.lock().unwrap().push(movie.clone());
+    watch_sees_the_change(&mut s);
+    s.take_outbound();
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(4.9));
+    expect_state(&s, 1, CueState::Running, "waits");
+    assert_eq!(shown(&mut s), None, "nothing shown yet");
+    assert!(silent(&s, at, s.rendered()), "nor heard");
+    assert!(notices(&mut s).iter().any(|c| c == "probe_wait"));
+    run_to(&mut s, at + samples(5.0) + BLOCK);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    let started = s.now();
+    run_to(&mut s, started + samples(1.1));
+    expect_state(&s, 1, CueState::Running, "plays, not broken");
+    let heard = heard(&s).1;
+    let frame = on_stage(&mut s, "the new movie");
+    assert!((53..=56).contains(&frame) && heard < 0.0, "{frame} {heard}");
+    release_probe(&movie);
+    s.settle_media();
+    run_to(&mut s, started + samples(3.2));
+    expect_state(&s, 1, CueState::Idle, "to its end");
+}
+
+/// GO on a cue with nothing open yet whose movie was only touched, while it is read again: it is
+/// the same movie, so the cue starts at once, picture and sound, and no answer it gets meanwhile
+/// moves it. (Windows gives no file id to tell a touched file by: the cue waits there.)
+#[cfg(unix)]
+#[test]
+fn go_on_a_cue_not_ready_whose_movie_was_only_touched_starts_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+    let ws = workspace(vec![sounding_cue(1, &movie)]);
+    let mut s = gated_video_show_config(ws, |_| {}, |c| c.prime_cues = 0);
+    assert!(!s.watch_pass(), "nothing has changed yet");
+    touch(&movie);
+    GATED.lock().unwrap().push(movie.clone());
+    watch_sees_the_change(&mut s);
+    assert_eq!(s.control().probes_pending(), 1, "being read again");
+    s.take_outbound();
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.0));
+    expect_state(&s, 1, CueState::Running, "");
+    let sound = in_step(&mut s, RATE, 25.0, "at once");
+    assert!((sound - 1.0).abs() < 0.03, "{sound}");
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+    release_probe(&movie);
+    s.settle_media();
+    run_to(&mut s, at + samples(2.0));
+    in_step(&mut s, RATE, 25.0, "after the answer");
+    run_to(&mut s, at + samples(3.0) + 3 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "to its end");
 }
 
 /// Flow: a Video cue is loaded → its file is touched, or exported again, and is being read again
@@ -6085,49 +6104,344 @@ fn a_seek_after_another_audio_track_was_chosen_plays_it_in_the_movie_it_started_
     assert!((61..=62).contains(&frame), "{frame}");
 }
 
-/// A movie written over in its place while it plays is gone from the disk: a seek is given up
-/// and the cue is where it was, or plays on, picture and sound together; never the new sound
-/// under the old picture.
+/// A tool writes tags into the movie in its place: a box nothing reads, after everything else.
+fn append_metadata(movie: &Path) {
+    use std::io::Write as _;
+    let mut tags = 1024u32.to_be_bytes().to_vec();
+    tags.extend_from_slice(b"free");
+    tags.resize(1024, 7);
+    let mut file = std::fs::File::options().append(true).open(movie).unwrap();
+    file.write_all(&tags).unwrap();
+}
+
+/// Flow: a Video cue plays → a tool writes metadata into its movie, noticed by the watch or not
+/// yet → a seek (playing, paused, or back from the end it holds), a slice edit: each is carried
+/// out, picture and sound.
+#[test]
+fn metadata_written_into_a_movie_never_breaks_the_cue_that_plays_it() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    for act in ["seek", "paused seek", "held end", "slices"] {
+        for noticed in [true, false] {
+            let what = format!("{act}, noticed {noticed}");
+            let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+            let held = act == "held end";
+            let cue = timed_sounding_cue(1, &movie, |t| t.hold_at_end = held);
+            let mut s = video_show(vec![cue]);
+            stands_by(&mut s);
+            assert!(!s.watch_pass(), "nothing has changed yet");
+            let at = go(&mut s);
+            run_to(&mut s, at + samples(1.0));
+            append_metadata(&movie);
+            if noticed {
+                watch_sees_the_change(&mut s);
+                s.settle_media();
+            }
+            s.take_outbound();
+            let to = match act {
+                "seek" => {
+                    seek(&mut s, 1, 0.5);
+                    1.0
+                }
+                "paused seek" => {
+                    s.transport(TransportAction::Pause { cue: id(1) });
+                    s.run(samples(0.2));
+                    seek(&mut s, 1, 2.0);
+                    s.run(samples(0.2));
+                    assert_eq!(shown(&mut s), Some(50), "{what}");
+                    s.transport(TransportAction::Resume { cue: id(1) });
+                    2.5
+                }
+                "held end" => {
+                    run_to(&mut s, at + samples(3.5));
+                    assert_eq!(s.control().live_voices(), 0, "{what}: its sound is over");
+                    seek(&mut s, 1, 0.5);
+                    1.0
+                }
+                _ => {
+                    let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+                    set_slices(&mut s, 1, &[(1.3, twice)], PlayCount::ONCE);
+                    0.2
+                }
+            };
+            let acted = s.now();
+            run_to(&mut s, acted + samples(0.5));
+            expect_state(&s, 1, CueState::Running, &what);
+            let sound = in_step(&mut s, RATE, 25.0, &what);
+            assert!((sound - to).abs() < 0.03, "{what}: the sound at {sound} s");
+            assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
+        }
+    }
+}
+
+/// Flow: a Video cue plays, or is paused → its movie is deleted, half of a new export is there,
+/// or another movie took its place → it is resumed, sought, its end time is edited, or it is
+/// stopped: it goes on in the file it holds open, to that file's end, with no notice. Only then
+/// does the cue show that its file is missing.
+#[test]
+fn a_cue_whose_movie_went_or_is_half_exported_goes_on_in_the_file_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    for how in ["gone", "half written", "replaced"] {
+        for act in ["resume", "seek", "end time", "stop"] {
+            let what = format!("{how}, {act}");
+            let movie = sound_movie!(dir.path(), "clip.mov", (100, 25), "pcm:2:48000");
+            let new = sound_movie!(dir.path(), "new.mov", (150, 50), "pcmb:2:48000");
+            let mut s = video_show(vec![sounding_cue(1, &movie)]);
+            stands_by(&mut s);
+            assert!(!s.watch_pass(), "nothing has changed yet");
+            let at = go(&mut s);
+            run_to(&mut s, at + samples(1.0));
+            let paused = act != "end time";
+            if paused {
+                s.transport(TransportAction::Pause { cue: id(1) });
+                s.run(samples(0.2));
+            }
+            match how {
+                "replaced" => export_over(&new, &movie, false),
+                _ => std::fs::remove_file(&movie).unwrap(),
+            }
+            if how == "half written" {
+                let whole = std::fs::read(&new).unwrap();
+                std::fs::write(&movie, &whole[..whole.len() / 2]).unwrap();
+            }
+            for _ in 0..3 {
+                s.watch_pass();
+            }
+            s.settle_media();
+            s.take_outbound();
+            let held = shown(&mut s);
+            let mut left = 3.0;
+            match act {
+                "stop" => {
+                    s.transport(TransportAction::HardStop { cue: id(1) });
+                    s.run(samples(0.1));
+                    let over = if how == "replaced" {
+                        CueState::Idle
+                    } else {
+                        CueState::Broken
+                    };
+                    expect_state(&s, 1, over, &what);
+                    assert_eq!(shown(&mut s), None, "{what}");
+                    assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
+                    continue;
+                }
+                "seek" => {
+                    seek(&mut s, 1, 2.0);
+                    s.run(samples(0.2));
+                    assert_eq!(shown(&mut s), Some(50), "{what}");
+                    left = 2.0;
+                }
+                "end time" => {
+                    set_geometry(&mut s, 1, serde_json::json!({ "end_time": 2.0 }));
+                    left = 1.0;
+                }
+                _ => assert!(matches!(held, Some(24..=26)), "{what}: {held:?}"),
+            }
+            if paused {
+                expect_state(&s, 1, CueState::Paused, &what);
+                s.transport(TransportAction::Resume { cue: id(1) });
+            }
+            let from = if paused { s.now() } else { at + samples(1.0) };
+            run_to(&mut s, from + samples(0.6));
+            expect_state(&s, 1, CueState::Running, &what);
+            let sound = in_step(&mut s, RATE, 25.0, &what);
+            let expected = if act == "seek" { 2.6 } else { 1.6 };
+            assert!((sound - expected).abs() < 0.03, "{what}: {sound}");
+            run_to(&mut s, from + samples(left - 0.1));
+            expect_state(&s, 1, CueState::Running, &what);
+            run_to(&mut s, from + samples(left) + 3 * BLOCK);
+            assert_ne!(state(&s, 1), CueState::Running, "{what}: ended");
+            assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
+        }
+    }
+}
+
+/// Another movie written over the one a cue plays, in its place: what a seek would play there is
+/// not what the cue plays, so the seek is refused with a notice before anything moves, and the
+/// cue is where it was, picture and sound; never the new sound under the old picture.
 #[test]
 fn a_seek_of_a_playing_movie_written_over_in_place_never_plays_the_new_sound() {
     let dir = tempfile::tempdir().unwrap();
+    for paused in [false, true] {
+        let what = format!("paused {paused}");
+        let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
+        // Longer, with the same first frames, so the picture reads on for the while looked at:
+        // what is told apart here is the sound.
+        let new = sound_movie!(dir.path(), "new.mov", (250, 25), "pcmb:2:48000");
+        let mut s = video_show(vec![sounding_cue(1, &movie)]);
+        stands_by(&mut s);
+        let at = go(&mut s);
+        run_to(&mut s, at + samples(0.5));
+        if paused {
+            s.transport(TransportAction::Pause { cue: id(1) });
+            s.run(samples(0.1));
+        }
+        s.take_outbound();
+        let before = shown(&mut s);
+        export_over(&new, &movie, true);
+        seek(&mut s, 1, 3.0);
+        s.run(samples(0.2));
+        assert_eq!(notices(&mut s), ["seek_refused"], "{what}");
+        if paused {
+            expect_state(&s, 1, CueState::Paused, &what);
+            assert_eq!(shown(&mut s), before, "{what}");
+            s.transport(TransportAction::Resume { cue: id(1) });
+            s.run(samples(0.2));
+        }
+        expect_state(&s, 1, CueState::Running, &what);
+        let sound = in_step(&mut s, RATE, 25.0, &what);
+        assert!((sound - 0.7).abs() < 0.03, "{what}: {sound}");
+        for t in (at..s.rendered()).step_by(480) {
+            assert!(outputs_at(&s, t).1 >= 0.0, "{what}: the new sound at {t}");
+        }
+    }
+}
+
+/// The same with an edit of its slices: a playing cue plays on as it was, with a notice. A paused
+/// one has no sound to go on from but what is in that file, so it breaks, and says why.
+#[test]
+fn a_slice_edit_of_a_movie_written_over_in_place_is_not_followed_or_breaks_it_with_a_notice() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    for (paused, state, told) in [
+        (false, CueState::Running, "move_delayed"),
+        (true, CueState::Broken, "movie_lost"),
+    ] {
+        let what = format!("paused {paused}");
+        let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
+        // Longer, with the same first frames, so the picture reads on for the while looked at:
+        // what is told apart here is the sound.
+        let new = sound_movie!(dir.path(), "new.mov", (250, 25), "pcmb:2:48000");
+        let mut s = video_show(vec![sounding_cue(1, &movie)]);
+        let at = go(&mut s);
+        run_to(&mut s, at + samples(0.5));
+        if paused {
+            s.transport(TransportAction::Pause { cue: id(1) });
+            s.run(samples(0.1));
+        }
+        s.take_outbound();
+        export_over(&new, &movie, true);
+        let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+        set_slices(&mut s, 1, &[(0.65, twice)], PlayCount::ONCE);
+        s.run(samples(0.2));
+        expect_state(&s, 1, state, &what);
+        assert_eq!(notices(&mut s), [told], "{what}");
+        if !paused {
+            let sound = in_step(&mut s, RATE, 25.0, &what);
+            assert!((sound - 0.7).abs() < 0.03, "{what}: {sound}");
+        }
+    }
+}
+
+/// Flow: a Video cue plays → the volume of its movie stops answering → it is sought: it plays
+/// on where it was, picture and sound, and after a second the seek is refused with a notice.
+/// Once the volume answers it is sought as ever.
+#[test]
+fn a_seek_whose_file_cannot_be_looked_at_in_time_is_refused_and_the_cue_plays_on() {
+    let dir = tempfile::tempdir().unwrap();
     let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
-    let new = sound_movie!(dir.path(), "new.mov", (250, 50), "pcmb:2:48000");
-    let mut s = video_show(vec![sounding_cue(1, &movie)]);
-    stands_by(&mut s);
+    let ws = workspace(vec![sounding_cue(1, &movie)]);
+    let set = |c: &mut ControlConfig| c.streamer.before_check = gated_open;
+    let mut s = video_show_config(ws, &[], |_| {}, set);
     let at = go(&mut s);
     run_to(&mut s, at + samples(0.5));
-    export_over(&new, &movie, true);
+    s.take_outbound();
+    s.wait_for_pictures(false);
+    gate(&movie);
     seek(&mut s, 1, 3.0);
-    s.run(samples(0.3));
-    let heard = s.rendered();
-    for t in (at..heard).step_by(480) {
-        assert!(outputs_at(&s, t).1 >= 0.0, "the new sound at {t}");
+    s.run(samples(0.5));
+    // The later one takes its place, and its look at the file.
+    seek(&mut s, 1, 3.5);
+    s.run(samples(0.9));
+    let sound = in_step(&mut s, RATE, 25.0, "still waiting");
+    assert!((sound - 1.9).abs() < 0.03, "{sound}");
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+    s.run(samples(0.2));
+    assert_eq!(notices(&mut s), ["seek_refused"]);
+    let sound = in_step(&mut s, RATE, 25.0, "refused");
+    assert!((sound - 2.1).abs() < 0.03, "{sound}");
+    release(&movie);
+    s.wait_for_pictures(true);
+    s.run(samples(0.2));
+    in_step(&mut s, RATE, 25.0, "a late answer moves nothing");
+    seek(&mut s, 1, 0.5);
+    s.run(samples(0.5));
+    let sound = in_step(&mut s, RATE, 25.0, "sought again");
+    assert!((sound - 1.0).abs() < 0.03, "{sound}");
+}
+
+/// Cues sought together move on one sample, though the movie of only one of them has sound and
+/// its file is looked at first; one stopped before the answer is left stopped.
+#[test]
+fn cues_sought_together_wait_for_each_others_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let sounds = sound_movie!(dir.path(), "a.mov", (125, 25), "pcm:2:48000");
+    let other = sound_movie!(dir.path(), "b.mov", (125, 25), "pcm:2:48000");
+    let silent = movie!(dir.path(), "c.mov", (125, 25));
+    let cues = vec![
+        sounding_cue(1, &sounds),
+        video_cue(2, Some(&silent)),
+        sounding_cue(3, &other),
+    ];
+    let set = |c: &mut ControlConfig| c.streamer.before_check = gated_open;
+    let mut s = video_show_config(workspace(cues), &[], |_| {}, set);
+    for n in 1..=3 {
+        start(&mut s, n);
     }
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    gate(&sounds);
+    let actions = (1..=3)
+        .map(|n| TransportAction::Seek {
+            cue: id(n),
+            position: 3.0,
+        })
+        .collect();
+    s.transport(TransportAction::Batch { actions });
+    s.transport(TransportAction::HardStop { cue: id(3) });
+    let until = s.now() + samples(0.3);
+    let (_, _, waits) = progress_at(&mut s, 2, until).unwrap();
+    assert!(near(waits.unwrap(), 0.8), "{waits:?}: waits for the other");
+    release(&sounds);
+    assert!(s.wait_for(|c| c.seeks_waiting() == 0));
+    let until = s.now() + samples(0.5);
+    let (_, _, two) = progress_at(&mut s, 2, until).unwrap();
+    let until = s.now() + samples(0.2);
+    let (_, _, one) = progress_at(&mut s, 1, until).unwrap();
+    assert!(near(two.unwrap(), 3.5), "{two:?}");
+    assert!(near(one.unwrap(), 3.7), "{one:?}");
+    expect_state(&s, 3, CueState::Idle, "stopped meanwhile");
 }
 
 /// Flow: a Video cue plays → its movie is exported again under the same name → its patch is
 /// moved to another device: the sound of the movie it started with goes on there, in step with
-/// its picture.
+/// its picture. So it does once metadata was written into the movie, or it was deleted.
 #[test]
 fn a_device_move_of_a_playing_movie_exported_again_stays_in_the_movie_it_started_with() {
     let dir = tempfile::tempdir().unwrap();
     let two = [("fake:1", "Fake 1", RATE), ("fake:2", "Fake 2", 44_100)];
     for noticed in [true, false] {
-        for (n, (size, sound)) in REPLACEMENTS.into_iter().enumerate() {
-            let what = format!("noticed {noticed}, new movie {n}");
+        for n in 0..REPLACEMENTS.len() + 2 {
+            let what = format!("noticed {noticed}, change {n}");
             let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), "pcm:2:48000");
-            let new = sound_movie!(dir.path(), "new.mov", size, sound);
             let ws = workspace(vec![sounding_cue(1, &movie)]);
             let mut s = device_video_show(ws, &two, &[(patch_id(), "Fake 1")]);
             assert!(!s.watch_pass(), "nothing has changed yet");
             s.transport(TransportAction::Start { cue: id(1) });
             s.wait_until(|c| c.pictures_waiting() == 0);
             s.run(samples(1.0));
-            export_over(&new, &movie, false);
+            match REPLACEMENTS.get(n) {
+                Some(&(size, sound)) => {
+                    let new = sound_movie!(dir.path(), "new.mov", size, sound);
+                    export_over(&new, &movie, false);
+                }
+                None if n == REPLACEMENTS.len() => append_metadata(&movie),
+                None => std::fs::remove_file(&movie).unwrap(),
+            }
             if noticed {
-                assert!(!s.watch_pass(), "told only once it has settled");
-                assert!(s.watch_pass(), "the change is seen");
+                for _ in 0..3 {
+                    s.watch_pass();
+                }
                 s.wait_until(|c| c.probes_pending() == 0);
             }
             let rid = s.request_id();

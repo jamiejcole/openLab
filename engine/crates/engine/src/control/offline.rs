@@ -474,8 +474,8 @@ impl OfflineShow {
     }
 
     /// Whether each block first waits for the Video cue starts that wait for their pictures'
-    /// opens (on unless a test of a slow or hung open turns it off: the clock then moves on
-    /// while the open takes, as it does live).
+    /// opens, and the seeks that wait for a look at their files (on unless a test of a slow or
+    /// hung open turns it off: the clock then moves on while the open takes, as it does live).
     pub fn wait_for_pictures(&mut self, on: bool) {
         self.wait_pictures = on;
     }
@@ -615,11 +615,12 @@ impl OfflineShow {
     }
 
     /// Waits (bounded, counted in [`Self::stalls`]) until no Video cue's start waits for its
-    /// picture's open, unless a test turned that off.
+    /// picture's open, and no seek for the look at its file, unless a test turned that off.
     #[track_caller]
     fn settle_pictures(&mut self) {
-        if self.wait_pictures && self.control.pictures_waiting() > 0 {
-            self.wait_for(|c| c.pictures_waiting() == 0);
+        let settled = |c: &Control| c.pictures_waiting() == 0 && c.seeks_waiting() == 0;
+        if self.wait_pictures && !settled(&self.control) {
+            self.wait_for(settled);
         }
     }
 

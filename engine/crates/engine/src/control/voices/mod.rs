@@ -389,6 +389,8 @@ pub const UNDERRUN: &str = "underrun";
 /// Code of the notice of a voice that ended as asked (stopped, or at its out point) after its
 /// stream failed and before the damage played: the cue did not break, so the operator is told.
 pub const STREAM_FAILED_AHEAD: &str = "stream_failed_ahead";
+/// Code of the notice of a movie that broke its running cue: its sound could not be read on.
+pub const MOVIE_LOST: &str = "movie_lost";
 /// Its English text (the same every time, so a client counts the repeats as one entry).
 pub const UNDERRUN_TEXT: &str = "the disk could not keep up with a cue; it plays late from here";
 
@@ -578,9 +580,17 @@ impl Source {
         Some(Arc::new(Self { probe, media }))
     }
 
+    /// The movie's sound track it is.
+    pub(super) fn track(&self) -> Option<&openlab_audio::MovieTrack> {
+        match &self.media {
+            Media::Track(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// Whether it is a movie's sound, whose picture reads the same file.
     fn is_movie(&self) -> bool {
-        matches!(self.media, Media::Track(_))
+        self.track().is_some()
     }
 
     /// Whether it is a live input (a Mic cue's), which ends only when its input goes.
@@ -667,11 +677,20 @@ impl VoiceRec {
         failure(self.cue, self.run, reason, unplayed)
     }
 
+    /// The notice that its movie broke its cue; none for another voice, whose cue's state says
+    /// what happened to its file.
+    fn movie_lost(&self) -> Option<(&'static str, String, Option<CueId>)> {
+        self.source.as_ref().filter(|s| s.is_movie())?;
+        let text = "the Video cue's movie can no longer be read (it was changed or is damaged); \
+                    the cue was stopped";
+        Some((MOVIE_LOST, text.to_owned(), Some(self.cue)))
+    }
+
     /// A move to another device or to an edited plan, or an Audio cue's seek, reading the file
     /// its voice plays: a stream that cannot open it is dealt with as the move goes on
     /// (`Voices::lost_file`), as the voice it moves from may play on. A Video cue's seek has
-    /// moved its picture already, and its file is kept open: one that cannot be read was written
-    /// over in its place, and fails the run, never leaving the sound apart from the picture.
+    /// moved its picture already, its file looked at just before (`hold_seeks`): one that cannot
+    /// be read after all fails the run, never leaving the sound apart from the picture.
     fn reads_kept(&self) -> bool {
         self.relocated
             || self.hands_over
@@ -936,6 +955,7 @@ mod rate;
 pub(in crate::control) use rate::respeed;
 mod replan;
 
+pub(super) use actions::seek_refused;
 pub(super) use end_time::{Planned, new_end};
 pub(super) use replan::replanned;
 

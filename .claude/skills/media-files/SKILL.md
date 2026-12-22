@@ -78,7 +78,7 @@ Design: path first, no file-watching API, no OS bookmarks (opaque per-OS blobs i
 | Event | Control does |
 |---|---|
 | `Gone { key, trashed }` | `MediaCatalog::mark_missing` (as a NotFound probe: probe failed, preload dropped, budget returned, the ticket moves on so an in-flight probe answer is ignored). `Missing` goes in the tick's single `Availability`, so the cue is broken within the tick |
-| `Back` / `Changed` / `Unreadable` | `MediaCatalog::recheck`: a fresh probe even if one is under way (it may have read the old file). It goes to the high-priority queue when the cue is near a playhead. The answer becomes `Availability` as for any probe; an unreadable file probes as `media_unsupported`. Until then a Video file is `picture_changing` (below) |
+| `Back` / `Changed` / `Unreadable` | `MediaCatalog::recheck`: a fresh probe even if one is under way (it may have read the old file). It goes to the high-priority queue when the cue is near a playhead. The answer becomes `Availability` as for any probe; an unreadable file probes as `media_unsupported`. Until then a Video file, unless a movie only touched, is `picture_changing` (below) |
 
 While a Video file is `picture_changing` (until its probe answers or is given up on), a cue with picture and sound open plays those; any other's start waits, 5 s at most (skill `video`, Replaced files).
 

@@ -50,6 +50,7 @@ mod prime;
 mod qlab;
 mod reports;
 pub mod runner;
+mod seek_checks;
 mod stages;
 mod tick;
 mod timecode_in;
@@ -675,6 +676,8 @@ struct Doc {
     /// Underruns per cue in the last ten seconds: each cue's `underrun` notice goes out at
     /// most once per ten seconds with how many since its previous one.
     underruns: std::collections::HashMap<CueId, Throttle>,
+    /// Seeks waiting for a look at their movies' files (`hold_seeks`).
+    held_seeks: Vec<seek_checks::HeldSeeks>,
     /// The wall-clock triggers' look at the clock (TRG-05): new with the doc, so a time passed
     /// before it opened does not fire.
     wall_clock: openlab_core::WallClockWatch,
@@ -1429,6 +1432,7 @@ impl Doc {
             guides: std::collections::BTreeSet::new(),
             grids: stages::Grids::default(),
             underruns: std::collections::HashMap::new(),
+            held_seeks: Vec::new(),
             wall_clock: openlab_core::WallClockWatch::new(),
             wall_clock_unknown: None,
             osc_capture: None,

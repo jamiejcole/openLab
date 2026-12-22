@@ -74,31 +74,39 @@ impl DocCx<'_> {
         Some(ready.probed.info)
     }
 
-    /// The output patch `cue` sounds on: an Audio cue's, or that of a Video cue whose probed
-    /// movie has sound. A Video cue without sound is on no patch and no device.
+    /// The output patch `cue` sounds on: an Audio cue's, or that of a Video cue whose movie has
+    /// sound: the one its run plays, though that file is gone or another took its place, or
+    /// else its cue's as probed. A Video cue without sound is on no patch and no device.
     pub(super) fn cue_patch(&self, cue: CueId) -> Option<PatchId> {
         let kind = &self.doc.model.ws().find_cue(cue)?.kind;
         match kind {
             CueKind::Audio { patch, .. } => Some(*patch),
             CueKind::Mic { patch, .. } => *patch,
-            CueKind::Video { sound, .. } => sound.patch.filter(|_| self.sound_info(cue).is_some()),
+            CueKind::Video { sound, .. } => {
+                sound
+                    .patch
+                    .filter(|_| match self.doc.model.engine().run_of(cue) {
+                        Some(run) => self.run_has_sound(cue, run),
+                        None => self.sound_info(cue).is_some(),
+                    })
+            }
             _ => None,
         }
     }
 
     /// Carries out a voice action of a Video cue's run on its sound, if its movie has any.
     pub(super) fn sound_action(&mut self, action: &Action, fx: &mut Effects) {
-        let cue = match action {
-            Action::LoadVoice { cue, .. }
-            | Action::UnloadVoice { cue, .. }
-            | Action::StartVoice { cue, .. }
-            | Action::SeekVoice { cue, .. }
-            | Action::StopVoice { cue, .. }
-            | Action::PauseVoice { cue, .. }
-            | Action::ResumeVoice { cue, .. }
-            | Action::Ramp { cue, .. }
-            | Action::DuckVoice { cue, .. }
-            | Action::DevampVoice { cue, .. } => *cue,
+        let (cue, run) = match action {
+            Action::LoadVoice { cue, run, .. }
+            | Action::UnloadVoice { cue, run, .. }
+            | Action::StartVoice { cue, run, .. }
+            | Action::SeekVoice { cue, run, .. }
+            | Action::StopVoice { cue, run, .. }
+            | Action::PauseVoice { cue, run, .. }
+            | Action::ResumeVoice { cue, run, .. }
+            | Action::Ramp { cue, run, .. }
+            | Action::DuckVoice { cue, run, .. }
+            | Action::DevampVoice { cue, run, .. } => (*cue, *run),
             _ => return,
         };
         // A voice is made only for a movie with sound; one already there is seen through
@@ -112,7 +120,7 @@ impl DocCx<'_> {
         {
             return;
         }
-        if makes && self.sound_info(cue).is_none() {
+        if makes && !(self.is_video(cue) && self.run_has_sound(cue, run)) {
             return;
         }
         self.on_sound(fx, |voices, env, own| voices.apply(action, env, own));

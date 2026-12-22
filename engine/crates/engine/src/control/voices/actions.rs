@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// How a notice names `cue`: its number, or its name without one.
+fn name_of(ws: &openlab_core::Workspace, cue: CueId) -> String {
+    (ws.find_cue(cue))
+        .map(|c| c.number.clone().unwrap_or_else(|| c.name.clone()))
+        .unwrap_or_default()
+}
+
+/// The text of the notice of a seek refused for `cause` (`seek_refused`).
+pub fn seek_refused(ws: &openlab_core::Workspace, cue: CueId, cause: &str) -> String {
+    format!(
+        "cue {}: {cause} to move it to the point asked for; it plays on where it was",
+        name_of(ws, cue)
+    )
+}
+
 impl Voices {
     /// Carries out one engine action; non-voice actions are ignored.
     pub fn apply(&mut self, action: &Action, env: &mut Env<'_>, fx: &mut Effects) {
@@ -1265,11 +1280,7 @@ impl Voices {
             });
         }
         if failed && before == 0 {
-            let name = env
-                .ws
-                .find_cue(r.cue)
-                .map(|c| c.number.clone().unwrap_or_else(|| c.name.clone()))
-                .unwrap_or_default();
+            let name = name_of(env.ws, r.cue);
             let cause = match why {
                 GiveUp::NoStream => "its audio could not be streamed",
                 GiveUp::Lost { .. } => "its audio file can no longer be opened",
@@ -1281,11 +1292,7 @@ impl Voices {
                 _ => " and the move is tried again",
             };
             let (code, message) = if seek.is_some() {
-                let text = format!(
-                    "cue {name}: {cause} to move it to the point asked for; it plays on where it \
-                     was"
-                );
-                ("seek_refused", text)
+                ("seek_refused", seek_refused(env.ws, r.cue, cause))
             } else if replanning {
                 let text = format!(
                     "cue {name}: {cause} to follow the change to its slices or rate; it \
@@ -1361,6 +1368,7 @@ impl Voices {
             (None, _) => {
                 if let Some(r) = self.recs.get_mut(&id) {
                     r.stream_failed = true;
+                    fx.notices.extend(r.movie_lost());
                     fx.feedback.push(r.failure(BrokenReason::StreamFailed));
                 }
                 fx.reprobe.extend(kept);

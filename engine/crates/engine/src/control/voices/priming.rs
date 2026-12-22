@@ -339,6 +339,7 @@ impl Voices {
             };
             if failed {
                 r.stream_failed = true;
+                fx.notices.extend(r.movie_lost());
                 fx.feedback.push(r.failure(BrokenReason::StreamFailed));
                 if let Some(m) = r.media.clone() {
                     fx.reprobe.push(m);

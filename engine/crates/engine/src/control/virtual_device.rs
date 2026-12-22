@@ -1138,6 +1138,7 @@ impl Control {
             || self.device_jobs_pending() > 0
             || self.net_busy() > 0
             || self.pictures_waiting() > 0
+            || self.seeks_waiting() > 0
             || self.eng.inputs.busy() > 0
     }
 

@@ -71,12 +71,16 @@ impl PictureReady {
     /// media. A movie whose modified time alone moved is; a still is not, as one drawn over in
     /// its place can keep its size and shape.
     fn found_again(&self, now: &Self) -> bool {
-        let movie = matches!(self.report, ProbeReport::Video { .. });
-        let file = match (&self.file, &now.file) {
-            (Some(was), Some(is)) => was == is || (movie && was.only_touched(is)),
-            _ => false,
-        };
+        let file =
+            (self.file.is_some() && self.file == now.file) || self.only_touched(now.file.as_ref());
         file && self.path == now.path && self.report == now.report && self.sound == now.sound
+    }
+
+    /// Whether this is a movie whose file, now `now`, only had its modified time moved: it is
+    /// taken for the movie it was, though it is read again.
+    fn only_touched(&self, now: Option<&Fingerprint>) -> bool {
+        matches!(self.report, ProbeReport::Video { .. })
+            && matches!((&self.file, now), (Some(was), Some(is)) if was.only_touched(is))
     }
 
     /// The same answer as another record: what was opened from this one is opened again.
@@ -181,7 +185,7 @@ pub(super) struct Entry {
     /// The watchdog gave up on its job (a late answer still counts).
     timed_out: bool,
     /// The watch found the file changed, back or unreadable since the last answer: that answer
-    /// is about a file that is not there any more.
+    /// is about a file that is not there any more. Not a movie only touched.
     changed: bool,
     /// Its probes the watchdog gave up on with no answer since.
     stuck_jobs: usize,
@@ -967,6 +971,11 @@ impl MediaCatalog {
         }
     }
 
+    /// Where `key`'s file is, whether it is there or not.
+    pub fn path(&self, key: &str) -> Option<PathBuf> {
+        media_path(&MediaRef::new(key), self.show_dir.as_deref())
+    }
+
     /// Whether the volume `path` is on is held back as stalled (the stalled-volume gate): work
     /// that can wait, such as opening a picture ahead, leaves it alone.
     pub fn volume_stalled(&self, path: &Path) -> bool {
@@ -998,7 +1007,7 @@ impl MediaCatalog {
 
     /// [`Self::request`] of a file probed as a picture (`picture`) or as audio.
     fn request_as(&mut self, key: String, picture: bool) {
-        let path = media_path(&MediaRef::new(key.clone()), self.show_dir.as_deref());
+        let path = self.path(&key);
         self.request_at(key, path, picture);
     }
 
@@ -1253,8 +1262,9 @@ impl MediaCatalog {
 
     /// The watch found `key`'s file back, changed or unreadable (its watch `id`): probes it
     /// afresh, even if a probe is under way (it may have read what was there before). The last
-    /// answer stands until then. `false` for an event of an earlier watch.
-    pub fn recheck(&mut self, key: &str, id: u64) -> bool {
+    /// answer stands until then, for a movie only touched (`now`: what is there) as if nothing
+    /// had changed ([`Self::picture_changing`]). `false` for an event of an earlier watch.
+    pub fn recheck(&mut self, key: &str, id: u64, now: Option<&Fingerprint>) -> bool {
         let Some(picture) = self
             .entries
             .get(key)
@@ -1263,9 +1273,10 @@ impl MediaCatalog {
         else {
             return false;
         };
+        let touched = (self.picture(key)).is_some_and(|was| was.only_touched(now));
         self.request_as(key.to_owned(), picture);
         if let Some(e) = self.entries.get_mut(key) {
-            e.changed = true;
+            e.changed = !touched;
         }
         true
     }

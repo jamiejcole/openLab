@@ -120,6 +120,8 @@ struct Live {
     file: Option<Arc<PictureReady>>,
     /// The file its sound reads, once it has started, for a seek after that sound has ended.
     sound: Option<Arc<Source>>,
+    /// A seek of it was refused, and told (`hold_seeks`).
+    seek_refused: bool,
     /// Its first `play`, likewise: it dates when the picture is first drawn and its place in
     /// the stacking, so a picture paused (or stopping) when the stage host starts again comes
     /// back where it was.
@@ -1356,14 +1358,36 @@ impl DocCx<'_> {
         })
     }
 
-    /// What picture `id` of `cue` plays on: as [`Self::plays`], of the file it was loaded from
-    /// though another has taken its place since.
+    /// What picture `id` of `cue` plays on: of the file it was loaded from, which it holds open,
+    /// whatever has become of that file at its path since. A Text cue's has none.
     fn run_plays(&self, id: u64, cue: CueId) -> Result<Plays, Refused> {
-        let now = self.plays(cue)?;
         match self.eng.pictures.live.get(&id).map(|l| &l.file) {
-            Some(Some(file)) if now.file.is_some() => self.plays_file(cue, file),
-            _ => Ok(now),
+            Some(Some(file)) => self.plays_file(cue, file),
+            _ => self.plays(cue),
         }
+    }
+
+    /// The times a Video cue's movie plays by, as the cue has them now.
+    fn movie_timing(&self, cue: CueId) -> Option<&openlab_core::VideoTiming> {
+        match &self.cue(cue)?.kind {
+            CueKind::Video { timing, .. } => Some(timing),
+            _ => None,
+        }
+    }
+
+    /// The picture of `cue`'s run and the sound track that a seek of it opens again, once its
+    /// sound has started.
+    pub(super) fn held_track(&self, cue: CueId) -> Option<(u64, openlab_audio::MovieTrack)> {
+        let run = self.doc.model.engine().run_of(cue)?;
+        let id = self.eng.pictures.find(self.doc.id, run)?;
+        let live = (self.eng.pictures.live.get(&id)).filter(|l| l.ends.is_none())?;
+        Some((id, live.sound.as_ref()?.track()?.clone()))
+    }
+
+    /// Whether this is the first seek of picture `id` that was refused.
+    pub(super) fn first_refused_seek(&mut self, id: u64) -> bool {
+        (self.eng.pictures.live.get_mut(&id))
+            .is_some_and(|l| !std::mem::replace(&mut l.seek_refused, true))
     }
 
     /// Whether the watch found another file at Video cue `cue`'s path and the probe of it is
@@ -2382,6 +2406,7 @@ impl DocCx<'_> {
                 load: load.clone(),
                 file,
                 sound: None,
+                seek_refused: false,
                 first: None,
                 now: None,
                 stop: None,
@@ -2555,23 +2580,9 @@ impl DocCx<'_> {
         };
         let plays = match self.run_plays(id, cue) {
             Ok(p) => p,
+            // Nothing waits for a probe here: a run goes by the file it holds, a text has none.
             Err(Refused::Pending) => {
-                // Probed again (its file changed or came back): it waits, unseen, and starts
-                // from its head when the answer comes, as a start held by its probe does.
-                self.eng.drop_live(id);
-                self.eng.picture(ToStage::Unload { picture: id });
-                self.sound_action(&Action::UnloadVoice { cue, run }, fx);
-                self.eng.pictures.held.push(Held {
-                    doc,
-                    cue,
-                    run,
-                    offset,
-                    start: Some((at, offset)),
-                    since: None,
-                    paused: false,
-                    group: self.eng.pictures.sequence.batch(),
-                });
-                return self.hold_start(cue, run, fx);
+                return self.picture_refused(cue, run, "its file is not known", fresh, fx);
             }
             Err(Refused::Failed(why)) => return self.picture_refused(cue, run, why, fresh, fx),
         };
@@ -2859,14 +2870,10 @@ impl DocCx<'_> {
         if ids.is_empty() {
             return;
         }
-        let Ok(Plays {
-            movie: Some((_, timing)),
-            ..
-        }) = self.plays(cue)
+        let Some((end, hold)) = (self.movie_timing(cue)).map(|t| (t.end_time, t.hold_at_end))
         else {
             return;
         };
-        let (end, hold) = (timing.end_time, timing.hold_at_end);
         for id in ids {
             let Some(l) = self.eng.pictures.live.get_mut(&id) else {
                 continue;
@@ -3053,7 +3060,10 @@ impl DocCx<'_> {
         };
         let sound = self.run_has_sound(cue, run);
         let hands_over = sound && self.sound_can_hand_over(run);
-        let named = self.plays(cue).ok().map(|p| p.path);
+        let named = match self.cue(cue).map(|c| &c.kind) {
+            Some(CueKind::Video { media: Some(m), .. }) => self.doc.media.path(m.as_str()),
+            _ => None,
+        };
         // Never inside the commit window, so a hand-over's stream always has a tick to be ready.
         let lead = seconds_to_samples(MOVE_LEAD, rate).max(self.eng.block);
         let crossfade = seconds_to_samples(SEEK_CROSSFADE, rate);
@@ -3061,7 +3071,7 @@ impl DocCx<'_> {
             return;
         };
         // Pointed at another file since it started: it plays its own to its end.
-        if !matches!(&l.load, ToStage::Load { file, .. } if Some(file) == named.as_ref()) {
+        if l.file.as_ref().map(|f| &f.path) != named.as_ref() {
             return;
         }
         let (paused, held) = match l.motion {
@@ -3445,12 +3455,8 @@ impl DocCx<'_> {
     /// that is waiting for its sound is let go first, so the end is followed by the plan that
     /// plays (picture and sound), and the edit's plan is then planned again from it.
     pub(super) fn hand_back_for_end(&mut self, cue: CueId, fx: &mut Effects) {
-        let end = match self.plays(cue) {
-            Ok(Plays {
-                movie: Some((_, timing)),
-                ..
-            }) => timing.end_time,
-            _ => return,
+        let Some(end) = self.movie_timing(cue).map(|t| t.end_time) else {
+            return;
         };
         let doc = self.doc.id;
         let ids: Vec<u64> = (self.eng.pictures.live.iter())
