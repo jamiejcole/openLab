@@ -101,24 +101,29 @@ struct Columns {
 
 impl Columns {
     /// The columns across `rect` for rows of `size`; `target` is the Target column's width and
-    /// `time_least` the least a time column keeps (its widest time and a margin).
-    fn new(rect: Rect, size: RowSize, target: f32, time_least: f32) -> Self {
+    /// `least` the least each time column keeps (its title and mark, its widest time).
+    fn new(rect: Rect, size: RowSize, target: f32, least: [f32; 3]) -> Self {
         let s = scale(size);
         let status = (STATUS * s).round();
-        let times = [PRE, DURATION, POST].map(|w| (w * s).round().max(time_least));
+        let mut times = [PRE, DURATION, POST].map(|w| (w * s).round());
+        for (w, least) in times.iter_mut().zip(least) {
+            *w = w.max(least);
+        }
         let fixed = status + NUMBER + target + CONTINUE;
         let spans = 8.0 * BETWEEN;
         let room = rect.width() - LEAD - TRAIL - spans - fixed;
         // The time columns give up their slack, down to their least, so the name keeps room.
         let wanted: f32 = times.iter().sum();
-        let slack: f32 = times.iter().map(|w| (w - time_least).max(0.0)).sum();
+        let slack = wanted - least.iter().sum::<f32>();
         let deficit = (NAME_COMFORT - (room - wanted)).max(0.0);
         let take = if slack > 0.0 {
             (deficit / slack).min(1.0)
         } else {
             0.0
         };
-        let times = times.map(|w| (w - (w - time_least).max(0.0) * take).ceil());
+        for (w, least) in times.iter_mut().zip(least) {
+            *w = (*w - (*w - least) * take).ceil();
+        }
         let name = (room - times.iter().sum::<f32>()).floor().max(NAME_LEAST);
         let mut x = rect.left() + LEAD;
         let mut next = |w: f32| {
@@ -187,11 +192,49 @@ impl Columns {
     }
 }
 
-/// The least a time column keeps at a text size: "00:00.00" and a margin.
-fn time_least(size: RowSize) -> f32 {
-    // The system font's figures are 0.6 of its size wide, its colon and point a quarter.
-    let f = font_size(size);
-    (6.0 * f * 0.6 + 2.0 * f * 0.27 + 5.0).ceil()
+/// The least each time column keeps, as the Mac's: its title and the mark after it, and the widest
+/// time it can show at a text size, with a margin.
+fn time_least(ui: &Ui, size: RowSize, hours: bool) -> [f32; 3] {
+    let width = |text: &str, points: f32| {
+        let font = FontId::proportional(points);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+        galley.size().x
+    };
+    let widest = if hours { "4:44:44.44" } else { "44:44.44" };
+    let time = (width(widest, font_size(size)) + 5.0).ceil();
+    [strings::PRE_WAIT, strings::DURATION, strings::POST_WAIT]
+        .map(|title| (width(title, 11.0) + HEADER_IN + CHEVRON).ceil().max(time))
+}
+
+/// The least time that is written with hours.
+const HOUR: f64 = 3599.995;
+
+/// Whether a time in the list reaches an hour, and so reads `h:mm:ss.cc`.
+fn has_hours(store: &Store, list: openlab_core::CueListId) -> bool {
+    let mut stack: Vec<&Cue> = store
+        .list(list)
+        .map(|l| l.cues.iter().collect())
+        .unwrap_or_default();
+    while let Some(cue) = stack.pop() {
+        stack.extend(cue.children());
+        let resting = resting_shown(cue, store.durations.get(&cue.id)).unwrap_or(0.0);
+        if cue.pre_wait.max(cues::post_wait(store, cue)).max(resting) >= HOUR {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a list's columns are fitted to, kept until the show or its files' lengths change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fitted {
+    edits: u64,
+    lengths: usize,
+    size: RowSize,
+    target: f32,
+    hours: bool,
 }
 
 /// The Target column's width: wide enough for the patch names it shows, within bounds.
@@ -224,26 +267,41 @@ fn target_width(ui: &Ui, store: &Store, list: openlab_core::CueListId, size: Row
     TARGET.max(TARGET_MOST.min((widest + 12.0).ceil()))
 }
 
-/// [`target_width`], worked out again only when the show has changed: it lays out every patch
-/// name the list's cues use.
-fn cached_target_width(ui: &Ui, view: &mut View<'_>, size: RowSize) -> f32 {
+/// The Target column's width and whether a time reaches an hour, worked out again only when the
+/// show or a file's length has changed: it lays out every patch name the list's cues use.
+fn fitted(ui: &Ui, view: &mut View<'_>, size: RowSize) -> Fitted {
     let store = &view.doc.store;
     let list = view.win.list;
-    let edits = store.edits();
-    match view.win.target_widths.get(&list) {
-        Some((at, was, width)) if *at == edits && *was == size => *width,
+    let (edits, lengths) = (store.edits(), store.durations.len());
+    let kept = view.win.fitted.get(&list).copied();
+    let mut fitted = match kept {
+        Some(f) if (f.edits, f.lengths, f.size) == (edits, lengths, size) => f,
         _ => {
-            let width = target_width(ui, store, list, size);
-            view.win.target_widths.insert(list, (edits, size, width));
-            width
+            let new = Fitted {
+                edits,
+                lengths,
+                size,
+                target: target_width(ui, store, list, size),
+                hours: has_hours(store, list),
+            };
+            view.win.fitted.insert(list, new);
+            new
         }
-    }
+    };
+    // A running time with no end stored (a looping group, a still) can pass an hour as it counts.
+    let rows = &view.win.rows;
+    let mut playing = store.progress.iter();
+    fitted.hours |= playing.any(|(cue, p)| p.elapsed >= HOUR && rows.index(*cue).is_some());
+    fitted
 }
+
+/// The least time columns at the medium size in the macOS system font, with no hours.
+const MAC_LEAST: [f32; 3] = [64.0, 63.0, 69.0];
 
 /// Where a column's cell is in a row, at the medium size with no patch names: how a test finds a
 /// cell to press.
 pub fn column(row: Rect, field: Field) -> Rect {
-    let columns = Columns::new(row, RowSize::Medium, TARGET, time_least(RowSize::Medium));
+    let columns = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST);
     Columns::cell(columns.of(field), row)
 }
 
@@ -256,10 +314,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
     let size = view.doc.store.workspace().settings.cue_list_row_size;
-    let target = cached_target_width(ui, view, size);
-    let least = time_least(size);
+    let widths = fitted(ui, view, size);
+    let least = time_least(ui, size, widths.hours);
     let (header, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
-    let columns = Columns::new(header, size, target, least);
+    let columns = Columns::new(header, size, widths.target, least);
     draw_header(ui, view, header, &columns);
 
     let height = row_height(size);
@@ -337,7 +395,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
             let parts = Parts {
-                columns: Columns::new(rect, size, target, least),
+                columns: Columns::new(rect, size, widths.target, least),
                 at,
                 emphasised,
             };
@@ -1745,21 +1803,37 @@ mod tests {
             Vec::new(),
             |_| {},
             |ui, view| {
-                let edits = view.doc.store.edits();
                 let list = view.win.list;
-                view.win.target_widths.insert(list, (edits, size, 999.0));
-                assert_eq!(cached_target_width(ui, view, size), 999.0, "kept");
-                view.win
-                    .target_widths
-                    .insert(list, (edits.wrapping_sub(1), size, 999.0));
-                assert_eq!(cached_target_width(ui, view, size), TARGET, "worked out");
-                view.win
-                    .target_widths
-                    .insert(list, (edits, RowSize::Large, 999.0));
-                assert_eq!(cached_target_width(ui, view, size), TARGET, "another size");
+                let kept = Fitted {
+                    target: 999.0,
+                    ..fitted(ui, view, size)
+                };
+                let mut with = |kept: Fitted| {
+                    view.win.fitted.insert(list, kept);
+                    fitted(ui, view, size).target
+                };
+                assert_eq!(with(kept), 999.0, "kept");
+                let older = kept.edits.wrapping_sub(1);
+                assert_eq!(
+                    with(Fitted {
+                        edits: older,
+                        ..kept
+                    }),
+                    TARGET,
+                    "worked out"
+                );
+                let large = RowSize::Large;
+                assert_eq!(
+                    with(Fitted {
+                        size: large,
+                        ..kept
+                    }),
+                    TARGET,
+                    "another size"
+                );
             },
         );
-        assert_eq!(win.target_widths.len(), 1);
+        assert_eq!(win.fitted.len(), 1);
     }
 
     fn ends(c: &Columns) -> Vec<f32> {
@@ -1769,7 +1843,7 @@ mod tests {
     #[test]
     fn a_1200_point_list_has_the_macs_columns() {
         let row = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 24.0));
-        let c = Columns::new(row, RowSize::Medium, TARGET, time_least(RowSize::Medium));
+        let c = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST);
         assert_eq!(
             ends(&c),
             [71.0, 120.0, 867.0, 912.0, 987.0, 1074.0, 1149.0, 1182.0]
@@ -1781,12 +1855,12 @@ mod tests {
 
     #[test]
     fn a_narrow_list_shrinks_its_time_columns_before_its_name() {
-        let least = time_least(RowSize::Medium);
+        let least = MAC_LEAST;
         let row = Rect::from_min_size(Pos2::ZERO, vec2(620.0, 24.0));
         let c = Columns::new(row, RowSize::Medium, TARGET, least);
         let width = |s: (f32, f32)| s.1 - s.0 - BETWEEN;
         assert!(width(c.name) >= NAME_LEAST);
-        for span in [c.pre, c.duration, c.post] {
+        for (span, least) in [c.pre, c.duration, c.post].into_iter().zip(least) {
             assert!(width(span) >= least, "{span:?}");
             assert!(width(span) <= DURATION, "{span:?}");
         }
@@ -1797,7 +1871,7 @@ mod tests {
     #[test]
     fn large_rows_widen_the_status_and_time_columns() {
         let row = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 34.0));
-        let c = Columns::new(row, RowSize::Large, TARGET, time_least(RowSize::Large));
+        let c = Columns::new(row, RowSize::Large, TARGET, MAC_LEAST);
         assert_eq!(c.status.1 - c.status.0, STATUS * 1.5 + BETWEEN);
         assert_eq!(c.duration.1 - c.duration.0, DURATION * 1.5 + BETWEEN);
     }

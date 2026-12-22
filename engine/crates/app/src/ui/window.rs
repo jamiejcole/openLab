@@ -122,8 +122,8 @@ pub struct Window {
     pub front: Option<super::tool_window::Front>,
     /// A question waits over this window: keys in its other windows are taken as under it.
     pub asking: bool,
-    /// Each list's Target column width, with the store's edit count and the row size it is for.
-    pub target_widths: std::collections::HashMap<CueListId, (u64, openlab_core::RowSize, f32)>,
+    /// What each list's columns are fitted to.
+    pub fitted: std::collections::HashMap<CueListId, super::cue_list::Fitted>,
     /// Lists opened in the sidebar's Cue Lists tab, showing their cues.
     pub sidebar_open: std::collections::HashSet<CueListId>,
     pub inspector: inspector::State,
@@ -225,7 +225,7 @@ impl Window {
             tool_has_keys: false,
             front: None,
             asking: false,
-            target_widths: std::collections::HashMap::new(),
+            fitted: std::collections::HashMap::new(),
             inspector: inspector::State::default(),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.

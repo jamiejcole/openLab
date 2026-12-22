@@ -1338,11 +1338,13 @@ impl<'a> Run<'a> {
             | "fade-preview"
             | "fade-geometry-preview"
             | "fade-from-target"
-            | "fade-silent" => {
+            | "fade-silent"
+            | "inspector-group-loop" => {
                 let name = match id {
                     "fade-preview" | "fade-geometry-preview" => strings::PREVIEW,
                     "fade-from-target" => strings::LEVEL_FROM_TARGET,
                     "fade-silent" => strings::LEVEL_SILENT,
+                    "inspector-group-loop" => strings::PLAYLIST_LOOP,
                     "levels-gangs" => strings::LEVEL_GANGS,
                     "fade-gangs" => strings::LEVEL_FADE_GANGS,
                     _ => strings::FADE_RATE,

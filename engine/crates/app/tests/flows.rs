@@ -15,7 +15,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Look, Screen, cue_id, wav};
-use eframe::egui::{Event, Key, Modifiers, Role, pos2};
+use eframe::egui::{Event, Key, Modifiers, Rect, Role, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
@@ -1393,6 +1393,52 @@ fn a_squeezed_inspector_takes_its_height_back_when_the_window_grows() {
     resize(&mut s, DEFAULT_SIZE);
     let grown = inspector_height(&s);
     assert!((grown - first).abs() < 1.0, "back to {first}, is {grown}");
+}
+
+/// The time columns keep room for their titles with the marks after them, and for a time over an
+/// hour, however little the list has.
+#[test]
+fn the_least_windows_time_columns_hold_their_titles_marks_and_an_hour() {
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = workspace_at(MIN_SIZE);
+    s.add_waits(&[5.0]);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let row = s.row_names()[0].clone();
+    // The header is over the rows; the inspector under them has the same words.
+    let first = s.row(&row).top();
+    let drawn: Vec<_> = s
+        .drawn()
+        .into_iter()
+        .filter(|d| d.1.top() < first)
+        .collect();
+    for name in [strings::PRE_WAIT, strings::DURATION, strings::POST_WAIT] {
+        let of_title = |(text, _): &&(String, Rect)| text == name;
+        let title = drawn.iter().find(of_title).expect(name).1;
+        // The next picture along the header is the title's mark.
+        let marks = drawn.iter().filter(|(text, at)| {
+            text.is_empty()
+                && at.width() < 12.0
+                && (at.center().y - title.center().y).abs() < 4.0
+                && at.center().x > title.center().x
+        });
+        let mark = marks
+            .map(|(_, at)| at.left())
+            .reduce(f32::min)
+            .expect("a mark");
+        assert!(
+            mark >= title.right(),
+            "{name}: {title:?}, its mark at {mark}"
+        );
+    }
+    s.click_at(s.row(&row).center(), NONE);
+    s.key(NONE, Key::E);
+    s.type_text("1:01:39.99");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    let words: Vec<String> = s.drawn().into_iter().map(|(text, _)| text).collect();
+    assert!(words.iter().any(|w| w == "1:01:39.99"), "{words:?}");
 }
 
 /// A dragged divider sets the height the inspector asks for: squeezed and grown again, the window
@@ -2826,7 +2872,11 @@ fn add_a_mic_cue() {
     s.click_at(toolbar.center(), NONE);
     s.until("a third", |s| s.row_names().len() == 3);
     s.key(CTRL, Key::K);
-    let toolbox = *all_at(&s, strings::kind("mic")).last().unwrap();
+    // The last over the inspector, whose Basics has the cue's type beside its name.
+    let under = s.at("Basics").top();
+    let mut named = all_at(&s, strings::kind("mic"));
+    named.retain(|at| at.top() < under);
+    let toolbox = *named.last().unwrap();
     s.double_click_at(toolbox.center());
     s.until("a fourth", |s| s.row_names().len() == 4);
     let cues = &s.store().workspace().cue_lists[0].cues;

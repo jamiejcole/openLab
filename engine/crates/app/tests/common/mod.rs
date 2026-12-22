@@ -903,12 +903,28 @@ impl Screen {
 
     /// The words drawn in the last frame, each with where it was drawn and its height.
     pub fn drawn_words(&self) -> Vec<(String, egui::Pos2, f32)> {
-        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2, f32)>) {
+        let words = self
+            .drawn()
+            .into_iter()
+            .filter(|(text, _)| !text.is_empty());
+        words
+            .map(|(text, rect)| (text, rect.center(), rect.height()))
+            .collect()
+    }
+
+    /// Everything drawn with words (cut ones end in an ellipsis) or with a picture (no words),
+    /// and where.
+    pub fn drawn(&self) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
                 egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, out)),
                 egui::Shape::Text(t) => {
-                    let rect = t.visual_bounding_rect();
-                    out.push((t.galley.text().to_owned(), rect.center(), rect.height()));
+                    let cut = if t.galley.elided { "\u{2026}" } else { "" };
+                    let text = format!("{}{cut}", t.galley.text());
+                    out.push((text, t.visual_bounding_rect()));
+                }
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    out.push((String::new(), m.calc_bounds()));
                 }
                 _ => {}
             }
