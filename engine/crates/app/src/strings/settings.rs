@@ -386,6 +386,9 @@ pub const LAYOUT_TIP: &str =
 pub const LAYOUT_FULL: &str = "Full";
 pub const LAYOUT_HORIZONTAL: &str = "Horizontal";
 pub const LAYOUT_VERTICAL: &str = "Vertical";
+/// Under a stage whose every region goes to a route with no display here.
+pub const STAGE_SHOWN_NOWHERE: &str =
+    "Shown on no display: none of its regions goes to a route with a display on this computer.";
 pub const ROUTE_DISPLAY_MISSING: &str =
     "Its display is not connected: this output is not shown until it is.";
 

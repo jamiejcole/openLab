@@ -297,6 +297,17 @@ fn rows(
         });
 }
 
+/// A warning under the row of `cells`, across the table. Gives the height it added to the row.
+fn warning_line(ui: &mut Ui, cells: &[Rect], text: &str, colour: Color32) -> f32 {
+    let row = cells.iter().fold(Rect::NOTHING, |all, c| all.union(*c));
+    let font = controls::font(Size::Small);
+    let h = super::text_height(ui, text, row.width(), font.clone());
+    let rect = Rect::from_min_size(row.left_bottom() + vec2(0.0, 2.0), vec2(row.width(), h));
+    let mut cell = super::part(ui, rect, ui.clip_rect());
+    controls::label(&mut cell, text, font, colour, Some(row.width()));
+    2.0 + h
+}
+
 /// A cell's words in the small font, one line cut at its end, whole in its tip.
 fn cell_text(ui: &mut Ui, rect: Rect, text: &str, colour: Color32) {
     let line = Size::Small.line();
@@ -520,7 +531,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                 &words::pixel_size(stage.width, stage.height),
                 look.label,
             );
-            let reached = destinations(stage, &routes, entries.as_ref().map(|(r, _)| r.as_slice()));
+            let reached = doc.store.destinations(stage);
             if reached.is_empty() {
                 cell_text(ui, *places, words::NOT_ROUTED, look.label_dim);
             } else {
@@ -551,7 +562,13 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             if remove_button(ui, *cross, &words::remove_named(&stage.name)) {
                 remove = Some(stage.id);
             }
-            Size::Small.field_height()
+            let row_h = Size::Small.field_height();
+            // One whose regions go nowhere says so in its destinations instead.
+            if reached.is_empty() || doc.store.shown_here(stage) {
+                row_h
+            } else {
+                row_h + warning_line(ui, cells, words::STAGE_SHOWN_NOWHERE, look.orange)
+            }
         },
     );
     if stages.is_empty() {
@@ -595,32 +612,6 @@ fn add_stage(view: &mut View<'_>, stages: &[Stage], routes: &[OutputRoute], new:
     let index = stages.len();
     set(view, Command::AddStage { index, stage });
     view.win.settings.stage_added = Some(id);
-}
-
-/// The displays a stage's regions reach through their routes, on this computer.
-fn destinations(
-    stage: &Stage,
-    routes: &[OutputRoute],
-    entries: Option<&[RouteEntry]>,
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for region in &stage.regions {
-        let Some(route) = region.route.and_then(|r| routes.iter().find(|o| o.id == r)) else {
-            continue;
-        };
-        let display = entries
-            .and_then(|e| e.iter().find(|e| e.route == route.id))
-            .and_then(|e| e.mapping.as_ref())
-            .map(|m| m.name.clone());
-        let text = match display {
-            Some(display) => format!("{} \u{2192} {display}", route.name),
-            None => route.name.clone(),
-        };
-        if !out.contains(&text) {
-            out.push(text);
-        }
-    }
-    out
 }
 
 fn monitor_open(entries: Option<&[StageEntry]>, stage: StageId) -> bool {
@@ -750,14 +741,7 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             let mut height = row_h;
             // Why the route cannot be seen, under its row.
             if let Some(warning) = entry.and_then(|e| e.state.as_ref()).and_then(warning) {
-                let font = controls::font(Size::Small);
-                let w = cells.last().map_or(0.0, |c| c.right()) - grip.left();
-                let h = super::text_height(ui, &warning, w, font.clone());
-                let rect =
-                    Rect::from_min_size(pos2(grip.left(), grip.top() + row_h + 2.0), vec2(w, h));
-                let mut cell = super::part(ui, rect, ui.clip_rect());
-                controls::label(&mut cell, &warning, font, look.orange, Some(w));
-                height += 2.0 + h;
+                height += warning_line(ui, cells, &warning, look.orange);
             }
             if view.win.settings.route_editing == Some(route.id) {
                 let top = grip.top() + height + ROW_GAP;

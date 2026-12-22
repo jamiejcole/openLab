@@ -559,7 +559,13 @@ fn a_cue_template_gives_new_cues_its_values() {
 
 #[test]
 fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
-    let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
+    let mut s = settings(words::PAGE_VIDEO);
+    // A stage whose output has no display here says so in its row and under it.
+    let on_none = s.store().workspace().routes[0].name.clone();
+    assert!(s.shows(&openlab_app::strings::route_no_display(&on_none)));
+    assert!(s.shows(words::STAGE_SHOWN_NOWHERE));
+    go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
+    s.settle();
     let routes = s.store().workspace().routes.len();
     // A route on no display, its size set under its row once Edit is on.
     s.click(words::NEW_ROUTE);

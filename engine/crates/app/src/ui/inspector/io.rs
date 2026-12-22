@@ -244,38 +244,6 @@ fn format_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32
 /// A small pop-up's room round its title: its left inset and its chevrons.
 const CLOCK_INSETS: f32 = 40.0;
 
-/// Where a stage goes, as the stage pop-up says it: each route's display here, a display that
-/// is not connected, or that the route has none.
-fn destinations(store: &crate::store::Store, stage: &openlab_core::Stage) -> Vec<String> {
-    let routes = &store.workspace().routes;
-    let mut names: Vec<String> = Vec::new();
-    for route in routes {
-        if !stage.regions.iter().any(|r| r.route == Some(route.id)) {
-            continue;
-        }
-        let mapping = store
-            .routes
-            .iter()
-            .find(|e| e.route == route.id)
-            .and_then(|e| e.mapping.as_ref());
-        let name = match mapping {
-            Some(m) => store
-                .displays
-                .iter()
-                .find(|d| d.id == m.display)
-                .map_or_else(
-                    || strings::settings::display_absent(&m.name),
-                    |d| d.name.clone(),
-                ),
-            None => strings::route_no_display(&route.name),
-        };
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names
-}
-
 /// The stage row, as the Mac's: the stage pop-up (each stage with where it goes) taking the
 /// row's room, then Monitor, the stage's size and Edit… at its right.
 fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) {
@@ -291,7 +259,7 @@ fn stage_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32) 
     items.extend(stages.iter().map(|s| {
         (
             Some(s.id),
-            strings::stage_title(&s.name, &destinations(store, s)),
+            strings::stage_title(&s.name, &store.destinations(s)),
         )
     }));
     // The stage every shown cue is on, if it is in the workspace: what Monitor and Edit… open.

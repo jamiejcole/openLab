@@ -731,6 +731,49 @@ impl Store {
 }
 
 impl Store {
+    /// Where a stage's regions go on this computer, in the routes' order, each once: a route's
+    /// display by its name (one not connected marked so), or the route with no display here.
+    pub fn destinations(&self, stage: &openlab_core::Stage) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for route in self.routes_of(stage) {
+            let name = match self.display_of(route.id) {
+                Some((display, name)) => {
+                    let here = self.displays.iter().find(|d| d.id == display);
+                    here.map_or_else(
+                        || crate::strings::settings::display_absent(name),
+                        |d| d.name.clone(),
+                    )
+                }
+                None => crate::strings::route_no_display(&route.name),
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// Whether a region of the stage goes to a route with a display chosen on this computer.
+    pub fn shown_here(&self, stage: &openlab_core::Stage) -> bool {
+        self.routes_of(stage)
+            .any(|route| self.display_of(route.id).is_some())
+    }
+
+    fn routes_of<'a>(
+        &'a self,
+        stage: &'a openlab_core::Stage,
+    ) -> impl Iterator<Item = &'a openlab_core::OutputRoute> {
+        let routes = self.workspace().routes.iter();
+        routes.filter(|route| stage.regions.iter().any(|r| r.route == Some(route.id)))
+    }
+
+    /// The display chosen for a route on this computer: its id, and its name then.
+    fn display_of(&self, route: openlab_core::RouteId) -> Option<(&str, &str)> {
+        let entry = self.routes.iter().find(|e| e.route == route)?;
+        let chosen = entry.mapping.as_ref()?;
+        Some((&chosen.display, &chosen.name))
+    }
+
     /// The rate the cue plays its file at now: what its progress shows, until that is read the
     /// rate it started at; 1 for a cue not reporting.
     pub fn play_rate(&self, id: CueId) -> f64 {
