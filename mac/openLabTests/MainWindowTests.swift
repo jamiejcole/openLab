@@ -1457,7 +1457,7 @@ final class InspectorWindowFrameTests: XCTestCase {
             func check(_ when: String) throws {
                 let shown = try content()
                 shown.window?.layoutIfNeeded()
-                wrong += pastTheTop(shown).map { "\(page), \(when): \($0)" }
+                wrong += (pastTheTop(shown) + piledUp(shown)).map { "\(page), \(when): \($0)" }
                 // Where layout leaves a column's place open, whether it lands over the tabs is chance: a pass
                 // here would prove nothing.
                 guard when.hasPrefix("put back") else { return }
@@ -1517,8 +1517,14 @@ final class InspectorWindowFrameTests: XCTestCase {
         try everyTab("two audio cues")
         wc.inspector.showCueList(list)
         settleLayout()
-        try popOutAndBack("a cue list's basics") {
-            try XCTUnwrap(self.wc.inspector.cueListView.basicsPane.subviews.first)
+        let listView = wc.inspector.cueListView
+        for (id, pane) in [
+            (CueListInspectorView.basics, listView.basicsPane), (CueListInspectorView.timecode, listView.timecodePane),
+        ] {
+            listView.tabBar.onChoose?(id)
+            settleLayout()
+            XCTAssertFalse(pane.isHidden, id)
+            try popOutAndBack("\(id) of a cue list") { try XCTUnwrap(pane.subviews.first) }
         }
         XCTAssertEqual(wrong, [], "a page covers the inspector's tabs")
         let all = Set(NewCueKind.allCases.flatMap { InspectorTabs.ids(forKind: $0.wireType) })
@@ -1706,6 +1712,26 @@ final class InspectorWindowFrameTests: XCTestCase {
             let inside = t.bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
             XCTAssertTrue(inside, "\(tab): the \(name) is inside the view", line: line)
         }
+    }
+
+    /// The rows of `content`'s columns that are drawn over the row above them, or squeezed to no height at all
+    /// (what they hold is then drawn over the next).
+    private func piledUp(_ content: NSView) -> [String] {
+        var over: [String] = []
+        func walk(_ view: NSView) {
+            let rows = (view as? NSStackView).map { $0.orientation == .vertical ? $0.arrangedSubviews : [] } ?? []
+            for row in rows where !row.isHidden && row.frame.height < 1 && row.fittingSize.height > 1 {
+                over.append("\(type(of: row)) has no height")
+            }
+            let shown = rows.filter { !$0.isHidden && $0.frame.height > 0 }
+            for (upper, lower) in zip(shown, shown.dropFirst())
+            where upper.convert(upper.bounds, to: nil).minY < lower.convert(lower.bounds, to: nil).maxY - 0.5 {
+                over.append("\(type(of: lower)) at \(lower.frame) is over the row above it")
+            }
+            for kid in view.subviews where !kid.isHidden { walk(kid) }
+        }
+        walk(content)
+        return over
     }
 
     /// The views shown in a tab's `content` (not those a scroll view clips) that run past its top, over the tabs.

@@ -941,6 +941,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// A tab that is one column: its rows stand together at the top and the height left over is under them.
     static func fillsThePage(_ column: NSStackView) {
         column.edgeInsets = pageInsets
+        column.distribution = .fill
         column.addArrangedSubview(columnFiller())
         column.setClippingResistancePriority(.defaultLow, for: .vertical)
     }
