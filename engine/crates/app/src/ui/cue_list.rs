@@ -1067,9 +1067,24 @@ fn draw_row(
     match waits.post {
         Some(w) => time(columns.post, count(w, view.win.elapsed[2]), true),
         None => {
-            let wait = cues::post_wait(store, cue);
+            // A Wait cue's post-wait is its length: running, it counts with the action in every
+            // continue mode, not only when the engine times a post-wait.
+            let running = store
+                .progress
+                .get(&cue.id)
+                .filter(|_| matches!(cue.kind, CueKind::Wait { .. }))
+                .and_then(|p| p.remaining.map(|left| (p.elapsed, left)));
             let own = cue.continue_mode != ContinueMode::AutoFollow;
-            time(columns.post, wait, own && wait > 0.0);
+            match running {
+                Some((gone, left)) => {
+                    let shown = if view.win.elapsed[2] { gone } else { left };
+                    time(columns.post, shown, own);
+                }
+                None => {
+                    let wait = cues::post_wait(store, cue);
+                    time(columns.post, wait, own && wait > 0.0);
+                }
+            }
         }
     }
     let (shown, part) = duration_shown(view, cue);

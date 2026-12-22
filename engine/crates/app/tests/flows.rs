@@ -1627,6 +1627,49 @@ fn the_least_window_shows_every_row_of_the_triggers_tab() {
     }
 }
 
+/// A Wait cue's post-wait is its length, so while it runs the Post-Wait column counts as its
+/// Duration does, whatever its continue mode, up or down as the column's title says, and
+/// stopped it reads the length again.
+#[test]
+fn a_running_wait_cues_post_wait_counts_in_every_continue_mode() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[8.0]);
+    let row = s.row_names()[0].clone();
+    let both = |s: &Screen| [Field::Duration, Field::PostWait].map(|f| s.cell_words(&row, f));
+    for mode in [
+        ContinueMode::DoNotContinue,
+        ContinueMode::AutoContinue,
+        ContinueMode::AutoFollow,
+    ] {
+        s.edit(Command::SetCueProperty {
+            id: cue_id(1),
+            property: openlab_core::CueProperty::ContinueMode { value: mode },
+        });
+        s.settle();
+        s.click_at(s.row(&row).center(), NONE);
+        s.key(NONE, Key::Space);
+        s.advance(3.0);
+        let [duration, post] = both(&s);
+        assert_ne!(duration, "00:08.00", "{mode:?}");
+        assert_eq!(post, duration, "{mode:?}");
+        if mode == ContinueMode::DoNotContinue {
+            // Both columns the other way: the time left becomes the time gone, or back.
+            for title in [strings::DURATION, strings::POST_WAIT] {
+                let heads = s.drawn_words().into_iter();
+                let head = heads.filter(|(w, at, _)| w == title && at.y < s.row(&row).top());
+                let head = head.map(|(_, at, _)| at).next().expect(title);
+                s.click_at(head, NONE);
+            }
+            let [turned, post] = both(&s);
+            assert_ne!(turned, duration);
+            assert_eq!(post, turned);
+        }
+        s.key(NONE, Key::Escape);
+        s.advance(5.0);
+        assert_eq!(both(&s), ["00:08.00", "00:08.00"], "{mode:?}");
+    }
+}
+
 /// The time columns keep room for their titles with the marks after them, and for a time over an
 /// hour, however little the list has.
 #[test]
