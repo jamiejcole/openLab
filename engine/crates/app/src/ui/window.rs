@@ -3,6 +3,7 @@
 //! A workspace's window: what it remembers between frames and how its parts are laid out. It
 //! reads the workspace and leaves what the operator asked for in [`View::out`].
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
@@ -178,6 +179,8 @@ pub struct Window {
     pub select_when_made: Vec<CueId>,
     /// Where cues were pasted and how many: they are selected once they are there.
     pub select_pasted: Option<(Call, Position, usize)>,
+    /// A redo asked for, and the cues the list had before it: those it brings back are selected.
+    pub select_redone: Option<(Call, HashSet<CueId>)>,
     /// A cart's grid size asked for and not answered yet, and of which cart.
     pub grid_asked: Option<(Call, CueListId)>,
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
@@ -187,6 +190,9 @@ pub struct Window {
     pub paste_properties: bool,
     /// The playhead the selection was last brought to.
     followed: Option<CueId>,
+    /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
+    /// on is not followed, so nothing is selected and the next cue added goes to the end.
+    head_removed: bool,
     /// A playhead move asked for: until it is answered the selection waits for it.
     pub playhead_asked: Option<(CueId, Call)>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
@@ -255,10 +261,12 @@ impl Window {
             show_list_when_made: None,
             select_when_made: Vec::new(),
             select_pasted: None,
+            select_redone: None,
             grid_asked: None,
             grid_refusal: None,
             paste_properties: false,
             followed: None,
+            head_removed: false,
             playhead_asked: None,
             blocked_seen: doc.store.go_blocked,
             flash_until: 0.0,
@@ -290,6 +298,12 @@ impl Window {
             self.show_list(first);
         }
         self.rows.update(store, self.list);
+        if self
+            .followed
+            .is_some_and(|head| store.cue(head).is_none() && self.selection.contains(head))
+        {
+            self.head_removed = true;
+        }
         self.selection.keep_existing(store);
         let editing_gone = self
             .editing
@@ -343,13 +357,34 @@ impl Window {
             }
         }
 
+        if let Some((call, before)) = self.select_redone.take() {
+            match call.take() {
+                None => self.select_redone = Some((call, before)),
+                Some(Ok(_)) => {
+                    let mut back = store
+                        .list(self.list)
+                        .map_or_else(Vec::new, |l| super::find::order(&l.cues));
+                    back.retain(|id| !before.contains(id));
+                    if !back.is_empty() {
+                        self.select(doc, &back);
+                        chose = true;
+                    }
+                }
+                Some(Err(_)) => {}
+            }
+        }
+
         self.playhead_asked
             .take_if(|(_, call)| call.take().is_some());
         let playhead = store.playhead(self.list);
         let locked = store.workspace().settings.lock_playhead;
         if !self.placed {
             self.placed = true;
+            self.head_removed = false;
             self.follow(doc, playhead);
+        } else if self.head_removed && playhead != self.followed {
+            self.head_removed = false;
+            self.followed = playhead;
         } else if self.playhead_asked.is_none() && !held && playhead != self.followed {
             if locked {
                 self.follow(doc, playhead);

@@ -766,7 +766,18 @@ impl App {
                 if action == Action::Undo {
                     self.client.undo(key);
                 } else {
-                    self.client.redo(key);
+                    let call = self.client.redo(key);
+                    if let Some((doc, window)) = self
+                        .client
+                        .doc(key)
+                        .zip(self.windows.iter_mut().find(|w| w.key == key))
+                    {
+                        let before = doc
+                            .store
+                            .list(window.list)
+                            .map_or_else(Vec::new, |l| super::find::order(&l.cues));
+                        window.select_redone = Some((call, before.into_iter().collect()));
+                    }
                 }
             }
             Action::Copy => {

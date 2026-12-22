@@ -205,6 +205,38 @@ fn a_choice_changed_back_before_the_engine_answers_stands_by() {
     assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
 }
 
+/// Undoing the add of the cue just added selects none, not the cue after it, so the next one
+/// added goes to the end of the list; a redone add selects the cue it brings back.
+#[test]
+fn an_undone_add_leaves_nothing_selected_and_a_redone_one_selects_its_cue() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    s.click(strings::kind("memo"));
+    s.until("the memo is selected", |s| {
+        s.selected().len() == 1 && !s.selected()[0].contains("cue")
+    });
+    let added = s.selected();
+    let place = |s: &Screen| s.row_names().iter().position(|n| *n == s.selected()[0]);
+    assert_eq!(place(&s), Some(1), "after the selected cue");
+    s.key(CTRL, Key::Z);
+    s.until("the add is undone", |s| s.row_names().len() == 3);
+    s.settle();
+    assert_eq!(s.selected(), Vec::<String>::new());
+    s.key(CTRL | SHIFT, Key::Z);
+    s.until("the add is redone", |s| s.row_names().len() == 4);
+    s.settle();
+    assert_eq!(s.selected(), added);
+    s.key(CTRL, Key::Z);
+    s.until("undone again", |s| s.row_names().len() == 3);
+    s.settle();
+    s.click(strings::kind("memo"));
+    s.until("added again", |s| s.selected().len() == 1);
+    s.settle();
+    assert_eq!(place(&s), Some(3), "at the end of the list");
+}
+
 #[test]
 fn cues_are_selected_moved_deleted_copied_and_undone() {
     let mut s = Screen::workspace();
