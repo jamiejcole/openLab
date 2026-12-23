@@ -87,7 +87,7 @@ pub use stream::{
     DEFAULT_BUFFER_MS, DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_EXIT_BUDGET_BYTES, DEFAULT_EXIT_BYTES,
     DEFAULT_EXIT_MS, DEFAULT_LOOP_CACHE_BYTES, DEFAULT_MAX_STREAMS, DEFAULT_OPENERS,
     DEFAULT_STEP_FRAMES, DEFAULT_WORKERS, DiskStreamer, MAX_EXTRA_OPENERS, PreparedStream,
-    StreamHandle, StreamRequest, StreamerConfig,
+    StreamFor, StreamHandle, StreamRequest, StreamerConfig,
 };
 pub use varispeed::Gliding;
 

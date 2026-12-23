@@ -238,6 +238,14 @@ pub enum Input {
         run: RunId,
         reason: BrokenReason,
     },
+    /// Feedback: the binary cannot carry out, or go on with, this run of an audition; `why` is
+    /// told in place of a failure. One it did not start (`AuditionLimit::Picture`) is skipped as
+    /// for `StartFailed`. Ignored for a run of the show.
+    AuditionRefused {
+        cue: CueId,
+        run: RunId,
+        why: AuditionLimit,
+    },
     /// From the binary, when it starts (or devamps) a voice whose end it knows in advance: the
     /// run's action is `frames` samples long, counted from the action's start (a load-to-time
     /// offset included), so it ends when the voice's position reaches `frames`. The engine
@@ -1110,6 +1118,36 @@ pub enum PreviewIgnoredReason {
     NothingToPreview,
 }
 
+impl Input {
+    /// The run whose voice this is feedback about.
+    pub fn run(&self) -> Option<RunId> {
+        match self {
+            Self::ActionEnded { run, .. }
+            | Self::TailBegan { run, .. }
+            | Self::TailEnded { run, .. }
+            | Self::ActionFailed { run, .. }
+            | Self::StartFailed { run, .. }
+            | Self::AuditionRefused { run, .. }
+            | Self::ActionLength { run, .. }
+            | Self::ActionLengthUnknown { run, .. }
+            | Self::DevampScheduled { run, .. }
+            | Self::DevampIgnored { run, .. }
+            | Self::DeviceMoved { run, .. }
+            | Self::PlanEdited { run, .. } => Some(*run),
+            _ => None,
+        }
+    }
+}
+
+/// Why the binary cannot carry out an audition (`Input::AuditionRefused`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditionLimit {
+    /// The cue shows a picture, which has no audition output here.
+    Picture,
+    /// The show needs the voice or the stream it plays on.
+    Room,
+}
+
 /// Things the operator or the log should hear about. Nothing here stops the show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineWarning {
@@ -1207,6 +1245,11 @@ pub enum EngineWarning {
     AuditionFailed {
         cue: CueId,
         reason: BrokenReason,
+    },
+    /// The binary did not audition the cue, or ended its audition (`Input::AuditionRefused`).
+    AuditionRefused {
+        cue: CueId,
+        why: AuditionLimit,
     },
     /// A devamp of `cue` could not be carried out: the audio side ignored it (no loop to leave),
     /// a devamp of it is already under way, or it is a playlist group that does not loop.

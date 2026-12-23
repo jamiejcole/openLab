@@ -4283,7 +4283,7 @@ fn assert_covered(what: &str, seen: impl Iterator<Item = usize>, count: usize) {
 // Each `*_idx` is an exhaustive match: a new variant stops compiling here until it is given
 // the next index and bumped in its `*_COUNT`, and the coverage tests then want a sample for it.
 
-const ENGINE_WARNING_COUNT: usize = 19;
+const ENGINE_WARNING_COUNT: usize = 20;
 fn engine_warning_idx(w: &EngineWarning) -> usize {
     match w {
         EngineWarning::UnknownList { .. } => 0,
@@ -4305,6 +4305,7 @@ fn engine_warning_idx(w: &EngineWarning) -> usize {
         EngineWarning::AuditionInShow { .. } => 16,
         EngineWarning::AuditionOutputUnusable { .. } => 17,
         EngineWarning::AuditionFailed { .. } => 18,
+        EngineWarning::AuditionRefused { .. } => 19,
     }
 }
 
@@ -4676,6 +4677,17 @@ fn audition_notices() -> Vec<(EngineWarning, WireWarning)> {
             notice(
                 "audition_failed",
                 "its audition ended: its audio device was lost",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionRefused {
+                cue: c,
+                why: AuditionLimit::Room,
+            },
+            notice(
+                "audition_failed",
+                "its audition ended: the show needed the place it played on",
                 None,
             ),
         ),

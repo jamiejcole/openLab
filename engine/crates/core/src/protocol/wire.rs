@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cue::MediaRef;
 use crate::cue_engine::{
-    Action, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning, GoIgnoredReason,
-    PreviewIgnoredReason, SampleTime,
+    Action, AuditionLimit, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning,
+    GoIgnoredReason, PreviewIgnoredReason, SampleTime,
 };
 use crate::model::{CueId, CueListId, EffectId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
@@ -669,6 +669,19 @@ impl WireWarning {
                     BrokenReason::DeviceLost => "its audition ended: its audio device was lost",
                     BrokenReason::DecodeFailed => {
                         "its audition ended: its picture could not be shown"
+                    }
+                }
+                .to_owned(),
+                Some(*cue),
+            ),
+            EngineWarning::AuditionRefused { cue, why } => Self::notice(
+                "audition_failed",
+                match why {
+                    AuditionLimit::Picture => {
+                        "not auditioned: this openLab cannot audition Video and Text cues yet"
+                    }
+                    AuditionLimit::Room => {
+                        "its audition ended: the show needed the place it played on"
                     }
                 }
                 .to_owned(),

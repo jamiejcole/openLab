@@ -23,12 +23,15 @@ use crate::tree;
 
 use super::broken::Problems;
 use super::group::{ancestors, descendants};
+use super::level::LevelRamp;
 use super::operations::StopHow;
 use super::others::in_scope;
 use super::preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 use super::run::{Slot, Voice};
 use super::time::SampleTime;
-use super::types::{Action, CueState, EngineConfig, EngineWarning, Input, RunId};
+use super::types::{
+    Action, AuditionLimit, BrokenReason, CueState, EngineConfig, EngineWarning, Input, RunId,
+};
 use super::{Ctx, CueEngine};
 
 /// Set in the id of every audition's run and preview, and in none of the show's (those count up
@@ -207,6 +210,11 @@ impl CueEngine {
         }
     }
 
+    /// [`Self::fade_ramps`] of the cue's audition.
+    pub fn audition_fade_ramps(&self, cue: CueId, at: SampleTime) -> Vec<LevelRamp> {
+        (self.awake()).map_or_else(Vec::new, |a| a.fade_ramps(cue, at))
+    }
+
     /// The one state a client draws for the cue: its audition's while it is active there and not in
     /// the show, else the show's ([`Self::state`]). For display: what drives the show goes by
     /// `state`.
@@ -319,6 +327,7 @@ impl CueEngine {
             | Input::TailEnded { run, .. }
             | Input::ActionFailed { run, .. }
             | Input::StartFailed { run, .. }
+            | Input::AuditionRefused { run, .. }
             | Input::ActionLength { run, .. }
             | Input::ActionLengthUnknown { run, .. }
             | Input::DevampScheduled { run, .. }
@@ -559,6 +568,30 @@ impl CueEngine {
             Some(problem) => EngineWarning::AuditionOutputUnusable { cue, problem },
             None => EngineWarning::CueBroken { cue },
         });
+    }
+
+    /// The binary cannot carry out run `run` of an audition: it fails, told as `why`.
+    pub(super) fn audition_refused(
+        &mut self,
+        cue: CueId,
+        run: RunId,
+        why: AuditionLimit,
+        cx: &mut Ctx,
+    ) {
+        if self.side.is_none() {
+            return;
+        }
+        let from = cx.out.len();
+        let unplayed = why == AuditionLimit::Picture;
+        self.action_failed(cue, run, BrokenReason::VoiceRejected, unplayed, cx);
+        for action in cx.out.iter_mut().skip(from) {
+            if let Action::Warning(warning) = action
+                && matches!(warning, EngineWarning::AuditionFailed { cue: of, .. }
+                    | EngineWarning::PreviewFailed { cue: of, .. } if *of == cue)
+            {
+                *warning = EngineWarning::AuditionRefused { cue, why };
+            }
+        }
     }
 
     /// Whether auditioned cue `by`, aimed at `target`, is to do nothing because the target plays

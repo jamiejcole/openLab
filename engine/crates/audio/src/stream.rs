@@ -437,6 +437,17 @@ enum Msg {
     Shutdown,
 }
 
+/// Whom a stream is for ([`DiskStreamer::prepare_for`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamFor {
+    /// It is refused only when streams of its own kind fill the limit.
+    #[default]
+    Show,
+    /// It gets what the show leaves of the limit, and costs the show none of it: past the limit
+    /// (its guests and [`DiskStreamer::show_streams`]) the caller lets guests go.
+    Guest,
+}
+
 /// One slot of the open-stream limit, released when the stream's task is dropped.
 struct Permit(Arc<AtomicUsize>);
 
@@ -458,6 +469,8 @@ pub struct DiskStreamer {
     opener: Arc<OpenQueue>,
     next: usize,
     open: Arc<AtomicUsize>,
+    /// Streams open for guests, besides `open`.
+    guests: Arc<AtomicUsize>,
     budget: Arc<Budget>,
     exit_budget: Arc<Budget>,
 }
@@ -558,6 +571,7 @@ impl DiskStreamer {
             opener,
             next: 0,
             open: Arc::new(AtomicUsize::new(0)),
+            guests: Arc::new(AtomicUsize::new(0)),
             budget: Arc::new(Budget::new(config.cache_budget_bytes)),
             exit_budget: Arc::new(Budget::new(config.exit_budget_bytes)),
         })
@@ -569,6 +583,11 @@ impl DiskStreamer {
 
     /// Streams currently open.
     pub fn open_streams(&self) -> usize {
+        (self.open.load(Ordering::Acquire)).saturating_add(self.guests.load(Ordering::Acquire))
+    }
+
+    /// Of the streams open, those that are no guest's.
+    pub fn show_streams(&self) -> usize {
         self.open.load(Ordering::Acquire)
     }
 
@@ -598,7 +617,7 @@ impl DiskStreamer {
         req: StreamRequest,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
-        self.prepare_as(req, None, device_rate)
+        self.prepare_for(StreamFor::Show, req, None, device_rate)
     }
 
     /// [`Self::prepare_at`] for a voice whose rate moves while it plays (a Fade cue of it):
@@ -612,18 +631,21 @@ impl DiskStreamer {
         gliding: Gliding,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
-        if !req.speed.is_one() {
-            return Err(MediaError::BadSlices);
-        }
-        self.prepare_as(req, Some(Arc::new(gliding)), device_rate)
+        self.prepare_for(StreamFor::Show, req, Some(gliding), device_rate)
     }
 
-    fn prepare_as(
+    /// [`Self::prepare_at`], or [`Self::prepare_gliding`] with `gliding`, for `holder`.
+    pub fn prepare_for(
         &mut self,
+        holder: StreamFor,
         req: StreamRequest,
-        gliding: Option<Arc<Gliding>>,
+        gliding: Option<Gliding>,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
+        if gliding.is_some() && !req.speed.is_one() {
+            return Err(MediaError::BadSlices);
+        }
+        let gliding = gliding.map(Arc::new);
         if device_rate == 0 {
             return Err(MediaError::Worker);
         }
@@ -640,7 +662,7 @@ impl DiskStreamer {
             .ok_or(MediaError::Worker)?;
         self.next = self.next.wrapping_add(1);
         let wake = worker.tx.clone();
-        let (task, prepared) = self.task_at(req, gliding, device_rate, wake)?;
+        let (task, prepared) = self.task_at(holder, req, gliding, device_rate, wake)?;
         worker
             .tx
             .send(Msg::Add(task))
@@ -709,12 +731,13 @@ impl DiskStreamer {
         req: StreamRequest,
         wake: Sender<Msg>,
     ) -> Result<(Box<Task>, PreparedStream), MediaError> {
-        self.task_at(req, None, self.config.device_rate, wake)
+        self.task_at(StreamFor::Show, req, None, self.config.device_rate, wake)
     }
 
     /// The task a worker runs for `req` at `device_rate`, and the stream it fills.
     fn task_at(
         &self,
+        holder: StreamFor,
         req: StreamRequest,
         gliding: Option<Arc<Gliding>>,
         device_rate: u32,
@@ -738,13 +761,18 @@ impl DiskStreamer {
             None => (slices, None),
             Some(g) => (vec![glided(&slices, &g, device_rate)], Some((g, slices))),
         };
-        let max = self.config.max_streams;
-        self.open
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < max).then_some(n + 1)
-            })
-            .map_err(|_| MediaError::TooManyStreams)?;
-        let permit = Permit(Arc::clone(&self.open));
+        let (open, max) = match holder {
+            StreamFor::Show => (&self.open, self.config.max_streams),
+            StreamFor::Guest => {
+                let shows = self.open.load(Ordering::Acquire);
+                (&self.guests, self.config.max_streams.saturating_sub(shows))
+            }
+        };
+        open.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < max).then_some(n + 1)
+        })
+        .map_err(|_| MediaError::TooManyStreams)?;
+        let permit = Permit(Arc::clone(open));
 
         let ch = usize::from(info.channels).max(1);
         let ring_frames = (u64::from(device_rate) * u64::from(self.config.buffer_ms) / 1000)
@@ -2431,7 +2459,20 @@ mod tests {
             .unwrap();
         assert!(b.handle.wait_primed(Duration::from_secs(10)).is_err());
         crate::spin::spin_until("the stream's slot to be released", || d.open_streams() == 0);
-        assert!(d.prepare(req(Media::Preloaded(pre))).is_ok());
+        // A guest gets what is left and never costs the show its stream.
+        let for_guest = |d: &mut DiskStreamer| {
+            let req = req(Media::Preloaded(pre.clone()));
+            d.prepare_for(StreamFor::Guest, req, None, 48_000)
+        };
+        let guest = for_guest(&mut d).unwrap();
+        assert_eq!(for_guest(&mut d).err(), Some(MediaError::TooManyStreams));
+        let show = d.prepare(req(Media::Preloaded(pre.clone()))).unwrap();
+        assert_eq!((d.open_streams(), d.show_streams()), (2, 1));
+        assert!(d.prepare(req(Media::Preloaded(pre.clone()))).is_err());
+        drop(guest);
+        crate::spin::spin_until("the guest's slot to be released", || d.open_streams() == 1);
+        assert!(for_guest(&mut d).is_err());
+        drop(show);
     }
 
     fn mark(i: u64) -> f32 {
