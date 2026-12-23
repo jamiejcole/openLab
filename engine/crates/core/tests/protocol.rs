@@ -556,7 +556,35 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 }),
             },
         ),
+        ("collaboration", Request::Collaboration),
+        ("set_sharing", Request::SetSharing { on: true }),
+        (
+            "set_guest_rights",
+            Request::SetGuestRights {
+                key: collab_key(1),
+                rights: CollabRights {
+                    view: true,
+                    edit: true,
+                    control: false,
+                },
+            },
+        ),
+        ("forget_guest", Request::ForgetGuest { key: collab_key(1) }),
+        (
+            "join_show",
+            Request::JoinShow {
+                address: "192.0.2.10".into(),
+                code: CollabCode::parse("7KQ2M9XTB4"),
+                workspace: None,
+            },
+        ),
+        ("list_hosts", Request::ListHosts),
+        ("forget_host", Request::ForgetHost { key: collab_key(2) }),
     ]
+}
+
+fn collab_key(n: u8) -> CollabKey {
+    CollabKey::from_hash([n; 32])
 }
 
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
@@ -635,6 +663,14 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 name: "USB Interface".into(),
                 channel: 2,
                 code: None,
+            },
+        ),
+        (
+            "join_show_again",
+            Request::JoinShow {
+                address: "booth.local:53101".into(),
+                code: None,
+                workspace: Some(workspace_id(7)),
             },
         ),
     ]
@@ -1706,6 +1742,104 @@ fn fixtures() -> Vec<(String, Sample)> {
         "osc_captured",
         server(ServerMessage::OscCaptured {
             address: "/btn/7".into(),
+        }),
+    );
+    add(
+        "collaboration",
+        server(ServerMessage::Collaboration {
+            state: Box::new(collaboration_sample()),
+        }),
+    );
+    add(
+        "result_collaboration",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Collaboration(Box::new(CollaborationState {
+                    error: Some("port 53100 is in use".into()),
+                    sharing: true,
+                    ..Default::default()
+                }))),
+            }),
+        }),
+    );
+    for (name, link) in [
+        ("remote_show", RemoteLink::Connected),
+        ("remote_show_retrying", RemoteLink::Retrying),
+        (
+            "remote_show_show_closed",
+            RemoteLink::Ended {
+                reason: RemoteEnd::ShowClosed,
+            },
+        ),
+        (
+            "remote_show_access_ended",
+            RemoteLink::Ended {
+                reason: RemoteEnd::AccessEnded,
+            },
+        ),
+        (
+            "remote_show_forgotten",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Forgotten,
+            },
+        ),
+    ] {
+        add(
+            name,
+            server(ServerMessage::RemoteShow {
+                state: Box::new(RemoteShowState {
+                    host: "Booth".into(),
+                    address: "192.0.2.10".into(),
+                    rights: NEW_GUEST_RIGHTS,
+                    link,
+                }),
+            }),
+        );
+    }
+    add(
+        "result_shared_shows",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::SharedShows {
+                    shows: vec![SharedShow {
+                        workspace_id: workspace_id(7),
+                        name: "Hamlet".into(),
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_hosts",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Hosts {
+                    hosts: vec![CollabHost {
+                        key: collab_key(2),
+                        name: "Booth".into(),
+                        address: "192.0.2.10".into(),
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_other_version",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Error(ErrorBody {
+                version: Some("0.2.0".into()),
+                ..ErrorBody::new(
+                    ErrorCode::OtherVersion,
+                    "the show computer has openLab 0.2.0, this one 0.1.0",
+                )
+            }),
         }),
     );
     add(
@@ -2802,6 +2936,32 @@ fn fixtures() -> Vec<(String, Sample)> {
 }
 
 /// Two open workspaces, a saved one with unsaved edits and an untitled one.
+fn collaboration_sample() -> CollaborationState {
+    CollaborationState {
+        sharing: true,
+        addresses: vec!["192.0.2.10".into(), "booth.local".into()],
+        error: None,
+        code: Some(JoinCode {
+            code: CollabCode::parse("7KQ2M9XTB4").unwrap(),
+            expires_in: 540,
+        }),
+        guests: vec![
+            GuestEntry {
+                key: collab_key(1),
+                name: "Front of house".into(),
+                rights: CollabRights::ALL,
+                address: Some("192.0.2.20".into()),
+            },
+            GuestEntry {
+                key: collab_key(3),
+                name: "Stage manager".into(),
+                rights: NEW_GUEST_RIGHTS,
+                address: None,
+            },
+        ],
+    }
+}
+
 fn workspace_list() -> Vec<WorkspaceInfo> {
     vec![
         WorkspaceInfo {
@@ -2811,6 +2971,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             path_hash: Some("0123456789abcdef".into()),
+            host: None,
         },
         WorkspaceInfo {
             doc: DocId(3),
@@ -2819,6 +2980,17 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            host: None,
+        },
+        // Another computer's show, joined from here.
+        WorkspaceInfo {
+            doc: DocId(5),
+            workspace_id: workspace_id(9),
+            name: "Lear".into(),
+            path: None,
+            dirty: false,
+            path_hash: None,
+            host: Some("Booth".into()),
         },
     ]
 }
@@ -3149,7 +3321,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 54);
+    assert_eq!(all_requests().len(), 61);
 }
 
 #[test]
@@ -4404,7 +4576,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 17;
+const ERROR_CODE_COUNT: usize = 30;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -4424,6 +4596,19 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::QlabTooOld => 14,
         ErrorCode::QlabTooNew => 15,
         ErrorCode::ShowFileTooNew => 16,
+        ErrorCode::HostOnly => 17,
+        ErrorCode::NoAccess => 18,
+        ErrorCode::NeedsEdit => 19,
+        ErrorCode::NeedsControl => 20,
+        ErrorCode::ShowModeViewOnly => 21,
+        ErrorCode::TooLate => 22,
+        ErrorCode::FileOutsideShow => 23,
+        ErrorCode::HostUnreachable => 24,
+        ErrorCode::WrongCode => 25,
+        ErrorCode::CodeNeeded => 26,
+        ErrorCode::JoinLocked => 27,
+        ErrorCode::HostChanged => 28,
+        ErrorCode::OtherVersion => 29,
     }
 }
 
@@ -4871,6 +5056,19 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::QlabTooOld,
         ErrorCode::QlabTooNew,
         ErrorCode::ShowFileTooNew,
+        ErrorCode::HostOnly,
+        ErrorCode::NoAccess,
+        ErrorCode::NeedsEdit,
+        ErrorCode::NeedsControl,
+        ErrorCode::ShowModeViewOnly,
+        ErrorCode::TooLate,
+        ErrorCode::FileOutsideShow,
+        ErrorCode::HostUnreachable,
+        ErrorCode::WrongCode,
+        ErrorCode::CodeNeeded,
+        ErrorCode::JoinLocked,
+        ErrorCode::HostChanged,
+        ErrorCode::OtherVersion,
     ]
 }
 
@@ -6440,6 +6638,31 @@ fn arb_request() -> impl Strategy<Value = Request> {
             }),
         Just(Request::OscState),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
+        Just(Request::Collaboration),
+        Just(Request::ListHosts),
+        any::<bool>().prop_map(|on| Request::SetSharing { on }),
+        (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
+            Request::SetGuestRights {
+                key: collab_key(k),
+                rights: CollabRights {
+                    view: true,
+                    edit,
+                    control,
+                },
+            }
+        }),
+        any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
+        any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
+        (
+            "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
+            proptest::option::of(any::<[u8; 10]>()),
+            proptest::option::of(any::<u128>()),
+        )
+            .prop_map(|(address, code, id)| Request::JoinShow {
+                address,
+                code: code.map(CollabCode::from_random),
+                workspace: id.map(workspace_id),
+            }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),
         any::<u128>().prop_map(|c| Request::SequenceSpan {
@@ -7252,4 +7475,34 @@ fn text_past_its_limit_is_cut_to_it_as_json() {
         assert!((95..=100).contains(&json), "{json} bytes: {cut:?}");
         assert!(text.starts_with(cut.trim_end_matches('\u{2026}')));
     }
+}
+
+/// A join code or key that is not one, an address that names no computer, and Edit without View
+/// are refused as the frame is read, and the refusal does not repeat the code.
+#[test]
+fn a_bad_collaboration_request_is_refused_as_it_is_read() {
+    let key = collab_key(1);
+    for bad in [
+        r#"{"type":"join_show","address":""}"#.to_owned(),
+        r#"{"type":"join_show","address":"http://booth/x"}"#.to_owned(),
+        r#"{"type":"join_show","address":"booth","code":"SECRETCODE!"}"#.to_owned(),
+        r#"{"type":"forget_guest","key":"00"}"#.to_owned(),
+        format!(
+            r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true,"control":false}}}}"#,
+            key.as_str()
+        ),
+    ] {
+        let error =
+            decode_client(&format!(r#"{{"type":"request","id":1,"request":{bad}}}"#)).unwrap_err();
+        assert!(!error.to_string().contains("SECRET"), "{error}");
+    }
+    let join = request(
+        1,
+        Request::JoinShow {
+            address: "booth".into(),
+            code: CollabCode::parse("7KQ2M9XTB4"),
+            workspace: None,
+        },
+    );
+    assert!(!format!("{join:?}").contains("7KQ2"), "{join:?}");
 }

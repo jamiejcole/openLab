@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "other_version",
+  "message": "message",
+  "protocol_version": 5
+}

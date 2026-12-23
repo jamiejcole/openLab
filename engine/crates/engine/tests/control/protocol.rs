@@ -77,6 +77,53 @@ fn commands_undo_and_redo_signal_the_engine() {
     assert_eq!(s.control().engine().unsignalled_model_changes(), 0);
 }
 
+/// NET-06: this engine does not share shows yet: every request about it is refused with a reason
+/// the app can act on, wherever it comes from, and changes nothing.
+#[test]
+fn collaboration_requests_are_refused_until_the_engine_can_share_a_show() {
+    let path = wav(&dc(4000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    s.take_outbound();
+    let machine = s.control().machine().clone();
+    let key = openlab_core::CollabKey::from_hash([1; 32]);
+    for request in [
+        Request::Collaboration,
+        Request::SetSharing { on: true },
+        Request::SetGuestRights {
+            key: key.clone(),
+            rights: openlab_core::CollabRights::ALL,
+        },
+        Request::ForgetGuest { key: key.clone() },
+        Request::JoinShow {
+            address: "192.0.2.10".into(),
+            code: None,
+            workspace: None,
+        },
+        Request::ListHosts,
+        Request::ForgetHost { key },
+    ] {
+        let id = s.request_id();
+        let replies = s.send(ClientMessage::Request {
+            id,
+            request: request.clone(),
+        });
+        assert_eq!(replies.len(), 1, "{request:?}");
+        let Outcome::Error(e) = result(&replies) else {
+            panic!("{request:?} was accepted");
+        };
+        assert_eq!(e.code, ErrorCode::Unsupported, "{request:?}");
+        assert!(e.message.contains("cannot share a show"), "{}", e.message);
+    }
+    assert_eq!(s.control().machine(), &machine);
+    assert!(!s.take_outbound().iter().any(|m| matches!(
+        m,
+        ServerMessage::Collaboration { .. }
+            | ServerMessage::RemoteShow { .. }
+            | ServerMessage::Document { .. }
+            | ServerMessage::ModelChanged { .. }
+    )));
+}
+
 #[test]
 fn deleting_a_running_cue_stops_it_at_once() {
     let path = wav(&dc(8000, 0.5));

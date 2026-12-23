@@ -310,6 +310,20 @@ enum Request: Hashable, Sendable, Codable {
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
+    /// NET-06: who may join the workspace from another computer (`ResultData.collaboration`).
+    case collaboration
+    /// Shares the workspace with other computers, or stops; kept on this machine, not in the show file.
+    case setSharing(on: Bool)
+    /// What the computer `key` may do in shows shared here; Edit and Control need View. App-scope.
+    case setGuestRights(key: String, rights: CollabRights)
+    /// Forgets the computer `key`: it needs a new code to join again. App-scope.
+    case forgetGuest(key: String)
+    /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
+    /// which. `code`: that computer's join code, needed the first time only. App-scope.
+    case joinShow(address: String, code: String? = nil, workspace: ModelID? = nil)
+    /// The computers whose shows this one has joined (`ResultData.hosts`). App-scope.
+    case listHosts
+    case forgetHost(key: String)
     #if DEBUG
         /// Test support only: an engine built with test-support on its virtual device
         /// (docs/protocol.md "Test support"). `advance` moves a stepped engine's device time by
@@ -449,6 +463,17 @@ enum Request: Hashable, Sendable, Codable {
         case .setGridBlends(let stage, let blends):
             return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
+        case .collaboration: return ("collaboration", [])
+        case .setSharing(let on): return ("set_sharing", [("on", on)])
+        case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
+        case .forgetGuest(let key): return ("forget_guest", [("key", key)])
+        case .joinShow(let address, let code, let workspace):
+            f.append(("address", address))
+            opt(&f, "code", code)
+            opt(&f, "workspace", workspace)
+            return ("join_show", f)
+        case .listHosts: return ("list_hosts", [])
+        case .forgetHost(let key): return ("forget_host", [("key", key)])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
             case .loseDevice(let device):
@@ -594,6 +619,20 @@ enum Request: Hashable, Sendable, Codable {
             self = .setGridBlends(
                 stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
+        case "collaboration": self = .collaboration
+        case "set_sharing": self = .setSharing(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_guest_rights":
+            self = .setGuestRights(
+                key: try c.decode(String.self, forKey: "key"),
+                rights: try c.decode(CollabRights.self, forKey: "rights"))
+        case "forget_guest": self = .forgetGuest(key: try c.decode(String.self, forKey: "key"))
+        case "join_show":
+            self = .joinShow(
+                address: try c.decode(String.self, forKey: "address"),
+                code: try c.decodeIfPresent(String.self, forKey: "code"),
+                workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"))
+        case "list_hosts": self = .listHosts
+        case "forget_host": self = .forgetHost(key: try c.decode(String.self, forKey: "key"))
         #if DEBUG
             case "advance": self = .advance(frames: try c.decode(UInt64.self, forKey: "frames"))
             case "lose_device": self = .loseDevice(device: try c.decodeIfPresent(String.self, forKey: "device"))

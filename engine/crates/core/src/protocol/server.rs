@@ -45,6 +45,8 @@ pub const SERVER_TYPES: &[&str] = &[
     "waveform_partial",
     "result",
     "error",
+    "collaboration",
+    "remote_show",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -221,6 +223,101 @@ pub enum ServerMessage {
         /// The engine's own version, so the client can say what it needs.
         protocol_version: u32,
     },
+    /// To the connections bound to a workspace of this computer: who may join it changed
+    /// (NET-06), as `collaboration` answers. Replaces the previous one.
+    Collaboration {
+        state: Box<CollaborationState>,
+    },
+    /// To the connections bound to a workspace that is another computer's (NET-06): what this
+    /// computer may do in it and how the link is. After every snapshot, and when it changes.
+    /// Replaces the previous one.
+    RemoteShow {
+        state: Box<RemoteShowState>,
+    },
+}
+
+/// Who may join a workspace from another computer (NET-06). The rights and the list are this
+/// computer's, for every show shared on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollaborationState {
+    /// Whether this workspace is shared.
+    pub sharing: bool,
+    /// The addresses other computers can reach this one at while it is shared, to be typed there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+    /// Why it cannot be joined although it is shared (the port is taken); absent: it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The code a new computer joins with; absent: not shared, or not listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<JoinCode>,
+    /// Every computer that has joined a show here and was not forgotten, by name.
+    pub guests: Vec<GuestEntry>,
+}
+
+/// The join code now, good for one computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinCode {
+    pub code: crate::CollabCode,
+    /// Whole seconds until another one replaces it.
+    pub expires_in: u32,
+}
+
+/// A computer that has joined.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestEntry {
+    /// What `set_guest_rights` and `forget_guest` name.
+    pub key: crate::CollabKey,
+    /// The name it gave itself.
+    pub name: String,
+    /// The rights it was given; in Show Mode it has View alone.
+    pub rights: crate::CollabRights,
+    /// Where it is joined to this workspace from; absent: it is not joined now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+/// A workspace that is another computer's, as this one has joined it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteShowState {
+    /// The show computer's name.
+    pub host: String,
+    pub address: String,
+    /// What this computer may do now. Edit and Control are off while the show is in Show Mode
+    /// (`document.show_mode` says so) and while the link is not `connected`.
+    pub rights: crate::CollabRights,
+    pub link: RemoteLink,
+}
+
+/// How the link to the show computer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteLink {
+    Connected,
+    /// It dropped: what is shown is as it was then, and the engine tries again by itself.
+    Retrying,
+    /// It is over; `closed` follows, and the engine does not try again.
+    Ended {
+        reason: RemoteEnd,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteEnd {
+    /// The show was closed on the show computer.
+    ShowClosed,
+    /// The show is not shared any more, or this computer may not see it any more.
+    AccessEnded,
+    /// The show computer forgot this one: joining again needs a code.
+    Forgotten,
+}
+
+/// A show another computer shares, to choose from when it shares several.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedShow {
+    pub workspace_id: WorkspaceId,
+    pub name: String,
 }
 
 /// Outcome of a request: `{"ok": {...}}` or `{"error": {...}}` next to the id.
@@ -257,6 +354,10 @@ pub struct WorkspaceInfo {
     /// doc never saved. Absent from an engine that predates it: read as `null`.
     #[serde(default)]
     pub path_hash: Option<String>,
+    /// The show computer's name, for a workspace that is another computer's (NET-06; its `path`
+    /// is `null`). Absent: one of this computer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -371,6 +472,15 @@ pub enum ResultData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<u16>,
         colours: Vec<[u8; 4]>,
+    },
+    /// Answer to `collaboration`. Boxed, as the reports are.
+    Collaboration(Box<CollaborationState>),
+    /// `join_show` reached a computer that shares several shows, and joined none: send it again
+    /// with a `workspace`. The code is used by then and is not needed again.
+    SharedShows { shows: Vec<SharedShow> },
+    /// Answer to `list_hosts`: the computers whose shows this one has joined, the latest first.
+    Hosts {
+        hosts: Vec<crate::settings::CollabHost>,
     },
 }
 
@@ -923,6 +1033,9 @@ pub struct ErrorBody {
     pub code: ErrorCode,
     /// English, for logs and a fallback; the UI localises from `code`.
     pub message: String,
+    /// With `other_version`: the openLab version of the other computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl ErrorBody {
@@ -930,6 +1043,7 @@ impl ErrorBody {
         Self {
             code,
             message: message.into(),
+            version: None,
         }
     }
 }
@@ -979,6 +1093,33 @@ pub enum ErrorCode {
     QlabTooNew,
     Unsupported,
     Internal,
+    /// Collaboration (NET-06), what a guest sent: only the show computer may do it, whatever
+    /// the guest's rights.
+    HostOnly,
+    /// The guest has no View right, or the show is not shared; also an answer to `join_show`.
+    NoAccess,
+    /// The guest has no Edit right.
+    NeedsEdit,
+    /// The guest has no Control right.
+    NeedsControl,
+    /// The guest has the right, but the show is in Show Mode.
+    ShowModeViewOnly,
+    /// A start or a playhead move that took over a second to arrive.
+    TooLate,
+    /// The edit names a file that is not inside the show folder.
+    FileOutsideShow,
+    /// `join_show`: nothing at that address answers as a computer sharing a show.
+    HostUnreachable,
+    /// `join_show`: the code is wrong, used or expired.
+    WrongCode,
+    /// `join_show`: the show computer does not know this one, and no code was given.
+    CodeNeeded,
+    /// `join_show`: too many wrong codes from here; wait and try again.
+    JoinLocked,
+    /// `join_show`: another computer than the one joined before answers at that address.
+    HostChanged,
+    /// `join_show`: the other computer has another openLab version (`version`).
+    OtherVersion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1346,6 +1487,8 @@ impl ServerMessage {
             Self::WaveformPartial { .. } => "waveform_partial",
             Self::Result { .. } => "result",
             Self::Error { .. } => "error",
+            Self::Collaboration { .. } => "collaboration",
+            Self::RemoteShow { .. } => "remote_show",
         }
     }
 }

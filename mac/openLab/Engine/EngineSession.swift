@@ -402,7 +402,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             path: path,
             dirty: store.document?.dirty ?? listed?.dirty ?? false,
             // The listed hash is of the listed path: a newer path (a save as not listed yet) has none.
-            pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil)
+            pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil,
+            host: listed?.host)
     }
 
     private func startReattach() {

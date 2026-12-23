@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "host_changed",
+  "message": "message",
+  "protocol_version": 5
+}
