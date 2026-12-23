@@ -17,6 +17,7 @@ use crate::gain::{Curve, Fade, Param, Shapes, sanitize_gain};
 
 use super::commands::Outbox;
 use super::inserts::{AdmittedEffects, EffectParam, Inserts, Sound};
+use super::voice::Voice;
 use super::{MAX_CUE_OUTPUTS, Mixer, Patch, SampleTime, VoiceId};
 
 /// Most outputs with effects a mixer is given at once.
@@ -98,6 +99,22 @@ pub(super) struct OutputFx {
     gain: Param,
     /// Silent and empty on this sample.
     ends: Option<SampleTime>,
+}
+
+/// What an emptied chain is closed to: every voice sent to start before the silence was, of `show`
+/// (none: of any). Such a voice may sound on for a pause's declick, or start, pause or resume up to a
+/// block later, as its own dates say; the order things were sent in tells it from one that
+/// starts after the cut, whatever sample each comes on.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cut {
+    before: u64,
+    show: Option<u64>,
+}
+
+impl Cut {
+    fn covers(self, v: &Voice) -> bool {
+        v.sent < self.before && self.show.is_none_or(|s| s == v.show)
+    }
 }
 
 /// Scratch a chain needs, `max_block_frames` a channel.
@@ -299,6 +316,27 @@ impl Patch {
             }
             !spent
         });
+    }
+
+    /// The cue outputs `v` is not to be heard on in this segment, as they reach chains that are closed
+    /// to it.
+    pub(super) fn closed_to(&mut self, v: &Voice, pool: &[OutputFx]) -> u128 {
+        if !self.cut.is_some_and(|c| c.covers(v)) {
+            return 0;
+        }
+        // Looked for once a segment, and only while such a voice is left.
+        let rows = match self.closed_rows {
+            Some(rows) => rows,
+            None => self.rows_into_chains(pool),
+        };
+        self.closed_rows = Some(rows);
+        rows
+    }
+
+    /// Whether `v` was sent to start before its chains were last told to go silent.
+    fn silenced_after(&self, v: &Voice) -> bool {
+        let last = self.closing.map(|(_, cut)| cut).or(self.cut);
+        last.is_some_and(|c| c.covers(v))
     }
 
     /// The cue outputs (bit `o`) that reach a chain, on them or on a device output.
@@ -525,64 +563,51 @@ impl Mixer {
         patch.free_spent(pool);
     }
 
-    /// The chains of patch `patch`, or of all, are silent at the end of `fade`, or at once.
-    ///
-    /// Voices stopped just after a pause still sound for the rest of its declick, which would ring on
-    /// in chains just emptied: a cut keeps them out of what reaches the chains, those stopped later
-    /// on the same sample too ([`Mixer::keep_out`]), and a fade lasts as long as they do.
-    pub(super) fn silence_outputs(&mut self, patch: Option<u16>, fade: Fade, t: SampleTime) {
-        let all = 0..self.patches.len();
-        for k in all.filter(|&k| patch.is_none_or(|p| usize::from(p) == k)) {
-            let Mixer {
-                patches,
-                output_fx,
-                voices,
-                ..
-            } = self;
-            let Some(p) = patches.get_mut(k).filter(|p| !p.chains.is_empty()) else {
-                continue;
+    /// The chains of patch `patch`, or of all, are silent at the end of `fade`, or at once, and
+    /// closed from then on to what was sent to start before this ([`Cut`]).
+    pub(super) fn silence_outputs(
+        &mut self,
+        (patch, show): (Option<u16>, Option<u64>),
+        fade: Fade,
+        t: SampleTime,
+    ) {
+        let cut = Cut {
+            before: self.applying,
+            show,
+        };
+        for k in 0..self.patches.len() {
+            let Some(p) = self.patches.get_mut(k) else {
+                return;
             };
+            if patch.is_some_and(|p| usize::from(p) != k) {
+                continue;
+            }
             // A disabled patch is not mixed: a fade on it would never end.
             if fade.frames == 0 || p.health.disabled {
-                let rows = p.rows_into_chains(output_fx);
-                p.cut = Some((t, rows));
-                for v in voices.iter_mut().filter(|v| v.is_active() && v.is_on(k)) {
-                    v.keep_ending_out(rows);
-                }
+                (p.cut, p.closing) = (Some(cut), None);
                 self.reset_outputs(k);
                 continue;
             }
-            let ending = (voices.iter())
-                .filter(|v| v.is_active() && v.is_on(k))
-                .map(|v| v.ending_frames(t))
-                .max();
-            let least = ending.unwrap_or(0).min(self.dezip);
-            let fade = Fade::new(fade.frames.max(least), fade.curve);
+            let end = t.saturating_add(fade.frames);
+            let end = p.closing.map_or(end, |(at, _)| at.min(end));
+            p.closing = Some((end, cut));
             for at in &p.chains {
-                if let Some(f) = output_fx.get_mut(usize::from(*at)) {
+                if let Some(f) = self.output_fx.get_mut(usize::from(*at)) {
                     f.silence(t, fade);
                 }
             }
         }
     }
 
-    /// Voice `voice` was stopped on sample `t`: if the chains it reaches were cut on that sample, what
-    /// is left of its declick stays out of them.
-    pub(super) fn keep_out(&mut self, voice: VoiceId, t: SampleTime) {
-        let Mixer {
-            voices, patches, ..
-        } = self;
-        let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
-            return;
-        };
-        for (k, p) in patches.iter().enumerate() {
-            if let Some((at, rows)) = p.cut
-                && at == t
-                && v.is_on(k)
-            {
-                v.keep_ending_out(rows);
+    /// Closes the chains whose silence has come by sample `t`; the sample the next one comes on.
+    pub(super) fn close_outputs(&mut self, t: SampleTime) -> Option<SampleTime> {
+        for p in &mut self.patches {
+            if let Some((_, cut)) = p.closing.take_if(|(at, _)| *at <= t) {
+                p.cut = Some(cut);
             }
         }
+        let closing = self.patches.iter().filter_map(|p| p.closing);
+        closing.map(|(at, _)| at).min()
     }
 
     /// Patch `k` begins afresh: no chains, no split outputs.
@@ -604,16 +629,20 @@ impl Mixer {
             }
         }
         patch.free_spent(output_fx);
-        patch.cut = None;
         patch.split = 0;
         patch.post.iter_mut().for_each(|g| g.set(1.0));
     }
 
-    /// A voice comes onto patch `k` on sample `t`.
-    pub(super) fn revive_outputs(&mut self, k: usize, t: SampleTime) {
+    /// Voice `voice` comes onto patch `k` on sample `t`.
+    pub(super) fn revive_outputs(&mut self, k: usize, voice: VoiceId, t: SampleTime) {
         let Some(patch) = self.patches.get(k) else {
             return;
         };
+        // One the silence was meant for too fades with the rest.
+        let v = self.voices.iter().find(|v| v.is_active() && v.id == voice);
+        if v.is_none_or(|v| patch.silenced_after(v)) {
+            return;
+        }
         for at in &patch.chains {
             if let Some(f) = self.output_fx.get_mut(usize::from(*at)) {
                 f.revive(t, self.dezip);
@@ -668,7 +697,7 @@ impl Mixer {
 mod tests {
     use super::*;
     use crate::effects::{EffectKind, EffectSpec};
-    use crate::mixer::{CommandKind, MixerConfig, MixerController, VoiceEffects, VoiceId};
+    use crate::mixer::{CommandKind, MixerConfig, MixerController, VoiceEffects};
     use crate::{OfflineRenderer, VoiceStart};
     use rtrb::RingBuffer;
 
@@ -735,7 +764,14 @@ mod tests {
                     11 | 12 => {
                         let patch = (rnd(2) == 0).then_some(patch);
                         let fade = Fade::new(rnd(2) * rnd(600), Curve::Linear);
-                        ctl.send(at, CommandKind::SilenceOutputs { patch, fade });
+                        ctl.send(
+                            at,
+                            CommandKind::SilenceOutputs {
+                                patch,
+                                show: None,
+                                fade,
+                            },
+                        );
                     }
                     13 => {
                         // As after repeated faults, until the mixer is set up again.

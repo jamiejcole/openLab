@@ -344,10 +344,7 @@ impl Mixer {
         }
         match cmd {
             CommandKind::StartVoice(s) => self.start_voice(s, t),
-            CommandKind::StopVoice { voice, fade } => {
-                self.stop_voice(voice, fade, t);
-                self.keep_out(voice, t);
-            }
+            CommandKind::StopVoice { voice, fade } => self.stop_voice(voice, fade, t),
             CommandKind::StopShow { show, guest } => self.stop_show(show, guest, t),
             CommandKind::Ramp {
                 voice,
@@ -501,12 +498,14 @@ impl Mixer {
                 }
             }
             CommandKind::ClearOutputs { patch } => self.clear_outputs(usize::from(patch)),
-            CommandKind::SilenceOutputs { patch, fade } => self.silence_outputs(patch, fade, t),
+            CommandKind::SilenceOutputs { patch, show, fade } => {
+                self.silence_outputs((patch, show), fade, t)
+            }
             CommandKind::MoveVoice { voice, patch } => {
                 let to = usize::from(patch);
                 let known = to < routed(&mut self.patches).len();
                 if known {
-                    self.revive_outputs(to, t);
+                    self.revive_outputs(to, voice, t);
                 }
                 let Mixer { voices, outbox, .. } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
@@ -652,14 +651,14 @@ impl Mixer {
             (None, Some(v)) => {
                 let mut s = s;
                 let effects = s.effects.take();
-                let patch = usize::from(s.patch);
+                let (patch, voice) = (usize::from(s.patch), s.voice);
                 v.begin(s, t, &outbox.shared.meters);
                 v.sent = self.applying;
                 if effects.is_some() {
                     v.take_effects(effects, t, self.dezip, outbox);
                 }
                 self.crowded = true;
-                self.revive_outputs(patch, t);
+                self.revive_outputs(patch, voice, t);
             }
             (reason, _) => {
                 let voice = s.voice;

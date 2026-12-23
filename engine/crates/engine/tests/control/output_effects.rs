@@ -405,6 +405,198 @@ fn a_cut_right_after_a_pause_leaves_no_echo() {
     }
 }
 
+/// What a cut is tried after: what is done, and the blocks after it on which the cut comes.
+type Before = (
+    &'static str,
+    fn(&mut DeviceShow),
+    std::ops::Range<u64>,
+    fn(&mut DeviceShow),
+);
+
+/// Cue 1's loop end moved and put back: a voice of its own takes the sound over 12.5 blocks later,
+/// sent to the mixer up to a block ahead.
+fn another_voice(s: &mut DeviceShow) {
+    let id = s.next_id();
+    let command = Command::SetCueProperty {
+        id: crate::show::id(1),
+        property: openlab_core::CueProperty::KindFields {
+            value: (json!({ "slices": [{ "time": 1.5, "play_count": 0 }] }).as_object())
+                .cloned()
+                .unwrap(),
+        },
+    };
+    let command = Box::new(command);
+    let coalesce = None;
+    assert!(accepted(&s.say(ClientMessage::Command {
+        id,
+        command,
+        coalesce
+    })));
+    let id = s.next_id();
+    assert!(accepted(&s.say(ClientMessage::Undo { id })));
+}
+
+fn pause_all(s: &mut DeviceShow) {
+    s.transport(TransportAction::PauseAll);
+}
+
+fn resume_after_a_pause(s: &mut DeviceShow) {
+    pause_all(s);
+    s.play(5 * BLOCK);
+    s.transport(TransportAction::ResumeAll);
+}
+
+fn go_on(s: &mut DeviceShow, n: u128) {
+    s.transport(TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    });
+}
+
+const BEFORE: [Before; 6] = [
+    ("a start", |s| go_on(s, 4), 0..3, |_| {}),
+    ("another voice", another_voice, 10..15, |_| {}),
+    (
+        "another voice, paused with the cut",
+        another_voice,
+        10..15,
+        pause_all,
+    ),
+    ("a resume", resume_after_a_pause, 0..3, |_| {}),
+    (
+        "a resume, paused with the cut",
+        resume_after_a_pause,
+        0..3,
+        pause_all,
+    ),
+    ("a pause", |_| {}, 0..1, pause_all),
+];
+
+/// A cut lets nothing of what played before it into the effects of an output again, on whichever
+/// block it comes around a voice's start or resume, or a pause: silent once the declick is over. What
+/// starts right after it goes through them from its first sample.
+#[test]
+fn nothing_from_before_a_cut_rings_in_an_output() {
+    cut_around_voices(false);
+}
+
+/// The same on a second device, at another rate than the primary.
+#[test]
+fn nothing_from_before_a_cut_rings_in_an_output_of_a_second_device() {
+    cut_around_voices(true);
+}
+
+fn cut_around_voices(second: bool) {
+    let long = wav(&dc(RATE as usize * 4, 0.25));
+    let short = wav(&dc(800, 0.25));
+    let make = |at: &Value| {
+        let cues = vec![
+            with_slices(audio(1, &long, 0), &[(2.0, 0)], 1),
+            audio(2, &short, 0),
+            audio(3, &long, 0),
+            audio(4, &long, 0),
+        ];
+        let on = vec![
+            listed(DEV, DEV_NAME, 2),
+            listed_at(DEV2, DEV2_NAME, 2, RATE2),
+        ];
+        let name = if second { DEV2_NAME } else { DEV_NAME };
+        let mut s = two_patch_show_of(workspace(cues), DEV2_NAME, on, |c| {
+            let mapping = PatchMapping {
+                device: name.into(),
+                channels: vec![0, 1],
+                system: false,
+            };
+            let id = openlab_core::WorkspaceId(Uuid::from_u128(1));
+            (c.machine.set_patch_mapping(id, patch_id(), mapping)).unwrap();
+        });
+        s.wait_output(DEV2_NAME);
+        set(&mut s, effects(at, &[endless()]));
+        s.run(BLOCK * 4);
+        s
+    };
+    let hard = [TransportAction::HardStopAll];
+    let reset = [TransportAction::ResetAll];
+    let panics = [TransportAction::Panic, TransportAction::Panic];
+    // None: the show is closed.
+    let cuts: [Option<&[TransportAction]>; 4] = [Some(&hard), Some(&reset), Some(&panics), None];
+    let mut wrong = Vec::new();
+    for at in [cue_output(0), device_output(0)] {
+        let heard = |s: &DeviceShow| s.device_channel(if second { DEV2 } else { DEV }, 0);
+        // Two blocks at the device's rate: what was sent ahead, and its declick.
+        let over = 2 * 96;
+        for (name, before, blocks, with) in BEFORE {
+            for blocks in blocks {
+                for (k, cut) in cuts.iter().enumerate() {
+                    let render = |played: bool, after: bool| {
+                        let mut s = make(&at);
+                        if played {
+                            // Cues paused as one are held on one sample, also with a voice whose
+                            // start is still ahead: the other plays on until then.
+                            go_on(&mut s, 1);
+                            go_on(&mut s, 3);
+                        }
+                        s.play(1600);
+                        if played {
+                            before(&mut s);
+                        }
+                        // The same time in both, though the resume took some.
+                        s.play(blocks * BLOCK);
+                        if !played && name.starts_with("a resume") {
+                            s.play(5 * BLOCK);
+                        }
+                        if played {
+                            with(&mut s);
+                            match cut {
+                                Some(actions) => (actions.iter()).for_each(|a| {
+                                    s.transport(a.clone());
+                                }),
+                                None => {
+                                    let id = s.next_id();
+                                    s.say(ClientMessage::Close {
+                                        id,
+                                        doc: None,
+                                        discard_changes: true,
+                                    });
+                                }
+                            }
+                        }
+                        let from = heard(&s).len();
+                        if after {
+                            go_on(&mut s, 2);
+                        }
+                        s.play(2400);
+                        (heard(&s), from)
+                    };
+                    let what = format!("{at} second {second}, {name}, {blocks} blocks, cut {k}");
+                    let (x, from) = render(true, false);
+                    assert!(x[from - 200] > 0.2, "{what}: it played");
+                    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                    let left = peak(&x[from + over..]);
+                    if left != 0.0 {
+                        wrong.push(format!("{what}: {left}"));
+                    }
+                    if cut.is_none() {
+                        continue;
+                    }
+                    let ((x, from), (alone, alike)) = (render(true, true), render(false, true));
+                    assert_eq!(from, alike);
+                    let beside: Vec<f32> = (x[from + over..].iter())
+                        .zip(&alone[from + over..])
+                        .map(|(a, b)| a - b)
+                        .collect();
+                    assert!(alone[from + over] > 0.2, "{what}: the next cue plays");
+                    assert!(peak(&alone[from + 1200..]) > 0.4, "{what}: its echo");
+                    if peak(&beside) > 1e-5 {
+                        wrong.push(format!("{what}, a GO after it: {}", peak(&beside)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// A patch with effects on many outputs removed and brought back over and over, silent all the while:
 /// they are there every time, and heard.
 #[test]

@@ -35,8 +35,8 @@ pub use inserts::{
     AdmittedEffects, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam, EffectsRefused,
     VoiceEffects,
 };
+use outputs::{Cut, OUTPUT_POOL, OutputFx};
 pub use outputs::{MAX_OUTPUT_CHAINS, OutputCommand, OutputPlace, OutputSide};
-use outputs::{OUTPUT_POOL, OutputFx};
 use voice::Voice;
 
 /// Absolute time in frames at the device rate since the mixer started.
@@ -409,12 +409,15 @@ pub enum CommandKind {
     },
     /// What the effects on the outputs of `patch` (none: of every patch) sound is silent at the end
     /// of `fade`, or at once when that is 0, and nothing is left in them. A voice that starts
-    /// before then has them for itself after a moment, as does what still plays at the end.
-    /// A voice stopped by then that only sounds for the rest of a pause's declick is not let into
-    /// them again: at once, it is silent on the cue outputs that reach them; a fade lasts as long
-    /// as it does.
+    /// before then has them for itself after a moment.
+    ///
+    /// From that sample on they are closed to every voice of `show` ([`VoiceStart::show`]; none:
+    /// of any) that was *sent* to start before this command was, whatever sample it starts, resumes
+    /// or is stopped on: it is silent on the cue outputs that reach them. One sent after it plays
+    /// through them from its first sample.
     SilenceOutputs {
         patch: Option<u16>,
+        show: Option<u64>,
         fade: Fade,
     },
     /// Moves a voice to patch matrix `patch` (its cue's patch changed while it plays): for the
@@ -728,8 +731,12 @@ struct Patch {
     post_dirty: bool,
     /// The places of its effects on outputs in [`Mixer::output_fx`]; never more than its capacity.
     chains: Vec<u16>,
-    /// When its chains were last cut, and the cue outputs that reached them (bit `o`).
-    cut: Option<(SampleTime, u128)>,
+    /// What its chains are closed to since they were last emptied.
+    cut: Option<Cut>,
+    /// The same for a silence that is fading, from the sample it ends on.
+    closing: Option<(SampleTime, Cut)>,
+    /// [`Patch::closed_to`] in this segment.
+    closed_rows: Option<u128>,
 }
 
 /// Fade cue curves one patch matrix keeps at once.
@@ -957,6 +964,8 @@ impl Mixer {
                     post_dirty: false,
                     chains: Vec::with_capacity(OUTPUT_POOL),
                     cut: None,
+                    closing: None,
+                    closed_rows: None,
                 })
                 .collect(),
             out_health: vec![Health::OK; outs],
@@ -1105,8 +1114,12 @@ impl Mixer {
             if std::mem::take(&mut self.crowded) {
                 self.make_way(t);
             }
-            let end = match self.pending.peek() {
-                Some(p) if p.at < self.now + n as u64 => (p.at - self.now) as usize,
+            let closes = self.close_outputs(t);
+            let next = (self.pending.peek().map(|p| p.at).into_iter())
+                .chain(closes)
+                .min();
+            let end = match next {
+                Some(at) if at < self.now + n as u64 => (at - self.now) as usize,
                 _ => n,
             };
             self.render(out, pos, end - pos);

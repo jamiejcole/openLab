@@ -36,7 +36,7 @@ The effects on a patch's cue outputs and device outputs: one chain each, or one 
 - **Another pairing** is another place: the old entry is `leaving` and goes on the sample the new one comes in (`overlap`), its budget counted as free.
 - **Slots:** a retired slot follows its patch's effects too; one whose patch is gone, or whose device is away, keeps what it has. A slot whose outputs sound is in use (`busy_slots`), so a removed or resized patch rings out before its slot is freed. A freed slot's chains go; a slot handed out is cleared (`ClearOutputs`).
 - **Not heard** (`Trouble`): no room, not built, a fault. Told once and kept in `warnings` with the patch (`output_chain_warnings`). No room is tried again at each sync and `refit`; the others when the effects are edited.
-- **Silenced:** `silence_with`, after `feed` carried out a Panic (over its fade), a second one, Hard Stop All or Reset All. The cue engine knows nothing of these chains. `cut_output_chains` on a device's loss and as it is parked, or it would come back ringing.
+- **Silenced:** `silence_with`, after `feed` carried out a Panic (over its fade), a second one, Hard Stop All or Reset All. It names the show, so the mixer keeps all that was sent before it out of the emptied chains, however late its own stops are dated (skill `audio-mixer`, `Cut`). The cue engine knows nothing of these chains. `cut_output_chains` on a device's loss and as it is parked, or it would come back ringing.
 - Tests: `tests/control/output_effects.rs`.
 
 ## Values a Fade moves

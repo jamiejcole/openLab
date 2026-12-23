@@ -1251,14 +1251,19 @@ fn no_allocation_on_any_path_of_the_effects_of_outputs() {
         if round % 7 == 3 {
             let fade = Fade::new(if round % 2 == 0 { 0 } else { 200 }, Curve::Linear);
             // Just after a pause, and stopped on the sample of the cut: before it, then after it.
+            // Another was sent before the cut and starts after it.
+            let mut late = common::voice(&ctl, 100 + round, source(&[0.2; 700]), 1);
+            late.patch = patch;
+            send_start(&mut ctl, at + 310, late);
             let voice = VoiceId(round);
             let stop = || CommandKind::StopVoice { voice, fade };
             ctl.send(at + 290, CommandKind::PauseVoice { voice });
+            let show = (round % 2 == 0).then_some(0);
             if round % 4 < 2 {
                 ctl.send(at + 300, stop());
             }
             let patch = (round % 3 == 0).then_some(patch);
-            ctl.send(at + 300, CommandKind::SilenceOutputs { patch, fade });
+            ctl.send(at + 300, CommandKind::SilenceOutputs { patch, show, fade });
             ctl.send(at + 300, stop());
         }
         if round % 11 == 10 {

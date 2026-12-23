@@ -182,7 +182,14 @@ impl Engine {
         let fade = Fade::NONE;
         self.send_on(
             now,
-            vec![(key, CommandKind::SilenceOutputs { patch: None, fade })],
+            vec![(
+                key,
+                CommandKind::SilenceOutputs {
+                    patch: None,
+                    show: None,
+                    fade,
+                },
+            )],
         );
     }
 }
@@ -576,10 +583,11 @@ impl DocCx<'_> {
             .filter(|(_, e)| e.doc == self.doc.id)
             .map(|((key, place), _)| (*key, place.patch))
             .collect();
+        let show = Some(self.doc.id.0);
         let commands = (slots.into_iter())
             .map(|(key, slot)| {
                 let patch = Some(slot);
-                (key, CommandKind::SilenceOutputs { patch, fade })
+                (key, CommandKind::SilenceOutputs { patch, show, fade })
             })
             .collect();
         self.eng.send_on(now, commands);
