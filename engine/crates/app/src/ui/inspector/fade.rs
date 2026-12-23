@@ -68,7 +68,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = curve_of(chosen.first()).cloned() else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let height = ui.available_height();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;

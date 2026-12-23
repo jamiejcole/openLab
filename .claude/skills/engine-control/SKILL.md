@@ -324,6 +324,6 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 
 ## References (read only when the task needs it)
 - `references/feedback.md`: the mixer/stream/probe event to cue-engine input table, orphaned tails and aliases, reconciliation of lost events, mixer stage faults. Read when changing feedback handling, `control/faults.rs`, or anything that ends or fails a run.
-- `references/effects.md`: effect chains built, admitted, changed and taken out, values a Fade moves, what rings after a voice and how the cue engine hears of it. Read when touching effects, tails, or anything that stops a voice or puts one in another's place.
+- `references/effects.md`: effect chains of cues and of patch outputs built, admitted, changed and taken out, values a Fade moves, what rings after a voice and how the cue engine hears of it. Read when touching effects, tails, or anything that stops a voice or puts one in another's place.
 - `references/patch-slots.md`: slot allocation, retire/resize/follow rules, default mapping, `SetPatchMapping`. Read when touching `control/patches/`, `sync_patches`, or patch mapping.
 - `references/outbound.md`: what the loop sends and when (runtime, warnings, progress, meters, log, status), the slice-plan and length plumbing. Read when adding or changing an outbound message.

@@ -215,7 +215,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = seen(&view.win.sent.cue(view.out, cue)) else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     if view.win.inspector.wave.cue != Some(cue.id) {
         view.win.inspector.wave = WaveState {
             cue: Some(cue.id),
@@ -819,7 +819,7 @@ fn buttons(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let previewing = view.doc.store.previewing.contains(&cue.id);
+            let previewing = view.doc.store.is_previewing(cue.id);
             let (icon, name) = if previewing {
                 (Icon::Stop, strings::STOP_PREVIEW)
             } else {

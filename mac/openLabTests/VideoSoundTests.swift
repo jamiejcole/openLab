@@ -180,7 +180,8 @@ extension VideoCueTests {
 
         // The tabs, and the Levels tab as an Audio cue's.
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim", "audioFx"])
+        XCTAssertEqual(
+            tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim", "audioFx", "videoFx"])
         XCTAssertEqual(
             InspectorTabs.ids(forKind: "audio").suffix(3), ["levels", "trim", "audioFx"], "where an Audio cue has them")
         let panel = inspector.audioLevels
@@ -309,7 +310,7 @@ extension VideoCueTests {
         let id = try XCTUnwrap(wc.cueList.roots.last?.id)
         await soon("its sound was probed") { self.store.mediaDurations[id]?.hasSound == true }
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs().suffix(3), ["levels", "trim", "audioFx"])
+        XCTAssertEqual(tabs().suffix(4), ["levels", "trim", "audioFx", "videoFx"])
         let panel = inspector.audioLevels
         XCTAssertTrue(panel.matrix.showsInputs)
         XCTAssertEqual(panel.matrix.inputs, 2)
@@ -368,7 +369,9 @@ extension VideoCueTests {
         // Replaced by a file with sound, the cue still selected.
         try await show(Self.movie, tab: "io")
         await wc.editor.replaceFile(of: Self.movie, with: withSound)
-        await soon("the Levels and Trim tabs appear") { self.tabs().suffix(2) == ["levels", "trim"] }
+        await soon("the Levels and Trim tabs appear") {
+            self.tabs().suffix(4) == ["levels", "trim", "audioFx", "videoFx"]
+        }
         XCTAssertEqual(inspector.cue?.id, Self.movie)
         XCTAssertEqual(v.soundRow?.isHidden, false)
         XCTAssertEqual(v.patchRow?.isHidden, false)
@@ -400,13 +403,13 @@ extension VideoCueTests {
         click(fadeID)
         await soon("the Fade has no Levels tab") {
             inspector.cue?.id == fadeID
-                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"]
+                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"]
         }
 
         // With sound again: the levels come back.
         await wc.editor.replaceFile(of: Self.movie, with: withSound)
         await soon("the Fade's Levels tab follows its target's sound") {
-            self.tabs() == ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"]
+            self.tabs() == ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"]
         }
         try await show(Self.movie, tab: "levels")
         XCTAssertEqual(inspector.audioLevels.levels?.master, -7)
@@ -725,7 +728,7 @@ extension VideoCueTests {
         await soon { self.levels(Self.movie)?.master == -4 }
         try await show(down, tab: "fadeLevels")
         XCTAssertEqual(
-            tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"],
+            tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"],
             "Levels as for an Audio target")
         let fadePanel = inspector.fadeLevels
         XCTAssertTrue(fadePanel.fromTargetButton.isEnabled)
@@ -797,7 +800,7 @@ extension VideoCueTests {
         click(quiet)
         await soon("no Levels tab for a silent target") {
             inspector.cue?.id == quiet && self.kind(quiet)?["target"]?.stringValue == Self.long.raw
-                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"]
+                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"]
         }
     }
 

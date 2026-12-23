@@ -13,7 +13,10 @@ use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
 use super::actions::Action;
 use super::questions::Question;
 use super::theme::Look;
-use super::{App, alarm, cue_list, footer, inspector, masthead, menus, settings, sidebar, toolbar};
+use super::{
+    App, alarm, cue_list, footer, inspector, masthead, menus, remote_strip, settings, sidebar,
+    toolbar,
+};
 use crate::client::{Answer, Call, Doc, DocKey};
 use crate::cues::Field;
 use crate::prefs::Layout;
@@ -79,6 +82,8 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
+    /// Only the show computer can do what was asked for: said where a remote window says it.
+    RefuseHostOnly,
     /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
     /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
@@ -253,12 +258,27 @@ pub struct Window {
     /// until a cue is chosen again, and the selection it was chosen over (noted once the list
     /// shown has selected its playhead's cue).
     inspected_list: Option<(CueListId, Option<Vec<CueId>>)>,
+    /// A list the operator has gone to in this frame: GO goes there with them.
+    pub go_to: Option<CueListId>,
+    /// Which of this workspace's windows the operator was in when last looked: a list window's
+    /// number, `None` the workspace window.
+    pub go_view: Option<u64>,
+    /// Where the GO button was last drawn.
+    pub go_button: egui::Rect,
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
     /// The footer's line of the newest copy into the show folder, and the copies seen.
     pub notice: Option<super::footer::Notice>,
     copies_seen: u64,
+    /// Refusals of another computer's show seen, and when the newest of them came.
+    refused_seen: u64,
+    pub refused_at: f64,
+    /// What the engine said of who may join, seen, and when the join code then said runs out.
+    collab_seen: u64,
+    pub code_ends: Option<f64>,
+    /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
+    pub behind: bool,
 }
 
 impl Window {
@@ -338,10 +358,18 @@ impl Window {
             flash_until: 0.0,
             placed: false,
             inspected_list: None,
+            go_to: None,
+            go_view: None,
+            go_button: egui::Rect::NOTHING,
             notices_seen: 0,
             notice_at: 0.0,
             notice: None,
             copies_seen: doc.store.copies_ended,
+            refused_seen: 0,
+            refused_at: f64::NEG_INFINITY,
+            collab_seen: 0,
+            code_ends: None,
+            behind: false,
         }
     }
 
@@ -359,6 +387,7 @@ impl Window {
         {
             self.show_list(made);
             self.inspect_list(made);
+            self.go_to = Some(made);
         }
         if store.list(self.list).is_none()
             && let Some(first) = first_list(doc)
@@ -379,7 +408,7 @@ impl Window {
         let editing_gone = self
             .editing
             .as_ref()
-            .is_some_and(|e| store.cue(e.cue).is_none() || doc.show_mode());
+            .is_some_and(|e| store.cue(e.cue).is_none() || doc.edit_locked());
         if editing_gone {
             self.editing = None;
         }
@@ -409,7 +438,8 @@ impl Window {
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = store.playhead(self.list);
-        let locked = store.workspace().settings.lock_playhead;
+        // Another computer's playhead is the show's: the selection here and it leave each other be.
+        let locked = store.workspace().settings.lock_playhead && !doc.is_remote();
         if !self.placed {
             self.placed = true;
             self.head_removed = false;
@@ -451,6 +481,15 @@ impl Window {
             self.notices_seen = doc.notice_count;
             self.notice_at = now;
         }
+        if doc.refused_count != self.refused_seen {
+            self.refused_seen = doc.refused_count;
+            self.refused_at = now;
+        }
+        if store.collaboration_said != self.collab_seen {
+            self.collab_seen = store.collaboration_said;
+            let code = store.collaboration.as_ref().and_then(|c| c.code.as_ref());
+            self.code_ends = code.map(|c| now + f64::from(c.expires_in));
+        }
         if store.copies_ended != self.copies_seen {
             self.copies_seen = store.copies_ended;
             if let Some(report) = &store.copied {
@@ -478,6 +517,10 @@ impl Window {
                 self.scroll_to = Some(cue);
             }
             None => self.selection.clear(),
+        }
+        // The playhead moved by itself, the operator chose no cue: a list in the inspector stays.
+        if let Some((_, since)) = &mut self.inspected_list {
+            *since = None;
         }
     }
 
@@ -540,6 +583,19 @@ impl Window {
         traded.map_or(self.list, |l| l.list)
     }
 
+    /// The list a view of this workspace shows: a list window's, or the workspace window's.
+    pub fn list_of_view(&self, view: Option<u64>) -> Option<CueListId> {
+        match view {
+            None => Some(self.own_list()),
+            Some(id) if self.acting_in == Some(id) => Some(self.list),
+            Some(id) => self
+                .list_windows
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.list),
+        }
+    }
+
     /// Selects cues of the shown list and brings the last into view. The caller moves the
     /// playhead ([`Do::Choose`]).
     pub fn select(&mut self, doc: &Doc, ids: &[CueId]) {
@@ -556,7 +612,7 @@ impl Window {
         let Some(c) = doc.store.cue(cue) else { return };
         // A cart draws no cells: an edit opened there would be unseen.
         let cart = doc.store.list(self.list).is_some_and(|l| l.is_cart());
-        if doc.show_mode() || cart || !field.is_typed(&doc.store, c) {
+        if doc.edit_locked() || cart || !field.is_typed(&doc.store, c) {
             return;
         }
         self.editing = Some(CellEdit {
@@ -577,7 +633,7 @@ impl Window {
         let selected = self.selected(doc);
         let cues: Vec<_> = selected.iter().filter_map(|id| store.cue(*id)).collect();
         let cart = store.list(self.list).is_some_and(|l| l.is_cart());
-        let here = !doc.show_mode() && !cart && self.acting_in.is_none();
+        let here = !doc.edit_locked() && !cart && self.acting_in.is_none();
         if one_for_all && here && field.is_typed_for(store, &cues) {
             self.layout.inspector = true;
             self.inspector.open(super::inspector::Tab::Basics);
@@ -610,6 +666,8 @@ pub struct View<'a> {
     pub recent: &'a [String],
     /// Cues were copied by this app since it started.
     pub copied: bool,
+    /// Connect to Show is on: no show of this computer is in Show Mode.
+    pub connect: bool,
     pub now: f64,
 }
 
@@ -620,6 +678,16 @@ impl View<'_> {
 
     pub fn edit(&mut self, command: Command) {
         self.out.push(Do::Edit(command, None));
+    }
+
+    /// What a view asks before it opens the settings, a patch's or a stage's editor: in another
+    /// computer's show they are that computer's alone, and the window says so.
+    pub fn refuses_settings(&mut self) -> bool {
+        let remote = self.doc.is_remote();
+        if remote {
+            self.out.push(Do::RefuseHostOnly);
+        }
+        remote
     }
 
     /// Carries out what a typed value makes, or says why it cannot be.
@@ -657,6 +725,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
         .frame(bar)
         .exact_size(MENU_BAR)
         .show(ui, |ui| menus::bar(ui, view));
+    if view.doc.is_remote() {
+        Panel::top("remote strip")
+            .frame(Frame::new())
+            .exact_size(remote_strip::HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| remote_strip::show(ui, view));
+    }
     // The footer is the window's own colour, 36 points high, as on the Mac.
     Panel::bottom("footer")
         .frame(plain)
@@ -721,6 +796,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
+    view.win.go_button = egui::Rect::NOTHING;
     if masthead::shown(view) {
         Panel::top("masthead")
             .frame(plain)
@@ -765,7 +841,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
-        .show(ui, |ui| cue_list::show(ui, view));
+        .show(ui, |ui| {
+            remote_strip::as_last_seen(ui, view, cue_list::show)
+        });
 
     super::status::window(ui.ctx(), view);
     super::about::window(ui.ctx(), view);
@@ -785,7 +863,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
 /// The window's title.
 pub fn title(doc: &Doc, win: &Window) -> String {
     let list = doc.store.list(win.list).map_or("", |l| l.name.as_str());
-    strings::window_title(doc.name(), list, doc.store.document.dirty, doc.show_mode())
+    strings::window_title(
+        &doc.titled(),
+        list,
+        doc.store.document.dirty,
+        doc.show_mode(),
+    )
 }
 
 /// The menu bar's height: on the Mac the menus are on the screen's own bar, here they take a
@@ -928,6 +1011,7 @@ pub(super) mod head_tests {
             playheads: Vec::new(),
             active_list: None,
             previewing: Vec::new(),
+            previews_fading: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),

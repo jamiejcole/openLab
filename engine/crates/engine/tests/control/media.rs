@@ -626,7 +626,7 @@ fn a_preview_plays_on_the_cue_patch_outside_the_show() {
     let previews: Vec<bool> = changes(&s.take_outbound())
         .into_iter()
         .filter_map(|c| match c {
-            RuntimeChange::Preview { cue, active } if cue == id(1) => Some(active),
+            RuntimeChange::Preview { cue, active, .. } if cue == id(1) => Some(active),
             _ => None,
         })
         .collect();
@@ -640,7 +640,11 @@ fn preview_changes(msgs: &[ServerMessage], cue: openlab_core::CueId) -> Vec<bool
     changes(msgs)
         .into_iter()
         .filter_map(|c| match c {
-            RuntimeChange::Preview { cue: c, active } if c == cue => Some(active),
+            RuntimeChange::Preview {
+                cue: c,
+                active,
+                fading: false,
+            } if c == cue => Some(active),
             _ => None,
         })
         .collect()

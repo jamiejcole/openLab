@@ -840,6 +840,7 @@ pub(crate) mod tests {
                         bound: true,
                         recent: &[],
                         copied: false,
+                        connect: true,
                         now: 0.0,
                     };
                     draw(ui, &mut view);
@@ -848,6 +849,42 @@ pub(crate) mod tests {
             done.textures_delta.clear();
         }
         (out, win)
+    }
+
+    /// [`drawn_on`] with the windows drawn as eframe draws them: each runs passes of its own, takes
+    /// the events of `frames`, and is in front.
+    pub(crate) fn drawn_apart(
+        doc: &Doc,
+        frames: Vec<Vec<Event>>,
+        set: impl FnOnce(&mut super::super::window::Window),
+        mut draw: impl FnMut(&mut Ui, &mut View<'_>),
+    ) -> (Vec<Do>, super::super::window::Window) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let now: Rc<RefCell<Vec<Event>>> = Rc::default();
+        let events = Rc::clone(&now);
+        // The renderer is this test's thread's alone.
+        Context::set_immediate_viewport_renderer(move |ctx, mut child| {
+            let mut input = RawInput {
+                viewport_id: child.ids.this,
+                events: std::mem::take(&mut *events.borrow_mut()),
+                ..RawInput::default()
+            };
+            let front = egui::ViewportInfo {
+                focused: Some(true),
+                parent: Some(child.ids.parent),
+                ..Default::default()
+            };
+            input.viewports.insert(child.ids.this, front);
+            let mut done = ctx.run_ui(input, |ui| (child.viewport_ui_cb)(ui));
+            done.textures_delta.clear();
+        });
+        let passes = vec![Vec::new(); frames.len()];
+        let mut frames = frames.into_iter();
+        drawn_on(doc, passes, set, |ui, view| {
+            *now.borrow_mut() = frames.next().unwrap_or_default();
+            draw(ui, view);
+        })
     }
 
     /// A workspace whose one cue plays on F5.
@@ -897,6 +934,7 @@ pub(crate) mod tests {
             playheads: Vec::new(),
             active_list: None,
             previewing: Vec::new(),
+            previews_fading: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),

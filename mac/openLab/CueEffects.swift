@@ -2,7 +2,22 @@
 
 import Foundation
 
-/// One audio effect of a cue as the show stores it (docs/file-format.md §5.2 "Effects"). `raw` is the whole
+/// What an effect works on, and so which of a cue's two lists holds it (core's `Medium`).
+enum EffectMedium: String, CaseIterable, Sendable {
+    case sound, picture
+
+    /// The field of a cue's kind that holds the list.
+    var field: String { self == .sound ? "effects" : "picture_effects" }
+    /// The kinds this app has words for.
+    var named: [String] {
+        switch self {
+        case .sound: return ["eq", "compressor", "delay", "reverb"]
+        case .picture: return ["colour", "exposure", "gamma", "tint", "invert", "temperature", "key", "shutter"]
+        }
+    }
+}
+
+/// One effect of a cue as the show stores it (docs/file-format.md §5.2 "Effects"). `raw` is the whole
 /// entry, so what this app does not know of it is kept when the entry is copied.
 struct CueEffect: Hashable, Sendable {
     var raw: JSONValue
@@ -11,9 +26,9 @@ struct CueEffect: Hashable, Sendable {
     var kind: String { raw["kind"]?.stringValue ?? "" }
     var isOn: Bool { raw["on"] != .bool(false) }
 
-    /// The effects of `cue`, in the order its sound goes through them.
-    static func list(of cue: Cue?) -> [CueEffect] {
-        (cue?.raw["kind"]?["effects"]?.arrayValue ?? []).map { CueEffect(raw: $0) }
+    /// The effects of `cue`, in the order its sound or its picture goes through them.
+    static func list(of cue: Cue?, _ medium: EffectMedium = .sound) -> [CueEffect] {
+        (cue?.raw["kind"]?[medium.field]?.arrayValue ?? []).map { CueEffect(raw: $0) }
     }
 
     /// A new effect of `spec` with every parameter at its default.
@@ -42,6 +57,14 @@ struct CueEffect: Hashable, Sendable {
         raw.set("params", params)
     }
 
+    /// The numbers of a picture's effect that a Fade's entry for it is ticked to move, by key.
+    var ticks: [String] { raw["fade"]?.arrayValue?.compactMap(\.stringValue) ?? [] }
+
+    mutating func setTick(_ key: String, _ on: Bool) {
+        let kept = ticks.filter { $0 != key }
+        raw.set("fade", .array((on ? kept + [key] : kept).map { .string($0) }))
+    }
+
     func number(_ param: EffectParam) -> Double {
         if let v = value(param.key)?.doubleValue { return v }
         switch param.range {
@@ -64,17 +87,22 @@ struct CueEffect: Hashable, Sendable {
     }
 
     /// The kinds this app has words for.
-    static func isNamed(_ kind: String) -> Bool { ["eq", "compressor", "delay", "reverb"].contains(kind) }
+    static func isNamed(_ kind: String) -> Bool { EffectMedium.allCases.contains { $0.named.contains(kind) } }
 }
 
 extension EffectCatalogue {
     func spec(_ kind: String) -> EffectSpec? { kinds.first { $0.kind == kind && CueEffect.isNamed(kind) } }
-    /// The kinds the add menu offers.
-    var offered: [EffectSpec] { kinds.filter { CueEffect.isNamed($0.kind) } }
+    /// The kinds the add menu of a cue's list of `medium` offers.
+    func offered(_ medium: EffectMedium) -> [EffectSpec] {
+        kinds.filter { $0.medium == medium.rawValue && medium.named.contains($0.kind) }
+    }
 }
 
 extension EffectSpec {
     func param(_ key: String) -> EffectParam? { params.first { $0.key == key } }
+
+    /// The effect as a relative Fade holds it: each number is an amount added to the target's.
+    var asAmounts: EffectSpec { EffectSpec(kind: kind, medium: medium, params: params.map(\.asAmount)) }
 }
 
 extension EffectParam {
@@ -91,6 +119,17 @@ extension EffectParam {
         case .number(_, _, _, let unit), .choice(_, _, let unit): return unit
         case .toggle, .unknown: return "none"
         }
+    }
+
+    var isNumber: Bool { if case .number = range { return true } else { return false } }
+    var isChoice: Bool { if case .choice = range { return true } else { return false } }
+
+    /// The number as an amount added to one: none to start with, at most the width of its range either way.
+    var asAmount: EffectParam {
+        guard case .number(let least, let most, _, let unit) = range else { return self }
+        var amount = self
+        amount.range = .number(min: least - most, max: most - least, initial: 0, unit: unit)
+        return amount
     }
 
     /// The least and most a number may be.
@@ -136,7 +175,7 @@ enum EffectText {
         case "db": return 1
         case "db_per_octave": return 0
         case "ms": return size < 10 ? 1 : 0
-        case "s", "ratio", "none": return size < 10 ? 2 : 1
+        case "s", "ratio", "none", "stops": return size < 10 ? 2 : 1
         default: return size < 100 ? 1 : 0
         }
     }
@@ -159,16 +198,27 @@ enum EffectText {
 
     /// The unit's words after a value; empty for a plain number.
     static func unit(_ unit: String) -> String {
-        ["hz", "db", "db_per_octave", "ms", "s", "percent", "ratio"].contains(unit) ? loc("effect.unit.\(unit)") : ""
+        ["hz", "db", "db_per_octave", "ms", "s", "percent", "ratio", "degrees", "stops", "kelvin"].contains(unit)
+            ? loc("effect.unit.\(unit)") : ""
+    }
+
+    /// What the menu of the choice `param` of an effect of `kind` calls its `value`: a word for one that has no
+    /// unit to be counted in, else the number and its unit.
+    static func choice(_ value: Double, of param: EffectParam, kind: String) -> String {
+        guard param.unit == "none", let n = Int(exactly: value) else {
+            return number(value, unit: param.unit) + " " + EffectText.unit(param.unit)
+        }
+        return loc("effect.choice.\(kind).\(param.key).\(n)")
     }
 
     /// A typed number: a comma for the point, the unit after it and `k` for thousands are taken. `1,500` is
     /// fifteen hundred where `locale` separates thousands with a comma, and is refused elsewhere, where it
-    /// could be that or one and a half. Nil when it is no number.
-    static func typed(_ text: String, locale: Locale = .current) -> Double? {
+    /// could be that or one and a half. In `kelvin` a K after thousands is the unit. Nil when it is no number.
+    static func typed(_ text: String, unit: String = "none", locale: Locale = .current) -> Double? {
         var t = text.trimmingCharacters(in: .whitespaces).lowercased()
         t = t.replacingOccurrences(of: "\u{2212}", with: "-")
-        for suffix in ["db/oct", "khz", "hz", "db", "ms", "%", ":1", "s"] where t.hasSuffix(suffix) {
+        let units = ["db/oct", "khz", "hz", "db", "ms", "%", ":1", "\u{B0}", "stops", "stop", "ev", "s"]
+        for suffix in units where t.hasSuffix(suffix) {
             t = String(t.dropLast(suffix.count)) + (suffix == "khz" ? "k" : "")
             break
         }
@@ -184,7 +234,7 @@ enum EffectText {
         guard !t.isEmpty, t.allSatisfy({ $0.isASCII && ($0.isNumber || "+-.".contains($0)) }), let v = Double(t),
             v.isFinite
         else { return nil }
-        return thousands ? v * 1000 : v
+        return thousands && !(unit == "kelvin" && abs(v) >= 1000) ? v * 1000 : v
     }
 }
 
@@ -197,11 +247,22 @@ enum EffectEdit: Hashable, Sendable {
     case move(String, to: Int)
     case setOn(String, Bool)
     case setParam(String, key: String, JSONValue)
+    /// Whether a Fade moves one number of its target's picture effect.
+    case setFade(String, key: String, Bool)
     /// The whole list.
     case replace([CueEffect])
 
-    /// The `property` of a `set_cue_property` command.
-    var property: JSONValue {
+    /// The `property` of a `set_cue_property` command that edits a cue's list of sound effects.
+    var property: JSONValue { property(in: .sound) }
+
+    /// The `property` of a `set_cue_property` command that edits a cue's list of `medium`.
+    func property(in medium: EffectMedium) -> JSONValue {
+        var property = own
+        if medium != .sound { property.set("list", .string(medium.rawValue)) }
+        return property
+    }
+
+    private var own: JSONValue {
         func edit(_ type: String, _ fields: [String: JSONValue]) -> JSONValue {
             var edit = fields
             edit["type"] = .string(type)
@@ -215,6 +276,8 @@ enum EffectEdit: Hashable, Sendable {
         case .setOn(let id, let on): return edit("set_on", ["id": .string(id), "value": .bool(on)])
         case .setParam(let id, let key, let value):
             return edit("set_param", ["id": .string(id), "param": .string(key), "value": value])
+        case .setFade(let id, let key, let on):
+            return edit("set_fade", ["id": .string(id), "param": .string(key), "value": .bool(on)])
         case .replace(let list):
             return .object(["type": .string("effects"), "value": .array(list.map(\.raw))])
         }
@@ -234,14 +297,16 @@ enum EffectEdit: Hashable, Sendable {
             out.insert(effect, at: index.clamped(to: 0...out.count))
         case .setOn(let id, let on): if let i = place(id) { out[i].raw.set("on", .bool(on)) }
         case .setParam(let id, let key, let value): if let i = place(id) { out[i].set(key, value) }
+        case .setFade(let id, let key, let on): if let i = place(id) { out[i].setTick(key, on) }
         case .replace(let list): out = list
         }
         return out
     }
 }
 
-/// What a Fade cue's effects tab lists (AUD-16): the effects of its target, in the target's order, each with
-/// the Fade's own entry for it, and after them the entries the target no longer has that the Fade still counts.
+/// What a Fade cue's effects tabs list (AUD-16, VID-10): the effects of its target, in the target's order, each
+/// with the Fade's own entry for it, and after them the entries the target no longer has that the Fade still
+/// counts.
 struct FadeEffect: Hashable, Sendable {
     /// The Fade's entry, or for one it has none for yet the entry it would start with: not moved, at defaults.
     var entry: CueEffect
@@ -273,6 +338,46 @@ struct FadeEffect: Hashable, Sendable {
             guard catalogue?.spec(effect.kind) != nil else { return nil }
             var copy = effect
             copy.raw.set("on", .bool(fade.first { $0.id == effect.id }?.isOn ?? false))
+            return copy
+        }
+    }
+
+    /// The same for the picture of the target: each number has a tick of its own, so an entry is listed while
+    /// the Fade holds it, whatever it moves. One the Fade has none for yet starts with nothing ticked, its
+    /// numbers at their defaults (`relative`: at no change) and its choices the target's.
+    static func pictures(
+        fade: [CueEffect], target: [CueEffect], catalogue: EffectCatalogue?, relative: Bool
+    ) -> [FadeEffect] {
+        var out = target.map { effect -> FadeEffect in
+            if let own = fade.first(where: { $0.id == effect.id && $0.kind == effect.kind }) {
+                return FadeEffect(entry: own, isStored: true, isOnTarget: true)
+            }
+            guard let spec = catalogue?.spec(effect.kind) else {
+                return FadeEffect(entry: effect, isStored: false, isOnTarget: true)
+            }
+            var start = CueEffect(new: relative ? spec.asAmounts : spec, id: effect.id)
+            for param in spec.params where param.isChoice { start.set(param.key, .double(effect.number(param))) }
+            return FadeEffect(entry: start, isStored: false, isOnTarget: true)
+        }
+        let listed = Set(out.filter(\.isStored).map(\.entry.id))
+        out += fade.filter { !listed.contains($0.id) }.map {
+            FadeEffect(entry: $0, isStored: true, isOnTarget: false)
+        }
+        return out
+    }
+
+    /// The Fade's entries as its target's picture is now, each switched on and keeping its ticks: what the
+    /// take-from-target button sends. A `relative` Fade adds, so there "as it is now" is no change.
+    static func picturesFromTarget(
+        fade: [CueEffect], target: [CueEffect], catalogue: EffectCatalogue?, relative: Bool
+    ) -> [CueEffect] {
+        target.compactMap { effect in
+            guard let spec = catalogue?.spec(effect.kind) else { return nil }
+            var copy = effect
+            copy.raw.set("on", .bool(true))
+            if relative { for param in spec.params where param.isNumber { copy.set(param.key, .double(0)) } }
+            let ticks = fade.first { $0.id == effect.id && $0.kind == effect.kind }?.ticks ?? []
+            copy.raw.set("fade", .array(ticks.map { .string($0) }))
             return copy
         }
     }

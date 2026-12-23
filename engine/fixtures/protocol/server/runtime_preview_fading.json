@@ -1,0 +1,12 @@
+{
+  "type": "runtime",
+  "seq": 1,
+  "changes": [
+    {
+      "type": "preview",
+      "cue": "00000000-0000-0000-0000-00000000000a",
+      "active": true,
+      "fading": true
+    }
+  ]
+}

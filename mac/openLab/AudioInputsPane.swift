@@ -12,7 +12,7 @@ import Combine
 /// Every control sends one engine command (one undo step) and the page is drawn from what the engine
 /// then holds, so a refused edit shows the old state and the reason under the page.
 @MainActor
-final class AudioInputsPane: NSObject, NSTextFieldDelegate {
+final class AudioInputsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     static let id = "settings-inputs"
     /// The system's privacy settings for the microphone.
     static let privacySettings = URL(
@@ -35,6 +35,8 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate {
     private var shownIDs: [ModelID]?
     /// The edits sent and not answered yet, one after another.
     private(set) var pending: Task<Void, Never>?
+    private(set) var refusals = 0
+    func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
 
     init(store: WorkspaceStore) {
@@ -73,6 +75,7 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate {
             switch await self.store.send(command: command) {
             case .success: self.messageLabel.stringValue = ""
             case .failure(let e):
+                self.refusals += 1
                 self.messageLabel.stringValue = e.detailText
                 self.shownIDs = nil
                 self.render()
@@ -162,7 +165,7 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate {
             let field = nameFields[i]
             if field.currentEditor() == nil, field.stringValue != name { field.stringValue = name }
             fillDevices(i, device: InputPatchDevice(patch.raw["device"]), devices: devices)
-            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.isEnabled = !locked }
+            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.enable(!locked) }
         }
     }
 

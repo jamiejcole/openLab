@@ -43,6 +43,17 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// Of a Fade that moves nothing; `tabs`: those of its tabs that have something to tick.
+pub fn nothing_to_fade(tabs: &[&str]) -> String {
+    let words = "Nothing is ticked to fade.";
+    let named = match tabs {
+        [] => return words.to_owned(),
+        [one] => (*one).to_owned(),
+        [most @ .., last] => format!("{} or {last}", most.join(", ")),
+    };
+    format!("{words} Tick what it is to change on its {named} tab.")
+}
+
 /// What is wrong with a cue and what to do. `kind`: the wire kind of the cue (`timecode`, `fade`,
 /// `reset`...), for the problems whose fix is on another tab for it.
 pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
@@ -59,9 +70,7 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             "{} is a kind of cue this cue cannot act on. Choose another target on the Basics tab.",
             cue(*target)
         ),
-        WireProblem::NothingToFade => {
-            "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.".into()
-        }
+        WireProblem::NothingToFade => nothing_to_fade(&[]),
         WireProblem::EffectMissing { list, .. } => match list {
             Medium::Sound => {
                 "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
@@ -308,6 +317,19 @@ fn audition_patch_away(patch: &str) -> String {
     )
 }
 
+/// The text for a notice about a cue list or cart that starts itself, which names no cue.
+fn list_notice(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "wall_clock_missed" => {
+            "The time of day set for a cue list or cart passed without starting it."
+        }
+        "list_trigger_clash" => {
+            "The MIDI trigger of a cue list or cart is also a MIDI control of this workspace, which wins."
+        }
+        _ => return None,
+    })
+}
+
 /// The text for a notice's code, or `None` for a code only the binary knows.
 fn notice_text(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -321,7 +343,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Disk reads are falling behind: cues playing from disk may drop out or play late."
         }
         "always_audition" => {
-            "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off in the Tools menu before a performance."
+            "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show."
         }
         "audition_in_show" => "It is playing in the show, so the audition left it as it is.",
         "audition_output_unusable" => {
@@ -414,14 +436,35 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
         }
+        "undo_left_out" => {
+            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+        }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
+        _ => return None,
+    })
+}
+
+/// What a notice about the effects on an output of a patch says; the engine's sentence under it names the output.
+/// `None`: the code is about no effects. A cue's own effects have [`notice_text`]'s words.
+pub fn output_effects(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "effects_over_budget" => {
+            "There was no room for all of the audio effects on a patch\u{2019}s outputs. Use fewer effects at once, or a longer buffer on the audio device."
+        }
+        "effects_failed" => {
+            "Audio effects on a patch\u{2019}s output could not be made ready, so it plays without them. Change them to try once more."
+        }
+        "effect_fault" => {
+            "Audio effects on a patch\u{2019}s output failed, so it plays without them. Change them to have them back."
+        }
         _ => return None,
     })
 }
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 14] = [
+const DETAIL_NOTICES: [&str; 15] = [
+    "effect_fault",
     "effects_over_budget",
     "effects_failed",
     "damaged_media",
@@ -519,10 +562,15 @@ fn naming_ids(text: &str, label: Label) -> String {
 /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
 /// less the system's error number; `None` for any other warning.
 pub fn named_detail(warning: &WireWarning) -> Option<String> {
-    let WireWarning::Notice { code, message, .. } = warning else {
+    let WireWarning::Notice {
+        code, message, cue, ..
+    } = warning
+    else {
         return None;
     };
-    if !DETAIL_NOTICES.contains(&code.as_str()) || message.is_empty() {
+    // A notice about a list that starts itself names it in the engine's words alone.
+    let of_list = cue.is_none() && list_notice(code).is_some();
+    if !(of_list || DETAIL_NOTICES.contains(&code.as_str())) || message.is_empty() {
         return None;
     }
     let mut text = message.clone();
@@ -689,7 +737,11 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             if let ("audition_output_missing", Some(patch)) = (code.as_str(), patch) {
                 return audition_patch_away(&label(Item::Patch(*patch)));
             }
-            if let Some(text) = notice_text(code) {
+            if let (None, Some(_), Some(text)) = (id, patch, output_effects(code)) {
+                return text.to_owned();
+            }
+            let of_list = id.is_none().then(|| list_notice(code)).flatten();
+            if let Some(text) = of_list.or_else(|| notice_text(code)) {
                 return text.to_owned();
             }
             // A notice only the binary knows: its own (English) message beats an opaque code.

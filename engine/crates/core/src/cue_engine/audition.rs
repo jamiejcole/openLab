@@ -724,7 +724,7 @@ impl CueEngine {
         };
         let mut out = Vec::with_capacity(shown.len().saturating_add(heard.len()));
         out.extend(shown.into_iter().filter(|action| match action {
-            Action::PreviewChanged { cue, .. } => !side.shows_preview(*cue),
+            Action::PreviewChanged { cue, active, .. } => *active || !side.shows_preview(*cue),
             Action::TailChanged { cue, .. } => !side.own_tailing(*cue),
             _ => true,
         }));
@@ -745,7 +745,9 @@ impl CueEngine {
                 Action::StateChanged { cue, state, at } => {
                     out.push(Action::AuditionStateChanged { cue, state, at });
                 }
-                Action::PreviewChanged { cue, .. } if self.shows_preview(cue) => {}
+                Action::PreviewChanged {
+                    cue, active: false, ..
+                } if self.shows_preview(cue) => {}
                 Action::TailChanged { cue, .. } if self.own_tailing(cue) => {}
                 Action::LoadVoice { cue, run, .. }
                 | Action::LoadVoiceAt { cue, run, .. }
@@ -774,6 +776,7 @@ impl CueEngine {
                 | Action::PatchRamp { .. }
                 | Action::SetArmed { .. }
                 | Action::PreviewChanged { .. }
+                | Action::PreviewFading { .. }
                 | Action::TailChanged { .. }
                 | Action::Warning(_) => out.push(action),
                 Action::PlayheadChanged { .. }

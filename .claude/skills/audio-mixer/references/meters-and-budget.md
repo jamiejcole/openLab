@@ -7,7 +7,7 @@
 | Meter | Point | Read with |
 |---|---|---|
 | Device output `d` | `out[d]`: after the patch matrices (level, mute, polarity) and master | `read_output_meters_into(&mut [f32])`, `output_meters()` |
-| Patch `P` cue output `o` | `bus_P[o]`: every voice's contribution summed; before the patch matrix (its levels, crosspoints, device outputs). Tracked over the rows mixed each segment; a patch keeps the most rows it ever flushed, so reads stop there | `read_patch_meters_into(patch, &mut [f32])` |
+| Patch `P` cue output `o` | `bus_P[o]`: every voice's contribution summed; after the effects on that output, before the patch matrix (its levels, crosspoints, device outputs). Tracked over the rows mixed each segment; a patch keeps the most rows it ever flushed, so reads stop there | `read_patch_meters_into(patch, &mut [f32])` |
 | Voice cue output `o` | the voice's own contribution to `bus_P[o]`: after crosspoints, cue-output level, voice master, stop fade, integrated fades and pause declick; before the patch matrix | `read_voice_meters_into(&mut [VoiceId], &mut [f32])`, `voice_meters()` |
 
 **Mechanism**
@@ -45,6 +45,7 @@
 - **Effects gate:** voices whose chains fill `EFFECTS_BUDGET`, every value moving, for each kind, a channel strip and 24 channels; then all of them ring while as many new ones start. Best of three, against the block's time.
   - At block 512: the worst block, and for the strips the middle one of blocks that commands cut into parts of two frames. The others are reported only: 48 reverbs cut up so take about the whole block, waiting for memory.
   - At blocks 64, 32 and 16: the middle block and the one every new voice starts in, best of five, since one preemption is longer than such a block.
+- **Output effects gate** (`gate_output_chains`): 8 pairs of outputs, cue and device outputs in turn, each through all four effects with every value moving, then ringing alone; the worst block, best of five, at 64 and 32 frames. Measured: 46 % and 70 % of the block on a shared 4-core VM, the middle block 21 % and 29 %.
 - The workload (voice lifetimes, fade lengths, curve rotation, patches) lives in the test file; change it there. Only `OfflineRenderer::render_into` is timed; ring top-ups, commands, meter reads, event polls, decode and resampling are not.
 - The assertions also require no underrun, no early end of a current voice, no fault and a non-silent finite mix, so a starved voice cannot flatter the ratio.
 - The resampled variant runs the disk workers during the timing. On a machine with fewer free cores than busy threads it reads low because preemption counts as render time; that overstates worker load and never understates render cost. Do not "fix" it by loosening the gate.

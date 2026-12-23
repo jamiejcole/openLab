@@ -18,6 +18,7 @@ fn snapshot(cues: Vec<Cue>) -> Snapshot {
         active_list: None,
         auditioning: Vec::new(),
         previewing: vec![],
+        previews_fading: Vec::new(),
         played: vec![],
         playlist_next: vec![],
         warnings: vec![],

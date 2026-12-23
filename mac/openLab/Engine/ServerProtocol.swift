@@ -53,8 +53,10 @@ enum RuntimeChange: Sendable, Decodable {
     case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
-    case playhead(list: ModelID, cue: ModelID?)
-    case preview(cue: ModelID, active: Bool)
+    /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
+    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
+    /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
+    case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
     /// its second colour.
     case played(cue: ModelID, played: Bool)
@@ -89,10 +91,12 @@ enum RuntimeChange: Sendable, Decodable {
         case "playhead":
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
-                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
+                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
         case "preview":
             self = .preview(
-                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
+                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
+                fading: try c.decodeIfPresent(Bool.self, forKey: "fading") ?? false)
         case "played":
             self = .played(
                 cue: try c.decode(ModelID.self, forKey: "cue"), played: try c.decode(Bool.self, forKey: "played"))
@@ -200,7 +204,7 @@ struct EffectParam: Hashable, Sendable, Decodable {
     let key: String
     /// Numbers that share one are one control (`colour`: red, green, blue, drawn as a swatch).
     let group: String?
-    let range: Range
+    var range: Range
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -248,7 +252,11 @@ struct Snapshot: Sendable, Decodable {
     var problems: [CueProblems]
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
+    /// The list GO acts on (absent: the first that is not a cart).
+    var activeList: ModelID?
     var previewing: [ModelID]
+    /// Those of `previewing` a panic is fading out (absent: none).
+    var previewsFading: [ModelID]?
     /// Cues started since they were last reset (absent: none).
     var played: [ModelID]?
     /// Each Playlist group's next child (absent: none).
@@ -261,7 +269,9 @@ struct Snapshot: Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case revision, document, workspace, problems, playheads, previewing, played, warnings, auditioning
         case runtimeSeq = "runtime_seq"
+        case previewsFading = "previews_fading"
         case cueStates = "cue_states"
+        case activeList = "active_list"
         case groupWarnings = "group_warnings"
         case playlistNext = "playlist_next"
         case mediaDurations = "media_durations"

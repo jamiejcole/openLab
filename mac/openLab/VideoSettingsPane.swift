@@ -53,7 +53,7 @@ struct StageRow: Equatable {
 /// (the model for the stages and routes, `video_outputs` for displays and states), so a refused
 /// edit shows the old state.
 @MainActor
-final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
+final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// The sections QLab 5's Video settings are split into (no Video Inputs: openLab has no camera cues).
     enum Section: Equatable { case outputs, routing, devices }
 
@@ -173,6 +173,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     private var subs: [AnyCancellable] = []
     /// Edits on their way to the engine, one after another.
     private var commits: Task<Void, Never>?
+    private(set) var refusals = 0
 
     /// Opens a stage's or a route's editor (the settings window owns them).
     var onEditStage: ((ModelID) -> Void)?
@@ -1217,6 +1218,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// engine's (empty: none).
     private func tell(_ reason: String) {
         attempt += 1
+        if !reason.isEmpty { refusals += 1 }
         messageLabel.stringValue = reason
     }
 
@@ -1238,6 +1240,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             guard let self else { return }
             await refresh()
             if case .failure(let e) = result {
+                refusals += 1
                 if let item, field { putBack(item) }
                 if mine == attempt { messageLabel.stringValue = reason(e, item) }
             }
@@ -1279,6 +1282,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
 
     /// The edits still on their way (tests wait for them).
     var pending: Task<Void, Never>? { commits }
+    func answered() async { await waitForLast { commits } }
 
     /// "<format> N", N one past the highest such number `names` use (as the engine names a new
     /// route).

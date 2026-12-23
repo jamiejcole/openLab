@@ -32,6 +32,7 @@ use super::share::{self, Farewell, Shows, Who};
 use super::wire::{Bye, FromGuest, FromHost, Hello, Refusal};
 use crate::control::Inbox;
 use crate::lock;
+use crate::net::osc::bind_failure;
 use crate::net::refusals::Refusals;
 use crate::osc::Lockouts;
 use crate::persist::BoundedThreads;
@@ -686,8 +687,10 @@ async fn prepare(shared: &Arc<Shared>, port: u16) -> Result<Ready, String> {
     });
     let tls = host_tls(&identity)
         .map_err(|e| format!("this computer's collaboration key cannot be used: {e}"))?;
-    let listener = listen(shared.config.bind, port)
-        .map_err(|e| format!("other computers cannot join: port {port} cannot be used ({e})"))?;
+    let listener = listen(shared.config.bind, port).map_err(|e| {
+        let why = bind_failure(&e, cfg!(windows));
+        format!("other computers cannot join: port {port} cannot be used: {why}")
+    })?;
     let key = identity.public();
     Ok((listener, Host { tls, key }, note))
 }
@@ -1648,7 +1651,12 @@ mod tests {
         host.listener.set(Some(port));
         let state = host.until("the problem", |s| s.problem.is_some()).await;
         assert_eq!(state.listening, None);
-        assert!(state.problem.unwrap().contains(&port.to_string()));
+        // The apps read the port and "in use" out of it, on every system.
+        let problem = state.problem.unwrap();
+        assert!(
+            problem.ends_with(&format!("port {port} cannot be used: it is already in use")),
+            "{problem}"
+        );
         drop(taken);
         let state = host.until("the port", |s| s.listening.is_some()).await;
         assert_eq!((state.listening, state.problem), (Some(port), None));

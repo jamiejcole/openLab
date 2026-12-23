@@ -49,6 +49,21 @@ impl Row {
     }
 }
 
+/// What is wrong with `cue`, in words: a Fade with nothing ticked is told by the tabs it has.
+pub fn problem(
+    store: &Store,
+    cue: &openlab_core::Cue,
+    p: &WireProblem,
+    label: strings::Label,
+) -> String {
+    match p {
+        WireProblem::NothingToFade => {
+            strings::nothing_to_fade(&super::inspector::fade_rate::ticking_tabs(store, cue))
+        }
+        _ => strings::problem(p, cue.kind.type_name(), label),
+    }
+}
+
 /// Names an id in problem and warning text (WarningRows.labeler): a cue by number and name, a
 /// patch, destination, list or stage by its name; never the id itself.
 pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
@@ -193,10 +208,9 @@ pub fn rows(store: &Store) -> Vec<Row> {
         if problems.is_empty() && reason.is_none() {
             continue;
         }
-        let kind = cue.kind.type_name();
         let mut reasons: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, kind, &label))
+            .map(|p| problem(store, cue, p, &label))
             .collect();
         if reason == Some(WireBrokenReason::DecodeFailed)
             && let Some(why) = pictures.get(&cue.id)
@@ -302,6 +316,14 @@ pub fn rows(store: &Store) -> Vec<Row> {
                 order.push((key, Slot::Beyond));
                 slot.insert((device.clone(), name));
             }
+            continue;
+        }
+        // Effects on a patch's output that are not heard: `warnings` lists them while it is so.
+        if prefix == "r"
+            && cue.is_none()
+            && patch.is_some()
+            && strings::problems::output_effects(code).is_some()
+        {
             continue;
         }
         if let Some(device) = device {
@@ -683,7 +705,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     status::bezel(&painter, list, &look);
     let inner = list.shrink(1.0);
     let chosen = view.win.status.chosen.clone();
-    let locked = view.doc.show_mode();
+    let locked = view.doc.show_mode() || view.doc.is_remote();
     let mut picked: Option<usize> = None;
     let mut relink = false;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {

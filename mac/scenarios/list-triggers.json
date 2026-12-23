@@ -1,0 +1,28 @@
+{
+  "about": "A cue list started by its own triggers, dark: the list chosen in the sidebar, its Basics (armed, flag, colour, notes edit) and its Triggers tab, the same as a cue's, with its key K; the time of day, fade out and stop others and a time refused (message under the tab); disarmed (the words beside the tabs, the faint row in the sidebar); then a cart's Triggers tab.",
+  "show": "list-triggers.openlab",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"list": "Interval music"},
+    {"shot": "list-basics"},
+    {"type": "inspector-cue-list-notes", "text": "Bar opens on the bell", "enter": false},
+    {"click": "inspector-tab-triggers"},
+    {"shot": "list-triggers-key"},
+    {"click": "inspector-wall-clock"},
+    {"type": "inspector-wall-clock-time", "text": "19:25:00"},
+    {"click": "inspector-fade-others"},
+    {"advance": 0.2},
+    {"shot": "list-triggers-set"},
+    {"type": "inspector-wall-clock-time", "text": "99:99"},
+    {"shot": "list-triggers-refused"},
+    {"click": "inspector-tab-basics"},
+    {"click": "inspector-cue-list-armed"},
+    {"advance": 0.2},
+    {"shot": "list-disarmed-basics"},
+    {"click": "inspector-tab-triggers"},
+    {"shot": "list-disarmed-triggers"},
+    {"list": "Spots"},
+    {"shot": "cart-triggers"}
+  ]
+}

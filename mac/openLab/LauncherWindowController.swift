@@ -186,6 +186,8 @@ private final class LauncherActionButton: NSButton {
 final class LauncherWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     var onNew: (() -> Void)?
     var onOpen: (() -> Void)?
+    /// Connect to a show on another computer (NET-06).
+    var onConnect: (() -> Void)?
     var onOpenRecent: ((URL) -> Void)?
     /// The notice's Clear Recent Show button: forget this recent workspace.
     var onForgetRecent: ((URL) -> Void)?
@@ -201,6 +203,8 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         symbol: "doc.badge.plus", title: loc("launcher.new"), detail: loc("launcher.new.detail"))
     private let openButton = LauncherActionButton(
         symbol: "folder", title: loc("launcher.open"), detail: loc("launcher.open.detail"))
+    private let connectButton = LauncherActionButton(
+        symbol: "network", title: loc("launcher.connect"), detail: loc("launcher.connect.detail"))
     private(set) var recents: [LauncherRecent] = []
 
     // Engine status (left column).
@@ -240,6 +244,9 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         openButton.target = self
         openButton.action = #selector(openClicked)
         openButton.setAX(AX.launcherOpen)
+        connectButton.target = self
+        connectButton.action = #selector(connectClicked)
+        connectButton.setAX("launcher-connect")
 
         let left = leftColumn()
         let line = separator()
@@ -306,11 +313,13 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
             icon.heightAnchor.constraint(equalToConstant: 56),
         ])
 
-        let actions = NSStackView(views: [newButton, openButton])
+        let actions = NSStackView(views: [newButton, openButton, connectButton])
         actions.orientation = .vertical
         actions.alignment = .leading
         actions.spacing = 10
-        for b in [newButton, openButton] { b.widthAnchor.constraint(equalTo: actions.widthAnchor).isActive = true }
+        for b in [newButton, openButton, connectButton] {
+            b.widthAnchor.constraint(equalTo: actions.widthAnchor).isActive = true
+        }
 
         statusTitle.font = .systemFont(ofSize: 12, weight: .semibold)
         statusDetail.font = .systemFont(ofSize: 11)
@@ -481,7 +490,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     func apply(state: LauncherEngineState) {
         engineState = state
         let ready = state == .ready
-        for b in [newButton, openButton] { b.isEnabled = ready }
+        for b in [newButton, openButton, connectButton] { b.isEnabled = ready }
         table.isEnabled = ready
         // The window may have become key while the list was disabled and so could not take the keys:
         // once it is enabled it takes them, unless a button or other control already has them.
@@ -564,6 +573,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
 
     @objc private func newClicked() { onNew?() }
     @objc private func openClicked() { onOpen?() }
+    @objc private func connectClicked() { onConnect?() }
     @objc private func rowActivated() {
         guard table.clickedRow >= 0 else { return }
         select(row: table.clickedRow)

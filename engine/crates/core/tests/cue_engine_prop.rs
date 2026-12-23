@@ -1719,6 +1719,8 @@ struct Run {
     tailing: BTreeSet<CueId>,
     /// Cues shown as previewing, as the engine told.
     previewing: BTreeSet<CueId>,
+    /// Those told to be fading out in a panic.
+    fading: BTreeSet<CueId>,
     /// The last `GroupWarningChanged` of each group (absent: none reported, so no warning).
     group_warnings: BTreeMap<CueId, bool>,
     /// The playhead of `list` as the reports tell it.
@@ -1762,7 +1764,8 @@ fn preview_action(a: &Action) -> bool {
     match a {
         Action::PreviewStart { .. }
         | Action::PreviewStop { .. }
-        | Action::PreviewChanged { .. } => true,
+        | Action::PreviewChanged { .. }
+        | Action::PreviewFading { .. } => true,
         // Pause All / Resume All pause and resume previews too (QLab check V4).
         // A seek moves a preview with the show cue.
         Action::PauseVoice { run, .. }
@@ -1806,6 +1809,7 @@ impl Run {
             lost: Vec::new(),
             tailing: BTreeSet::new(),
             previewing: BTreeSet::new(),
+            fading: BTreeSet::new(),
             group_warnings: BTreeMap::new(),
             ph: None,
             since_entry: BTreeSet::new(),
@@ -1964,7 +1968,12 @@ impl Run {
                     self.enter(new, from, &active_now);
                     self.ph = *cue;
                 }
+                Action::PreviewFading { cue, .. } => {
+                    prop_assert!(self.previewing.contains(cue));
+                    self.fading.insert(*cue);
+                }
                 Action::PreviewChanged { cue, active, .. } => {
+                    self.fading.remove(cue);
                     if *active {
                         self.previewing.insert(*cue);
                     } else {
@@ -2883,6 +2892,7 @@ impl Run {
         prop_assert!(self.engine.tailing().eq(self.tailing.iter().copied()));
         // Previews and their voices exist together (Preview).
         prop_assert!((self.engine.previewing()).eq(self.previewing.iter().copied()));
+        prop_assert!((self.engine.previews_fading()).eq(self.fading.iter().copied()));
         for cue in self.engine.previewing() {
             // One that a panic is fading out shows its mark until it is silent, no longer.
             if !self.engine.is_previewing(cue) {
@@ -4301,6 +4311,7 @@ fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
                     | Action::AuditionStateChanged { .. }
                     | Action::TailChanged { .. }
                     | Action::PreviewChanged { .. }
+                    | Action::PreviewFading { .. }
                     | Action::Warning(_)
             )
         })

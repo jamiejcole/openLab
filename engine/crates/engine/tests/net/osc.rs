@@ -200,6 +200,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             .collect(),
         active_list: None,
         previewing: vec![],
+        previews_fading: Vec::new(),
         played: vec![],
         playlist_next: vec![],
         warnings: vec![],

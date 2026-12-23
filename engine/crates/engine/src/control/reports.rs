@@ -12,7 +12,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     AuditionOutputs, AuditionRow, CueId, CueProblem, Input, MAX_NOTICES_OF_A_KIND, PatchId,
-    PatchResolution, SampleTime, Timer, db_to_gain,
+    PatchResolution, SampleTime, Timer, Workspace, db_to_gain,
 };
 
 use super::voices::Effects;
@@ -478,8 +478,10 @@ impl DocCx<'_> {
                 })
             })
             .collect();
-        let live =
-            self.doc.voices.has_playing() || self.doc.auditions.has_playing() || !cues.is_empty();
+        let live = self.doc.voices.has_playing()
+            || self.doc.auditions.has_playing()
+            || !cues.is_empty()
+            || self.outputs_sound();
         // Only while audio plays, plus one message after, so meters fall back to silence.
         if live || self.doc.meters_live {
             self.doc.meters_live = live;
@@ -557,15 +559,7 @@ impl DocCx<'_> {
                 }
                 continue;
             }
-            let name = match row {
-                AuditionRow::Midi { value } => (ws.midi_patches.iter())
-                    .find(|p| Some(p.id) == value.patch())
-                    .map(|p| p.name.as_str()),
-                AuditionRow::Network { value } => (ws.network_patches.iter())
-                    .find(|p| Some(p.id) == value.patch())
-                    .map(|p| p.name.as_str()),
-                _ => None,
-            };
+            let name = chosen(row, ws);
             let text = format!("{kind} goes to \"{}\": {why}", name.unwrap_or_default());
             list.push(notice("audition_output_missing", text, None));
         }
@@ -646,10 +640,15 @@ impl DocCx<'_> {
         if self.doc.always_audition {
             // So no one runs a show in it unaware: it is in the pre-show check too.
             let outputs = self.doc.model.ws().settings.audition;
-            list.push(notice("always_audition", always_audition(&outputs), None));
+            list.push(notice(
+                "always_audition",
+                always_audition(self.doc.model.ws()),
+                None,
+            ));
             self.audition_output_warnings(&outputs, &mut list);
         }
         self.device_warnings(&mut list);
+        self.output_chain_warnings(&mut list);
         self.input_warnings(&mut list);
         if self.eng.observe.sound.disk_behind {
             list.push(notice(
@@ -729,16 +728,41 @@ fn more_files(list: &mut Vec<WireWarning>, code: &str, more: usize, what: &str) 
     }
 }
 
-/// The words of the always audition notice: which kinds of cue go out in the show all the same.
-fn always_audition(outputs: &AuditionOutputs) -> String {
-    let kinds: Vec<&str> = (outputs.rows().into_iter())
-        .filter(|row| row.in_show())
-        .map(AuditionRow::words)
+/// The words of the always audition notice: which kinds of cue go out in the show all the same, and
+/// which patches the others are sent to, as cues of the show may play through those too.
+fn always_audition(ws: &Workspace) -> String {
+    let rows = ws.settings.audition.rows();
+    let kinds: Vec<&str> = (rows.iter().filter(|row| row.in_show()))
+        .map(|row| row.words())
         .collect();
-    if kinds.is_empty() {
-        return "nothing auditioned goes to the cues' own outputs".to_owned();
+    let mut said = Vec::new();
+    if !kinds.is_empty() {
+        said.push(format!("still going out in the show: {}", kinds.join(", ")));
     }
-    format!("still going out in the show: {}", kinds.join(", "))
+    said.extend(
+        (rows.iter())
+            .filter_map(|row| Some(format!("{} goes to \"{}\"", row.words(), chosen(*row, ws)?))),
+    );
+    if said.is_empty() {
+        return "nothing auditioned is sent to a patch or a stage".to_owned();
+    }
+    said.join("; ")
+}
+
+/// The name of the patch `row` sends auditions to, if it names one.
+fn chosen(row: AuditionRow, ws: &Workspace) -> Option<&str> {
+    match row {
+        AuditionRow::Audio { value } | AuditionRow::Timecode { value } => (ws.patches.iter())
+            .find(|p| Some(p.id) == value.patch())
+            .map(|p| p.name.as_str()),
+        AuditionRow::Midi { value } => (ws.midi_patches.iter())
+            .find(|p| Some(p.id) == value.patch())
+            .map(|p| p.name.as_str()),
+        AuditionRow::Network { value } => (ws.network_patches.iter())
+            .find(|p| Some(p.id) == value.patch())
+            .map(|p| p.name.as_str()),
+        AuditionRow::Video { .. } | AuditionRow::PatchCues { .. } => None,
+    }
 }
 
 /// Why nothing goes through an audition patch, in a few words that name no id.

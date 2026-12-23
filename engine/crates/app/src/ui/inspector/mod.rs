@@ -25,13 +25,16 @@ mod text;
 mod time_loops;
 mod timecode;
 pub mod triggers;
+pub mod video_fx;
 
 use std::collections::HashMap;
 
 use eframe::egui::{
     self, Align, Frame, Id, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
-use openlab_core::{Command, Cue, CueId, CueKind};
+use openlab_core::{Command, Cue, CueId, CueKind, CueListId};
+
+pub use text::well;
 
 use super::controls::{self as ctl, Size};
 use super::keys;
@@ -41,7 +44,7 @@ use super::window::{Do, View};
 use crate::client::Doc;
 use crate::rows::Selection;
 use crate::store::Store;
-use crate::{cues, strings};
+use crate::{cues, lists, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -83,6 +86,7 @@ impl Tab {
                 | Self::Network
                 | Self::FadeGeometry
                 | Self::AudioFx
+                | Self::VideoFx
         )
     }
 }
@@ -187,6 +191,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             if chosen.iter().all(|c| fade_rate::shown(store, c)) {
                 tabs.push(Tab::AudioFx);
             }
+            if chosen.iter().all(|c| video_fx::shown(store, c)) {
+                tabs.push(Tab::VideoFx);
+            }
         }
         CueKind::Video { .. } => {
             tabs.push(Tab::Io);
@@ -200,6 +207,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 if !chosen.many() {
                     tabs.extend([Tab::Trim, Tab::AudioFx]);
                 }
+            }
+            if !chosen.many() {
+                tabs.push(Tab::VideoFx);
             }
         }
         CueKind::Text { .. } if !chosen.many() => {
@@ -354,6 +364,8 @@ pub struct State {
     pub focus_field: Option<crate::cues::Field>,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
+    /// The pass the row that waits for it was last drawn in.
+    recording_pass: u64,
     /// The second colour's lock was opened, and no colour picked yet.
     pub second_unlocked: bool,
     /// A move to the window or back, made once the frame is drawn.
@@ -384,6 +396,11 @@ impl State {
     /// Whether the Triggers tab is the one shown.
     pub fn on_triggers(&self) -> bool {
         self.tab == Tab::Triggers
+    }
+
+    /// Whether a list shown is on its Triggers tab.
+    pub fn on_list_triggers(&self) -> bool {
+        self.list_page == list::Page::Triggers
     }
 
     /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
@@ -417,8 +434,18 @@ impl State {
         self.draft.is_some() || self.list_draft.is_some()
     }
 
-    /// The tab beside the one shown, round the ends.
-    pub fn step_tab(&mut self, doc: &Doc, selection: &Selection, next: bool) {
+    /// The tab beside the one shown, round the ends; of `list`'s while it is shown.
+    pub fn step_tab(
+        &mut self,
+        doc: &Doc,
+        selection: &Selection,
+        list: Option<CueListId>,
+        next: bool,
+    ) {
+        if let Some(list) = list.and_then(|l| doc.store.list(l)) {
+            self.list_page = self.list_page.beside(list.is_cart(), next);
+            return;
+        }
         let all = selected(doc, selection);
         let Some(chosen) = Chosen::new(&all) else {
             return;
@@ -524,6 +551,12 @@ fn selected<'a>(doc: &'a Doc, selection: &Selection) -> Vec<&'a Cue> {
         .collect()
 }
 
+/// The app's pass: the inspector popped out is drawn inside its workspace window's, and each window
+/// counts passes of its own.
+fn pass_of(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
+}
+
 /// Sends a draft whose field is gone from the window (another cue was chosen, the tab or the
 /// inspector closed): nothing typed is lost by a click elsewhere.
 pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
@@ -531,7 +564,12 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.inspector.set_popped(popped, ctx);
     }
     view.win.inspector.path.frame_ended();
-    let pass = ctx.cumulative_pass_nr();
+    let pass = pass_of(ctx);
+    // The row a key is waited for in is no longer shown: the key goes to the show again.
+    let state = &mut view.win.inspector;
+    if state.recording.is_some() && state.recording_pass != pass {
+        state.recording = None;
+    }
     if let Some(draft) = view.win.inspector.draft.take_if(|d| d.pass != pass) {
         send(view, draft);
     }
@@ -561,7 +599,12 @@ fn send(view: &mut View<'_>, draft: Draft) {
         return;
     }
     let store = &view.doc.store;
-    if draft.notes && !draft.cues.iter().any(|id| store.cue(*id).is_some()) {
+    if draft.notes
+        && !draft
+            .cues
+            .iter()
+            .any(|id| lists::subject(store, *id).is_some())
+    {
         view.out.push(Do::NotesLost(draft.text));
         return;
     }
@@ -579,8 +622,8 @@ fn send(view: &mut View<'_>, draft: Draft) {
     let commands: Result<Vec<Option<Command>>, &'static str> = draft
         .cues
         .iter()
-        .filter_map(|id| store.cue(*id))
-        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, cue), &draft.text))
+        .filter_map(|id| lists::subject(store, *id))
+        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, &cue), &draft.text))
         .collect();
     match commands {
         Ok(commands) => {
@@ -892,7 +935,7 @@ fn typed_in(
     add: impl FnOnce(&mut Ui, &mut String, Id, bool) -> egui::Response,
 ) -> egui::Response {
     let id = field_id(chosen.key, name);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = pass_of(ui.ctx());
     let mine = view.win.inspector.draft.take_if(|d| d.id == id);
     let same = chosen.same(text);
     let mixed = same.is_none();
@@ -1148,7 +1191,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.set_clip_rect(room.intersect(ui.clip_rect()));
-        tab(ui, view, chosen);
+        tab(ui, view, chosen, view.win.inspector.tab);
     });
     ui.advance_cursor_after_rect(whole);
 }
@@ -1239,13 +1282,21 @@ fn strip(
 }
 
 /// The chosen tab's contents, in the room under the strip.
-fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let tab = view.win.inspector.tab;
+fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
+    // What a tab shows may be read all the same in Show Mode and in another computer's show. Those of
+    // effects lock their own parts, so that another effect can be opened or chosen to be read.
+    let reads = matches!(tab, Tab::AudioFx | Tab::VideoFx);
+    if !reads && view.doc.show_mode() {
+        ui.disable();
+    }
     if tab.fills() {
         // A Geometry tab's columns and preview run to the tab's edges.
         let edges = matches!(tab, Tab::Geometry | Tab::Network | Tab::FadeGeometry);
         let margin = if edges { Margin::ZERO } else { TAB_MARGIN };
         Frame::new().inner_margin(margin).show(ui, |ui| {
+            if !reads && view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
             ui.set_min_size(ui.available_size());
             match tab {
                 Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
@@ -1260,6 +1311,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     fade_rate::show(ui, view, chosen);
                 }
                 Tab::AudioFx => effects::show(ui, view, chosen),
+                Tab::VideoFx => video_fx::show(ui, view, chosen),
                 _ => {
                     let side = levels::fade_side(chosen.first());
                     levels::show(ui, view, chosen, side);
@@ -1289,27 +1341,33 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .id_salt(("inspector", tab))
         .auto_shrink(false)
         .content_margin(margin)
-        .show(ui, |ui| match tab {
-            Tab::Basics => basics::show(ui, view, chosen),
-            Tab::Triggers => triggers::show(ui, view, chosen),
-            Tab::Io => io::show(ui, view, chosen),
-            Tab::Mode => controls::mode(ui, view, chosen),
-            Tab::LoadTime => controls::load_time(ui, view, chosen),
-            Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
-            Tab::Devamp => controls::devamp(ui, view, chosen),
-            Tab::Midi => midi::show(ui, view, chosen),
-            Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::VideoFx => controls::video_fx(ui),
-            Tab::Levels
-            | Tab::Trim
-            | Tab::FadeLevels
-            | Tab::Curve
-            | Tab::TimeLoops
-            | Tab::Geometry
-            | Tab::Text
-            | Tab::Network
-            | Tab::FadeGeometry
-            | Tab::AudioFx => {}
+        .show(ui, |ui| {
+            // The notes and the flag in Basics are for those who may only watch, too.
+            if tab != Tab::Basics && view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
+            match tab {
+                Tab::Basics => basics::show(ui, view, chosen),
+                Tab::Triggers => triggers::show(ui, view, chosen),
+                Tab::Io => io::show(ui, view, chosen),
+                Tab::Mode => controls::mode(ui, view, chosen),
+                Tab::LoadTime => controls::load_time(ui, view, chosen),
+                Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
+                Tab::Devamp => controls::devamp(ui, view, chosen),
+                Tab::Midi => midi::show(ui, view, chosen),
+                Tab::Timecode => timecode::show(ui, view, chosen),
+                Tab::Levels
+                | Tab::Trim
+                | Tab::FadeLevels
+                | Tab::Curve
+                | Tab::TimeLoops
+                | Tab::Geometry
+                | Tab::Text
+                | Tab::Network
+                | Tab::FadeGeometry
+                | Tab::AudioFx
+                | Tab::VideoFx => {}
+            }
         });
 }
 
@@ -1326,9 +1384,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let all = selected(view.doc, &view.win.selection);
-    let workspace = view.doc.name();
+    let workspace = &view.doc.titled();
     let title = match all.as_slice() {
-        [] => workspace.to_owned(),
+        [] => workspace.clone(),
         [one] => {
             let name = cues::title(&view.doc.store, one);
             strings::inspector_window_title(workspace, &name)
@@ -1341,7 +1399,6 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         size: view.win.inspector.popped_size,
         ..Tool::Inspector.spec()
     };
-    let locked = view.doc.show_mode();
     let mut open = true;
     let mut frames = std::mem::take(&mut view.win.tools);
     let shown = tool_window::show_in(
@@ -1389,7 +1446,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             // Drawn in children that do not count toward the window's size: the edge-to-edge
             // parts reach past its inside, and counting them would widen the window each frame.
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            inside.add_enabled_ui(!locked, |ui| show(ui, view));
+            show(&mut inside, view);
             let mut footer = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(foot.shrink2(egui::vec2(12.0, 0.0)))
@@ -1402,6 +1459,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
                 look.label_dim,
                 None,
             );
+            let mut free = footer.max_rect();
+            free.min.x = footer.min_rect().right() + 12.0;
+            super::remote_strip::foot(ui, view, free);
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
             // Once drawn, so a field the keys have just gone to counts at once. Only while this
             // window is in front: a field left half typed must not hold the list as it runs.
@@ -1469,7 +1529,7 @@ mod window_tests {
     use super::*;
     use crate::ui::keys::Press;
     use crate::ui::tool_window::tests::{
-        click_elsewhere, doc_of, drawn, drawn_on, edits, key, panics, typed_in_each,
+        click_elsewhere, doc_of, drawn, drawn_apart, drawn_on, edits, key, panics, typed_in_each,
     };
     use crate::ui::window::Window;
     use egui::{Event, Key, Modifiers};
@@ -1488,6 +1548,57 @@ mod window_tests {
     fn shown(ui: &mut Ui, view: &mut View<'_>) {
         window(ui.ctx(), view);
         settle(ui.ctx(), view);
+    }
+
+    /// The inspector popped out after its workspace window has drawn a few passes, so the two count
+    /// theirs apart; `at` is done to the window before the second pass it is out for.
+    fn popped_later(
+        kind: &'static str,
+        tab: Tab,
+        events: Vec<Vec<Event>>,
+        at: impl Fn(&mut Window, CueId),
+    ) -> (Vec<Do>, Window) {
+        let doc = doc_of(kind);
+        let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+        let mut frames = vec![Vec::new(); 5];
+        frames.extend(events);
+        let mut pass = 0;
+        drawn_apart(&doc, frames, popped(&doc, kind, tab), |ui, view| {
+            view.win.inspector.popped = pass >= 3;
+            if pass == 4 {
+                at(view.win, cue);
+            }
+            pass += 1;
+            shown(ui, view);
+        })
+    }
+
+    /// A key waited for in the inspector's own window is the hotkey, and does nothing in the show.
+    #[test]
+    fn a_hotkey_waited_for_in_the_inspectors_window_takes_the_next_key() {
+        let space = key(Key::Space, Modifiers::NONE);
+        let (out, _) = popped_later("memo", Tab::Triggers, vec![vec![space]], |w, cue| {
+            w.inspector.recording = Some(cue);
+        });
+        let presses: Vec<_> = out.iter().filter(|d| matches!(d, Do::Press(_))).collect();
+        assert!(
+            matches!(presses.as_slice(), [Do::Press(Press::Record(Some(_)))]),
+            "one press, the hotkey's"
+        );
+    }
+
+    /// What is typed in the inspector's own window is sent when the typing ends, not as it goes.
+    #[test]
+    fn typing_in_the_inspectors_window_is_not_sent_a_letter_at_a_time() {
+        let mut fields = 0;
+        for tabs in 1..16 {
+            let mut frames = vec![vec![key(Key::Tab, Modifiers::NONE)]; tabs];
+            frames.extend(["7", "5"].map(|t| vec![Event::Text(t.into())]));
+            let (out, win) = popped_later("memo", Tab::Basics, frames, |_, _| {});
+            assert_eq!(edits(&out), 0, "{tabs} tabs in");
+            fields += usize::from(win.inspector.is_typing());
+        }
+        assert!(fields >= 3, "{fields} fields typed in");
     }
 
     /// Esc in a field of the inspector's own window panics and drops what was typed, on every

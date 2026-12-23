@@ -17,8 +17,8 @@ extension WorkspaceSettingsModel {
     var keyMap: TransportKeys { TransportKeys(settings: store.model?.settings) }
 
     /// Puts `chord` on `key`. False, with `keyRefusal` naming why, when the chord is reserved, has
-    /// no show-file name, or is another action's key or a cue's hotkey; nothing is sent then. A menu
-    /// command's key is taken (QLab allows it, manual p. 102): the menu command loses its key in this
+    /// no show-file name, or is another action's key or the hotkey of a cue, cue list or cart; nothing is
+    /// sent then. A menu command's key is taken (QLab allows it, manual p. 102): the menu command loses its key in this
     /// workspace and the Warnings list says so. The chord `key` already has sends nothing.
     @discardableResult
     func assignKey(_ key: WorkspaceKey, _ chord: KeyChord) async -> Bool {
@@ -76,8 +76,12 @@ extension WorkspaceSettingsModel {
         // The key map takes a menu command's key: `validate` never gives `.menuKey` for it.
         case .unsupported, .menuKey: return loc("settings.keys.refused.unsupported")
         case .duplicate(let other): return String(format: loc("settings.keys.refused.action"), loc(other.titleKey))
-        case .cueHotkey, .editKey:
+        case .cueHotkey, .listHotkey, .editKey:
             let id = store.model?.storedCueHotkeys.first { $0.chord == chord }?.cue
+            if let list = store.model?.cueLists.first(where: { $0.id == id }) {
+                let key = list.isCart ? "settings.keys.refused.cart" : "settings.keys.refused.list"
+                return String(format: loc(key), Self.shortened(list.name))
+            }
             let name = id.flatMap { id in
                 store.model.flatMap { m in m.cue(id).map { WarningRows.cueTitle($0, name: m.listName($0)) } }
             }

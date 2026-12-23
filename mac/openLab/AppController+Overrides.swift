@@ -28,26 +28,29 @@ extension AppController {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncOverridePanel() } }
     }
 
+    /// `store`'s status when it is this Mac's engine's: another computer's show has that computer's.
+    private func ours(_ store: WorkspaceStore) -> SystemStatus? { store.isRemote ? nil : store.status }
+
     /// The engine's override state as the stores last heard it; nil with no status to go by.
     var networkOutputDisabled: Bool? {
-        let flags = session.orderedStores.compactMap { $0.store.status?.networkOutputDisabled }
+        let flags = session.orderedStores.compactMap { ours($0.store)?.networkOutputDisabled }
         return flags.isEmpty ? nil : flags.contains(true)
     }
 
     var timecodeOutputDisabled: Bool? {
-        let flags = session.orderedStores.compactMap { $0.store.status?.timecodeOutputDisabled }
+        let flags = session.orderedStores.compactMap { ours($0.store)?.timecodeOutputDisabled }
         return flags.isEmpty ? nil : flags.contains(true)
     }
 
     var timecodeInputDisabled: Bool? {
-        let flags = session.orderedStores.compactMap { $0.store.status?.timecodeInputDisabled }
+        let flags = session.orderedStores.compactMap { ours($0.store)?.timecodeInputDisabled }
         return flags.isEmpty ? nil : flags.contains(true)
     }
 
     /// The MIDI overrides as the stores last heard them; nil with no status to go by. Engine-wide, so any
     /// workspace's status says them.
     var midiOverrides: MidiOverrides? {
-        session.orderedStores.compactMap { $0.store.status?.midiOverrides }.first
+        session.orderedStores.compactMap { ours($0.store)?.midiOverrides }.first
     }
 
     func syncOverridePanel() {

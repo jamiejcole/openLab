@@ -122,10 +122,14 @@ enum EngineMode: Equatable {
         /// OSC listens in this test engine, on the loopback and a port the system picks (the
         /// app-wide one); a workspace's own port is the one its settings name.
         var osc = false
+        /// The name this test engine shares and joins shows under, on the loopback at a port the system
+        /// picks; nil: it does neither.
+        var collaboration: String?
 
         var engineArguments: [String] {
             ["--virtual-device", clock.rawValue, "--app-support", appSupport.path, "--watch-stdin"]
                 + (displays.map { ["--virtual-displays", $0] } ?? []) + (osc ? ["--virtual-osc"] : [])
+                + (collaboration.map { ["--collaboration", $0, "--collaboration-port", "0"] } ?? [])
         }
 
         var openArguments: [String] { open.flatMap { ["--open", $0] } }

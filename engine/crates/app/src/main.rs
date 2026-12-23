@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         let window = window.clone();
         Arc::new(move || {
             if let Some(ctx) = window.get() {
-                ctx.request_repaint();
+                ui::wake(ctx);
             }
         })
     };

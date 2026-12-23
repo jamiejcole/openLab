@@ -16,6 +16,8 @@ class ListWindowHarness: XCTestCase {
     var keyWindowOverride: NSWindow?
     var saveURL: URL?
     var openURL: URL?
+    /// Every message the app sends goes through it to the real engine.
+    let wire = WireTap()
     let sessionScheduler = ManualScheduler()
     let quitScheduler = ManualScheduler()
     var infoURL: URL!
@@ -40,7 +42,7 @@ class ListWindowHarness: XCTestCase {
         _ = await real.app.send({ .close(id: $0, doc: scratch, discardChanges: true) })
         _ = try await real.open(showName, edit: { [unowned self] in try editShow($0) })
         let session = EngineSession(
-            transport: WireTap(),
+            transport: wire,
             infoProvider: { [unowned self] in EngineConnectionInfo.load(from: infoURL) }, scheduler: sessionScheduler)
         app = AppController(session: session, scheduler: quitScheduler)
         alerts = ScriptedAlerts()
@@ -75,6 +77,16 @@ class ListWindowHarness: XCTestCase {
         }
         await assertEventually { self.store.model?.cueLists.contains { $0.id == id } == true }
         return id
+    }
+
+    /// Plays the clock on until `done`: a press sends its GO a moment later, after an advance made at once.
+    func advanceUntil(
+        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ done: @escaping () -> Bool
+    ) async {
+        await assertEventually(what, file: file, line: line) {
+            try? await self.real.advance(seconds: 0.05)
+            return done()
+        }
     }
 
     /// Clicks the sidebar's Open in New Window button as the user does, with `id` the list shown.
@@ -206,7 +218,7 @@ final class ListWindowTests: ListWindowHarness {
         let doc = try XCTUnwrap(app.windows.keys.first)
         // GO with the second window key fires its list.
         keyWindowOverride = opened.window
-        await app.perform(.go)
+        await app.perform(.go).value
         try await real.advance(seconds: 0.05)
         await assertEventually {
             self.store.cueStates[self.intro]?.state == .running && self.store.playheads[self.list] == self.fade
@@ -221,7 +233,7 @@ final class ListWindowTests: ListWindowHarness {
         // And GO with the main window key fires on: the Fade runs, the playhead leaves it in both.
         keyWindowOverride = nil
         keyDoc = doc
-        await app.perform(.go)
+        await app.perform(.go).value
         try await real.advance(seconds: 0.05)
         await assertEventually {
             self.store.cueStates[self.fade]?.state != nil && self.store.cueStates[self.fade]?.state != .idle
@@ -244,11 +256,59 @@ final class ListWindowTests: ListWindowHarness {
         let cue = try XCTUnwrap(made)
         await assertEventually { self.store.model?.cue(cue) != nil && opened.cueList.node(cue) != nil }
         keyWindowOverride = opened.window
-        await app.perform(.go)
+        await app.perform(.go).value
         try await real.advance(seconds: 0.05)
         await assertEventually { self.store.played.contains(cue) }
         XCTAssertEqual(store.playheads[list], intro, "the main list did not move")
         XCTAssertFalse(store.played.contains(intro), "and fired nothing")
+    }
+
+    /// With a list window's list under GO, the GO area names it; the popped-out inspector's Space and the
+    /// main window's GO button both fire what it names, not the list the main window shows.
+    func testTheGoAreasListIsFiredFromTheInspectorsWindowAndTheGoButton() async throws {
+        let other = try await addList("Second")
+        let opened = try XCTUnwrap(wc.openListWindow(other))
+        var made: [ModelID] = []
+        for _ in 0..<3 {
+            let cue = await opened.editor.add(.memo)
+            made.append(try XCTUnwrap(cue))
+        }
+        await assertEventually { made.allSatisfy { opened.cueList.node($0) != nil } }
+        // Each cue added stands by in its turn; then the operator chooses the first.
+        await assertEventually("the last one added stands by") { self.store.engineHeads[other] == made[2] }
+        opened.cueList.choose(made[0])
+        await assertEventually("the one chosen stands by") { self.store.engineHeads[other] == made[0] }
+        keyWindowOverride = opened.window
+        wc.followKeyWindow(byPressAt: nil)
+        XCTAssertEqual(wc.masthead.goList, "Second")
+        XCTAssertTrue(opened.goLabel.isHidden, "its own window has nothing to say")
+
+        wc.popOutInspector(present: false)
+        keyWindowOverride = wc.inspectorWindow?.window
+        app.perform(.go)
+        await advanceUntil("Space in the inspector's window fires the list named") {
+            self.store.played == [made[0]] && self.store.engineHeads[other] == made[1]
+        }
+
+        keyWindowOverride = opened.window
+        XCTAssertEqual(wc.masthead.goList, "Second")
+        wc.masthead.goButton.performClick(nil)
+        await advanceUntil("the GO button fires the list named") {
+            self.store.played == [made[0], made[1]] && self.store.engineHeads[other] == made[2]
+        }
+        XCTAssertEqual(store.playheads[list], intro, "the main list did not move")
+
+        // Inspecting a cue of the main list from Warnings shows it and leaves GO where it is.
+        wc.inspect(cue: intro, tab: nil)
+        XCTAssertEqual(store.goList, other)
+        // Coming to the main window is going to its list.
+        keyWindowOverride = opened.window
+        wc.followKeyWindow(byPressAt: nil)
+        keyWindowOverride = wc.window
+        wc.followKeyWindow(byPressAt: nil)
+        XCTAssertEqual(store.goList, list)
+        XCTAssertNil(wc.masthead.goList)
+        XCTAssertFalse(opened.goLabel.isHidden)
     }
 
     /// Checklist: a cue is edited in one window → the other window's row redraws at once.
@@ -435,6 +495,420 @@ final class ListWindowTests: ListWindowHarness {
         let saved = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
         XCTAssertEqual(saved["workspace"]?["settings"]?["cue_list_row_size"]?.stringValue, "large")
         settings.close()
+    }
+
+    /// A name typed in a cell of a list window, not left yet: Show Mode, Close and Quit put it in the show
+    /// first, as they do one typed in the main window's list.
+    func testACellTypedInAListWindowIsKeptByShowModeCloseAndQuit() async throws {
+        let opened = try await openFromSidebar(list)
+        let doc = try XCTUnwrap(app.windows.keys.first)
+        let path = try XCTUnwrap(store.document?.path)
+        let store = store
+        func type(_ text: String) throws {
+            let window = try XCTUnwrap(opened.window)
+            opened.cueList.select([intro])
+            window.makeFirstResponder(opened.cueList.outlineView)
+            XCTAssertTrue(opened.cueList.beginEditFromKey("name"))
+            let editor = try XCTUnwrap(opened.cueList.cellEditor.currentEditor() as? NSTextView)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        }
+        try type("Typed for the show")
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(store.model?.cue(intro)?.name, "Typed for the show")
+        await wc.requestShowMode(false)
+        try type("Typed for the close")
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        let saved = try String(contentsOfFile: path, encoding: .utf8)
+        XCTAssertTrue(saved.contains("Typed for the close"))
+    }
+
+    /// Another list is chosen in the window's menu while a name is being typed: the name goes to its cue, and
+    /// nothing says that the cue is gone.
+    func testChoosingAnotherListWhileTypingACellKeepsWhatWasTyped() async throws {
+        let other = try await addList("Pre-show")
+        let opened = try await openFromSidebar(list)
+        let window = try XCTUnwrap(opened.window)
+        opened.cueList.select([intro])
+        window.makeFirstResponder(opened.cueList.outlineView)
+        XCTAssertTrue(opened.cueList.beginEditFromKey("name"))
+        let editor = try XCTUnwrap(opened.cueList.cellEditor.currentEditor() as? NSTextView)
+        editor.insertText(
+            "House open", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        opened.picker.selectItem(withTitle: "Pre-show")
+        opened.picker.sendAction(opened.picker.action, to: opened.picker.target)
+        XCTAssertEqual(opened.cueList.listID, other)
+        await assertEventually("the cue has the name") { self.store.model?.cue(self.intro)?.name == "House open" }
+        XCTAssertNotEqual(wc.footer.noticeLabel.stringValue, loc("cuelist.edit.cueGone"))
+        opened.cueList.showList(list)
+        XCTAssertEqual(try nameText(opened.cueList, intro), "House open")
+    }
+
+    // MARK: Closing groups
+
+    private let firstChild: ModelID = "00000000-0000-0000-0000-000000000021"
+
+    /// The group open with its first child selected and standing by, in the workspace window.
+    private func childStandsBy() async throws {
+        keyWindowOverride = wc.window
+        wc.cueList.outlineView.expandItem(wc.cueList.node(group))
+        wc.cueList.selectAsUser([firstChild])
+        await assertEventually { self.store.engineHeads[self.list] == self.firstChild }
+        XCTAssertEqual(wc.inspector.selection, [firstChild])
+    }
+
+    /// The inspector shows what is highlighted; the playhead is still on the child, and GO starts that child
+    /// alone.
+    private func assertOnlyTheViewChanged() async throws {
+        XCTAssertEqual(wc.inspector.selection, wc.cueList.selectedIDs(), "the inspector shows the highlighted cue")
+        await settle()
+        XCTAssertEqual(store.playheads[list], firstChild)
+        XCTAssertEqual(store.engineHeads[list], firstChild, "the playhead stays on the child")
+        await app.perform(.go).value
+        await assertEventually { self.store.cueStates[self.firstChild]?.state.isActive == true }
+        XCTAssertNotEqual(
+            store.cueStates["00000000-0000-0000-0000-000000000022"]?.state.isActive, true, "not the whole group")
+    }
+
+    /// Closing a group is a way of viewing it (QLab: a group acts alike open or closed): the triangle does not
+    /// move the playhead off the child inside that stands by.
+    func testClosingAGroupByItsTriangleLeavesThePlayheadOnTheChildStandingBy() async throws {
+        try await childStandsBy()
+        let list = wc.cueList
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let row = list.outlineView.row(forItem: try XCTUnwrap(list.node(group)))
+        let rowView = try XCTUnwrap(list.outlineView.rowView(atRow: row, makeIfNecessary: true))
+        let triangle = try XCTUnwrap(
+            rowView.subviews.first { $0.identifier == NSOutlineView.disclosureButtonIdentifier } as? NSButton)
+        triangle.performClick(nil)
+        XCTAssertFalse(list.outlineView.isItemExpanded(list.node(group)))
+        try await assertOnlyTheViewChanged()
+    }
+
+    /// The `<` key too, and the inspector follows the highlight to the group.
+    func testClosingEveryGroupByKeyShowsTheHighlightedGroupInTheInspector() async throws {
+        try await childStandsBy()
+        wc.cueList.setAllGroups(open: false)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [group], "the highlight is on the closed group")
+        try await assertOnlyTheViewChanged()
+    }
+
+    // MARK: Menu commands with a list window key
+
+    /// Chooses the menu-bar item of `action` as the user does: nothing when it is off. Whether it was on.
+    @discardableResult
+    private func choose(_ action: Selector) throws -> Bool {
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let item = try XCTUnwrap(
+            MainMenu.make().bar.items.compactMap(\.submenu).flatMap(\.items).first { $0.action == action })
+        guard delegate.validateMenuItem(item) else { return false }
+        delegate.perform(action, with: item)
+        return true
+    }
+
+    /// Types `number` in the cue prompt and presses its button.
+    private func answerCuePrompt(_ number: String) throws {
+        let prompt = try XCTUnwrap(wc.cuePrompt, "the prompt is up")
+        prompt.field.stringValue = number
+        prompt.primary.performClick(nil)
+    }
+
+    /// A second list of two numbered Memo cues in a window of its own, that window key.
+    private func secondListKey() async throws -> (window: ListWindowController, list: ModelID, cues: [ModelID]) {
+        let other = try await addList("Pre-show")
+        let opened = try XCTUnwrap(wc.openListWindow(other))
+        var cues: [ModelID] = []
+        for number in ["71", "72"] {
+            let added = await opened.editor.add(.memo)
+            let made = try XCTUnwrap(added)
+            guard case .success = await store.send(command: .setNumber(made, number)) else {
+                XCTFail("number")
+                break
+            }
+            cues.append(made)
+        }
+        await assertEventually { opened.cueList.roots.map(\.cue.number) == ["71", "72"] }
+        opened.cueList.selectAsUser([cues[0]])
+        await assertEventually { self.store.engineHeads[other] == cues[0] }
+        keyWindowOverride = opened.window
+        return (opened, other, cues)
+    }
+
+    /// Move Playhead to Cue with a list window key: the prompt is on that window, the number is looked for in
+    /// its list and its playhead moves, so the next GO there fires the cue asked for; the main window's list
+    /// keeps its own.
+    func testMovePlayheadToCueInAListWindowMovesThatListsPlayhead() async throws {
+        let (opened, other, cues) = try await secondListKey()
+        XCTAssertTrue(try choose(#selector(AppDelegate.movePlayheadToCue(_:))))
+        XCTAssertIdentical(opened.window?.attachedSheet, wc.cuePrompt?.window, "the sheet is on the list window")
+        try answerCuePrompt("72")
+        await assertEventually("its playhead moved") { self.store.engineHeads[other] == cues[1] }
+        XCTAssertEqual(store.engineHeads[list], intro)
+        await app.perform(.go).value
+        try await real.advance(seconds: 0.05)
+        await assertEventually("GO fires the cue asked for") { self.store.played.contains(cues[1]) }
+        XCTAssertFalse(store.played.contains(cues[0]))
+        // A cue of the main window's list is not this list's: nothing moves, and the footer says so.
+        XCTAssertTrue(try choose(#selector(AppDelegate.movePlayheadToCue(_:))))
+        try answerCuePrompt("2")
+        await settle()
+        XCTAssertEqual(store.engineHeads[list], intro, "the main list's playhead stays")
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, String(format: loc("cue.prompt.notFound"), "2"))
+    }
+
+    /// The list a cue prompt was opened for is the one it answers, whichever window is key by then.
+    func testTheCuePromptAnswersForTheListItWasOpenedOn() async throws {
+        let (_, other, cues) = try await secondListKey()
+        XCTAssertTrue(try choose(#selector(AppDelegate.movePlayheadToCue(_:))))
+        keyWindowOverride = wc.window
+        try answerCuePrompt("72")
+        await assertEventually { self.store.engineHeads[other] == cues[1] }
+        XCTAssertEqual(store.engineHeads[list], intro)
+    }
+
+    /// Select Cue with a list window key selects in that window, its playhead button that list's playhead cue.
+    func testSelectCueInAListWindowSelectsThere() async throws {
+        let (opened, other, cues) = try await secondListKey()
+        let main = wc.cueList.selectedIDs()
+        XCTAssertTrue(try choose(#selector(AppDelegate.selectCue(_:))))
+        try answerCuePrompt("72")
+        await assertEventually { opened.cueList.selectedIDs() == [cues[1]] }
+        await assertEventually { self.store.engineHeads[other] == cues[1] }
+        opened.cueList.select([cues[0]])
+        XCTAssertTrue(try choose(#selector(AppDelegate.selectCue(_:))))
+        let playhead = try XCTUnwrap(wc.cuePrompt?.playhead)
+        XCTAssertTrue(playhead.isEnabled)
+        playhead.performClick(nil)
+        XCTAssertEqual(opened.cueList.selectedIDs(), [cues[1]], "its own playhead's cue")
+        XCTAssertEqual(wc.cueList.selectedIDs(), main, "the main window's selection stays")
+        XCTAssertEqual(store.engineHeads[list], intro)
+    }
+
+    /// Shuffle with a list window key shuffles the group selected there, wherever the main window's selection is.
+    func testShuffleInAListWindowShufflesItsGroup() async throws {
+        let (opened, _, cues) = try await secondListKey()
+        let added = await opened.editor.add(.group, after: cues)
+        let made = try XCTUnwrap(added)
+        guard
+            case .success = await store.send(
+                command: .setProperty(made, .groupMode(type: "playlist", loop: false, shuffle: false)))
+        else { return XCTFail("mode") }
+        opened.cueList.selectAsUser([made])
+        await assertEventually { opened.cueList.selectedPlaylist?.id == made }
+        func order() -> [ModelID] { store.model?.cue(made)?.children.map(\.id) ?? [] }
+        XCTAssertEqual(order(), cues)
+        let main = store.model?.cueLists.first { $0.id == list }
+        XCTAssertTrue(try choose(#selector(AppDelegate.shuffleGroupOrder(_:))))
+        await assertEventually("the group's cues changed places") { order() == cues.reversed() }
+        XCTAssertEqual(store.model?.cueLists.first { $0.id == self.list }, main, "the main list is as it was")
+    }
+
+    /// Files dropped on a list while the disk is slow to say what they are, and another list chosen meanwhile:
+    /// they land in the list they were dropped on, at that place, and the other list's playhead stays.
+    func testFilesDroppedOnAListLandThereThoughAnotherIsChosenMeanwhile() async throws {
+        let other = try await addList("Pre-show")
+        wc.cueList.showList(other)
+        let added = await wc.editor.add(.memo)
+        let standing = try XCTUnwrap(added)
+        await assertEventually { self.store.model?.cue(standing) != nil }
+        guard case .success = await store.transport(.setPlayhead(list: other, cue: standing)) else {
+            return XCTFail("playhead")
+        }
+        await assertEventually { self.store.engineHeads[other] == standing }
+        wc.cueList.showList(list)
+        let file = try dropped()
+        let answer = holdDisk()
+        wc.cueList.onFileDrop?(.insert([file], nil, 1), 0)
+        await assertEventually { answer.asked }
+        wc.cueList.showList(other)
+        wire.forgetSent()
+        answer.release()
+        func cues(_ id: ModelID) -> [Cue] { store.model?.cueLists.first { $0.id == id }?.cues ?? [] }
+        await assertEventually("in the list dropped on, where it was dropped") {
+            cues(self.list).count > 1 && cues(self.list)[1].kindType == "audio"
+                && cues(self.list)[1].raw["kind"]?["media"]?.stringValue == file.standardizedFileURL.path
+        }
+        await settle()
+        XCTAssertEqual(cues(other).map(\.id), [standing], "nothing in the list chosen meanwhile")
+        XCTAssertEqual(store.engineHeads[other], standing)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [standing])
+        XCTAssertFalse(
+            wire.sent.contains { if case .transport(_, .setPlayhead) = $0 { return true } else { return false } })
+    }
+
+    /// The list is deleted before the disk answers: the files go nowhere, and the operator is told.
+    func testFilesDroppedOnAListSinceDeletedAreRefusedWithANotice() async throws {
+        let other = try await addList("Pre-show")
+        wc.cueList.showList(other)
+        var notices: [String] = []
+        wc.editor.notify = { notices.append($0) }
+        let file = try dropped()
+        let answer = holdDisk()
+        wc.cueList.onFileDrop?(.insert([file], nil, 0), 0)
+        await assertEventually { answer.asked }
+        guard case .success = await store.send(command: .removeCueList(id: other)) else { return XCTFail("delete") }
+        await assertEventually { self.wc.cueList.listID == self.list }
+        let before = store.model?.cueLists
+        answer.release()
+        await assertEventually { notices == [loc("edit.error.dropPlaceGone")] }
+        await settle()
+        XCTAssertEqual(store.model?.cueLists, before)
+    }
+
+    /// A file dropped on a cue whose list is no longer shown still replaces that cue's file.
+    func testAFileDroppedOnACueReplacesItsFileThoughAnotherListIsChosenMeanwhile() async throws {
+        let other = try await addList("Pre-show")
+        wc.cueList.showList(list)
+        let made = await wc.editor.addFiles([try dropped()], parent: nil, index: 0)
+        let cue = try XCTUnwrap(made.first)
+        await assertEventually { self.store.model?.cue(cue) != nil }
+        let file = try dropped()
+        let answer = holdDisk()
+        wc.cueList.onFileDrop?(.replace(cue, file), 0)
+        await assertEventually { answer.asked }
+        wc.cueList.showList(other)
+        answer.release()
+        await assertEventually {
+            self.store.model?.cue(cue)?.raw["kind"]?["media"]?.stringValue == file.standardizedFileURL.path
+        }
+    }
+
+    /// The main window's look for folders among dropped files, held until `release`.
+    private final class HeldDisk {
+        private var answers: [() -> Void] = []
+        var asked: Bool { !answers.isEmpty }
+        func hold(_ answer: @escaping () -> Void) { answers.append(answer) }
+        func release() {
+            let all = answers
+            answers = []
+            for answer in all { answer() }
+        }
+    }
+
+    private func holdDisk() -> HeldDisk {
+        let held = HeldDisk()
+        wc.editor.folderFinder.scheduler = ManualScheduler()
+        wc.editor.folderFinder.run = { work, deliver in held.hold { deliver(work()) } }
+        return held
+    }
+
+    /// A sound file as Finder drops it.
+    private func dropped() throws -> URL {
+        let source = try XCTUnwrap(
+            Bundle(for: ListWindowTests.self).url(forResource: "TestShows", withExtension: nil)?
+                .appendingPathComponent("Demo/media/a.wav"))
+        let url = real.folder.appendingPathComponent("\(UUID().uuidString).wav")
+        try FileManager.default.copyItem(at: source, to: url)
+        return url
+    }
+
+    /// Renumber with a list window key: the sheet on that window, for the cues selected there.
+    func testRenumberInAListWindowRenumbersItsSelection() async throws {
+        let (opened, _, cues) = try await secondListKey()
+        wc.cueList.select([intro])
+        opened.cueList.select(cues)
+        XCTAssertTrue(try choose(#selector(AppDelegate.renumberCues(_:))))
+        let sheet = try XCTUnwrap(opened.window?.attachedSheet, "the sheet is on the list window")
+        XCTAssertNil(wc.window?.attachedSheet)
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        let views = all(try XCTUnwrap(sheet.contentView))
+        let start = views.compactMap { $0 as? NSTextField }.first { $0.accessibilityIdentifier() == "renumber-start" }
+        try XCTUnwrap(start).stringValue = "80"
+        try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.title == loc("edit.renumber.ok") })
+            .performClick(nil)
+        await assertEventually { opened.cueList.roots.map(\.cue.number) == ["80", "81"] }
+        XCTAssertEqual(store.model?.cue(intro)?.number, "1", "the main window's selection is not renumbered")
+    }
+
+    /// Paste Levels and Paste Fade Shape with a list window key go onto the cues selected there.
+    func testPasteLevelsAndFadeShapeInAListWindowGoOntoItsSelection() async throws {
+        let slam: ModelID = "00000000-0000-0000-0000-000000000021"
+        let rain: ModelID = "00000000-0000-0000-0000-000000000022"
+        wc.cuePasteboard = NSPasteboard.withUniqueName()
+        var levels = try XCTUnwrap(store.model?.cue(intro)?.raw["kind"]?["levels"])
+        levels.set("master_db", .double(-7))
+        var fadeIn = try XCTUnwrap(store.model?.cue(intro)?.raw["kind"]?["fade_in"])
+        fadeIn.set("duration", .double(2.5))
+        guard
+            case .success = await store.send(
+                command: .setProperty(intro, .kindFields(["levels": levels, "fade_in": fadeIn])))
+        else { return XCTFail("levels") }
+        func kind(_ id: ModelID) -> JSONValue? { store.model?.cue(id)?.raw["kind"] }
+        await assertEventually { kind(self.intro)?["fade_in"]?["duration"]?.doubleValue == 2.5 }
+        let opened = try await openFromSidebar(list)
+        let copied = await wc.editor.copySelection(of: [intro])
+        XCTAssertTrue(copied)
+        wc.cueList.select([slam])
+        opened.cueList.select([rain])
+        keyWindowOverride = opened.window
+        let before = store.model?.cue(slam)?.raw
+        XCTAssertTrue(try choose(#selector(AppDelegate.pasteLevels(_:))))
+        await assertEventually("the cue selected in the list window took them") {
+            kind(rain)?["levels"]?["master_db"]?.doubleValue == -7
+        }
+        XCTAssertTrue(try choose(#selector(AppDelegate.pasteFadeShape(_:))))
+        await assertEventually("and the fade") { kind(rain)?["fade_in"]?["duration"]?.doubleValue == 2.5 }
+        XCTAssertEqual(store.model?.cue(slam)?.raw, before, "the main window's cue is left alone")
+    }
+
+    /// Revert Fade with a list window key is for the Fade selected there.
+    func testRevertFadeInAListWindowIsForItsSelection() async throws {
+        let opened = try await openFromSidebar(list)
+        wc.cueList.select([intro])
+        opened.cueList.select([fade])
+        keyWindowOverride = opened.window
+        XCTAssertTrue(try choose(#selector(AppDelegate.revertFade(_:))), "on for the Fade selected there")
+        await assertEventually {
+            self.wire.sent.contains {
+                if case .transport(_, .revertFade(let c)) = $0 { return c == self.fade } else { return false }
+            }
+        }
+        opened.cueList.select([intro])
+        wc.cueList.select([fade])
+        XCTAssertFalse(try choose(#selector(AppDelegate.revertFade(_:))), "off with no Fade selected there")
+    }
+
+    /// Jump to Targets with a list window key: the targets are selected in that window; the main window
+    /// keeps the list it shows and its selection.
+    func testJumpToTargetsInAListWindowSelectsThere() async throws {
+        let (_, other, cues) = try await secondListKey()
+        let opened = try await openFromSidebar(list)
+        wc.cueList.showList(other)
+        wc.cueList.select([cues[0]])
+        opened.cueList.select([fade])
+        keyWindowOverride = opened.window
+        XCTAssertTrue(try choose(#selector(AppDelegate.jumpToTargets(_:))))
+        XCTAssertEqual(opened.cueList.selectedIDs(), [intro])
+        XCTAssertEqual(wc.cueList.listID, other)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [cues[0]])
+    }
+
+    /// The bars and the inspector belong to the main window: Find, Load to Time and Take Levels from Target
+    /// are off while a list window is key, so none acts on a list the operator is not in.
+    func testCommandsOfTheMainWindowsBarsAndInspectorAreOffInAListWindow() async throws {
+        let opened = try await openFromSidebar(list)
+        wc.cueList.selectAsUser([fade])
+        await assertEventually { self.wc.inspector.selection == [self.fade] }
+        keyWindowOverride = wc.window
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let actions = [
+            #selector(AppDelegate.showFind(_:)), #selector(AppDelegate.findNextCue(_:)),
+            #selector(AppDelegate.findPreviousCue(_:)), #selector(AppDelegate.loadToTime(_:)),
+            #selector(AppDelegate.takeLevelsFromTarget(_:)),
+        ]
+        func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
+        let items = all(MainMenu.make().bar)
+        for action in actions {
+            let item = try XCTUnwrap(items.first { $0.action == action })
+            keyWindowOverride = wc.window
+            XCTAssertTrue(delegate.validateMenuItem(item), "\(action) in the main window")
+            keyWindowOverride = opened.window
+            XCTAssertFalse(delegate.validateMenuItem(item), "\(action) in a list window")
+        }
     }
 }
 
@@ -690,7 +1164,7 @@ final class CartTests: ListWindowHarness {
         XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.go"))
         wc.sidebar.syncSelection()
         XCTAssertEqual(wc.sidebar.listTable.selectedRow, try sidebarRow(list))
-        await app.perform(.go)
+        await app.perform(.go).value
         try await advance(0.1)
         await assertEventually { self.state(self.one) == .running }
         let space = try XCTUnwrap(
@@ -827,7 +1301,7 @@ final class CartTests: ListWindowHarness {
         // Space (GO) starts the selected tile; no playhead moves.
         wc.cueList.cartPressed(at(1, 1), [])
         XCTAssertEqual(wc.cueList.selectedIDs(), [c11])
-        await app.perform(.go)
+        await app.perform(.go).value
         try await advance(0.2)
         await assertEventually { self.state(self.c11) == .running }
         XCTAssertEqual(store.playheads[cart], headBefore)
@@ -840,7 +1314,7 @@ final class CartTests: ListWindowHarness {
         XCTAssertEqual(state(c13), .idle)
         // V previews the selected tile.
         wc.cueList.cartPressed(at(2, 3), [])
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         try await advance(0.1)
         await assertEventually { self.store.previewing.contains(self.c13) }
         _ = await store.transport(.stopPreview(cue: c13))
@@ -1156,15 +1630,15 @@ final class CartTests: ListWindowHarness {
         await assertEventually { walkIn.content.progress == nil && loop.content.progress != nil }
         XCTAssertEqual(walkIn.content.stateLabel, CueStateStyle.style(for: .idle).label)
         // Pause All and Resume All reach the cart's cue.
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         try await advance(0.1)
         await assertEventually { self.state(self.c12) == .paused }
         await assertEventually { loop.content.stateLabel == CueStateStyle.style(for: .paused).label }
-        await app.perform(.resumeAll)
+        await app.perform(.resumeAll).value
         try await advance(0.1)
         await assertEventually { self.state(self.c12) == .running }
         // Panic stops it.
-        await app.perform(.panic)
+        await app.perform(.panic).value
         try await advance(3)
         await assertEventually { self.state(self.c12) == .idle }
         await assertEventually { loop.content.progress == nil }

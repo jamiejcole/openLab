@@ -465,6 +465,7 @@ fn reaches_house(action: &Action) -> bool {
             | Action::AuditionStateChanged { .. }
             | Action::StateChanged { .. }
             | Action::PreviewChanged { .. }
+            | Action::PreviewFading { .. }
             | Action::PlayheadChanged { .. }
             | Action::Warning(_)
     )

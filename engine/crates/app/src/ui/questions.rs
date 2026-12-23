@@ -57,6 +57,14 @@ pub enum Kind {
         list: CueListId,
         name: String,
         cues: usize,
+        /// Another person can edit the show now, so it cannot be undone for sure.
+        last: bool,
+    },
+    /// Cues to delete that nobody could bring back, as another person can edit the show now, and
+    /// the list window they were chosen in.
+    DeleteForGood {
+        cues: Vec<CueId>,
+        window: Option<u64>,
     },
     /// A stage cues are on, with their names: asked over the settings window ([`sheet`]).
     DeleteStage {
@@ -121,6 +129,14 @@ impl Question {
     /// The sheet takes the keys itself: Space, the arrows and its quick sets' letters.
     pub fn takes_keys(&self) -> bool {
         matches!(self.kind, Kind::PasteProperties { .. })
+    }
+
+    /// It is asked because another person can edit the show now.
+    pub fn is_final_delete(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::DeleteForGood { .. } | Kind::DeleteList { last: true, .. }
+        )
     }
 
     pub fn new(kind: Kind) -> Self {
@@ -329,6 +345,20 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: Some(Reply::No),
         },
+        // Cancel first: a stray key must not lose cues for good.
+        Kind::DeleteForGood { .. } | Kind::DeleteList { last: true, .. } => AlertSpec {
+            message: if matches!(kind, Kind::DeleteForGood { .. }) {
+                strings::collab::DELETE_FINAL
+            } else {
+                strings::collab::DELETE_LIST_FINAL
+            }
+            .to_owned(),
+            buttons: vec![
+                cancel,
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
+            ],
+            escape: Some(Reply::No),
+        },
         Kind::DeleteList { cues, .. } => AlertSpec {
             message: strings::delete_list_text(*cues),
             buttons: vec![
@@ -486,6 +516,7 @@ fn title(kind: &Kind) -> String {
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::DeleteForGood { cues, .. } => strings::collab::delete_title(cues.len()),
         Kind::DeleteStage { name, .. } => strings::settings::delete_stage_title(name),
         Kind::OpenCue {
             number, workspace, ..
@@ -555,6 +586,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
+        | Kind::DeleteForGood { .. }
         | Kind::DeleteStage { .. }
         | Kind::OpenCue { .. }
         | Kind::CloseCue { .. }
