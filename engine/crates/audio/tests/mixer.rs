@@ -3274,6 +3274,136 @@ fn a_cut_closes_an_outputs_effects_to_what_was_sent_before_it() {
     assert!(fading(true) == fading(false));
 }
 
+/// What a panic fades out leaves the effects of an output with their old sound when something new comes
+/// in the fade, however it comes: silence is all that is left of it. On an output without effects its
+/// fade goes on, or ends without a click where the same cue output feeds one that has some; what
+/// comes is whole, its echo too.
+#[test]
+fn what_a_panic_fades_never_rings_in_effects_revived_early() {
+    let mut endless = echo();
+    let feedback = EffectKind::Delay.param("feedback").unwrap();
+    assert!(endless.set(feedback, 95.0));
+    const PANIC: u64 = 3000;
+    const FADE: u64 = 2000;
+    let (first, second) = (cue_out(0, false), device_out(0, false));
+    // Voice 1 plays into the effects and beside them, voice 2 is the GO at `after` frames.
+    let render =
+        |how: &str, after: u64, output: OutputPlace, old: f32, new: f32, blocks: &[usize]| {
+            let (mut ctl, mut r) = setup(config(3));
+            if output == second {
+                let (patch, device_output, gain) = (0, 0, 1.0);
+                let split = CommandKind::SplitOutput {
+                    patch,
+                    device_output,
+                    gain,
+                };
+                ctl.send(0, split);
+                // The same cue output on a device output without effects.
+                ctl.send(0, self::patch(0, 0, 1, 1.0));
+            }
+            dress(&mut ctl, 0, output, &[endless]);
+            let go = PANIC + after;
+            let play = |ctl: &mut MixerController, at, id, level: f32, show| {
+                let mut v = voice(ctl, id, source(&[level; 9000]), 1);
+                v.set_crosspoint(0, 2, 1.0);
+                v.show = show;
+                ctl.send(at, CommandKind::StartVoice(Box::new(v)));
+            };
+            // Silent as the panic comes, so that the effects may be at rest as they are revived.
+            let onset = if how == "at rest" {
+                go as usize + 20
+            } else {
+                0
+            };
+            let mut sound = vec![old; 9000];
+            sound[..onset].fill(0.0);
+            let mut v = voice(&ctl, 1, source(&sound), 1);
+            v.set_crosspoint(0, 2, 1.0);
+            send_start(&mut ctl, 0, v);
+            if how == "another patch" {
+                let mut v = voice(&ctl, 2, source(&[new; 9000]), 1);
+                v.patch = 1;
+                // Another show's: the panic is not for it.
+                v.show = 9;
+                send_start(&mut ctl, 0, v);
+            }
+            ctl.send(PANIC, stop(1, Fade::new(FADE, Curve::Linear)));
+            ctl.send(PANIC, hush(FADE));
+            match how {
+                "nothing" => {}
+                "another patch" => {
+                    let (voice, patch) = (VoiceId(2), 0);
+                    ctl.send(go, CommandKind::MoveVoice { voice, patch });
+                }
+                "another show" => play(&mut ctl, go, 2, new, 9),
+                _ => play(&mut ctl, go, 2, new, 0),
+            }
+            match how {
+                "two GOs" => play(&mut ctl, go + 100, 3, new, 0),
+                // Its declick goes on into the effects as they close.
+                "paused" => ctl.send(go, CommandKind::PauseVoice { voice: VoiceId(1) }),
+                "resumed" => {
+                    let (voice, new_id) = (VoiceId(1), VoiceId(4));
+                    ctl.send(go - 50, CommandKind::PauseVoice { voice });
+                    ctl.send(go + 100, CommandKind::ResumeVoice { voice, new_id });
+                }
+                "second panic" => ctl.send(go + 100, hush(FADE)),
+                "hard stop" => ctl.send(go + 100, hush(0)),
+                _ => {}
+            }
+            let out = r.render(9000, blocks);
+            [0, 1, 2].map(|c| channel(&out, 3, c))
+        };
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    let hows = [
+        "nothing",
+        "GO",
+        "two GOs",
+        "paused",
+        "resumed",
+        "another show",
+        "another patch",
+        "second panic",
+        "hard stop",
+        "at rest",
+    ];
+    for output in [first, second] {
+        for how in hows {
+            for after in [100, 400, 1000] {
+                let what = format!("{how} +{after} {output:?}");
+                let [wet, beside, clean] = render(how, after, output, 0.5, 0.0, &[64]);
+                let over = match how {
+                    "nothing" => PANIC + FADE,
+                    _ => PANIC + after + D,
+                };
+                let left = peak(&wet[over as usize..]);
+                assert!(left == 0.0, "{what}: {left}");
+                // An onset is a step of its own, and a hard stop cuts what shares the cue output.
+                let from = PANIC as usize - 100;
+                let soft = |x: &[f32]| how == "at rest" || max_step(&x[from..]) < 0.01;
+                assert!(soft(&clean), "{what}: a click");
+                assert!(how == "hard stop" || soft(&beside), "{what}: a click");
+                if how == "GO" {
+                    let half = (PANIC + FADE / 2) as usize;
+                    assert!(clean[half] > 0.2, "{what}: its fade goes on");
+                    let again = render(how, after, output, 0.5, 0.0, &[7, 256]);
+                    assert!([wet, beside, clean] == again, "{what}: blocks");
+                    // With a sound of its own the GO is as if nothing had played before.
+                    let new = |old| render(how, after, output, old, 0.25, &[64])[0].clone();
+                    let (with, alone) = (new(0.5), new(0.0));
+                    let go = (PANIC + after) as usize;
+                    assert_eq!(alone[go], 0.25, "{what}: whole");
+                    let echo = go + 1000 + 2 * D as usize;
+                    for x in [&with, &alone] {
+                        assert!(peak(&x[echo..echo + 500]) > 0.45, "{what}: its echo");
+                        assert!((x[go + 2 * D as usize + 9] - 0.25).abs() < 1e-3, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The effects of outputs are counted with those of voices: they never go for a voice, whose tails
 /// make way as if the budget were that much smaller.
 #[test]

@@ -350,6 +350,61 @@ fn a_panic_leaves_nothing_ringing_in_an_output() {
     }
 }
 
+/// A cue that comes while a panic fades another takes the output's effects over at once: what fades
+/// leaves nothing ringing in them, whatever comes and whatever is pressed next.
+#[test]
+fn what_a_panic_fades_leaves_no_echo_under_the_next_go() {
+    let play = |n, audition| TransportAction::Start {
+        cue: id(n),
+        audition,
+    };
+    let go = || vec![play(2, false)];
+    for (after, actions) in [
+        (100, go()),
+        (400, go()),
+        (1000, go()),
+        (400, vec![play(2, true)]),
+        (400, vec![play(2, false), play(3, false)]),
+        (400, vec![play(2, false), TransportAction::Panic]),
+        (400, vec![play(2, false), TransportAction::HardStopAll]),
+        (
+            400,
+            vec![
+                play(2, false),
+                TransportAction::PauseAll,
+                TransportAction::ResumeAll,
+            ],
+        ),
+    ] {
+        let what = format!("{actions:?} +{after}");
+        let silent = wav(&dc(40_000, 0.0));
+        let mut ws = workspace(vec![
+            audio(1, &wav(&dc(40_000, 0.5)), 0),
+            audio(2, &silent, 0),
+            audio(3, &silent, 0),
+        ]);
+        ws.settings.panic_duration = secs(2000);
+        let mut s = show(ws);
+        set(&mut s, effects(&cue_output(0), &[endless()]));
+        start(&mut s, 1);
+        s.run(2000);
+        s.transport(TransportAction::Panic);
+        s.run(after);
+        let from = s.now() as usize;
+        for action in actions {
+            s.transport(action);
+            s.run(BLOCK);
+        }
+        s.run(10_000);
+        let x = s.channel(0);
+        assert!(x[from - 50] > 0.1, "{what}: it was fading");
+        // The first starts within a block or two.
+        let left = &x[from + 2 * BLOCK as usize + DEZIP..];
+        let peak = left.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert_eq!(peak, 0.0, "{what}");
+    }
+}
+
 /// Pause All and then Hard Stop All, Reset All or a double Panic, in the same wake or a block later while
 /// the pause's declick still sounds: silent from the cut on. A cue started right after it is heard,
 /// echo and all, as if nothing had played before.

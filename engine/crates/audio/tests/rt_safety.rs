@@ -1265,6 +1265,10 @@ fn no_allocation_on_any_path_of_the_effects_of_outputs() {
             let patch = (round % 3 == 0).then_some(patch);
             ctl.send(at + 300, CommandKind::SilenceOutputs { patch, show, fade });
             ctl.send(at + 300, stop());
+            // Something new in a panic's fade: what fades leaves the effects early.
+            let mut new = common::voice(&ctl, 200 + round, source(&[0.2; 700]), 1);
+            new.patch = (round % 2) as u16;
+            send_start(&mut ctl, at + 350, new);
         }
         if round % 11 == 10 {
             ctl.send(at + 400, CommandKind::ClearOutputs { patch });

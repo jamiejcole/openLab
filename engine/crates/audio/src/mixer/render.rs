@@ -9,7 +9,7 @@ use crate::gain::{Curve, Param, Shapes};
 use crate::meter::track_all;
 
 use super::inserts::Sound;
-use super::outputs::{Room, has_row};
+use super::outputs::{Room, Shut, has_row};
 use super::voice::{Lay, Move, Paused, ReadOutcome, Target, Voice};
 use super::{Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage};
 
@@ -40,7 +40,7 @@ impl Mixer {
         } = self;
 
         for p in patches.iter_mut() {
-            (p.live, p.closed_rows) = (false, None);
+            (p.live, p.chain_rows) = (false, None);
         }
         for (i, v) in voices.iter_mut().enumerate().filter(|(_, v)| v.is_active()) {
             stage.enter(Stage::Voice(i));
@@ -48,10 +48,10 @@ impl Mixer {
             if *panic_voice == Some(v.id) {
                 panic!("injected voice fault");
             }
-            v.closed = 0;
+            v.shut = Shut::default();
             for k in [Some(v.patch), v.moving.map(|m| m.from)] {
                 if let Some(p) = k.and_then(|k| patches.get_mut(k)) {
-                    v.closed |= p.closed_to(v, output_fx);
+                    v.shut = v.shut.and(p.shut_to(v, output_fx));
                 }
             }
             render_one(v, len, t0, block, patches, move_bus, scratch, outbox);
@@ -498,10 +498,10 @@ fn render_voice(
         meter,
         width,
         fade_shapes,
-        closed,
+        shut,
         ..
     } = v;
-    let closed = *closed;
+    let shut = *shut;
     let own = &**fade_shapes;
     let (outs, ch) = (cue_out.len(), *channels);
     for ((o, co), tr) in cue_out
@@ -511,7 +511,7 @@ fn render_voice(
         .take(*width)
     {
         let audible = (0..ch).any(|i| xp.get(i * outs + o).is_some_and(|p| !p.is_silent()));
-        if !audible || co.is_silent() || tr.is_silent() || has_row(closed, o) {
+        if !audible || co.is_silent() || tr.is_silent() || has_row(shut.closed, o) {
             co.advance(len);
             tr.advance(len);
             xp.iter_mut()
@@ -538,6 +538,9 @@ fn render_voice(
                     og.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
                 }
             }
+        }
+        if shut.leaves(o) {
+            shut.fade(og, t0);
         }
         let Some(bo) = bus.get_mut(o * block..o * block + len) else {
             continue;
@@ -717,7 +720,7 @@ fn render_tail(
     let g = g * v.release.current();
     if let Some(vg) = s.vgain.get_mut(..n) {
         v.tail_gain(p, p.done, got, g * v.declick.current(), vg);
-        mix_frozen(v, false, got, n, block, bus, s);
+        mix_frozen(v, false, got, n, t0, block, bus, s);
     }
     // The kept tails carry their own declick and envelope.
     let xn = v.xlen.saturating_sub(v.xdone).min(len);
@@ -725,7 +728,7 @@ fn render_tail(
         && let Some(vg) = s.vgain.get_mut(..xn)
     {
         vg.fill(g);
-        mix_frozen(v, true, xn, xn, block, bus, s);
+        mix_frozen(v, true, xn, xn, t0, block, bus, s);
     }
     v.xdone += xn;
     if let Some(p) = v.paused.as_mut() {
@@ -779,7 +782,7 @@ fn render_echoes(
     v.fx.idle = over.is_some();
     if let Some(vg) = s.vgain.get_mut(..len) {
         vg.fill(g);
-        mix_frozen(v, false, len, len, block, bus, s);
+        mix_frozen(v, false, len, len, t0, block, bus, s);
     }
     let sounded = over.unwrap_or(len);
     if p.stopped && v.silent() {
@@ -792,16 +795,20 @@ fn render_echoes(
 /// Mixes `got` frames of a paused voice into its outputs at the gains it paused with (none of
 /// them advance), times the first `n` per-frame gains in `s.vgain`: frames of `xbuf` from
 /// `xdone` (`kept`), or of `input`.
+#[allow(clippy::too_many_arguments)]
 fn mix_frozen(
     v: &mut Voice,
     kept: bool,
     got: usize,
     n: usize,
+    t0: SampleTime,
     block: usize,
     bus: &mut [f32],
     s: &mut Scratch,
 ) {
-    let (Some(vg), Some(acc)) = (s.vgain.get(..n), s.acc.get_mut(..n)) else {
+    let (Some(vg), Some(acc), Some(left)) =
+        (s.vgain.get(..n), s.acc.get_mut(..n), s.tmp.get_mut(..n))
+    else {
         return;
     };
     let shapes = &mut s.shapes;
@@ -819,7 +826,7 @@ fn mix_frozen(
         meter,
         width,
         fade_shapes,
-        closed,
+        shut,
         ..
     } = v;
     let own = &**fade_shapes;
@@ -834,7 +841,7 @@ fn mix_frozen(
         // As in `render_voice`: an output nothing reaches costs nothing (Pause All on many
         // voices × outputs renders every tail in one block).
         if co == 0.0
-            || has_row(*closed, o)
+            || has_row(shut.closed, o)
             || (0..ch).all(|i| {
                 xp.get(i * outs + o)
                     .is_none_or(|x| x.current_own(shapes, own) == 0.0)
@@ -845,11 +852,18 @@ fn mix_frozen(
         let Some(bo) = bus.get_mut(o * block..o * block + got) else {
             continue;
         };
+        let gains = if shut.leaves(o) {
+            left.copy_from_slice(vg);
+            shut.fade(left, t0);
+            &*left
+        } else {
+            vg
+        };
         let inputs = src
             .chunks(stride)
             .take(ch)
             .map(|c| c.get(from..).unwrap_or_default());
-        mix_output(bo, acc, &mut [], inputs, vg, meter.get_mut(o), |i, _| {
+        mix_output(bo, acc, &mut [], inputs, gains, meter.get_mut(o), |i, _| {
             let g = xp
                 .get(i * outs + o)
                 .map_or(0.0, |x| x.current_own(shapes, own))

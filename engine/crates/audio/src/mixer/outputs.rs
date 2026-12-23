@@ -117,6 +117,64 @@ impl Cut {
     }
 }
 
+/// A silence that is fading.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Closing {
+    /// The chains are empty, and closed to what `cut` covers, from this sample on.
+    at: SampleTime,
+    cut: Cut,
+    /// Something new came on this sample: what `cut` covers leaves the chains from here to `at`.
+    hurried: Option<SampleTime>,
+}
+
+/// The cue outputs (bit `o`) of a patch that reach its chains.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ChainRows {
+    all: u128,
+    /// Those that reach one that is not being silenced.
+    open: u128,
+}
+
+/// The cue outputs (bit `o`) a voice is kept from in a segment, as they reach chains that are closed
+/// or closing to it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Shut {
+    /// Silent on these.
+    pub(super) closed: u128,
+    /// Fading out on these, linearly between the two samples of `fade`.
+    leaving: u128,
+    fade: (SampleTime, SampleTime),
+}
+
+impl Shut {
+    /// Both at once, for a voice moving between two patches.
+    pub(super) fn and(self, other: Shut) -> Shut {
+        let first = if self.leaving == 0 || (other.leaving != 0 && other.fade.1 < self.fade.1) {
+            other
+        } else {
+            self
+        };
+        Shut {
+            closed: self.closed | other.closed,
+            leaving: self.leaving | other.leaving,
+            fade: first.fade,
+        }
+    }
+
+    pub(super) fn leaves(&self, o: usize) -> bool {
+        has_row(self.leaving, o)
+    }
+
+    /// Multiplies `gain`, of the frames from sample `t0` on, by the fade.
+    pub(super) fn fade(&self, gain: &mut [f32], t0: SampleTime) {
+        let (from, to) = self.fade;
+        let len = to.saturating_sub(from).max(1) as f32;
+        for (t, g) in (t0..).zip(gain) {
+            *g *= (to.saturating_sub(t) as f32 / len).min(1.0);
+        }
+    }
+}
+
 /// Scratch a chain needs, `max_block_frames` a channel.
 pub(super) struct Room<'a> {
     pub(super) twin: &'a mut [f32],
@@ -318,36 +376,50 @@ impl Patch {
         });
     }
 
-    /// The cue outputs `v` is not to be heard on in this segment, as they reach chains that are closed
-    /// to it.
-    pub(super) fn closed_to(&mut self, v: &Voice, pool: &[OutputFx]) -> u128 {
-        if !self.cut.is_some_and(|c| c.covers(v)) {
-            return 0;
+    /// Where `v` is not to be heard in this segment.
+    pub(super) fn shut_to(&mut self, v: &Voice, pool: &[OutputFx]) -> Shut {
+        let closed = self.cut.is_some_and(|c| c.covers(v));
+        let closing = (self.closing)
+            .filter(|c| !closed && c.cut.covers(v))
+            .and_then(|c| Some((c.hurried?, c.at)));
+        if !closed && closing.is_none() {
+            return Shut::default();
         }
         // Looked for once a segment, and only while such a voice is left.
-        let rows = match self.closed_rows {
+        let rows = match self.chain_rows {
             Some(rows) => rows,
             None => self.rows_into_chains(pool),
         };
-        self.closed_rows = Some(rows);
-        rows
+        self.chain_rows = Some(rows);
+        match closing {
+            // A chain that was at rest is not emptied again: nothing old may come in at all.
+            Some(fade) => Shut {
+                closed: rows.open,
+                leaving: rows.all & !rows.open,
+                fade,
+            },
+            None => Shut {
+                closed: rows.all,
+                ..Shut::default()
+            },
+        }
     }
 
     /// Whether `v` was sent to start before its chains were last told to go silent.
     fn silenced_after(&self, v: &Voice) -> bool {
-        let last = self.closing.map(|(_, cut)| cut).or(self.cut);
+        let last = self.closing.map(|c| c.cut).or(self.cut);
         last.is_some_and(|c| c.covers(v))
     }
 
-    /// The cue outputs (bit `o`) that reach a chain, on them or on a device output.
-    fn rows_into_chains(&self, pool: &[OutputFx]) -> u128 {
+    /// The cue outputs that reach a chain, on them or on a device output.
+    fn rows_into_chains(&self, pool: &[OutputFx]) -> ChainRows {
         let outs = self.post.len();
-        let mut rows = 0u128;
-        let places = (self.chains.iter())
-            .filter_map(|&at| pool.get(usize::from(at)))
-            .filter_map(|f| f.place);
-        for place in places {
+        let mut all = ChainRows::default();
+        let chains = (self.chains.iter()).filter_map(|&at| pool.get(usize::from(at)));
+        for f in chains {
+            let Some(place) = f.place else { continue };
             let (first, end) = place.range();
+            let mut rows = 0u128;
             match place.side {
                 OutputSide::Cue(_) => (first..end).for_each(|o| rows |= row(o)),
                 OutputSide::Device(_) => {
@@ -359,8 +431,12 @@ impl Patch {
                     }
                 }
             }
+            all.all |= rows;
+            if f.ends.is_none() {
+                all.open |= rows;
+            }
         }
-        rows
+        all
     }
 
     /// Runs the chains of one side (`device` or cue outputs) over `planar`; a cue output's is the
@@ -589,8 +665,11 @@ impl Mixer {
                 continue;
             }
             let end = t.saturating_add(fade.frames);
-            let end = p.closing.map_or(end, |(at, _)| at.min(end));
-            p.closing = Some((end, cut));
+            p.closing = Some(Closing {
+                at: p.closing.map_or(end, |c| c.at.min(end)),
+                cut,
+                hurried: p.closing.and_then(|c| c.hurried),
+            });
             for at in &p.chains {
                 if let Some(f) = self.output_fx.get_mut(usize::from(*at)) {
                     f.silence(t, fade);
@@ -602,12 +681,12 @@ impl Mixer {
     /// Closes the chains whose silence has come by sample `t`; the sample the next one comes on.
     pub(super) fn close_outputs(&mut self, t: SampleTime) -> Option<SampleTime> {
         for p in &mut self.patches {
-            if let Some((_, cut)) = p.closing.take_if(|(at, _)| *at <= t) {
-                p.cut = Some(cut);
+            if let Some(c) = p.closing.take_if(|c| c.at <= t) {
+                p.cut = Some(c.cut);
             }
         }
         let closing = self.patches.iter().filter_map(|p| p.closing);
-        closing.map(|(at, _)| at).min()
+        closing.map(|c| c.at).min()
     }
 
     /// Patch `k` begins afresh: no chains, no split outputs.
@@ -635,13 +714,18 @@ impl Mixer {
 
     /// Voice `voice` comes onto patch `k` on sample `t`.
     pub(super) fn revive_outputs(&mut self, k: usize, voice: VoiceId, t: SampleTime) {
-        let Some(patch) = self.patches.get(k) else {
+        let Some(patch) = self.patches.get_mut(k) else {
             return;
         };
         // One the silence was meant for too fades with the rest.
         let v = self.voices.iter().find(|v| v.is_active() && v.id == voice);
         if v.is_none_or(|v| patch.silenced_after(v)) {
             return;
+        }
+        // What is fading out would go on into the chains, empty by then, up to the silence's own end.
+        if let Some(c) = patch.closing.as_mut().filter(|c| c.hurried.is_none()) {
+            c.at = c.at.min(t.saturating_add(self.dezip));
+            c.hurried = Some(t);
         }
         for at in &patch.chains {
             if let Some(f) = self.output_fx.get_mut(usize::from(*at)) {
