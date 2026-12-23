@@ -164,6 +164,14 @@ pub struct Saver {
     said: Option<Said>,
     /// The name the replace question is about, while it is up over the sheet.
     replacing: Option<String>,
+    /// What Save or Replace was pressed for: the name, and whether it replaces that template.
+    /// The name in the field can be another by the time it is done.
+    storing: Option<(String, bool)>,
+    /// How many refusals ([`App::refusals`]) stop no save: those before the sheet was asked for,
+    /// and those it has told of.
+    refusals: u64,
+    /// Which sheet it is: an answer is only for the one that asked.
+    id: u64,
 }
 
 /// What the app keeps of the templates.
@@ -177,6 +185,10 @@ pub struct State {
     deleting: Option<String>,
     /// A request that opens or changes something is on its way: a second click adds nothing.
     busy: bool,
+    /// The workspace whose save as a template waits for the answers to its edits.
+    storing: Option<DocKey>,
+    /// How many save sheets there have been.
+    sheets: u64,
     /// Only the newest listing is shown.
     asked: u64,
     connected: bool,
@@ -270,6 +282,7 @@ impl App {
 
     /// Follows the engine's coming and going and Show Mode, before anything is drawn.
     pub(super) fn follow_templates(&mut self) {
+        self.store_answered();
         let connected = self.client.is_connected();
         let came = connected && !self.templates.connected;
         self.templates.connected = connected;
@@ -375,7 +388,13 @@ impl App {
         if show || asked || !self.client.is_connected() {
             return;
         }
-        let question = Question::new(Kind::SaveTemplate(Box::default()));
+        self.templates.sheets += 1;
+        let saver = Saver {
+            refusals: self.window_mut(key).map_or(0, |w| w.refusals_before),
+            id: self.templates.sheets,
+            ..Saver::default()
+        };
+        let question = Question::new(Kind::SaveTemplate(Box::new(saver)));
         self.questions.push_back((Some(key), question));
         self.list_templates();
     }
@@ -502,45 +521,60 @@ impl App {
         });
     }
 
-    fn saver(&mut self, key: DocKey) -> Option<&mut Question> {
-        let mut questions = self.questions.iter_mut();
-        questions
-            .find(|(d, q)| *d == Some(key) && matches!(q.kind, Kind::SaveTemplate(_)))
-            .map(|(_, q)| q)
+    fn saver(&mut self, key: DocKey) -> Option<&mut Saver> {
+        let mut questions = self.questions.iter_mut().filter(|(d, _)| *d == Some(key));
+        questions.find_map(|(_, q)| match &mut q.kind {
+            Kind::SaveTemplate(saver) => Some(&mut **saver),
+            _ => None,
+        })
     }
 
-    fn saver_says(&mut self, key: DocKey, said: Option<Said>) {
-        if let Some(Question { kind, .. }) = self.saver(key)
-            && let Kind::SaveTemplate(saver) = kind
-        {
-            saver.said = said;
+    /// How many edits of the workspace were refused, by its window or by the engine.
+    fn refusals(&self, key: DocKey) -> u64 {
+        let window = self.windows.iter().find(|w| w.key == key);
+        window.map_or(0, |w| w.refusals) + self.doc(key).map_or(0, |d| d.edits_refused)
+    }
+
+    /// Saves the workspace under the name Save or Replace was pressed for; an existing template
+    /// is replaced only after asking. What was typed in the workspace has gone out before.
+    pub(super) fn store_template(&mut self, key: DocKey) {
+        if self.saver(key).is_none() || std::mem::replace(&mut self.templates.busy, true) {
+            return;
         }
+        self.templates.storing = Some(key);
+        self.store_answered();
     }
 
-    /// Something typed in the workspace was refused, so what the template would hold is not what
-    /// the operator sees: none is saved, and the sheet says why.
-    pub(super) fn template_edit_refused(&mut self, key: DocKey) {
-        let text = words::ERROR_EDIT.to_owned();
-        let until_connected = false;
-        self.saver_says(
-            key,
-            Some(Said {
-                text,
-                until_connected,
-            }),
-        );
-    }
-
-    /// Saves the workspace under the sheet's name; an existing template is replaced only after
-    /// asking. What was typed in the workspace has gone out before.
-    pub(super) fn store_template(&mut self, key: DocKey, replace: bool) {
-        let Some(name) = self.saver(key).map(|q| q.text.clone()) else {
+    /// Carries out the save asked for once the engine has answered the workspace's edits. With
+    /// one refused, what the template would hold is not what was typed: none is saved, and the
+    /// sheet says why. Said, it stops no other save: the refused field shows the show's value.
+    fn store_answered(&mut self) {
+        let Some(key) = self.templates.storing else {
             return;
         };
-        if std::mem::replace(&mut self.templates.busy, true) {
+        if self.client.answering(key) {
             return;
         }
-        self.saver_says(key, None);
+        self.templates.storing = None;
+        self.templates.busy = false;
+        let refusals = self.refusals(key);
+        // Show Mode, Esc or a close may have taken the sheet away meanwhile.
+        let Some(saver) = self.saver(key) else {
+            return;
+        };
+        let Some((name, replace)) = saver.storing.take() else {
+            return;
+        };
+        saver.said = None;
+        if refusals > std::mem::replace(&mut saver.refusals, refusals) {
+            saver.said = Some(Said {
+                text: words::ERROR_EDIT.to_owned(),
+                until_connected: false,
+            });
+            return;
+        }
+        let id = saver.id;
+        self.templates.busy = true;
         let request = Request::SaveTemplate {
             name: name.clone(),
             replace,
@@ -548,23 +582,18 @@ impl App {
         let call = self.client.request(key, request);
         self.then(call, move |app, answer: Answer| {
             app.templates.busy = false;
-            match answer {
-                Ok(_) => {
-                    // The sheet that asked: one opened since has another name in it.
-                    if app.saver(key).is_some_and(|q| q.text == name) {
-                        app.questions.retain(|(d, q)| {
-                            *d != Some(key) || !matches!(q.kind, Kind::SaveTemplate(_))
-                        });
-                    }
-                }
-                Err(failure) if !replace && failure.code() == Some(ErrorCode::AlreadyExists) => {
-                    if let Some(Question { kind, .. }) = app.saver(key)
-                        && let Kind::SaveTemplate(saver) = kind
+            if let Some(saver) = app.saver(key).filter(|s| s.id == id) {
+                match answer {
+                    Ok(_) => app
+                        .questions
+                        .retain(|(_, q)| !matches!(&q.kind, Kind::SaveTemplate(s) if s.id == id)),
+                    Err(failure)
+                        if !replace && failure.code() == Some(ErrorCode::AlreadyExists) =>
                     {
                         saver.replacing = Some(name);
                     }
+                    Err(failure) => saver.said = Some(Said::of(&failure)),
                 }
-                Err(failure) => app.saver_says(key, Some(Said::of(&failure))),
             }
             app.list_templates();
         });
@@ -1030,12 +1059,13 @@ pub(super) fn save_sheet(
         saver.said = None;
     }
     if let Some(name) = asking {
-        let kind = Kind::ReplaceTemplate { name };
+        let kind = Kind::ReplaceTemplate { name: name.clone() };
         // Its Esc is its own Cancel: the sheet stays.
         return match questions::sheet(ui.ctx(), inner.expand2(vec2(20.0, 16.0)), &kind)? {
             Reply::Yes => {
                 saver.replacing = None;
-                Some(Reply::Replace)
+                saver.storing = Some((name, true));
+                Some(Reply::Yes)
             }
             _ => {
                 saver.replacing = None;
@@ -1044,7 +1074,10 @@ pub(super) fn save_sheet(
         };
     }
     match asked? {
-        Asked::Accept => Some(Reply::Yes),
+        Asked::Accept => {
+            saver.storing = Some((text.clone(), false));
+            Some(Reply::Yes)
+        }
         Asked::Cancel => Some(Reply::No),
         Asked::Pick(choice) => {
             if let Some(name) = choice.name() {

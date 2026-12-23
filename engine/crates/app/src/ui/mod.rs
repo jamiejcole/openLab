@@ -706,6 +706,7 @@ impl App {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
+            window.note_refusals(&ctx, doc);
             // A drag or an open menu works on the selected cues, as typing does.
             let recording = doing.recording || doing.capture;
             let held = typing

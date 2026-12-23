@@ -167,8 +167,6 @@ pub enum Reply {
     UseFile(usize),
     /// The conversion notes' Save Notes button: the sheet stays.
     SaveNotes,
-    /// The template of the name typed is to be replaced.
-    Replace,
 }
 
 /// How wide a sheet is: an alert, a prompt, and the two that list choices.

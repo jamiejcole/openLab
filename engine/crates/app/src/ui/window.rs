@@ -222,6 +222,10 @@ pub struct Window {
     pub inputs_asked: bool,
     /// The templates, as the File menu lists them.
     pub templates: super::templates::Menu,
+    /// How many typed values were refused here, and how many had been, the engine's refusals of
+    /// edits with them, before the press or the menu there is now ([`Self::note_refusals`]).
+    pub(super) refusals: u64,
+    pub(super) refusals_before: u64,
     /// The footer has said that the default template could not be copied.
     pub(super) told_template_fallback: bool,
     pub find: super::find::State,
@@ -329,6 +333,8 @@ impl Window {
             midi_asked: false,
             inputs_asked: false,
             templates: super::templates::Menu::default(),
+            refusals: 0,
+            refusals_before: 0,
             told_template_fallback: false,
             find: super::find::State::default(),
             load_bar: super::load_bar::State::default(),
@@ -594,6 +600,16 @@ impl Window {
 
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
         self.selection.in_order(&doc.store)
+    }
+
+    /// The press that opens a menu ends the typing, which the Mac's does not: a value refused by
+    /// it is still one typed as what the menu asks for begins.
+    pub(super) fn note_refusals(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let pressing = ctx
+            .input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
+        if !pressing && !egui::Popup::is_any_open(ctx) {
+            self.refusals_before = self.refusals + doc.edits_refused;
+        }
     }
 }
 

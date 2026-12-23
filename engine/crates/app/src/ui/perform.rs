@@ -114,6 +114,9 @@ impl App {
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
                     refused = true;
+                    if let Some(window) = self.window_mut(key) {
+                        window.refusals += 1;
+                    }
                     self.refuse(key, text);
                 }
                 Do::Reveal(cue) => self.reveal(key, cue),
@@ -772,7 +775,7 @@ impl App {
             // typed, and in Show Mode nothing typed there goes into the running show.
             let saves = matches!(
                 action,
-                Action::Save | Action::SaveAs | Action::StoreTemplate(_)
+                Action::Save | Action::SaveAs | Action::StoreTemplate
             );
             let settings = !saves && !self.doc(key).is_some_and(Doc::show_mode);
             if let Some(window) = self.window_mut(key) {
@@ -819,13 +822,7 @@ impl App {
         };
         after.waiting.retain(|k| *k != key && open.contains(k));
         if refused {
-            let stopped = self.after_typing.take();
-            if let Some(key) = stopped
-                .filter(|a| matches!(a.action, Action::StoreTemplate(_)))
-                .and_then(|a| a.key)
-            {
-                self.template_edit_refused(key);
-            }
+            self.after_typing = None;
             // The other workspaces' windows are not waited for either.
             for window in &mut self.windows {
                 window.settings.forget_end();
@@ -954,11 +951,11 @@ impl App {
                 }
             }
             Action::SaveAsTemplate => self.save_as_template(key),
-            Action::StoreTemplate(replace) => {
-                if !self.types_first(ctx, &[key], Some(key), action) {
-                    self.store_template(key, replace);
-                } else if self.after_typing.is_none() {
-                    self.template_edit_refused(key);
+            Action::StoreTemplate => {
+                // What was refused is counted: the sheet says it, and nothing is saved.
+                if !self.types_first(ctx, &[key], Some(key), action) || self.after_typing.is_none()
+                {
+                    self.store_template(key);
                 }
             }
             Action::Find | Action::FindNext | Action::FindPrevious => {
@@ -1282,9 +1279,9 @@ impl App {
         let yes = reply == Reply::Yes;
         // The save sheet stays until its template is saved.
         if matches!(question.kind, Kind::SaveTemplate(_)) {
-            if let (Some(key), Reply::Yes | Reply::Replace) = (doc, &reply) {
+            if let (Some(key), true) = (doc, yes) {
                 self.questions.push_front((doc, question));
-                self.act(ctx, Some(key), Action::StoreTemplate(!yes));
+                self.act(ctx, Some(key), Action::StoreTemplate);
             }
             return;
         }

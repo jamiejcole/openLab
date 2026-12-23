@@ -22,9 +22,9 @@ pub enum Action {
     ChooseTemplate,
     /// A new workspace from the template at this place of the list, blank first.
     FromTemplate(usize),
-    /// The save sheet for a template, and its Save: `true` replaces the one of that name.
+    /// The save sheet for a template, and its Save, under the name the sheet holds for it.
     SaveAsTemplate,
-    StoreTemplate(bool),
+    StoreTemplate,
     ManageTemplates,
     /// The templates are read again: a list of them is about to be looked at.
     ListTemplates,

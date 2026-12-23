@@ -894,3 +894,61 @@ fn the_save_sheet_fits_the_least_window() {
     let replace = on_top(&s, Role::Button, words::REPLACE).unwrap();
     assert!(whole.contains_rect(replace), "{replace:?}");
 }
+
+/// The replace question names one template and Replace replaces that one, whichever is picked in
+/// the sheet before the question comes.
+#[cfg(unix)]
+#[test]
+fn replace_replaces_the_template_the_question_names() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    save_as(&mut s, "Alpha");
+    save_as(&mut s, "Beta");
+    let beta = std::fs::read(file(&s, "Beta")).unwrap();
+    s.add_waits(&[2.0]);
+
+    s.menu(menu::FILE, menu::SAVE_AS_TEMPLATE);
+    s.until("the sheet", saving);
+    s.type_text("Alpha");
+    let beta_tile = tile(&mut s, "Beta");
+    let engine = s.pause_engine();
+    press(&mut s, strings::SAVE);
+    s.click_at(beta_tile.center(), NONE);
+    drop(engine);
+    s.until("the question", |s| s.shows(words::REPLACE_TITLE));
+    assert!(s.shows(&words::replace_text("Alpha")));
+    press(&mut s, words::REPLACE);
+    s.until("the sheet closes", |s| !saving(s));
+    assert!(
+        std::fs::read(file(&s, "Beta")).unwrap() == beta,
+        "Beta is as it was"
+    );
+    let copy = new_from(&mut s, "Alpha");
+    assert_eq!(cues(store(&s, copy)).len(), 2, "Alpha was replaced");
+}
+
+/// A typed value that is refused, by the app or by the engine, stops the save once and the sheet
+/// says so; one refused and left before the sheet was asked for does not.
+#[test]
+fn a_refused_typed_value_stops_the_save_and_the_sheet_says_so() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let row = s.row("1 \u{b7} cue 1").center();
+    s.click_at(row, NONE);
+    let long = "n".repeat(openlab_core::MAX_CUE_NAME_BYTES + 1);
+    for (field, typed) in [(strings::PRE_WAIT, "soon"), (strings::NAME, long.as_str())] {
+        name_it(&mut s, field, typed);
+        s.menu(menu::FILE, menu::SAVE_AS_TEMPLATE);
+        s.until("the sheet", saving);
+        s.type_text("House");
+        press(&mut s, strings::SAVE);
+        s.until("the reason", |s| s.shows(words::ERROR_EDIT));
+        assert!(saving(&mut s));
+        assert!(!file(&s, "House").exists(), "{field}");
+        s.key(NONE, Key::Escape);
+        assert!(!saving(&mut s));
+    }
+    name_it(&mut s, strings::PRE_WAIT, "soon");
+    s.key(NONE, Key::Enter);
+    save_as(&mut s, "House");
+}

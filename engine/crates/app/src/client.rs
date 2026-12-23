@@ -116,6 +116,8 @@ pub struct Doc {
     pub notices: VecDeque<String>,
     /// How many there have been: a window shows each as it comes.
     pub notice_count: u64,
+    /// How many edits the engine refused or never answered, those a caller looks after left out.
+    pub edits_refused: u64,
     pub(crate) id: DocId,
     pub(crate) conn: ConnId,
     /// The engine it was open in is gone and it is not open in the new one yet.
@@ -141,6 +143,7 @@ impl Doc {
             store,
             notices: VecDeque::new(),
             notice_count: 0,
+            edits_refused: 0,
             id: DocId(1),
             conn: ConnId(1),
             detached: false,
@@ -199,6 +202,8 @@ enum Report {
     /// Somebody looks at the [`Call`].
     No,
     Footer,
+    /// The footer, and [`Doc::edits_refused`] counts it.
+    Edit,
 }
 
 struct Pending {
@@ -406,7 +411,7 @@ impl Client {
         command: Command,
         coalesce: Option<String>,
     ) -> Call {
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Command {
+        self.ask_doc(doc, Report::Edit, |id| ClientMessage::Command {
             id,
             command: Box::new(command),
             coalesce,
@@ -610,6 +615,7 @@ impl Client {
             }
         } else if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
             doc.notice(text);
+            doc.edits_refused += u64::from(report == Report::Edit);
         }
     }
 
@@ -828,6 +834,7 @@ impl Client {
                     store: Store::new(*snapshot).with_effects(effects.map(|e| *e)),
                     notices: VecDeque::new(),
                     notice_count: 0,
+                    edits_refused: 0,
                     id,
                     conn,
                     detached: false,

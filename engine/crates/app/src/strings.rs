@@ -332,7 +332,7 @@ pub fn action(action: Action) -> &'static str {
         Action::NewFromQlab => "New from QLab Workspace...",
         Action::ChooseTemplate => menu::NEW_FROM_TEMPLATE,
         Action::FromTemplate(_) => menu::TEMPLATES_NEW,
-        Action::SaveAsTemplate | Action::StoreTemplate(_) => menu::SAVE_AS_TEMPLATE,
+        Action::SaveAsTemplate | Action::StoreTemplate => menu::SAVE_AS_TEMPLATE,
         Action::ManageTemplates => menu::MANAGE_TEMPLATES,
         Action::ListTemplates | Action::TemplateReturn => menu::TEMPLATES,
         Action::CopyMedia => "Copy Media into Show Folder",
