@@ -9,8 +9,6 @@
   },
   "appearance": "light",
   "steps": [
-    {"device": "restore", "output": 2},
-    {"advance": 2},
     {"tool": "always_audition"},
     {"shot": "on-show-outputs"},
     {"select": "4"},
@@ -39,11 +37,13 @@
     {"focus": "status"},
     {"tab": "warnings"},
     {"shot": "warnings"},
-    {"device": "lose", "output": 2},
+    {"device": "lose"},
     {"advance": 1},
     {"shot": "warnings-headphones-away"},
     {"focus": "workspace"},
     {"shot": "headphones-away"},
+    {"device": "restore"},
+    {"advance": 2},
     {"focus": "workspace"},
     {"tool": "always_audition"},
     {"shot": "off-again"}
