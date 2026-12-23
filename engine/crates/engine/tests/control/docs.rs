@@ -26,9 +26,12 @@ use crate::common::{Env, env, names, set_mtime};
 use crate::show::*;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, RecoveryChoice, Request, RequestId,
-    ResultData, ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem, WireWarning,
+    ResultData, RuntimeChange, ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem,
+    WireWarning,
 };
-use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
+use openlab_core::{
+    Command, CueKind, CueProperty, Input, MediaRef, Workspace, load_show, save_show,
+};
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{DocHook, DocSource, Inbox, ManualClock, SaveHook, reply_channel};
 use openlab_engine::persist::{JobKind, write_recovery};
@@ -3076,6 +3079,51 @@ fn an_audition_is_refused_and_never_plays_in_the_show() {
         coalesce: None,
     });
     ok_result(&replies);
+}
+
+/// Past the refusal, given to the cue engine itself, an audition is still not heard on the show's
+/// outputs (PB-09): the show's render is the same sample for sample with auditions beside it,
+/// which are dropped with an error in the log, and the clients are told which cue is one.
+#[test]
+fn an_audition_the_engine_cannot_place_is_dropped_and_the_show_renders_the_same() {
+    let render = |auditions: bool| {
+        let file = wav(&dc(48_000, 0.5));
+        let cues = (1..=3).map(|n| audio(n, &file, 0)).collect();
+        let mut s = show(workspace(cues));
+        s.settle_media();
+        if auditions {
+            s.feed_cue_engine(&Input::AuditionGo { list: list_id() });
+            s.feed_cue_engine(&Input::AuditionPreview { cue: id(2) });
+        }
+        s.run(BLOCK * 10);
+        assert!(s.audio().iter().all(|x| *x == 0.0), "heard in the house");
+        let told = s.take_outbound();
+        start(&mut s, 3);
+        s.run(BLOCK * 10);
+        if auditions {
+            s.feed_cue_engine(&Input::AuditionStart { cue: id(3) });
+            s.feed_cue_engine(&Input::Stop {
+                cue: id(1),
+                fade_out: None,
+            });
+        }
+        s.run(BLOCK * 10);
+        (s, told)
+    };
+    let (alone, _) = render(false);
+    let (beside, told) = render(true);
+    assert!(alone.audio().iter().any(|x| *x != 0.0));
+    assert!(alone.audio() == beside.audio(), "the show changed");
+    let dropped = |m: &&ServerMessage| {
+        matches!(m, ServerMessage::Log { level: LogLevel::Error, message }
+            if message.contains("dropped an audition"))
+    };
+    assert_eq!(told.iter().filter(dropped).count(), 2);
+    for n in [1, 2] {
+        let (cue, active) = (id(n), true);
+        assert!(changes(&told).contains(&RuntimeChange::Auditioning { cue, active }));
+    }
+    assert_eq!(beside.control().snapshot().auditioning, vec![id(2)]);
 }
 
 /// The live fade preview belongs to one workspace: it is reported in `document`, is no edit,

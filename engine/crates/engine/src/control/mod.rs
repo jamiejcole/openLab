@@ -1533,7 +1533,7 @@ impl Doc {
                 .collect(),
             warnings: self.warnings.clone(),
             media_durations: self.checks.media_durations(),
-            auditioning: Vec::new(),
+            auditioning: self.model.engine().auditioning().collect(),
         }
     }
 }

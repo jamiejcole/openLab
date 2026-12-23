@@ -769,6 +769,16 @@ impl OfflineShow {
         &mut self.control
     }
 
+    /// Test support: gives the first doc's cue engine `input` past what refuses it, and carries
+    /// out what it says.
+    #[cfg(feature = "test-support")]
+    pub fn feed_cue_engine(&mut self, input: &openlab_core::Input) {
+        self.control.each_doc(|cx| {
+            let now = cx.now();
+            cx.feed(input.clone(), now);
+        });
+    }
+
     pub fn renderer_mut(&mut self) -> &mut OfflineRenderer {
         &mut self.renderer
     }

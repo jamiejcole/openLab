@@ -258,6 +258,11 @@ impl DocCx<'_> {
                     cue, patch, bytes, ..
                 } => self.send_midi(*cue, *patch, bytes.clone()),
                 Action::PlayheadChanged { list, .. } => self.doc.active_list = Some(*list),
+                // Nothing here plays one yet (`NO_AUDITION`), and it must not be heard on the
+                // show's outputs, so one that gets here all the same is dropped.
+                Action::Audition { action, .. } => {
+                    self.log(LogLevel::Error, format!("dropped an audition: {action:?}"));
+                }
                 _ => {}
             }
         }
