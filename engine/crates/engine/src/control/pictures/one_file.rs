@@ -8,14 +8,14 @@
 //!
 //! No start waits to know. One whose sound is still to be opened starts at once, and that sound
 //! must then find the picture's file: any other it refuses unheard, and the run starts again,
-//! both of the new file, from where it last did. A file parted `MIXED_TRIES` times within
+//! both of the new file, from where it last did. A file replaced so `MIXED_TRIES` times within
 //! `MIXED_WINDOW_S` (a volume that numbers one file differently each time) plays as it is, with
 //! a warning.
 
 use std::num::NonZeroU32;
 
 use openlab_core::protocol::LogLevel;
-use openlab_core::{Action, CueId, CueKind, SampleTime, seconds_to_samples};
+use openlab_core::{Action, CueId, CueKind, Input, SampleTime, seconds_to_samples};
 
 use super::super::voices::Effects;
 use super::{DocCx, Held, ToStage};
@@ -107,6 +107,8 @@ impl DocCx<'_> {
             group,
         });
         if begun {
+            // The length told is the old file's: the cue must not end by it while it waits.
+            fx.feedback.push(Input::ActionLengthUnknown { cue, run });
             self.hold_start(cue, run, fx);
         }
         true
@@ -162,27 +164,34 @@ impl DocCx<'_> {
         let Some(key) = self.movie_key(cue) else {
             return false;
         };
-        let now = self.now();
-        let times = self.eng.pictures.mixed_again(&key, now, self.eng.rate);
-        if times > MIXED_TRIES {
-            if times == MIXED_TRIES + 1 {
-                self.log(
-                    LogLevel::Warn,
-                    "a movie's picture and sound were opened from two files again and again: \
-                     they play as they are"
-                        .to_owned(),
-                );
+        // Another cue of the same file found this replacement already: it counts once.
+        let known = self.doc.media.picture_changing(&key);
+        if !known {
+            let now = self.now();
+            let times = self.eng.pictures.mixed_again(&key, now, self.eng.rate);
+            if times > MIXED_TRIES {
+                if times == MIXED_TRIES + 1 {
+                    self.log(
+                        LogLevel::Warn,
+                        "a movie's picture and sound were opened from two files again and again: \
+                         they play as they are"
+                            .to_owned(),
+                    );
+                }
+                return false;
             }
-            return false;
         }
         self.eng.let_go_primes_of(self.doc.id, cue);
         self.doc.voices.drop_prime(cue);
-        self.doc.media.replaced(&key);
         self.doc.primes_dirty = true;
-        self.log(
-            LogLevel::Info,
-            "a movie was replaced while its cue was being opened: it is opened again".to_owned(),
-        );
+        if !known {
+            self.doc.media.replaced(&key);
+            self.log(
+                LogLevel::Info,
+                "a movie was replaced while its cue was being opened: it is opened again"
+                    .to_owned(),
+            );
+        }
         true
     }
 }

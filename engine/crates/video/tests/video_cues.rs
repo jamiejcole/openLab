@@ -5681,6 +5681,71 @@ fn a_movie_exported_again_between_its_pictures_open_and_its_sounds_plays_as_one_
     }
 }
 
+/// The disk answers so late that the old movie's length passes while the new one is opened: the cue
+/// does not end by it, and ends with the new movie, nothing of it left up.
+#[test]
+fn a_movie_exported_again_ends_by_its_own_length_when_the_old_one_passes_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let mut s = exported_between_opens(vec![sounding_cue(1, &movie)], &movie, &new);
+    go(&mut s);
+    s.run_unsettled(samples(2.9));
+    release(&movie);
+    assert!(s.wait_for(|c| c.pictures_live() == 0), "{}", seen(&s));
+    s.run_unsettled(samples(0.2));
+    expect_state(&s, 1, CueState::Running, "the new movie is still to play");
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0 && c.pictures_opened() == 1),
+        "{}",
+        seen(&s)
+    );
+    s.run(samples(1.5));
+    expect_state(&s, 1, CueState::Running, "plays the new movie");
+    s.run(samples(1.0));
+    expect_state(&s, 1, CueState::Idle, "ends with it");
+    assert_eq!(shown(&mut s), None, "nothing is left up");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// One GO starts four Video cues of one movie, exported again once before their sounds are opened:
+/// that is one replacement, and all four play the new movie.
+#[test]
+fn a_movie_exported_again_once_is_opened_again_for_every_cue_started_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let mut cues: Vec<Cue> = (1..=4).map(|i| sounding_cue(i, &movie)).collect();
+    for c in cues.iter_mut().take(3) {
+        c.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    }
+    gate(&movie);
+    let set = |c: &mut ControlConfig| c.streamer.before_open = gated_open;
+    let mut s = video_show_config(workspace(cues), &[], |_| {}, set);
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (4, 4)),
+        "{}",
+        seen(&s)
+    );
+    export_over(&new, &movie, false);
+    go(&mut s);
+    s.run_unsettled(samples(0.05));
+    release(&movie);
+    assert!(s.wait_for(|c| c.pictures_live() == 0), "{}", seen(&s));
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0 && c.pictures_opened() == 4),
+        "{}",
+        seen(&s)
+    );
+    s.run(samples(0.5));
+    for i in 1..=4 {
+        expect_state(&s, i, CueState::Running, "plays the new movie");
+        assert_eq!(problems(&s, i), vec![], "nor broken");
+    }
+    assert_eq!(s.stalls(), 0);
+}
+
 /// The same with the cue paused, or stopped with a fade, while its sound is still being opened:
 /// paused, it holds and its resume plays the new movie on from there, both together; stopped, it
 /// goes, never heard.

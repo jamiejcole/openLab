@@ -1489,9 +1489,6 @@ mod tests {
     type Picture = super::Picture<Device>;
     type Movie = super::Movie<Reads>;
 
-    /// A crash switch waits for every decode thread's media framework call in flight to end
-    /// before it crashes the stage host: it never returns while one is in flight, and does
-    /// once the last ends.
     /// Another file put at the path while the movie is opened: it is opened again, so which file
     /// is told is the one opened.
     #[test]
@@ -1517,6 +1514,9 @@ mod tests {
         assert_eq!(opens.get(), 2);
     }
 
+    /// A crash switch waits for every decode thread's media framework call in flight to end
+    /// before it crashes the stage host: it never returns while one is in flight, and does
+    /// once the last ends.
     #[test]
     fn a_test_crash_waits_for_the_media_calls_in_flight() {
         use std::sync::atomic::AtomicBool;
