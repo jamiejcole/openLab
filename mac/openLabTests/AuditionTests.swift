@@ -753,13 +753,14 @@ final class AuditionTests: XCTestCase {
         guard case .success = await store.client.send({ .request(id: $0, .setAuditionWindows(open: false)) }) else {
             return XCTFail("close")
         }
-        await soon("closed") { !shown() }
+        // The engine tells its windows at most once per 100 ms of device time.
+        await inTime("closed") { !shown() }
         XCTAssertTrue(auditions(picture), "the cue runs on")
         let pane = await settings(.audition).auditionPane
         pane.render()
         XCTAssertTrue(pane.windowsButton.isEnabled)
         pane.windowsButton.performClick(nil)
-        await soon("the button opens it") { shown() }
+        await inTime("the button opens it") { shown() }
         XCTAssertEqual(pane.messageLabel.stringValue, "")
     }
 
@@ -770,6 +771,7 @@ final class AuditionTests: XCTestCase {
         await click(rain)
         try press(" ", code: 49)
         await inTime { self.plays(self.rain) }
+        await click(rain)  // GO moved the playhead on, and the selection with it
         try auditionPreview()
         await inTime("previewing beside its run") { self.beside(self.rain)?.icon == .audition }
         try escape()
@@ -825,6 +827,7 @@ final class AuditionTests: XCTestCase {
         await click(rain)
         try press(" ", code: 49)
         await inTime { self.plays(self.rain) }
+        await click(rain)  // GO moved the playhead on, and the selection with it
         try auditionPreview()
         await click(radio)
         try auditionGo()
