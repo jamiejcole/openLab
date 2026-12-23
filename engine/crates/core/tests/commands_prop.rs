@@ -533,8 +533,9 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
         TransportKey::EditPostWait,
         TransportKey::CycleContinue,
         TransportKey::ToggleFlag,
-    ][p.c as usize % 16];
-    match p.b % 7 {
+        TransportKey::AuditionGo,
+    ][p.c as usize % 17];
+    match p.b % 8 {
         0 => WorkspaceSetting::MinGoInterval {
             value: time(p.c) / 10.0,
         },
@@ -565,7 +566,17 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
                     modifiers: Modifiers::default(),
                 }),
         },
-        _ => WorkspaceSetting::AutoNumberIncrement { value: time(p.c) },
+        6 => WorkspaceSetting::AutoNumberIncrement { value: time(p.c) },
+        _ => {
+            let id = common::patch_id(1 + u128::from(p.c % 5));
+            let value = [AuditionOutput::None, AuditionOutput::Patch(id)][p.d as usize % 2];
+            WorkspaceSetting::Audition {
+                row: match p.d % 3 {
+                    0 => AuditionRow::Timecode { value },
+                    _ => AuditionRow::Audio { value },
+                },
+            }
+        }
     }
 }
 

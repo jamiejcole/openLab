@@ -160,6 +160,7 @@ fn example_older() -> Workspace {
     ws.midi_patches.clear();
     ws.input_patches.clear();
     ws.settings.midi_controls = Default::default();
+    ws.settings.audition = AuditionOutputs::default();
     ws
 }
 
@@ -394,6 +395,88 @@ fn a_show_without_the_target_type_key_gets_option_t() {
     doc["workspace"]["settings"]["hotkeys"]["cycle_target_type"] = serde_json::Value::Null;
     let loaded = load_show(&doc.to_string()).unwrap();
     assert_eq!(loaded.workspace.settings.hotkeys.cycle_target_type, None);
+}
+
+/// A show saved before audition existed loads with the show's own outputs and no effect for cues
+/// aimed at a patch, and with the default keys, but never takes a key a cue starts by.
+#[test]
+fn a_show_from_before_audition_loads_with_its_defaults_and_keeps_a_cues_key() {
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let settings = doc["workspace"]["settings"].as_object_mut().unwrap();
+    settings.remove("audition");
+    let keys = settings["hotkeys"].as_object_mut().unwrap();
+    keys.remove("audition_go");
+    keys.remove("audition_preview");
+    let loaded = load_show(&doc.to_string()).unwrap();
+    let settings = &loaded.workspace.settings;
+    assert_eq!(settings.audition, AuditionOutputs::default());
+    assert_eq!(settings.audition.audio, AuditionOutput::Unchanged);
+    assert_eq!(settings.audition.video, AuditionVideo::Unchanged);
+    assert_eq!(settings.audition.patch_cues, AuditionPatchCues::None);
+    let default = TransportHotkeys::default();
+    assert_eq!(settings.hotkeys.audition_go, default.audition_go);
+    assert_eq!(settings.hotkeys.audition_preview, default.audition_preview);
+    assert!(
+        !save_show(&loaded.workspace)
+            .unwrap()
+            .contains("\"audition\"")
+    );
+    // A cue already on Option-V, and Option-Space as the GO key.
+    let mut ws = loaded.workspace.clone();
+    let cue = &mut ws.cue_lists[0].cues[0];
+    cue.triggers.hotkey = default.audition_preview.clone();
+    cue.triggers.hotkey_enabled = true;
+    let cue = cue.id;
+    ws.settings.hotkeys.go = default.audition_go.clone();
+    let mut doc = serde_json::json!({ "format_version": FORMAT_VERSION, "workspace": ws });
+    let keys = doc["workspace"]["settings"]["hotkeys"]
+        .as_object_mut()
+        .unwrap();
+    keys.remove("audition_go");
+    keys.remove("audition_preview");
+    let loaded = load_show(&doc.to_string()).unwrap().workspace;
+    let keys = &loaded.settings.hotkeys;
+    assert_eq!((&keys.audition_go, &keys.audition_preview), (&None, &None));
+    assert_eq!(
+        loaded.cues_with_hotkey(&default.audition_preview.unwrap()),
+        vec![cue]
+    );
+}
+
+/// An audition output naming a patch or stage the workspace lacks goes nowhere, never to the
+/// show's output, with a warning per row; a value of another shape refuses the file.
+#[test]
+fn an_audition_output_that_is_not_in_the_show_loads_as_none_with_a_warning() {
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let gone = "00000000-0000-0000-0000-00000000dead";
+    doc["workspace"]["settings"]["audition"] = serde_json::json!({
+        "audio": { "patch": gone }, "video": { "stage": gone }, "midi": { "patch": gone },
+        "timecode": { "patch": gone }, "network": { "patch": gone }, "patch_cues": "unchanged",
+    });
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(
+        loaded.workspace.settings.audition,
+        AuditionOutputs {
+            audio: AuditionOutput::None,
+            video: AuditionVideo::None,
+            midi: AuditionOutput::None,
+            timecode: AuditionOutput::None,
+            network: AuditionOutput::None,
+            patch_cues: AuditionPatchCues::Unchanged,
+        }
+    );
+    let warned: Vec<&str> = (loaded.warnings.iter())
+        .filter_map(|w| match w.kind {
+            IssueKind::AuditionOutputMissing { row } => Some(row.name()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warned, ["audio", "video", "midi", "timecode", "network"]);
+    doc["workspace"]["settings"]["audition"]["audio"] = "window".into();
+    assert!(matches!(
+        load_show(&doc.to_string()),
+        Err(LoadError::Model(_))
+    ));
 }
 
 /// v3 had one passcode: it becomes the one row of the table with all rights, and No Passcode
@@ -1766,7 +1849,7 @@ fn any_access() -> impl Strategy<Value = OscAccess> {
 }
 
 fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
-    let hotkeys = vec(option::of(hotkey()), 17).prop_map(|keys| {
+    let hotkeys = vec(option::of(hotkey()), 19).prop_map(|keys| {
         let [
             go,
             pause_all,
@@ -1785,7 +1868,9 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             cycle_continue,
             toggle_flag,
             cycle_target_type,
-        ] = <[Option<Hotkey>; 17]>::try_from(keys).unwrap();
+            audition_go,
+            audition_preview,
+        ] = <[Option<Hotkey>; 19]>::try_from(keys).unwrap();
         TransportHotkeys {
             go,
             pause_all,
@@ -1804,6 +1889,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             cycle_continue,
             toggle_flag,
             cycle_target_type,
+            audition_go,
+            audition_preview,
         }
     });
     // Good addresses, repeats, dictionary ones and bad ones: repair drops all but the first of
@@ -1811,7 +1898,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
     let address = prop::option::of(prop::sample::select(vec![
         "/my/go", "/btn/7", "/btn/8", "/go", "bad", "/a//b", "/x y", "",
     ]));
-    let osc_controls = vec(address, 11).prop_map(|addresses| {
+    let osc_controls = vec(address, OscControlAction::ALL.len()).prop_map(|addresses| {
         let mut controls = OscControls::default();
         for (action, address) in OscControlAction::ALL.into_iter().zip(addresses) {
             *controls.slot_mut(action) = address.map(str::to_owned);
@@ -1861,6 +1948,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     midi_controls: Default::default(),
                     log_midi_in: false,
                     log_midi_out: false,
+                    audition: openlab_core::AuditionOutputs::default(),
                     min_go_interval,
                     panic_duration,
                     osc_access,
@@ -2131,6 +2219,15 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
         },
     };
     keys.cycle_target_type = Some(option_t).filter(|k| !taken.contains(k));
+    let option = |key: &str| Hotkey {
+        key: key.into(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    };
+    keys.audition_go = Some(option("space")).filter(|k| !taken.contains(k));
+    keys.audition_preview = Some(option("v")).filter(|k| !taken.contains(k));
 }
 
 /// What a v3 file's `osc_passcode` becomes: none or empty is No Passcode with all rights

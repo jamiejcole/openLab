@@ -170,6 +170,24 @@
             "alt": true,
             "command": false
           }
+        },
+        "audition_go": {
+          "key": "space",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
+        },
+        "audition_preview": {
+          "key": "v",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
         }
       },
       "osc_controls": {
@@ -257,7 +275,19 @@
         "msc_device_id": 5
       },
       "log_midi_in": false,
-      "log_midi_out": false
+      "log_midi_out": false,
+      "audition": {
+        "audio": {
+          "patch": "00000000-0000-0000-0000-000000000001"
+        },
+        "video": "window",
+        "midi": "none",
+        "timecode": "none",
+        "network": {
+          "patch": "00000000-0000-0000-0000-000000000001"
+        },
+        "patch_cues": "none"
+      }
     },
     "patches": [
       {

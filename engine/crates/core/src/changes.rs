@@ -152,6 +152,8 @@ impl Command {
             }
             Self::RemovePatch { id, .. } => {
                 fp.patches.removed.insert(*id);
+                // An audition output that named it changed too.
+                fp.settings = true;
             }
             Self::MovePatch { id, .. } => {
                 fp.patches.changed.insert(*id);
@@ -165,6 +167,8 @@ impl Command {
             }
             Self::RemoveNetworkPatch { id, .. } => {
                 fp.network_patches.removed.insert(*id);
+                // An audition output that named it changed too.
+                fp.settings = true;
             }
             Self::MoveNetworkPatch { id, .. } => {
                 fp.network_patches.changed.insert(*id);
@@ -178,6 +182,8 @@ impl Command {
             }
             Self::RemoveMidiPatch { id, .. } => {
                 fp.midi_patches.removed.insert(*id);
+                // An audition output that named it changed too.
+                fp.settings = true;
             }
             Self::MoveMidiPatch { id, .. } => {
                 fp.midi_patches.changed.insert(*id);
@@ -204,6 +210,8 @@ impl Command {
             }
             Self::RemoveStage { id } => {
                 fp.stages.removed.insert(*id);
+                // An audition output that named it changed too.
+                fp.settings = true;
             }
             Self::MoveStage { id, .. } => {
                 fp.stages.changed.insert(*id);

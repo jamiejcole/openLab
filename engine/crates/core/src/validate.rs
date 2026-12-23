@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
+use crate::audition::AuditionRow;
 use crate::cart::{
     CartGrid, CartPosition, MAX_CART_CUES, MAX_CART_SIZE, MIN_CART_SIZE, allowed_in_cart,
 };
@@ -237,6 +238,9 @@ pub enum IssueKind {
     /// The open cue (`open`) or the close cue of the settings was turned off: it named a cue the
     /// workspace does not have (`missing`; the id was cleared too) or was ticked without a cue.
     StartCueOff { open: bool, missing: bool },
+    /// The audition output `row` named a patch or stage the workspace does not have: it was set
+    /// to no output.
+    AuditionOutputMissing { row: AuditionRow },
     /// A cart held a Group cue or more cues than its largest grid has tiles: it opened as a cue
     /// list, its cues kept.
     CartOpenedAsList { list: CueListId },
@@ -762,6 +766,20 @@ impl ValidationIssue {
                     )
                 }
             }
+            IssueKind::AuditionOutputMissing { row } => {
+                let (kind, output) = match row {
+                    AuditionRow::Audio { .. } => ("audio", "an audio patch"),
+                    AuditionRow::Video { .. } => ("video", "a stage"),
+                    AuditionRow::Midi { .. } => ("MIDI", "a MIDI patch"),
+                    AuditionRow::Timecode { .. } => ("timecode", "an audio patch"),
+                    AuditionRow::Network { .. } => ("network", "a network destination"),
+                    AuditionRow::PatchCues { .. } => ("patch cues", "a patch"),
+                };
+                write!(
+                    f,
+                    "the audition output for {kind} named {output} that is not in the workspace, so auditions send no {kind}; choose another in Workspace Settings"
+                )
+            }
             IssueKind::InvalidEndTime if refused => {
                 write!(f, "its end time is not after its start time")
             }
@@ -1051,6 +1069,9 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     checker.fades_within_limits(&mut workspace.cue_lists);
     checker.references(workspace);
     checker.open_close_cues(workspace);
+    for row in crate::audition::silence_missing(workspace) {
+        checker.warn(None, IssueKind::AuditionOutputMissing { row });
+    }
     if checker.below_minimum {
         checker.warn(None, IssueKind::LevelsBelowMinimum);
     }
