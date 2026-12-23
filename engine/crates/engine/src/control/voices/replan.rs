@@ -401,6 +401,23 @@ pub(super) fn clear_of_seams(
     }
 }
 
+/// Whether playing voice `o`, with an edited plan of its cue to follow, plays on in the pass it
+/// is in for more than `frames` (master clock) after `at` by that plan and by its own: followed
+/// so much later, the edit is heard as if followed at `at`. Never while a Fade cue has its rate.
+pub(super) fn is_clear(o: &VoiceRec, at: SampleTime, frames: u64, env: &Env<'_>) -> bool {
+    if o.line.is_some() || o.wish.is_some() {
+        return false;
+    }
+    let first = |plan: Option<MovePlan>| {
+        let plan = plan?;
+        let pass = plan.table.first()?.frames;
+        (!plan.seam).then(|| Scale::new(env.rate.get(), plan.rate).master(pass))
+    };
+    [replan_plan(o, at, env), move_plan(o, at)]
+        .into_iter()
+        .all(|plan| first(plan).is_some_and(|pass| pass > frames))
+}
+
 /// The plan of a move of voice `o` on sample `swap`: its cue's edited plan when there is one
 /// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]); at the rate a
 /// Fade cue has its run at by then.

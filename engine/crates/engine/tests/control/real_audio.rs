@@ -1978,6 +1978,50 @@ fn a_cue_playing_before_a_new_slice_boundary_set_to_infinite_loops_loops_that_sl
     }
 }
 
+/// Two stems of one GO, a loop set on one of them, both paused before the edit is heard (within
+/// a tenth of a second) and resumed at once: they go on from the same frame, to the sample, and
+/// the loop is heard where it was set. Also where it ends too soon after the resume for the
+/// edit to be followed then, so it is taken at the pause.
+#[test]
+fn a_stem_paused_just_after_its_slice_edit_resumes_in_step_with_the_other() {
+    for block in [256, 1024] {
+        for (paused_after, loop_ahead) in [(0, 0.5), (block, 0.5), (3_000, 0.5), (block, 0.12)] {
+            let what = format!("block {block}, {paused_after} after, loop {loop_ahead} s ahead");
+            let mut s = show_at(workspace(vec![]), R48, block);
+            let mut edited = plain_index(10, false);
+            edited.continue_mode = ContinueMode::AutoContinue;
+            let mut other = plain_index(11, false);
+            if let CueKind::Audio { levels, .. } = &mut other.kind {
+                levels.crosspoints[0].output = 1;
+            }
+            add(&mut s, &edited, 0);
+            add(&mut s, &other, 1);
+            let at = go_app(&mut s);
+            s.run(Q as u64);
+            let mark = ((s.now() as usize - at) as f64 / f64::from(R48) + loop_ahead) * 1000.0;
+            let mark = mark.round() / 1000.0;
+            set_slices(&mut s, 10, &[(mark, ENDLESS)], ONCE);
+            s.run(paused_after);
+            s.transport(TransportAction::PauseAll);
+            s.run(block);
+            let on = s.now() as usize;
+            s.transport(TransportAction::ResumeAll);
+            s.run(40_000);
+            let mark = (mark * f64::from(R48)).round() as usize;
+            let n = 36_000 - 1_024;
+            let looped = frames_heard(&s.channel(0), on + 1_024, n);
+            let plain = frames_heard(&s.channel(1), on + 1_024, n);
+            assert!(plain[n - 1] > mark, "{what}: not run past the loop's end");
+            // While the edited voice takes over the two crossfade: the same frames, rounded.
+            let off = (looped.iter().zip(&plain))
+                .map(|(a, b)| a.abs_diff(b % mark))
+                .max();
+            assert!(off <= Some(1), "{what}: {off:?} frames apart");
+            assert_eq!(s.stalls(), 0, "{what}");
+        }
+    }
+}
+
 /// A loop end put exactly where the sound is when the edit takes over (the swap, a block and a
 /// tenth of a second after the edit's last rendered sample): the pass ends there and the loop
 /// goes on. The frame before the marker is followed by the loop's first, never by the marker's

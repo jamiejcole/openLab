@@ -912,8 +912,11 @@ impl Voices {
         if prepared.is_none() {
             // A seek in a burst waits its turn to prepare (`advance_seek`); a voice with nothing
             // left to play reads nothing, and ends on its start.
+            // One resumed with no voice playing meanwhile does not: held up, it would play that
+            // much behind those it was paused with for good.
             if r.moved && !r.nothing_rests() {
-                if !self.seek_gate_open(cue, env.now) {
+                let resumed = r.relocated && r.replaces.is_none();
+                if !resumed && !self.seek_gate_open(cue, env.now) {
                     return;
                 }
                 self.close_seek_gate(cue, env);
@@ -1598,6 +1601,46 @@ impl Voices {
         }
     }
 
+    /// Before a pause at `at` of the run of record `id`: a move of its voice to its cue's edited
+    /// slices still waiting to swap is taken back where nothing is lost by it, and followed
+    /// again from the resume. The voice that sounds is then paused in the mixer, its frames
+    /// ready, and resumes on the sample with those beside it, however soon; one planned again
+    /// from the pause would have its stream still to read. Not where a pass ends, by the old
+    /// plan or the new, before the move would be made again: the new plan is taken at the pause.
+    /// The record that stands for the run now.
+    fn keep_for_resume(
+        &mut self,
+        id: VoiceId,
+        at: SampleTime,
+        env: &Env<'_>,
+        fx: &mut Effects,
+    ) -> VoiceId {
+        let Some(r) = self.recs.get(&id) else {
+            return id;
+        };
+        let waits = r.relocated && matches!(r.phase, Phase::Waiting { .. });
+        let old = (r.replaces.filter(|_| waits)).and_then(|o| Some((o, self.recs.get(&o)?)));
+        let Some((old, o)) = old else {
+            return id;
+        };
+        let stays = cue_of(env, r.cue)
+            .and_then(|c| place(env.patches, env.doc, &c.kind, r.outlet))
+            .is_some_and(|to| {
+                env.patches.slot_output(to.slot) == o.slot.and_then(|s| env.patches.slot_output(s))
+            });
+        let date = self.stop_date(old, at, env.floor).max(self.hold);
+        let lead =
+            seconds_to_samples(MOVE_LEAD + SEEK_CROSSFADE, env.rate).saturating_add(2 * env.window);
+        if !stays || !replan::is_clear(o, date, lead, env) {
+            return id;
+        }
+        self.give_up_move(id, GiveUp::Withdrawn { retry: false }, env, fx);
+        if let Some(o) = self.recs.get_mut(&old) {
+            o.edit_waits = true;
+        }
+        old
+    }
+
     /// A pause of a voice on the primary device during its outage (`floor`) is dated, like a
     /// stop, on the first sample the mixer renders when the device is back, so no voice plays
     /// one more block (a voice on another device, which plays on, is paused on `at`). One whose
@@ -1610,6 +1653,7 @@ impl Voices {
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
+        let id = self.keep_for_resume(id, at, env, fx);
         // What sounds is a waiting move's old voice, on its own device.
         let sounding = self.sounding_for(id);
         let date = self.stop_date(sounding, at, floor).max(self.hold);
@@ -1717,6 +1761,9 @@ impl Voices {
                     },
                 ));
                 r.put_back(signed_diff(at, asked), fx);
+                if std::mem::take(&mut r.edit_waits) {
+                    r.retry_at = Some(at);
+                }
                 self.insert(new, r);
             }
             Phase::Waiting {
