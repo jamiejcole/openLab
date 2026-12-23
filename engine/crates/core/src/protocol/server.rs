@@ -311,6 +311,16 @@ pub enum RemoteEnd {
     AccessEnded,
     /// The show computer forgot this one: joining again needs a code.
     Forgotten,
+    /// It dropped, and the engine has stopped trying to get back.
+    Unreachable,
+    /// It dropped, and another computer than the one joined answers at that address now.
+    HostChanged,
+    /// It dropped, and the show computer has another openLab version now.
+    OtherVersion,
+    /// It dropped, and the show computer takes no more computers now.
+    Refused,
+    /// This computer joined that show computer again: the newer link holds.
+    Replaced,
 }
 
 /// A show another computer shares, to choose from when it shares several.
@@ -1139,7 +1149,8 @@ pub enum ErrorCode {
     TooLate,
     /// The edit names a file that is not inside the show folder.
     FileOutsideShow,
-    /// `join_show`: nothing at that address answers as a computer sharing a show.
+    /// `join_show`: nothing at that address answers as a computer sharing a show. Of a joined
+    /// show: the link is down, and what was asked was not sent.
     HostUnreachable,
     /// `join_show`: the code is wrong, used or expired.
     WrongCode,
@@ -1151,6 +1162,9 @@ pub enum ErrorCode {
     HostChanged,
     /// `join_show`: the other computer has another openLab version (`version`).
     OtherVersion,
+    /// The link to the show computer dropped before it answered: what was asked may have been
+    /// done or not. It is not sent again.
+    OutcomeUnknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

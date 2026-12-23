@@ -55,6 +55,7 @@ engine process
 | Disk pool, disk-open pool | decoders, resamplers; opening files so a hung open never holds a worker | Yes |
 | Network (tokio) | WebSocket sessions, OSC sockets | Async; forwards to the control inbox |
 | Collaboration (`openlab-collab`, a tokio runtime of its own) | the socket other computers join through, their encrypted links (skill `engine-ws-server`) | Async; disk and key derivation on its helper threads |
+| Shows joined on other computers (`openlab-join`, 2 threads, another runtime, started by the first join) | a task for each: its link, the copy of the show, what was asked of it (same skill). Nothing of it reaches the control thread | As above |
 | Writer | log file, atomic saves | Yes |
 | Helpers: media probe pool, media watch (`openlab-watch`), device open/list threads, document worker, net send (one per Network-cue destination), net look-up | blocking work of one kind | Yes |
 | MIDI (`openlab-midi`, running CoreMIDI's run loop on macOS) and the system's MIDI input callbacks | MIDI device lists, open inputs and outputs, sends; callbacks only parse and queue (skill `midi`) | Yes |

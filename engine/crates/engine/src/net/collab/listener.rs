@@ -22,18 +22,16 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinSet, spawn_blocking};
-use tokio::time::{
-    Instant, MissedTickBehavior, interval, interval_at, sleep, sleep_until, timeout,
-};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use super::door::{Door, Entry, HandshakeRates, NetGuesses};
 use super::keys::{CodeKey, Identity, KeyFile, PeerKey, Proof, Session, Side, new_code, stretch};
 use super::link::{Link, LinkError, host_tls};
+use super::share::{self, Farewell, Shows, Who};
 use super::wire::{Bye, FromGuest, FromHost, Hello, Refusal};
 use crate::control::Inbox;
 use crate::lock;
-use crate::net::liveness::Liveness;
 use crate::net::refusals::Refusals;
 use crate::osc::Lockouts;
 use crate::persist::BoundedThreads;
@@ -87,6 +85,9 @@ pub struct ListenerConfig {
     /// This computer's name, as the others see it.
     pub name: String,
     pub people: Arc<dyn People>,
+    /// The shows a computer let in may ask for. `None`: it is only let in (tests of the link
+    /// alone).
+    pub shows: Option<Shows>,
     /// For log lines.
     pub inbox: Sender<Inbox>,
     /// Called whenever [`Listener::state`] has changed, on the link's thread or that of whoever
@@ -123,6 +124,7 @@ impl ListenerConfig {
             key_file,
             name,
             people,
+            shows: None,
             inbox,
             changed,
             bind: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
@@ -763,33 +765,36 @@ async fn serve(shared: Arc<Shared>, host: Host, tcp: TcpStream, from: SocketAddr
         }
     };
     drop(door);
-    let (mut link, mut place, name) = match admitted {
+    let (link, mut place, name) = match admitted {
         Ok(Ok(admitted)) => admitted,
         Ok(Err(why)) => return shared.refused(from, &why),
         Err(_) => return shared.refused(from, "did not say who it is in time"),
     };
-    let over = tokio::select! {
-        over = live(&shared, &mut link) => over,
-        // Whatever the link was doing, a stuck write included.
-        why = place.told_to_go() => {
-            if link.usable() {
-                let bye = FromHost::Bye(why).encode();
-                let _ = timeout(BYE_WAIT, async {
-                    if link.send(&bye).await.is_ok() {
-                        link.close().await;
-                    }
-                })
-                .await;
-            }
-            "was told to go".to_owned()
-        }
+    let who = Who {
+        key: place.key.clone(),
+        name,
+        from: from.ip().to_canonical(),
     };
+    let mut wires = link.into_wires(shared.config.write_timeout);
+    let (over, farewell) = tokio::select! {
+        // The show's own end first: closing the last shared show also closes the listener, and
+        // the guest is to be told that the show was closed.
+        biased;
+        over = share::run(&mut wires, &shared.config, &who) => (over.why, over.farewell),
+        // Whatever the link was doing, a stuck write included.
+        why = place.told_to_go() => ("was told to go".to_owned(), Farewell::Bye(why)),
+    };
+    let last = match farewell {
+        Farewell::None => None,
+        Farewell::Close => Some(None),
+        Farewell::Bye(why) => Some(Some(FromHost::Bye(why).encode())),
+    };
+    if let Some(last) = last {
+        let _ = timeout(BYE_WAIT, wires.end(last)).await;
+    }
     shared.log(
         LogLevel::Info,
-        format!(
-            "collaboration: {name} ({}) left: {over}",
-            from.ip().to_canonical()
-        ),
+        format!("collaboration: {} ({}) left: {over}", who.name, who.from),
     );
     drop(place);
 }
@@ -913,45 +918,6 @@ async fn judge(
     // Again, now that `let_go` can find the link: a removal in between is not missed.
     allowed()?;
     Ok((place, proof))
-}
-
-/// Keeps an accepted link alive until it ends; why it did, for the log. Nothing but answers to
-/// pings is taken from the other side yet.
-async fn live(shared: &Shared, link: &mut Link) -> String {
-    let config = &shared.config;
-    let mut ping = interval_at(Instant::now() + config.ping_interval, config.ping_interval);
-    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut liveness = Liveness::new(config.ping_interval, config.dead_after);
-    let (mut sent, mut answered) = (0u64, 0u64);
-    loop {
-        tokio::select! {
-            _ = ping.tick() => {
-                if !liveness.ping_due() {
-                    return format!("it left {} pings unanswered", liveness.unanswered());
-                }
-                sent += 1;
-                let clock_ms = u64::try_from(shared.now().as_millis()).unwrap_or(u64::MAX);
-                let frame = FromHost::Ping { seq: sent, clock_ms }.encode();
-                match timeout(config.write_timeout, link.send(&frame)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => return e.to_string(),
-                    Err(_) => return "it stopped reading".into(),
-                }
-            }
-            body = link.body() => match body.and_then(|b| Ok(FromGuest::decode(&b)?)) {
-                // Each ping is answered once: a flood of answers is not an answer.
-                Ok(FromGuest::Pong { seq }) if seq > answered && seq <= sent => {
-                    answered = seq;
-                    liveness.heard();
-                }
-                Ok(FromGuest::Bye) => return "it disconnected".into(),
-                Ok(FromGuest::Pong { .. } | FromGuest::Hello(_)) => {
-                    return "it sent something out of turn".into();
-                }
-                Err(e) => return e.to_string(),
-            },
-        }
-    }
 }
 
 #[cfg(test)]

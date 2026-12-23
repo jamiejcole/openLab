@@ -5,15 +5,18 @@
 //! What a guest sends takes effect in the order it was sent, so a cue it disarmed is disarmed
 //! when its next GO comes. Two things leave the order:
 //! - A stop goes ahead of everything, once, and calls off the guest's starts that were sent
-//!   before it, still wait and may be the ones it was meant for ([`may_start`]). A panic or
-//!   another stop of the whole show waits in no queue at all.
+//!   before it, still wait and may be the ones it was meant for ([`before_stop`]). A GO no edit
+//!   holds up is made first instead, as it was sent; the stop waits a few wakes for it if this
+//!   one can start no more. A panic or another stop of the whole show waits in no queue at all.
 //! - What only reads the show, or saves it, waits for what was sent before it and holds nothing
 //!   up behind it.
 //!
 //! A wake's work is bounded by what it costs: a GO that comes meanwhile waits for it.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -21,14 +24,15 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, RequestId, ServerMessage, TransportAction,
 };
 use openlab_core::{
-    CollabRights, CueId, CueIndex, CueListId, GuestClass, GuestCx, GuestId, GuestRefusal,
-    MAX_GUEST_EDIT, MediaRef, admit, edit_cost, message_class, release_only_stops,
+    CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
+    admit, edit_cost, message_class, release_only_stops,
 };
 
 use super::super::docs::folder_of;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{ShowStop, rest_after, stopped_cues};
+use super::stops::{Before, Stopped, before_stop, may_start};
 use super::{Checking, HostClock, Pace};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
@@ -36,6 +40,9 @@ const TIME_PER_WAKE: Duration = Duration::from_millis(2);
 /// The most of it whatever the clock says: starts and playhead moves, and cues stopped.
 const STARTS_PER_WAKE: usize = 4;
 const STOPS_PER_WAKE: usize = 1000;
+/// Wakes a stop waits at most for the GOs sent before it. One guest has too few under way to need
+/// more than one; the rest is for several guests' at once. After it they are called off.
+const WAKES_FOR_GOS: u32 = 8;
 /// What starting several cues in one message may cost, in cues started while nothing runs: the
 /// cues of a batch start on one sample, so it cannot be spread.
 const MAX_START_WORK: usize = 250;
@@ -59,6 +66,8 @@ pub(super) struct Waiting {
     pub(super) sent: Option<u64>,
     /// The guest is told how it went.
     pub(super) answered: bool,
+    /// Wakes it was the guest's next stop in and was not carried out.
+    pub(super) wakes: u32,
 }
 
 /// One wake's work so far.
@@ -100,76 +109,6 @@ fn started(action: &TransportAction) -> Vec<CueId> {
     match action {
         TransportAction::Batch { actions } => actions.iter().filter_map(one).collect(),
         action => one(action).into_iter().collect(),
-    }
-}
-
-/// Whether `action` can start something that a stop sent after it was meant for. `stopped`: the
-/// cues that stop names; `None`: everything. A playhead move or a load starts nothing.
-fn may_start(action: &TransportAction, stopped: Option<&Stopped<'_>>) -> bool {
-    match action {
-        TransportAction::Start {
-            cue,
-            audition: true,
-        } => stopped.is_none_or(|s| !s.release && s.touches(*cue)),
-        TransportAction::Start {
-            cue,
-            audition: false,
-        }
-        | TransportAction::Resume { cue }
-        | TransportAction::Preview { cue, .. }
-        // One that waits here starts its cue again.
-        | TransportAction::TriggerReleased { cue } => stopped.is_none_or(|s| s.touches(*cue)),
-        // Which cue it starts is not known before it does.
-        TransportAction::Go { .. } | TransportAction::GoFrom { .. } | TransportAction::ResumeAll => {
-            stopped.is_none_or(|s| !s.release)
-        }
-        // Nor for these; the end of a press on the list is meant for its start, though.
-        TransportAction::StartList { list } | TransportAction::ListTriggerReleased { list } => {
-            stopped.is_none_or(|s| !s.release || s.list == Some(*list))
-        }
-        TransportAction::Batch { actions } => actions.iter().any(|a| may_start(a, stopped)),
-        _ => false,
-    }
-}
-
-/// The cues a stop names.
-struct Stopped<'a> {
-    cues: HashSet<CueId>,
-    /// The list whose press it ends.
-    list: Option<CueListId>,
-    /// It is the end of a press, so it is meant for the start that names its cue or list.
-    release: bool,
-    index: &'a CueIndex,
-}
-
-impl<'a> Stopped<'a> {
-    fn by(stop: &TransportAction, index: &'a CueIndex) -> Self {
-        let (cues, release) = match stop {
-            TransportAction::Batch { actions } => {
-                let cues = actions.iter().filter_map(TransportAction::batch_cue);
-                (cues.collect(), false)
-            }
-            TransportAction::TriggerReleased { cue } => (HashSet::from([*cue]), true),
-            TransportAction::ListTriggerReleased { .. } => (HashSet::new(), true),
-            stop => (stop.batch_cue().into_iter().collect(), false),
-        };
-        let list = match stop {
-            TransportAction::ListTriggerReleased { list } => Some(*list),
-            _ => None,
-        };
-        Self {
-            cues,
-            list,
-            release,
-            index,
-        }
-    }
-
-    /// Whether `cue`, what it is in or what is in it is stopped.
-    fn touches(&self, cue: CueId) -> bool {
-        self.cues.contains(&cue)
-            || self.index.ancestors(cue).any(|at| self.cues.contains(&at))
-            || (self.cues.iter()).any(|stopped| self.index.ancestors(*stopped).any(|at| at == cue))
     }
 }
 
@@ -218,16 +157,21 @@ impl Control {
         }
     }
 
-    /// Carries out the stops that wait, each whole and the guests in turn.
+    /// Carries out the stops that wait, each whole and the guests in turn, the one whose stop has
+    /// waited longest first: what another guest sends without end keeps none waiting.
     pub(super) fn guest_stops(&mut self, wake: &mut Wake<'_>) {
         let mut left = STOPS_PER_WAKE;
         let mut waiting = self.eng.guests.in_turn();
+        waiting.sort_by_cached_key(|&guest| {
+            let stop = (self.eng.guests.seat(guest)).and_then(|s| s.stops.front());
+            Reverse(stop.map_or(0, |s| s.wakes))
+        });
         while !waiting.is_empty() && left > 0 && !wake.over() {
             waiting.retain(|&guest| {
                 if left == 0 || wake.over() {
                     return false;
                 }
-                let Some(cues) = self.next_stop(guest, wake.clock) else {
+                let Some(cues) = self.next_stop(guest, wake) else {
                     return false;
                 };
                 wake.any = true;
@@ -235,10 +179,16 @@ impl Control {
                 true
             });
         }
+        for seat in &mut self.eng.guests.seats {
+            if let Some(stop) = seat.stops.front_mut() {
+                stop.wakes = stop.wakes.saturating_add(1);
+            }
+        }
     }
 
-    /// Carries out a guest's next stop: how many cues it names. `None`: none waits.
-    fn next_stop(&mut self, guest: GuestId, clock: &HostClock) -> Option<usize> {
+    /// Carries out a guest's next stop: how many cues it names. `None`: none waits, or it
+    /// waits for the next wake.
+    fn next_stop(&mut self, guest: GuestId, wake: &mut Wake<'_>) -> Option<usize> {
         let seat = self.eng.guests.seat(guest)?;
         let stop = seat.stops.pop_front()?;
         let doc = seat.doc;
@@ -246,28 +196,95 @@ impl Control {
             return Some(1);
         };
         let cues = stopped_cues(action);
-        seat.shared.cue_stops.fetch_sub(cues, Ordering::AcqRel);
+        let shared = Arc::clone(&seat.shared);
+        let begun = || shared.cue_stops.fetch_sub(cues, Ordering::AcqRel);
         let show = self.docs.iter().find(|d| d.id == doc)?;
         if message_class(&stop.message, show.model.ws()) == GuestClass::Run {
             // Letting go of this cue starts it again: no stop, and in its place.
+            begun();
             self.eng.guests.seat(guest)?.put_in_order(stop);
             return Some(cues);
         }
+        if !self.starts_before(guest, doc, &stop, wake) && stop.wakes < WAKES_FOR_GOS {
+            // Nothing the guest sent after it overtakes it: this wake starts nothing more.
+            self.eng.guests.seat(guest)?.stops.push_front(stop);
+            return None;
+        }
+        begun();
         // The starts sent before it that it may be meant for would come after it.
-        let stopped = Stopped::by(action, show.media.index());
-        let seat = self.eng.guests.seat(guest)?;
-        let effects = std::mem::take(&mut seat.effects);
-        let (off, left): (VecDeque<Waiting>, _) = effects.into_iter().partition(|w| {
-            w.seq < stop.seq
-                && matches!(&w.message, ClientMessage::Transport { action, .. }
-                    if may_start(action, Some(&stopped)))
-        });
-        seat.effects = left;
-        for start in off {
+        for start in self.starts_meant(guest, doc, &stop) {
             self.call_off(guest, &start);
         }
-        self.do_transport(guest, stop, clock);
+        self.do_transport(guest, stop, wake.clock);
         Some(cues)
+    }
+
+    /// Makes the GOs sent before `stop` that no edit holds up, and what is before them, but for
+    /// the starts `stop` is meant for: those are called off. `false`: a GO is left, as this wake
+    /// can start no more.
+    fn starts_before(
+        &mut self,
+        guest: GuestId,
+        doc: DocId,
+        stop: &Waiting,
+        wake: &mut Wake<'_>,
+    ) -> bool {
+        while let Some(first) = self.before_a_go(guest, doc, stop) {
+            if first == Before::Meant {
+                let start = (self.eng.guests.seat(guest)).and_then(|s| s.effects.pop_front());
+                if let Some(start) = start {
+                    self.call_off(guest, &start);
+                }
+            } else if wake.starts == 0 {
+                return false;
+            } else {
+                wake.starts -= 1;
+                wake.any = true;
+                self.ordered_transport(guest, wake.clock);
+            }
+        }
+        true
+    }
+
+    /// What the first waiting action is to `stop`, sent after it. `None`: no GO sent before
+    /// `stop` waits with no edit ahead of it.
+    fn before_a_go(&mut self, guest: GuestId, doc: DocId, stop: &Waiting) -> Option<Before> {
+        let show = self.docs.iter().find(|d| d.id == doc)?;
+        let ClientMessage::Transport { action, .. } = &stop.message else {
+            return None;
+        };
+        let stopped = Stopped::by(action, show.media.index());
+        let seat = self.eng.guests.seat(guest)?;
+        let before: Vec<Before> = (seat.effects.iter())
+            .take_while(|w| w.seq < stop.seq)
+            .map_while(|w| match &w.message {
+                ClientMessage::Transport { action, .. } => Some(before_stop(action, &stopped)),
+                _ => None,
+            })
+            .collect();
+        before.contains(&Before::Unnamed).then_some(())?;
+        before.first().copied()
+    }
+
+    /// Takes away the waiting starts sent before `stop` that it may be meant for.
+    fn starts_meant(&mut self, guest: GuestId, doc: DocId, stop: &Waiting) -> VecDeque<Waiting> {
+        let show = self.docs.iter().find(|d| d.id == doc);
+        let (Some(show), ClientMessage::Transport { action, .. }) = (show, &stop.message) else {
+            return VecDeque::new();
+        };
+        let stopped = Stopped::by(action, show.media.index());
+        let Some(seat) = self.eng.guests.seat(guest) else {
+            return VecDeque::new();
+        };
+        let (off, left) = std::mem::take(&mut seat.effects)
+            .into_iter()
+            .partition(|w| {
+                w.seq < stop.seq
+                    && matches!(&w.message, ClientMessage::Transport { action, .. }
+                    if before_stop(action, &stopped) != Before::Apart)
+            });
+        seat.effects = left;
+        off
     }
 
     /// Answers a start that is not carried out for a stop sent after it.
@@ -439,7 +456,7 @@ impl Control {
         let ClientMessage::Transport { action, .. } = &waiting.message else {
             return;
         };
-        if waiting.seq < called_off && may_start(action, None) {
+        if waiting.seq < called_off && may_start(action) {
             return self.call_off(guest, &waiting);
         }
         if let TransportAction::Batch { actions } = action {
@@ -555,6 +572,7 @@ impl Control {
                         message: sent,
                         sent: sent_at,
                         answered: true,
+                        wakes: 0,
                     };
                     return self.check_files(guest, waiting, (folder, new_files), now);
                 }

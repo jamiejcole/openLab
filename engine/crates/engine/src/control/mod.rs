@@ -34,6 +34,7 @@ mod faults;
 mod fire;
 mod fonts;
 pub mod guests;
+pub mod hosts;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -116,7 +117,8 @@ use checks::PlanChecks;
 use device_events::playable_device;
 use devices::{Device, OutputKey};
 use docs::{DocFile, Docs};
-use inbox::{Outbound, reply};
+use inbox::Outbound;
+pub(crate) use inbox::reply;
 use media::{MediaCatalog, ProbePool};
 use model::DocModel;
 use netout::NetOut;
@@ -338,6 +340,9 @@ pub struct ControlConfig {
     /// Other computers may join shows open here (NET-06). `None`: no show can be shared, and the
     /// collaboration requests answer `unsupported`.
     pub guests: Option<guests::GuestConfig>,
+    /// The network layer joins shows on other computers (its relay). `false`: the requests about
+    /// them answer `unsupported`.
+    pub joins_shows: bool,
 }
 
 impl ControlConfig {
@@ -400,6 +405,7 @@ impl ControlConfig {
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
             guests: None,
+            joins_shows: false,
         }
     }
 }

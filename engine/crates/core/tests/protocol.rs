@@ -1951,6 +1951,36 @@ fn fixtures() -> Vec<(String, Sample)> {
                 reason: RemoteEnd::Forgotten,
             },
         ),
+        (
+            "remote_show_unreachable",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Unreachable,
+            },
+        ),
+        (
+            "remote_show_host_changed",
+            RemoteLink::Ended {
+                reason: RemoteEnd::HostChanged,
+            },
+        ),
+        (
+            "remote_show_other_version",
+            RemoteLink::Ended {
+                reason: RemoteEnd::OtherVersion,
+            },
+        ),
+        (
+            "remote_show_refused",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Refused,
+            },
+        ),
+        (
+            "remote_show_replaced",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Replaced,
+            },
+        ),
     ] {
         add(
             name,
@@ -1993,6 +2023,16 @@ fn fixtures() -> Vec<(String, Sample)> {
                     }],
                 }),
             }),
+        }),
+    );
+    add(
+        "result_outcome_unknown",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Error(ErrorBody::new(
+                ErrorCode::OutcomeUnknown,
+                "the link to the show computer dropped before it answered",
+            )),
         }),
     );
     add(
@@ -4799,7 +4839,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 31;
+const ERROR_CODE_COUNT: usize = 32;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -4833,6 +4873,7 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::JoinLocked => 28,
         ErrorCode::HostChanged => 29,
         ErrorCode::OtherVersion => 30,
+        ErrorCode::OutcomeUnknown => 31,
     }
 }
 
@@ -5372,6 +5413,7 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::JoinLocked,
         ErrorCode::HostChanged,
         ErrorCode::OtherVersion,
+        ErrorCode::OutcomeUnknown,
     ]
 }
 

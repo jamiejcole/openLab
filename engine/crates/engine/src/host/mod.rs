@@ -40,15 +40,17 @@ use openlab_core::protocol::{
 };
 
 use crate::control::devices::{self, CpalDevices, DeviceLayer, SleepClock, StartError, WallClock};
+use crate::control::guests::{GuestConfig, GuestDoor};
 #[cfg(feature = "test-support")]
 use crate::control::virtual_device::{VIRTUAL_DEVICE_ID, VIRTUAL_SEED, VirtualDevice, VirtualMode};
 use crate::control::{
     Backend, Control, ControlConfig, ControlError, EpochClock, Inbox, OUTBOUND_CAPACITY,
-    outbound_channel, reply_channel, runner,
+    ProbeClock, outbound_channel, reply_channel, runner,
 };
 use crate::diag::crash::{self, CrashConfig};
 use crate::diag::run_marker::{self, RunInfo};
 use crate::diag::{LogLimits, LogWriter, ShowLog, StatusConfig};
+use crate::net::collab::{Listener, RelayConfig, shown_computer_name};
 use crate::net::{NetError, OscConfig, Relaunch, RelaunchFn, ServerConfig, Stopping, WsServer};
 use crate::persist::{AppDirs, load_machine_settings_checked};
 use crate::platform::{exit, power, relaunch, signals};
@@ -100,6 +102,14 @@ pub struct Options {
     /// when its connection ends without `goodbye` (the app passes its own). `None`: only log
     /// it (dev and tests).
     pub relaunch_app: Option<String>,
+    /// Other computers may join a show shared here, and this one a show there (NET-06); the name
+    /// is what they call this computer. `None`: neither. With it, too, no port is open until a
+    /// show is shared, and nothing is joined that the app does not ask for.
+    pub collaboration: Option<String>,
+    /// The port others join on, on the loopback alone (`--collaboration-port`; test-support builds
+    /// only): 0 is one the system picks, which the show log says.
+    #[cfg(feature = "test-support")]
+    pub collaboration_port: Option<u16>,
     /// Play on the virtual device instead of the host's (`--virtual-device`; test-support
     /// builds only).
     #[cfg(feature = "test-support")]
@@ -619,14 +629,32 @@ fn run_with(
     let osc = (config.virtual_device.is_none() || options.virtual_osc).then(|| osc_config(&config));
     #[cfg(not(feature = "test-support"))]
     let osc = Some(osc_config(&config));
+    let mut collaboration = (options.collaboration.as_deref().zip(dirs))
+        .map(|(name, dirs)| Collaboration::new(name, dirs));
+    if let Some(collaboration) = &mut collaboration {
+        #[cfg(feature = "test-support")]
+        if let Some(port) = options.collaboration_port {
+            collaboration.guests = collaboration.guests.clone().with_port(port);
+        }
+        config.guests = Some(collaboration.guests.clone());
+        config.joins_shows = true;
+    }
     let net_config = ServerConfig {
         osc,
         relaunch,
+        joins: collaboration.as_ref().map(Collaboration::relay),
         stopping: stopping.clone(),
         ..ServerConfig::default()
     };
     let server = WsServer::start(inbox_tx.clone(), outbound, net_config)?;
     config.osc = server.osc_server();
+    if let Some(collaboration) = &collaboration {
+        #[cfg(feature = "test-support")]
+        let loopback = options.collaboration_port.is_some();
+        #[cfg(not(feature = "test-support"))]
+        let loopback = false;
+        collaboration.serve(&inbox_tx, &server, loopback);
+    }
     let control = Control::empty(
         ctl,
         Backend::Device(Box::new(device)),
@@ -798,6 +826,39 @@ fn open_outcome(path: &str, outcome: &Outcome) -> String {
 /// A line on stderr, for whoever runs the engine by hand.
 fn say(text: &str) {
     let _ = writeln!(std::io::stderr().lock(), "openlab-engine: {text}");
+}
+
+/// Both sides of collaboration, set up and doing nothing yet.
+struct Collaboration {
+    name: String,
+    key_file: PathBuf,
+    guests: GuestConfig,
+}
+
+impl Collaboration {
+    fn new(name: &str, dirs: &AppDirs) -> Self {
+        Self {
+            name: shown_computer_name(name),
+            key_file: dirs.collab_key_path(),
+            guests: GuestConfig::new(ProbeClock::system()),
+        }
+    }
+
+    /// For shows on other computers.
+    fn relay(&self) -> RelayConfig {
+        RelayConfig::new(self.key_file.clone(), self.name.clone())
+    }
+
+    /// Has the control loop's link listen when it says so. `loopback`: for this computer alone.
+    fn serve(&self, inbox: &crossbeam_channel::Sender<Inbox>, server: &WsServer, loopback: bool) {
+        let door = GuestDoor::new(&self.guests, inbox.clone());
+        let (key_file, name) = (self.key_file.clone(), self.name.clone());
+        let mut listener = door.listener_config(key_file, name, server.broadcasts());
+        if loopback {
+            listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
+        }
+        self.guests.set_link(Arc::new(Listener::new(listener)));
+    }
 }
 
 /// OSC listens on port 53000 and plain text on UDP port 53535 for every workspace; a workspace

@@ -1134,6 +1134,32 @@ pub(crate) fn subtree_issues(
     checker.issues
 }
 
+/// Whether [`repair`] would leave `workspace` as it is and find no error in it. What another
+/// computer sends is asked this: no engine's own workspace, loaded or edited, fails it.
+pub fn is_sound(workspace: &Workspace) -> bool {
+    let mut repaired = workspace.clone();
+    no_error(&repair(&mut repaired)) && repaired == *workspace
+}
+
+/// [`is_sound`] of one cue with what is in it, placed in `workspace` at `depth` (a top-level cue
+/// is depth 1), without looking at the other cues.
+pub fn cue_is_sound(workspace: &Workspace, cue: &Cue, depth: usize) -> bool {
+    let mut checker = Checker {
+        limits: workspace.settings.limits(),
+        ..Checker::default()
+    };
+    for patch in &workspace.patches {
+        checker.patch_outputs.insert(patch.id, patch.outputs.len());
+    }
+    let mut repaired = [cue.clone()];
+    checker.cues(&mut repaired, depth);
+    no_error(&checker.issues) && repaired[0] == *cue
+}
+
+fn no_error(issues: &[ValidationIssue]) -> bool {
+    issues.iter().all(|i| i.severity != Severity::Error)
+}
+
 /// Issues `settings` would raise on load, including silent repairs (a command's result must
 /// save and load back unchanged).
 pub(crate) fn settings_problems(settings: &WorkspaceSettings) -> Vec<ValidationIssue> {

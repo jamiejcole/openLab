@@ -14,6 +14,7 @@
 mod files;
 mod link;
 mod seat;
+pub(crate) mod stops;
 mod work;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -45,6 +46,7 @@ use crate::persist::BoundedThreads;
 use files::Checks;
 use link::Book;
 use seat::{Join, Shared, UndoState, seat};
+pub(crate) use seat::{Lane, ShowStop};
 use work::{Waiting, Wake};
 
 /// Computers joined at once, over all shows.
@@ -263,6 +265,7 @@ impl Guests {
                     message: *message,
                     sent,
                     answered,
+                    wakes: 0,
                 };
                 if let Some(seat) = self.seat(guest) {
                     seat.queue_of(&waiting.message).push_back(waiting);

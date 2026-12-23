@@ -566,6 +566,9 @@ pub enum ApplyChangesError {
     NoParent,
     #[error("index past the end")]
     BadIndex,
+    /// No engine sends one: groups never nest deeper than [`crate::MAX_GROUP_DEPTH`].
+    #[error("nested too deep")]
+    TooDeep,
 }
 
 impl Workspace {
@@ -615,6 +618,10 @@ impl Workspace {
                                 .indices
                         }
                     };
+                    let limit = crate::MAX_GROUP_DEPTH.saturating_sub(parents.len());
+                    if crate::tree::height(std::slice::from_ref(&**cue), limit) > limit {
+                        return Err(ApplyChangesError::TooDeep);
+                    }
                     let cues = crate::tree::container_mut(self, list_index, &parents)
                         .ok_or(ApplyChangesError::NoParent)?;
                     let index = usize::try_from(*index).map_err(|_| ApplyChangesError::BadIndex)?;

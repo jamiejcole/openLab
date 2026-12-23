@@ -31,6 +31,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use super::keys::{CodeKey, Identity, PeerKey, Session, Side, stretch};
 use super::wire::{Bye, Frames, FromGuest, FromHost, Hello, Refusal, WireError};
+use super::wires::Wires;
 use crate::net::gated::Gated;
 
 /// Names this link in the TLS handshake, so nothing else that speaks TLS connects by mistake and
@@ -39,6 +40,8 @@ const ALPN: &[u8] = b"openlab-collab/1";
 /// Bytes a side takes from one it has not accepted: the TLS handshake (about 1 KiB with bare
 /// keys) and the hello.
 const PRE_AUTH_BYTES: usize = 16 * 1024;
+/// What the system may hold of what the joining side sends.
+const SEND_BUFFER: usize = 64 * 1024;
 /// RFC 9266, `tls-exporter`.
 const CHANNEL_BINDING: &[u8] = b"EXPORTER-Channel-Binding";
 
@@ -241,6 +244,8 @@ pub enum LinkError {
     Wire(#[from] WireError),
     #[error("the encrypted session could not be used")]
     Tls,
+    #[error("the other side stopped reading")]
+    Stalled,
 }
 
 /// One encrypted connection, in frames.
@@ -249,8 +254,6 @@ pub struct Link {
     frames: Frames,
     /// Lifts the limit on what the other side may send ([`PRE_AUTH_BYTES`]).
     accepted: Arc<AtomicBool>,
-    /// A frame was begun and not finished: nothing more can be said on this link.
-    cut: bool,
 }
 
 impl std::fmt::Debug for Link {
@@ -265,7 +268,6 @@ impl Link {
             stream,
             frames: Frames::default(),
             accepted,
-            cut: false,
         }
     }
 
@@ -328,17 +330,11 @@ impl Link {
         })
     }
 
-    /// Sends one encoded frame. Dropped half way, it leaves the link unusable ([`Link::usable`]).
+    /// Sends one encoded frame. Dropped half way, it leaves the link unusable.
     pub(super) async fn send(&mut self, frame: &[u8]) -> Result<(), LinkError> {
-        self.cut = true;
         self.stream.write_all(frame).await?;
         self.stream.flush().await?;
-        self.cut = false;
         Ok(())
-    }
-
-    pub(super) fn usable(&self) -> bool {
-        !self.cut
     }
 
     /// The next frame's body. Losing the race in a `select!` loses no bytes.
@@ -354,6 +350,11 @@ impl Link {
             }
             self.frames.push(chunk.get(..n).unwrap_or_default());
         }
+    }
+
+    /// The link for both directions at once, once each side has accepted the other.
+    pub(super) fn into_wires(self, stall: Duration) -> Wires {
+        Wires::new(self.stream, self.frames, stall)
     }
 
     /// Ends the link so that what was sent still arrives.
@@ -438,6 +439,8 @@ pub async fn connect(
         let tcp = TcpStream::connect((address, port))
             .await
             .map_err(JoinError::Unreachable)?;
+        // What the system holds, a stop cannot overtake.
+        let _ = socket2::SockRef::from(&tcp).set_send_buffer_size(SEND_BUFFER);
         let link = Link::open(&tls, tcp).await.map_err(tls_failure)?;
         introduce(link, identity.public(), code.as_ref(), me).await
     };
@@ -484,7 +487,7 @@ async fn introduce(
                 version,
             });
         }
-        FromHost::Ping { .. } | FromHost::Bye(_) => {
+        FromHost::Ping { .. } | FromHost::Bye(_) | FromHost::Rights(_) | FromHost::Part { .. } => {
             return Err(LinkError::Wire(WireError::Message).into());
         }
     };
@@ -525,6 +528,8 @@ pub enum Ended {
     Silent,
 }
 
+/// A joined computer that asks for no show, for tests of the link alone.
+#[cfg(any(test, feature = "test-support"))]
 impl Joined {
     /// Answers the show computer's pings until the link ends. `silence`: how long may pass
     /// without one.
@@ -538,9 +543,7 @@ impl Joined {
             let pong = match FromHost::decode(&body) {
                 Ok(FromHost::Ping { seq, .. }) => FromGuest::Pong { seq }.encode(),
                 Ok(FromHost::Bye(why)) => return Ended::Bye(why),
-                Ok(FromHost::Welcome(_) | FromHost::Refused { .. }) => {
-                    return Ended::Lost(WireError::Message.into());
-                }
+                Ok(_) => return Ended::Lost(WireError::Message.into()),
                 Err(e) => return Ended::Lost(e.into()),
             };
             match timeout(silence, self.link.send(&pong)).await {
@@ -551,10 +554,21 @@ impl Joined {
         }
     }
 
+    /// Says a frame whatever the show computer makes of it.
+    pub async fn say(&mut self, frame: &FromGuest) -> Result<(), LinkError> {
+        self.link.send(&frame.encode()).await
+    }
+
+    /// The next frame.
+    pub async fn hear(&mut self) -> Result<FromHost, LinkError> {
+        self.link.frames.accept_parts();
+        Ok(FromHost::decode(&self.link.body().await?)?)
+    }
+
     /// Leaves: the show computer is told, so it does not wait for a computer that is gone.
     pub async fn leave(mut self) {
         let say = async {
-            if self.link.usable() && self.link.send(&FromGuest::Bye.encode()).await.is_ok() {
+            if self.link.send(&FromGuest::Bye.encode()).await.is_ok() {
                 self.link.close().await;
             }
         };
