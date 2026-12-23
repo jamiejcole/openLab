@@ -6,6 +6,7 @@ mod controller;
 mod decode;
 #[cfg(feature = "device")]
 mod device;
+pub mod effects;
 mod fade_shape;
 mod fuzzing;
 mod gain;

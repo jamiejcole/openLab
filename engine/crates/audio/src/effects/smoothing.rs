@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Values that move without clicks. A parameter glides in steps of [`TICK_FRAMES`]; what an effect
+//! computes from it (a gain, a coefficient) moves in a straight line, frame by frame, between the
+//! steps. Both follow the voice's own frame count, never the block size.
+
+/// Frames between two parameter updates, counted from the start of the voice.
+pub const TICK_FRAMES: usize = 64;
+
+/// One channel's frames of a tick, or the first of them.
+pub(super) type Channel = [f32; TICK_FRAMES];
+
+/// How long a parameter takes to reach a new value.
+const GLIDE_SECONDS: f64 = 0.02;
+
+/// [`GLIDE_SECONDS`] in ticks at `rate`.
+pub(super) fn glide_ticks(rate: f64) -> u32 {
+    (GLIDE_SECONDS * rate / TICK_FRAMES as f64).ceil().max(1.0) as u32
+}
+
+/// Below this (-400 dB) a sample is silence: far under anything audible, far over the subnormal
+/// numbers some processors handle slowly.
+const TINY: f32 = 1e-20;
+
+/// `x`, or 0 when it is under [`TINY`]. Compared as an integer, so a subnormal `x` costs nothing.
+#[inline]
+pub(super) fn flush(x: f32) -> f32 {
+    if x.to_bits() & 0x7fff_ffff < TINY.to_bits() {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// [`flush`] for the filters' wider state.
+#[inline]
+pub(super) fn flush_wide(x: f64) -> f64 {
+    if x.abs() < f64::from(TINY) { 0.0 } else { x }
+}
+
+/// One parameter on its way to its target, one step per tick. Frequencies glide by ratio.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Glide {
+    target: f32,
+    value: f64,
+    /// The value on the scale it glides on, and its step.
+    at: f64,
+    step: f64,
+    left: u32,
+    by_ratio: bool,
+}
+
+impl Glide {
+    /// `by_ratio` needs values above 0.
+    pub(super) fn new(value: f32, by_ratio: bool) -> Self {
+        let mut g = Glide {
+            target: value,
+            by_ratio,
+            ..Glide::default()
+        };
+        g.snap();
+        g
+    }
+
+    fn scaled(&self, v: f64) -> f64 {
+        if self.by_ratio { v.ln() } else { v }
+    }
+
+    pub(super) fn aim(&mut self, target: f32, ticks: u32) {
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        self.left = ticks.max(1);
+        self.step = (self.scaled(f64::from(target)) - self.at) / f64::from(self.left);
+    }
+
+    /// Goes to the target at once.
+    pub(super) fn snap(&mut self) {
+        self.left = 0;
+        self.value = f64::from(self.target);
+        self.at = self.scaled(self.value);
+    }
+
+    /// One step; whether the value moved.
+    pub(super) fn tick(&mut self) -> bool {
+        match self.left {
+            0 => return false,
+            1 => self.snap(),
+            _ => {
+                self.left -= 1;
+                self.at += self.step;
+                self.value = if self.by_ratio {
+                    self.at.exp()
+                } else {
+                    self.at
+                };
+            }
+        }
+        true
+    }
+
+    pub(super) fn value(&self) -> f64 {
+        self.value
+    }
+
+    pub(super) fn target(&self) -> f64 {
+        f64::from(self.target)
+    }
+}
+
+/// `N` values each moving in a straight line over one tick. [`Lines::aim`] is called on ticks only,
+/// and once more after the last move, which leaves the values exactly on their targets.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lines<const N: usize> {
+    pub(super) now: [f64; N],
+    inc: [f64; N],
+    end: [f64; N],
+    moving: bool,
+}
+
+impl<const N: usize> Lines<N> {
+    pub(super) fn new(v: [f64; N]) -> Self {
+        Lines {
+            now: v,
+            inc: [0.0; N],
+            end: v,
+            moving: false,
+        }
+    }
+
+    pub(super) fn aim(&mut self, end: [f64; N]) {
+        self.now = self.end;
+        self.end = end;
+        for ((inc, now), end) in self.inc.iter_mut().zip(self.now).zip(end) {
+            *inc = (end - now) / TICK_FRAMES as f64;
+        }
+        self.moving = self.now != end;
+    }
+
+    /// The values of the next frame.
+    #[inline]
+    pub(super) fn next(&mut self) -> [f64; N] {
+        if self.moving {
+            for (now, inc) in self.now.iter_mut().zip(self.inc) {
+                *now += inc;
+            }
+        }
+        self.now
+    }
+
+    pub(super) fn moving(&self) -> bool {
+        self.moving
+    }
+
+    /// Whether the values are `v` and stay so.
+    pub(super) fn rests_at(&self, v: [f64; N]) -> bool {
+        !self.moving && self.now == v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glide_ends_exactly_on_its_target() {
+        let mut g = Glide::new(100.0, true);
+        g.aim(3_000.3, 15);
+        let mut last = g.value();
+        for _ in 0..15 {
+            assert!(g.tick());
+            assert!(g.value() > last);
+            last = g.value();
+        }
+        assert_eq!(g.value(), f64::from(3_000.3f32));
+        assert!(!g.tick());
+    }
+
+    #[test]
+    fn values_too_small_to_hear_become_silence() {
+        for x in [1e-21f32, -1e-30, 1e-40, -0.0] {
+            assert_eq!(flush(x), 0.0);
+            assert_eq!(flush_wide(f64::from(x)), 0.0);
+        }
+        assert_eq!(flush(-1e-10), -1e-10);
+    }
+}

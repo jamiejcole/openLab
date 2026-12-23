@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Effects in a row on one voice's channels: bypass, faults, and when the tail is over.
+
+use super::delay::Delay;
+use super::dynamics::Dynamics;
+use super::eq::Eq;
+use super::filled;
+use super::params::{EffectKind, EffectSpec, Params};
+use super::reverb::Reverb;
+use super::smoothing::{Channel, TICK_FRAMES, glide_ticks};
+use crate::mixer::{MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS};
+
+pub const MAX_EFFECTS: usize = 8;
+
+/// The widest voice there is.
+pub const MAX_CHANNELS: usize = MAX_VOICE_CHANNELS;
+
+/// No sample leaves a chain further from 0 than this (+24 dB).
+pub const OUTPUT_LIMIT: f32 = 16.0;
+
+/// A tail counts as over this long after the input's end, however loud it still is.
+pub const MAX_TAIL_SECONDS: u32 = 60;
+
+/// How long an effect takes to come in or go out.
+const SWITCH_SECONDS: f64 = 0.005;
+
+/// -90 dB: what counts as quiet.
+const QUIET: f32 = 3.162_277_6e-5;
+
+/// The least time a tail is quiet before it is over: one period of the lowest frequency an effect
+/// rings at (20 Hz), so a wave crossing 0 is not taken for the end.
+const QUIET_SECONDS: f64 = 0.05;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// 0, or above [`MAX_SAMPLE_RATE`](crate::MAX_SAMPLE_RATE).
+    SampleRate,
+    /// 0, or above [`MAX_CHANNELS`].
+    Channels,
+    /// More than [`MAX_EFFECTS`].
+    TooManyEffects,
+    OutOfMemory,
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BuildError::SampleRate => "unusable sample rate",
+            BuildError::Channels => "unusable channel count",
+            BuildError::TooManyEffects => "too many effects",
+            BuildError::OutOfMemory => "out of memory",
+        })
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+// Boxing the larger ones would allocate in a way that aborts when there is no memory.
+#[allow(clippy::large_enum_variant)]
+enum Effect {
+    Eq(Eq),
+    Compressor(Dynamics),
+    Delay(Delay),
+    Reverb(Reverb),
+}
+
+impl Effect {
+    fn new(kind: EffectKind, rate: f64, channels: usize, p: &Params) -> Result<Self, BuildError> {
+        Ok(match kind {
+            EffectKind::Eq => Effect::Eq(Eq::new(rate, channels, p)?),
+            EffectKind::Compressor => Effect::Compressor(Dynamics::new(rate, p)),
+            EffectKind::Delay => Effect::Delay(Delay::new(rate, channels, p)?),
+            EffectKind::Reverb => Effect::Reverb(Reverb::new(rate, channels, p)?),
+        })
+    }
+
+    /// Moves to the parameters' present values over the tick that starts now.
+    fn aim(&mut self, p: &Params) {
+        match self {
+            Effect::Eq(e) => e.aim(p),
+            Effect::Compressor(e) => e.aim(p),
+            Effect::Delay(e) => e.aim(p),
+            Effect::Reverb(e) => e.aim(p),
+        }
+    }
+
+    /// Moves to the parameters' present values at once.
+    fn jump(&mut self, p: &Params) {
+        // The second call starts where the first one leads to.
+        self.aim(p);
+        self.aim(p);
+        match self {
+            Effect::Eq(_) | Effect::Compressor(_) => {}
+            Effect::Delay(e) => e.snap(),
+            Effect::Reverb(e) => e.snap(),
+        }
+    }
+
+    /// Forgets all sound; the settings stay. Costs the same however long the delay lines are.
+    fn clear(&mut self) {
+        match self {
+            Effect::Eq(e) => e.clear(),
+            Effect::Compressor(e) => e.clear(),
+            Effect::Delay(e) => e.clear(),
+            Effect::Reverb(e) => e.clear(),
+        }
+    }
+
+    fn tick(&mut self) {
+        match self {
+            Effect::Eq(e) => e.tick(),
+            Effect::Reverb(e) => e.tick(),
+            Effect::Compressor(_) | Effect::Delay(_) => {}
+        }
+    }
+
+    /// The longest it can be silent and still hold sound, in frames.
+    fn longest_delay(&self) -> usize {
+        match self {
+            Effect::Eq(_) | Effect::Compressor(_) => 0,
+            Effect::Delay(e) => e.longest(),
+            Effect::Reverb(e) => e.longest(),
+        }
+    }
+
+    fn process(&mut self, block: &mut [Channel], frames: usize) {
+        match self {
+            Effect::Eq(e) => e.process(block, frames),
+            Effect::Compressor(e) => e.process(block, frames),
+            Effect::Delay(e) => e.process(block, frames),
+            Effect::Reverb(e) => e.process(block, frames),
+        }
+    }
+}
+
+struct Slot {
+    params: Params,
+    /// Whether the parameters moved on the last tick: the effect is then told once more.
+    moved: bool,
+    on: bool,
+    /// Frames into the crossfade: 0 is the input alone, [`Chain::switch_frames`] the effect alone.
+    faded: u32,
+    effect: Effect,
+}
+
+/// Up to [`MAX_EFFECTS`] effects, each fed by the one before. Everything but [`Chain::new`] is for the
+/// audio thread: no allocation, no locks, a bounded cost.
+///
+/// What comes out depends only on the input and on the frames the calls fall between, never on how
+/// the input is cut into blocks.
+pub struct Chain {
+    slots: Vec<Slot>,
+    channels: usize,
+    rate: f64,
+    glide_ticks: u32,
+    switch_frames: u32,
+    /// Frames into the current tick.
+    phase: usize,
+    /// One tick of each channel, and the same before an effect.
+    block: Vec<Channel>,
+    before: Vec<Channel>,
+    faults: u64,
+    ended: bool,
+    /// Frames since the input ended, and quiet ones in a row up to now.
+    since_end: u64,
+    quiet: u64,
+}
+
+impl Chain {
+    /// Allocates everything the chain will ever use; call it off the audio thread.
+    pub fn new(rate: u32, channels: usize, effects: &[EffectSpec]) -> Result<Self, BuildError> {
+        if rate == 0 || rate > MAX_SAMPLE_RATE {
+            return Err(BuildError::SampleRate);
+        }
+        if channels == 0 || channels > MAX_CHANNELS {
+            return Err(BuildError::Channels);
+        }
+        if effects.len() > MAX_EFFECTS {
+            return Err(BuildError::TooManyEffects);
+        }
+        let rate = f64::from(rate);
+        let switch_frames = (SWITCH_SECONDS * rate).round().max(1.0) as u32;
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(effects.len())
+            .map_err(|_| BuildError::OutOfMemory)?;
+        for spec in effects {
+            let params = Params::new(spec);
+            slots.push(Slot {
+                effect: Effect::new(spec.kind, rate, channels, &params)?,
+                params,
+                moved: false,
+                on: spec.on,
+                faded: if spec.on { switch_frames } else { 0 },
+            });
+        }
+        Ok(Chain {
+            slots,
+            channels,
+            rate,
+            glide_ticks: glide_ticks(rate),
+            switch_frames,
+            phase: 0,
+            block: filled(channels, [0.0; TICK_FRAMES])?,
+            before: filled(channels, [0.0; TICK_FRAMES])?,
+            faults: 0,
+            ended: false,
+            since_end: 0,
+            quiet: 0,
+        })
+    }
+
+    /// Moves a parameter (its number is its place in [`EffectKind::params`]) to `value`, held to its
+    /// range, over 20 ms from the next tick. False when there is no such effect or parameter.
+    pub fn set(&mut self, effect: usize, param: usize, value: f32) -> bool {
+        let Some(slot) = self.slots.get_mut(effect) else {
+            return false;
+        };
+        slot.params.aim(param, value, self.glide_ticks)
+    }
+
+    /// Fades an effect in or out over 5 ms. One that was all the way out comes in empty, on the values
+    /// last set. False when there is no such effect.
+    pub fn set_on(&mut self, effect: usize, on: bool) -> bool {
+        let Some(slot) = self.slots.get_mut(effect) else {
+            return false;
+        };
+        if on && slot.faded == 0 {
+            slot.restart();
+        }
+        slot.on = on;
+        true
+    }
+
+    /// The input is over: what [`Chain::process`] is given from now on is silence.
+    pub fn end_input(&mut self) {
+        if !self.ended {
+            self.ended = true;
+            self.since_end = 0;
+            self.quiet = 0;
+        }
+    }
+
+    /// Whether the tail is over: the input has ended, and since then the output has stayed under
+    /// -90 dB for longer than the effects can hold sound back, or [`MAX_TAIL_SECONDS`] have passed
+    /// (a tail that still sounds then is the caller's to fade).
+    pub fn is_quiet(&self) -> bool {
+        if !self.ended {
+            return false;
+        }
+        let playing = self.slots.iter().filter(|s| s.on || s.faded > 0);
+        // One after another, so their delays add up.
+        let (count, held) = playing.fold((0, 0), |(n, held), s| {
+            (n + 1, held + s.effect.longest_delay() as u64)
+        });
+        let least = if count == 0 {
+            0
+        } else {
+            (QUIET_SECONDS * self.rate).ceil() as u64
+        };
+        self.quiet > held.max(least)
+            || self.since_end as f64 >= f64::from(MAX_TAIL_SECONDS) * self.rate
+    }
+
+    /// Back to the start of a voice: no sound held, every parameter on its last set value, the input
+    /// not ended. The fault count stays.
+    pub fn reset(&mut self) {
+        for slot in &mut self.slots {
+            slot.restart();
+            slot.faded = if slot.on { self.switch_frames } else { 0 };
+        }
+        self.phase = 0;
+        self.ended = false;
+        self.since_end = 0;
+        self.quiet = 0;
+    }
+
+    /// Samples found not to be finite numbers since the chain was built. One in the input is replaced
+    /// by silence before any effect sees it; one from an effect resets that effect, and its input is
+    /// heard instead until the tick or the block ends.
+    pub fn faults(&self) -> u64 {
+        self.faults
+    }
+
+    /// Processes `frames` frames in place. Channel `c` is at `planar[c * stride..][..frames]`. Channels
+    /// or frames missing from `planar` are left out.
+    pub fn process(&mut self, planar: &mut [f32], stride: usize, frames: usize) {
+        let frames = frames.min(stride);
+        let mut done = 0;
+        while done < frames {
+            if self.phase == 0 {
+                self.slots.iter_mut().for_each(Slot::tick);
+            }
+            let n = (TICK_FRAMES - self.phase).min(frames - done);
+            self.block.fill([0.0; TICK_FRAMES]);
+            for (to, from) in self.block.iter_mut().zip(planar.chunks(stride)) {
+                for (to, x) in to.iter_mut().zip(from.iter().skip(done)).take(n) {
+                    *to = *x;
+                }
+            }
+            self.run(n);
+            for (from, to) in self.block.iter().zip(planar.chunks_mut(stride)) {
+                for (x, to) in from.iter().zip(to.iter_mut().skip(done)).take(n) {
+                    *to = *x;
+                }
+            }
+            self.phase = (self.phase + n) % TICK_FRAMES;
+            done += n;
+        }
+    }
+
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// `n` frames of [`Chain::block`], all within one tick.
+    fn run(&mut self, n: usize) {
+        self.faults = self.faults.saturating_add(hold(&mut self.block));
+        for slot in &mut self.slots {
+            if !slot.on && slot.faded == 0 {
+                continue;
+            }
+            self.before.copy_from_slice(&self.block);
+            slot.effect.process(&mut self.block, n);
+            let bad = hold(&mut self.block);
+            if bad > 0 {
+                self.faults = self.faults.saturating_add(bad);
+                slot.effect.clear();
+                self.block.copy_from_slice(&self.before);
+            }
+            slot.crossfade(&mut self.block, &self.before, n, self.switch_frames);
+        }
+        if self.ended {
+            self.since_end = self.since_end.saturating_add(n as u64);
+            let last_loud = self
+                .block
+                .iter()
+                .filter_map(|c| c.iter().take(n).rposition(|x| x.abs() >= QUIET))
+                .max();
+            self.quiet = match last_loud {
+                Some(at) => (n - 1 - at) as u64,
+                None => self.quiet.saturating_add(n as u64),
+            };
+        }
+    }
+}
+
+impl Slot {
+    fn tick(&mut self) {
+        if !self.on && self.faded == 0 {
+            return;
+        }
+        let moved = self.params.tick();
+        if moved || self.moved {
+            self.effect.aim(&self.params);
+        }
+        self.moved = moved;
+        self.effect.tick();
+    }
+
+    /// Empty, on the values last set.
+    fn restart(&mut self) {
+        self.params.snap();
+        self.moved = false;
+        self.effect.jump(&self.params);
+        self.effect.clear();
+    }
+
+    /// Mixes the effect's input back in while the effect comes in or goes out.
+    fn crossfade(&mut self, block: &mut [Channel], before: &[Channel], n: usize, length: u32) {
+        let goal = if self.on { length } else { 0 };
+        if self.faded == goal {
+            return;
+        }
+        let start = self.faded;
+        for (wet, dry) in block.iter_mut().zip(before) {
+            self.faded = start;
+            for (wet, dry) in wet.iter_mut().zip(dry).take(n) {
+                self.faded = if self.on {
+                    (self.faded + 1).min(length)
+                } else {
+                    self.faded.saturating_sub(1)
+                };
+                *wet = match self.faded {
+                    0 => *dry,
+                    at if at == length => *wet,
+                    at => dry + (*wet - dry) * (at as f32 / length as f32),
+                };
+            }
+        }
+    }
+}
+
+/// Holds every sample to ±[`OUTPUT_LIMIT`]; one that is not finite becomes silence and is counted.
+fn hold(block: &mut [Channel]) -> u64 {
+    let mut bad = 0;
+    for x in block.iter_mut().flatten() {
+        let ok = x.is_finite();
+        bad += u32::from(!ok);
+        *x = if ok {
+            x.clamp(-OUTPUT_LIMIT, OUTPUT_LIMIT)
+        } else {
+            0.0
+        };
+    }
+    u64::from(bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No setting makes an effect lose control, so the fault is planted in the filter's state.
+    #[test]
+    fn an_effect_that_goes_wrong_is_reset_and_the_sound_goes_on() {
+        let mut eq = EffectSpec::new(EffectKind::Eq);
+        let on = EffectKind::Eq.param("high_pass.on").unwrap();
+        assert!(eq.set(on, 1.0));
+        let mut chain = Chain::new(48_000, 1, &[eq]).unwrap();
+        let mut healthy = Chain::new(48_000, 1, &[eq]).unwrap();
+        if let Effect::Eq(e) = &mut chain.slots[0].effect {
+            e.poison();
+        }
+        let mut heard = [0.25f32; TICK_FRAMES];
+        chain.process(&mut heard, TICK_FRAMES, TICK_FRAMES);
+        assert_eq!(chain.faults(), TICK_FRAMES as u64);
+        assert_eq!(heard, [0.25; TICK_FRAMES], "its input is heard instead");
+        // From there it is as good as new.
+        let (mut a, mut b) = ([0.5f32; TICK_FRAMES], [0.5f32; TICK_FRAMES]);
+        chain.process(&mut a, TICK_FRAMES, TICK_FRAMES);
+        healthy.process(&mut b, TICK_FRAMES, TICK_FRAMES);
+        assert_eq!(a, b);
+        assert_eq!(chain.faults(), TICK_FRAMES as u64);
+    }
+}
