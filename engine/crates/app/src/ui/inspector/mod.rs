@@ -218,7 +218,8 @@ struct Draft {
     /// Typed into a type's template (the settings' Cue Templates), not a cue on the list.
     template: Option<Template>,
     /// Esc ends the typing and sends what was typed (a Text cue's words, which on the Mac are
-    /// each an edit as they are typed); else it drops it.
+    /// each an edit as they are typed, and the notes beside GO, which its Esc keeps); else it
+    /// drops it.
     kept: bool,
 }
 
@@ -359,7 +360,7 @@ impl State {
         self.tab == Tab::Triggers
     }
 
-    /// Esc: what was typed is thrown away, but for a Text cue's words.
+    /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
     pub fn cancel_typing(&mut self) {
         self.draft.take_if(|d| !d.kept);
         self.list_draft = None;
@@ -826,7 +827,7 @@ fn typed_in(
             commit: Box::new(commit),
             pass,
             template: view.win.inspector.template.clone(),
-            kept: name == strings::TEXT_FIELD,
+            kept: name == strings::TEXT_FIELD || name == crate::ui::masthead::NOTES_FIELD,
         });
         if let Some(old) = old {
             send(view, old);

@@ -6426,3 +6426,20 @@ fn at_the_least_window_a_wide_cart_shows_its_next_row_and_basics_whole() {
         );
     }
 }
+
+/// Esc in the notes beside GO panics and keeps what was typed there, as the macOS app's does.
+#[test]
+fn escape_in_the_notes_beside_go_keeps_them_and_panics() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.settle();
+    s.click("Notes of the cue standing by");
+    s.type_text("lights first");
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.settle();
+    assert_eq!(s.store().cue(cue_id(2)).unwrap().notes, "lights first");
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Idle);
+}
