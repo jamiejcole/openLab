@@ -18,7 +18,7 @@ private final class StatusPanel: NSPanel {
 /// act, as with the settings window, and a click on the workspace gives them back. Esc panics and
 /// leaves it open.
 @MainActor
-final class StatusWindowController: NSWindowController {
+final class StatusWindowController: NSWindowController, NSTabViewDelegate {
     enum Page: String, CaseIterable {
         case warnings, logs, info
 
@@ -71,6 +71,7 @@ final class StatusWindowController: NSWindowController {
         info.view = buildInfo()
         tabs.addTabViewItem(info)
         tabs.setAX(AX.statusTabs)
+        tabs.delegate = self
         panel.contentView = tabs
         panel.center()
         logs.isOpen = { [weak self] in self?.window?.isVisible == true }
@@ -102,10 +103,17 @@ final class StatusWindowController: NSWindowController {
         if let window { bringUp(window) }
         return Task {
             switch page {
-            case .logs: await logs.refresh()
+            case .logs:
+                await logs.refresh()
+                logs.showNewest()
             case .warnings, .info: break
             }
         }
+    }
+
+    /// The log page opens on its newest record.
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        if page == .logs { logs.showNewest() }
     }
 
     /// Titles the window for its workspace.
