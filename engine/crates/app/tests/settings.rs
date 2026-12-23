@@ -2602,6 +2602,7 @@ fn an_imported_patch_whose_device_is_missing_plays_on_nothing() {
     s.click(words::QLAB_CREATE);
     s.until("the notes", |s| s.shows(words::QLAB_NOTES_DONE));
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let patch = first_patch(&mut s);
     assert_eq!(
