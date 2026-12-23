@@ -27,11 +27,17 @@
     {"shot": "fade-scrolled"},
     {"resize": [1200, 800]},
     {"select": "2"},
+    {"focus": "inspector-window"},
+    {"resize": [1100, 400]},
+    {"focus": "workspace"},
     {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"focus": "inspector-window"},
     {"shot": "show-mode"},
     {"click": "effect-row-2"},
     {"shot": "show-mode-another-read"},
+    {"focus": "workspace"},
     {"select": "6"},
+    {"focus": "inspector-window"},
     {"shot": "show-mode-fade"}
   ]
 }
