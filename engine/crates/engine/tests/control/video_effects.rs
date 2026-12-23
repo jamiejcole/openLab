@@ -1108,6 +1108,28 @@ fn a_build_that_keeps_crashing_is_given_up_in_a_show_without_effects() {
     assert_eq!(rig.told(), vec![], "it misses nothing");
 }
 
+/// A picture fading out as its stage host crashes is given to the next with its stop: it is shown
+/// there until that fade ends, and a crash meanwhile counts.
+#[test]
+fn a_picture_that_fades_out_across_a_crash_is_shown_until_its_fade_ends() {
+    let seen = look(BlendMode::Add, json!([invert(1, true)]));
+    let mut rig = Rig::new(vec![text_cue(1, seen)], true);
+    rig.command(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::PanicDuration { value: 10.0 },
+    });
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    rig.say("");
+    rig.s.transport(TransportAction::Panic);
+    rig.s.run(BLOCK);
+    rig.crash();
+    assert!(asked(&mut rig));
+    rig.say("");
+    rig.clock.advance(&mut rig.s, 1);
+    rig.crash();
+    assert!(!asked(&mut rig), "the second crash with effects shown");
+}
+
 impl Rig {
     /// The pictures played on the stage host that is up, bottom first as it lays those of one
     /// layer: by the sample each first plays on, then as its plays come. Each named by its text's

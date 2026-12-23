@@ -613,6 +613,8 @@ impl Running {
                 self.goes(*picture, now + left);
             }
             ToStage::Unload { picture } => self.goes(*picture, now),
+            // One that must arrive, before a play and what a new stage host is sent again.
+            ToStage::Clock { sample, rate } => self.told = Some((*sample, *rate)),
             _ => {}
         }
         self.shown_since_answer |= self.shows_effects(now);
