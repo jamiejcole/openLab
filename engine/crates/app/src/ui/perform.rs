@@ -1318,7 +1318,10 @@ impl App {
             Kind::SelectCue { .. } | Kind::MovePlayhead => {
                 let text = question.text.trim();
                 if let Some(key) = doc {
-                    let found = self.doc(key).and_then(|d| cues::find(&d.store, text));
+                    let found = self.with(key, |doc, window| {
+                        let shown = doc.store.list(window.list)?;
+                        cues::numbered(&shown.cues, text).map(|c| c.id)
+                    });
                     match found {
                         _ if text.is_empty() => self.say(key, strings::PROMPT_EMPTY),
                         None => self.say(key, strings::no_cue_numbered(text)),

@@ -7804,3 +7804,53 @@ fn choosing_a_warning_or_clicking_an_active_cue_leaves_the_playhead() {
     assert_eq!(s.window().selection.one(), Some(broken));
     assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
 }
+
+/// Move Playhead to Cue and Select Cue take a cue's number in the shown list: never part of a
+/// name, nor another list's cue.
+#[test]
+fn a_cue_asked_for_by_number_is_never_found_by_its_name_or_in_another_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0]);
+    let named = openlab_core::CueProperty::Name {
+        value: "Track 12 storm".into(),
+    };
+    s.edit(Command::SetCueProperty {
+        id: cue_id(2),
+        property: named,
+    });
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    s.edit(Command::AddCueList {
+        id: other,
+        name: "Other".into(),
+        index: 1,
+    });
+    let mut there = common::cue(9, CueKind::Wait { duration: 1.0 });
+    there.number = Some("40".into());
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 0,
+        },
+        cue: there,
+        auto_number: false,
+    });
+    select_row(&mut s, cue_id(1));
+    let list = s.window().list;
+    let both = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    for (keys, answer) in [(both, strings::PROMPT_MOVE), (CTRL, strings::PROMPT_SELECT)] {
+        for number in ["12", "40"] {
+            s.key(keys, Key::J);
+            s.type_text(number);
+            s.click(answer);
+            s.settle();
+            assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"), "{number}");
+            assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "{number}");
+            assert_eq!(s.window().list, list, "{number}");
+            assert!(s.shows(&strings::no_cue_numbered(number)));
+        }
+    }
+}
