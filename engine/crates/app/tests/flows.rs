@@ -7251,9 +7251,8 @@ fn a_level_typed_is_taken_before_a_fader_or_a_crosspoint_is_dragged() {
         fader.center(),
         fader.center() + eframe::egui::vec2(0.0, 30.0),
     );
-    s.settle();
     let dragged = level(&s, None);
-    assert!(![0.0, -20.0].contains(&dragged), "{dragged}");
+    assert!(dragged < -20.0, "{dragged}");
     space_is_go(&mut s);
     choose(&mut s, 0);
     assert_eq!(level(&s, None), dragged);
@@ -7281,6 +7280,45 @@ fn a_level_typed_is_taken_before_a_fader_or_a_crosspoint_is_dragged() {
     assert_eq!(level(&s, None), -12.0);
     assert_ne!(level(&s, Some(0)), -9.0);
     assert!(!typing(&s));
+}
+
+/// The levels go to the engine whole: the fader's hold the crosspoint typed before the drag,
+/// though the engine has answered neither.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn levels_typed_then_a_fader_dragged_before_a_slow_engine_answers_are_both_kept() {
+    let mut s = with_effects(&["a"], 60.0);
+    tab(&mut s, "Levels");
+    let paused = s.pause_engine();
+    for (name, text) in [
+        (strings::level_route(1, 1).as_str(), "-9"),
+        ("Main level", "-20"),
+    ] {
+        let at = s.h.get_by_role_and_label(Role::SpinButton, name).rect();
+        s.double_click_at(at.center());
+        assert!(typing(&s), "{name}");
+        s.type_text(text);
+    }
+    let fader =
+        s.h.get_by_role_and_label(Role::Slider, &strings::fader("Main level"))
+            .rect();
+    main_button(&mut s, fader.center(), true);
+    for down in [10.0, 20.0, 30.0] {
+        move_to(&mut s, fader.center() + eframe::egui::vec2(0.0, down));
+    }
+    main_button(
+        &mut s,
+        fader.center() + eframe::egui::vec2(0.0, 30.0),
+        false,
+    );
+    drop(paused);
+    s.settle();
+    let cue = s.store().cue(cue_at(&s, 0)).unwrap();
+    let levels = cue.kind.levels().unwrap();
+    assert!(levels.master_db < -20.0, "{}", levels.master_db);
+    let mut cross = levels.crosspoints.iter();
+    let cross = cross.find(|c| c.input == 0 && c.output == 0).unwrap();
+    assert_eq!(cross.db, -9.0);
 }
 
 #[test]

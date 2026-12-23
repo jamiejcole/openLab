@@ -896,7 +896,9 @@ pub fn change(
     join: Option<String>,
     edit: impl Fn(&mut CueKind),
 ) {
-    let commands = chosen.iter().filter_map(|cue| cues::change(cue, &edit));
+    let commands = chosen
+        .iter()
+        .filter_map(|cue| cues::change(&view.win.sent.cue(view.out, cue), &edit));
     if let Some(command) = cues::all(commands.collect()) {
         view.out.push(Do::Edit(command, join));
     }
