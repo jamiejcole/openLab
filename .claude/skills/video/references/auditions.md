@@ -6,7 +6,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - What the show's stage host is sent, and what the house hears, is the same with auditions in windows beside it as without: `an_audition_in_a_window_leaves_the_shows_pictures_and_sound_as_they_are`.
 - The auditions' stage host stopping ends its auditions and nothing else, and none is sent to the next one.
 - A missing stage or stage host never puts an audition on the show's outputs.
-- An audition never uses up the restarts of the show's stage host, and a file that crashed a stage host twice is opened by neither side ("Crashes", below).
+- An audition never uses up the restarts of the show's stage host, and a file found to have crashed a stage host twice is opened by neither side ("Crashes", below).
 - Only the window protects the show's picture. By default (`unchanged`), and on a stage, an audition is drawn by the show's stage host: a file that crashes it takes every stage down until it is up again (about 150 ms), as any cue's would. Never write that auditions cannot touch the show's pictures.
 
 ## One code, a table for each place
@@ -34,7 +34,8 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 
 ## Crashes
 - Counted by file (`pictures/suspects.rs`, one `Suspects` for the show, its pictures opened ahead and the auditions on both stage hosts), by the show's rule: a crash with it opening or playing, not one put down to effects nor a kill; two within `SUSPECT_WINDOW_S`.
-- The only one at its second crash is barred: refused at its load for the show and auditions alike until a minute after its last crash, or once another file is at its path (`may_open`; notice `video_unplayable`, and `audition_failed` for an audition). With several at their second crash the show tries them one at a time; an audition is refused any of them.
+- Whose crash it is, one rule for both stage hosts (`suspect_auditions`): with an audition's decoder running it is the auditioned files', never held against the show's pictures. It counts for auditions always, for the show only if no picture of the show, nor one opening ahead, had a decoder running on that stage host; so a good movie auditioned beside a bad one of the show is refused to auditions for a while and still plays in the show, and the bad one breaks by its own crashes.
+- The only one at its second crash that counts for the show is barred: refused at its load for the show and auditions alike until a minute after its last crash, or once another file is at its path (`may_open`; notice `video_unplayable`, and `audition_failed` for an audition). With several at their second crash the show tries them one at a time; an audition is refused any of them.
 - A stop of the show's stage host while an audition there may be why is not counted among its starts (`StageHost::set_guests`, raised before the picture is sent, lowered each tick by `guests_on_show_host`).
 
 ## Windows

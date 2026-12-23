@@ -3,6 +3,11 @@
 //! The files and texts that were open when a stage host crashed: one count for each, whoever
 //! opened it (a cue of the show, one standing by, an audition on either stage host), so a file
 //! that brings a stage host down does it as often in all as it may from one cue.
+//!
+//! One rule for whose crash it is, on either stage host (`Engine::suspect_auditions`): with an
+//! audition's decoder running it is the auditioned files'. It counts for auditions always, and for
+//! the show only if no decoder of the show's ran there too: a cue of the show is never kept from
+//! playing by a crash that a picture of the show may have caused.
 
 use std::sync::Arc;
 
@@ -21,11 +26,33 @@ pub(super) fn same_opens(a: &Opens, b: &Opens) -> bool {
     a.0 == b.0 && same_file(a.1.as_ref(), b.1.as_ref())
 }
 
-struct Suspect {
-    opens: Opens,
+/// Crashes counted together.
+#[derive(Clone, Copy, Default)]
+struct Tally {
     crashes: u32,
     since: SampleTime,
     last: SampleTime,
+}
+
+impl Tally {
+    /// One more, `now`; `true` if it is the first (the ones before are too long ago).
+    fn add(&mut self, now: SampleTime, window: SampleTime) -> bool {
+        let first = self.crashes == 0 || now.saturating_sub(self.since) >= window;
+        if first {
+            (self.crashes, self.since) = (0, now);
+        }
+        self.crashes = self.crashes.saturating_add(1);
+        self.last = now;
+        first
+    }
+}
+
+struct Suspect {
+    opens: Opens,
+    /// Every crash with it open.
+    all: Tally,
+    /// Those that count for the show.
+    show: Tally,
     /// A cue or an audition played it at one of them; else it was only opened ahead.
     played: bool,
     /// It was found to be why: no cue plays it until the window since the last is over.
@@ -50,10 +77,12 @@ impl Suspects {
     }
 
     /// Counts a crash against each of `opens`, `played` or opening ahead (one counted longer ago
-    /// than the window starts again): those at their second or a later one, each once.
+    /// than the window starts again), for auditions, and `for_show` too: those at their second or
+    /// a later one for the show, each once.
     pub(super) fn count(
         &mut self,
         opens: impl IntoIterator<Item = (Opens, bool)>,
+        for_show: bool,
         now: SampleTime,
         rate: std::num::NonZeroU32,
     ) -> Vec<Opens> {
@@ -67,46 +96,55 @@ impl Suspects {
         }
         let mut repeat = Vec::new();
         for (opens, played) in now_open {
-            if let Some(s) = self.find_mut(&opens) {
-                if now.saturating_sub(s.since) >= window {
-                    (s.crashes, s.since, s.played, s.barred) = (0, now, false, false);
+            let Some(s) = self.entry(&opens) else {
+                continue;
+            };
+            if s.all.add(now, window) {
+                s.played = false;
+            }
+            s.played |= played;
+            if for_show {
+                if s.show.add(now, window) {
+                    s.barred = false;
                 }
-                s.crashes = s.crashes.saturating_add(1);
-                s.last = now;
-                s.played |= played;
-                if s.crashes >= 2 {
+                if s.show.crashes >= 2 {
                     repeat.push(opens);
                 }
-                continue;
             }
+        }
+        repeat
+    }
+
+    /// The count of `opens`, begun if there is none.
+    fn entry(&mut self, opens: &Opens) -> Option<&mut Suspect> {
+        if self.find(opens).is_none() {
             if self.0.len() >= MAX_SUSPECTS
                 && let Some(oldest) =
-                    (0..self.0.len()).min_by_key(|i| self.0.get(*i).map(|s| s.last))
+                    (0..self.0.len()).min_by_key(|i| self.0.get(*i).map(|s| s.all.last))
             {
                 self.0.swap_remove(oldest);
             }
             self.0.push(Suspect {
-                opens,
-                crashes: 1,
-                since: now,
-                last: now,
-                played,
+                opens: opens.clone(),
+                all: Tally::default(),
+                show: Tally::default(),
+                played: false,
                 barred: false,
             });
         }
-        repeat
+        self.find_mut(opens)
     }
 
     /// `opens` is why a stage host crashed `now`.
     pub(super) fn bar(&mut self, opens: &Opens, now: SampleTime) {
         if let Some(s) = self.find_mut(opens) {
-            (s.barred, s.last) = (true, now);
+            (s.barred, s.all.last, s.show.last) = (true, now, now);
         }
     }
 
-    /// When the crashes counted against `opens` began.
+    /// When the crashes counted against `opens` for the show began.
     pub(super) fn since(&self, opens: &Opens) -> Option<SampleTime> {
-        self.find(opens).map(|s| s.since)
+        self.find(opens).map(|s| s.show.since)
     }
 
     /// It opened ahead without a crash: counted no more, unless one came as it played.
@@ -130,9 +168,9 @@ impl Suspects {
         now: SampleTime,
         rate: std::num::NonZeroU32,
     ) -> bool {
+        let recent = |t: &Tally| now.saturating_sub(t.last) < Self::window(rate);
         self.find(opens).is_some_and(|s| {
-            (s.barred || (audition && s.crashes >= 2))
-                && now.saturating_sub(s.last) < Self::window(rate)
+            (s.barred && recent(&s.show)) || (audition && s.all.crashes >= 2 && recent(&s.all))
         })
     }
 }

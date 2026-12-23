@@ -583,9 +583,10 @@ impl Pictures {
         }
     }
 
-    /// Whether a decoder of one of these may bring their stage host down.
+    /// Whether a decoder of one of these, or of one opening ahead, may bring their stage host down.
     pub(super) fn may_crash(&self) -> bool {
-        self.let_go || self.live.values().any(decoding)
+        let runs = |l: &Live| decoding(l) && !l.held_back;
+        self.let_go || self.primes.opening() || self.live.values().any(runs)
     }
 
     /// See [`Engine::picture_progress`].
@@ -1089,7 +1090,7 @@ impl Engine {
             }
         }
         open.extend(ahead.into_iter().map(|o| (o, false)));
-        let repeat = self.stages.suspects.count(open, now, self.rate);
+        let repeat = self.stages.suspects.count(open, true, now, self.rate);
         let of = |o: &Opens| -> Vec<u64> {
             (self.pictures.live.iter())
                 .filter(|(_, l)| decoding(l) && !l.held_back && same_opens(&l.opens(), o))
@@ -1130,12 +1131,14 @@ impl Engine {
         self.pictures.primes.keep_from(opens.0.clone());
     }
 
-    /// A stage host crashed with these pictures of auditions open: counted against their files as
-    /// those of the show are, one at its second crash barred if it is the only one that may be why.
-    pub(super) fn suspect_auditions(&mut self, open: Vec<Opens>, let_go: bool) {
+    /// A stage host crashed with these pictures of auditions open: the one place that says whose
+    /// crash that is (the rule at the top of `suspects.rs`). With no decoder of the show's there
+    /// (`shared`) it counts against their files as against those of the show, one at its second
+    /// barred if it is the only one that may be why; else they are kept from auditions alone.
+    pub(super) fn suspect_auditions(&mut self, open: Vec<Opens>, let_go: bool, shared: bool) {
         let now = self.now();
         let open = open.into_iter().map(|o| (o, true));
-        let repeat = self.stages.suspects.count(open, now, self.rate);
+        let repeat = (self.stages.suspects).count(open, !shared, now, self.rate);
         if let ([culprit], false) = (repeat.as_slice(), let_go) {
             self.bar(culprit);
         }

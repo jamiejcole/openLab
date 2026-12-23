@@ -405,13 +405,15 @@ impl Engine {
 
     /// The stage host the auditions of `place` are drawn on stopped: they end, and none is sent to
     /// the next one. Whether one of them may have been why: then it is not held against the
-    /// pictures of the show, and if it `crashed`, it is against the files of theirs.
+    /// pictures of the show, and if it `crashed`, it is against the files of theirs
+    /// (`suspect_auditions`). To be called before the show's own are told of the stop.
     pub(super) fn lose_audition_pictures(&mut self, place: Place, crashed: bool) -> bool {
         let lost = self.turned(place).pictures.lose_all();
         self.aside.ended.extend(lost.runs);
         let suspect = lost.let_go || !lost.open.is_empty();
         if crashed {
-            self.suspect_auditions(lost.open, lost.let_go);
+            let shared = place == Place::Outputs && self.pictures.may_crash();
+            self.suspect_auditions(lost.open, lost.let_go, shared);
         }
         if place == Place::Outputs {
             self.guests_on_show_host();

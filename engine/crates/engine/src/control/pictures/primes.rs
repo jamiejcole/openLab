@@ -91,7 +91,7 @@ impl Primes {
     }
 
     /// Whether a prime's open is under way (the next waits for it).
-    fn opening(&self) -> bool {
+    pub(super) fn opening(&self) -> bool {
         self.by_id.values().any(Primed::opening)
     }
 }

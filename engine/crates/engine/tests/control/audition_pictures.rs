@@ -372,6 +372,39 @@ impl Rig {
         assert!(self.s.wait_for(next));
     }
 
+    /// Runs until nothing is opening ahead for the show, or left to.
+    fn quiet(&mut self) {
+        loop {
+            assert!(self.s.wait_for(|c| {
+                let (asked, open) = c.pictures_primed();
+                c.stage_host_pid().is_some() && asked == open
+            }));
+            let before = self.s.control().picture_opens_ahead();
+            self.s.run(2 * BLOCK);
+            let (asked, open) = self.s.control().pictures_primed();
+            if asked == open && self.s.control().picture_opens_ahead() == before {
+                return;
+            }
+        }
+    }
+
+    /// The show's stage host crashes twice as cue `tried` is auditioned beside cue 1.
+    fn crash_twice_beside(&mut self, tried: u128) {
+        for _ in 0..2 {
+            self.quiet();
+            self.audition(tried);
+            self.s.run(2 * BLOCK);
+            assert!(self.auditioning(tried));
+            assert_eq!(self.state(1), CueState::Running);
+            self.lose_show();
+            self.s.run(2 * BLOCK);
+        }
+        self.quiet();
+        self.audition(tried);
+        self.s.run(2 * BLOCK);
+        assert!(!self.auditioning(tried), "auditioned a third time");
+    }
+
     fn notices(&mut self) -> Vec<String> {
         notices(&self.s.take_outbound())
     }
@@ -1084,6 +1117,7 @@ fn a_file_that_crashed_twice_auditioned_is_opened_no_more() {
         let window = video == AuditionVideo::Window;
         start(&mut rig.s, 1);
         for _ in 0..2 {
+            rig.quiet();
             rig.audition(2);
             rig.s.run(2 * BLOCK);
             assert!(rig.auditioning(2));
@@ -1132,6 +1166,7 @@ fn a_file_has_one_count_in_the_show_and_auditioned() {
         let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
         start(&mut rig.s, 1);
         for _ in 0..auditioned {
+            rig.quiet();
             rig.audition(3);
             rig.s.run(2 * BLOCK);
             rig.lose_show();
@@ -1337,4 +1372,75 @@ fn an_auditioned_movie_replaced_as_it_opens_is_opened_again() {
     let (_, at) = rig.trial.plays()[0];
     let phones = first_nonzero(&rig.s.channel(PHONES)).unwrap() as u64;
     assert!(phones.abs_diff(at) < 40, "{phones} {at}");
+}
+
+/// Movie `n`, long enough to play on through a test's crashes.
+fn long_film(n: u128) -> Cue {
+    let mut cue = plain_film(n);
+    if let CueKind::Video { timing, .. } = &mut cue.kind {
+        timing.last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    cue
+}
+
+/// A movie of the show crashes its stage host twice while a good one is auditioned there: the good
+/// one is not auditioned again for now, and plays in the show. The bad one breaks at its second
+/// crash with no audition beside it.
+#[test]
+fn a_movie_auditioned_beside_a_bad_one_of_the_show_still_plays_in_the_show() {
+    let mut rig = Rig::new(vec![long_film(1), long_film(2)], AuditionVideo::Unchanged);
+    start(&mut rig.s, 1);
+    rig.crash_twice_beside(2);
+    for _ in 0..2 {
+        assert_eq!(rig.state(1), CueState::Running);
+        rig.lose_show();
+        rig.s.run(2 * BLOCK);
+    }
+    assert_eq!(rig.state(1), CueState::Broken);
+    rig.notices();
+    let before = rig.show.plays().len();
+    start(&mut rig.s, 2);
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.state(2), CueState::Running, "{:?}", rig.notices());
+    assert_eq!(rig.show.plays().len(), before + 1);
+}
+
+/// The reverse: the auditioned movie is the bad one. The show's plays on, is held back at no crash
+/// and may be started again.
+#[test]
+fn a_movie_of_the_show_beside_a_bad_audition_is_not_barred() {
+    let mut rig = Rig::new(vec![long_film(1), long_film(2)], AuditionVideo::Unchanged);
+    start(&mut rig.s, 1);
+    rig.crash_twice_beside(2);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.s.control().picture_trials(), 0);
+    let (cue, fade_out) = (id(1), None);
+    rig.act(TransportAction::Stop { cue, fade_out });
+    rig.s.run(2 * BLOCK);
+    start(&mut rig.s, 1);
+    rig.s.run(2 * BLOCK);
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// Both are bad: each breaks in the show at the second crash of its own there, the auditioned one
+/// not before it has crashed the stage host alone.
+#[test]
+fn two_bad_movies_auditioned_and_in_the_show_each_break_by_their_own_crashes() {
+    let mut rig = Rig::new(vec![long_film(1), long_film(2)], AuditionVideo::Unchanged);
+    start(&mut rig.s, 1);
+    rig.crash_twice_beside(2);
+    for n in [1, 2] {
+        if n == 2 {
+            start(&mut rig.s, 2);
+            rig.s.run(2 * BLOCK);
+        }
+        for _ in 0..2 {
+            assert_eq!(rig.state(n), CueState::Running, "{n}");
+            rig.lose_show();
+            rig.s.run(2 * BLOCK);
+        }
+        assert_eq!(rig.state(n), CueState::Broken, "{n}");
+    }
+    assert_eq!(rig.show.pids().len(), 7);
 }
