@@ -330,6 +330,9 @@ extension CueListViewController: NSMenuDelegate {
         return find(roots)
     }
 
+    /// The cue the playhead of the list shown stands by on.
+    var playheadCue: ModelID? { listID.flatMap { store.playheads[$0] } }
+
     /// The engine's `set_playhead` for the current list: the one place the menus, the row menu and
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {

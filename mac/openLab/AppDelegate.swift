@@ -374,6 +374,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// A workspace window is in front and not in Show Mode: the cue-editing items work.
     @MainActor private var canEditFront: Bool { appController.frontController.map { !$0.isShowMode } ?? false }
 
+    /// A list in a window of its own is key: the main window's bars (Find, Load to Time) act on the main
+    /// window's list, which is not the one the operator is in.
+    @MainActor private var listWindowIsKey: Bool {
+        appController.frontController?.isListWindow(appController.keyWindow()) ?? false
+    }
+
     /// The front workspace's list has at least one cue selected: the items that act on the selection.
     @MainActor private var hasSelection: Bool {
         appController.frontController.map { !$0.keyList.selectedIDs().isEmpty } ?? false
@@ -474,7 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return front.isVisible(.inspector) && !appController.isTextEditing()
         case #selector(loadToTime(_:))?:
             // Cycles the bar; off in Show Mode with Find and the toolbar (QLab manual p. 96).
-            return canEditFront
+            return canEditFront && !listWindowIsKey
         case #selector(jumpToTargets(_:))?:
             // Not while a text field is edited: the jump would take its focus.
             return (appController.frontController?.canJumpToTargets ?? false) && !appController.isTextEditing()
@@ -494,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return canEditFront && kind != nil
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
-            return canEditFront  // off in Show Mode, as in QLab
+            return canEditFront && !listWindowIsKey  // off in Show Mode, as in QLab
         case #selector(newCue(_:))?: return canEditFront
         case #selector(renumberCues(_:))?, #selector(moveCuesUp(_:))?, #selector(moveCuesDown(_:))?:
             return canEditFront && hasSelection

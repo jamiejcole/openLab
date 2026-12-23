@@ -54,7 +54,7 @@ extension WorkspaceWindowController {
     }
 
     /// The cue GO would start: the shown list's playhead cue.
-    var standingByCue: ModelID? { cueList.listID.flatMap { store.playheads[$0] } }
+    var standingByCue: ModelID? { cueList.playheadCue }
 
     /// The bar takes the place of the cue-type row (and of Find's bar, which shares it).
     func openLoadBar() {

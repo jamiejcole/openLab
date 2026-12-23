@@ -677,10 +677,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Asks for the first number, the increment and an optional prefix and suffix, then renumbers the
-    /// selected cues (ED-08).
+    /// selected cues of the list the keys are in (ED-08), in a sheet on that list's window.
     func promptRenumber() {
-        let cues = cueList.selectedIDs()
-        guard !isShowMode, let window, !cues.isEmpty else { return NSSound.beep() }
+        let (list, editor) = (keyList, keyEditor)
+        let cues = list.selectedIDs()
+        guard !isShowMode, let window = list.view.window, !cues.isEmpty else { return NSSound.beep() }
         let settings = store.model?.settings
         let start = NSTextField(string: "1")
         let step = NSTextField(string: Self.plain(settings?["auto_number_increment"]?.doubleValue ?? 1))
@@ -707,7 +708,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 return self.showNotice(loc("edit.error.renumberValues"))
             }
             Task {
-                await self.editor.renumberSelection(
+                await editor.renumberSelection(
                     of: cues, start: a, increment: b, prefix: prefix.stringValue, suffix: suffix.stringValue)
             }
         }
@@ -715,33 +716,40 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// View > Select Cue... / Move Playhead to Cue...: asks for a cue number and then selects that
     /// cue as a click would (the playhead follows), or only moves the playhead. A button fills in the
-    /// playhead's cue.
+    /// playhead's cue. It is for the list the keys are in as the command is chosen, in a sheet on its
+    /// window: moved in another list, the playhead would leave the next GO here on the wrong cue.
     func promptCue(movePlayhead: Bool) {
-        guard let window else { return }
+        let list = keyList
+        guard let window = list.view.window else { return }
         let sheet = CuePromptSheet(
             titleKey: movePlayhead ? "menu.view.movePlayheadToCue" : "menu.view.selectCue",
-            hasPlayhead: !movePlayhead, playheadAvailable: standingByCue != nil)
+            hasPlayhead: !movePlayhead, playheadAvailable: list.playheadCue != nil)
         cuePrompt = sheet
         sheet.window.appearance = window.appearance
-        sheet.onDone = { [weak self] number, usePlayhead in
+        sheet.onDone = { [weak self, weak list] number, usePlayhead in
             guard let self else { return }
             cuePrompt = nil
+            guard let list else { return }
             if usePlayhead {
-                if let head = standingByCue { cueList.selectAsUser([head]) }
+                if let head = list.playheadCue { list.selectAsUser([head]) }
                 return
             }
-            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead) else { return }
+            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead, in: list) else {
+                return
+            }
             // A footer notice in Edit Mode too: a modal alert here would swallow Space while it is up.
             quietNotice(problem, error: false)
         }
         if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
     }
 
-    /// The dialog's answer for Select Cue / Move Playhead to Cue. Nil: done; else the notice to show.
-    func applyCueNumber(_ text: String, movePlayhead: Bool) -> String? {
+    /// The dialog's answer for Select Cue / Move Playhead to Cue in `list` (this window's when nil). Nil:
+    /// done; else the notice to show.
+    func applyCueNumber(_ text: String, movePlayhead: Bool, in list: CueListViewController? = nil) -> String? {
+        let list = list ?? cueList
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return loc("cue.prompt.empty") }
-        guard let id = cueList.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
-        if movePlayhead { cueList.setPlayhead(id) } else { cueList.selectAsUser([id]) }
+        guard let id = list.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
+        if movePlayhead { list.setPlayhead(id) } else { list.selectAsUser([id]) }
         return nil
     }
 
@@ -885,26 +893,27 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         setVisible(.sidebar, true)
     }
 
-    /// The selected cues' targets that exist in the workspace.
+    /// The targets, that exist in the workspace, of the cues selected in the list the keys are in.
     private var existingTargets: [ModelID] {
-        cueList.selectedTargets.filter { target in
+        keyList.selectedTargets.filter { target in
             store.model?.cueLists.contains { Self.contains(target, in: $0.cues) } == true
         }
     }
 
     var canJumpToTargets: Bool { !existingTargets.isEmpty }
 
-    /// Tools > Jump to Targets of Selected Cues. The targets become the selection as a click would
-    /// make it, so the inspector and the playhead follow; Show Mode allows it (it fires and edits
-    /// nothing).
+    /// Tools > Jump to Targets of Selected Cues, in the window of the list the keys are in. The targets
+    /// become the selection as a click would make it, so the inspector and the playhead follow; Show Mode
+    /// allows it (it fires and edits nothing).
     /// Targets spread over several lists: the first one's list is shown, the others there are kept.
     func jumpToTargets() {
         let targets = existingTargets
+        let shown = keyList
         guard let first = targets.first,
             let list = store.model?.cueLists.first(where: { Self.contains(first, in: $0.cues) })
         else { return }
-        if cueList.listID != list.id { cueList.showList(list.id) }
-        cueList.selectAsUser(targets.filter { cueList.node($0) != nil })
+        if shown.listID != list.id { shown.showList(list.id) }
+        shown.selectAsUser(targets.filter { shown.node($0) != nil })
     }
 
     private func syncSidebarList() {
