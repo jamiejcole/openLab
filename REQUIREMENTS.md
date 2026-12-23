@@ -216,6 +216,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 - [ ] **NET-03** Web-based remote (phone/tablet browser) served by openLab: GO, Stop, playhead, active cues, notes. No app install required.
 - [ ] **NET-04** `low` Bitfocus Companion module.
 - [x] **NET-05** `v0.0.1` Status feedback over OSC (playhead changes, cue starts/stops) for external displays.
+- [ ] **NET-06** Collaboration as in QLab 5: other computers, Macs and Windows PCs, join a show open on the show computer, by its address and a one-time code. The show plays on the show computer alone. Off until switched on there; each computer has View, Edit and Control rights, and in Show Mode every other computer only watches.
 
 ---
 
