@@ -93,6 +93,11 @@ impl CueEngine {
         all.into_iter()
     }
 
+    /// Those of [`Self::previewing`] that only fade out in a panic: they can be previewed afresh.
+    pub fn previews_fading(&self) -> impl Iterator<Item = CueId> + '_ {
+        self.previewing().filter(|cue| !self.is_previewing(*cue))
+    }
+
     pub(super) fn own_previews(&self) -> BTreeSet<CueId> {
         (self.previews.keys())
             .chain(self.group_previews.keys())
@@ -302,10 +307,12 @@ impl CueEngine {
             },
             None => self.previews.keys().copied().collect(),
         };
-        if let Some(cue) = cue {
-            let fading = self.panicked_groups.get(&cue).cloned().unwrap_or_default();
-            self.cut_panicked_previews(|p| p.cue == cue || fading.contains(&p.cue), cx);
-        }
+        let fading = cue.and_then(|c| self.panicked_groups.get(&c).cloned());
+        let fading = fading.unwrap_or_default();
+        self.cut_panicked_previews(
+            |p| cue.is_none_or(|c| p.cue == c || fading.contains(&p.cue)),
+            cx,
+        );
         let frames = seconds_to_samples(PREVIEW_STOP_FADE_SECONDS, self.config.sample_rate());
         // What previews that ended by themselves still sound goes the same way.
         let end = (!hard && frames > 0).then(|| cx.now.saturating_add(frames));
@@ -581,6 +588,9 @@ impl CueEngine {
         }
         // What is left of the groups' previews fades out with them.
         self.panicked_groups = std::mem::take(&mut self.group_previews);
+        for cue in self.shown_previews() {
+            cx.out.push(Action::PreviewFading { cue, at: now });
+        }
     }
 
     /// Feedback: the voice of a preview ended by itself. Returns whether `run` was a preview's.

@@ -799,6 +799,27 @@ fn a_panicked_preview_is_forgotten_after_the_fade_or_its_end() {
     assert_eq!(preview_stops(&out), vec![(id(1), fresh, 2500, None)]);
 }
 
+/// Stopping every preview cuts those a panic is fading out too, a group's with them.
+#[test]
+fn stopping_all_previews_cuts_those_a_panic_is_fading_out() {
+    let mut rig = Rig::panicking(vec![cue(10, group(vec![sound(1)])), sound(2)]);
+    rig.preview(0, 10);
+    let panic = rig.at(100, Input::Panic);
+    let fading = |n| Action::PreviewFading {
+        cue: id(n),
+        at: 100,
+    };
+    assert!(panic.contains(&fading(1)) && panic.contains(&fading(10)));
+    rig.preview(200, 2);
+    let cut = rig.at(300, Input::StopPreview { cue: None });
+    let stops: Vec<_> = preview_stops(&cut)
+        .iter()
+        .map(|s| (s.0, s.3.is_some()))
+        .collect();
+    assert_eq!(stops, vec![(id(1), false), (id(2), true)], "cut, and faded");
+    assert_eq!(rig.engine.previewing().count(), 0);
+}
+
 /// The device lost during the fade takes the sound, and the mark with it.
 #[test]
 fn a_panicked_previews_mark_goes_with_its_device() {

@@ -1680,6 +1680,7 @@ impl Doc {
                 .collect(),
             active_list: self.active_list,
             previewing: self.model.engine().previewing().collect(),
+            previews_fading: self.model.engine().previews_fading().collect(),
             played: self.model.engine().played().collect(),
             playlist_next: self
                 .model

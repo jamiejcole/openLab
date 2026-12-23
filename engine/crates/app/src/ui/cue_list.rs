@@ -2007,7 +2007,14 @@ mod tests {
             );
         }
         // The same cue in the show, previewed as an audition.
-        told(&mut store, RuntimeChange::Preview { cue, active: true });
+        told(
+            &mut store,
+            RuntimeChange::Preview {
+                cue,
+                active: true,
+                fading: false,
+            },
+        );
         let running = Mark::Still(Icon::Running, look.green);
         for (now, mark) in [
             (WireCueState::Running, running),

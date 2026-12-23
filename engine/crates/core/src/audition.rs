@@ -184,12 +184,14 @@ impl AuditionRow {
         }
     }
 
-    /// The row leaves its cues on their own output: what is auditioned of them goes out in the
-    /// show.
+    /// What is auditioned of the row's cues goes out in the show: they keep their own output, or
+    /// their pictures come on a stage of the show.
     pub fn in_show(self) -> bool {
         match self {
             Self::Audio { value } | Self::Timecode { value } => value == AuditionOutput::Unchanged,
-            Self::Video { value } => value == AuditionVideo::Unchanged,
+            Self::Video { value } => {
+                matches!(value, AuditionVideo::Unchanged | AuditionVideo::Stage(_))
+            }
             Self::Midi { value } => value == AuditionOutput::Unchanged,
             Self::Network { value } => value == AuditionOutput::Unchanged,
             Self::PatchCues { value } => value == AuditionPatchCues::Unchanged,

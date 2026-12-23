@@ -20,7 +20,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - Nothing is opened ahead for auditions, and none takes a picture opened ahead for the show.
 
 ## The auditions' stage host
-- Same program and settings as the show's (`ControlConfig::stage_host`; `audition_host` in tests), started by the first audition in a window; starts wait until it is up, with the sounds of their sequence.
+- Same program and settings as the show's (`ControlConfig::stage_host`; `audition_host` in tests), started by the first audition in a window or by `set_audition_windows`; starts wait until it is up, with the sounds of their sequence.
 - Its stages are copies (`sync_audition_stages`, each doc's part from its own workspace) with no regions, no black and no routes, so no display is ever covered; the window is the stage's `monitor`.
 - It ends `UNUSED_LIMIT` (5 minutes) after the last picture with no window open, with the last doc that used it, and with the engine. Events carry the number of the supervisor that sent them, so a late one of a host already ended is dropped.
 - Its `StageHost` supervisor is its own: restarts, pauses, effects off and log budget. Off stays off over a new one (`StageHostConfig::effects`). While it is paused, or with no video output (none configured, or its `hello` says so: `Link::no_video`), an audition in a window is refused (`AuditionLimit::Window`; `may_open` for one that waited for its probe); those that started one with no video end with a notice and their windows close.

@@ -100,6 +100,8 @@ pub struct Store {
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
     pub previewing: HashSet<CueId>,
+    /// Those of `previewing` a panic is fading out: still heard, and can be previewed afresh.
+    pub previews_fading: HashSet<CueId>,
     /// The cues running or previewing on the audition outputs; their state comes as any cue's.
     pub auditioning: HashSet<CueId>,
     pub played: HashSet<CueId>,
@@ -207,6 +209,7 @@ impl Store {
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
             previewing: HashSet::new(),
+            previews_fading: HashSet::new(),
             auditioning: HashSet::new(),
             played: HashSet::new(),
             playlist_next: HashMap::new(),
@@ -265,6 +268,7 @@ impl Store {
             .filter_map(|p| Some((p.list, p.cue?)))
             .collect();
         store.previewing = snapshot.previewing.into_iter().collect();
+        store.previews_fading = snapshot.previews_fading.into_iter().collect();
         store.auditioning = snapshot.auditioning.into_iter().collect();
         store.played = snapshot.played.into_iter().collect();
         store.playlist_next = snapshot
@@ -423,6 +427,12 @@ impl Store {
         let run = self.state(cue);
         self.tailing.contains(&cue)
             && matches!(run.state, WireCueState::Idle | WireCueState::Loaded)
+    }
+
+    /// The cue is being previewed: a press does not preview it again. One a panic is fading out can
+    /// be.
+    pub fn is_previewing(&self, cue: CueId) -> bool {
+        self.previewing.contains(&cue) && !self.previews_fading.contains(&cue)
     }
 
     /// Whether any cue's effects sound on after it.
@@ -584,6 +594,7 @@ impl Store {
         self.states.retain(|_, run| !is_active(run.state));
         self.started.clear();
         self.previewing.clear();
+        self.previews_fading.clear();
         self.auditioning.clear();
         self.progress.clear();
         self.gauges.clear();
@@ -732,7 +743,12 @@ impl Store {
                     self.playheads.remove(&list);
                 }
             },
-            RuntimeChange::Preview { cue, active } => {
+            RuntimeChange::Preview {
+                cue,
+                active,
+                fading,
+            } => {
+                set(&mut self.previews_fading, cue, active && fading);
                 set(&mut self.previewing, cue, active);
                 if !active && !is_running(self.state(cue).state) {
                     self.progress.remove(&cue);

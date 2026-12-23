@@ -54,7 +54,8 @@ enum RuntimeChange: Sendable, Decodable {
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     case playhead(list: ModelID, cue: ModelID?)
-    case preview(cue: ModelID, active: Bool)
+    /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
+    case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
     /// its second colour.
     case played(cue: ModelID, played: Bool)
@@ -92,7 +93,8 @@ enum RuntimeChange: Sendable, Decodable {
                 cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
         case "preview":
             self = .preview(
-                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
+                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
+                fading: try c.decodeIfPresent(Bool.self, forKey: "fading") ?? false)
         case "played":
             self = .played(
                 cue: try c.decode(ModelID.self, forKey: "cue"), played: try c.decode(Bool.self, forKey: "played"))
@@ -249,6 +251,8 @@ struct Snapshot: Sendable, Decodable {
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
     var previewing: [ModelID]
+    /// Those of `previewing` a panic is fading out (absent: none).
+    var previewsFading: [ModelID]?
     /// Cues started since they were last reset (absent: none).
     var played: [ModelID]?
     /// Each Playlist group's next child (absent: none).
@@ -261,6 +265,7 @@ struct Snapshot: Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case revision, document, workspace, problems, playheads, previewing, played, warnings, auditioning
         case runtimeSeq = "runtime_seq"
+        case previewsFading = "previews_fading"
         case cueStates = "cue_states"
         case groupWarnings = "group_warnings"
         case playlistNext = "playlist_next"

@@ -924,6 +924,30 @@ fn a_panic_keeps_an_audition_previews_mark_until_its_sound_has_ended() {
     assert_eq!(heard(&mut s), (0.0, 0.0));
 }
 
+/// A preview pressed again while a panic is fading it out plays afresh past the panic's end, and the
+/// inspector's button offers to preview, not to stop.
+#[test]
+fn a_preview_pressed_again_during_a_panics_fade_plays() {
+    let mut s = show();
+    in_headphones(&mut s);
+    click(&mut s, RADIO);
+    s.click("Timing & Loops");
+    s.key(ALT, Key::V);
+    in_time(&mut s, "the preview", |s| auditions(s, RADIO));
+    assert!(s.shows(strings::STOP_PREVIEW));
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.settle();
+    assert!(auditions(&s, RADIO), "still heard");
+    assert!(!s.shows(strings::STOP_PREVIEW));
+    s.key(ALT, Key::V);
+    s.settle();
+    assert!(s.shows(strings::STOP_PREVIEW));
+    s.advance(2.0);
+    only_in_headphones(&mut s, "past the panic's end");
+    assert!(auditions(&s, RADIO));
+}
+
 /// The footer, a list window's too, and Warnings say which kinds go out in the show, with the kinds
 /// whole in the least window, and name an audition patch whose device is not there.
 #[test]
@@ -937,10 +961,7 @@ fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_
     };
     assert_eq!(said(&s), "Still going out in the show: audio.");
     in_headphones(&mut s);
-    assert_eq!(
-        said(&s),
-        "Nothing auditioned goes to the cues' own outputs."
-    );
+    assert_eq!(said(&s), "Audio goes to \u{201c}Headphones\u{201d}.");
     choose(&mut s, words::AUDITION_MIDI, words::AUDITION_OWN_PATCH);
     let network = words::AUDITION_NETWORK;
     choose(&mut s, network, words::AUDITION_OWN_DESTINATION);
@@ -948,7 +969,24 @@ fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_
         "MIDI, network",
         Some("Headphones")
     )));
-    assert_eq!(said(&s), "Still going out in the show: MIDI, network.");
+    let heads = "audio goes to \u{201c}Headphones\u{201d}";
+    let desk = "Still going out in the show: MIDI, network";
+    assert_eq!(said(&s), format!("{desk}; {heads}."));
+    // A stage of the show is where the audience sees it, chosen or the cue's own.
+    let own = openlab_core::Stage::new(openlab_core::StageId(uuid(1)), "Front", 640, 360);
+    s.edit(Command::AddStage {
+        index: 0,
+        stage: own,
+    });
+    let row = openlab_core::AuditionRow::Video {
+        value: AuditionVideo::Stage(openlab_core::StageId(uuid(1))),
+    };
+    let setting = WorkspaceSetting::Audition { row };
+    s.edit(Command::SetWorkspaceSetting { setting });
+    let kinds = "video, MIDI, network";
+    assert!(s.shows(&strings::footer_audition_in_show(kinds, Some("Headphones"))));
+    let all = format!("Still going out in the show: {kinds}; {heads}.");
+    assert_eq!(said(&s), all);
 
     // Everything in the show, in the least window.
     choose(&mut s, words::AUDITION_AUDIO, words::AUDITION_OWN_PATCH);

@@ -62,6 +62,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// the last move came before the `runtime` messages up to its `seq` (they travel separately).
     private var settleAt: [ModelID: UInt64] = [:]
     @Published private(set) var previewing: Set<ModelID> = []
+    /// Those of `previewing` a panic is fading out: still heard, and can be previewed afresh.
+    private(set) var previewsFading: Set<ModelID> = []
     /// The cues running or previewing on the audition outputs (PB-09). Their state comes as any cue's.
     @Published private(set) var auditioning: Set<ModelID> = []
     /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
@@ -243,6 +245,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         rateGauges = next
     }
 
+    /// The cue is being previewed: a press does not preview it again. One a panic is fading out can be.
+    func isPreviewing(_ id: ModelID) -> Bool { previewing.contains(id) && !previewsFading.contains(id) }
+
     /// A dropped connection leaves nothing known to be previewing (the next snapshot says what is).
     private func clearPreviewing() {
         let ticking = Set(previews.keys)
@@ -251,6 +256,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard !previewing.isEmpty else { return }
         let old = previewing
         previewing = []
+        previewsFading = []
         // An audition's preview goes with it; an auditioned run keeps its state, and its mark, as a run does.
         auditioning = auditioning.filter { !old.contains($0) || cueStates[$0]?.state.isActive == true }
         changes.send(.runtime(cues: old, playheads: []))
@@ -268,6 +274,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         let waiting = Set(waits.keys)
         cueStates = cueStates.filter { !$0.value.state.isActive }
         previewing = []
+        previewsFading = []
         auditioning = []
         progress = [:]
         previews = [:]
@@ -776,6 +783,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         answeredSeq = [:]
         settleAt = [:]
         previewing = Set(s.previewing)
+        previewsFading = Set(s.previewsFading ?? [])
         auditioning = Set(s.auditioning ?? [])
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
@@ -978,7 +986,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                     if let cue { heads.insert(cue) }
                     playheads[list] = cue
                 }
-            case .preview(let cue, let active):
+            case .preview(let cue, let active, let fading):
+                if active, fading { previewsFading.insert(cue) } else { previewsFading.remove(cue) }
                 if active { previewing.insert(cue) } else { previewing.remove(cue) }
                 cues.insert(cue)
                 // The preview's line and count go with it (its fading voice may still be reported).

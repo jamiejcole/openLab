@@ -928,6 +928,7 @@ pub(super) mod head_tests {
             playheads: Vec::new(),
             active_list: None,
             previewing: Vec::new(),
+            previews_fading: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),

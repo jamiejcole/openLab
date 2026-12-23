@@ -545,10 +545,19 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .snapshot(let s) = try ServerMessage.decode(try Fixtures.text("server", "snapshot_auditioning"))
         else { return XCTFail("snapshot_auditioning") }
         XCTAssertEqual(s.auditioning?.count, 1)
+        XCTAssertEqual(s.previewsFading, s.previewing)
+        let fades = try Fixtures.text("server", "runtime_preview_fading")
+        guard case .runtime(_, let faded) = try ServerMessage.decode(fades),
+            case .preview(_, let still, let fading)? = faded.first
+        else { return XCTFail("runtime_preview_fading") }
+        XCTAssertTrue(still && fading)
         XCTAssertEqual(s.workspace.audition[.video], .window)
         XCTAssertEqual(s.workspace.audition[.midi], AuditionValue.none)
         XCTAssertEqual(s.workspace.audition[.network], .unchanged)
         XCTAssertEqual(s.workspace.audition[.patchCues], AuditionValue.none)
+        // A chosen stage is one of the show, where the audience sees it.
+        let front = AuditionOutputs(json: .object(["video": .object(["stage": .string("front")])]))
+        XCTAssertEqual(front.inShow, [.audio, .video])
         let edit = try JSONValue.parse(Fixtures.text("client", "command_set_workspace_setting_audition_audio"))
         let patch = try XCTUnwrap(edit?["command"]?["setting"]?["row"]?["value"]?["patch"]?.stringValue)
         XCTAssertEqual(edit?["command"], Command.setAudition(.audio, .patch(ModelID(patch))).json)

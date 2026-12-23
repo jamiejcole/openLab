@@ -535,9 +535,9 @@ fn always_audition_warns_of_an_audition_patch_that_cannot_play() {
     assert_eq!(told(&s), vec![], "nothing is auditioned");
     request(&mut s, Request::SetAlwaysAudition { on: true });
     s.run(100);
-    let none = "nothing auditioned goes to the cues' own outputs";
+    let phones = "audio goes to \"Phones\"; timecode goes to \"Phones\"";
     let away = "audio and timecode go to \"Phones\": it has no device on this computer";
-    let on = (none.to_owned(), None);
+    let on = (phones.to_owned(), None);
     assert_eq!(told(&s), vec![on.clone(), (away.into(), Some(patch_b()))]);
     map(&mut s, patch_b(), mapping([2, 3]));
     s.run(100);
@@ -554,8 +554,8 @@ fn always_audition_warns_of_an_audition_patch_that_cannot_play() {
         command(&mut s, Command::SetWorkspaceSetting { setting });
     }
     s.run(100);
-    let some = "still going out in the show: MIDI, network";
-    assert_eq!(told(&s), vec![(some.to_owned(), None)]);
+    let some = format!("still going out in the show: MIDI, network; {phones}");
+    assert_eq!(told(&s), vec![(some, None)]);
 }
 
 /// Its cue's own patch mapped elsewhere and cleared, a seek, its slices, levels and end edited:

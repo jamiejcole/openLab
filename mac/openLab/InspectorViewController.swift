@@ -1406,7 +1406,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Show Mode does not lock a preview button: a preview plays outside the show and edits nothing (QLab's docs
     /// do not say; the safe reading is that the operator can still audition).
     func updatePreviewButton(connected: Bool? = nil) {
-        let active = cue.map { store.previewing.contains($0.id) } ?? false
+        let active = cue.map { store.isPreviewing($0.id) } ?? false
         // A template is no cue to play.
         let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         for button in fadePreviewButtons { button.isEnabled = cue?.kindType == "fade" && on }
@@ -1451,7 +1451,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             return
         }
         onTransport?(
-            store.previewing.contains(id)
+            store.isPreviewing(id)
                 ? .stopPreview(cue: id) : .preview(cue: id, audition: store.alwaysAudition))
     }
 

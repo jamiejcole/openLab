@@ -118,6 +118,7 @@ fn snapshot() -> Snapshot {
         }],
         active_list: Some(list()),
         previewing: vec![cue_id(10)],
+        previews_fading: Vec::new(),
         played: vec![cue_id(10)],
         playlist_next: vec![PlaylistNextEntry {
             group: cue_id(12),
@@ -2193,6 +2194,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Preview {
                     cue: cue_id(10),
                     active: true,
+                    fading: false,
                 },
                 RuntimeChange::Played {
                     cue: cue_id(10),
@@ -4482,7 +4484,16 @@ fn engine_actions_map_to_runtime_changes() {
         }),
         Some(RuntimeChange::Preview {
             cue: c,
-            active: true
+            active: true,
+            fading: false,
+        })
+    );
+    assert_eq!(
+        map(Action::PreviewFading { cue: c, at: 0 }),
+        Some(RuntimeChange::Preview {
+            cue: c,
+            active: true,
+            fading: true,
         })
     );
     assert_eq!(
@@ -5684,8 +5695,17 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             },
         ]),
     );
+    add(
+        "runtime_preview_fading",
+        runtime(vec![RuntimeChange::Preview {
+            cue: cue_id(10),
+            active: true,
+            fading: true,
+        }]),
+    );
     let mut auditioning = snapshot();
     auditioning.auditioning = vec![c];
+    auditioning.previews_fading = vec![cue_id(10)];
     auditioning.workspace.settings.audition = AuditionOutputs {
         audio: AuditionOutput::Patch(patch_id(1)),
         video: AuditionVideo::Window,
@@ -7727,6 +7747,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .collect(),
         active_list: Some(list()),
         previewing: ids.clone(),
+        previews_fading: Vec::new(),
         auditioning: ids.clone(),
         played: ids.clone(),
         playlist_next: groups

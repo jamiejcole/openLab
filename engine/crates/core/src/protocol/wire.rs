@@ -744,10 +744,13 @@ pub enum RuntimeChange {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         active: bool,
     },
-    /// The cue started or stopped being previewed.
+    /// The cue started or stopped being previewed. `fading` (absent: false): a panic is fading it
+    /// out, so it still sounds and can be previewed afresh.
     Preview {
         cue: CueId,
         active: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fading: bool,
     },
     /// The cue was started for the first time since it was last reset (`played` true), or a
     /// reset (of the cue, a group around it, or Reset All) undid that: while played, a cue
@@ -946,6 +949,12 @@ impl RuntimeChange {
             Action::PreviewChanged { cue, active, .. } => Self::Preview {
                 cue: *cue,
                 active: *active,
+                fading: false,
+            },
+            Action::PreviewFading { cue, .. } => Self::Preview {
+                cue: *cue,
+                active: true,
+                fading: true,
             },
             Action::ProblemsChanged { cue, problems } => Self::Problems {
                 cue: *cue,

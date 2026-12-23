@@ -79,7 +79,7 @@ fn preview(
         // Run on its target now, the playhead left where it is.
         CueKind::Fade { .. } => Some(TransportAction::Start { cue: id, audition }),
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Group { .. } => {
-            let already = store.previewing.contains(&id) || in_previewed_group(store, id, selected);
+            let already = store.is_previewing(id) || in_previewed_group(store, id, selected);
             (!already).then_some(TransportAction::Preview { cue: id, audition })
         }
         _ => None,
@@ -91,7 +91,7 @@ fn in_previewed_group(store: &Store, id: CueId, selected: &[CueId]) -> bool {
     let mut armed = store.cue(id).is_some_and(|c| c.armed);
     for group in store.index().ancestors(id) {
         let group_armed = store.cue(group).is_some_and(|c| c.armed);
-        if armed && group_armed && selected.contains(&group) && !store.previewing.contains(&group) {
+        if armed && group_armed && selected.contains(&group) && !store.is_previewing(group) {
             return true;
         }
         armed &= group_armed;

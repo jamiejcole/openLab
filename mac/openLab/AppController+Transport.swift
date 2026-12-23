@@ -153,8 +153,9 @@ extension AppController {
                 // A Fade's preview runs the Fade on its target now, the playhead left where it is.
                 case "network", "fade": return true
                 case "audio", "video", "group":
-                    return !store.previewing.contains(node.id)
-                        && !coveredByGroupPreview(node, nodes, previewing: store.previewing)
+                    return !store.isPreviewing(node.id)
+                        && !coveredByGroupPreview(
+                            node, nodes, previewing: store.previewing.subtracting(store.previewsFading))
                 default: return false
                 }
             }
