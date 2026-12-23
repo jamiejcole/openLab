@@ -121,6 +121,60 @@ fn devamp_with_stop_ends_at_the_loop_boundary() {
     assert_eq!(last_nonzero(&s.channel(0)), Some(loop_end - 1));
 }
 
+/// GO on a Devamp that starts the next cue, at every moment around the end of a counted loop, the
+/// loop ending its cue or going on to an outro: the next cue starts once, when the loop ends
+/// (within the block its answer takes), or with the outro once the loop is over.
+#[test]
+fn a_devamp_at_the_very_end_of_a_counted_loop_never_loses_the_next_cue() {
+    let path = wav(&dc(1600, 0.5));
+    for (outro, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+        let looped = if outro {
+            with_slices(audio(1, &path, 0), &[(secs(800), 3)], 1)
+        } else {
+            with_slices(audio(1, &path, 0), &[(secs(800), 1)], 3)
+        };
+        let loop_end = if outro { 2400 } else { 3200 };
+        for back in (0..=3 * BLOCK).step_by(7) {
+            let devamp = cue(
+                2,
+                CueKind::Devamp {
+                    target: Some(id(1)),
+                    start_next_cue: true,
+                    stop_target_when_slice_ends: stop,
+                    devamp_mode: openlab_core::DevampMode::CurrentSlice,
+                },
+            );
+            let next = audio(3, &path, 1);
+            let mut s = show(workspace(vec![looped.clone(), devamp, next]));
+            let t0 = go(&mut s);
+            s.run(t0 + loop_end - back - s.now());
+            let pressed = go(&mut s);
+            s.run(3000);
+            let what = format!("outro {outro}, stop {stop}, GO at {}", pressed - t0);
+            if !outro && pressed >= t0 + loop_end {
+                // The cue is over: there is no loop to leave.
+                assert_eq!(first_nonzero(&s.channel(1)), None, "{what}");
+                continue;
+            }
+            let on = first_nonzero(&s.channel(1)).unwrap_or_else(|| panic!("{what}: lost")) as u64;
+            // GO on the loop's end or after it: the outro is what plays.
+            let end = t0
+                + if pressed < t0 + loop_end {
+                    loop_end
+                } else {
+                    3200
+                };
+            assert!(
+                on >= end && on <= end + 2 * BLOCK,
+                "{what}: started at {}",
+                on - t0
+            );
+            let heard = s.channel(1).iter().filter(|&&x| x != 0.0).count();
+            assert_eq!(heard, 1600, "{what}: started once");
+        }
+    }
+}
+
 #[test]
 fn pause_all_and_resume_all() {
     let a = wav(&dc(3000, 0.5));

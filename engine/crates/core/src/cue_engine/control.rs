@@ -369,6 +369,19 @@ impl CueEngine {
             CueKind::Audio { .. } | CueKind::Video { .. } => {
                 let slices = slices.map_or(&[][..], Vec::as_slice);
                 let now = cx.now;
+                // Its end is carried out already but still ahead (the lookahead): the loop is
+                // heard and ends there, so the next cue starts there too.
+                let playing = matches!(self.slots.get(&target), Some(Slot::Active(r))
+                    if matches!(r.voice, Voice::Started { .. }));
+                if !playing
+                    && !(mode == DevampMode::LoopingCue && !slices.is_empty())
+                    && let Some(end) = self.ended_ahead.remove(&target).filter(|e| at < *e)
+                {
+                    if start_next {
+                        self.continue_after(by, end, cx);
+                    }
+                    return;
+                }
                 let Some(Slot::Active(run)) = self.slots.get_mut(&target) else {
                     return cx.warn(not_running);
                 };

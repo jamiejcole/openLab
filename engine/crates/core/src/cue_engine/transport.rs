@@ -48,6 +48,7 @@ impl CueEngine {
     /// or a `panic_duration` of 0, stops everything at once. Children go before their groups
     /// (as in Stop), so a group sees which of its children are still fading out.
     pub(super) fn panic(&mut self, cx: &mut Ctx) {
+        self.ended_ahead.clear();
         let frames = self.panic_frames(cx.ws);
         let second = self.panic.is_some_and(|(_, end)| cx.now < end);
         let hard = frames == 0 || second;
@@ -80,6 +81,7 @@ impl CueEngine {
     /// Stop All: everything stops at once, children before their groups (as in Stop), and so do
     /// the previews. No fade, no panic window (an earlier panic's is over).
     pub(super) fn stop_all(&mut self, cx: &mut Ctx) {
+        self.ended_ahead.clear();
         // Also the voices of previews still fading out in a panic.
         self.panic_previews(None, cx);
         self.panic = None;
@@ -135,6 +137,7 @@ impl CueEngine {
     /// nothing scheduled before the loss starts by itself after the device returns. Loaded cues
     /// and settled broken cues stay as they are.
     pub(super) fn device_lost(&mut self, cx: &mut Ctx) {
+        self.ended_ahead.clear();
         self.with_ducks_held(cx, |e, cx| {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {

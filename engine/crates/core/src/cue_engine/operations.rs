@@ -202,6 +202,7 @@ impl CueEngine {
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
     pub(super) fn stop_one(&mut self, cue: CueId, fade_out: Option<FadeSpec>, cx: &mut Ctx) {
+        self.ended_ahead.remove(&cue);
         let before = self.state(cue);
         let now = cx.now;
         let frames = fade_out.map_or(0, |f| cx.secs(f.duration, &self.config));
@@ -463,6 +464,7 @@ impl CueEngine {
     pub(super) fn reset_one(&mut self, cue: CueId, cx: &mut Ctx) {
         let before = self.state(cue);
         self.continued.remove(&cue);
+        self.ended_ahead.remove(&cue);
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
             release(cue, &slot, cx);
         }

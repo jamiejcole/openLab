@@ -56,14 +56,7 @@ impl CueEngine {
         // while paused. The voice is gone, so the resume sends nothing for it. A stop, reset or
         // panic cancels it.
         if let Some(paused) = run.paused_at {
-            let start_next = matches!(
-                run.devamp,
-                Some(DevampWait {
-                    start_next: true,
-                    at: Some(_),
-                    ..
-                })
-            );
+            let start_next = run.devamp.is_some_and(|d| d.start_next);
             if (run.follow && chains) || start_next || runless {
                 run.voice = Voice::None;
                 run.length = None;
@@ -72,13 +65,10 @@ impl CueEngine {
                     end: Some(paused.max(start)),
                 };
                 // Its next cue starts there too (`step` carries out the devamp first).
-                run.devamp = run
-                    .devamp
-                    .filter(|d| d.start_next && d.at.is_some())
-                    .map(|d| DevampWait {
-                        at: Some(paused),
-                        ..d
-                    });
+                run.devamp = run.devamp.filter(|d| d.start_next).map(|d| DevampWait {
+                    at: Some(paused),
+                    ..d
+                });
                 return self.report(cue, before, cx.now, cx);
             }
         }
@@ -87,9 +77,13 @@ impl CueEngine {
         let follow = run.follow;
         let seq = run.seq;
         let started_in = run.started_in;
-        // The voice ended before the devamp's deadline was carried out (it left the loop
-        // there): the Devamp cue's next cue still starts, on the devamp sample.
+        // The voice ended before the devamp's deadline was carried out, or before the devamp was
+        // answered: it left the loop, so the Devamp cue's next cue still starts, on the devamp
+        // sample if it is known and else on the end.
         let devamp = run.devamp.take();
+        if devamp.is_none() && at > cx.now {
+            self.ended_ahead.insert(cue, at);
+        }
         self.settle(cue, at, cx);
         self.report(cue, before, at, cx);
         if follow {
@@ -98,11 +92,11 @@ impl CueEngine {
         if let Some(DevampWait {
             by,
             start_next: true,
-            at: Some(left),
+            at: left,
             ..
         }) = devamp
         {
-            self.continue_after(by, left.min(at), cx);
+            self.continue_after(by, left.map_or(at, |l| l.min(at)), cx);
         }
         self.child_action_done(cue, seq, started_in, at, cx);
     }

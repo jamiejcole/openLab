@@ -112,6 +112,10 @@ impl CueEngine {
             }
             run.phase = Phase::Done;
             run.net = None;
+            // The voice leaves its loop here at the latest, whether the devamp sent to it has
+            // been answered yet or not.
+            let devamp = run.devamp.take();
+            let played = run.voice != Voice::None;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
             run.voice = Voice::None;
@@ -131,8 +135,14 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
+            if played && devamp.is_none() && at > cx.now {
+                self.ended_ahead.insert(cue, at);
+            }
             if follow {
                 self.continue_after(cue, at, cx);
+            }
+            if let Some(d) = devamp.filter(|d| d.start_next) {
+                self.continue_after(d.by, at, cx);
             }
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);
