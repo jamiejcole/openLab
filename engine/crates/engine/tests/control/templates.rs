@@ -1119,7 +1119,7 @@ fn a_new_workspace_from_a_template_is_in_edit_mode_with_full_paths() {
 
 /// Effects of a cue's sound and picture and of a patch, a blend mode, what a Fade holds for an effect
 /// and a list's own trigger come with a template; in the new workspace the trigger starts the
-/// cue, heard through its effect.
+/// cue, heard through its effect and the patch's.
 #[test]
 fn a_template_keeps_effects_blend_modes_and_a_lists_own_trigger() {
     use serde_json::json;
@@ -1160,8 +1160,14 @@ fn a_template_keeps_effects_blend_modes_and_a_lists_own_trigger() {
     let at = r.s.now() as usize;
     r.s.hotkey(&key);
     r.s.run(1000);
-    let quieter = 0.5 * openlab_core::db_to_gain(-12.0);
-    assert_level(&r.s.channel(0)[at + 200..], quieter, 0.005, "its effect");
+    let quieter = 0.5 * openlab_core::db_to_gain(-12.0 - 1.0);
+    let one = r.s.channel(0);
+    assert_level(
+        &one[at + 200..],
+        quieter,
+        0.002,
+        "its effect and the output's",
+    );
 }
 
 /// Who can hold `Tour.openlab`.

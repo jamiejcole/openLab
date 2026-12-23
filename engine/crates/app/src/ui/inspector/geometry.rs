@@ -305,7 +305,7 @@ pub fn glyph(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> Response {
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let held = view.win.inspector.scrubbed(ui, chosen.first().id);
     let held = held.as_ref();
     let chosen = held.as_ref().map_or(chosen, Chosen::one);
@@ -550,7 +550,7 @@ fn preview(
         }
     }
     let picture = shown_picture(&painter, store, cue, stage);
-    let name = crate::cues::label(store, cue);
+    let name = picture_name(view.doc, cue);
     let inside = inside(&painter, view.doc, cue);
     draw(&painter, area, fit, stage, picture, g, &name, &inside);
 }
@@ -594,13 +594,26 @@ pub enum Inside<'a> {
     Nothing,
 }
 
+/// What a picture not drawn is called: its cue, and in another computer's show where it is seen.
+pub fn picture_name(doc: &Doc, cue: &Cue) -> String {
+    match cue.kind.media().filter(|_| doc.is_remote()) {
+        Some(media) => {
+            let file = crate::collab::file_name(media.as_str());
+            let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            crate::strings::collab::preview(name)
+        }
+        None => crate::cues::label(&doc.store, cue).into_owned(),
+    }
+}
+
 /// What `cue`'s picture holds. A file is read only once the engine has read it to be a picture,
 /// and never while the engine reports it missing or a disk not answering.
 pub fn inside<'a>(painter: &egui::Painter, doc: &Doc, cue: &'a Cue) -> Inside<'a> {
     let store = &doc.store;
     let file = match &cue.kind {
         CueKind::Text { style, .. } => return Inside::Words(style),
-        CueKind::Video { media, .. } => media.as_ref().map(MediaRef::as_str),
+        // Another computer's file is not here, and a file of the same path would be another.
+        CueKind::Video { media, .. } if !doc.is_remote() => media.as_ref().map(MediaRef::as_str),
         _ => None,
     };
     let probe = (store.durations.get(&cue.id)).and_then(|d| d.picture.as_ref());

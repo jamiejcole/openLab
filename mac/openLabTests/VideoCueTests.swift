@@ -118,7 +118,7 @@ final class VideoCueTests: XCTestCase {
     }
 
     func perform(_ command: TransportCommand, on cue: ModelID) async throws {
-        await app.perform(command, on: wc, cues: [cue])
+        await app.perform(command, on: wc, cues: [cue]).value
         await sync()
         try await play(0)
     }
@@ -1319,7 +1319,7 @@ final class VideoCueTests: XCTestCase {
         XCTAssertTrue(try previewMenuItem(Self.still).isEnabled, "the row menu's Preview")
         let before = await shownFrame()
         XCTAssertNil(before, "nothing on the stage yet")
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         await soon("the stage shows the still") { await self.shownFrame() == 0 }
         XCTAssertTrue(store.previewing.contains(Self.still))
         XCTAssertNotEqual(status(Self.still), loc("cue.state.running"), "a preview is no run")
@@ -1341,7 +1341,7 @@ final class VideoCueTests: XCTestCase {
         click(Self.movie)
         await soon("Preview is enabled") { self.wc.inspector.timeLoops.previewButton.isEnabled }
         XCTAssertTrue(try previewMenuItem(Self.movie).isEnabled)
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         await soon("previewing") { self.store.previewing.contains(Self.movie) }
         try await play(1.0)
         let frame = await shownFrame()

@@ -19,6 +19,8 @@ mod common;
 #[path = "twins/controls.rs"]
 mod controls;
 
+#[path = "twins/remote.rs"]
+mod remote;
 #[path = "twins/templates.rs"]
 mod templates;
 
@@ -33,12 +35,32 @@ use openlab_app::ui::actions::Action;
 use openlab_app::ui::window::{MENU_BAR, MIN_SIZE};
 use serde_json::Value;
 
-/// The cue list's rows are list items too: an effect's is named by its kind.
+/// The cue list's rows are list items too: an effect's is named by its kind, or as the test
+/// shows name the one openLab lacks.
 fn is_effect_row(label: &str) -> bool {
-    use openlab_core::EffectKind as K;
-    [K::Eq, K::Compressor, K::Delay, K::Reverb]
+    label.starts_with("A plug-in")
+        || openlab_core::EffectKind::ALL
+            .into_iter()
+            .any(|k| label == openlab_app::strings::effects::kind(k))
+}
+
+/// Whether `label` names the setting `key` of any effect.
+fn is_effect_param(label: &str, key: &str) -> bool {
+    openlab_core::EffectKind::ALL
         .into_iter()
-        .any(|k| label == openlab_app::strings::effects::kind(k))
+        .any(|k| k.params().iter().any(|p| p.key == key) && label == fx_param(k, key))
+}
+
+fn fx_param(kind: openlab_core::EffectKind, key: &str) -> String {
+    openlab_app::strings::effects::param(kind, key)
+}
+
+/// The Mac's identifiers of the effects tabs and windows.
+fn is_effect_id(id: &str) -> bool {
+    id == "fade-effects-take"
+        || ["effect-", "video-fx-", "video-effect-", "fade-video-fx-"]
+            .iter()
+            .any(|start| id.starts_with(start))
 }
 
 fn main() {
@@ -93,7 +115,13 @@ impl<'a> Run<'a> {
             scale,
         };
         let dir = tempfile::tempdir().unwrap();
-        let mut launch = common::launch(dir.path());
+        let steps = plan["steps"].as_array();
+        let collaborates = steps.is_some_and(|s| s.iter().any(|s| s.get("receive").is_some()));
+        let mut launch = if collaborates {
+            common::launch_as("Booth", dir.path())
+        } else {
+            common::launch(dir.path())
+        };
         if let Some(displays) = plan["displays"].as_str() {
             launch
                 .arguments
@@ -179,13 +207,14 @@ impl<'a> Run<'a> {
                 "tile_menu",
                 "set_media",
                 "remove_stage",
+                "receive",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
         }) else {
             return self.skip(step, "no step this runner knows");
         };
-        if self.tool_step(&action, &value) {
+        if self.remote_step(step, &action, &value) || self.tool_step(&action, &value) {
             return;
         }
         match action.as_str() {
@@ -330,7 +359,7 @@ impl<'a> Run<'a> {
                 self.choose_mic(step, value.as_str().unwrap_or(""));
             }
             "type" | "drag" | "open_menu" | "choose" | "scroll"
-                if value.as_str().is_some_and(|v| v.starts_with("effect-")) =>
+                if value.as_str().is_some_and(is_effect_id) =>
             {
                 self.effect_step(step, &action, value.as_str().unwrap_or(""));
             }
@@ -1128,6 +1157,7 @@ impl<'a> Run<'a> {
                 "videoRouting" => words::PAGE_VIDEO_OUTPUTS,
                 "network" => words::PAGE_NETWORK,
                 "osc" => words::PAGE_OSC,
+                "collaboration" => strings::collab::PAGE,
                 "routing" => words::TAB_ROUTING,
                 "cueOutputs" => words::TAB_CUE_OUTPUTS,
                 "deviceOutputs" => words::TAB_DEVICE_OUTPUTS,
@@ -1149,7 +1179,7 @@ impl<'a> Run<'a> {
                 "geometry" | "fadeGeometry" => strings::GEOMETRY,
                 "text" => strings::TEXT_TAB,
                 "devamp" => "Devamp",
-                "videoFx" => "Video FX",
+                "videoFx" | "fadeVideoFx" => "Video FX",
                 "network" | "timecode" | "midi" => "Settings",
                 _ => return self.skip(step, "no such inspector tab here"),
             }
@@ -1233,7 +1263,26 @@ impl<'a> Run<'a> {
         if id.starts_with("effect-row") {
             self.close_effect_windows();
         }
-        let at = if id == "fade-effects-take" {
+        let at = if id == "effect-reset" {
+            self.named_at(
+                egui::Role::Button,
+                |n| {
+                    openlab_core::EffectKind::ALL
+                        .into_iter()
+                        .any(|k| n == fx::reset(fx::kind(k)))
+                },
+                0,
+            )
+        } else if let Some(key) = id.strip_prefix("effect-fades-") {
+            self.named_at(
+                egui::Role::CheckBox,
+                |l| {
+                    l.strip_prefix("Fade ")
+                        .is_some_and(|l| is_effect_param(l, key))
+                },
+                0,
+            )
+        } else if matches!(id, "fade-effects-take" | "fade-video-fx-take") {
             self.named_at(egui::Role::Button, |n| n == fx::TAKE, 0)
         } else if id == "effect-on" {
             self.named_at(
@@ -1252,7 +1301,7 @@ impl<'a> Run<'a> {
                 },
                 0,
             )
-        } else if id == "effect-add" {
+        } else if matches!(id, "effect-add" | "video-effect-add") {
             self.named_at(egui::Role::ComboBox, |n| n == fx::ADD, 0)
         } else if let Some((stem, n)) = id
             .rsplit_once('-')
@@ -1292,8 +1341,12 @@ impl<'a> Run<'a> {
             let y = v[1].as_f64().unwrap_or(0.5) as f32;
             rect.min + rect.size() * vec2(x, y)
         };
+        // A menu left open for a shot is put away, as the Mac's runner does.
+        if openlab_app::ui::controls::menu_open(&self.s.h.ctx) {
+            self.s.key(Modifiers::NONE, egui::Key::Escape);
+        }
         let done = match (action, id) {
-            ("open_menu" | "choose", "effect-add") => {
+            ("open_menu" | "choose", "effect-add" | "video-effect-add") => {
                 self.effect_control(step, id);
                 if action == "choose" {
                     self.s.click(step["item"].as_str().unwrap_or(""));
@@ -1301,7 +1354,47 @@ impl<'a> Run<'a> {
                 }
                 true
             }
-            ("scroll", "effect-list") => {
+            ("open_menu" | "choose", _) => {
+                let key = id.strip_prefix("effect-param-").unwrap_or(id);
+                let popup = self.named_at(
+                    egui::Role::ComboBox,
+                    |l| match id {
+                        "video-fx-blend" => l == fx::BLEND,
+                        _ => is_effect_param(l, key),
+                    },
+                    0,
+                );
+                popup
+                    .map(|at| {
+                        self.s.click_at(at.center(), Modifiers::NONE);
+                        self.s.settle();
+                        if action == "choose" {
+                            let item = step["item"].as_str().unwrap_or("");
+                            let item = self.named_at(egui::Role::Button, |l| l == item, 0);
+                            if let Some(item) = item {
+                                self.s.click_at(item.center(), Modifiers::NONE);
+                                self.s.settle();
+                            }
+                        }
+                    })
+                    .is_some()
+            }
+            ("scroll", "effect-controls-scroll") => {
+                // One in view: those scrolled past the tab's edges are still named.
+                let tab = self.s.at("Video FX").bottom() + 20.0;
+                let foot = self.s.h.ctx.content_rect().height() - 80.0;
+                let seen = (0..40)
+                    .map_while(|n| {
+                        self.named_at(egui::Role::Slider, |l| l.ends_with(", slider"), n)
+                    })
+                    .find(|r| r.top() > tab && r.bottom() < foot);
+                match seen {
+                    Some(row) => self.wheel(step, row.center()),
+                    None => return self.skip(step, "no controls"),
+                }
+                true
+            }
+            ("scroll", "effect-list" | "video-effect-list") => {
                 match self.named_at(egui::Role::ListItem, is_effect_row, 0) {
                     Some(row) => self.wheel(step, row.center()),
                     None => return self.skip(step, "no rows"),
@@ -1322,6 +1415,25 @@ impl<'a> Run<'a> {
                     })
                     .is_some()
             }
+            ("drag", _) if id.ends_with("-slider") => {
+                let key = id.strip_prefix("effect-param-").unwrap_or(id);
+                let key = key.strip_suffix("-slider").unwrap_or(key);
+                let slider = self.named_at(
+                    egui::Role::Slider,
+                    |l| {
+                        l.strip_suffix(", slider")
+                            .is_some_and(|l| is_effect_param(l, key))
+                    },
+                    0,
+                );
+                slider
+                    .map(|r| {
+                        self.s
+                            .drag(fraction(&step["from"], r), fraction(&step["to"], r));
+                        self.s.settle();
+                    })
+                    .is_some()
+            }
             ("drag", _) => {
                 self.close_effect_windows();
                 let n = id.rsplit('-').next().and_then(|n| n.parse::<usize>().ok());
@@ -1337,8 +1449,7 @@ impl<'a> Run<'a> {
             }
             ("type", _) => {
                 let key = id.strip_prefix("effect-param-").unwrap_or(id);
-                let name = fx::param(openlab_core::EffectKind::Eq, key);
-                match self.named_at(egui::Role::TextInput, |l| l == name, 0) {
+                match self.named_at(egui::Role::TextInput, |l| is_effect_param(l, key), 0) {
                     Some(at) => {
                         self.s.click_at(at.center(), Modifiers::NONE);
                         self.s.type_text(step["text"].as_str().unwrap_or(""));
@@ -1385,7 +1496,7 @@ impl<'a> Run<'a> {
 
     fn click(&mut self, step: &Value, id: &str) {
         let x = step["at"][0].as_f64().unwrap_or(0.5);
-        if id.starts_with("effect-") || id == "fade-effects-take" {
+        if is_effect_id(id) {
             return self.effect_control(step, id);
         }
         if id.starts_with("template-") || id == "settings-manage-templates" {

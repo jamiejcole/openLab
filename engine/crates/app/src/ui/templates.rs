@@ -356,7 +356,10 @@ impl App {
             }
         }
         let docs = self.client.docs().iter();
-        let showing: Vec<DocKey> = docs.filter(|d| d.show_mode()).map(|d| d.key).collect();
+        let showing: Vec<DocKey> = docs
+            .filter(|d| d.show_mode() && !d.is_remote())
+            .map(|d| d.key)
+            .collect();
         // What holds the keys is taken away as a show starts.
         if showing.iter().any(|k| !self.templates.showing.contains(k)) {
             self.templates.renamer = None;
@@ -473,7 +476,8 @@ impl App {
     }
 
     fn copy_template(&mut self, mode: Mode, name: &str, to: PathBuf) {
-        let docs = self.client.docs().iter();
+        // The path of another computer's show names no file of this one.
+        let docs = self.client.docs().iter().filter(|d| !d.is_remote());
         let open: Vec<PathBuf> = docs
             .filter_map(|d| d.store.document.path.as_ref().map(PathBuf::from))
             .collect();
@@ -827,7 +831,7 @@ impl App {
             self.rename_template();
         }
         for _ in 0..panics + escapes {
-            self.client.panic();
+            self.panic(keys_for.map(|(key, ..)| key));
         }
         taken
     }

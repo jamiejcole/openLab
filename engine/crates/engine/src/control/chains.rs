@@ -47,15 +47,20 @@ impl Control {
     pub(super) fn route_effect_events(&mut self) {
         self.eng.ringing.clear();
         let mut faulted: Vec<VoiceId> = Vec::new();
-        for o in self.eng.outputs.iter_mut() {
+        let mut outputs = Vec::new();
+        for (key, o) in self.eng.outputs.iter_mut().enumerate() {
             while let Some(e) = o.mixer.poll_effect_event() {
                 match e {
                     EffectEvent::Faulted { voice, .. } => faulted.push(voice),
+                    EffectEvent::OutputFaulted { output, .. } => outputs.push((key, output)),
                     // The list below says it, also when this is lost.
                     EffectEvent::TailEnded { .. } => {}
                 }
             }
             self.eng.ringing.extend(o.mixer.ringing_voices());
+        }
+        for (key, output) in outputs {
+            self.output_faulted(key, output);
         }
         for voice in faulted {
             let Some(mut cx) = (self.eng.voice_ids.owner(voice)).and_then(|doc| self.cx_of(doc))
@@ -70,19 +75,22 @@ impl Control {
         }
     }
 
-    /// An output that plays shorter blocks than when its cues started (its device was opened again
-    /// with another buffer) may have no room for the effects that play: the latest started lose
-    /// theirs, until the rest fit.
+    /// An output that plays shorter blocks than when its cues started may have no room for the
+    /// effects it has. One rule for all of them: the cues started last lose theirs, until the rest
+    /// fit; then those on outputs, which every cue is heard through, the last put in first. A
+    /// device opened again is looked at as it opens ([`Self::refit`]); this finds one whose blocks
+    /// are not as long as it said.
     pub(super) fn fit_effects(&mut self) {
         for key in 0..self.eng.outputs.len() {
             // The auditions have what the show leaves free: they go dry before it goes late.
             for audition in [false, true] {
-                self.fit_effects_on(key, audition);
+                self.fit_effects_on(key, audition, false);
             }
         }
     }
 
-    fn fit_effects_on(&mut self, key: OutputKey, audition: bool) {
+    /// `at_once`: the size of its blocks is known to have changed.
+    pub(super) fn fit_effects_on(&mut self, key: OutputKey, audition: bool, at_once: bool) {
         let side = (key, audition);
         let Some(output) = self.eng.outputs.get(key) else {
             return;
@@ -106,7 +114,12 @@ impl Control {
             })
             .filter(|(voice, _)| self.eng.outputs.output_of(*voice) == key)
             .collect();
-        let mut cost: u64 = playing.iter().map(|(_, c)| c).sum();
+        let outputs = if audition {
+            0
+        } else {
+            self.eng.output_chains.cost(key)
+        };
+        let mut cost: u64 = playing.iter().map(|(_, c)| c).sum::<u64>() + outputs;
         // The show needs the room: no matter of one short callback.
         let shows = output.mixer.effects_playing();
         let needed = audition && shows.saturating_add(cost) > output.mixer.effects_budget();
@@ -118,7 +131,7 @@ impl Control {
         if *last != rendered {
             (*looks, *last) = (*looks + 1, rendered);
         }
-        if *looks < LOOKS && !needed {
+        if *looks < LOOKS && !needed && !at_once {
             return;
         }
         self.eng.over_budget.remove(&side);
@@ -129,6 +142,9 @@ impl Control {
             };
             cost -= takes;
             self.shed(voice);
+        }
+        if cost > budget {
+            self.shed_outputs(key, budget);
         }
     }
 
@@ -287,6 +303,9 @@ impl DocCx<'_> {
     }
 
     pub(super) fn chain_built(&mut self, ticket: u64, chain: BuiltChain) {
+        let Some(chain) = self.output_chain_built(ticket, chain) else {
+            return;
+        };
         let now = self.now();
         let mut fx = Effects::default();
         let audition = self.doc.auditions.waits_for_chain(ticket);

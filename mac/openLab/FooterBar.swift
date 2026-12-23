@@ -39,6 +39,10 @@ final class FooterBar: NSView {
     /// Red words while an output override (network or timecode) is on, so nobody runs a show with
     /// output silently held back. Hidden otherwise.
     let overrideLabel = NSTextField(labelWithString: loc("footer.override"))
+    /// What may be done in another computer's show, as its rights and link are now; hidden over a show of ours.
+    let rightsLabel = NSTextField(labelWithString: "")
+    /// Names the list GO fires while the window shows another and the GO area, which says it, is put away.
+    let goListLabel = NSTextField(labelWithString: "")
     let settingsButton = NSButton()
     private(set) var toggles: [LayoutArea: NSButton] = [:]
 
@@ -90,6 +94,16 @@ final class FooterBar: NSView {
         overrideLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         overrideLabel.isHidden = true
         overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+        rightsLabel.setAX("footer-rights")
+        rightsLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        rightsLabel.lineBreakMode = .byTruncatingTail
+        rightsLabel.isHidden = true
+        goListLabel.setAX("footer-go-list")
+        goListLabel.textColor = MarkColour.caution
+        goListLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        goListLabel.lineBreakMode = .byTruncatingTail
+        goListLabel.isHidden = true
+        goListLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         noticeLabel.setAX(AX.footerNotice)
         noticeLabel.textColor = .secondaryLabelColor
         noticeLabel.lineBreakMode = .byTruncatingTail
@@ -121,7 +135,7 @@ final class FooterBar: NSView {
         let left = NSStackView(views: [modeSwitch] + [.toolbox, .masthead].compactMap { toggles[$0] })
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
-        let centre = NSStackView(views: [countLabel, alarmButton, overrideLabel, noticeLabel])
+        let centre = NSStackView(views: [countLabel, rightsLabel, alarmButton, overrideLabel, goListLabel, noticeLabel])
         let bar = NSStackView(views: [left, centre, right])
         bar.distribution = .equalCentering
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -132,6 +146,18 @@ final class FooterBar: NSView {
             bar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             bar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
+    }
+
+    /// The footer of a window on another computer's show: `rights` in words, and the mode switch and the
+    /// settings off, which are that computer's.
+    func showRemote(_ rights: String) {
+        rightsLabel.stringValue = rights
+        rightsLabel.toolTip = rights
+        rightsLabel.isHidden = false
+        modeSwitch.isEnabled = false
+        modeSwitch.toolTip = loc("collab.refused.host_only")
+        settingsButton.isEnabled = false
+        settingsButton.toolTip = loc("collab.refused.host_only")
     }
 
     /// The cue count text; the plural forms are separate strings (the app has no stringsdict).
@@ -149,6 +175,13 @@ final class FooterBar: NSView {
 
     func showCount(cues: Int, lists: Int, carts: Int = 0) {
         countLabel.stringValue = Self.countText(cues: cues, lists: lists, carts: carts)
+    }
+
+    /// Says GO is on the list `name`; nil: nothing to say.
+    func showGoList(_ name: String?) {
+        goListLabel.stringValue = name.map { String(format: loc("go.elsewhere"), $0) } ?? ""
+        goListLabel.toolTip = name
+        goListLabel.isHidden = name == nil
     }
 
     /// Shows the warnings button with `count` (a broken cue or a warning each count once), or hides it at 0.

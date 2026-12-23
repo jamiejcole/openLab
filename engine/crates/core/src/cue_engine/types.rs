@@ -1193,8 +1193,8 @@ impl Input {
 /// Why the binary cannot carry out an audition (`Input::AuditionRefused`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditionLimit {
-    /// The cue shows a picture, which has no audition output here.
-    Picture,
+    /// The window for its picture cannot be opened: the auditions' video output does not run.
+    Window,
     /// As many cues are auditioned as can be: what the show may need is not theirs to take.
     Room,
 }

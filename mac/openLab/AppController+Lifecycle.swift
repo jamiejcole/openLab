@@ -52,8 +52,8 @@ extension AppController {
             noteRecent(url)
             startOpenCue(of: doc, skipped: skip)
         } else if case .failure(.engine(.alreadyOpen, _)) = result,
-            let same = await EngineSession.first(of: session.workspaces.compactMap(\.path), sameFileAs: url.path),
-            let doc = session.workspaces.first(where: { $0.path == same })?.doc
+            let same = await EngineSession.first(of: session.openPaths, sameFileAs: url.path),
+            let doc = session.workspaces.first(where: { $0.host == nil && $0.path == same })?.doc
         {
             show(doc)
         }
@@ -98,6 +98,7 @@ extension AppController {
     func closeWorkspace(_ doc: ModelID) async -> Bool {
         guard let store = session.stores[doc], !quitting, closing.insert(doc).inserted else { return false }
         defer { closing.remove(doc) }
+        if store.isRemote { return await leave(doc, store) }
         // One prompt: a workspace with a close cue asks about it, and that question carries the warning
         // that cues play or that it is in Show Mode. Without one, playing outranks Show Mode (QLab
         // asks before closing a workspace in Show Mode). A close-cue number still being typed is taken
@@ -167,20 +168,26 @@ extension AppController {
             supervisor?.appWillQuit()
             return true
         }
-        for doc in session.order {
+        // Shows on other computers go on there: only what is typed in them is sent, and nothing of theirs asks
+        // or stops the quit.
+        let ours = session.order.filter { session.stores[$0]?.isRemote == false }
+        for doc in session.order where !ours.contains(doc) {
+            _ = await bounded { await self.windows[doc]?.commitPendingEdits() }
+        }
+        for doc in ours {
             if await windows[doc]?.commitPendingEdits() == false { return false }
         }
         // The close cues are looked at once, after a close-cue number still being typed is taken: the
         // same list decides which workspaces the quit's own confirmation is for and which are asked
         // about their cue, so none quits unwarned and none is warned twice.
-        for doc in session.order {
+        for doc in ours {
             if await !commitStartCues(doc) { return false }
         }
-        let offers = session.order.compactMap { closeCueOffer(of: $0) }
+        let offers = ours.compactMap { closeCueOffer(of: $0) }
         let asking = Set(offers.map(\.doc))
         // A workspace that has a close cue to offer asks about it, with the same warning in it, so the
         // quit's own confirmation is for the workspaces that ask nothing else.
-        let unasked = session.orderedStores.filter { !asking.contains($0.doc) }
+        let unasked = session.orderedStores.filter { ours.contains($0.doc) && !asking.contains($0.doc) }
         if unasked.contains(where: { isPlaying($0.store) }) {
             if !alerts.confirmQuitWhilePlaying() { return false }
         } else if unasked.contains(where: { controllers[ObjectIdentifier($0.store)]?.isShowMode == true }),
@@ -189,7 +196,7 @@ extension AppController {
             return false
         }
         // What is typed in the settings takes effect at once, so only once the quit goes on.
-        for doc in session.order {
+        for doc in ours {
             if await !commitSettings(doc) { return false }
         }
         // Each workspace with a close cue asks in turn, its window in front; Cancel on any stops the quit.
@@ -199,7 +206,8 @@ extension AppController {
             if run { closeCues.append(offer) }
         }
         var discarded: [ModelID] = []
-        for info in session.workspaces where session.stores[info.doc]?.document?.dirty == true {
+        for info in session.workspaces
+        where ours.contains(info.doc) && session.stores[info.doc]?.document?.dirty == true {
             show(info.doc)
             guard let discard = await resolveUnsaved(info.doc) else { return false }
             if discard { discarded.append(info.doc) }
@@ -344,6 +352,13 @@ extension AppController {
             beep()
             return false
         }
+        if store.isRemote {
+            guard !store.refuses(asNew ? .hostOnly : store.editRefusal) else { return false }
+            if store.document?.path == nil {
+                store.refused.send(RemoteRefusal(text: loc("collab.neverSaved")))
+                return false
+            }
+        }
         guard await commitEdits(doc) else { return false }
         // Settings already committed go into the file; what is still typed there stays typed.
         await windows[doc]?.existingSettingsWindow?.edits.answered()
@@ -353,13 +368,15 @@ extension AppController {
     /// Save and Save As need a front workspace the engine has open. Show Mode does not block them.
     var canSaveFront: Bool {
         guard let store = frontController?.store else { return false }
-        return session.doc(of: store) != nil
+        return session.doc(of: store) != nil && !store.isRemote
     }
 
     /// Save has something to write: the front workspace has a change the file lacks, or it has no
     /// file yet (Save then asks where). Off after a save until the next edit.
     var canSaveFrontAgain: Bool {
-        guard canSaveFront, let document = frontController?.store.document else { return false }
+        guard let store = frontController?.store, session.doc(of: store) != nil, let document = store.document
+        else { return false }
+        if store.isRemote { return store.editRefusal == nil && document.dirty && document.path != nil }
         return document.dirty || document.path == nil
     }
 
@@ -495,6 +512,9 @@ extension AppController {
             copyMedia = target.copyMedia
             saveAsURL = url
             reply = await bounded { await store.saveAs(path: url.path) }
+        } else if store.isRemote {
+            // As long as the link takes: given up on here, it could still be saved there.
+            reply = await store.save()
         } else {
             reply = await bounded { await store.save() }
         }

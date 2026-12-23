@@ -61,6 +61,24 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Per list, the runtime `seq` at which the head shown goes back to the engine's: the answer to
     /// the last move came before the `runtime` messages up to its `seq` (they travel separately).
     private var settleAt: [ModelID: UInt64] = [:]
+    /// The list the engine says GO acts on (`snapshot.active_list`, a `playhead` that is `active`): what a
+    /// MIDI or OSC GO fires.
+    private(set) var activeList: ModelID?
+    /// The list this app's GO fires: the engine's active list, or the list the operator has gone to here
+    /// since the engine last said (`goTo(list:)`; the engine hears of that with the next GO or playhead move
+    /// there). Never a cart. It moves with no list shown: the views say when it is not the one they show.
+    private(set) var goList: ModelID?
+    /// The transport messages sent, numbered, and those not answered yet.
+    private var transportsSent = 0
+    private var transportsOpen: Set<Int> = []
+    /// The highest runtime `seq` an answer has named.
+    private var answeredTransportSeq: UInt64 = 0
+    /// The last message sent before the operator chose the GO list, and the runtime `seq` its answers reach:
+    /// a move the engine reports up to there was asked for before the choice and does not undo it.
+    private var chosenAfter = 0
+    private var chosenAtSeq: UInt64 = 0
+    /// The last active list reported while those messages were unanswered.
+    private var heldActive: (list: ModelID, seq: UInt64)?
     @Published private(set) var previewing: Set<ModelID> = []
     /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
     /// every level at the patch's saved value). Runtime only: the patch in the model is unchanged.
@@ -196,8 +214,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if !touched.isEmpty { changes.send(.runtime(cues: touched, playheads: [])) }
     }
 
-    init(client: EngineClient) {
+    /// What the operator fires here waits its turn in it, with what is fired in the other workspaces.
+    let line: PressLine
+
+    init(client: EngineClient, line: PressLine = PressLine()) {
         self.client = client
+        self.line = line
         client.delegate = self
         connectionState = client.state
         stateSub = client.$state.sink { [weak self] state in
@@ -320,14 +342,102 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return heads
     }
 
-    @discardableResult
-    func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
-        await client.send { .transport(id: $0, action) }
+    /// The operator went to `list` (chose it, or a cue in it, or its window): this app's GO fires it from
+    /// now on, until the engine reports a later move of GO to another. A cart has no playhead and takes none.
+    func goTo(list id: ModelID) {
+        guard let list = model?.cueLists.first(where: { $0.id == id }), !list.isCart else { return }
+        chosenAfter = transportsSent
+        chosenAtSeq = answeredTransportSeq
+        heldActive = nil
+        if setGoList(id) { changes.send(.runtime(cues: [], playheads: [])) }
     }
 
-    /// Several actions sent together (Start Selected and the like); one result each, in order.
-    func transport(_ actions: [TransportAction]) async -> [Result<OkBody, EngineError>] {
-        await client.sendAll(actions.map { action in { .transport(id: $0, action) } })
+    private func setGoList(_ id: ModelID?) -> Bool {
+        guard goList != id else { return false }
+        goList = id
+        return true
+    }
+
+    /// A transport message is sent and not answered yet.
+    var isAwaitingTransport: Bool { !transportsOpen.isEmpty }
+
+    /// Messages sent before the operator's choice of the GO list are still unanswered.
+    private var choiceUnsettled: Bool { transportsOpen.contains { $0 <= chosenAfter } }
+
+    /// The engine made `list` the active one in the runtime message `seq`. Whether the GO list moved.
+    private func takeActive(_ list: ModelID, seq: UInt64) -> Bool {
+        activeList = list
+        if choiceUnsettled {
+            heldActive = (list, seq)
+            return false
+        }
+        return seq > chosenAtSeq && setGoList(list)
+    }
+
+    private func beginTransport() -> Int {
+        transportsSent += 1
+        transportsOpen.insert(transportsSent)
+        return transportsSent
+    }
+
+    private func endTransport(_ sent: Int, _ result: Result<OkBody, EngineError>) {
+        transportsOpen.remove(sent)
+        if case .success(let ok) = result, case .transport(let seq)? = ok.data {
+            answeredTransportSeq = max(answeredTransportSeq, seq)
+            if sent <= chosenAfter { chosenAtSeq = max(chosenAtSeq, seq) }
+        }
+        guard let held = heldActive, !choiceUnsettled else { return }
+        heldActive = nil
+        if held.seq > chosenAtSeq, setGoList(held.list) { changes.send(.runtime(cues: [], playheads: [])) }
+    }
+
+    @discardableResult
+    func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
+        let sent = beginTransport()
+        let result = await client.send { .transport(id: $0, action) }
+        endTransport(sent, result)
+        return result
+    }
+
+    /// What one press of the operator's fires, in the order pressed (`PressLine`): the actions go together,
+    /// one result each, in order. `text`: what the engine must have taken first; false sends nothing. The
+    /// task gives nil when the press was called off.
+    @discardableResult
+    func press(
+        _ actions: [TransportAction], after text: (@MainActor () async -> Bool)? = nil
+    ) -> Task<[Result<OkBody, EngineError>]?, Never> {
+        let (answers, answer) = AsyncStream.makeStream(of: [Result<OkBody, EngineError>].self)
+        // Counted from the press, not from its turn: a list the operator goes to while it waits is a later
+        // choice than what it fires (`goTo`).
+        let sent = actions.map { _ in beginTransport() }
+        let end: (Bool) -> Void = { [self] goes in
+            guard goes else {
+                for id in sent { endTransport(id, .failure(.notConnected)) }
+                return answer.finish()
+            }
+            client.sendAllNow(actions.map { action in { .transport(id: $0, action) } }) { [self] results in
+                for (id, result) in zip(sent, results) { endTransport(id, result) }
+                answer.yield(results)
+                answer.finish()
+            }
+        }
+        if actions.contains(where: \.stopsEverything) {
+            line.stop(in: self)
+            end(true)
+        } else {
+            line.add(in: self, movesPlayhead: actions.allSatisfy(\.movesPlayhead), after: text, end: end)
+        }
+        return Task {
+            for await results in answers { return results }
+            return nil
+        }
+    }
+
+    /// `press` for one action.
+    @discardableResult
+    func press(_ action: TransportAction) -> Task<Result<OkBody, EngineError>?, Never> {
+        let answers = press([action])
+        return Task { await answers.value?.first }
     }
 
     func go(list: ModelID) async -> Result<OkBody, EngineError> { await transport(.go(list: list)) }
@@ -433,6 +543,65 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return span
     }
 
+    // MARK: Collaboration (NET-06)
+
+    /// Who may join this show from other computers, as the engine last said; nil: it has not said, or the
+    /// show is another computer's.
+    @Published private(set) var collaboration: CollaborationState?
+    /// This show is another computer's, as this one has joined it; nil: ours, or not heard of yet.
+    @Published private(set) var remote: RemoteShowState?
+    /// The show is another computer's, known from the moment it is joined: nothing may be done in it
+    /// before its first `remote_show` says what.
+    private(set) var joined = false
+    /// What may be done in another computer's show has changed (its rights, its link or its Show Mode).
+    /// Sent once the store holds the new values.
+    let rightsChanged = PassthroughSubject<Void, Never>()
+    /// Why something the operator asked for in another computer's show was not done, in words for the
+    /// window to say.
+    let refused = PassthroughSubject<RemoteRefusal, Never>()
+
+    /// The show is another computer's. Its requests wait as long as the engine's link to that computer
+    /// does: a slow one is no sign that our engine is gone.
+    func markJoined() {
+        joined = true
+        client.waitsForAnotherComputer = true
+    }
+
+    /// Our engine is gone, and the link it kept with it: nothing is allowed in another computer's show, and
+    /// what is shown is old, until it has been joined again and says otherwise.
+    func loseLink() {
+        guard let now = remote, now.link == .connected else { return }
+        remote = RemoteShowState(host: now.host, address: now.address, rights: now.rights, link: .retrying)
+        rightsChanged.send()
+    }
+
+    /// The answer to what only the show computer may do.
+    private static let hostOnly: Result<OkBody, EngineError> = .failure(.engine(code: .hostOnly, message: ""))
+
+    /// Asks who may join; later changes come by themselves.
+    func refreshCollaboration() async -> EngineError? {
+        switch await client.send({ .request(id: $0, .collaboration) }) {
+        case .success(let ok):
+            if case .collaboration(let state)? = ok.data { collaboration = state }
+            return nil
+        case .failure(let e): return e
+        }
+    }
+
+    /// Lets other computers join this show, or lets all of them go.
+    func setSharing(_ on: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setSharing(on: on)) }
+    }
+
+    func setGuestRights(_ key: String, _ rights: CollabRights) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGuestRights(key: key, rights: rights)) }
+    }
+
+    /// Lets the computer go; it needs a code to come back.
+    func forgetGuest(_ key: String) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .forgetGuest(key: key)) }
+    }
+
     /// The pre-show check (SM-06): one report of what would keep the show from running.
     func preshowCheck() async -> Result<PreshowReport, EngineError> {
         switch await client.send({ .request(id: $0, .preshowCheck) }) {
@@ -448,6 +617,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The task's value is the engine's answer (tests wait on it).
     @discardableResult
     func setShowMode(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        // Another computer's show enters and leaves Show Mode there.
+        if refuses(isRemote ? .hostOnly : nil) { return Task { Self.hostOnly } }
         showMode = on
         showModeUnsent = true
         return Task { await sendShowMode() }
@@ -456,6 +627,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Turns the live fade preview on or off; the engine answers with its `document`, whose word stands.
     @discardableResult
     func setLiveFadePreview(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        if refuses(isRemote ? .hostOnly : nil) { return Task { Self.hostOnly } }
         liveFadePreview = on
         return Task { [client] in
             let result = await client.send { .request(id: $0, .setLiveFadePreview(on: on)) }
@@ -486,6 +658,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// Asks the engine for its MIDI device lists; later changes come by themselves.
     func refreshMidiDevices() async {
+        // On another computer's show the answer would be this Mac's devices, which that show never reads.
+        guard !isRemote else { return }
         if case .success(let ok) = await client.send({ .request(id: $0, .listMidiDevices) }),
             case .midiDevices(let inputs, let outputs)? = ok.data
         {
@@ -495,6 +669,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// CT-02: asks for the audio input devices and the microphone access.
     func refreshInputDevices() async {
+        guard !isRemote else { return }  // as `refreshMidiDevices`
         if case .success(let ok) = await client.send({ .request(id: $0, .listInputDevices) }),
             case .inputDevices(let devices, let access)? = ok.data
         {
@@ -547,6 +722,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// or a send failed) is sent again; otherwise the engine's mode is taken (the app restarted
     /// while the engine kept the workspace in Show Mode).
     private func reconcileShowMode(engine: Bool) {
+        // Another computer's show has that computer's mode, never one kept here.
+        if isRemote {
+            showModeUnsent = false
+            if showMode != engine { showMode = engine }
+            return
+        }
         if showModeUnsent || (showMode && !engine) {
             if showMode != engine { Task { _ = await sendShowMode() } } else { showModeUnsent = false }
         } else if showMode != engine {
@@ -638,6 +819,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
+            if engineChanged, isRemote { rightsChanged.send() }
         case .progress(let items, let w, let moved):
             let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
             if patchLevels != livePatchLevels { livePatchLevels = patchLevels }
@@ -718,9 +900,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
-        case .collaboration, .remoteShow:
-            // NET-06: no engine sends these yet, and the app shows none of it.
-            break
+        case .collaboration(let state):
+            collaboration = state
+        case .remoteShow(let state):
+            markJoined()
+            guard state != remote else { break }
+            remote = state
+            rightsChanged.send()
         }
         return .applied
     }
@@ -744,6 +930,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         movesInFlight = [:]
         answeredSeq = [:]
         settleAt = [:]
+        // A snapshot that says what the engine last said (a resync) leaves the operator on the list they chose.
+        let active = s.activeList ?? s.workspace.mainList
+        if active != activeList || goList.map(s.workspace.isList) != true { goList = active }
+        activeList = active
+        answeredTransportSeq = 0
+        chosenAtSeq = 0
+        heldActive = nil
         previewing = Set(s.previewing)
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
@@ -768,6 +961,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         reconcileShowMode(engine: s.document.showMode)
         liveFadePreview = s.document.liveFadePreview
         changes.send(.reset)
+        if isRemote { rightsChanged.send() }
     }
 
     private func applyModelChange(revision rev: UInt64, upserts: [Upsert], deletes: [Delete]) -> ApplyOutcome {
@@ -837,6 +1031,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .unknown: return .gap
             }
         }
+        // The active list is gone: GO is on the main list then, as the engine has it, and says nothing.
+        if let gone = activeList, !m.isList(gone) { activeList = m.mainList }
+        if let gone = goList, !m.isList(gone) { goList = activeList }
         model = m
         revision = rev
         changes.send(.model(upserts: upserts, deletes: deletes))
@@ -904,6 +1101,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var progressEnded = Set<ModelID>()
         var waitsEnded = Set<ModelID>()
         var noticed = false
+        var goMoved = false
         for change in changes {
             switch change {
             case .cueState(let cue, let state, let reason, let rings):
@@ -936,8 +1134,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .groupWarning(let group, let on):
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
-            case .playhead(let list, let cue):
+            case .playhead(let list, let cue, let active):
                 engineHeads[list] = cue
+                if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown
                 // ahead stays (an earlier move's echo must not pull it back); the settle reconciles.
                 if movesInFlight[list] == nil, settleAt[list] == nil {
@@ -1016,7 +1215,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             }
             if runtimeWarnings.count != before { noticed = true }
         }
-        if !cues.isEmpty || !heads.isEmpty { self.changes.send(.runtime(cues: cues, playheads: heads)) }
+        if !cues.isEmpty || !heads.isEmpty || goMoved {
+            self.changes.send(.runtime(cues: cues, playheads: heads))
+        }
         if !progressEnded.isEmpty { self.changes.send(.progress(progressEnded)) }
         if !waitsEnded.isEmpty { self.changes.send(.waits(waitsEnded)) }
         if noticed { self.changes.send(.notices) }

@@ -20,6 +20,7 @@ final class WorkspaceWindow: NSWindow {
     /// Takes the keys when nothing else is focused (typing ended, a focused control went): the window
     /// itself would leave the arrow keys driving nothing.
     weak var keyTarget: NSView?
+    private var passingToTarget = false
 
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -42,6 +43,15 @@ final class WorkspaceWindow: NSWindow {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { return }
+        // Up and Down that the focused view has no use for (a waveform, a fade graph) move the selection, as
+        // with nothing focused. One the list has no use for either comes back here and goes on.
+        if event.keyCode == 125 || event.keyCode == 126, !passingToTarget, let keyTarget, keyTarget.window === self,
+            firstResponder !== keyTarget, event.modifierFlags.isDisjoint(with: [.command, .option, .control])
+        {
+            passingToTarget = true
+            defer { passingToTarget = false }
+            return keyTarget.keyDown(with: event)
+        }
         super.keyDown(with: event)
     }
 }
@@ -116,6 +126,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             }
         }
     }
+    /// The strip over a show on another computer (`+Remote`): whose it is, its link, and why something was refused.
+    let remoteStrip = RemoteStrip()
+    /// What the window follows of such a show, and of who else is on ours (`+Remote`).
+    var remoteSubs: [AnyCancellable] = []
+    /// The question before a delete nobody can undo, while it is up.
+    weak var finalQuestion: NSWindow?
+    /// The window that question is asked over, when it is not this one.
+    weak var questionHost: NSWindow?
+    /// Shows `alert` and answers what was pressed: a sheet on the window; tests answer it themselves.
+    lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = {
+        @MainActor [weak self] alert in await self?.askInSheet(alert) ?? .cancel
+    }
     private var sub: AnyCancellable?
     private var statusSub: AnyCancellable?
     private var showModeSub: AnyCancellable?
@@ -152,7 +174,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let pc = WarningsPageController(store: store)
         pc.onInspect = { [weak self] id, tab in self?.inspect(cue: id, tab: tab) }
         pc.onRelink = { [weak self] in self?.onRelink?() }
-        pc.relinkLocked = isShowMode
+        pc.relinkLocked = isEditLocked || store.isRemote
         pc.show(WarningRows.make(store: store))
         warningsController = pc
         return pc
@@ -189,7 +211,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// Tools > Find Missing Files can be chosen: Edit Mode and a cue whose file is missing.
     var canFindMissingFiles: Bool {
-        !isShowMode
+        !isShowMode && !store.isRemote
             && !(MissingFilesWindowController.missingCues(in: store).isEmpty
                 && MissingFilesWindowController.missingMasks(in: store).isEmpty)
     }
@@ -232,6 +254,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// The inspector's preferred height while a cart has lowered it for its row of tiles.
     var inspectorHeightBeforeCart: CGFloat?
 
+    /// The list view of the window the operator last sent GO from or went to (`goTarget`).
+    weak var goView: CueListViewController?
+
     init(store: WorkspaceStore) {
         self.store = store
         cueList = CueListViewController(store: store)
@@ -249,6 +274,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: Self.minWindowWidth, height: Self.minWindowHeight)
         window.collectionBehavior.insert(.fullScreenPrimary)
         super.init(window: window)
+        goView = cueList
         window.delegate = self
         // The log window belongs to this workspace: it goes when the workspace's window does.
         closeObserver = NotificationCenter.default.addObserver(
@@ -272,6 +298,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
         cueList.onCartPress = { [weak self] in self?.inspector.leaveCueList() }
+        cueList.onSelectAsUser = { [weak self] in self?.inspector.leaveCueList() }
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
         inspector.onShowTimecodeStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
@@ -286,7 +313,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
         inspector.onGestureHold = { [weak cueList] in cueList?.setFollowHold(.gesture, $0) }
         window.keyTarget = cueList.outlineView
-        editor.isLocked = { [weak self] in self?.isShowMode ?? true }
+        editor.isLocked = { [weak self] in self?.isEditLocked ?? true }
+        editor.isNotesLocked = { [weak self] in self?.isNotesLocked ?? true }
+        editor.confirmFinalDelete = { [weak self] cues in await self?.confirmFinalDelete(cues: cues) ?? false }
         editor.commitPending = { [weak self] in await self?.commitPendingEdits() ?? true }
         editor.notify = { [weak self] message in self?.showNotice(message) }
         // Where the operator can see it: the inspector's message line, or a sheet when the inspector is hidden.
@@ -312,28 +341,29 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         cueList.onSetContinue = { [weak self] id, mode in Task { await self?.editor.setContinue(of: id, to: mode) } }
         cueList.onEditedCueGone = { [weak self] in self?.showNotice(loc("cuelist.edit.cueGone")) }
         cueList.onEditNotes = { [weak self] ids in
-            guard let self, !isShowMode else { return }
+            guard let self, !isNotesLocked else { return }
             setVisible(.inspector, true)
             inspector.beginNotes(of: ids)
         }
         cueList.onEditSeveral = { [weak self] field, ids in
             // A field that is off for these cues (an Audio cue's duration) takes nothing: the inspector
             // is not brought up for it.
-            guard let self, !isShowMode, inspector.takesTyping(field, for: ids) else { return }
+            guard let self, !isEditLocked, inspector.takesTyping(field, for: ids) else { return }
             setVisible(.inspector, true)
             inspector.beginField(field, of: ids)
         }
         cueList.onFileDrop = { [weak self] drop, skipped in
+            let list = self?.cueList.listID
             Task {
                 switch drop {
                 case .replace(let id, let url): await self?.editor.replaceFile(of: id, with: url)
                 case .insert(let urls, let parent, let index):
-                    await self?.editor.addFiles(urls, parent: parent, index: index, skipped: skipped)
+                    await self?.editor.addFiles(urls, parent: parent, index: index, skipped: skipped, in: list)
                 }
             }
         }
         let chooseFile: (ModelID) -> Void = { [weak self] id in
-            guard let self, let cue = self.store.model?.cue(id), cue.takesFile,
+            guard let self, let cue = self.store.model?.cue(id), cue.takesFile, !self.store.refusesFiles(),
                 let url = self.pickFile(cue.kindType == "video" ? .video : .audio)
             else { return }
             Task { await self.editor.replaceFile(of: id, with: url) }
@@ -342,22 +372,28 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onChooseFile = chooseFile
         inspector.onJumpToTarget = { [weak self] id in self?.jumpToTarget(id) }
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
-        inspector.onEditStage = { [weak self] id in self?.settingsWindow.openStageEditor(id) }
+        inspector.onEditStage = { [weak self] id in
+            guard let self, !refusesSettings() else { return }
+            settingsWindow.openStageEditor(id)
+        }
         inspector.onOpenVideoSettings = { [weak self] in _ = self?.showSettings(page: .video) }
         inspector.onOpenMidiSettings = { [weak self] in _ = self?.showSettings(page: .midi) }
         inspector.onOpenInputSettings = { [weak self] in _ = self?.showSettings(page: .audioInputs) }
         cueList.onChooseFile = chooseFile
         cueList.onKindDrop = { [weak self] kind, parent, index in
-            Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, at: (parent, index), in: list) }
         }
         cueToolbar.onAdd = { [weak self] kind in
-            let cues = self?.cueList.selectedIDs()
-            Task { await self?.editor.add(kind, after: cues) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, in: list) }
         }
         // A row of the Toolbox adds as the toolbar's button does; its order is a setting of the show.
         toolbox.onAdd = cueToolbar.onAdd
         toolbox.onReorder = { [weak self] order in
             guard let self else { return }
+            // The order is a setting of the show, which another computer's keeps to itself.
+            if refusesSettings() { return syncToolbox() }
             toolbox.show(order)
             Task {
                 // A refused move (or a lost engine) puts the rows back to what the workspace holds.
@@ -366,6 +402,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
         toolbox.isHidden = true
         window.contentView = buildContent()
+        followRemote()
         // The model is already in the store: no reset will come to move the selection to the playhead's cue.
         cueList.followPlayheadAtOpen()
         window.initialFirstResponder = cueList.outlineView
@@ -421,7 +458,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.onOpenInWindow = { [weak self] in self?.openListWindow($0) }
         sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
         cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
-        sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
+        sidebar.onChooseList = { [weak self] id in
+            // Also a click on the row of the list already shown: GO comes back to it.
+            self?.store.goTo(list: id)
+            self?.inspector.showCueList(id)
+        }
         sidebar.onSelectCue = { [weak self] id in
             self?.inspector.leaveCueList()
             self?.choose(cue: id)
@@ -466,7 +507,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// never change what GO fires next.
     func reveal(cue id: ModelID) {
         guard let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }) else { return }
-        if cueList.listID != list.id { cueList.showList(list.id) }
+        inspector.leaveCueList()
+        if cueList.listID != list.id { cueList.showList(list.id, takingGo: false) }
         cueList.reveal(id)
     }
 
@@ -498,6 +540,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Opens the workspace settings (the footer gear, File > Workspace Settings).
     @discardableResult
     func showSettings(page: SettingsPage? = nil) -> Task<Void, Never> {
+        if refusesSettings() { return Task {} }
         let sc = settingsWindow
         sc.window?.title = String(format: loc("settings.title.workspace"), workspaceName)
         if let page { sc.show(page: page) }
@@ -516,7 +559,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Not in Show Mode.
     @discardableResult
     func editTemplateOfSelectedCue() -> Task<Void, Never>? {
-        guard !isShowMode, let kind = selectedTemplateKind else { return nil }
+        guard !isShowMode, !refusesSettings(), let kind = selectedTemplateKind else { return nil }
         let task = showSettings(page: .cueTemplates)
         settingsWindow.templatesPane.select(kind)
         return task
@@ -526,7 +569,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// itself left closed. Not in Show Mode, where the inspector's controls are locked.
     @discardableResult
     func editPatch(_ patch: ModelID) -> PatchEditorWindowController? {
-        guard !isShowMode else { return nil }
+        guard !isShowMode, !refusesSettings() else { return nil }
         return settingsWindow.openPatchEditor(patch)
     }
 
@@ -541,6 +584,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // Key, not only in front: GO goes to the key window, and with two workspaces the other
         // one may hold the keys while this one's report is used.
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        // Shown for its fault, not gone to: GO stays where it is.
+        goView = cueList
         window?.makeKeyAndOrderFront(nil)
         guard !isShowMode else { return }
         setVisible(.inspector, true)
@@ -560,6 +605,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// in the inspector and in the settings window, so neither takes effect during the show; if that is
     /// invalid or refused the window stays in Edit Mode with the field's message showing.
     func requestShowMode(_ on: Bool) async {
+        if refusesSettings() { return footer.setShowMode(isShowMode) }
         enteringShowMode = on
         defer { enteringShowMode = false }
         if on, !isShowMode {
@@ -580,6 +626,36 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         store.setShowMode(on)
     }
 
+    /// Locks what may not be changed or started now: everything in Show Mode, and in a show on another
+    /// computer what its rights and its link leave out. View alone keeps a cue's notes and its flag open.
+    func applyLocks() {
+        let (edits, notes) = (isEditLocked, isNotesLocked)
+        if store.isRemote, notes, !masthead.isLocked { keepTypedNotes() }
+        // A lock leaves nothing up that could change the show: a paste or a question under way is cancelled.
+        if edits {
+            pasteSheet?.cancel()
+            endFinalQuestion()
+        }
+        inspector.notesOpen = edits && !notes
+        inspector.isLocked = edits
+        masthead.isLocked = notes
+        cueToolbar.isLocked = edits
+        toolbox.isLocked = edits
+        cueList.areNotesLocked = notes
+        cueList.isEditLocked = edits
+        warningsController?.relinkLocked = edits || store.isRemote
+        sidebar.listEditLocked = edits
+        let transport = store.controlRefusal != nil
+        masthead.isGoLocked = transport
+        sidebar.transportLocked = transport
+        // While the link is down the window shows how things last were, and looks it.
+        let stale = store.isLinkDown
+        masthead.isStale = stale
+        cueList.isStale = stale
+        sidebar.isStale = stale
+        for open in listWindows { open.setLocks(showMode: isShowMode, edits: edits, notes: notes, stale: stale) }
+    }
+
     private func applyShowMode(_ on: Bool) {
         guard on != isShowMode else { return }
         // Find and Load to Time are off in Show Mode (QLab): the bar gives the row back before the mode hides it.
@@ -587,20 +663,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             closeFind()
             closeLoadBar()
         }
-        // Show Mode leaves no sheet up that could change the show: a paste under way is cancelled.
-        if on { pasteSheet?.cancel() }
         if on { onShowModeStarted?() }
         // Find Missing Files is an edit-time tool: Show Mode puts it away.
         missingFilesController?.showModeChanged(on)
         isShowMode = on
-        applyShowModeToListWindows(on)
-        inspector.isLocked = on
-        masthead.isLocked = on
-        cueToolbar.isLocked = on
-        toolbox.isLocked = on
-        cueList.isEditLocked = on
-        warningsController?.relinkLocked = on
-        sidebar.listEditLocked = on
+        applyLocks()
         footer.setShowMode(on)
         for area in Self.hiddenInShowMode { show(area, on ? false : wanted[area] ?? area.shownByDefault) }
         applyMastheadShown()
@@ -617,6 +684,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let size = window?.contentView?.bounds.size ?? NSSize(width: 1200, height: 800)
         masthead.apply(showMode: isShowMode, window: size)
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { followKeyWindow() }
 
     func windowDidResize(_ notification: Notification) {
         refreshMasthead()
@@ -686,10 +755,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Asks for the first number, the increment and an optional prefix and suffix, then renumbers the
-    /// selected cues (ED-08).
+    /// selected cues of the list the keys are in (ED-08), in a sheet on that list's window.
     func promptRenumber() {
-        let cues = cueList.selectedIDs()
-        guard !isShowMode, let window, !cues.isEmpty else { return NSSound.beep() }
+        let (list, editor) = (keyList, keyEditor)
+        let cues = list.selectedIDs()
+        guard !isShowMode, let window = list.view.window, !cues.isEmpty else { return NSSound.beep() }
         let settings = store.model?.settings
         let start = NSTextField(string: "1")
         let step = NSTextField(string: Self.plain(settings?["auto_number_increment"]?.doubleValue ?? 1))
@@ -716,7 +786,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 return self.showNotice(loc("edit.error.renumberValues"))
             }
             Task {
-                await self.editor.renumberSelection(
+                await editor.renumberSelection(
                     of: cues, start: a, increment: b, prefix: prefix.stringValue, suffix: suffix.stringValue)
             }
         }
@@ -724,33 +794,46 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// View > Select Cue... / Move Playhead to Cue...: asks for a cue number and then selects that
     /// cue as a click would (the playhead follows), or only moves the playhead. A button fills in the
-    /// playhead's cue.
+    /// playhead's cue (in this window the one the GO area names, whichever list GO is on). It is for the list the
+    /// keys are in as the command is chosen, in a sheet on its window: moved in another list, the playhead would
+    /// leave the next GO here on the wrong cue.
     func promptCue(movePlayhead: Bool) {
-        guard let window else { return }
+        let list = keyList
+        guard let window = list.view.window else { return }
         let sheet = CuePromptSheet(
             titleKey: movePlayhead ? "menu.view.movePlayheadToCue" : "menu.view.selectCue",
-            hasPlayhead: !movePlayhead, playheadAvailable: standingByCue != nil)
+            hasPlayhead: !movePlayhead,
+            playheadAvailable: (list === cueList ? standingByCue : list.playheadCue) != nil)
         cuePrompt = sheet
         sheet.window.appearance = window.appearance
-        sheet.onDone = { [weak self] number, usePlayhead in
+        sheet.onDone = { [weak self, weak list] number, usePlayhead in
             guard let self else { return }
             cuePrompt = nil
+            guard let list else { return }
             if usePlayhead {
-                if let head = standingByCue { cueList.selectAsUser([head]) }
+                if list !== cueList {
+                    if let head = list.playheadCue { list.selectAsUser([head]) }
+                } else if let head = standingByCue {
+                    choose(cue: head)
+                }
                 return
             }
-            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead) else { return }
+            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead, in: list) else {
+                return
+            }
             // A footer notice in Edit Mode too: a modal alert here would swallow Space while it is up.
             quietNotice(problem, error: false)
         }
         if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
     }
 
-    /// The dialog's answer for Select Cue / Move Playhead to Cue. Nil: done; else the notice to show.
-    func applyCueNumber(_ text: String, movePlayhead: Bool) -> String? {
+    /// The dialog's answer for Select Cue / Move Playhead to Cue in `list` (this window's when nil). Nil:
+    /// done; else the notice to show.
+    func applyCueNumber(_ text: String, movePlayhead: Bool, in list: CueListViewController? = nil) -> String? {
+        let list = list ?? cueList
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return loc("cue.prompt.empty") }
-        guard let id = cueList.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
-        if movePlayhead { cueList.setPlayhead(id) } else { cueList.selectAsUser([id]) }
+        guard let id = list.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
+        if movePlayhead { list.setPlayhead(id) } else { list.selectAsUser([id]) }
         return nil
     }
 
@@ -772,15 +855,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var workspaceName = loc("window.main.title") {
         didSet {
             refreshTitle()
-            for open in listWindows { open.workspaceName = workspaceName }
-            inspectorWindow?.workspaceName = workspaceName
+            for open in listWindows { open.workspaceName = titledName }
+            inspectorWindow?.workspaceName = titledName
         }
     }
 
     /// The window's title: the workspace, then the cue list it shows (QLab's "workspace — list").
-    private func refreshTitle() {
+    func refreshTitle() {
         let list = cueList.listID.flatMap { id in store.model?.cueLists.first { $0.id == id }?.name }
-        let named = list.map { String(format: loc("window.main.title.list"), workspaceName, $0) } ?? workspaceName
+        let named = list.map { String(format: loc("window.main.title.list"), titledName, $0) } ?? titledName
         window?.title = isShowMode ? String(format: loc("window.main.title.showMode"), named) : named
         missingFilesController?.retitle(workspaceName)
         statusController?.retitle(workspaceName)
@@ -795,13 +878,23 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func syncMasthead() {
-        let id = cueList.listID.flatMap { store.playheads[$0] }
-        let cue = id.flatMap { store.model?.cue($0) }
+        let cue = standingByCue.flatMap { store.model?.cue($0) }
+        let elsewhere = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
         masthead.showsCart = cueList.showsCart
         cueToolbar.refusesGroup = cueList.showsCart
-        masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
+        masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) }, goList: elsewhere)
         applyMastheadShown()
+        syncFooterGoList()
+        for open in listWindows { open.syncGoLabel() }
         syncLoadBar()
+    }
+
+    /// With the GO area put away the footer says which list GO fires while it is not the one shown.
+    private func syncFooterGoList() {
+        let name = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
+        // While notes are typed the GO area keeps their cue's line, and says nothing of another list.
+        let said = !masthead.isHidden && masthead.goList == name
+        footer.showGoList(said ? nil : name)
     }
 
     /// A cart has no playhead to stand by: in Show Mode the window shows no masthead over one (QLab 5,
@@ -821,11 +914,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// A cart wants one whole row of tiles in view (up to the medium tile's height, with room for a sideways
     /// scroller). That is not a minimum, which would make the window taller the first time a cart is shown at
     /// the least size: the divider moves up instead, the room coming out of the inspector above its least.
-    private func syncRowSizeMinimums() {
+    func syncRowSizeMinimums() {
         let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
         let least = Self.minCueListHeight + extra
         if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
-        window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra)
+        // The strip over another computer's show takes its room beside them, not from them.
+        let strip = remoteStrip.isHidden ? 0 : RemoteStrip.height
+        window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra + strip)
         if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
     }
 
@@ -908,26 +1003,27 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         setVisible(.sidebar, true)
     }
 
-    /// The selected cues' targets that exist in the workspace.
+    /// The targets, that exist in the workspace, of the cues selected in the list the keys are in.
     private var existingTargets: [ModelID] {
-        cueList.selectedTargets.filter { target in
+        keyList.selectedTargets.filter { target in
             store.model?.cueLists.contains { Self.contains(target, in: $0.cues) } == true
         }
     }
 
     var canJumpToTargets: Bool { !existingTargets.isEmpty }
 
-    /// Tools > Jump to Targets of Selected Cues. The targets become the selection as a click would
-    /// make it, so the inspector and the playhead follow; Show Mode allows it (it fires and edits
-    /// nothing).
+    /// Tools > Jump to Targets of Selected Cues, in the window of the list the keys are in. The targets
+    /// become the selection as a click would make it, so the inspector and the playhead follow; Show Mode
+    /// allows it (it fires and edits nothing).
     /// Targets spread over several lists: the first one's list is shown, the others there are kept.
     func jumpToTargets() {
         let targets = existingTargets
+        let shown = keyList
         guard let first = targets.first,
             let list = store.model?.cueLists.first(where: { Self.contains(first, in: $0.cues) })
         else { return }
-        if cueList.listID != list.id { cueList.showList(list.id) }
-        cueList.selectAsUser(targets.filter { cueList.node($0) != nil })
+        if shown.listID != list.id { shown.showList(list.id) }
+        shown.selectAsUser(targets.filter { shown.node($0) != nil })
     }
 
     private func syncSidebarList() {
@@ -945,14 +1041,17 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     @objc private func panicClicked() { onPanic?() }
     @objc private func resetAllClicked() { onResetAll?() }
 
-    /// Commits what is typed in the inspector. False: it was invalid or refused, so the caller
-    /// (Save, Close, Quit) must stop.
-    /// Commits what is typed in the inspector and in the cue list's cell being edited and the masthead notes, and waits for the
-    /// engine's answers; false when an edit was invalid or refused (Save, Close, Quit stop).
+    /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
+    /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or
+    /// refused (Save, Close, Quit stop).
     func commitPendingEdits() async -> Bool {
         endLostGesture()
         var ok = true
         if let edit = cueList.takeCellEdit() { ok = await editor.setCell(edit.column, of: edit.id, text: edit.text) }
+        for open in listWindows {
+            guard let edit = open.cueList.takeCellEdit() else { continue }
+            ok = await open.editor.setCell(edit.column, of: edit.id, text: edit.text) && ok
+        }
         if let notes = masthead.pendingNotes() {
             // Refused notes raise their notice there and are not held: Close and Save go on. An
             // edit that never started (another typed edit is invalid) stops them.
@@ -1026,7 +1125,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 cueToolbar.isHidden = !visible
             }
-        case .masthead: masthead.isHidden = !visible || hidesMastheadOverCart
+        case .masthead:
+            masthead.isHidden = !visible || hidesMastheadOverCart
+            syncFooterGoList()
         case .toolbox: toolbox.isHidden = !visible
         case .inspector:
             if let popped = inspectorWindow {
@@ -1137,11 +1238,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspectorHeight.isActive = true
         inspectorHeightConstraint = inspectorHeight
 
-        let stack = NSStackView(views: [verticalSplit, footer])
+        remoteStrip.isHidden = true
+        let stack = NSStackView(views: [remoteStrip, verticalSplit, footer])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.distribution = .fill
-        for v in [verticalSplit, footer] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in [remoteStrip, verticalSplit, footer] {
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
         footer.heightAnchor.constraint(equalToConstant: 36).isActive = true
         footer.setContentHuggingPriority(.required, for: .vertical)
         footer.setContentCompressionResistancePriority(.required, for: .vertical)

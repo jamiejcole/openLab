@@ -30,6 +30,8 @@ pub enum Action {
     ListTemplates,
     /// Return in the launcher with a template window over it.
     TemplateReturn,
+    /// Joins a show on another computer.
+    Connect,
     Find,
     FindNext,
     FindPrevious,
@@ -140,6 +142,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::New, CTRL, Key::N),
     (Action::ChooseTemplate, CTRL_SHIFT, Key::N),
     (Action::Open, CTRL, Key::O),
+    (Action::Connect, CTRL_SHIFT, Key::K),
     (Action::Close, CTRL, Key::W),
     (Action::CloseAll, CTRL_ALT, Key::W),
     (Action::Save, CTRL, Key::S),
@@ -289,6 +292,25 @@ pub fn key_text(key: Key) -> &'static str {
         Key::Minus => "-",
         key => key.symbol_or_name(),
     }
+}
+
+/// Whether the command is the show computer's alone: its settings, its Show Mode, its files and
+/// its outputs.
+pub fn is_host_only(action: Action) -> bool {
+    matches!(
+        action,
+        Action::SaveAs
+            | Action::SaveAsTemplate
+            | Action::StoreTemplate
+            | Action::Settings
+            | Action::SettingsPage(_)
+            | Action::EditMode
+            | Action::ShowMode
+            | Action::CopyMedia
+            | Action::FindMissing
+            | Action::LiveFadePreview
+            | Action::Overrides
+    )
 }
 
 /// Whether the command edits the show, so Show Mode locks it.

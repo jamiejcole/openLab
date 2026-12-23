@@ -41,6 +41,8 @@ pub const RATE: u64 = 48_000;
 /// One wait for a message, and how many may pass with none before a test has hung.
 const WAIT: Duration = Duration::from_millis(20);
 const WAITS: u32 = 1_500;
+/// How many frames a wait for something on the screen may draw in all.
+const TURNS: u32 = 1_500;
 
 /// The test-support engine beside the test's own build.
 pub fn engine_program() -> PathBuf {
@@ -65,6 +67,15 @@ pub fn launch(app_support: &Path) -> EngineLaunch {
         arguments: vec!["--virtual-device".into(), "stepped".into()],
         ends_with_app: true,
     }
+}
+
+/// As [`launch`], for an engine that may share its shows and join others' as the computer `name`:
+/// over the loopback alone, on a port the system picks.
+pub fn launch_as(name: &str, app_support: &Path) -> EngineLaunch {
+    let mut launch = launch(app_support);
+    let more = ["--collaboration", name, "--collaboration-port", "0"];
+    launch.arguments.extend(more.map(String::from));
+    launch
 }
 
 pub struct Rig {
@@ -403,7 +414,7 @@ impl Screen {
 
     /// Draws frames, taking in messages, until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let mut waited = 0;
+        let (mut waited, mut turns) = (0, 0);
         loop {
             self.frame();
             if done(self) {
@@ -412,20 +423,33 @@ impl Screen {
                 self.frame();
                 return;
             }
-            assert!(waited < WAITS, "never came: {what}");
-            // The document worker's answers are taken in only as device time is asked to move.
-            if self.woken.recv_timeout(WAIT).is_ok() {
-                continue;
-            }
-            waited += 1;
-            if self.h.state().client.is_connected() {
-                let frames = 0;
-                self.h
-                    .state_mut()
-                    .client
-                    .app_request(Request::Advance { frames });
+            // The engine's own news can keep coming while what is waited for does not.
+            turns += 1;
+            assert!(
+                waited < WAITS && turns < TURNS,
+                "never came: {what} ({waited} waits, {turns} turns, {} unanswered)",
+                self.h.state().client.waiting()
+            );
+            if !self.wait() {
+                waited += 1;
             }
         }
+    }
+
+    /// Waits a moment for a message; false when none came.
+    pub fn wait(&mut self) -> bool {
+        if self.woken.recv_timeout(WAIT).is_ok() {
+            return true;
+        }
+        // The document worker's answers are taken in only as device time is asked to move.
+        if self.h.state().client.is_connected() {
+            let frames = 0;
+            self.h
+                .state_mut()
+                .client
+                .app_request(Request::Advance { frames });
+        }
+        false
     }
 
     /// An app-scope request, and its answer.

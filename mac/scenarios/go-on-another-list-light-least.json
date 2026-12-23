@@ -1,0 +1,18 @@
+{
+  "about": "As go-on-another-list, light, at the least window, then in Show Mode (the larger GO area).",
+  "show": "list-triggers.openlab",
+  "appearance": "light",
+  "window": {"width": 800, "height": 500},
+  "steps": [
+    {"select": "2"},
+    {"key": " "},
+    {"advance": 0.2},
+    {"shot": "least-go-on-the-other-list"},
+    {"click": "toggle-masthead"},
+    {"shot": "least-footer-says"},
+    {"click": "toggle-masthead"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"shot": "least-show-mode"}
+  ]
+}

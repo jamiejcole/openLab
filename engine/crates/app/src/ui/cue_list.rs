@@ -564,7 +564,7 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
         let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
         (released, lost || i.key_pressed(egui::Key::Escape))
     });
-    if cancelled || view.doc.show_mode() {
+    if cancelled || view.doc.edit_locked() {
         view.win.drag = None;
         return;
     }
@@ -753,10 +753,13 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     }
     let problems = store.problems(cue);
     if !problems.is_empty() {
-        let kind = store.cue(cue).map_or("", |c| c.kind.type_name());
+        let label = super::warnings::labeler(store);
         let words: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, kind, &super::warnings::labeler(store)))
+            .map(|p| match store.cue(cue) {
+                Some(cue) => super::warnings::problem(store, cue, p, &label),
+                None => strings::problem(p, "", &label),
+            })
             .collect();
         return Some(words.join("\n"));
     }
@@ -1024,14 +1027,20 @@ fn draw_row(
         } else {
             Color32::from_gray(38)
         };
+        // With the link to the show computer down, where it last was known to be: its outline.
+        let (fill, edge) = if doc.link_down() {
+            (Color32::TRANSPARENT, Stroke::new(1.0, colour))
+        } else {
+            (colour, Stroke::NONE)
+        };
         painter.add(Shape::convex_polygon(
             vec![
                 pos2(rect.left(), rect.top()),
                 pos2(rect.left() + POINTER, rect.center().y),
                 pos2(rect.left(), rect.bottom()),
             ],
-            colour,
-            Stroke::NONE,
+            fill,
+            edge,
         ));
     }
     let boxes = boxes(store, view.win.rows.all(), parts.at, row);
@@ -1050,7 +1059,7 @@ fn draw_row(
             vec2(side.min(w), side),
         )
     };
-    if run.state == WireCueState::Stopping {
+    if run.state == WireCueState::Stopping && !doc.link_down() {
         let time = ui.input(|i| i.time);
         icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
         ui.ctx()
@@ -1683,7 +1692,7 @@ fn press(
 ) {
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let modifiers = ui.input(|i| i.modifiers);
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     let field = pointer.and_then(|p| columns.field(p.x));
     let on_disclosure = row.is_group && pointer.is_some_and(|p| disclosure.expand(4.0).contains(p));
 
@@ -1711,6 +1720,7 @@ fn press(
                     list: view.win.list,
                     cue: Some(cue.id),
                 }]));
+            view.win.go_to = Some(view.win.list);
         }
         let selected = view.win.selection.contains(cue.id);
         let Window {

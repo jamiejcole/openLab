@@ -3,15 +3,19 @@
 import AppKit
 
 /// What the inspector shows for a cue list chosen in the sidebar's Lists tab (the list itself, not a cue
-/// in it): the Basics, Triggers and Timecode tabs a QLab 5 cue list has. A list has a name, a number and
-/// its timecode settings in the model, so those are the fields that edit (undoable, saved with the show);
-/// the others are drawn as QLab 5 draws a list's, off, and the Triggers tab says it has none.
+/// in it): the Basics, Triggers and Timecode tabs a QLab 5 cue list has. Its name, number, notes, colour,
+/// flag, armed and load-ahead boxes edit (undoable, saved with the show); the fields a list does not have
+/// are drawn as QLab 5 draws a list's, off. The Triggers tab is the cue's own: the inspector shows its tab
+/// view in this view's pane (`InspectorViewController.renderCueList`).
 @MainActor
 final class CueListInspectorView: NSView, NSTextFieldDelegate {
     static let basics = "basics"
     static let triggers = "triggers"
     static let timecode = "list-timecode"
     static let grid = "cart-grid-size"
+
+    /// The room of the three tabs' titles.
+    static let tabsWidth: CGFloat = 250
 
     let tabBar = InspectorTabBar()
     let nameField = NSTextField()
@@ -21,15 +25,16 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     let postWaitField = NSTextField()
     let continuePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let targetNote = NSTextField(labelWithString: loc("inspector.target.notApplicable"))
-    let notesView = NSTextView()
+    let notesView = NotesTextView()
     let flaggedCheck = NSButton(checkboxWithTitle: loc("inspector.flagged"), target: nil, action: nil)
     let autoLoadCheck = NSButton(checkboxWithTitle: loc("inspector.autoLoad"), target: nil, action: nil)
     let armedCheck = NSButton(checkboxWithTitle: loc("inspector.armed"), target: nil, action: nil)
-    /// A list has no colour in openLab; the row is drawn off, as every cue's Basics has one.
     let colourPopup = NSPopUpButton()
-    let triggersNote = NSTextField(wrappingLabelWithString: loc("inspector.cueList.noTriggers"))
+    /// Beside the tabs while the list is disarmed: no trigger set on its Triggers tab starts it.
+    let disarmedLabel = NSTextField(labelWithString: loc("inspector.cueList.disarmed"))
     let basicsPane = NSView()
-    private let triggersPane = NSView()
+    /// The user went to another tab.
+    var onChooseTab: (() -> Void)?
     /// The Timecode tab (`CueListTimecodePane`); the inspector draws it from the list and the store.
     let timecodePane = CueListTimecodePane()
     /// A cart's Grid Size tab (CL-04): rows and columns, each a field with a stepper, 1 to 15.
@@ -47,6 +52,8 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     private(set) var grid: CartGrid?
     /// The user asked for a grid size for the cart shown.
     var onGrid: ((ModelID, CartGrid) -> Void)?
+    /// A grid size was refused, here or by the engine.
+    var onGridRefused: (() -> Void)?
     private(set) var shownTab = CueListInspectorView.basics
     private(set) var listID: ModelID?
     private var listName = ""
@@ -108,10 +115,33 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     func choose(_ id: String) {
         shownTab = id
         basicsPane.isHidden = id != Self.basics
-        triggersPane.isHidden = id != Self.triggers
         timecodePane.isHidden = id != Self.timecode
         gridPane.isHidden = id != Self.grid
         tabBar.select(id)
+    }
+
+    /// The tab `delta` places from the shown one (View > Select Next / Previous Inspector Tab).
+    func chooseAdjacent(by delta: Int) {
+        let ids = tabBar.buttons.map(\.tabID)
+        guard let at = ids.firstIndex(of: shownTab), ids.indices.contains(at + delta) else { return }
+        choose(ids[at + delta])
+        onChooseTab?()
+    }
+
+    /// Shows the settings of `list`, the stand-in cue of the list shown. The notes are the inspector's to
+    /// fill, as it knows whether they are being typed in.
+    func show(settings list: Cue, locked: Bool) {
+        let armed = list.raw["armed"] != .bool(false)
+        flaggedCheck.state = list.raw["flagged"] == .bool(true) ? .on : .off
+        autoLoadCheck.state = list.raw["auto_load"] == .bool(true) ? .on : .off
+        armedCheck.state = armed ? .on : .off
+        disarmedLabel.isHidden = armed
+        let colour = list.raw["color"]?.stringValue ?? "none"
+        colourPopup.selectItem(
+            at: InspectorViewController.colourItems.firstIndex { $0 == colour }
+                ?? InspectorViewController.colourItems.firstIndex { $0 == "none" } ?? 0)
+        for c in [flaggedCheck, autoLoadCheck, armedCheck, colourPopup] as [NSControl] { c.isEnabled = !locked }
+        notesView.isEditable = !locked
     }
 
     // MARK: Name
@@ -192,6 +222,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
 
     /// Shows why a grid size was refused, or clears it (nil).
     func showGridRefusal(_ message: String?) {
+        if message != nil { onGridRefused?() }
         gridMessage.stringValue = message ?? ""
         gridMessage.isHidden = message == nil
         gridRefusedAt = message == nil ? nil : (listID, grid)
@@ -286,14 +317,11 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         continuePopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         continuePopup.widthAnchor.constraint(equalToConstant: 124).isActive = true
         for c in off { c.isEnabled = false }
-        notesView.isEditable = false
-        notesView.isSelectable = false
-        notesView.drawsBackground = false
-        notesView.textColor = .disabledControlTextColor
-        notesView.autoresizingMask = [.width]
-        for c in [flaggedCheck, autoLoadCheck, armedCheck] { c.isEnabled = false }
-        // A list is armed as QLab draws it; the fields a list does not have here read as off.
-        armedCheck.state = .on
+        notesView.setAX("inspector-cue-list-notes", label: loc("inspector.notes"))
+        flaggedCheck.setAX("inspector-cue-list-flagged")
+        autoLoadCheck.setAX("inspector-cue-list-auto-load")
+        armedCheck.setAX("inspector-cue-list-armed")
+        colourPopup.setAX("inspector-cue-list-colour", label: loc("inspector.colour"))
         for v in [durationField, preWaitField, postWaitField, continuePopup] as [NSView] {
             v.alphaValue = InspectorViewController.offAlpha
         }
@@ -343,7 +371,6 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             ], width: 182)
         let scroll = NSScrollView()
         scroll.documentView = notesView
-        scroll.alphaValue = InspectorViewController.offAlpha
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
@@ -359,11 +386,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         colourPopup.controlSize = .small
         colourPopup.imagePosition = .imageOnly
         colourPopup.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        let none = NSMenuItem(title: loc("cue.colour.none"), action: nil, keyEquivalent: "")
-        none.image = CueKindStyle.swatch("none")
-        colourPopup.menu?.addItem(none)
-        colourPopup.isEnabled = false
-        colourPopup.alphaValue = InspectorViewController.offAlpha
+        InspectorViewController.fillColours(colourPopup)
         // As a cue's Basics: the colour and Flagged at the top of the right column, Load ahead and Armed at
         // its foot, and Notes takes the height between.
         let right = column([row(loc("inspector.colour"), colourPopup), flaggedCheck], width: 103)
@@ -396,24 +419,24 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         pin(basicsRow, in: basicsPane)
 
-        triggersNote.textColor = .secondaryLabelColor
-        triggersNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        triggersNote.translatesAutoresizingMaskIntoConstraints = false
-        triggersPane.addSubview(triggersNote)
-        NSLayoutConstraint.activate([
-            triggersNote.topAnchor.constraint(equalTo: triggersPane.topAnchor, constant: 12),
-            triggersNote.leadingAnchor.constraint(equalTo: triggersPane.leadingAnchor, constant: 12),
-            triggersNote.trailingAnchor.constraint(lessThanOrEqualTo: triggersPane.trailingAnchor, constant: -12),
-        ])
+        disarmedLabel.setAX("inspector-cue-list-disarmed")
+        disarmedLabel.textColor = MarkColour.caution
+        disarmedLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        disarmedLabel.lineBreakMode = .byTruncatingTail
+        disarmedLabel.isHidden = true
+        disarmedLabel.toolTip = disarmedLabel.stringValue
+        disarmedLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
         tabBar.setAccessibilityIdentifier(AX.cueListInspectorTabs + "-bar")
-        tabBar.onChoose = { [weak self] id in self?.choose(id) }
+        tabBar.onChoose = { [weak self] id in
+            self?.choose(id)
+            self?.onChooseTab?()
+        }
         buildGrid()
-        for v in [tabBar, basicsPane, triggersPane, timecodePane, gridPane] {
+        for v in [tabBar, basicsPane, timecodePane, gridPane, disarmedLabel] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
-        triggersPane.isHidden = true
         timecodePane.isHidden = true
         gridPane.isHidden = true
         NSLayoutConstraint.activate([
@@ -427,15 +450,15 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             timecodePane.bottomAnchor.constraint(equalTo: bottomAnchor),
             tabBar.topAnchor.constraint(equalTo: topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            tabBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            // Room at the right for the note and the inspector's own pop-out button.
+            tabBar.widthAnchor.constraint(equalToConstant: Self.tabsWidth),
+            disarmedLabel.leadingAnchor.constraint(greaterThanOrEqualTo: tabBar.trailingAnchor, constant: 8),
+            disarmedLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -34),
+            disarmedLabel.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
             basicsPane.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             basicsPane.leadingAnchor.constraint(equalTo: leadingAnchor),
             basicsPane.trailingAnchor.constraint(equalTo: trailingAnchor),
             basicsPane.bottomAnchor.constraint(equalTo: bottomAnchor),
-            triggersPane.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
-            triggersPane.leadingAnchor.constraint(equalTo: leadingAnchor),
-            triggersPane.trailingAnchor.constraint(equalTo: trailingAnchor),
-            triggersPane.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 

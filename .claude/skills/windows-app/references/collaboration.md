@@ -1,0 +1,23 @@
+# Collaboration in the Windows app (NET-06)
+
+As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829. What differs is where it lives.
+
+## Pieces
+- `collab.rs`: what is allowed in a show (`edit_locked`, `notes_locked`, `edit_refusal`, `control_refusal`, `link_down`, `shares_editing`), all "yes" for a show of this computer. `Store::host` names the show computer (from the `workspaces` list, kept across snapshots); `Store::remote` and `Store::collaboration` are the engine's last word.
+- `Client::ask_doc` is the one gate: every message for another computer's show is judged there by core's own `message_class`, so what is known to be refused is never sent. The end of a press is left to the show computer.
+  A refusal goes to `Doc::refuse` with the code it rests on, which the strip shows, never to a dialog; `Doc::receive` lets it go once a change of the rights, the link or the mode makes it untrue. A connection to such a show has no request deadline; `Client::answering` still knows of what was sent.
+- Such a doc goes on its own connection's `closed`, not on the app connection's, which can overtake the reason (`ClientEvent::RemoteEnded`). After an engine restart it is joined again by its address (`reattach.rs`, `Rejoin`), each on its own, holding up nothing else. A window closed meanwhile stays closed: the show is left as soon as it has been joined (`Client::left`).
+- What opens the settings, a patch's or a stage's editor from a view asks `View::refuses_settings` first; an `Action` is judged in `App::act` (`is_host_only`).
+- A cue hotkey pressed with a remote window in front goes to the engine when a show open here uses it too, for a cue, a list or a cart (`App::fires_here`), else it is refused.
+- Notes half typed when a show locks are refused by the gate and kept as any refused notes are (`ui/notes_notice.rs`).
+- `ui/remote_strip.rs`: the strip under the menu bar, and the last refusal for 12 s; `as_last_seen` draws the list, cart, masthead's texts and sidebar while the link is down (dimmed, with `Look::at_rest` for the state colours); a list window and the inspector's window say it in their own foot. `ui/connect.rs`: the Connect to Show window, one for the app, drawn after the launcher or the workspaces.
+- `ui/leave.rs`: a remote window closes with no question once the last edit is answered (3 s at most); a quit waits as long. `Kind::DeleteForGood` and `DeleteList { last }` are the questions before a final delete; `App::take_in` takes them away when the show locks.
+- Why a show ended is a card like the alarm's, which takes no keys (`App::remote_ended`); with a show of this computer in Show Mode it is a footer line.
+- `ui/settings/collaboration.rs`: each tick and Forget has an id of its computer's key. By egui's own count they change as the code's time goes or a computer joins, and a click under way is lost or lands on another computer.
+
+## Network
+- The engine listens on port 53100 only while a show is shared. The installer adds no firewall rule: it is per user and may not. Windows asks about `openlab-engine.exe` the first time it listens, for OSC already, and that answer covers this port too; the page says so.
+
+## Tests and pictures
+- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does. `Pair::until` draws both.
+- `--example shots -- <folder> remote` draws a real join, a refusal and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).

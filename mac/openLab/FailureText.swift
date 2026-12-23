@@ -59,6 +59,7 @@ enum FailureText {
 
     /// What to do, for `action` and the error: the action's own wording, else the common one.
     static func detail(_ action: Action, _ e: EngineError) -> String {
+        if let text = RemoteText.reason(e) { return text }
         let kind = kind(e)
         return specific("error.\(action.rawValue).\(kind.rawValue)") ?? common(kind)
     }
@@ -66,6 +67,7 @@ enum FailureText {
     /// The reason for a failure with no action of its own (a refused edit, a command that did not
     /// reach the engine): a refusal's reason as the engine states it, else the common words.
     static func detail(_ e: EngineError) -> String {
+        if let text = RemoteText.reason(e) { return text }
         if case .engine(.commandRefused, let message) = e, !message.isEmpty { return refusalReason(message) }
         log(nil, e)
         return common(kind(e))

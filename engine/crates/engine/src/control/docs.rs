@@ -3427,11 +3427,13 @@ impl Control {
         self.eng.copies.stop_doc(doc);
         let mut closed = self.docs.remove(index);
         self.eng.drop_doc_pictures(doc);
+        self.eng.drop_audition_pictures(doc);
         self.eng.forget_unplaced(closed.model.ws().id);
         self.docs_changed();
         // Dated after the stops the panic sent (at `now` too): the slots go silent as the
         // voices on them end.
         let now = self.eng.now();
+        self.eng.drop_output_chains(doc, now);
         let commands = self.eng.patches.release_doc(doc, now);
         self.eng.send_on(now, commands);
         for (when, later) in self.eng.patches.take_later() {

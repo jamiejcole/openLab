@@ -41,11 +41,12 @@ struct CueStateStyle: Equatable {
     /// Problems read as the Warnings list words them, fields filled in (`label` names ids).
     static func brokenDetail(
         reason: WireBrokenReason?, problems: [WireProblem], groupWarning: Bool, label: ProblemText.Label,
-        kind: String? = nil
+        kind: String? = nil, tabs: [String] = []
     ) -> String? {
         if let reason { return ProblemText.reason(reason) }
         if !problems.isEmpty {
-            return problems.map { ProblemText.problem($0, label: label, kind: kind) }.joined(separator: "\n")
+            return problems.map { ProblemText.problem($0, label: label, kind: kind, tabs: tabs) }
+                .joined(separator: "\n")
         }
         return groupWarning ? loc("cue.broken.group") : nil
     }
@@ -97,8 +98,14 @@ extension WorkspaceStore {
         guard state == .broken else { return (state, nil) }
         let detail = CueStateStyle.brokenDetail(
             reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
-            label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType)
+            label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType, tabs: tickingTabs(id))
         return (state, detail)
+    }
+
+    /// The tabs of the Fade `id` that have something to tick, by name; none for another cue.
+    func tickingTabs(_ id: ModelID) -> [String] {
+        guard let model, let cue = model.cue(id), cue.kindType == "fade" else { return [] }
+        return InspectorTabs.ticking(cue, model: model, media: mediaDurations)
     }
 
     /// The cue has ended and its effects still sound. One started again meanwhile runs, and one that has
@@ -109,10 +116,13 @@ extension WorkspaceStore {
         return state == .idle || state == .loaded
     }
 
-    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds.
+    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds. Grey while the
+    /// link to the show computer is down: the state is the last one heard of, not the cue's now.
     func stateMark(_ id: ModelID) -> (style: CueStateStyle, state: WireCueState, detail: String?) {
         let (state, detail) = displayState(id)
-        return (isRingingOut(id) ? .tailing : .style(for: state), state, detail)
+        var style: CueStateStyle = isRingingOut(id) ? .tailing : .style(for: state)
+        if isLinkDown, state != .broken { style.tint = .secondaryLabelColor }
+        return (style, state, detail)
     }
 }
 

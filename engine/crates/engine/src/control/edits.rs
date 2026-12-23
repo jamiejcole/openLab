@@ -203,6 +203,7 @@ impl DocCx<'_> {
         // meanwhile must not find them pending).
         self.doc.media.sync(self.doc.model.ws());
         self.follow_picture_geometry();
+        self.follow_audition_looks();
         let inputs = self.sync_workspace(false);
         self.document();
         for input in inputs {
@@ -223,6 +224,7 @@ impl DocCx<'_> {
         // the cost of the edit's cues. The walk is the fallback.
         self.doc.media.sync_cues(self.doc.model.ws(), footprint);
         self.follow_picture_geometry();
+        self.follow_audition_looks();
         self.touch_fonts(
             footprint
                 .added
@@ -274,7 +276,7 @@ impl DocCx<'_> {
         self.map_unmapped_patches();
         // A slot belongs to one doc's patch at a time, so only this doc's voices can be on its
         // slots: its own slots in use are all that hold a retired one back.
-        let busy = self.doc.voices.slots_in_use();
+        let busy = self.busy_slots();
         let now = self.now();
         let (cmds, changed) = self.eng.patches.sync(
             self.doc.id,
@@ -294,6 +296,7 @@ impl DocCx<'_> {
         for (when, later) in self.eng.patches.take_later() {
             self.eng.send_on(when, later);
         }
+        self.sync_output_chains(now);
         // A mapping may name a device that is not open yet.
         self.eng.outputs_dirty = true;
         // After the routing: a voice whose cue now names another patch follows it (#293).

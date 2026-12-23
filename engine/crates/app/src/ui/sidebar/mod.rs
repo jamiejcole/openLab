@@ -11,6 +11,7 @@ use openlab_core::protocol::WireCueState;
 
 use super::actions::Action;
 use super::controls::{self, Segment, Size, State};
+use super::remote_strip;
 use super::theme::Look;
 use super::window::{SidebarTab, View};
 use crate::store::Store;
@@ -76,10 +77,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let body = Rect::from_min_max(pos2(area.left(), tabs.bottom() + GAP), area.max);
     ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
-        match view.win.sidebar_tab {
+        remote_strip::as_last_seen(ui, view, |ui, view| match view.win.sidebar_tab {
             SidebarTab::Lists => lists::show(ui, view, body),
             SidebarTab::Active => active::show(ui, view, body, &active),
-        }
+        });
     });
 }
 
@@ -115,21 +116,23 @@ fn playing_and_held(store: &Store) -> (bool, bool) {
 fn strip(ui: &mut Ui, view: &mut View<'_>, rect: Rect) {
     let look = view.look;
     let (playing, held) = playing_and_held(&view.doc.store);
+    // Panic is on for the shows of this computer whatever another's allows.
+    let runs = view.doc.control_refusal().is_none();
     let width = ((rect.width() - 3.0 * STRIP_GAP) / 4.0).floor();
     let on_plate = Color32::from_gray(30);
     let buttons: [(Action, Option<&'static str>, bool, Option<Color32>); 4] = [
-        (Action::ResetAll, Some("transport-reset"), true, None),
+        (Action::ResetAll, Some("transport-reset"), runs, None),
         (
             Action::PauseAll,
             Some("transport-pause"),
-            playing,
-            playing.then_some(look.caution),
+            playing && runs,
+            (playing && runs).then_some(look.caution),
         ),
         (
             Action::ResumeAll,
             Some("transport-resume"),
-            held,
-            held.then_some(look.green),
+            held && runs,
+            (held && runs).then_some(look.green),
         ),
         (Action::Panic, None, true, None),
     ];

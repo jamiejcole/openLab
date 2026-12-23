@@ -735,10 +735,7 @@ extension InspectorViewController {
         guard let cue, cue.kindType == "midi" else { return }
         let id = cue.id
         view.window?.makeFirstResponder(nil)
-        Task { @MainActor [weak self] in
-            guard let self, await commitPendingEdits() else { return }
-            onTransport?(.preview(cue: id))
-        }
+        onSend?(.preview(cue: id)) { [weak self] in await self?.commitPendingEdits() ?? false }
     }
 
     /// Makes a patch on `device` (named after it) and chooses it for the shown cue, in one undo step.
@@ -819,7 +816,7 @@ extension InspectorViewController {
             showRefusal(loc("settings.midiControls.captureUnusable"))
             return render()
         }
-        let cues = ids.compactMap { store.model?.cue($0) }.map(withPendingEdits)
+        let cues = ids.compactMap(modelCue).map(withPendingEdits)
         let commands = cues.compactMap { cue in
             InspectorEdit.setMidiTrigger(cue) { t in
                 t.command = command

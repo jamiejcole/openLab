@@ -14,7 +14,7 @@ use openlab_core::{
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
-use super::{DocCx, MAX_CARRIES, ProbeAnswer};
+use super::{DocCx, MAX_CARRIES, ProbeAnswer, output_chains};
 
 /// A runtime notice from the binary.
 fn notice_change(
@@ -107,7 +107,10 @@ impl DocCx<'_> {
             self.follow(fx, now);
             let fx = self.with_auditions(now, |v, _, env, fx| v.media_ready(&key, env, fx));
             self.follow_auditions(fx, now);
-            self.release_pictures(&key, now);
+            let mut fx = Effects::default();
+            self.release_pictures(&key, now, &mut fx);
+            self.follow(fx, now);
+            self.each_audition_place(now, |cx, fx| cx.release_pictures(&key, now, fx));
         }
     }
 
@@ -187,6 +190,7 @@ impl DocCx<'_> {
                 continue;
             }
             *count += 1;
+            let silences = output_chains::silences(&input);
             let actions = self.doc.model.handle(input, now);
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
@@ -204,6 +208,7 @@ impl DocCx<'_> {
                 self.doc.primes_dirty = true;
             }
             queue.extend(self.execute(&actions, now));
+            self.silence_with(silences, now);
         }
         if !rest.is_empty() {
             self.carry(rest);
@@ -442,11 +447,11 @@ impl DocCx<'_> {
             }
         }
         for (run, at, frames) in late {
-            self.picture_late(run, at, frames, &mut feedback);
+            self.at_run(run, |cx| cx.picture_late(run, at, frames, &mut feedback));
         }
         // After the late ones: a picture takes its hand-over from where those leave it.
         for (run, news) in hand_overs {
-            self.picture_hand_over(run, news, &mut feedback);
+            self.at_run(run, |cx| cx.picture_hand_over(run, news, &mut feedback));
         }
         for message in warnings {
             self.log(LogLevel::Warn, message);

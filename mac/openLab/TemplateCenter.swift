@@ -139,7 +139,7 @@ final class TemplateCenter {
     init(app: AppController) { self.app = app }
 
     var available: Bool { app.session.connectionState == .connected }
-    private var inShow: Bool { app.allWindows.contains { $0.isShowMode } }
+    private var inShow: Bool { app.allWindows.contains { $0.isShowMode && !$0.store.isRemote } }
 
     // MARK: Listing
 
@@ -238,7 +238,7 @@ final class TemplateCenter {
     /// The sheet that saves the workspace as a template. Not in Show Mode, where no sheet may hold
     /// the keys.
     func showSaveAs(for wc: WorkspaceWindowController) {
-        guard available, !wc.isShowMode, saver == nil, let parent = wc.window, parent.attachedSheet == nil else {
+        guard available, !wc.isShowMode, !wc.store.isRemote, saver == nil, let parent = wc.window, parent.attachedSheet == nil else {
             app.beep()
             return
         }
@@ -344,8 +344,7 @@ final class TemplateCenter {
         guard !inShow, let to = pickExportURL(name) else { return }
         window?.say(nil)
         var refused: String?
-        let open = app.session.workspaces.compactMap(\.path)
-        if await EngineSession.first(of: open, sameFileAs: to.path) != nil {
+        if await EngineSession.first(of: app.session.openPaths, sameFileAs: to.path) != nil {
             refused = loc("template.error.exportOpen")
         } else {
             let from = file(of: name)

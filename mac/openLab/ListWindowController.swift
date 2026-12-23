@@ -13,12 +13,23 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
     let editor: CueEditor
     let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     let showModeLabel = NSTextField(labelWithString: loc("listWindow.showMode"))
+    /// Names the list GO fires while that is not the one shown here; hidden while it is.
+    let goLabel = NSTextField(labelWithString: "")
+    /// The window has the keys now: its list is where the operator is.
+    var onBecameKey: (() -> Void)?
     /// The window was closed by the user (the main window forgets it).
     var onClosed: ((ListWindowController) -> Void)?
     /// The workspace's name, which leads the title.
     var workspaceName = "" { didSet { refresh() } }
     private var shownLists: [(id: ModelID, name: String)] = []
     private(set) var isShowMode = false
+    /// No edits now: Show Mode, or what another computer's show leaves out (`WorkspaceWindowController.applyLocks`).
+    private(set) var isEditLocked = false
+    private(set) var isNotesLocked = false
+    /// Why something was refused in another computer's show, cleared by the next press or key that is not.
+    let refusalLabel = NSTextField(labelWithString: "")
+    /// What that refusal rests on (`WorkspaceStore.stillHolds`).
+    private(set) var refusalCode: ErrorCode?
 
     static let footerHeight: CGFloat = 28
     static let minSize = NSSize(width: 480, height: 200)
@@ -41,9 +52,11 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         // This window has no toolbar to add a cue from.
         cueList.emptyLabel?.stringValue = loc("cuelist.empty.window")
         window.initialFirstResponder = cueList.outlineView
-        cueList.showList(list)
+        // Making the window is not going to its list: that comes with its keys (`windowDidBecomeKey`).
+        cueList.showList(list, takingGo: false)
         cueList.onModelApplied = { [weak self] in self?.refresh() }
-        editor.isLocked = { [weak self] in self?.isShowMode ?? true }
+        editor.isLocked = { [weak self] in self?.isEditLocked ?? true }
+        editor.isNotesLocked = { [weak self] in self?.isNotesLocked ?? true }
         // Typed edits are committed where they are made; this window holds no other.
         editor.commitPending = { [weak self] in
             guard let edit = self?.cueList.takeCellEdit() else { return true }
@@ -60,7 +73,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         }
         cueList.onSetContinue = { [weak self] id, mode in Task { await self?.editor.setContinue(of: id, to: mode) } }
         cueList.onKindDrop = { [weak self] kind, parent, index in
-            Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, at: (parent, index), in: list) }
         }
         refresh()
     }
@@ -77,7 +91,19 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         showModeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
         showModeLabel.setAX(AX.listWindowShowMode)
         showModeLabel.isHidden = true
-        let footer = NSStackView(views: [picker, NSView(), showModeLabel])
+        refusalLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        refusalLabel.textColor = .systemRed
+        refusalLabel.lineBreakMode = .byTruncatingTail
+        refusalLabel.setAX("list-window-refusal")
+        refusalLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        goLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        goLabel.textColor = MarkColour.caution
+        goLabel.lineBreakMode = .byTruncatingTail
+        // Of the two a refusal is cut first: it goes by itself, and the strip has it too.
+        goLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+        goLabel.setAX("list-window-go-list")
+        goLabel.isHidden = true
+        let footer = NSStackView(views: [picker, goLabel, NSView(), refusalLabel, showModeLabel])
         footer.orientation = .horizontal
         footer.spacing = 8
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
@@ -112,6 +138,7 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         let name = lists.first { $0.id == shown }?.name
         let titled = name.map { String(format: loc("window.main.title.list"), workspaceName, $0) } ?? workspaceName
         window?.title = isShowMode ? String(format: loc("window.main.title.showMode"), titled) : titled
+        syncGoLabel()
     }
 
     @objc private func pickerChanged() {
@@ -120,12 +147,35 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         refresh()
     }
 
-    /// Show Mode is entered or left by the workspace: the list takes no edits and the footer says so.
-    func setShowMode(_ on: Bool) {
-        isShowMode = on
-        cueList.isEditLocked = on
-        showModeLabel.isHidden = !on
+    /// The words that say where GO goes while it is not this window's list; none over a cart, whose GO starts
+    /// the selected tiles.
+    func syncGoLabel() {
+        let elsewhere = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
+        goLabel.stringValue = elsewhere.map { String(format: loc("go.elsewhere"), $0) } ?? ""
+        goLabel.toolTip = elsewhere
+        goLabel.isHidden = elsewhere == nil
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { onBecameKey?() }
+
+    /// Show Mode is entered or left by the workspace, or another computer's show allows other things than
+    /// before: the list takes the edits left to it, and the footer names Show Mode.
+    func setLocks(showMode: Bool, edits: Bool, notes: Bool, stale: Bool) {
+        isShowMode = showMode
+        isEditLocked = edits
+        isNotesLocked = notes
+        cueList.areNotesLocked = notes
+        cueList.isEditLocked = edits
+        cueList.isStale = stale
+        showModeLabel.isHidden = !showMode
         refresh()
+    }
+
+    /// Why something was not done in another computer's show; empty: nothing to say.
+    func showRefusal(_ text: String, code: ErrorCode? = nil) {
+        refusalLabel.stringValue = text
+        refusalCode = code
+        refusalLabel.toolTip = text.isEmpty ? nil : text
     }
 
     func windowWillClose(_ notification: Notification) {

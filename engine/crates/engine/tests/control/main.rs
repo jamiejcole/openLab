@@ -9,6 +9,7 @@ mod qlab_archive;
 #[path = "../show/mod.rs"]
 mod show;
 
+mod audition_pictures;
 mod auditions;
 mod carts;
 mod default_mapping;
@@ -26,6 +27,7 @@ mod model;
 mod model_edits;
 mod multi_docs;
 mod network;
+mod output_effects;
 mod patch_mapping;
 mod patch_routing;
 mod playback_rate;

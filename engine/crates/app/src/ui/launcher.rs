@@ -102,13 +102,14 @@ pub struct Notice<'a> {
 /// The most recents listed, as the macOS app lists.
 pub(super) const MOST: usize = 10;
 
-/// `ready`: an engine answers. `busy`: a workspace is being opened. `keys`: the arrows and Return
+/// `ready`: an engine answers, and a show on another computer may be joined. `busy`: a workspace is being opened. `keys`: the arrows and Return
 /// are the list's. In either list a click selects
 /// a row, and a double click, Return or the button at the foot opens it.
 pub fn show(
     ui: &mut Ui,
     lists: Lists<'_>,
-    (ready, busy, keys): (bool, bool, bool),
+    (ready, connect): (bool, bool),
+    (busy, keys): (bool, bool),
     selected: &mut Chosen,
 ) -> Option<Action> {
     let Lists {
@@ -188,11 +189,18 @@ pub fn show(
             Picture::Bring,
             Action::NewFromQlab,
         ),
+        (
+            strings::collab::CONNECT_TITLE,
+            strings::collab::LAUNCHER_DETAIL,
+            Picture::Computer,
+            Action::Connect,
+        ),
     ] {
         let rect = Rect::from_min_max(
             pos2(left.left() + LEFT_IN, top),
             pos2(left.right() - LEFT_OUT, top + ACTION),
         );
+        let enabled = enabled && (connect || action != Action::Connect);
         let mut pressed = action_button(ui, &look, rect, title, detail, picture, enabled);
         if let Some(whole) = copied.as_ref().filter(|_| action == Action::New) {
             pressed = pressed.on_hover_text(whole);
@@ -524,6 +532,8 @@ enum Picture {
     New,
     Folder,
     Bring,
+    /// A screen on its stand: another computer.
+    Computer,
 }
 
 /// A large borderless button: a picture, a title and a line under it saying what it does; half
@@ -828,6 +838,20 @@ fn draw_picture(painter: &Painter, slot: Rect, picture: Picture, colour: Color32
             page(painter);
         }
         Picture::Warning => draw_warning_in(painter, box_, side * 0.75, stroke),
+        Picture::Computer => {
+            let r = Rect::from_center_size(
+                box_.center() - vec2(0.0, side * 0.08),
+                vec2(side, side * 0.62),
+            );
+            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            let foot = r.bottom() + side * 0.18;
+            painter.vline(r.center().x, r.bottom()..=foot, stroke);
+            painter.hline(
+                (r.center().x - side * 0.2)..=(r.center().x + side * 0.2),
+                foot,
+                stroke,
+            );
+        }
         Picture::Folder => {
             let r = Rect::from_center_size(box_.center(), vec2(side, side * 0.72));
             let tab = r.width() * 0.38;
@@ -927,7 +951,7 @@ mod tests {
                     known: false,
                     covered: false,
                 };
-                show(ui, lists, (false, false, true), &mut chosen);
+                show(ui, lists, (false, false), (false, true), &mut chosen);
             });
         h.step();
         h.step();

@@ -818,6 +818,10 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(
             normalised(JSONValue.parse(try blend.json.text())),
             normalised(try Fixtures.json("client", "command_set_cue_blend_mode")["command"]))
+        let tick = EffectEdit.setFade("00000000-0000-0000-0000-000000000001", key: "brightness", true)
+        XCTAssertEqual(
+            normalised(tick.property(in: .picture)),
+            normalised(try Fixtures.json("client", "command_set_cue_edit_effects_set_fade")["command"]?["property"]))
         XCTAssertEqual(
             normalised(JSONValue.parse(try Command.setNewCuesAutoLoad(true).json.text())),
             normalised(try Fixtures.json("client", "command_set_workspace_setting_new_cues_auto_load")["command"]))

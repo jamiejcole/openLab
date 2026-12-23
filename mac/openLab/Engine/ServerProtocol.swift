@@ -53,7 +53,8 @@ enum RuntimeChange: Sendable, Decodable {
     case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
-    case playhead(list: ModelID, cue: ModelID?)
+    /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
+    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
     case preview(cue: ModelID, active: Bool)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
     /// its second colour.
@@ -89,7 +90,8 @@ enum RuntimeChange: Sendable, Decodable {
         case "playhead":
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
-                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
+                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
         case "preview":
             self = .preview(
                 cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
@@ -200,7 +202,7 @@ struct EffectParam: Hashable, Sendable, Decodable {
     let key: String
     /// Numbers that share one are one control (`colour`: red, green, blue, drawn as a swatch).
     let group: String?
-    let range: Range
+    var range: Range
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -248,6 +250,8 @@ struct Snapshot: Sendable, Decodable {
     var problems: [CueProblems]
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
+    /// The list GO acts on (absent: the first that is not a cart).
+    var activeList: ModelID?
     var previewing: [ModelID]
     /// Cues started since they were last reset (absent: none).
     var played: [ModelID]?
@@ -262,6 +266,7 @@ struct Snapshot: Sendable, Decodable {
         case revision, document, workspace, problems, playheads, previewing, played, warnings, auditioning
         case runtimeSeq = "runtime_seq"
         case cueStates = "cue_states"
+        case activeList = "active_list"
         case groupWarnings = "group_warnings"
         case playlistNext = "playlist_next"
         case mediaDurations = "media_durations"
@@ -619,6 +624,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var panicked: Bool = false
     /// Its monitor window is open (absent: false).
     var monitor: Bool = false
+    /// The window its pictures are auditioned in is open (absent: false).
+    var auditionWindow = false
     /// The regions whose test grid shows (absent: none).
     var grids: [ModelID] = []
     /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
@@ -632,7 +639,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
 
     init(
         stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
-        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false,
+        auditionWindow: Bool = false
     ) {
         self.stage = stage
         self.panicked = panicked
@@ -642,10 +650,12 @@ struct StageEntry: Hashable, Sendable, Decodable {
         self.gridBlendsOff = gridBlendsOff
         self.maskProblem = maskProblem
         self.maskMissing = maskMissing
+        self.auditionWindow = auditionWindow
     }
 
     private enum CodingKeys: String, CodingKey {
         case stage, panicked, monitor, grids
+        case auditionWindow = "audition_window"
         case gridShade = "grid_shade"
         case gridBlendsOff = "grid_blends_off"
         case maskProblem = "mask_problem"
@@ -657,6 +667,7 @@ struct StageEntry: Hashable, Sendable, Decodable {
         stage = try c.decode(ModelID.self, forKey: .stage)
         panicked = try c.decodeIfPresent(Bool.self, forKey: .panicked) ?? false
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
+        auditionWindow = try c.decodeIfPresent(Bool.self, forKey: .auditionWindow) ?? false
         grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
         gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
         gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false

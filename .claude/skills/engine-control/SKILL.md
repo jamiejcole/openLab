@@ -140,7 +140,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |
 | `SendOsc` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
 
-**Audition (PB-09).** `control/auditions.rs`; the cue engine's side is skill `cue-engine`, reference `audition.md`. Sound is auditioned; pictures and the audition windows are refused.
+**Audition (PB-09).** `control/auditions.rs`; the cue engine's side is skill `cue-engine`, reference `audition.md`. Pictures and the windows: `control/audition_pictures.rs`, skill `video`, reference `auditions.md`.
 - **A table of their own.** The auditions' voices are in `Doc::auditions`, a second `Voices` (`for_auditions`), so nothing done to the show's voices, primes, seek gates or picture sequences finds one.
   - What is done to every voice (events, streams, edits, devices, faults, meters, reconciliation, closing) is done to the show's first, then to theirs, their commands sent after the show's in batches of their own. A new pass over `doc.voices` needs its counterpart there.
   - The house is sample for sample the same with auditions beside it: `the_house_is_sample_for_sample_the_same_whatever_auditions`.
@@ -157,7 +157,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
   - Shared still: the disk's and the processor's time, the probes, and the MIDI and network queues of a destination the show uses too.
 - **Patch slots are given out by the show's voices alone** (`sync`'s `busy`). So a slot an audition plays through can become another patch's: `cut_displaced_auditions`, between the sync and its routing commands, cuts what is on a slot handed out or freed, on that sample and by the show's queue (`drop_auditions`, which also withdraws commands still waiting). A resize or a new device under an audition alone happens in place.
 - **Lost device, or its patch's device cleared**: its runs end (`ActionFailed { device_lost }`; the core starts nothing after them and leaves no paused mark). Clearing a show cue's patch pauses it in the show only.
-- **Pictures**: an action on a Video or Text cue gets `Input::AuditionRefused { Picture }`, so the cue is skipped and its sequence goes on; `audition_refusal` refuses a transport action that names one (`unsupported`, and a line in the show log for a MIDI or OSC control). `set_audition_windows` answers `unsupported` (`NO_AUDITION`).
+- **Pictures** have tables of their own too; the 16 count pictures and sounds together, a cue once. A movie's sound is a voice of `Doc::auditions` on the outlet of its run (`sound_outlet`), started with its picture.
 - **Always audition** (`Doc::always_audition`) is a switch the engine keeps and shows (`document`, an `always_audition` notice, so the pre-show check too) and never acts on: the app sends its GO and Preview with `audition` while it is on (Q1774). Off with every new `Doc`, never saved; a panic leaves it on.
 - The MIDI and custom OSC rows Audition GO and Audition Preview are GO and Preview Selected with `audition` set.
 - Whatever drives the show asks `state` and `cue_states` (the show's alone). For display only: `cue_state` and the snapshot use `shown_state`, and progress and cue meters show an audition's where the show has none of the cue.
@@ -323,6 +323,6 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 
 ## References (read only when the task needs it)
 - `references/feedback.md`: the mixer/stream/probe event to cue-engine input table, orphaned tails and aliases, reconciliation of lost events, mixer stage faults. Read when changing feedback handling, `control/faults.rs`, or anything that ends or fails a run.
-- `references/effects.md`: effect chains built, admitted, changed and taken out, values a Fade moves, what rings after a voice and how the cue engine hears of it. Read when touching effects, tails, or anything that stops a voice or puts one in another's place.
+- `references/effects.md`: effect chains of cues and of patch outputs built, admitted, changed and taken out, values a Fade moves, what rings after a voice and how the cue engine hears of it. Read when touching effects, tails, or anything that stops a voice or puts one in another's place.
 - `references/patch-slots.md`: slot allocation, retire/resize/follow rules, default mapping, `SetPatchMapping`. Read when touching `control/patches/`, `sync_patches`, or patch mapping.
 - `references/outbound.md`: what the loop sends and when (runtime, warnings, progress, meters, log, status), the slice-plan and length plumbing. Read when adding or changing an outbound message.

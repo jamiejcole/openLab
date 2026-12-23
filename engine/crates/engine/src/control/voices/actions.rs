@@ -172,12 +172,34 @@ impl Voices {
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) {
-        self.outlet = if is_timecode(env, cue) {
+        let outlet = if is_timecode(env, cue) {
             outputs.timecode
         } else {
             outputs.audio
         };
-        self.apply(action, env, fx);
+        self.going_to(outlet, |voices| voices.apply(action, env, fx));
+    }
+
+    /// [`Self::apply_audition`] with any start in it held with sequence `group`
+    /// ([`Self::apply_gated`]).
+    pub fn apply_audition_gated(
+        &mut self,
+        outputs: &AuditionOutputs,
+        cue: CueId,
+        action: &Action,
+        group: u64,
+        env: &mut Env<'_>,
+        fx: &mut Effects,
+    ) {
+        self.gating = Some(group);
+        self.apply_audition(outputs, cue, action, env, fx);
+        self.gating = None;
+    }
+
+    /// Runs `act`, in which any voice made plays on `outlet`.
+    pub fn going_to(&mut self, outlet: AuditionOutput<PatchId>, act: impl FnOnce(&mut Self)) {
+        self.outlet = outlet;
+        act(self);
         self.outlet = AuditionOutput::Unchanged;
     }
 

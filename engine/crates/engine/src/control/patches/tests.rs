@@ -61,6 +61,12 @@ fn slot(p: &Patches, n: u128) -> Option<u16> {
     p.mixer_patch(D0, id(n))
 }
 
+/// The matrix last sent for a slot on an output, without the row of the split outputs.
+fn matrix(p: &Patches, on: (OutputKey, u16)) -> &[f32] {
+    let sent = &p.sent[&on];
+    &sent[..p.cue_outputs * p.device_outputs]
+}
+
 fn touched(cmds: &[(OutputKey, CommandKind)]) -> BTreeSet<u16> {
     routes(cmds).into_iter().map(|r| r.0).collect()
 }
@@ -367,7 +373,7 @@ fn slots_follow_patch_ids_not_list_positions() {
     assert_eq!(touched(&cmds), busy(&[0, 3]));
     assert_eq!(p.sent[&(0, 1)], before[&(0, 1)]);
     assert_eq!(p.sent[&(0, 2)], before[&(0, 2)]);
-    assert!(p.sent[&(0, 0)].iter().all(|&g| g == 0.0));
+    assert!(matrix(&p, (0, 0)).iter().all(|&g| g == 0.0));
     assert!(p.exhausted(D0).is_empty());
 }
 
@@ -405,7 +411,7 @@ fn a_removed_patch_keeps_its_routing_while_a_voice_uses_its_slot() {
         [(pid, PatchResolution::Mapped { .. })] if *pid == id(12)
     ));
     // Patch 12 maps its output to device output 1.
-    assert_eq!(p.sent[&(0, 0)], vec![0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(matrix(&p, (0, 0)), [0.0, 1.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -451,7 +457,7 @@ fn a_resize_under_a_playing_voice_moves_the_patch_and_freezes_the_old_slot() {
     // The voice ends: slot 0 is silenced and freed.
     let (cmds, _) = p.sync(D0, &ws, &s2, &device(4), None, &idle(), 0);
     assert!(touched(&cmds).contains(&0));
-    assert!(p.sent[&(0, 0)].iter().all(|&g| g == 0.0));
+    assert!(matrix(&p, (0, 0)).iter().all(|&g| g == 0.0));
     assert_eq!(slot(&p, 10), Some(1));
     // A resize with no voice on the slot is made in place.
     ws.patches[0].outputs.pop();
@@ -596,7 +602,7 @@ fn crosspoints_and_device_outputs_multiply_into_the_matrix() {
     p.sync(D0, &ws, &s, &device(4), None, &idle(), 0);
     let pm = db_to_gain(-6.0);
     let (o0, o1) = (pm * db_to_gain(-3.0), -(pm * db_to_gain(-1.5)));
-    let m = &p.sent[&(0, 0)];
+    let m = matrix(&p, (0, 0));
     let want = [
         o0 * db_to_gain(-6.0) * db_to_gain(-10.0),
         0.0,
@@ -635,32 +641,32 @@ fn a_soloed_device_output_silences_the_others_of_its_patch() {
     // output 1 goes to device output 1 (the mapping).
     // The test patch's master is -6 dB.
     let (o, x) = (db_to_gain(-6.0), db_to_gain(-6.0) * db_to_gain(-6.0));
-    let open = bits(&p.sent[&(0, 0)]);
+    let open = bits(matrix(&p, (0, 0)));
     assert_eq!(open, bits(&[o, x, 0.0, o]));
     ws.patches[0].device_outputs = vec![level(0, false, true)];
     p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(
-        bits(&p.sent[&(0, 0)]),
+        bits(matrix(&p, (0, 0))),
         bits(&[o, 0.0, 0.0, 0.0]),
         "only device output 0 is heard"
     );
     ws.patches[0].device_outputs = vec![level(1, false, true)];
     p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(
-        bits(&p.sent[&(0, 0)]),
+        bits(matrix(&p, (0, 0))),
         bits(&[0.0, x, 0.0, o]),
         "only device output 1 is heard, with what it carried"
     );
     ws.patches[0].device_outputs = vec![level(1, true, true)];
     p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(
-        bits(&p.sent[&(0, 0)]),
+        bits(matrix(&p, (0, 0))),
         bits(&[0.0; 4]),
         "mute wins over solo"
     );
     ws.patches[0].device_outputs = vec![];
     p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
-    assert_eq!(bits(&p.sent[&(0, 0)]), open, "no solo: all are heard");
+    assert_eq!(bits(matrix(&p, (0, 0))), open, "no solo: all are heard");
 }
 
 /// A resize under a playing voice retires its slot; the retired slot still follows the patch's
@@ -728,7 +734,7 @@ fn slots_are_keyed_by_doc_and_patch_and_a_closed_docs_go_back() {
     let routed = p.sent[&(0, 1)].clone();
     let cmds = p.release_doc(D0, 0);
     assert_eq!(touched(&cmds), busy(&[0]));
-    assert!(p.sent[&(0, 0)].iter().all(|&g| g == 0.0));
+    assert!(matrix(&p, (0, 0)).iter().all(|&g| g == 0.0));
     assert!(p.take_freed());
     assert_eq!(p.mixer_patch(D0, id(10)), None);
     p.sync(D2, &ws, &s, &device(2), None, &idle(), 0);
@@ -879,7 +885,7 @@ fn each_output_has_its_own_width() {
     for (k, m) in &p.sent {
         let was = &on_dev[k];
         // Rows of 2 widened to rows of 8, the same gains in the first two columns.
-        assert_eq!(m.len(), 2 * 8);
+        assert_eq!(m.len(), 3 * 8);
         for o in 0..2 {
             assert_eq!(&m[o * 8..o * 8 + 2], &was[o * 2..o * 2 + 2]);
             assert!(m[o * 8 + 2..o * 8 + 8].iter().all(|&g| g == 0.0));
@@ -928,4 +934,61 @@ fn each_output_has_its_own_width() {
             available: 2,
         }
     );
+}
+
+/// An output with effects is split off the matrix, its level and mute in the row after the cue
+/// outputs, and stays so; a slot that goes to another patch starts afresh.
+#[test]
+fn a_device_output_with_effects_has_its_level_and_mute_after_them() {
+    let reverb = serde_json::json!({ "channels": 2, "effects": [
+        { "id": Uuid::from_u128(1), "kind": "reverb", "params": {} }
+    ]});
+    let level = |db, mute, chain: &serde_json::Value| openlab_core::DeviceOutputLevel {
+        device_output: 0,
+        level_db: db,
+        mute,
+        solo: false,
+        chain: serde_json::from_value(chain.clone()).unwrap(),
+    };
+    let none = serde_json::json!({});
+    let mut ws = ws_with(vec![out(0.0, false, false), out(0.0, false, false)]);
+    ws.patches[0].master_db = 0.0;
+    ws.patches[0].device_outputs = vec![level(-6.0, false, &none)];
+    let s = settings(&ws, vec![0, 1]);
+    let mut p = Patches::new(1, 2, 2, 240);
+    let mut sync = |ws: &Workspace| p.sync(D0, ws, &s, &device(2), None, &idle(), 0).0;
+    let half = db_to_gain(-6.0);
+    let is_split = |c: &CommandKind| match c {
+        CommandKind::SplitOutput {
+            device_output,
+            gain,
+            ..
+        } => Some((*device_output, *gain)),
+        _ => None,
+    };
+    assert!(!sync(&ws).iter().any(|(_, c)| is_split(c).is_some()));
+    ws.patches[0].device_outputs = vec![level(-6.0, false, &reverb)];
+    let cmds = sync(&ws);
+    let split: Vec<_> = cmds.iter().filter_map(|(_, c)| is_split(c)).collect();
+    assert_eq!(split, [(0, half), (1, 1.0)], "both of the pair");
+    // Its matrix is sent without the level.
+    assert!(routes(&cmds).contains(&(0, 0, 0, 1.0)));
+    assert!(routes(&cmds).contains(&(0, 1, 1, 1.0)));
+
+    // Muted, only its own gain moves; so too when the effects are gone.
+    for chain in [&reverb, &none] {
+        ws.patches[0].device_outputs = vec![level(-6.0, true, chain)];
+        assert_eq!(routes(&sync(&ws)), [(0, 2, 0, 0.0)]);
+        ws.patches[0].device_outputs = vec![level(-6.0, false, chain)];
+        assert_eq!(routes(&sync(&ws)), [(0, 2, 0, half)]);
+    }
+
+    // Another patch in the slot.
+    ws.patches[0].id = id(99);
+    let s = mapped(&ws, |_| 0);
+    let (cmds, _) = p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
+    let cleared = |c: &CommandKind| matches!(c, CommandKind::ClearOutputs { patch: 0 });
+    assert!(cmds.iter().any(|(_, c)| cleared(c)));
+    assert!(!routes(&cmds).iter().any(|r| r.1 == 2));
+    assert_eq!(p.sent[&(0, 0)], [half, 0.0, half, 0.0, 1.0, 1.0]);
 }

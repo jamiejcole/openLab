@@ -73,6 +73,8 @@ enum KeyBindError: Error, Equatable {
     case reserved
     case duplicate(of: WorkspaceKey)
     case cueHotkey
+    /// The hotkey of a cue list or cart itself.
+    case listHotkey
     /// A menu command (Save, Quit, ...) already owns the chord.
     case menuKey
     /// The key has no show-file name (Delete, media keys, ...).
@@ -242,7 +244,7 @@ struct TransportKeys: Equatable {
         switch error {
         case .reserved: return loc("hotkeys.reason.reserved")
         case .duplicate(let other): return String(format: loc("hotkeys.reason.duplicate"), loc(other.titleKey))
-        case .cueHotkey: return loc("hotkeys.reason.cueHotkey")
+        case .cueHotkey, .listHotkey: return loc("hotkeys.reason.cueHotkey")
         case .menuKey: return loc("hotkeys.reason.menuKey")
         case .unsupported: return loc("hotkeys.reason.unsupported")
         case .editKey: return loc("hotkeys.reason.editKey")
