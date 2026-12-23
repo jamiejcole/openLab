@@ -16,9 +16,7 @@ use openlab_core::{
     MidiControls, MidiCue, MidiMessageType, MidiOverrides, MidiPatch, MidiPatchId, MidiTrigger,
     MscCommand, OscControlAction, TriggerChannel, VoiceMessage, Workspace,
 };
-use openlab_engine::control::midi::{
-    MAX_MIDI_WAITING, MIDI_EVENTS_PER_TURN, MidiConfig, VirtualMidi,
-};
+use openlab_engine::control::midi::{MAX_MIDI_WAITING, MidiConfig, VirtualMidi};
 use openlab_engine::control::offline::OfflineShow;
 use uuid::Uuid;
 
@@ -54,14 +52,6 @@ fn triggered(mut c: Cue, note: u8) -> Cue {
 
 fn memo(n: u128) -> Cue {
     cue(n, CueKind::Memo)
-}
-
-/// A note that starts [`filler`], which goes on once it runs: a start that is ignored takes nothing of
-/// what may start on one sample.
-const FILLER: &[u8] = &[0x90, 9, 127];
-
-fn filler() -> Cue {
-    triggered(wait(99), 9)
 }
 
 fn wait(n: u128) -> Cue {
@@ -985,14 +975,11 @@ fn midi_log_rows_come_only_while_the_workspace_logs_midi() {
 #[test]
 fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
     let midi = devices();
-    let mut s = midi_show(
-        vec![memo(1), triggered(memo(2), 1), filler()],
-        &midi,
-        |_| {},
-    );
-    // Far more starts than may wait, none carried out meanwhile.
-    for _ in 0..(MAX_MIDI_WAITING * 3) {
-        midi.receive("Keys", FILLER);
+    let mut s = midi_show(vec![memo(1), triggered(memo(2), 1)], &midi, |_| {});
+    // More than may wait, none handled meanwhile.
+    let packet = [0x90, 9, 9].repeat(1000);
+    for _ in 0..MAX_MIDI_WAITING / 1000 + 2 {
+        midi.receive("Keys", &packet);
     }
     s.tick();
     assert!(
@@ -1000,153 +987,40 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
             .iter()
             .any(|e| e.level == LogLevel::Warn && e.message.contains("MIDI message(s) dropped"))
     );
-    // One turn takes a bounded share, so the tick that runs the show comes between turns; the
-    // backlog is worked off over the next ticks and the trigger behind it still fires.
-    for _ in 0..MAX_MIDI_WAITING {
-        midi.receive("Keys", FILLER);
-    }
-    assert!(
-        s.control().midi_input_waiting(),
-        "one turn takes a bounded share"
-    );
-    s.tick();
     play(&mut s, &midi, &[0x90, 1, 127]);
-    let started = |s: &OfflineShow| {
-        log(s)
+    assert!(
+        log(&s)
             .iter()
             .any(|e| e.kind == LogKind::CueStart && e.cue == Some(id(2)))
-    };
-    for _ in 0..MAX_MIDI_WAITING / MIDI_EVENTS_PER_TURN {
-        s.tick();
-    }
-    assert!(started(&s));
-    assert!(!s.control().midi_input_waiting());
+    );
 }
 
-/// A panic, a Stop All, a Pause All or a Stop of its cue from the app voids the MIDI that waited for
-/// its turn: a trigger behind a flood does not start its cue after it, what only moves the playhead
-/// still does, and one played after it starts its cue.
+/// MIDI is carried out in its place among the app's messages, however much of it comes first: a stop
+/// of everything stops what the notes before it started, and leaves the playhead where they moved it.
 #[test]
-fn a_stop_or_pause_voids_the_midi_waiting_for_its_turn() {
-    let stop = TransportAction::Stop {
-        cue: id(3),
-        fade_out: None,
-    };
-    for press in [
-        None,
-        Some(TransportAction::StopAll),
-        Some(TransportAction::PauseAll),
-        Some(stop),
-    ] {
+fn notes_and_the_apps_stops_are_carried_out_in_the_order_they_came() {
+    for panic in [true, false] {
         let midi = devices();
         let next = OscControlAction::PlayheadNext;
-        let cues = vec![memo(1), memo(2), triggered(wait(3), 1), filler()];
+        let cues = vec![memo(1), memo(2), triggered(wait(3), 1)];
         let mut s = midi_show(cues, &midi, |ws| {
             ws.settings.midi_controls.musical = true;
             ws.settings.midi_controls.controls = vec![control(next, MidiCommand::NoteOn, 2)];
         });
-        for _ in 0..MIDI_EVENTS_PER_TURN * 3 {
-            midi.receive("Keys", FILLER);
+        // The last two at the end of one packet longer than what is handed over at once.
+        let mut packet = [0x90, 9, 9].repeat(1000);
+        packet.extend([0x90, 1, 127, 0x90, 2, 127]);
+        midi.receive("Keys", &packet);
+        if panic {
+            let id = s.request_id();
+            s.send_app(ClientMessage::Panic { id });
+        } else {
+            s.transport(TransportAction::StopAll);
         }
-        midi.receive("Keys", &[0x90, 1, 127]);
-        midi.receive("Keys", &[0x90, 2, 127]);
-        match press.clone() {
-            None => s.panic_all(),
-            Some(action) => drop(s.transport(action)),
-        }
-        assert!(s.control().midi_input_waiting());
-        while s.control().midi_input_waiting() {
-            s.tick();
-        }
-        assert_eq!(state(&s, 3), CueState::Idle, "{press:?}");
-        assert_eq!(playhead(&s), Some(id(2)), "{press:?}");
+        assert_eq!(state(&s, 3), CueState::Idle, "{panic}");
+        assert_eq!(playhead(&s), Some(id(2)), "{panic}");
         play(&mut s, &midi, &[0x90, 1, 127]);
-        assert_eq!(state(&s, 3), CueState::Running, "{press:?}");
-    }
-}
-
-/// A MIDI GO that waited while the app stopped its cue: the GO is made, so the playhead moves on, and
-/// nothing of the stopped cue sounds; the release of a key does not wait, and stops its cue though the
-/// app pauses everything right after.
-#[test]
-fn a_waiting_go_of_a_stopped_cue_is_silent_and_a_release_goes_ahead() {
-    let midi = devices();
-    let mut held = triggered(wait(3), 1);
-    held.second_trigger = openlab_core::SecondTrigger::Stop;
-    held.second_trigger_on_release = true;
-    let cues = vec![audio(1, &wav(&dc(48_000, 0.5)), 0), memo(2), held, filler()];
-    let mut s = midi_show(cues, &midi, |ws| {
-        ws.settings.midi_controls.musical = true;
-        let go = control(OscControlAction::Go, MidiCommand::NoteOn, 2);
-        ws.settings.midi_controls.controls = vec![go];
-    });
-    let stop = TransportAction::HardStop { cue: id(1) };
-    play_late(&mut s, &midi, &[0x90, 2, 127], |s| {
-        s.transport(stop);
-    });
-    assert_eq!(playhead(&s), Some(id(2)));
-    s.run(4800);
-    assert_eq!(first_nonzero(&s.channel(0)), None);
-    assert_eq!(state(&s, 1), CueState::Idle);
-
-    play(&mut s, &midi, &[0x90, 1, 127]);
-    assert_eq!(state(&s, 3), CueState::Running);
-    play_late(&mut s, &midi, &[0x80, 1, 0], |s| {
-        s.transport(TransportAction::PauseAll);
-    });
-    assert_eq!(state(&s, 3), CueState::Idle);
-}
-
-/// Plays `bytes` behind more MIDI than the loop acts on at once, does `meanwhile` while they wait, and
-/// lets them have their turn.
-fn play_late(
-    s: &mut OfflineShow,
-    midi: &VirtualMidi,
-    bytes: &[u8],
-    meanwhile: impl FnOnce(&mut OfflineShow),
-) {
-    for _ in 0..MIDI_EVENTS_PER_TURN * 2 {
-        midi.receive("Keys", FILLER);
-    }
-    midi.receive("Keys", bytes);
-    meanwhile(s);
-    assert!(s.control().midi_input_waiting());
-    while s.control().midi_input_waiting() {
-        s.tick();
-    }
-}
-
-/// A GO waits while the app stops its cue and starts it again: the later start plays on untouched,
-/// whatever a second trigger does to the cue, and the playhead moves on.
-#[test]
-fn a_waiting_go_leaves_a_later_start_of_its_stopped_cue_alone() {
-    use openlab_core::SecondTrigger;
-    for option in [
-        SecondTrigger::HardStopAndRestart,
-        SecondTrigger::Stop,
-        SecondTrigger::Nothing,
-    ] {
-        let midi = devices();
-        let ramp: Vec<f32> = (0..16_000).map(|n| n as f32 / 16_000.0).collect();
-        let mut first = audio(1, &wav(&ramp), 0);
-        first.second_trigger = option;
-        let mut s = midi_show(vec![first, memo(2), filler()], &midi, |ws| {
-            ws.settings.midi_controls.musical = true;
-            let go = control(OscControlAction::Go, MidiCommand::NoteOn, 2);
-            ws.settings.midi_controls.controls = vec![go];
-        });
-        let mut from = 0;
-        play_late(&mut s, &midi, &[0x90, 2, 127], |s| {
-            s.transport(TransportAction::HardStop { cue: id(1) });
-            from = start(s, 1) as usize;
-            s.step();
-        });
-        s.run(4000);
-        assert_eq!(state(&s, 1), CueState::Running, "{option:?}");
-        assert_eq!(playhead(&s), Some(id(2)), "{option:?}");
-        let sound = s.channel(0);
-        let plays = &sound[from + 10..from + 3000];
-        assert!(plays.windows(2).all(|w| w[1] > w[0]), "{option:?}: cut");
+        assert_eq!(state(&s, 3), CueState::Running, "{panic}");
     }
 }
 

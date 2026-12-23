@@ -34,7 +34,6 @@ fn osc_result(
     }
 }
 use super::inbox::reply;
-use super::waiting::OVERTAKEN;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -51,10 +50,6 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
-        self.carry_out(msg)
-    }
-
-    pub(super) fn carry_out(&mut self, msg: Inbox) -> Flow {
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
@@ -165,7 +160,6 @@ impl Control {
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
             }
-            Inbox::Osc(msg) => return self.carry_out(*msg),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue
@@ -834,10 +828,7 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                if !self.transport(action, now) {
-                    fail(to, id, ErrorCode::CommandRefused, OVERTAKEN);
-                    return Flow::Continue;
-                }
+                self.transport(action, now);
                 reply(
                     to,
                     ServerMessage::Result {

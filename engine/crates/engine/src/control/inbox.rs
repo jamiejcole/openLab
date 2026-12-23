@@ -170,9 +170,6 @@ pub enum Inbox {
         message: ClientMessage,
         reply: ReplyTx,
     },
-    /// What an OSC listener sends, whichever of the others it is: the loop handles it after
-    /// everything that is not OSC (`runner`), in the order it was sent.
-    Osc(Box<Inbox>),
     /// Stop the control loop.
     Shutdown,
 }

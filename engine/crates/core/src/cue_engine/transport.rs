@@ -13,7 +13,6 @@ use super::operations::StopHow;
 use super::run::{Phase, Run, Slot, Voice};
 use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, StopFade};
-use super::waiting::{Covers, Halted};
 use super::{Ctx, CueEngine};
 
 /// The panic fade's curve (the workspace setting has only a duration).
@@ -50,7 +49,6 @@ impl CueEngine {
     /// or a `panic_duration` of 0, stops everything at once. Children go before their groups
     /// (as in Stop), so a group sees which of its children are still fading out.
     pub(super) fn panic(&mut self, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Show);
         self.ended_ahead.clear();
         let frames = self.panic_frames(cx.ws);
         let second = self.panic.is_some_and(|(_, end)| cx.now < end);
@@ -74,9 +72,9 @@ impl CueEngine {
                         continue;
                     }
                     if hard {
-                        e.stop_one(cue, StopHow::Cut, halted, cx);
+                        e.stop_one(cue, StopHow::Cut, cx);
                     } else {
-                        e.panic_one(cue, end, halted, cx);
+                        e.panic_one(cue, end, cx);
                     }
                 }
             }
@@ -87,7 +85,6 @@ impl CueEngine {
     /// the previews. No fade, no panic window (an earlier panic's is over). `how` (`Ring` or
     /// `Cut`): whether effects ring on; what a panic is fading out is cut either way.
     pub(super) fn stop_all(&mut self, how: StopHow, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Show);
         self.ended_ahead.clear();
         // Also the voices of previews still fading out in a panic.
         self.panic_previews(None, cx);
@@ -97,7 +94,7 @@ impl CueEngine {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
                     if e.slots.contains_key(&cue) {
-                        e.stop_one(cue, how, halted, cx);
+                        e.stop_one(cue, how, cx);
                     }
                 }
             }
@@ -110,13 +107,12 @@ impl CueEngine {
     /// playhead goes back to its first cue, as when the workspace was opened. Priming the cue
     /// now standing by is the binary's job, as after any playhead move.
     pub(super) fn reset_all(&mut self, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Show);
         self.stop_all(StopHow::Cut, cx);
         if !self.slots.is_empty() {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
                     if self.slots.contains_key(&cue) {
-                        self.reset_one(cue, halted, cx);
+                        self.reset_one(cue, cx);
                     }
                 }
             }
@@ -146,7 +142,6 @@ impl CueEngine {
     /// nothing scheduled before the loss starts by itself after the device returns. Loaded cues
     /// and settled broken cues stay as they are.
     pub(super) fn device_lost(&mut self, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Show);
         self.silence_tails(|_, _| true, None, cx);
         self.ended_ahead.clear();
         self.with_ducks_held(cx, |e, cx| {
@@ -157,7 +152,7 @@ impl CueEngine {
                     if matches!(e.slots.get(&cue), Some(Slot::Active(_)))
                         && !e.end_group_as_lost(cue, cx.now, cx)
                     {
-                        e.stop_one(cue, StopHow::Cut, halted, cx);
+                        e.stop_one(cue, StopHow::Cut, cx);
                     }
                 }
             }
@@ -167,20 +162,17 @@ impl CueEngine {
     /// One cue's part of a panic ending on `end`: a playing voice fades out to `end` (one already
     /// fading out that ends sooner keeps its fade); a group in its action whose children are
     /// fading out waits for them; anything else stops at once.
-    fn panic_one(&mut self, cue: CueId, end: SampleTime, halted: Halted, cx: &mut Ctx) {
-        if self.started_since(cue) {
-            return;
-        }
+    fn panic_one(&mut self, cue: CueId, end: SampleTime, cx: &mut Ctx) {
         let before = self.state(cue);
         let now = cx.now;
         let rate = self.config.sample_rate().get();
         self.release_moved_runs(cue, cx.ws);
         let busy_children = self.any_busy_child(cue);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
-            return self.stop_one(cue, StopHow::Cut, halted, cx);
+            return self.stop_one(cue, StopHow::Cut, cx);
         };
         if !panic_keeps(run, busy_children, now, end) {
-            return self.stop_one(cue, StopHow::Cut, halted, cx);
+            return self.stop_one(cue, StopHow::Cut, cx);
         }
         match (run.voice, run.group.as_mut()) {
             (_, Some(g)) => {
@@ -216,7 +208,7 @@ impl CueEngine {
                 run.devamp = None;
                 self.report(cue, before, now, cx);
             }
-            _ => self.stop_one(cue, StopHow::Cut, halted, cx),
+            _ => self.stop_one(cue, StopHow::Cut, cx),
         }
     }
 
@@ -309,15 +301,14 @@ impl CueEngine {
         if frames == 0 {
             return self.stop_tree(cue, StopHow::Cut, cx);
         }
-        let halted = self.halt(Covers::Cue(cue));
         let end = cx.now.saturating_add(frames);
         self.with_ducks_held(cx, |e, cx| {
             for id in e.inside(cue, cx).into_iter().rev() {
                 if e.slots.contains_key(&id) {
-                    e.panic_one(id, end, halted, cx);
+                    e.panic_one(id, end, cx);
                 }
             }
-            e.panic_one(cue, end, halted, cx);
+            e.panic_one(cue, end, cx);
         });
         self.silence_tree(cue, Some(end), cx);
     }
@@ -325,9 +316,8 @@ impl CueEngine {
     /// Pause All: pauses every active cue, groups before their children (as Pause does), and
     /// every preview (QLab check V4).
     pub(super) fn pause_all(&mut self, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Show);
         for cue in Self::trees(cx).into_iter().flatten() {
-            self.pause_one(cue, halted, cx);
+            self.pause_one(cue, cx);
         }
         self.pause_previews(cx);
     }

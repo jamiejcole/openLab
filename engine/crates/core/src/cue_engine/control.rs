@@ -74,7 +74,6 @@ impl CueEngine {
                 self.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
             }
             CueKind::Reset { .. } => self.as_of(at, cx, |e, cx| e.reset_tree(target, cx)),
-            CueKind::Devamp { .. } if self.started_since(target) => {}
             CueKind::Devamp {
                 start_next_cue,
                 stop_target_when_slice_ends,

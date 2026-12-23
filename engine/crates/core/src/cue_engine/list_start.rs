@@ -9,7 +9,6 @@ use std::collections::HashSet;
 
 use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
 use crate::model::{CueId, CueList, CueListId};
-use crate::stops::list_release_stops;
 use crate::tree;
 
 use super::audition::Route;
@@ -18,7 +17,6 @@ use super::operations::{StartPath, StopHow};
 use super::others::Duck;
 use super::run::Slot;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
-use super::waiting::Covers;
 use super::{Ctx, CueEngine};
 use crate::cue::DevampMode;
 
@@ -61,7 +59,7 @@ impl CueEngine {
         // Nothing else is touched for a start that starts nothing.
         let plays = self
             .standing_by(ws, list)
-            .is_some_and(|c| !self.comes_late(c.id, ws) && self.go_plays(c.id, cx))
+            .is_some_and(|c| self.go_plays(c.id, cx))
             && self.budget_left(cx);
         if plays {
             self.stop_other_lists(model, cx);
@@ -88,10 +86,6 @@ impl CueEngine {
         };
         let settings = &model.settings;
         let option = settings.second_trigger.effective(&CueKind::Memo);
-        // Also when the press it ends still waits.
-        if list_release_stops(settings) {
-            self.halt(Covers::List(list));
-        }
         if !settings.second_trigger_on_release
             || option == SecondTrigger::Nothing
             || !self.list_active(model, true)
@@ -162,7 +156,6 @@ impl CueEngine {
     fn cue_runs(&self, cue: CueId, paused: bool) -> bool {
         matches!(self.slots.get(&cue), Some(Slot::Active(run))
             if !run.is_broken() && !run.panicked && (paused || run.paused_at.is_none()))
-            && !self.started_since(cue)
     }
 
     /// The option on every top-level cue of the list with something active in it. A devamp goes to
@@ -208,7 +201,6 @@ impl CueEngine {
             SecondTrigger::HardStop | SecondTrigger::HardStopAndRestart => StopHow::Cut,
             _ => StopHow::Ring,
         };
-        self.halt(Covers::List(list.id));
         self.with_ducks_held(cx, |e, cx| {
             for cue in running {
                 if option == SecondTrigger::Panic {
@@ -250,8 +242,7 @@ impl CueEngine {
             })
             .filter_map(|(id, _)| Some((self.place_of(ws, *id)?.1.len(), *id)))
             .collect();
-        let halted = self.halt(Covers::OtherLists(list.id));
-        self.fade_out_and_stop(targets, others.duration, halted, cx);
+        self.fade_out_and_stop(targets, others.duration, cx);
     }
 
     /// Loads each cue of a cart that is idle, armed and has no problem, row by row, at

@@ -221,11 +221,6 @@ fn ok(id: RequestId) -> ServerMessage {
 /// Answers snapshots from the workspace the test set and everything else with `ok`.
 fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
     while let Ok(msg) = rx.recv() {
-        // The control loop's second line, which every message of an OSC listener takes.
-        let msg = match msg {
-            Inbox::Osc(msg) => *msg,
-            msg => msg,
-        };
         match msg {
             // The OSC side asks which docs are open as an app connection does: one,
             // [`DOC`]. Not recorded: `snapshot_requests` counts the doc's.
@@ -2834,13 +2829,11 @@ async fn unanswered_requests_are_capped_and_the_rest_dropped() {
         })
         .await;
     assert!(sent <= 256, "{sent}");
-    // A stop is let through, and does not count.
-    for address in ["/stop", "/panic"] {
-        f.udp_send(&msg(address, vec![])).await;
-    }
+    // A stop still finds room.
+    f.udp_send(&msg("/panic", vec![])).await;
     f.control
-        .wait_seen("the stops", |seen| {
-            seen.iter().filter(|m| is_input(m)).count() as u64 == sent + 2
+        .wait_seen("the panic", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() as u64 == sent + 1
         })
         .await;
 }

@@ -26,10 +26,6 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
   "OSC 1.1" in your remote's settings.
 - Bundles are taken apart and their messages run at once, in order. A bundle's time tag is
   ignored.
-- If messages come faster than the show takes them, they wait and are carried out in order. A stop,
-  pause, panic or reset does not wait: it is carried out as it arrives, and a start still waiting
-  then starts nothing it covers. Nor does a waiting start touch a cue that was started after it was
-  sent. If too many messages wait, more are left out, but never a stop.
 - If port 53000 is taken by another program when openLab starts, OSC is off for that session and
   the show log says why. Quit the other program and restart openLab.
 

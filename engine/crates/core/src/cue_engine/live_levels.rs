@@ -36,7 +36,7 @@ impl CueEngine {
         let frames = level::edit_frames(self.config.sample_rate().get());
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             let Slot::Active(run) = slot else { continue };
             let Voice::Started {
                 at: started, first, ..
@@ -119,7 +119,7 @@ impl CueEngine {
         let frames = level::edit_frames(self.config.sample_rate().get());
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             let Slot::Active(run) = slot else { continue };
             let Some(was) = run.geometry else { continue };
             let Voice::Started { at: started, .. } = run.voice else {
@@ -215,7 +215,7 @@ impl CueEngine {
         }
         let edit = level::edit_frames(self.config.sample_rate().get());
         let max = level::db_to_gain(limits.max_db);
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             let Slot::Active(run) = slot else { continue };
             // A paused Fade's resume, and a re-timed one's end, go no further than the limits.
             if let Some(fade) = run.fade.as_mut() {

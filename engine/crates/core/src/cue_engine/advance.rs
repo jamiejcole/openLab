@@ -50,18 +50,23 @@ impl CueEngine {
         }
     }
 
-    fn earliest_due(&self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
-        self.slots
+    fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
+        if self.slots.quiet_until.is_some_and(|until| until > horizon) {
+            return None;
+        }
+        let next = self
+            .slots
             .iter()
             .filter_map(|(id, slot)| match slot {
-                Slot::Active(run) => run
-                    .next_deadline()
-                    .filter(|d| *d <= horizon)
-                    .map(|d| (d, run.seq, *id)),
+                Slot::Active(run) => run.next_deadline().map(|d| (d, run.seq, *id)),
                 Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
             })
-            .min()
-            .map(|(d, _, id)| (id, d))
+            .min();
+        let due = next.filter(|(d, ..)| *d <= horizon);
+        if due.is_none() {
+            self.slots.quiet_until = Some(next.map_or(SampleTime::MAX, |(d, ..)| d));
+        }
+        due.map(|(d, _, id)| (id, d))
     }
 
     /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action
@@ -196,8 +201,7 @@ impl CueEngine {
             Some(Slot::Active(r)) if r.broken.is_some() && !r.unplayed);
         let broken =
             problems || matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.is_broken());
-        // One called off does nothing itself; its continue goes on.
-        let skipped = !self.is_armed(model) || broken || self.called_off.contains(&cue);
+        let skipped = !self.is_armed(model) || broken;
         let act = match &model.kind {
             _ if skipped => Act::Silent(0),
             // A Video cue's picture is a voice too: the binary plays it on the stage host.
@@ -234,7 +238,7 @@ impl CueEngine {
         // QLab: a Devamp cue's "start next cue" is its continue, fired when the loop is left
         // (see `devamp`), so its own continue mode does not also start the next cue. A broken
         // one sends no devamp, so, like a disarmed one, its own continue mode applies.
-        let continue_mode = if starts_next_on_devamp(model, !skipped) {
+        let continue_mode = if starts_next_on_devamp(model, self.is_armed(model) && !broken) {
             ContinueMode::DoNotContinue
         } else {
             group::effective_continue(ws, model)

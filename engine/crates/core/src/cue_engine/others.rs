@@ -21,7 +21,6 @@ use super::run::{DuckLevel, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::transport::PANIC_CURVE;
 use super::types::Action;
-use super::waiting::{Covers, Halted};
 use super::{Ctx, CueEngine};
 
 /// A duck or boost in force: the cue doing it is in its action.
@@ -331,7 +330,7 @@ impl CueEngine {
         let ws = cx.ws;
         let mut wanted: BTreeMap<CueId, f32> = BTreeMap::new();
         let mut live = false;
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             let Slot::Active(run) = slot else { continue };
             if !matches!(run.voice, Voice::Started { .. })
                 || run.stop_end.is_some()
@@ -413,7 +412,7 @@ impl CueEngine {
         // (depth, cue) of every loaded or active cue in scope; only those can be stopped, so the
         // scan costs the cues that hold a slot, not the show.
         let mut targets: Vec<(usize, CueId)> = Vec::new();
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             if mine.contains(id) || !can_be_stopped(slot) {
                 continue;
             }
@@ -424,9 +423,7 @@ impl CueEngine {
                 targets.push((groups.len(), *id));
             }
         }
-        let scope = settings.scope;
-        let halted = self.halt(Covers::Others { by: cue, scope });
-        self.fade_out_and_stop(targets, settings.duration, halted, cx);
+        self.fade_out_and_stop(targets, settings.duration, cx);
     }
 
     /// Fades out and stops `targets`, each with how deep in groups it is, over `duration` seconds.
@@ -434,7 +431,6 @@ impl CueEngine {
         &mut self,
         mut targets: Vec<(usize, CueId)>,
         duration: f64,
-        halted: Halted,
         cx: &mut Ctx,
     ) {
         // Deepest first: children before the groups around them.
@@ -445,7 +441,7 @@ impl CueEngine {
         };
         self.with_ducks_held(cx, |e, cx| {
             for (_, id) in targets {
-                e.stop_one(id, StopHow::Fade(fade), halted, cx);
+                e.stop_one(id, StopHow::Fade(fade), cx);
             }
         });
     }

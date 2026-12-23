@@ -681,10 +681,10 @@ fn list_set(property: CueProperty) -> Command {
     }
 }
 
-/// A guest's panic voids the OSC starts sent before it that still waited for their turn,
-/// as a panic made here does: nothing plays after it but what was sent after it.
+/// A guest's panic has its turn among the messages of others: it stops what the OSC starts before it
+/// started, and nothing plays after it but what was sent after it.
 #[test]
-fn a_guests_panic_voids_the_osc_starts_waiting_before_it() {
+fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
     use openlab_engine::control::{
         Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
     };
@@ -715,15 +715,13 @@ fn a_guests_panic_voids_the_osc_starts_waiting_before_it() {
             reply: reply.clone(),
         })
         .unwrap();
-    let osc = |n: u128| {
-        Inbox::Osc(Box::new(Inbox::Conn {
-            doc: Some(doc),
-            message: ClientMessage::Transport {
-                id: RequestId(n as u64),
-                action: start_cue(n),
-            },
-            reply: reply.clone(),
-        }))
+    let osc = |n: u128| Inbox::Conn {
+        doc: Some(doc),
+        message: ClientMessage::Transport {
+            id: RequestId(n as u64),
+            action: start_cue(n),
+        },
+        reply: reply.clone(),
     };
     let door = GuestDoor::new(&guests, inbox_tx.clone());
     let (mut asked, mut guest, mut panicked) = (None, None, 0);
@@ -1251,62 +1249,19 @@ fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
     assert_eq!(results, [Err(ErrorCode::CommandRefused), Ok(()), Ok(())]);
 }
 
-/// What a guest started that still waits for a wake with room is void after a stop made here, as
-/// what waits in the OSC and MIDI lines is; what it sends after it plays.
+/// A guest's stop of the whole show stops nothing that is started here after it came.
 #[test]
-fn a_stop_made_here_voids_a_guests_waiting_starts() {
-    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
-    for stop in [
-        TransportAction::Panic,
-        TransportAction::PauseAll,
-        TransportAction::HardStop { cue: id(8) },
-    ] {
-        let mut r = rig((1..=9).map(long).collect());
-        let mut g = r.join(1, CollabRights::ALL);
-        let now = Some(r.door.clock().now_ms());
-        for n in 1..=8 {
-            assert!(g.send(transport(start_cue(n)), now));
-        }
-        r.s.tick();
-        assert!(r.active(1) && !r.active(8), "a wake starts four");
-        r.s.transport(stop.clone());
-        r.s.tick();
-        r.s.tick();
-        assert!(!r.active(8), "{stop:?}");
-        let refused = g.results().iter().filter(|r| r.is_err()).count();
-        let named = matches!(stop, TransportAction::HardStop { .. });
-        assert_eq!(refused, if named { 1 } else { 4 }, "{stop:?}");
-        assert!(g.send(transport(start_cue(8)), now));
-        r.s.tick();
-        assert!(r.active(8), "{stop:?}");
-    }
-}
-
-/// What is started here after a guest's stop came plays on, though a stop of a cue has its turn only
-/// at the end of the wake.
-#[test]
-fn a_start_made_here_after_a_guests_stop_plays() {
-    for stop in [
-        TransportAction::Panic,
-        TransportAction::PauseAll,
-        TransportAction::HardStop { cue: id(1) },
-    ] {
-        let mut r = rig((1..=2).map(long).collect());
-        let mut g = r.join(1, CollabRights::ALL);
-        start(&mut r.s, 2);
-        let now = Some(r.door.clock().now_ms());
-        let action = stop.clone();
-        assert!(g.send(|id| ClientMessage::Transport { id, action }, now));
-        start(&mut r.s, 1);
-        r.s.tick();
-        r.s.tick();
-        assert_eq!(
-            r.s.control().engine().state(id(1)),
-            CueState::Running,
-            "{stop:?}"
-        );
-        assert_eq!(g.results(), [Ok(())], "{stop:?}");
-    }
+fn a_start_made_here_after_a_guests_panic_plays() {
+    let mut r = rig((1..=2).map(long).collect());
+    let mut g = r.join(1, CollabRights::ALL);
+    start(&mut r.s, 2);
+    let now = Some(r.door.clock().now_ms());
+    let action = TransportAction::Panic;
+    assert!(g.send(|id| ClientMessage::Transport { id, action }, now));
+    start(&mut r.s, 1);
+    r.s.tick();
+    assert!(r.active(1) && !r.active(2));
+    assert_eq!(g.results(), [Ok(())]);
 }
 
 /// A stop is made once, when it is sent: a start of the guest's it was meant for is called off,

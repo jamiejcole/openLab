@@ -64,8 +64,6 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) struct Waiting {
     /// Its place among everything guests sent.
     pub(super) seq: u64,
-    /// Its place in the order in which all arrived at the show (`CueEngine::waits`).
-    pub(super) place: u64,
     pub(super) message: ClientMessage,
     pub(super) sent: Option<u64>,
     /// The guest is told how it went.
@@ -137,30 +135,19 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 }
 
 impl Control {
-    /// What came from the guests' links. A stop of the whole show is carried out at once.
+    /// What came from the guests' links. A stop of the whole show is carried out in its place among
+    /// all messages; the rest waits for the guests' turn in the tick.
     pub(in super::super) fn guest_mail(&mut self, mail: GuestMail) {
-        let mut place = 0;
-        match &mail {
-            GuestMail::ShowStop => {
-                let config = self.eng.guests.config.as_ref();
-                if let Some(clock) = config.map(|(c, _)| c.clock.clone()) {
-                    let mut wake = Wake::new(&clock, self.eng.guests.stopped_from);
-                    self.guest_show_stops(&mut wake);
-                    self.eng.guests.stopped_from = wake.show_stopped.then_some(wake.began);
-                }
-            }
-            GuestMail::Message { guest, .. } => {
-                let doc = self.eng.guests.seat(*guest).map(|s| s.doc);
-                if let Some(cx) = doc.and_then(|doc| self.cx_of(doc)) {
-                    place = cx.doc.model.waits();
-                }
-            }
-            _ => {}
+        let config = self.eng.guests.config.as_ref();
+        if let (GuestMail::ShowStop, Some(clock)) = (&mail, config.map(|(c, _)| c.clock.clone())) {
+            let mut wake = Wake::new(&clock, self.eng.guests.stopped_from);
+            self.guest_show_stops(&mut wake);
+            self.eng.guests.stopped_from = wake.show_stopped.then_some(wake.began);
         }
-        self.eng.guests.mail(mail, place);
+        self.eng.guests.mail(mail);
     }
 
-    /// Carries out the guests' stops of the whole show, all of them and before anything else.
+    /// Carries out the guests' stops of the whole show that were asked for so far.
     pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
         // What several ask for at once is done as often as does anything, and answered to each.
         let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
@@ -357,9 +344,7 @@ impl Control {
     fn do_transport(&mut self, guest: GuestId, waiting: Waiting, clock: &HostClock) {
         let (unread, _) = reply_channel();
         let to = (!waiting.answered).then_some(&unread);
-        self.eng.waited = Some(waiting.place);
         self.guest_transport(guest, waiting.message, clock.age_ms(waiting.sent), to);
-        self.eng.waited = None;
     }
 
     /// Carries out a transport action if the guest may give it; `to`: where the answer goes in
@@ -611,7 +596,7 @@ impl Control {
         // As the guest sent it: judged again after its files were looked up.
         let sent = matches!(waiting.message, ClientMessage::Command { .. })
             .then(|| waiting.message.clone());
-        let (seq, place, sent_at) = (waiting.seq, waiting.place, waiting.sent);
+        let (seq, sent_at) = (waiting.seq, waiting.sent);
         let (message, new_files) = match self.admit_guest_message(guest, waiting.message, u64::MAX)
         {
             Ok(admitted) => admitted,
@@ -640,7 +625,6 @@ impl Control {
                 None => {
                     let waiting = Waiting {
                         seq,
-                        place,
                         message: sent,
                         sent: sent_at,
                         answered: true,

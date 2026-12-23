@@ -32,7 +32,6 @@ use super::time::SampleTime;
 use super::types::{
     Action, AuditionLimit, BrokenReason, CueState, EngineConfig, EngineWarning, Input, RunId,
 };
-use super::waiting::Covers;
 use super::{Ctx, CueEngine};
 
 /// Set in the id of every audition's run and preview, and in none of the show's (those count up
@@ -315,7 +314,6 @@ impl CueEngine {
         std::mem::swap(&mut self.patch_live, &mut side.patch_live);
         std::mem::swap(&mut self.temp_targets, &mut side.temp_targets);
         std::mem::swap(&mut self.temp_target_changes, &mut side.temp_target_changes);
-        std::mem::swap(&mut self.audition_notes, &mut side.notes);
     }
 
     /// The part of `input` that is the show's, and the auditions'.
@@ -464,7 +462,6 @@ impl CueEngine {
             self.reverts.remove(fade);
         }
         self.armed = show.armed.clone();
-        self.order = show.order;
         self.config.lookahead = show.config.lookahead;
         // The fade under way before this call, also one that began while nothing auditioned: a
         // second Panic cuts both.
@@ -689,7 +686,6 @@ impl CueEngine {
         });
         for cue in started {
             let inside = ws.find_cue(cue).map(descendants).unwrap_or_default();
-            let halted = self.halt(Covers::Cue(cue));
             self.with_ducks_held(cx, |e, cx| {
                 for id in inside.into_iter().rev().chain(std::iter::once(cue)) {
                     // One on its way out keeps its fade; a second stop would cut it.
@@ -701,7 +697,7 @@ impl CueEngine {
                         None => true,
                     };
                     if !leaving {
-                        e.stop_one(id, how, halted, cx);
+                        e.stop_one(id, how, cx);
                     }
                 }
             });

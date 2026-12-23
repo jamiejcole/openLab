@@ -26,8 +26,7 @@ impl Control {
         self.poll_device();
         self.guests_tick();
         self.inputs_tick();
-        // MIDI left over from a busy turn.
-        self.midi_tick();
+        self.report_lost_midi();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();
@@ -91,7 +90,6 @@ impl Control {
         }
         self.eng.watch.end_wake();
         self.eng.outputs.pump();
-        self.end_waiting();
     }
 
     /// Every mixer's events, drained once, dated in master time and handed to the doc that owns

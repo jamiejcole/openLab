@@ -10,7 +10,7 @@ use openlab_core::{CueId, CueListId, Input, MAX_CART_LOADS, OscControlAction, Sa
 use super::{DocCx, Engine, notice};
 
 /// Everything in the workspace one event matches.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Fired {
     /// The workspace's own controls.
     pub controls: Vec<OscControlAction>,
@@ -18,16 +18,6 @@ pub(super) struct Fired {
     pub cues: Vec<CueId>,
     pub released_lists: Vec<CueListId>,
     pub released: Vec<CueId>,
-}
-
-impl Fired {
-    pub(super) fn is_empty(&self) -> bool {
-        self.controls.is_empty()
-            && self.lists.is_empty()
-            && self.cues.is_empty()
-            && self.released_lists.is_empty()
-            && self.released.is_empty()
-    }
 }
 
 impl DocCx<'_> {
@@ -93,7 +83,7 @@ impl DocCx<'_> {
     }
 
     /// A list's own MIDI trigger is also a workspace control's message: it did not start.
-    pub(super) fn trigger_clash(&mut self, list: CueListId) {
+    fn trigger_clash(&mut self, list: CueListId) {
         let message = format!(
             "{} was not started: its MIDI trigger is also a MIDI control of the workspace, \
              which wins; give one of them another message",

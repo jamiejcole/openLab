@@ -7,12 +7,10 @@
 //! every open doc ([`Control::tick`]) and the next wait is the shortest any doc asks for
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
-//! What has arrived is handled before the tick, so a burst costs one tick, but for no longer
-//! than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of any doc. The rest
-//! waits for the next wake, which comes at once. What the OSC listeners send
-//! ([`Inbox::Osc`]) waits in a line of its own behind everything else, so a GO or a panic from
-//! the app never waits behind a console's flood; each line keeps its order. A stop waits in no line
-//! (`waiting`).
+//! Every message is carried out in the order it came, whoever sent it; none goes ahead of another
+//! and none is left out for one that came after it. What has arrived is handled before the tick, so
+//! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
+//! the deadlines of any doc. The rest waits for the next wake, which comes at once.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -61,20 +59,15 @@ pub fn run_clocked(
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
     loop {
-        // Messages left from the last wake: no sleep.
-        let (wanted, first);
+        let wanted = control.wait_hint();
         let began = Instant::now();
-        if control.lines_wait() {
-            (wanted, first) = (Duration::ZERO, None);
-        } else {
-            wanted = control.wait_hint();
-            first = match inbox.recv_timeout(wanted) {
-                Ok(msg) => Some(msg),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-        }
-        let timed_out = first.is_none() && !control.lines_wait();
+        // At once if a message waits, also one left from the last wake.
+        let first = match inbox.recv_timeout(wanted) {
+            Ok(msg) => Some(msg),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let timed_out = first.is_none();
         if handle_arrived(first, &mut control, inbox, &mut clock) == Flow::Shutdown {
             break;
         }
@@ -89,10 +82,8 @@ pub fn run_clocked(
     control.shutdown();
 }
 
-/// Handles `first` and what arrives meanwhile, the OSC messages last, until nothing is left or
-/// [`MAX_WAIT`] has gone by. At least one OSC message is handled if any waits, whatever else there
-/// is. Only OSC messages are held in a line here: a handler that waits for a worker's answer reads
-/// the inbox itself.
+/// Handles `first` and what comes after it, in order, until nothing is left or [`MAX_WAIT`] has gone
+/// by.
 fn handle_arrived(
     first: Option<Inbox>,
     control: &mut Control,
@@ -100,39 +91,15 @@ fn handle_arrived(
     clock: &mut impl FnMut() -> Duration,
 ) -> Flow {
     let began = clock();
-    let mut had_a_turn = false;
-    let mut next = first.and_then(|msg| control.or_hold(msg));
-    loop {
-        let other = next.take().or_else(|| next_other(control, inbox));
-        had_a_turn |= other.is_none();
-        let flow = match other {
-            Some(msg) => control.handle(msg),
-            None => match control.handle_osc() {
-                Some(flow) => flow,
-                None => return Flow::Continue,
-            },
-        };
-        if flow == Flow::Shutdown {
+    let mut next = first;
+    while let Some(msg) = next {
+        if control.handle(msg) == Flow::Shutdown {
             return Flow::Shutdown;
         }
         if clock().saturating_sub(began) >= MAX_WAIT {
             break;
         }
+        next = inbox.try_recv().ok();
     }
-    if had_a_turn {
-        return Flow::Continue;
-    }
-    control.handle_osc().unwrap_or(Flow::Continue)
-}
-
-/// The next message in the inbox that does not wait; the OSC ones before it join their line. Looks at no
-/// more than are there now, so a sender cannot hold the loop here.
-fn next_other(control: &mut Control, inbox: &Receiver<Inbox>) -> Option<Inbox> {
-    for _ in 0..inbox.len() {
-        let msg = inbox.try_recv().ok()?;
-        if let Some(other) = control.or_hold(msg) {
-            return Some(other);
-        }
-    }
-    None
+    Flow::Continue
 }

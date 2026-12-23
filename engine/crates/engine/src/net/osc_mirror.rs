@@ -13,11 +13,11 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 
 use openlab_core::protocol::{
-    Delete, DocumentState, RuntimeChange, Snapshot, TransportAction, Upsert, WireCueState,
+    Delete, DocumentState, RuntimeChange, Snapshot, Upsert, WireCueState,
 };
 use openlab_core::{
     Cue, CueId, CueKind, CueList, CueListId, FillStyle, NetworkFadeType, NetworkNumberType,
-    OscAccess, OscRights, TargetType, Workspace, WorkspaceId, is_stop,
+    OscAccess, OscRights, TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
 
@@ -127,15 +127,6 @@ impl Mirror {
 
     pub fn workspace_id(&self) -> WorkspaceId {
         self.workspace.id
-    }
-
-    /// Whether `action` is a stop, or the start of a cue that is there to make one.
-    pub fn is_stop(&self, action: &TransportAction) -> bool {
-        let ws = &self.workspace;
-        let list = |id| ws.cue_lists.iter().find(|l| l.id == id);
-        is_stop(action, &|cue| ws.find_cue(cue), &|id| {
-            list(id).map(|l| &*l.settings)
-        })
     }
 
     /// The passcode table.

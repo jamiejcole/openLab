@@ -14,7 +14,6 @@ use super::operations::StopHow;
 use super::run::{Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
 use super::types::EngineWarning;
-use super::waiting::Covers;
 use super::{Ctx, CueEngine};
 
 /// A cue's sequence (see [`CueEngine::sequence`]).
@@ -167,7 +166,7 @@ impl CueEngine {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             if let Slot::Active(run) = slot
                 && run.started_in == Some(group)
                 && !inside.contains(id)
@@ -990,6 +989,9 @@ impl CueEngine {
     /// Ends groups whose action has no busy child left although no child told them (duplicate
     /// ids, a runtime dropped without a report): they stop at `now`. Returns whether any did.
     pub(super) fn sweep_groups(&mut self, cx: &mut Ctx) -> bool {
+        if self.slots.groups_settled {
+            return false;
+        }
         let stranded: Vec<CueId> = self
             .slots
             .iter()
@@ -1006,6 +1008,7 @@ impl CueEngine {
             })
             .collect();
         let any = !stranded.is_empty();
+        self.slots.groups_settled = !any;
         for group in stranded {
             self.resolve_group(group, Exit::Stopped, cx.now, cx);
         }
@@ -1042,14 +1045,13 @@ impl CueEngine {
 
     /// Stops the cue and every descendant, children before their groups.
     pub(super) fn stop_tree(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Cue(cue));
         self.with_ducks_held(cx, |e, cx| {
             for id in e.inside(cue, cx).into_iter().rev() {
                 if e.slots.contains_key(&id) {
-                    e.stop_one(id, how, halted, cx);
+                    e.stop_one(id, how, cx);
                 }
             }
-            e.stop_one(cue, how, halted, cx);
+            e.stop_one(cue, how, cx);
         });
         if how == StopHow::Cut {
             self.silence_tree(cue, None, cx);
@@ -1068,14 +1070,13 @@ impl CueEngine {
     /// Resets the cue and every descendant, children before their groups; each shows its first
     /// colour again.
     pub(super) fn reset_tree(&mut self, cue: CueId, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Cue(cue));
         for id in self.inside(cue, cx).into_iter().rev() {
             if self.slots.contains_key(&id) {
-                self.reset_one(id, halted, cx);
+                self.reset_one(id, cx);
             }
             self.forget_start(id, cx);
         }
-        self.reset_one(cue, halted, cx);
+        self.reset_one(cue, cx);
         self.silence_tree(cue, None, cx);
         self.forget_start(cue, cx);
     }
@@ -1090,10 +1091,9 @@ impl CueEngine {
     }
 
     pub(super) fn pause_tree(&mut self, cue: CueId, cx: &mut Ctx) {
-        let halted = self.halt(Covers::Cue(cue));
-        self.pause_one(cue, halted, cx);
+        self.pause_one(cue, cx);
         for id in self.inside(cue, cx) {
-            self.pause_one(id, halted, cx);
+            self.pause_one(id, cx);
         }
     }
 

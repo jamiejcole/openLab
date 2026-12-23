@@ -22,7 +22,6 @@ use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
-use super::waiting::Covers;
 use super::{Ctx, CueEngine};
 
 impl CueEngine {
@@ -145,16 +144,11 @@ impl CueEngine {
                 .collect(),
             _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
         };
-        // One that stops its target is a stop from its first moment.
-        let stops = *stop_target_when_done && !self.started_since(target);
-        if stops {
-            self.halt(Covers::Cue(target));
-        }
         let mut fade = FadeRun {
             ramps: Vec::new(),
             patch: None,
             targets: Vec::new(),
-            stop_target: stops.then_some(target),
+            stop_target: stop_target_when_done.then_some(target),
             curve: level_curve.clone(),
             picture_curve: picture_curve.clone(),
             retimed: false,
@@ -164,7 +158,7 @@ impl CueEngine {
         let mut seen = BTreeSet::new();
         let mut follows_path = false;
         for c in candidates {
-            if !seen.insert(c.id) || self.started_since(c.id) {
+            if !seen.insert(c.id) {
                 continue;
             }
             // A Text cue has a picture and no sound: only its picture values move.

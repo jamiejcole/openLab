@@ -34,12 +34,12 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod slots;
 mod tails;
 mod time;
 mod timers;
 mod transport;
 mod types;
-mod waiting;
 
 #[cfg(test)]
 mod tests;
@@ -69,7 +69,6 @@ use playhead::Playhead;
 use preview::{PanickedPreview, Preview};
 use rng::SplitMix64;
 use run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
-use waiting::Covers;
 
 /// Cue starts allowed per call on top of the workspace's cue count. Without trigger cycles a call
 /// starts each cue at most once, so only a cycle reaches the limit.
@@ -89,7 +88,7 @@ pub struct CueEngine {
     limits: LevelLimits,
     config: EngineConfig,
     /// Ordered maps so every scan, and so the order of actions, is deterministic.
-    slots: BTreeMap<CueId, Slot>,
+    slots: slots::Slots,
     playheads: BTreeMap<CueListId, Playhead>,
     last_go: Option<SampleTime>,
     /// When double-GO protection ends, while it is in force (reported as `GoProtection`).
@@ -211,14 +210,6 @@ pub struct CueEngine {
     /// has: what a cue's audition gives way to, also when the run is over at once.
     started: Vec<CueId>,
     faded: Vec<CueId>,
-    /// The place of the call under way in the order of arrival, and what was done at which place
-    /// while commands wait, in the show and to the auditions (`waiting.rs`).
-    order: waiting::Order,
-    notes: waiting::Notes,
-    /// The auditions' engine has them during its call.
-    audition_notes: waiting::Notes,
-    /// Cues the command under way has started that were stopped since it arrived.
-    called_off: Vec<CueId>,
 }
 
 /// One `handle` call's inputs and outputs.
@@ -266,7 +257,7 @@ impl CueEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             config,
-            slots: BTreeMap::new(),
+            slots: slots::Slots::default(),
             playheads: BTreeMap::new(),
             last_go: None,
             go_protect_until: None,
@@ -322,10 +313,6 @@ impl CueEngine {
             begun: None,
             started: Vec::new(),
             faded: Vec::new(),
-            order: waiting::Order::default(),
-            notes: waiting::Notes::default(),
-            audition_notes: waiting::Notes::default(),
-            called_off: Vec::new(),
         }
     }
 
@@ -422,7 +409,6 @@ impl CueEngine {
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
         self.started.clear();
         self.faded.clear();
-        let waited = self.begin_order();
         if now < self.last_now {
             self.clock_went_back(now);
         }
@@ -485,6 +471,7 @@ impl CueEngine {
         // `model_changed`.
         self.sync_problems(&mut cx);
         if follow_edits {
+            self.slots.forget();
             self.limit = self.counted_chain_limit(ws);
         }
         cx.limit = self.limit;
@@ -508,12 +495,9 @@ impl CueEngine {
             self.follow_fade_preview(&mut cx);
         }
         self.send_preview_points(&mut cx);
-        self.order_input(waited);
-        self.halt_auditions(&input);
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);
-        self.cut_called_off(&mut cx);
         self.settle_groups(&mut cx);
         self.sync_ducks(&mut cx);
         if self.side.is_none() {
@@ -927,10 +911,7 @@ impl CueEngine {
             Input::DeviceMoved { cue, run } => self.device_moved(cue, run, false, cx),
             Input::PlanEdited { cue, run } => self.device_moved(cue, run, true, cx),
             Input::Preview { cue } => self.preview(cue, self.new_route(), cx),
-            Input::StopPreview { cue } => {
-                self.halt(Covers::Preview(cue));
-                self.stop_previews(cue, false, cx);
-            }
+            Input::StopPreview { cue } => self.stop_previews(cue, false, cx),
             Input::Panic => self.panic(cx),
             Input::StopAll => self.stop_all(StopHow::Ring, cx),
             Input::HardStopAll => self.stop_all(StopHow::Cut, cx),

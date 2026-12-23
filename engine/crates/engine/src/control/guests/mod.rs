@@ -252,8 +252,8 @@ impl Guests {
         self.seats.iter_mut().find(|s| s.id == id)
     }
 
-    /// Takes in what arrived, `place` in the order of arrival: nothing but queues change.
-    pub(super) fn mail(&mut self, mail: GuestMail, place: u64) {
+    /// Takes in what arrived: nothing but queues change.
+    pub(super) fn mail(&mut self, mail: GuestMail) {
         match mail {
             GuestMail::Join(join) if self.enabled() => self.joins.push_back(*join),
             GuestMail::Join(join) => join.answer(JoinAnswer::Refused(ErrorBody::new(
@@ -269,7 +269,6 @@ impl Guests {
             } => {
                 let waiting = Waiting {
                     seq,
-                    place,
                     message: *message,
                     sent,
                     answered,
@@ -298,11 +297,6 @@ impl Guests {
             GuestMail::Remember(_) => {}
             GuestMail::LinkChanged => self.changed = true,
         }
-    }
-
-    /// Whether something a guest sent waits for its turn.
-    pub(super) fn wait(&self) -> bool {
-        (self.seats.iter()).any(|s| !s.effects.is_empty() || !s.stops.is_empty())
     }
 
     /// The seats in turn, the one after the last served first.
@@ -385,8 +379,6 @@ impl Control {
         };
         self.review_guests();
         let mut wake = Wake::new(&clock, self.eng.guests.stopped_from.take());
-        // Before it leaves: a guest's last word may be a panic.
-        self.guest_show_stops(&mut wake);
         let work_first = std::mem::take(&mut self.eng.guests.work_next);
         if work_first {
             self.guest_work(&mut wake);

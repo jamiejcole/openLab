@@ -10,7 +10,6 @@ use super::audition::Route;
 use super::run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, StopFade};
-use super::waiting::Halted;
 use super::{Ctx, CueEngine, release};
 
 /// How a stop ends a cue's sound.
@@ -62,10 +61,6 @@ impl CueEngine {
             return;
         }
         self.touch(cue);
-        if self.passes_over(cue, cx.ws) {
-            let state = self.state(cue);
-            return cx.warn(EngineWarning::TriggerIgnored { cue, state });
-        }
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
@@ -155,7 +150,6 @@ impl CueEngine {
         }
         self.slots.insert(cue, Slot::Active(new));
         self.started.push(cue);
-        self.note_start(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
             cx.out.push(Action::PlayedChanged { cue, played: true });
@@ -229,10 +223,7 @@ impl CueEngine {
     }
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
-    pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, _: Halted, cx: &mut Ctx) {
-        if self.started_since(cue) {
-            return;
-        }
+    pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
         self.ended_ahead.remove(&cue);
         let before = self.state(cue);
         let now = cx.now;
@@ -324,10 +315,7 @@ impl CueEngine {
         self.report(cue, before, now, cx);
     }
 
-    pub(super) fn pause_one(&mut self, cue: CueId, _: Halted, cx: &mut Ctx) {
-        if self.started_since(cue) {
-            return;
-        }
+    pub(super) fn pause_one(&mut self, cue: CueId, cx: &mut Ctx) {
         let before = self.state(cue);
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
@@ -361,9 +349,6 @@ impl CueEngine {
     /// left paused by a lost device has nothing to resume: its mark clears and it is idle
     /// (QLab 5; it shows broken while its device is away).
     pub(super) fn resume_one(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        if self.comes_late(cue, cx.ws) {
-            return;
-        }
         let before = self.state(cue);
         let now = cx.now;
         if matches!(self.slots.get(&cue), Some(Slot::Lost(_))) {
@@ -379,10 +364,6 @@ impl CueEngine {
             return;
         };
         let Some(paused_at) = run.paused_at.take() else {
-            return;
-        };
-        self.note_start(cue);
-        let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
         // Where the action was frozen. A resume dated before the pause (a trigger from a late
@@ -534,10 +515,7 @@ impl CueEngine {
         true
     }
 
-    pub(super) fn reset_one(&mut self, cue: CueId, _: Halted, cx: &mut Ctx) {
-        if self.started_since(cue) {
-            return;
-        }
+    pub(super) fn reset_one(&mut self, cue: CueId, cx: &mut Ctx) {
         let before = self.state(cue);
         self.continued.remove(&cue);
         self.ended_ahead.remove(&cue);

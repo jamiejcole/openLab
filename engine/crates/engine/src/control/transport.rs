@@ -22,19 +22,8 @@ enum Press {
 }
 
 impl DocCx<'_> {
-    /// A transport action on this doc (from its client, or an app-scope panic or hotkey). `false`:
-    /// not carried out, as what it is about was stopped or started while it waited (`waiting`).
-    pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) -> bool {
-        let Some(action) = self.not_void(action) else {
-            return false;
-        };
-        self.doc.model.waited(self.eng.waited);
-        self.transport_now(action, now);
-        self.doc.model.waited(None);
-        true
-    }
-
-    fn transport_now(&mut self, action: TransportAction, now: SampleTime) {
+    /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
+    pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.

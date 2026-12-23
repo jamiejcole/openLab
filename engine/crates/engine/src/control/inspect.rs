@@ -185,14 +185,9 @@ impl Control {
             .map(|outputs| (self.eng.midi.inputs().to_vec(), outputs))
     }
 
-    /// Whether received MIDI waits for the control loop's next turn.
+    /// Whether received MIDI is still in the inbox.
     pub fn midi_input_waiting(&self) -> bool {
         self.midi_waiting()
-    }
-
-    /// How much of what received MIDI asks for waits for its turn.
-    pub fn midi_in_line(&self) -> usize {
-        self.eng.midi.in_line()
     }
 
     /// The MIDI overrides on now.

@@ -21,18 +21,10 @@ use openlab_core::{CueId, MidiEvent, parse_midi};
 use super::super::DocId;
 use super::super::inbox::Inbox;
 
-/// What received messages ask for that may wait for its turn; more is refused and counted. Stops
-/// never wait, so none is. At a few hundred a second from a fader bank, this is about a second of
-/// input.
-pub const MAX_MIDI_WAITING: usize = 512;
-/// Messages on their way to the control thread, which alone can tell a stop from a start and does so
-/// within microseconds: a bound on memory should the loop stand still, a minute of a MIDI cable at
-/// its fastest. Past it whatever comes is dropped and counted.
-pub const MAX_MIDI_UNREAD: usize = 65_536;
-/// Received messages the control thread carries out in one turn of its loop (what comes before a
-/// tick, and the tick's share of what waits); the rest wait but for the stops, so a flood never
-/// holds back the tick that runs the show.
-pub const MIDI_EVENTS_PER_TURN: usize = 64;
+/// Received messages on their way to the control thread, in its inbox in the order they came among all
+/// others: a bound on memory, a minute of a MIDI cable at its fastest. Past it whatever comes is
+/// dropped and counted.
+pub const MAX_MIDI_WAITING: usize = 65_536;
 /// Messages handed over at once: a packet holding more is taken apart, as others may come between.
 pub const MAX_EVENTS_PER_PACKET: usize = 64;
 /// Devices listed in each direction; a machine with more has the rest left out (and logged).
@@ -48,7 +40,7 @@ pub enum MidiNews {
         inputs: Vec<String>,
         outputs: Vec<String>,
     },
-    /// Messages received, at most [`MAX_MIDI_UNREAD`] on their way at a time.
+    /// Messages received, at most [`MAX_MIDI_WAITING`] on their way at a time.
     Input(Packet),
     /// A MIDI cue's message did not reach its device.
     SendFailed {
@@ -111,7 +103,7 @@ pub struct Packet {
 #[derive(Clone)]
 struct Received {
     inbox: Sender<Inbox>,
-    unread: Arc<AtomicUsize>,
+    waiting: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -128,10 +120,10 @@ impl InputSink {
     pub fn receive(&self, bytes: &[u8]) {
         let mut events = Vec::new();
         let r = &self.received;
-        let mut lost = parse_midi(bytes, &mut events, MAX_MIDI_UNREAD);
+        let mut lost = parse_midi(bytes, &mut events, MAX_MIDI_WAITING);
         for some in events.chunks(MAX_EVENTS_PER_PACKET) {
-            let room = (r.unread).try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_MIDI_UNREAD).then_some(n + some.len())
+            let room = (r.waiting).try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_MIDI_WAITING).then_some(n + some.len())
             });
             if room.is_err() {
                 lost += some.len();
@@ -162,7 +154,7 @@ pub(crate) enum Job {
 /// it is on); nothing waits for it.
 pub struct MidiIo {
     jobs: Option<Arc<Sender<Job>>>,
-    unread: Arc<AtomicUsize>,
+    waiting: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
     sends_waiting: Arc<AtomicUsize>,
 }
@@ -173,7 +165,7 @@ impl MidiIo {
     pub fn off() -> Self {
         Self {
             jobs: None,
-            unread: Arc::default(),
+            waiting: Arc::default(),
             dropped: Arc::default(),
             sends_waiting: Arc::default(),
         }
@@ -187,13 +179,13 @@ impl MidiIo {
     ) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(MAX_SENDS_WAITING);
         let dropped = Arc::new(AtomicU64::new(0));
-        let unread = Arc::new(AtomicUsize::new(0));
+        let waiting = Arc::new(AtomicUsize::new(0));
         let sends_waiting = Arc::new(AtomicUsize::new(0));
         let worker = Worker {
             inbox: inbox.clone(),
             received: Received {
                 inbox: inbox.clone(),
-                unread: Arc::clone(&unread),
+                waiting: Arc::clone(&waiting),
                 dropped: Arc::clone(&dropped),
             },
             sends_waiting: Arc::clone(&sends_waiting),
@@ -223,7 +215,7 @@ impl MidiIo {
         }
         Self {
             jobs: Some(Arc::new(tx)),
-            unread,
+            waiting,
             dropped,
             sends_waiting,
         }
@@ -231,12 +223,12 @@ impl MidiIo {
 
     /// `n` received messages have come out of the inbox.
     pub(super) fn taken(&self, n: usize) {
-        self.unread.fetch_sub(n, Ordering::AcqRel);
+        self.waiting.fetch_sub(n, Ordering::AcqRel);
     }
 
     /// Received messages still in the inbox.
-    pub(super) fn unread(&self) -> usize {
-        self.unread.load(Ordering::Acquire)
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Acquire)
     }
 
     #[cfg(feature = "test-support")]

@@ -5,7 +5,6 @@
 //! workspace MIDI controls, MSC, capture, the log), MIDI cues' messages handed to it, and the
 //! MIDI overrides.
 
-mod index;
 mod io;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -14,24 +13,23 @@ mod system;
 #[cfg(feature = "test-support")]
 mod virtual_midi;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange, ServerMessage, TransportAction};
 use openlab_core::{
-    CueId, CueKind, CueListId, CueState, Input, MidiEvent, MidiMessageType, MidiOverrides,
+    Cue, CueId, CueKind, CueListId, CueState, Input, MidiEvent, MidiMessageType, MidiOverrides,
     MidiPatchId, MscCommand, MscMessage, OscControlAction, SampleTime, VoiceMessage, parse_midi,
 };
 
 use super::fire::Fired;
 use super::inbox::Inbox;
-use super::{Control, DocCx, DocId, Engine, notice};
+use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
-pub(super) use index::MidiIndex;
 pub use io::{
-    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_UNREAD, MAX_MIDI_WAITING, MAX_SENDS_WAITING,
-    MIDI_EVENTS_PER_TURN, MidiIo, MidiNews, Packet,
+    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING, MidiIo, MidiNews,
+    Packet,
 };
 #[cfg(feature = "test-support")]
 pub use virtual_midi::VirtualMidi;
@@ -59,31 +57,10 @@ pub(super) struct Midi {
     pub(super) overrides: MidiOverrides,
     /// Received packets dropped (too many waiting) already reported, and the report's pace.
     dropped_seen: u64,
-    /// What received messages ask for, waiting for its turn, and how much was carried out in this
-    /// turn of the loop.
-    line: VecDeque<Held>,
-    acted_on: usize,
-    /// Messages refused as too many waited, not yet reported.
-    refused: u64,
     drops: Throttle,
     /// The virtual devices a test drives through the protocol (`midi_plug` and the rest).
     #[cfg(feature = "test-support")]
     pub(super) virtual_midi: Option<VirtualMidi>,
-}
-
-/// What a received message asks of one workspace.
-#[derive(Debug)]
-enum Ask {
-    Event(Fired),
-    Msc(MscMessage, String),
-}
-
-/// What waits for its turn, from its place in the order of arrival at its workspace.
-#[derive(Debug)]
-struct Held {
-    doc: DocId,
-    place: u64,
-    ask: Ask,
 }
 
 /// The machine's MIDI, made on the MIDI thread.
@@ -117,9 +94,6 @@ impl Midi {
             outputs: None,
             overrides: MidiOverrides::default(),
             dropped_seen: 0,
-            line: VecDeque::new(),
-            acted_on: 0,
-            refused: 0,
             drops: Throttle::default(),
             #[cfg(feature = "test-support")]
             virtual_midi: match config {
@@ -141,19 +115,6 @@ impl Midi {
 
     pub(super) fn inputs(&self) -> &[String] {
         &self.inputs
-    }
-
-    /// Whether something received waits for its turn.
-    pub(super) fn waits(&self) -> bool {
-        !self.line.is_empty()
-    }
-
-    pub(super) fn in_line(&self) -> usize {
-        self.line.len()
-    }
-
-    pub(super) fn unread(&self) -> usize {
-        self.io.unread()
     }
 
     /// Sends handed to the MIDI thread and not yet done.
@@ -258,8 +219,7 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// Received messages, for every open workspace: their stops are carried out now, the rest too
-    /// unless this turn of the loop has carried out [`MIDI_EVENTS_PER_TURN`] or some wait already.
+    /// Received messages, for every open workspace.
     fn midi_packet(&mut self, packet: &Packet) {
         self.eng.midi.io.taken(packet.events.len());
         for event in &packet.events {
@@ -268,24 +228,11 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// The tick's turn: a share of what waits, and the count of what was dropped.
-    pub(super) fn midi_tick(&mut self) {
-        for _ in 0..MIDI_EVENTS_PER_TURN {
-            let Some(held) = self.eng.midi.line.pop_front() else {
-                break;
-            };
-            self.eng.waited = Some(held.place);
-            if let Some(mut cx) = self.cx_of(held.doc) {
-                cx.midi_carry_out(held.ask);
-            }
-            self.eng.waited = None;
-        }
-        self.eng.midi.acted_on = 0;
-        self.eng.outputs.pump();
+    /// Logs how many received messages were dropped, each tick.
+    pub(super) fn report_lost_midi(&mut self) {
         let dropped = self.eng.midi.io.dropped();
         let lost = dropped.saturating_sub(self.eng.midi.dropped_seen);
         self.eng.midi.dropped_seen = dropped;
-        let lost = lost + std::mem::take(&mut self.eng.midi.refused);
         let now_ms = self.eng.config.clock.now_ms();
         if let Some(n) = self.eng.midi.drops.hit(now_ms, lost) {
             self.eng.log(
@@ -295,9 +242,19 @@ impl Control {
         }
     }
 
-    /// Whether received MIDI waits, to be read or for its turn.
+    /// Whether received MIDI is still in the inbox.
     pub(super) fn midi_waiting(&self) -> bool {
-        self.eng.midi.waits() || self.eng.midi.unread() > 0
+        self.eng.midi.io.waiting() > 0
+    }
+}
+
+/// Every cue of the workspace, groups' children included.
+fn each_cue(cues: &[Cue], f: &mut impl FnMut(&Cue)) {
+    for cue in cues {
+        f(cue);
+        if let CueKind::Group { children, .. } = &cue.kind {
+            each_cue(children, f);
+        }
     }
 }
 
@@ -364,7 +321,7 @@ impl DocCx<'_> {
                 if !off && controls.hears_msc(message) {
                     self.eng
                         .observe_trigger(source.clone(), message.to_string());
-                    self.midi_ask(Ask::Msc(message.clone(), source));
+                    self.msc(message, &source);
                 }
             }
             MidiEvent::Quarter(data) => self.timecode_quarter(device, *data),
@@ -394,6 +351,7 @@ impl DocCx<'_> {
         controls: &openlab_core::MidiControls,
         source: String,
     ) {
+        let channel = controls.channel;
         // Any channel: a cue's trigger keeps the channel captured, and the controls page says
         // when the message is not on the channel the workspace listens on.
         if self.doc.midi_capture.is_some() {
@@ -406,109 +364,53 @@ impl DocCx<'_> {
             return;
         }
         let actions = controls.actions_for(message);
-        let mut event = (self.doc.midi_index).fired_by(&self.doc.model, message, controls);
-        event.controls = actions;
-        if event.is_empty() {
+        let mut starts = Vec::new();
+        let mut releases = Vec::new();
+        let mut list_starts = Vec::new();
+        let mut list_releases = Vec::new();
+        for list in &self.doc.model.ws().cue_lists {
+            let trigger = &list.settings.triggers.midi;
+            if trigger.fires(message, channel) {
+                list_starts.push(list.id);
+            } else if trigger.released_by(message, channel) && !controls.takes_key_of(message) {
+                list_releases.push(list.id);
+            }
+            each_cue(&list.cues, &mut |cue| {
+                let trigger = &cue.triggers.midi;
+                if trigger.fires(message, channel) {
+                    starts.push(cue.id);
+                } else if trigger.released_by(message, channel) {
+                    releases.push(cue.id);
+                }
+            });
+        }
+        if actions.is_empty()
+            && starts.is_empty()
+            && releases.is_empty()
+            && list_starts.is_empty()
+            && list_releases.is_empty()
+        {
             return;
         }
         self.eng.observe_trigger(source, message.to_string());
-        self.midi_ask(Ask::Event(event));
-    }
-
-    /// Carries out what a message asks for, or puts it in line with its stops made first.
-    fn midi_ask(&mut self, ask: Ask) {
-        let midi = &mut self.eng.midi;
-        if midi.line.is_empty() && midi.acted_on < MIDI_EVENTS_PER_TURN {
-            midi.acted_on += 1;
-            return self.midi_carry_out(ask);
-        }
-        let rest = match ask {
-            Ask::Event(event) => {
-                let (stops, rest) = self.stops_first(event);
-                if !stops.is_empty() {
-                    self.midi_carry_out(Ask::Event(stops));
-                }
-                (!rest.is_empty()).then_some(Ask::Event(rest))
-            }
-            Ask::Msc(message, source) => {
-                if self.msc_stops(&message) {
-                    return self.msc(&message, &source);
-                }
-                Some(Ask::Msc(message, source))
-            }
+        let now = self.now();
+        let event = Fired {
+            controls: actions,
+            lists: list_starts,
+            cues: starts,
+            released_lists: list_releases,
+            released: releases,
         };
-        let Some(ask) = rest else { return };
-        if self.eng.midi.line.len() >= MAX_MIDI_WAITING {
-            self.eng.midi.refused += 1;
-            return;
-        }
-        let (doc, place) = (self.doc.id, self.doc.model.waits());
-        self.eng.midi.line.push_back(Held { doc, place, ask });
-    }
-
-    fn midi_carry_out(&mut self, ask: Ask) {
-        match ask {
-            Ask::Event(event) => {
-                let now = self.now();
-                self.fire(event, now);
-            }
-            Ask::Msc(message, source) => self.msc(&message, &source),
-        }
-    }
-
-    /// The stops among what `event` fires, and the rest. A list on the same message as a control
-    /// is told of here, as the two may come apart.
-    fn stops_first(&mut self, mut event: Fired) -> (Fired, Fired) {
-        if !event.controls.is_empty() {
-            for list in std::mem::take(&mut event.lists) {
-                self.trigger_clash(list);
-            }
-        }
-        let start = |cue| TransportAction::Start {
-            cue,
-            audition: false,
-        };
-        let release = |cue| TransportAction::TriggerReleased { cue };
-        let release_list = |list| TransportAction::ListTriggerReleased { list };
-        let control = |control: &OscControlAction| {
-            (self.control_transport(*control)).is_some_and(|action| self.is_stop(&action))
-        };
-        let (controls, other_controls) = event.controls.into_iter().partition(control);
-        let (cues, other_cues) = (event.cues.into_iter()).partition(|c| self.is_stop(&start(*c)));
-        let (released, other_released) =
-            (event.released.into_iter()).partition(|c| self.is_stop(&release(*c)));
-        let (released_lists, other_released_lists) =
-            (event.released_lists.into_iter()).partition(|l| self.is_stop(&release_list(*l)));
-        let stops = Fired {
-            controls,
-            lists: Vec::new(),
-            cues,
-            released_lists,
-            released,
-        };
-        let rest = Fired {
-            controls: other_controls,
-            lists: event.lists,
-            cues: other_cues,
-            released_lists: other_released_lists,
-            released: other_released,
-        };
-        (stops, rest)
+        self.fire(event, now);
     }
 
     /// A workspace control action, as its OSC message or key does it: "selected" is the active
     /// list's playhead cue.
     pub(super) fn midi_control(&mut self, action: OscControlAction, now: SampleTime) {
-        if let Some(transport) = self.control_transport(action) {
-            self.transport(transport, now);
-        }
-    }
-
-    fn control_transport(&self, action: OscControlAction) -> Option<TransportAction> {
         let list = self.active_list();
         let engine = self.doc.model.engine();
         let playhead = list.and_then(|l| engine.playhead(l));
-        match action {
+        let transport = match action {
             OscControlAction::Go => list.map(|list| TransportAction::Go {
                 list,
                 audition: false,
@@ -554,19 +456,9 @@ impl DocCx<'_> {
                 cue,
                 audition: true,
             }),
-        }
-    }
-
-    /// Whether an MSC command is a stop, or the start of a cue that is there to make one.
-    fn msc_stops(&mut self, message: &MscMessage) -> bool {
-        match (message.command, message.number.as_deref()) {
-            (MscCommand::Stop | MscCommand::AllOff | MscCommand::Reset, _) => true,
-            (MscCommand::Go, Some(number)) => {
-                let cue = (self.doc.midi_index).numbered(&self.doc.model, number, None);
-                let cue = cue.and_then(|cue| self.doc.model.ws().find_cue(cue));
-                cue.is_some_and(|cue| cue.kind.stops_target())
-            }
-            _ => false,
+        };
+        if let Some(transport) = transport {
+            self.transport(transport, now);
         }
     }
 
@@ -593,8 +485,18 @@ impl DocCx<'_> {
         };
         let cue = match message.number.as_deref() {
             Some(number) => {
-                let within = message.list.as_ref().and(list);
-                let found = (self.doc.midi_index).numbered(&self.doc.model, number, within);
+                let mut found = None;
+                for l in ws
+                    .cue_lists
+                    .iter()
+                    .filter(|l| message.list.is_none() || Some(l.id) == list)
+                {
+                    each_cue(&l.cues, &mut |c| {
+                        if found.is_none() && c.number.as_deref() == Some(number) {
+                            found = Some(c.id);
+                        }
+                    });
+                }
                 match found {
                     Some(cue) => Some(cue),
                     None => {
