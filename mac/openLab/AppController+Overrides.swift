@@ -11,6 +11,9 @@ extension AppController {
         overrides.onChange = { [weak self] network, timecode, midi in
             Task { await self?.setOutputOverrides(network: network, timecode: timecode, midi: midi) }
         }
+        overrides.onTimecodeInputChange = { [weak self] disabled in
+            Task { await self?.setTimecodeInputOverride(disabled: disabled) }
+        }
         syncOverridePanel()
         overrides.show()
     }
@@ -36,6 +39,11 @@ extension AppController {
         return flags.isEmpty ? nil : flags.contains(true)
     }
 
+    var timecodeInputDisabled: Bool? {
+        let flags = session.orderedStores.compactMap { $0.store.status?.timecodeInputDisabled }
+        return flags.isEmpty ? nil : flags.contains(true)
+    }
+
     /// The MIDI overrides as the stores last heard them; nil with no status to go by. Engine-wide, so any
     /// workspace's status says them.
     var midiOverrides: MidiOverrides? {
@@ -44,7 +52,16 @@ extension AppController {
 
     func syncOverridePanel() {
         overrides.sync(
-            networkDisabled: networkOutputDisabled, timecodeDisabled: timecodeOutputDisabled, midi: midiOverrides)
+            networkDisabled: networkOutputDisabled, timecodeDisabled: timecodeOutputDisabled, midi: midiOverrides,
+            timecodeInputDisabled: timecodeInputDisabled)
+    }
+
+    func setTimecodeInputOverride(disabled: Bool) async {
+        if case .failure(let e) = await session.setTimecodeInputOverride(disabled: disabled) {
+            beep()
+            for (_, store) in session.orderedStores { log(e, on: store) }
+            syncOverridePanel()
+        }
     }
 
     /// The panel sends every value it shows (the engine sets them all with each request), so a click on
@@ -66,10 +83,12 @@ struct OverrideState: Equatable {
     var network: Bool?
     var timecode: Bool?
     var midi: MidiOverrides?
+    var timecodeInput: Bool?
 
     init(status: SystemStatus?) {
         network = status?.networkOutputDisabled
         timecode = status?.timecodeOutputDisabled
         midi = status?.midiOverrides
+        timecodeInput = status?.timecodeInputDisabled
     }
 }
