@@ -1019,3 +1019,123 @@ fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
     run_until_quiet(&mut s, 1000);
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
 }
+
+/// Whatever is done to cues with effects, in any order and close together, a hard stop of all
+/// leaves silence, nothing ringing, and none of the effects' budget held.
+#[test]
+fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
+    use serde_json::json;
+    let uuid = uuid::Uuid::from_u128;
+    let long = wav(&dc(20_000, 0.1));
+    let short = wav(&dc(700, 0.1));
+    let list = [echo(1, 300, 60.0), trim(2, -3.0)];
+    let looped = with_slices(audio(3, &short, 0), &[], 0);
+    let mut followed = with_effects(audio(1, &long, 0), &list);
+    followed.continue_mode = ContinueMode::AutoFollow;
+    let mut fade = cue(
+        5,
+        CueKind::Fade {
+            target: Some(id(1)),
+            duration: 0.1,
+            curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
+            levels: FadeLevels {
+                gangs: Box::default(),
+                input_db: Box::default(),
+                master_db: Some(-10.0),
+                output_db: vec![],
+                crosspoints: vec![],
+            },
+            stop_target_when_done: true,
+            mode: Default::default(),
+            geometry: Default::default(),
+            path: Default::default(),
+            patch_levels: Default::default(),
+            rate: Box::new(openlab_core::FadeRate { on: true, to: 1.3 }),
+            target_patch: None,
+            target_type: Default::default(),
+            effects: Default::default(),
+        },
+    );
+    fade = with_effects(fade, &[echo(1, 500, 0.0), trim(2, -9.0)]);
+    let cues = vec![
+        followed,
+        with_effects(audio(2, &short, 1), &list),
+        with_effects(looped, &list),
+        audio(4, &long, 1),
+        fade,
+    ];
+    let mut s = show(workspace(cues));
+    let mut seed = 0x9e37_79b9_u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for round in 0..60 {
+        let mut done = Vec::new();
+        for _ in 0..12 {
+            let n = u128::from(next(4)) + 1;
+            let c = id(n);
+            let what = next(16);
+            done.push((what, n));
+            let action = match what {
+                0..=3 => TransportAction::Start { cue: c },
+                4 => TransportAction::Start { cue: id(5) },
+                5 | 6 => TransportAction::Stop {
+                    cue: c,
+                    fade_out: None,
+                },
+                7 => TransportAction::HardStop { cue: c },
+                8 => TransportAction::Pause { cue: c },
+                9 => TransportAction::Resume { cue: c },
+                10 => TransportAction::Seek {
+                    cue: c,
+                    position: next(20) as f64 / 10.0,
+                },
+                11 if next(3) == 0 => TransportAction::Panic,
+                11 => TransportAction::StopAll,
+                12 => TransportAction::Preview { cue: c },
+                13 => {
+                    let db = next(12) as f64 - 6.0;
+                    let edit = json!({"type": "set_param", "id": uuid(2), "param": "output",
+                        "value": db});
+                    edit_effects(&mut s, n.min(3), edit);
+                    continue;
+                }
+                14 => {
+                    let edit = json!({"type": "move", "id": uuid(2), "index": next(2)});
+                    edit_effects(&mut s, n.min(3), edit);
+                    continue;
+                }
+                _ => {
+                    let edit = json!({"type": "set_on", "id": uuid(1), "value": next(2) == 0});
+                    edit_effects(&mut s, n.min(3), edit);
+                    continue;
+                }
+            };
+            s.transport(action);
+            s.run(BLOCK * next(8));
+        }
+        let t = s.now() as usize;
+        s.transport(TransportAction::HardStopAll);
+        s.run(1000);
+        let case = format!("round {round}: {done:?}");
+        assert_level(&s.channel(0)[t + 1..], 0.0, 1e-7, &case);
+        assert_level(&s.channel(1)[t + 1..], 0.0, 1e-7, &case);
+        let mixer = s.control().mixer();
+        assert_eq!(mixer.ringing_voices().count(), 0, "{case}");
+        assert_eq!(mixer.effects_cost(), 0, "{case}");
+        assert_eq!((mixer.leaked_returns(), mixer.faults()), (0, 0), "{case}");
+        assert!(s.control().is_idle(), "{case}");
+        assert_eq!(s.control().live_voices(), 0, "{case}");
+        let engine = s.control().engine();
+        assert_eq!(engine.tailing().count(), 0, "{case}");
+        let states: Vec<_> = (1..=5).map(|n| engine.state(id(n))).collect();
+        assert!(
+            states.iter().all(|s| *s == CueState::Idle),
+            "{case}: {states:?}"
+        );
+    }
+    assert_eq!(s.stalls(), 0);
+}
