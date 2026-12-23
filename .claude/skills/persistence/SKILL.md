@@ -28,6 +28,7 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 
 ```
 <app-support>/openLab/settings.json                                       per-machine settings
+<app-support>/openLab/collab.key                                          collaboration's key pair (skill `engine-ws-server`)
 <show folder>/<show name> backups/<time>.openlab                           rolling backups, beside the show file
 <app-support>/openLab/Recovery/<workspace-id>-<path-hash>.openlab         autosave of a saved show
 <app-support>/openLab/Recovery/<workspace-id>.openlab                     autosave of a never-saved show

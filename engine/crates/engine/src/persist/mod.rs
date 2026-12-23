@@ -48,6 +48,7 @@ pub use save::{SaveReport, save_workspace, save_workspace_with};
 pub use settings::{
     SettingsWriter, load_machine_settings, load_machine_settings_checked, save_machine_settings,
 };
+pub(crate) use threads::BoundedThreads;
 pub use writer::{
     Autosaved, BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS,
     MAX_WRITERS, SaveWriter,
@@ -101,6 +102,11 @@ impl AppDirs {
     /// The single-instance lock a running engine holds (`host::instance_lock`).
     pub fn engine_lock_path(&self) -> PathBuf {
         self.root.join("engine.lock")
+    }
+
+    /// This computer's key pair for collaboration (`net::collab`), its user's alone.
+    pub fn collab_key_path(&self) -> PathBuf {
+        self.root.join("collab.key")
     }
 
     pub fn settings_path(&self) -> PathBuf {
