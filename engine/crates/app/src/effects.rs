@@ -35,7 +35,11 @@ fn json(effect: &Effect) -> Value {
 fn kind_name(effect: &Effect) -> String {
     match effect.kind() {
         Some(kind) => kind.name().to_owned(),
-        None => json(effect)["kind"].as_str().unwrap_or_default().to_owned(),
+        None => json(effect)
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
     }
 }
 
@@ -44,8 +48,9 @@ pub fn title(effect: &Effect) -> String {
     if let Some(kind) = effect.kind() {
         return words::kind(kind).to_owned();
     }
-    json(effect)["params"]["name"]
-        .as_str()
+    json(effect)
+        .pointer("/params/name")
+        .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .map_or_else(
             || words::UNKNOWN.to_owned(),
@@ -60,10 +65,19 @@ pub fn with_param(effect: &Effect, key: &str, value: ParamValue) -> Effect {
     }
     let mut out = json(effect);
     let value = serde_json::to_value(value).unwrap_or_default();
-    let params = &mut out["params"];
+    let Some(params) = out.get_mut("params").and_then(Value::as_object_mut) else {
+        return effect.clone();
+    };
     match key.split_once('.') {
-        Some((group, field)) => params[group][field] = value,
-        None => params[key] = value,
+        Some((group, field)) => {
+            let Some(group) = params.get_mut(group).and_then(Value::as_object_mut) else {
+                return effect.clone();
+            };
+            group.insert(field.to_owned(), value);
+        }
+        None => {
+            params.insert(key.to_owned(), value);
+        }
     }
     serde_json::from_value(out).unwrap_or_else(|_| effect.clone())
 }

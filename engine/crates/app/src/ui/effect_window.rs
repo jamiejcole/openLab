@@ -926,17 +926,16 @@ impl Editor<'_, '_> {
             egui::WidgetInfo::labeled(egui::Role::Image, enabled, words::graph(EffectKind::Eq))
         });
         let pointer = response.interact_pointer_pos();
-        if response.drag_started() || (response.is_pointer_button_down_on() && enabled) {
-            if self.open.drag.is_none()
-                && !self.open.let_go
-                && let Some(at) = ui.input(|i| i.pointer.press_origin())
-                && let Some(filter) = graphs::hit(rect, &self.effect, at)
-            {
-                self.open.drag = Some(Drag {
-                    join: format!("{filter}/{}", self.join()),
-                    start: 0.0,
-                });
-            }
+        if (response.drag_started() || (response.is_pointer_button_down_on() && enabled))
+            && self.open.drag.is_none()
+            && !self.open.let_go
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            && let Some(filter) = graphs::hit(rect, &self.effect, at)
+        {
+            self.open.drag = Some(Drag {
+                join: format!("{filter}/{}", self.join()),
+                start: 0.0,
+            });
         }
         let held = self
             .open

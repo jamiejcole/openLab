@@ -2091,11 +2091,13 @@ mod tool_shots {
                     // as the Mac's does: that size, not the room the workspace window leaves it.
                     // An effect's window has its kind's own size, given once as it first is shot.
                     let effect = which.tool == Tool::Effect;
-                    if want.is_none() && effect && self.sized.insert(which) {
-                        if let Some(size) = self.s.window().effect_windows.size_of(which) {
-                            let got = resize(&mut self.s, which, size);
-                            self.note(format!("resize {which:?} as it opens: {got:?}"));
-                        }
+                    if want.is_none()
+                        && effect
+                        && self.sized.insert(which)
+                        && let Some(size) = self.s.window().effect_windows.size_of(which)
+                    {
+                        let got = resize(&mut self.s, which, size);
+                        self.note(format!("resize {which:?} as it opens: {got:?}"));
                     }
                     if want.is_none() && which.tool.spec().resizable && !effect {
                         let size = if which.tool == Tool::Inspector {

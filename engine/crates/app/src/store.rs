@@ -400,7 +400,7 @@ impl Store {
     /// last time heard of it came a moment before.
     pub fn tail_stand(&self, cue: CueId) -> Option<ProgressItem> {
         let stood = self.tail_stands.get(&cue)?;
-        let mut stood = stood.clone();
+        let mut stood = *stood;
         if let Some(left) = stood.remaining.filter(|left| *left < 0.15) {
             stood.elapsed += left;
             stood.remaining = Some(0.0);
