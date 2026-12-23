@@ -12,10 +12,12 @@ use openlab_core::{
 };
 
 use super::{Form, patch_routing, set};
-use crate::strings::settings as words;
+use crate::client::Answer;
+use crate::strings::{self, settings as words};
+use crate::ui::App;
 use crate::ui::controls::{self, Button, Segment, Size};
 use crate::ui::tool_window::{self, Tool, Which};
-use crate::ui::window::View;
+use crate::ui::window::{Do, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -622,8 +624,23 @@ fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     }
     let mut inside = super::part(ui, room, room);
     let edits = patch_routing::show(&mut inside, &mut view.win.settings, &look, &matrix);
-    for property in edits {
-        put(view, patch.id, property);
+    for (property, drag) in edits {
+        let Some(drag) = drag else {
+            put(view, patch.id, property);
+            continue;
+        };
+        // A fader is heard as it moves; the edits of one drag are one undo step.
+        let command = Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        };
+        let said = |app: &mut App, key, answer: Answer| {
+            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                window.settings.say(strings::failure(&why));
+            }
+        };
+        view.out
+            .push(Do::SettingsThen(command, Some(drag), Box::new(said)));
     }
 }
 

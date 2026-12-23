@@ -3729,3 +3729,150 @@ fn tab_through_a_regions_size_keeps_the_width_typed_with_the_shape_kept() {
     s.settle();
     assert_eq!(size(&s), (960, 540), "nothing was typed in the height");
 }
+
+/// The level goes to the engine as the fader moves, one undo step a drag.
+#[test]
+fn a_patch_fader_is_heard_while_it_is_dragged() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    let name = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_ROUTING);
+    s.settle();
+    let fader = format!("{} fader", words::MAIN_LEVEL);
+    let rect = s.h.get_by_role_and_label(Role::Slider, &fader).rect();
+    let level = |s: &Screen| s.store().workspace().patches[0].master_db;
+    let before = level(&s);
+    let from = rect.center();
+    s.h.event(egui::Event::PointerMoved(from));
+    s.frame();
+    s.h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: NONE,
+    });
+    s.frame();
+    for y in [10.0, 20.0, 30.0] {
+        s.h.event(egui::Event::PointerMoved(egui::Pos2::new(
+            from.x,
+            from.y + y,
+        )));
+        s.frame();
+    }
+    s.settle();
+    let during = level(&s);
+    let end = egui::Pos2::new(from.x, from.y + 30.0);
+    s.h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: NONE,
+    });
+    s.frame();
+    s.settle();
+    assert_ne!(level(&s), before, "the drag moved the fader");
+    assert_ne!(during, before, "the level while the fader is held");
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(level(&s), before, "one undo step");
+}
+
+/// The open page says what it would say if it were shown anew.
+#[test]
+fn the_audio_page_tells_an_output_unplugged_while_it_is_open() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let playable = |s: &Screen| {
+        let m = s.window().settings.mappings.clone();
+        m.map(|m| format!("{:?}", m[0].resolution))
+    };
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && playable(s).is_some()
+    });
+    let before = playable(&s).unwrap();
+    s.request(Request::LoseDevice { device: None }).unwrap();
+    s.advance(3.0);
+    s.settle();
+    let open = playable(&s).unwrap();
+    // The page left and shown again reads them anew.
+    go_to(&mut s, words::PAGE_AUDIO_INPUTS);
+    go_to(&mut s, words::PAGE_AUDIO);
+    s.settle();
+    let again = playable(&s).unwrap();
+    assert_ne!(again, before, "the loss is known to the engine");
+    assert_eq!(open, again, "the page as it stood open");
+}
+
+#[test]
+fn a_patch_brought_back_by_undo_shows_its_device() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    s.click(words::NEW_PATCH);
+    s.settle();
+    let row = words::row_field(words::COL_DEVICE, 1);
+    let first = words::row_field(words::COL_DEVICE, 0);
+    // Put it on the system's output.
+    let at = s.h.get_by_role_and_label(Role::ComboBox, &row).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    let pick = (s.h.query_all_by_label(words::SYSTEM_OUTPUT))
+        .filter(|n| n.accesskit_node().role() != Role::ComboBox)
+        .last()
+        .unwrap()
+        .rect()
+        .center();
+    s.click_at(pick, NONE);
+    s.settle();
+    assert_eq!(
+        popup_text(&s, &row),
+        words::SYSTEM_OUTPUT,
+        "{}",
+        popup_text(&s, &first)
+    );
+    let at = s.h.query_all_by_label(words::REMOVE).nth(1).unwrap().rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().patches.len(), 1);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(s.store().workspace().patches.len(), 2, "undone");
+    let open = popup_text(&s, &row);
+    // The page left and shown again reads them anew.
+    go_to(&mut s, words::PAGE_AUDIO_INPUTS);
+    go_to(&mut s, words::PAGE_AUDIO);
+    assert_eq!(
+        popup_text(&s, &row),
+        words::SYSTEM_OUTPUT,
+        "the engine has it so"
+    );
+    assert_eq!(open, words::SYSTEM_OUTPUT, "the page as it stood open");
+}
+
+#[test]
+fn preferences_lists_an_output_plugged_in_while_it_is_open() {
+    const SECOND: &str = "openLab Virtual Output 2";
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    let tab = |s: &mut Screen| {
+        let at = (s.h.query_all_by_label(words::PREFS_AUDIO))
+            .find(|n| n.accesskit_node().role() == Role::Tab)
+            .unwrap()
+            .rect()
+            .center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    tab(&mut s);
+    s.until("the devices", |s| s.shows(words::BUFFER_NOTE));
+    assert!(!s.shows(SECOND), "not plugged in yet");
+    let device = Some("openlab:virtual-2".to_owned());
+    s.request(Request::RestoreDevice { device }).unwrap();
+    s.advance(5.0);
+    s.settle();
+    s.until("the next reading", |s| s.shows(SECOND));
+}

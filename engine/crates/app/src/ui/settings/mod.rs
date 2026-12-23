@@ -36,10 +36,11 @@ use eframe::egui::{
     UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{
-    DeviceEntry, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
+    DeviceEntry, OutputState, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
+    WireWarning,
 };
 use openlab_core::stage_link::Display;
-use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
+use openlab_core::{Command, OscControlAction, OutputPatch, PatchId, StageId, TransportKey};
 
 pub(crate) use general::{open_in_its_app, reveal};
 pub(crate) use keys::{answered as key_answered, record as record_key};
@@ -251,6 +252,8 @@ pub struct State {
     template_tab: crate::ui::inspector::Tab,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
+    /// What the two above follow, as it was when they were last asked for.
+    followed: Option<Followed>,
     pub osc_state: Option<OscState>,
     /// This computer's network adapters, once read; and the read under way, off this thread.
     adapters: Option<Vec<openlab_adapters::Adapter>>,
@@ -486,7 +489,61 @@ pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
     }
 }
 
+/// What changes where the patches play: the devices' states, the warnings about them and the
+/// patches themselves. `outputs` are the names of those playing that the list of devices lacks, with
+/// the second they were looked for: the engine lists a device a little after it is back.
+#[derive(Clone, PartialEq)]
+struct Followed {
+    outputs: Vec<(String, OutputState, u32)>,
+    warnings: Vec<WireWarning>,
+    patches: Vec<OutputPatch>,
+    unlisted: Option<u64>,
+}
+
+/// Reads the devices and where the patches play again when either may have changed, while they are
+/// shown (WorkspaceSettingsWindowController.swift:262-275, PatchEditorWindowController.swift:131-154).
+fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
+    let settings = &view.win.settings;
+    let page = view.win.settings_open && view.win.settings_page == Page::Audio;
+    if settings.asked.is_none() || !page && settings.patch.is_none() || !view.bound {
+        view.win.settings.followed = None;
+        return;
+    }
+    let store = &view.doc.store;
+    let outputs = store.status.as_ref().map_or(&[][..], |s| &s.outputs);
+    let listed = settings.devices.as_deref();
+    let missing = listed.is_some_and(|listed| {
+        let up = outputs.iter().filter(|o| o.state == OutputState::Up);
+        up.into_iter()
+            .any(|o| !listed.iter().any(|d| d.name == o.name))
+    });
+    let unlisted = missing.then(|| ctx.input(|i| i.time) as u64);
+    let states = || outputs.iter().map(|o| (&o.name, o.state, o.channels));
+    let same = settings.followed.as_ref().is_some_and(|was| {
+        (was.outputs.iter().map(|(n, s, c)| (n, *s, *c))).eq(states())
+            && was.warnings == store.warnings
+            && was.patches == store.workspace().patches
+            && was.unlisted == unlisted
+    });
+    if same {
+        return;
+    }
+    let first = settings.followed.is_none();
+    view.win.settings.followed = Some(Followed {
+        outputs: states().map(|(n, s, c)| (n.clone(), s, c)).collect(),
+        warnings: store.warnings.clone(),
+        patches: store.workspace().patches.clone(),
+        unlisted,
+    });
+    // The page asked for them itself as it was shown.
+    if !first {
+        devices(view);
+        mappings(view);
+    }
+}
+
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    follow_devices(ctx, view);
     view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
