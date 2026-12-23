@@ -68,7 +68,7 @@ use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::pictures::{self, Asked};
+use crate::platform::pictures::{self, Ask, Asked};
 use openlab_core::stage_link::{Line, read_line};
 
 pub fn run(args: Vec<String>) -> ExitCode {
@@ -284,11 +284,11 @@ impl Platform for Mac {
             layers,
             guides,
             overlay,
-            &mut |c, last| {
+            &mut |c, ask| {
                 drawn.push(c.picture);
                 // Shown at the next refresh: the frame due then.
                 let ahead = pictures::FRAME_AHEAD;
-                frame_of(&device, media, failed, c, ahead, false, last)
+                frame_of(&device, media, failed, c, ahead, false, ask)
             },
         );
         let cb = match made {
@@ -377,8 +377,8 @@ impl Platform for Mac {
         // limits) for each picture's decode thread. Never on real displays.
         let began = std::time::Instant::now();
         gpu.painter.draw_on("probe");
-        let drawn = gpu.probe(size, layers, guides, points, &mut |c, last| {
-            frame_of(&device, media, failed, c, 0.0, true, last)
+        let drawn = gpu.probe(size, layers, guides, points, &mut |c, ask| {
+            frame_of(&device, media, failed, c, 0.0, true, ask)
         });
         // The main thread answers no ping while a probe draws, so a long one can get this
         // process stopped as hung before its answer is sent: said on the error output at once,
@@ -511,11 +511,11 @@ impl Platform for Mac {
             std::slice::from_ref(layer),
             &[],
             false,
-            &mut |c, last| {
+            &mut |c, ask| {
                 drawn.push(c.picture);
                 // The frame the displays show at the next refresh.
                 let ahead = pictures::FRAME_AHEAD;
-                frame_of(&device, media, failed, c, ahead, false, last)
+                frame_of(&device, media, failed, c, ahead, false, ask)
             },
         );
         let cb = match made {
@@ -685,8 +685,8 @@ impl Mac {
 /// A cue picture's texture at its position (plus `ahead` seconds, unless its position is
 /// already the one at the refresh it is shown at), from `media`, if a frame is
 /// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
-/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: no
-/// room for its texture now, unless this is the `last` time it is asked.
+/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: as
+/// [`Ask`] says.
 fn frame_of(
     device: &gpu::Device,
     media: &mut HashMap<u64, Picture>,
@@ -694,17 +694,20 @@ fn frame_of(
     cue: &crate::host::CuePicture,
     ahead: f64,
     wait: bool,
-    last: bool,
+    ask: Ask,
 ) -> Asked<gpu::Texture> {
     let Some(source) = media.get_mut(&cue.picture) else {
         return Ok(None);
     };
-    match source.drawn_for(device, cue, ahead, wait, last) {
+    match source.drawn_for(device, cue, ahead, wait, ask) {
         Ok(frame) => frame,
         Err(events) => {
             media.remove(&cue.picture);
             failed.extend(events);
-            Ok(None)
+            match ask {
+                Ask::LetGo => Err("let go".into()),
+                Ask::Now | Ask::Last => Ok(None),
+            }
         }
     }
 }

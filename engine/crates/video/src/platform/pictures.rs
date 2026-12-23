@@ -159,6 +159,18 @@ pub type Drawable<T> = (T, (u32, u32), Colour);
 /// room for its texture now.
 pub type Asked<T> = Result<Option<Drawable<T>>, String>;
 
+/// How a picture's texture is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// With no room for it now, it is asked for again.
+    Now,
+    /// With no room for it, the picture is over.
+    Last,
+    /// The picture is over if it holds a texture: the show needs the memory. An error then says
+    /// that it was let go; nothing is drawn of it either way.
+    LetGo,
+}
+
 /// How long an offscreen probe waits between looks at a picture's decode thread.
 const WAIT_SLICE: Duration = Duration::from_millis(5);
 /// The most real time an offscreen probe waits for one picture, whatever the media clock does
@@ -530,15 +542,22 @@ impl<G: Graphics> Picture<G> {
     /// `cue`'s texture at its position (plus `ahead` seconds, unless its position is already the
     /// one at the refresh it is shown at), if a frame is ready. With `wait`, waits for the frame
     /// (offscreen probes). An error: the picture is over, and what to tell the host of it. An
-    /// error within: there is no room for its texture now, unless this is the `last` time.
+    /// error within: there is no room for its texture now ([`Ask::Now`]).
     pub fn drawn_for(
         &mut self,
         device: &G,
         cue: &CuePicture,
         ahead: f64,
         wait: bool,
-        last: bool,
+        ask: Ask,
     ) -> Result<Asked<G::Texture>, Vec<PictureEvent>> {
+        if ask == Ask::LetGo {
+            let why = "the show's pictures need the graphics memory it holds".into();
+            return match self.slots.iter().any(Option::is_some) {
+                true => Err(vec![PictureEvent::Failed(cue.picture, why)]),
+                false => Ok(Ok(None)),
+            };
+        }
         // Already where it is when shown: nothing more ahead.
         let ahead = if cue.at_refresh { 0.0 } else { ahead };
         let drawn = self.frame(
@@ -551,7 +570,7 @@ impl<G: Graphics> Picture<G> {
         let no_room = std::mem::take(&mut self.no_room);
         match drawn {
             Ok(frame) => Ok(Ok(frame)),
-            Err(why) if no_room && !last => Ok(Err(why)),
+            Err(why) if no_room && ask == Ask::Now => Ok(Err(why)),
             Err(why) => {
                 let reopened = self.take_reopened();
                 Err((reopened.into_iter())

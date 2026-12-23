@@ -72,7 +72,7 @@ use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::pictures::{self, Asked};
+use crate::platform::pictures::{self, Ask, Asked};
 
 #[cfg(test)]
 pub use gpu::{Device, Texture};
@@ -395,10 +395,10 @@ impl Win {
         let target = w.chain(&device)?.target()?;
         let (media, failed) = (&mut self.media, &mut self.failed);
         gpu.painter.draw_on(&display.id);
-        let made = gpu.draw(&target, size, layers, guides, overlay, &mut |c, last| {
+        let made = gpu.draw(&target, size, layers, guides, overlay, &mut |c, ask| {
             // Shown at the next refresh: the frame due then.
             let ahead = pictures::FRAME_AHEAD;
-            frame_of_cue(&device, media, failed, c, ahead, false, last)
+            frame_of_cue(&device, media, failed, c, ahead, false, ask)
         });
         match made {
             // Frames still being drawn hold what it needs.
@@ -445,9 +445,9 @@ impl Win {
             &[],
             false,
             // The frame the displays show at the next refresh.
-            &mut |c, last| {
+            &mut |c, ask| {
                 let ahead = pictures::FRAME_AHEAD;
-                frame_of_cue(&device, media, failed, c, ahead, false, last)
+                frame_of_cue(&device, media, failed, c, ahead, false, ask)
             },
         );
         match made {
@@ -468,8 +468,8 @@ impl Win {
 /// A cue picture's texture at its position (plus `ahead` seconds, unless its position is
 /// already the one at the refresh it is shown at), from `media`, if a frame is
 /// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
-/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: no
-/// room for its texture now, unless this is the `last` time it is asked.
+/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: as
+/// [`Ask`] says.
 fn frame_of_cue(
     device: &gpu::Device,
     media: &mut HashMap<u64, Held>,
@@ -477,17 +477,20 @@ fn frame_of_cue(
     cue: &crate::host::CuePicture,
     ahead: f64,
     wait: bool,
-    last: bool,
+    ask: Ask,
 ) -> Asked<gpu::Texture> {
     let Some(source) = media.get_mut(&cue.picture) else {
         return Ok(None);
     };
-    match source.picture.drawn_for(device, cue, ahead, wait, last) {
+    match source.picture.drawn_for(device, cue, ahead, wait, ask) {
         Ok(frame) => frame,
         Err(events) => {
             media.remove(&cue.picture);
             failed.extend(events);
-            Ok(None)
+            match ask {
+                Ask::LetGo => Err("let go".into()),
+                Ask::Now | Ask::Last => Ok(None),
+            }
         }
     }
 }
@@ -556,8 +559,8 @@ impl Platform for Win {
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
         gpu.painter.draw_on("probe");
-        gpu.probe(size, layers, guides, points, &mut |c, last| {
-            frame_of_cue(&device, media, failed, c, 0.0, true, last)
+        gpu.probe(size, layers, guides, points, &mut |c, ask| {
+            frame_of_cue(&device, media, failed, c, 0.0, true, ask)
         })
     }
 

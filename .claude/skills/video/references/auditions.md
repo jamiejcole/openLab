@@ -44,7 +44,11 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 
 ## Beside the show's pictures (`load`'s `guest`)
 - Layers: starts are numbered through both tables (`Pictures::share_clock`), so auditions and cues of the show on one layer lie in the order they were started.
-- Room for textures (`Painter::plan`): auditions give way first. The first texture there is no room for turns off the blend modes of auditions alone (`Painter::guests_off`), and an auditioned picture with no room for its own is over; only then does the rule for the show's blends apply. On their own stage host they are no guests.
+- Room for textures (`Painter::plan`): auditions give way first; on their own stage host they are no guests. In this order, each at a texture there is no room for:
+  - the blend modes of auditions alone go off (`Painter::guests_off`);
+  - an auditioned picture with no room for its own is over;
+  - for anything of the show's, every auditioned picture that holds a texture is over, on every target (`let_guests_go`, `Ask::LetGo`), but not for a blend past `MAX_WARP_KEPT_PIXELS`, which that would not help. Draws under way are waited for before and after;
+  - only then does the rule for the show's blends apply.
 - They never make a picture of the show smaller (`rooms`, `guests_crowd`): a stage with auditions alone is fitted into what the show's leave of `MAX_WARP_DRAW_PIXELS`, however little, and on a stage with a cue of the show too they are blended as Normal, told once, where their blending would.
 
 ## Windows
