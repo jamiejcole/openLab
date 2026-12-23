@@ -17,7 +17,7 @@ import Combine
 /// Every control sends one engine command (one undo step) and the page is drawn from what the engine then
 /// holds, so a refused edit shows the old state and the reason under the page.
 @MainActor
-final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
+final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     enum Section: Equatable { case outputs, controls }
 
     static let id = "settings-midi"
@@ -52,6 +52,8 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
     private var captureRequest: Task<Void, Never>?
     /// The edits sent and not answered yet: the last one settles what the page shows.
     private(set) var pending: Task<Void, Never>?
+    private(set) var refusals = 0
+    func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
 
     /// The commands a control row's pop-up lists after its "none" item.
@@ -108,10 +110,16 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             messageLabel.stringValue = ""
             return true
         case .failure(let e):
-            messageLabel.stringValue = e.detailText
+            refuse(e.detailText)
             render(force: true)
             return false
         }
+    }
+
+    /// Says why an entry was not taken, by the page or by the engine.
+    private func refuse(_ reason: String) {
+        refusals += 1
+        messageLabel.stringValue = reason
     }
 
     private func send(_ command: Command) {
@@ -675,7 +683,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
     private func controlFieldEnded(_ field: NSTextField) {
         if field === mscDeviceField {
             guard let n = MidiNumberField.value(field.stringValue, in: 0...126) else {
-                messageLabel.stringValue = loc("settings.midiControls.badDevice")
+                refuse(loc("settings.midiControls.badDevice"))
                 return renderControls(force: true)
             }
             return setControls { $0.mscDeviceID = n }
@@ -685,7 +693,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         else { return }
         let which = raw[raw.index(after: slash)...]
         guard let match = MidiByteMatch(typed: field.stringValue) else {
-            messageLabel.stringValue = loc("midi.byte.refused")
+            refuse(loc("midi.byte.refused"))
             return renderControls(force: true)
         }
         setControls { spec in

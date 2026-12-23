@@ -286,7 +286,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var editSeq: [String: Int] = [:]
     private var inFlight: [Int: Task<Void, Never>] = [:]
     private var nextTask = 0
-    private var sendFailures = 0
+    /// How many entries and edits were refused so far, here or by the engine, or could not be sent: whoever
+    /// waits for typed text (`commitPendingEdits`, the Cue Templates page) sees from it that some was not taken.
+    private(set) var refusals = 0
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -1198,7 +1200,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// before typing ends, and the text must still be offered.
     private var notesTypedFor: ModelID?
 
+    /// A refusal shown in a place of its own (the Grid Size tab's line).
+    func countRefusal() { refusals += 1 }
+
     func showRefusal(_ message: String) {
+        countRefusal()
         messageLabel.stringValue = message
         refusalOutlivesFollow = isFollowHeld?() == true
     }
@@ -1543,9 +1549,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         return notesView.string
     }
 
-    /// Commits every field typed in and not yet committed, then waits for the sends to be answered.
-    /// False when an edit was invalid or refused: the caller (Save, Close, Quit) must not go on.
+    /// Commits whatever is typed and not yet committed, in any box of any tab, then waits for the sends to be
+    /// answered. False when an edit was invalid or refused: the caller (Save, Close, Quit) must not go on.
     func commitPendingEdits() async -> Bool {
+        let before = refusals
         var ok = true
         // A level typed in a Levels panel is sent like the fields below; before the lock, which would refuse it.
         audioLevels.commitTyping()
@@ -1553,9 +1560,43 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeLevels.commitTyping()
         for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
-        let failuresBefore = sendFailures
+        if ok { commitTypingInPlace() }
+        await answered()
+        return ok && refusals == before
+    }
+
+    /// Returns once every edit sent so far is answered.
+    func answered() async {
         for task in Array(inFlight.values) { await task.value }
-        return ok && sendFailures == failuresBefore
+    }
+
+    /// Ends the typing in the box that holds the caret, so that it commits as when the operator leaves it, and
+    /// puts the caret back: a Save does not take the operator out of the box, where the next Space would be GO.
+    /// (A box laid over a level closes as its typing ends.)
+    /// It asks for no list of boxes, so one added later is covered.
+    private func commitTypingInPlace() {
+        guard !isLocked, let window = view.window, let text = window.firstResponder as? NSText, text.isEditable,
+            text.isDescendant(of: view)
+        else { return }
+        let box: NSView = text.delegate as? NSControl ?? text
+        let caret = text.selectedRange
+        window.makeFirstResponder(nil)
+        guard box.window === window, !box.isHiddenOrHasHiddenAncestor, box.acceptsFirstResponder,
+            window.makeFirstResponder(box), let typing = (box as? NSControl)?.currentEditor() ?? box as? NSText
+        else { return }
+        let length = (typing.string as NSString).length
+        let start = min(caret.location, length)
+        typing.selectedRange = NSRange(location: start, length: min(caret.length, length - start))
+    }
+
+    /// Runs `task` as one of the edits `answered` waits for.
+    func track(_ work: @escaping @MainActor () async -> Void) {
+        nextTask += 1
+        let id = nextTask
+        inFlight[id] = Task { [weak self] in
+            await work()
+            self?.inFlight[id] = nil
+        }
     }
 
     /// Esc: drops the edit and shows the model's text. Nothing is left to commit, so the
@@ -1637,7 +1678,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                     render(force: revert.subtracting(dirty))
                     return
                 }
-                sendFailures += 1
                 if case .engine = error, let refusedAs {
                     showRefusal(refusedAs)
                 } else if case .engine = error {

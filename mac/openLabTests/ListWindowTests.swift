@@ -439,6 +439,34 @@ final class ListWindowTests: ListWindowHarness {
         settings.close()
     }
 
+    /// A name typed in a cell of a list window, not left yet: Show Mode, Close and Quit put it in the show
+    /// first, as they do one typed in the main window's list.
+    func testACellTypedInAListWindowIsKeptByShowModeCloseAndQuit() async throws {
+        let opened = try await openFromSidebar(list)
+        let doc = try XCTUnwrap(app.windows.keys.first)
+        let path = try XCTUnwrap(store.document?.path)
+        let store = store
+        func type(_ text: String) throws {
+            let window = try XCTUnwrap(opened.window)
+            opened.cueList.select([intro])
+            window.makeFirstResponder(opened.cueList.outlineView)
+            XCTAssertTrue(opened.cueList.beginEditFromKey("name"))
+            let editor = try XCTUnwrap(opened.cueList.cellEditor.currentEditor() as? NSTextView)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        }
+        try type("Typed for the show")
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(store.model?.cue(intro)?.name, "Typed for the show")
+        await wc.requestShowMode(false)
+        try type("Typed for the close")
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        let saved = try String(contentsOfFile: path, encoding: .utf8)
+        XCTAssertTrue(saved.contains("Typed for the close"))
+    }
+
     // MARK: Menu commands with a list window key
 
     /// Chooses the menu-bar item of `action` as the user does: nothing when it is off. Whether it was on.
@@ -558,8 +586,9 @@ final class ListWindowTests: ListWindowHarness {
         levels.set("master_db", .double(-7))
         var fadeIn = try XCTUnwrap(store.model?.cue(intro)?.raw["kind"]?["fade_in"])
         fadeIn.set("duration", .double(2.5))
-        guard case .success = await store.send(
-            command: .setProperty(intro, .kindFields(["levels": levels, "fade_in": fadeIn])))
+        guard
+            case .success = await store.send(
+                command: .setProperty(intro, .kindFields(["levels": levels, "fade_in": fadeIn])))
         else { return XCTFail("levels") }
         func kind(_ id: ModelID) -> JSONValue? { store.model?.cue(id)?.raw["kind"] }
         await assertEventually { kind(self.intro)?["fade_in"]?["duration"]?.doubleValue == 2.5 }

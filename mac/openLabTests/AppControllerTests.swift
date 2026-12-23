@@ -3753,6 +3753,217 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(show["workspace"]?["stages"]?.arrayValue?.first?["name"]?.stringValue, "Stage")
     }
 
+    // MARK: Typed text and Show Mode, Close and Quit
+
+    /// Types `text` over what `field` holds, as the operator does, and leaves the caret there.
+    private func typeText(_ text: String, over field: NSTextField, line: UInt = #line) throws {
+        let window = try XCTUnwrap(field.window, "the field is in a window", line: line)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(field.isEnabled && field.isEditable, "the field takes typing", line: line)
+        XCTAssertTrue(window.makeFirstResponder(field), line: line)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView, line: line)
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+    }
+
+    /// Intro's Start with `text` typed in Time & Loops, not left yet.
+    private func typeStart(_ text: String) throws -> WorkspaceWindowController {
+        let wc = try XCTUnwrap(app.windows["1"])
+        wc.cueList.select([intro])
+        wc.inspector.setSelection([intro])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        try typeText(text, over: wc.inspector.timeLoops.startField)
+        return wc
+    }
+
+    private func savedStart(at path: String) throws -> Double? {
+        let file = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: path, encoding: .utf8)))
+        let cues = file["workspace"]?["cue_lists"]?.arrayValue?.first?["cues"]?.arrayValue
+        return cues?.first?["kind"]?["start_time"]?.doubleValue
+    }
+
+    /// A Start typed in Time & Loops without Return, then Show Mode: the cue has it when the show starts; one
+    /// that is refused keeps Edit Mode, and the inspector says why.
+    func testAStartTypedInTimeAndLoopsIsKeptByShowModeAndARefusalKeepsEditMode() async throws {
+        let wc = try typeStart("0.2")
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(wc.store.model?.cue(intro)?.raw["kind"]?["start_time"]?.doubleValue, 0.2)
+        await wc.requestShowMode(false)
+        _ = try typeStart("soon")
+        await wc.requestShowMode(true)
+        XCTAssertFalse(wc.isShowMode)
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.invalid.time"))
+    }
+
+    func testAStartTypedInTimeAndLoopsIsSavedByClose() async throws {
+        let wc = try typeStart("0.3")
+        let path = try XCTUnwrap(wc.store.document?.path)
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed)
+        XCTAssertEqual(try savedStart(at: path), 0.3)
+    }
+
+    func testAStartTypedInTimeAndLoopsIsSavedByQuit() async throws {
+        let wc = try typeStart("0.4")
+        let path = try XCTUnwrap(wc.store.document?.path)
+        alerts.saveChoices = [.save]
+        let quit = await quitApp()
+        XCTAssertTrue(quit)
+        XCTAssertEqual(try savedStart(at: path), 0.4)
+    }
+
+    /// Save writes what is typed too, and leaves the caret in the box with the typing, so the next Space is
+    /// not GO.
+    func testSaveWritesAStartBeingTypedAndLeavesTheCaretThere() async throws {
+        let wc = try typeStart("0.25")
+        let store = wc.store
+        let saved = await app.saveWorkspace(store)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try savedStart(at: try XCTUnwrap(store.document?.path)), 0.25)
+        XCTAssertNotNil(wc.inspector.timeLoops.startField.currentEditor(), "the caret stays in the box")
+    }
+
+    /// Every box of the inspector is covered, whatever tab it is on: a Fade's duration and a cue list's
+    /// lookback time, typed and not left, are in the show when Show Mode starts.
+    func testTextTypedOnOtherInspectorTabsIsKeptByShowMode() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        wc.inspector.setSelection([fade])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "curve")
+        try typeText("3.5", over: wc.inspector.fadeSettings.durationField)
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(wc.store.model?.cue(fade)?.raw["kind"]?["duration"]?.doubleValue, 3.5)
+        await wc.requestShowMode(false)
+
+        wc.inspector.showCueList(list)
+        try typeText("41", over: wc.inspector.cueListView.numberField)
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(wc.store.model?.cueLists.first { $0.id == list }?.number, "41")
+    }
+
+    /// A box on each settings page that is a pane of its own, the text typed there, and what the show then
+    /// holds. A text the page refuses comes last.
+    private func panePages(_ sc: WorkspaceSettingsWindowController) async throws -> [(
+        page: SettingsPage, field: () -> NSTextField?, text: String, held: () -> String?
+    )] {
+        let store = sc.model.store
+        for (command, count) in [
+            (
+                Command.addMidiPatch(MidiSettingsPane.patchJSON(name: "Desk", device: nil), index: 0),
+                { store.model?.midiPatches.count }
+            ),
+            (
+                Command.addInputPatch(InputPatchDevice.none.newPatchJSON(among: []).1, index: 0),
+                { store.model?.inputPatches.count }
+            ),
+        ] as [(Command, () -> Int?)] {
+            guard case .success = await store.send(command: command) else {
+                XCTFail("add a patch")
+                break
+            }
+            await assertEventually { count() == 1 }
+        }
+        sc.templatesPane.select(.audio)
+        return [
+            (
+                .midi, { sc.midiPane.nameFields.first }, "Lights",
+                { store.model?.midiPatches.first?.raw["name"]?.stringValue }
+            ),
+            (
+                .midiControls, { sc.midiControlsPane.mscDeviceField }, "17",
+                { MidiControlsSpec(json: store.model?.settings["midi_controls"]).mscDeviceID.description }
+            ),
+            (
+                .audioInputs, { sc.inputsPane.nameFields.first }, "Vocal",
+                { store.model?.inputPatches.first?.raw["name"]?.stringValue }
+            ),
+            (
+                .cueTemplates, { sc.templatesPane.inspector.nameField }, "Sound",
+                { store.model.flatMap { CueTemplates.stored("audio", in: $0) }?["name"]?.stringValue }
+            ),
+        ]
+    }
+
+    /// A name or number typed on the MIDI, MIDI controls, Audio Inputs and Cue Templates pages and not left is
+    /// in the show when Show Mode starts, and when the workspace closes.
+    func testTextTypedOnThePanesOfTheSettingsIsKeptByShowModeAndClose() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let store = wc.store
+        for typed in try await panePages(sc) {
+            await wc.showSettings(page: typed.page).value
+            await assertEventually("\(typed.page) has the box") { typed.field() != nil }
+            try typeText(typed.text, over: try XCTUnwrap(typed.field()))
+            await wc.requestShowMode(true)
+            XCTAssertTrue(wc.isShowMode, "\(typed.page)")
+            XCTAssertEqual(typed.held(), typed.text, "\(typed.page)")
+            await wc.requestShowMode(false)
+        }
+        await wc.showSettings(page: .midi).value
+        try typeText("Closing", over: try XCTUnwrap(sc.midiPane.nameFields.first))
+        let path = try XCTUnwrap(store.document?.path)
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed)
+        let show = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: path, encoding: .utf8)))
+        XCTAssertEqual(show["workspace"]?["midi_patches"]?.arrayValue?.first?["name"]?.stringValue, "Closing")
+    }
+
+    /// What such a page refuses stops Show Mode, Close and Quit once: the settings window is up with the reason.
+    func testARefusedEntryOnAPaneOfTheSettingsStopsShowModeCloseAndQuit() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        alerts.saveChoices = [.dontSave]
+        for (what, leave) in [
+            (
+                "Show Mode",
+                {
+                    await wc.requestShowMode(true)
+                    return wc.isShowMode
+                }
+            ),
+            ("Close", { await self.app.closeWorkspace("1") }),
+            ("Quit", { await self.quitApp() }),
+        ] as [(String, () async -> Bool)] {
+            await wc.showSettings(page: .midiControls).value
+            await assertEventually("the page is drawn") { sc.midiControlsPane.mscDeviceField.isEnabled }
+            try typeText("900", over: sc.midiControlsPane.mscDeviceField)
+            let left = await leave()
+            XCTAssertFalse(left, what)
+            XCTAssertTrue(sc.window?.isVisible == true, what)
+            XCTAssertEqual(
+                sc.midiControlsPane.messageLabel.stringValue, loc("settings.midiControls.badDevice"), what)
+        }
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed, "the next one goes on")
+    }
+
+    /// Every box that can be typed in, on every page of the settings, belongs to the window or to a pane that
+    /// it waits for, so a page added later cannot lose what is typed on it.
+    func testEveryBoxOfTheSettingsBelongsToSomethingTheWindowWaitsFor() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        _ = try await panePages(sc)
+        func boxes(_ view: NSView) -> [NSTextField] {
+            ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(boxes)
+        }
+        var seen = 0
+        for item in sc.tabs.tabViewItems {
+            let id = try XCTUnwrap(item.identifier as? String)
+            await wc.showSettings(page: try XCTUnwrap(SettingsPage(rawValue: id))).value
+            let pane = sc.panes.first { $0.messageLabel.isDescendant(of: item.view ?? NSView()) }
+            for box in boxes(try XCTUnwrap(item.view)) {
+                seen += 1
+                XCTAssertTrue(
+                    box is SettingsField || pane != nil,
+                    "\(id): \(box.accessibilityIdentifier())")
+            }
+        }
+        XCTAssertGreaterThan(seen, 20)
+    }
+
     func testQuitWhileTypingInTheSettingsSavesItWithTheWorkspace() async throws {
         _ = try await typePanicTime("7")
         let path = try XCTUnwrap(app.session.stores["1"]?.document?.path)

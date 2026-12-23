@@ -15,6 +15,7 @@ extension InspectorViewController {
         cueListView.onGrid = { [weak self] id, grid in
             self?.sendCueListEdit(.setCartGrid(id: id, grid: grid), refused: { self?.cueListView.showGridRefusal($0) })
         }
+        cueListView.onGridRefused = { [weak self] in self?.countRefusal() }
         let pane = cueListView.timecodePane
         pane.onChange = { [weak self] settings in
             guard let self, let id = self.shownCueList else { return }
@@ -52,7 +53,8 @@ extension InspectorViewController {
         _ command: Command, answered: (() -> Void)? = nil, refused: ((String) -> Void)? = nil
     ) {
         guard !isLocked else { return }
-        Task { @MainActor in
+        track { [weak self] in
+            guard let self else { return }
             let result = await store.send(command: command)
             answered?()
             if case .failure(let error) = result {

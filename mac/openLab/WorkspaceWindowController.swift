@@ -931,14 +931,17 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     @objc private func panicClicked() { onPanic?() }
     @objc private func resetAllClicked() { onResetAll?() }
 
-    /// Commits what is typed in the inspector. False: it was invalid or refused, so the caller
-    /// (Save, Close, Quit) must stop.
-    /// Commits what is typed in the inspector and in the cue list's cell being edited and the masthead notes, and waits for the
-    /// engine's answers; false when an edit was invalid or refused (Save, Close, Quit stop).
+    /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
+    /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or
+    /// refused (Save, Close, Quit stop).
     func commitPendingEdits() async -> Bool {
         endLostGesture()
         var ok = true
         if let edit = cueList.takeCellEdit() { ok = await editor.setCell(edit.column, of: edit.id, text: edit.text) }
+        for open in listWindows {
+            guard let edit = open.cueList.takeCellEdit() else { continue }
+            ok = await open.editor.setCell(edit.column, of: edit.id, text: edit.text) && ok
+        }
         if let notes = masthead.pendingNotes() {
             // Refused notes raise their notice there and are not held: Close and Save go on. An
             // edit that never started (another typed edit is invalid) stops them.

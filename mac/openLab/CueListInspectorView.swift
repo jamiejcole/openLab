@@ -47,6 +47,8 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     private(set) var grid: CartGrid?
     /// The user asked for a grid size for the cart shown.
     var onGrid: ((ModelID, CartGrid) -> Void)?
+    /// A grid size was refused, here or by the engine.
+    var onGridRefused: (() -> Void)?
     private(set) var shownTab = CueListInspectorView.basics
     private(set) var listID: ModelID?
     private var listName = ""
@@ -192,6 +194,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
 
     /// Shows why a grid size was refused, or clears it (nil).
     func showGridRefusal(_ message: String?) {
+        if message != nil { onGridRefused?() }
         gridMessage.stringValue = message ?? ""
         gridMessage.isHidden = message == nil
         gridRefusedAt = message == nil ? nil : (listID, grid)

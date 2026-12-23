@@ -14,6 +14,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let model: WorkspaceSettingsModel
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
     let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+    /// The pages that send their own edits, in the order of the pages.
+    private(set) var panes: [any SettingsPane] = []
     /// The field editor of every text field in the window.
     let plainEditor = PlainFieldEditor.make()
     /// The categories on the left and the bar of the shown category's pages above them (`+Pages`).
@@ -334,9 +336,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         syncCategories()
         // A refusal that came while the window was closed is read at its next opening, on any page.
         if !returnsOnRefusal { edits.forgetRefusals() }
-        for pane in [videoPane, videoRoutingPane] { pane.messageLabel.stringValue = "" }
-        for pane in [midiPane, midiControlsPane] { pane.messageLabel.stringValue = "" }
-        inputsPane.messageLabel.stringValue = ""
+        for pane in panes { pane.messageLabel.stringValue = "" }
         model.keyRefusal = nil
         render()
     }
@@ -424,21 +424,23 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     private func buildContent() -> NSView {
         let general = buildGeneralTab()
 
-        for (label, view, id) in [
-            (loc(SettingsPage.general.titleKey), general, "general"),
-            (loc(SettingsPage.keys.titleKey), buildKeysTab(), "keys"),
-            (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, "midiControls"),
-            (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
-            (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
-            (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
-            (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, "audioInputs"),
-            (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),
-            (loc(SettingsPage.network.titleKey), buildNetworkTab(), "network"),
-            (loc(SettingsPage.video.titleKey), videoPane.view, "video"),
-            (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, "videoRouting"),
-            (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, "videoDevices"),
-            (loc(SettingsPage.midi.titleKey), midiPane.view, "midi"),
-        ] {
+        let contents: [(label: String, view: NSView, pane: (any SettingsPane)?, id: String)] = [
+            (loc(SettingsPage.general.titleKey), general, nil, "general"),
+            (loc(SettingsPage.keys.titleKey), buildKeysTab(), nil, "keys"),
+            (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, midiControlsPane, "midiControls"),
+            (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), nil, "oscControls"),
+            (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, templatesPane, "cueTemplates"),
+            (loc(SettingsPage.audio.titleKey), buildAudioTab(), nil, "audio"),
+            (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, inputsPane, "audioInputs"),
+            (loc(SettingsPage.osc.titleKey), buildOscTab(), nil, "osc"),
+            (loc(SettingsPage.network.titleKey), buildNetworkTab(), nil, "network"),
+            (loc(SettingsPage.video.titleKey), videoPane.view, videoPane, "video"),
+            (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, videoRoutingPane, "videoRouting"),
+            (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, videoDevicesPane, "videoDevices"),
+            (loc(SettingsPage.midi.titleKey), midiPane.view, midiPane, "midi"),
+        ]
+        for (label, view, pane, id) in contents {
+            if let pane { panes.append(pane) }
             let item = NSTabViewItem(identifier: id)
             item.label = label
             let holder: NSView
@@ -626,22 +628,22 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             return true
         }
         let mark = edits.mark
-        let panes = [videoPane, videoRoutingPane]
-        let pane = panes.first { pane in pane.nameFields.contains { $0 === fieldWithCaret } }
-        pane?.messageLabel.stringValue = ""
+        let before = panes.map(\.refusals)
         // The OSC port is the machine's: another workspace's show may be run over it.
         if oscPortField.isHeld, showElsewhere() { oscPortField.dropTyped() }
         if oscTextPortField.isHeld, showElsewhere() { oscTextPortField.dropTyped() }
         endTyping()
         await edits.answered()
-        for pane in panes { await pane.pending?.value }
+        for pane in panes { await pane.answered() }
         // The patch editors share the message: theirs does not take the place of this window's own.
         let ownRefusal = edits.refusedSince(mark) ? model.message : nil
         let editorsTaken = await commitEditors()
         if let ownRefusal { model.message = ownRefusal }
-        let paneRefusal = pane?.messageLabel.stringValue ?? ""
-        guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return editorsTaken }
-        if window?.isVisible == true || returnsOnRefusal { bringBack(model.message ?? paneRefusal) }
+        let refusing = zip(panes, before).first { $0.refusals != $1 }?.0
+        guard edits.refusedSince(mark) || refusing != nil else { return editorsTaken }
+        if window?.isVisible == true || returnsOnRefusal {
+            bringBack(model.message ?? refusing?.messageLabel.stringValue ?? "")
+        }
         return false
     }
 
