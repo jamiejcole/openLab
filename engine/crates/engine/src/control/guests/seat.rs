@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The two ends of a guest's place at a show (NET-06) that the link to the other computer holds:
+//! [`GuestLine`] takes what the guest sends, [`GuestFeed`] gives what the guest is sent. Neither
+//! waits for the control thread. A guest has a bounded number of messages in flight, counted
+//! until their answers are taken from the feed: one that sends without end, or never reads, is
+//! refused here and costs the control thread nothing.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Sender;
+use openlab_core::protocol::{
+    ClientMessage, ErrorBody, ErrorCode, RemoteEnd, Request, RequestId, ServerMessage, SharedShow,
+};
+use openlab_core::{
+    CollabKey, CollabRights, GuestId, StepName, WorkspaceId, guest_message, may_only_stop,
+};
+use tokio::sync::{mpsc, oneshot};
+
+use super::super::inbox::{Inbox, Outgoing, ReplyRx};
+use super::super::{DocId, ProbeClock, failed};
+use super::{GuestConfig, GuestMail};
+
+/// Messages of one guest whose answers are not taken yet, by what they are. Stops are counted
+/// apart, so nothing else a guest sent can keep one out.
+const MAX_STOPS: usize = 8;
+const MAX_STARTS: usize = 8;
+const MAX_WAVEFORMS: usize = 2;
+const MAX_OTHERS: usize = 8;
+/// Joins the control thread has not answered yet, over all links.
+const MAX_JOINS_WAITING: usize = 16;
+
+/// The clock a message's age is measured on: this computer's, monotonic, in milliseconds since
+/// the engine started. The link's pings carry it, and a guest dates what it sends by the last
+/// one it got.
+#[derive(Clone)]
+pub struct HostClock {
+    clock: ProbeClock,
+    epoch: Instant,
+}
+
+impl HostClock {
+    pub(super) fn new(clock: ProbeClock) -> Self {
+        let epoch = clock.now();
+        Self { clock, epoch }
+    }
+
+    pub(super) fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        let since = self.now().saturating_duration_since(self.epoch);
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// How long ago `sent` was; `u64::MAX` when that is not known: not said, or in the future.
+    pub(super) fn age_ms(&self, sent: Option<u64>) -> u64 {
+        sent.and_then(|sent| self.now_ms().checked_sub(sent))
+            .unwrap_or(u64::MAX)
+    }
+}
+
+/// Another computer asking to join a show shared here, its key proven by the link.
+#[derive(Clone, Debug)]
+pub struct JoinRequest {
+    pub key: CollabKey,
+    /// The name it gives itself.
+    pub name: String,
+    /// Where it is, for the show computer's operator.
+    pub address: String,
+    /// It gave the right join code just now. Without, only a computer known here may join.
+    pub paired: bool,
+    /// Which of the shared shows; `None`: the only one.
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// The answer to a [`JoinRequest`].
+#[derive(Debug)]
+pub enum JoinAnswer {
+    Joined(GuestLine, GuestFeed),
+    /// Several shows are shared and the request names none.
+    Shows(Vec<SharedShow>),
+    Refused(ErrorBody),
+}
+
+/// Counts one waiting join until it is answered or dropped.
+#[derive(Debug)]
+struct JoinTicket(Arc<AtomicUsize>);
+
+impl Drop for JoinTicket {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Debug)]
+pub struct Join {
+    pub(super) request: JoinRequest,
+    answer: oneshot::Sender<JoinAnswer>,
+    _ticket: JoinTicket,
+}
+
+impl Join {
+    /// A link gone meanwhile drops the answer, and with it the seat.
+    pub(super) fn answer(self, answer: JoinAnswer) {
+        let _ = self.answer.send(answer);
+    }
+}
+
+/// Where links ask for a place at a show.
+#[derive(Clone)]
+pub struct GuestDoor {
+    inbox: Sender<Inbox>,
+    clock: HostClock,
+    joins: Arc<AtomicUsize>,
+}
+
+impl GuestDoor {
+    /// The door of the control loop that has `config` and reads `inbox`.
+    pub fn new(config: &GuestConfig, inbox: Sender<Inbox>) -> Self {
+        Self {
+            inbox,
+            clock: config.clock.clone(),
+            joins: Arc::default(),
+        }
+    }
+
+    pub fn clock(&self) -> &HostClock {
+        &self.clock
+    }
+
+    /// Asks to join; the answer comes at the control loop's next turn. An answer dropped unread
+    /// gives the place back.
+    pub fn join(&self, request: JoinRequest) -> oneshot::Receiver<JoinAnswer> {
+        let (answer, answered) = oneshot::channel();
+        let ticket = JoinTicket(Arc::clone(&self.joins));
+        if self.joins.fetch_add(1, Ordering::AcqRel) >= MAX_JOINS_WAITING {
+            let _ = answer.send(JoinAnswer::Refused(busy()));
+            return answered;
+        }
+        let _ = self.inbox.send(Inbox::Guest(GuestMail::Join(Box::new(Join {
+            request,
+            answer,
+            _ticket: ticket,
+        }))));
+        answered
+    }
+}
+
+/// Which allowance a message counts against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Stop,
+    Start,
+    Waveform,
+    Other,
+}
+
+impl Lane {
+    fn of(message: &ClientMessage) -> Self {
+        match message {
+            ClientMessage::Transport { action, .. } if may_only_stop(action) => Self::Stop,
+            ClientMessage::Transport { .. } => Self::Start,
+            ClientMessage::Request {
+                request: Request::Waveform { .. },
+                ..
+            } => Self::Waveform,
+            _ => Self::Other,
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Stop => MAX_STOPS,
+            Self::Start => MAX_STARTS,
+            Self::Waveform => MAX_WAVEFORMS,
+            Self::Other => MAX_OTHERS,
+        }
+    }
+}
+
+/// The guest's own undo state, which stands in every `document` it is sent for the host's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct UndoState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_name: Option<StepName>,
+    pub redo_name: Option<StepName>,
+}
+
+/// What the control thread and the two ends share.
+#[derive(Debug, Default)]
+pub(super) struct Shared {
+    in_flight: Mutex<VecDeque<(RequestId, Lane)>>,
+    pub(super) undo: Mutex<UndoState>,
+    /// The guest's place is gone.
+    pub(super) over: AtomicBool,
+}
+
+/// What the guest is told besides the engine's messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestNotice {
+    /// What it may do from now on.
+    Rights(CollabRights),
+    /// Its place is gone; nothing follows.
+    Ended(RemoteEnd),
+}
+
+/// One thing for the link to send to the guest.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GuestOutput {
+    Message(Box<ServerMessage>),
+    Notice(GuestNotice),
+}
+
+/// The control thread's end of a new place, and the link's two.
+pub(super) fn seat(
+    id: GuestId,
+    doc: DocId,
+    inbox: Sender<Inbox>,
+    replies: ReplyRx,
+) -> (
+    Arc<Shared>,
+    mpsc::UnboundedSender<GuestNotice>,
+    GuestLine,
+    GuestFeed,
+) {
+    let shared = Arc::new(Shared::default());
+    let (tx, notices) = mpsc::unbounded_channel();
+    let line = GuestLine {
+        id,
+        inbox,
+        shared: Arc::clone(&shared),
+    };
+    let feed = GuestFeed {
+        doc,
+        shared: Arc::clone(&shared),
+        replies,
+        notices,
+        ended: false,
+    };
+    (shared, tx, line, feed)
+}
+
+/// Takes what a guest sends. Dropping it is the guest leaving, whatever it was in the middle of.
+pub struct GuestLine {
+    id: GuestId,
+    inbox: Sender<Inbox>,
+    shared: Arc<Shared>,
+}
+
+impl fmt::Debug for GuestLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GuestLine({:?})", self.id)
+    }
+}
+
+impl GuestLine {
+    /// Hands the control loop a message the guest sent at `sent` on this computer's clock
+    /// ([`HostClock::now_ms`]; `None`: not known). Its answer comes from the feed; one given
+    /// back here goes to the guest as it is: the message was refused and nothing happens.
+    pub fn send(&self, message: ClientMessage, sent: Option<u64>) -> Result<(), ServerMessage> {
+        let Some(id) = message.request_id() else {
+            // A `hello` or `goodbye`: the link's own business.
+            return Ok(());
+        };
+        if let Err(e) = message.validate() {
+            let error = ErrorBody::new(ErrorCode::BadRequest, e.to_string());
+            return Err(refused_here(id, error));
+        }
+        if self.shared.over.load(Ordering::Acquire) {
+            let error = ErrorBody::new(ErrorCode::NoAccess, "the show is not shared any more");
+            return Err(refused_here(id, error));
+        }
+        let lane = Lane::of(&message);
+        {
+            let mut in_flight = crate::lock(&self.shared.in_flight);
+            if in_flight.iter().filter(|(_, l)| *l == lane).count() >= lane.limit() {
+                return Err(refused_here(id, busy()));
+            }
+            in_flight.push_back((id, lane));
+        }
+        let _ = self.inbox.send(Inbox::Guest(GuestMail::Message {
+            guest: self.id,
+            message: Box::new(message),
+            sent,
+        }));
+        Ok(())
+    }
+}
+
+impl Drop for GuestLine {
+    fn drop(&mut self) {
+        let _ = self.inbox.send(Inbox::Guest(GuestMail::Left(self.id)));
+    }
+}
+
+/// Gives what a guest is sent: nothing of the engine's reaches it another way.
+pub struct GuestFeed {
+    doc: DocId,
+    shared: Arc<Shared>,
+    replies: ReplyRx,
+    notices: mpsc::UnboundedReceiver<GuestNotice>,
+    ended: bool,
+}
+
+impl fmt::Debug for GuestFeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GuestFeed({:?})", self.doc)
+    }
+}
+
+impl GuestFeed {
+    /// The doc whose broadcasts the guest gets.
+    pub fn doc(&self) -> DocId {
+        self.doc
+    }
+
+    /// The next answer or notice; `None`: the place is gone, and its end was given.
+    pub async fn next(&mut self) -> Option<GuestOutput> {
+        std::future::poll_fn(|cx| self.poll(cx)).await
+    }
+
+    /// [`Self::next`], if there is one now.
+    pub fn try_next(&mut self) -> Option<GuestOutput> {
+        match self.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(output) => output,
+            Poll::Pending => None,
+        }
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<GuestOutput>> {
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        // Answers first: the end comes after all of them.
+        while let Poll::Ready(Some(message)) = self.replies.poll_recv(cx) {
+            if let ServerMessage::Result { id, .. } = &message {
+                let mut in_flight = crate::lock(&self.shared.in_flight);
+                if let Some(i) = in_flight.iter().position(|(of, _)| of == id) {
+                    in_flight.remove(i);
+                }
+            }
+            if let Some(message) = self.as_sent(message) {
+                return Poll::Ready(Some(GuestOutput::Message(Box::new(message))));
+            }
+        }
+        match self.notices.poll_recv(cx) {
+            Poll::Ready(Some(notice)) => {
+                self.ended = matches!(notice, GuestNotice::Ended(_));
+                Poll::Ready(Some(GuestOutput::Notice(notice)))
+            }
+            // The engine has stopped.
+            Poll::Ready(None) => {
+                self.ended = true;
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// What the guest is sent of a broadcast; `None`: nothing.
+    pub fn broadcast(&self, out: &Outgoing) -> Option<ServerMessage> {
+        if self.ended || out.doc.is_some_and(|doc| doc != self.doc) {
+            return None;
+        }
+        self.as_sent(out.message.clone())
+    }
+
+    fn as_sent(&self, mut message: ServerMessage) -> Option<ServerMessage> {
+        let document = match &mut message {
+            ServerMessage::Document { document } => Some(document),
+            ServerMessage::Snapshot { snapshot } => Some(&mut snapshot.document),
+            _ => None,
+        };
+        if let Some(document) = document {
+            let own = *crate::lock(&self.shared.undo);
+            document.can_undo = own.can_undo;
+            document.can_redo = own.can_redo;
+            document.undo_name = own.undo_name;
+            document.redo_name = own.redo_name;
+        }
+        guest_message(message)
+    }
+}
+
+/// An answer the guest gets without the control loop's: what it is sent is one rule's
+/// ([`guest_message`]), so this goes through it too.
+fn refused_here(id: RequestId, error: ErrorBody) -> ServerMessage {
+    let refused = failed(id, error);
+    guest_message(refused).unwrap_or_else(|| failed(id, busy()))
+}
+
+/// The refusal of one message too many.
+fn busy() -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::CommandRefused,
+        "too many messages from this computer are waiting for the show computer",
+    )
+}
+
+/// How long the control thread leaves guests' work alone after a piece of it took `cost`.
+pub(super) fn rest_after(cost: Duration) -> Duration {
+    cost.saturating_mul(4)
+}

@@ -15,7 +15,7 @@ Behaviour, ordering and limits are in `docs/protocol.md` (read the sections for 
 5. Control-loop and server handling, plus a test over a real socket or the control-loop test harness.
 
 ## Guests (collaboration)
-Core `collab.rs` decides what a guest, another computer that joined the show, may send and is sent; behaviour is in `docs/protocol.md`, "Collaboration". The engine does not share shows yet.
+Core `collab.rs` decides what a guest, another computer that joined the show, may send and is sent; behaviour is in `docs/protocol.md`, "Collaboration"; the engine's side is skill `engine-control`, "Guests". The shipping engine does not share shows yet.
 - A new client message, request, transport action, `Command` or `CueProperty` gets a class in `collab.rs` (`message_class` and what it calls: exhaustive matches, never a default arm). In doubt `HostOnly`. Give one that starts anything `Run`, never `Stop`. The list in `tests/protocol.rs` (`a_guest_may_send_only_what_is_listed_here`) names all a guest may send.
 - One that names a file goes through `Files` there, or a guest could make this computer open any path. A `CueKind` that gains a file goes in `media_mut`.
 - A new server message, `ResultData`, problem, warning or upsert, or a new field of `Snapshot` or `Workspace`, is placed in `collab/view.rs`: sent, sent without its paths and free text, or withheld.

@@ -38,10 +38,10 @@ use openlab_core::protocol::{
     RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
 };
 use openlab_core::{
-    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadError, LoadedShow,
-    MAX_SHOW_FILE_BYTES, MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace,
-    WorkspaceId, autosave_due, decide_recovery, is_absolute, load_show, media_of_cues,
-    portable_ref, recovery_show_path, relink_command,
+    Action, CueEngine, CueListId, EngineConfig, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
+    MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace, WorkspaceId, autosave_due,
+    decide_recovery, is_absolute, load_show, media_of_cues, portable_ref, recovery_show_path,
+    relink_command,
 };
 use openlab_core::{
     AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan, ValidationIssue,
@@ -1486,7 +1486,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     lexical_key(a) == lexical_key(b)
 }
 
-fn folder_of(path: &Path) -> Option<PathBuf> {
+pub(super) fn folder_of(path: &Path) -> Option<PathBuf> {
     path.parent().map(Path::to_path_buf)
 }
 
@@ -1561,11 +1561,11 @@ impl DocCx<'_> {
         let now = self.now();
         let command = Command::Transaction { commands };
         let footprint = command.footprint();
+        let shared = self.eng.shared_with_editors(self.doc.id, None);
         let mut edit = self.doc.model.edit();
+        let weight = &mut self.doc.weight;
         let result =
-            self.doc
-                .history
-                .execute_within(&mut edit, command, None, &mut self.doc.weight);
+            (self.doc.history).execute_within(None, shared, &mut edit, command, None, weight);
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => {
@@ -1636,11 +1636,11 @@ impl DocCx<'_> {
                 }));
             }
             let footprint = command.footprint();
+            let shared = self.eng.shared_with_editors(self.doc.id, None);
             let mut edit = self.doc.model.edit();
+            let weight = &mut self.doc.weight;
             let result =
-                self.doc
-                    .history
-                    .execute_within(&mut edit, command, None, &mut self.doc.weight);
+                (self.doc.history).execute_within(None, shared, &mut edit, command, None, weight);
             edit.ended(&footprint, &result);
             match result {
                 Ok(true) => {
@@ -1932,6 +1932,8 @@ impl DocCx<'_> {
             // Back at a path it left: that recovery file is the current one again.
             file.left_paths.retain(|(_, p)| !same_path(p, &save.path));
             self.doc.show_path = Some(save.path.clone());
+            // A shared show stays shared where it goes, and at no other file.
+            self.eng.sharing_at(self.doc, self.doc.sharing);
             // It has a file now: the notice that it had none no longer holds.
             self.doc.file.notices.retain(
                 |n| !matches!(n, WireWarning::Notice { code, .. } if code == "recovery_untitled"),
@@ -2085,7 +2087,7 @@ impl DocCx<'_> {
             // folder, so history goes on any move from a known folder. Only the first save of an
             // untitled show keeps it: its references were all absolute and still name their files.
             if clear_history {
-                let old = std::mem::replace(&mut self.doc.history, History::new());
+                let old = std::mem::take(&mut self.doc.history);
                 self.eng.docs.discard(Box::new(old));
             }
             self.doc.revision += 1;

@@ -25,7 +25,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
 
 ## Shape
 - Two drivers call the same `Control::handle(message)` and `Control::tick()`: `runner::run` (control thread on a device; the engine starts with no doc open; `--open FILE` goes through the same `open` request a client sends) and `offline::OfflineShow` (renders one block, then ticks; no sleeps or wall clock).
-- `Control` is one `Engine` (`Outputs`: per device a mixer controller and `Backend`, and the master clock; disk streamer, `VoiceIds`, `Patches`, probe pool, media watch, workers, outbound channel) plus its `Doc`s in open order, at most `MAX_DOCS`. A `Doc` is workspace, `History`, `CueEngine`, `Voices`, `MediaCatalog`, `PlanChecks`, `NetOut`, file state. `Backend` (`Device` or `Offline`) is what only a device has; the offline driver has one output.
+- `Control` is one `Engine` (`Outputs`: per device a mixer controller and `Backend`, and the master clock; disk streamer, `VoiceIds`, `Patches`, probe pool, media watch, workers, outbound channel) plus its `Doc`s in open order, at most `MAX_DOCS`. A `Doc` is workspace, `Histories`, `CueEngine`, `Voices`, `MediaCatalog`, `PlanChecks`, `NetOut`, file state. `Backend` (`Device` or `Offline`) is what only a device has; the offline driver has one output.
 - **Every mixer command goes through `Engine::send_commands`** (voice commands, routed by voice to its device's mixer and dated there) **or `Engine::send_on`** (patch-slot commands, each for the output it names). Every mixer's events are dated back in master time before they reach a doc.
 - **`DocId` is handed out in open order and never reused**, so a late answer or event of a closed doc cannot be taken for another's. Worker answers are tagged with the doc (and a document-worker answer names its request) and dropped for a doc closed since.
 - **One wake (`Control::tick`)** runs the engine-wide steps once, with zero docs too, then each doc, then the closing steps:
@@ -49,6 +49,16 @@ description: "Load when changing or reviewing the engine control thread, engine/
 | disk workers (2), openers (4) | decoders, resamplers, rings; openers only open files | `prepare` does no I/O; a hung open stalls only its stream |
 
 While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms::partial` turns each into a `waveform_partial` for every request waiting on that ticket, only when it holds more columns than that request last had, and drops it for a ticket no longer waited on (reset, given up, answered).
+
+## Guests (collaboration)
+`control/guests`: people at other computers working on a show open here. Off unless `ControlConfig::guests` is set, which the shipping engine does not do yet. The link to each computer holds a `GuestLine` (what it sends; dropping it is leaving) and a `GuestFeed` (all it is sent), got at the `GuestDoor`.
+- **The inbox only queues what guests send.** `guests_tick`, once a wake and after everything of the show computer's, does a bounded part: a few transport actions in order, then one other message, each person at a pace, with a rest after a costly one. Never act on guest mail in `handle`: a guest that answers fast could then keep the loop from ticking.
+- Each guest has a bounded number of messages in flight per kind, counted in the line until their answers are read from the feed; stops have their own allowance. A new guest request must get exactly one `result`, or its slot is lost.
+- `admit` is asked when a message is acted on, not when it comes. An edit that names a new file waits at the head of its sender's queue while `files_inside` looks at the disk on another thread, and is then judged again.
+- What a guest may have done is listed again in `do_guest_work`; a kind of message core admits but this list lacks is refused.
+- `Seat.held` is the cues a guest plays by holding a trigger; `unseat` lets go of them, drops its undo steps and its waveform requests. Anything new a guest can have under way ends there too.
+- `Doc.sharing` is whether others may join; `sharing_at` keeps it for the doc's file (skill `persistence`).
+- Tests (`tests/control/guests.rs`) play the link themselves and move the clock by hand.
 
 ## Inbox and replies
 - `Inbox::Client { message, reply }` is already decoded and authenticated. `reply` is an unbounded tokio channel, outbound is bounded with `try_send`: the control thread only ever sends without blocking.

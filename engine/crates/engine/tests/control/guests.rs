@@ -1,0 +1,1059 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Collaboration (NET-06): what the control loop does for people at other computers. The link to
+//! them is played by the test, which holds the two ends of a guest's place itself; time moves
+//! only when a test says so.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use openlab_core::protocol::{
+    ClientMessage, DocumentState, ErrorCode, Outcome, RemoteEnd, Request, RequestId, ResultData,
+    ServerMessage, TransportAction,
+};
+use openlab_core::{
+    CollabKey, CollabRights, Command, Cue, CueKind, CueProperty, CueState, GroupMode, MediaRef,
+    Position, SecondTrigger, Workspace, WorkspaceSetting,
+};
+use openlab_engine::control::guests::{
+    GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, JoinAnswer,
+    JoinRequest, MAX_GUESTS,
+};
+use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{ControlConfig, DocId, DocSource};
+
+use crate::common::{Env, env};
+use crate::show::*;
+
+const EDIT: CollabRights = CollabRights {
+    view: true,
+    edit: true,
+    control: false,
+};
+const CONTROL: CollabRights = CollabRights {
+    view: true,
+    edit: false,
+    control: true,
+};
+
+/// A saved show, shared.
+struct Rig {
+    s: OfflineShow,
+    door: GuestDoor,
+    time: ProbeTime,
+    env: Env,
+}
+
+/// The link's two ends of one guest.
+struct Guest {
+    line: GuestLine,
+    feed: GuestFeed,
+    next: u64,
+}
+
+fn key(n: u8) -> CollabKey {
+    CollabKey::from_hash([n; 32])
+}
+
+fn rig(cues: Vec<Cue>) -> Rig {
+    rig_with(cues, |c| c, |_| {})
+}
+
+fn rig_with(
+    cues: Vec<Cue>,
+    guests: impl FnOnce(GuestConfig) -> GuestConfig,
+    tune: impl FnOnce(&mut ControlConfig),
+) -> Rig {
+    let ws = workspace(cues);
+    let (env, time) = (env(), ProbeTime::new());
+    let mut c = config(&ws);
+    let guests = guests(GuestConfig::new(time.clock()));
+    c.guests = Some(guests.clone());
+    c.app_dirs = Some(env.dirs.clone());
+    c.show_path = Some(env.show_path());
+    tune(&mut c);
+    let s = show_with(ws, c);
+    let door = GuestDoor::new(&guests, s.inbox());
+    let mut r = Rig { s, door, time, env };
+    r.host(Request::SetSharing { on: true });
+    r
+}
+
+impl Rig {
+    /// A request of the show computer's own app, which must be accepted.
+    fn host(&mut self, request: Request) -> Option<ResultData> {
+        let id = self.s.request_id();
+        let replies = self.s.send(ClientMessage::Request { id, request });
+        match outcome(replies.last()) {
+            Outcome::Ok(ok) => ok.data,
+            Outcome::Error(e) => panic!("{e:?}"),
+        }
+    }
+
+    fn host_edit(&mut self, command: Command) {
+        let id = self.s.request_id();
+        let replies = self.s.send(edit(id, command));
+        assert!(matches!(outcome(replies.last()), Outcome::Ok(_)));
+    }
+
+    fn host_undo(&mut self) {
+        let id = self.s.request_id();
+        self.s.send(ClientMessage::Undo { id });
+    }
+
+    fn ask(&mut self, n: u8, paired: bool) -> JoinAnswer {
+        self.ask_for(n, paired, None)
+    }
+
+    fn ask_for(
+        &mut self,
+        n: u8,
+        paired: bool,
+        workspace: Option<openlab_core::WorkspaceId>,
+    ) -> JoinAnswer {
+        let mut answer = self.door.join(JoinRequest {
+            key: key(n),
+            name: format!("Desk {n}"),
+            address: format!("192.0.2.{n}"),
+            paired,
+            workspace,
+        });
+        self.s.tick();
+        answer.try_recv().expect("an answer at the next tick")
+    }
+
+    fn join(&mut self, n: u8, rights: CollabRights) -> Guest {
+        let JoinAnswer::Joined(line, feed) = self.ask(n, true) else {
+            panic!("did not join");
+        };
+        self.host(Request::SetGuestRights {
+            key: key(n),
+            rights,
+        });
+        Guest {
+            line,
+            feed,
+            next: 0,
+        }
+    }
+
+    fn wait(&self, ms: u64) {
+        self.time.advance(Duration::from_millis(ms));
+    }
+
+    /// Sends `message` now and gives the loop its turns until it is answered.
+    fn answer(&mut self, guest: &mut Guest, message: ClientMessage) -> Result<(), ErrorCode> {
+        let id = message.request_id().unwrap();
+        let now = self.door.clock().now_ms();
+        if let Err(refused) = guest.line.send(message, Some(now)) {
+            return code(outcome(Some(&refused)));
+        }
+        for _ in 0..5 {
+            self.s.tick();
+            if let Some(answer) = guest.answer_to(id) {
+                return code(answer);
+            }
+            self.wait(20);
+        }
+        // From another thread: the disk's answer to a file check.
+        for _ in 0..5000 {
+            self.s.wait_step();
+            self.s.tick();
+            if let Some(answer) = guest.answer_to(id) {
+                return code(answer);
+            }
+        }
+        panic!("no answer");
+    }
+
+    fn edit(&mut self, guest: &mut Guest, command: Command) -> Result<(), ErrorCode> {
+        let id = guest.id();
+        self.answer(guest, edit(id, command))
+    }
+
+    fn transport(&mut self, guest: &mut Guest, action: TransportAction) -> Result<(), ErrorCode> {
+        let id = guest.id();
+        self.answer(guest, ClientMessage::Transport { id, action })
+    }
+
+    fn undo(&mut self, guest: &mut Guest) -> Result<(), ErrorCode> {
+        let id = guest.id();
+        self.answer(guest, ClientMessage::Undo { id })
+    }
+
+    fn cue(&self, n: u128) -> &Cue {
+        self.s.control().workspace().find_cue(id(n)).unwrap()
+    }
+
+    fn active(&self, n: u128) -> bool {
+        self.s.control().engine().state(id(n)).is_active()
+    }
+
+    /// Lets a stop's fade pass, then says whether the cue still plays.
+    fn sounds_on(&mut self, n: u128) -> bool {
+        self.s.run(BLOCK * 4);
+        self.active(n) && self.s.control().engine().state(id(n)) != CueState::Stopping
+    }
+}
+
+impl Guest {
+    fn id(&mut self) -> RequestId {
+        self.next += 1;
+        RequestId(self.next)
+    }
+
+    /// Sends without giving the loop a turn; the answer to one refused at once.
+    fn send(&mut self, make: impl FnOnce(RequestId) -> ClientMessage, at: Option<u64>) -> bool {
+        let id = self.id();
+        self.line.send(make(id), at).is_ok()
+    }
+
+    fn outputs(&mut self) -> Vec<GuestOutput> {
+        std::iter::from_fn(|| self.feed.try_next()).collect()
+    }
+
+    fn notices(&mut self) -> Vec<GuestNotice> {
+        self.outputs()
+            .into_iter()
+            .filter_map(|o| match o {
+                GuestOutput::Notice(n) => Some(n),
+                GuestOutput::Message(_) => None,
+            })
+            .collect()
+    }
+
+    /// The results that came, in order.
+    fn results(&mut self) -> Vec<Result<(), ErrorCode>> {
+        (self.outputs().iter())
+            .filter_map(|o| match o {
+                GuestOutput::Message(m) => match &**m {
+                    ServerMessage::Result { outcome, .. } => Some(code(outcome.clone())),
+                    _ => None,
+                },
+                GuestOutput::Notice(_) => None,
+            })
+            .collect()
+    }
+
+    fn answer_to(&mut self, id: RequestId) -> Option<Outcome> {
+        self.outputs().into_iter().find_map(|o| match o {
+            GuestOutput::Message(m) => match *m {
+                ServerMessage::Result { id: of, outcome } if of == id => Some(outcome),
+                _ => None,
+            },
+            GuestOutput::Notice(_) => None,
+        })
+    }
+
+    /// The last `document` it was sent of what the engine broadcast.
+    fn document(&self, s: &mut OfflineShow) -> Option<DocumentState> {
+        (s.take_outbound_tagged().iter())
+            .filter_map(|out| self.feed.broadcast(out))
+            .filter_map(|m| match m {
+                ServerMessage::Document { document } => Some(document),
+                _ => None,
+            })
+            .next_back()
+    }
+}
+
+fn outcome(m: Option<&ServerMessage>) -> Outcome {
+    match m {
+        Some(ServerMessage::Result { outcome, .. }) => outcome.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn code(outcome: Outcome) -> Result<(), ErrorCode> {
+    match outcome {
+        Outcome::Ok(_) => Ok(()),
+        Outcome::Error(e) => Err(e.code),
+    }
+}
+
+fn edit(id: RequestId, command: Command) -> ClientMessage {
+    ClientMessage::Command {
+        id,
+        command: Box::new(command),
+        coalesce: None,
+    }
+}
+
+fn set(n: u128, property: CueProperty) -> Command {
+    Command::SetCueProperty {
+        id: id(n),
+        property,
+    }
+}
+
+fn rename(n: u128, name: &str) -> Command {
+    set(n, CueProperty::Name { value: name.into() })
+}
+
+fn file(n: u128, name: &str) -> Command {
+    let value = Some(MediaRef::new(name));
+    set(n, CueProperty::Media { value })
+}
+
+fn memos(n: u128) -> Vec<Cue> {
+    (1..=n).map(|n| cue(n, CueKind::Memo)).collect()
+}
+
+/// Waits for hours, unless it is stopped.
+fn long(n: u128) -> Cue {
+    cue(n, CueKind::Wait { duration: 9999.0 })
+}
+
+/// A cue that plays while its trigger is held.
+fn hold(n: u128) -> Cue {
+    let mut c = long(n);
+    c.second_trigger = SecondTrigger::Stop;
+    c.second_trigger_on_release = true;
+    c
+}
+
+fn start_cue(n: u128) -> TransportAction {
+    TransportAction::Start { cue: id(n) }
+}
+
+fn released(n: u128) -> TransportAction {
+    TransportAction::TriggerReleased { cue: id(n) }
+}
+
+fn refusal(answer: JoinAnswer) -> ErrorCode {
+    match answer {
+        JoinAnswer::Refused(e) => e.code,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A computer needs a code the first time only, may then watch, and is told what it may do as it
+/// changes; the show computer's app sees who is there.
+#[test]
+fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
+    let mut r = rig(memos(2));
+    assert_eq!(refusal(r.ask(1, false)), ErrorCode::CodeNeeded);
+    let JoinAnswer::Joined(line, feed) = r.ask(1, true) else {
+        panic!("did not join");
+    };
+    let mut g = Guest {
+        line,
+        feed,
+        next: 0,
+    };
+    r.s.tick();
+    assert_eq!(
+        g.notices(),
+        [GuestNotice::Rights(openlab_core::NEW_GUEST_RIGHTS)]
+    );
+    assert_eq!(r.edit(&mut g, rename(1, "x")), Err(ErrorCode::NeedsEdit));
+    let flag = set(1, CueProperty::Flagged { value: true });
+    assert_eq!(r.edit(&mut g, flag), Ok(()));
+    r.host(Request::SetGuestRights {
+        key: key(1),
+        rights: EDIT,
+    });
+    assert_eq!(g.notices(), [GuestNotice::Rights(EDIT)]);
+    assert_eq!(r.edit(&mut g, rename(1, "x")), Ok(()));
+    let Some(ResultData::Collaboration(state)) = r.host(Request::Collaboration) else {
+        panic!("no state");
+    };
+    assert!(state.sharing);
+    assert_eq!(state.guests.len(), 1);
+    assert_eq!(state.guests[0].name, "Desk 1");
+    assert_eq!(state.guests[0].address.as_deref(), Some("192.0.2.1"));
+    drop(g);
+    r.s.tick();
+    let told = (r.s.take_outbound().into_iter())
+        .filter_map(|m| match m {
+            ServerMessage::Collaboration { state } => Some(*state),
+            _ => None,
+        })
+        .next_back()
+        .expect("told when it left");
+    assert_eq!(told.guests[0].address, None);
+    assert!(matches!(r.ask(1, false), JoinAnswer::Joined(..)));
+}
+
+/// Nothing is shared until it is switched on; of several shared shows the guest is asked which.
+#[test]
+fn only_a_shared_show_can_be_joined() {
+    let mut r = rig(memos(1));
+    r.host(Request::SetSharing { on: false });
+    assert_eq!(refusal(r.ask(1, true)), ErrorCode::NoAccess);
+    assert!(r.s.control().machine().collaboration.guests.is_empty());
+    r.host(Request::SetSharing { on: true });
+    let first = r.s.control().workspace().id;
+    let second = r.s.open_doc(DocSource::New).unwrap();
+    // The new one is not shared: there is nothing to choose, and it cannot be asked for.
+    let other = r.s.control().doc(second).unwrap().workspace().id;
+    assert_eq!(
+        refusal(r.ask_for(1, true, Some(other))),
+        ErrorCode::NoAccess
+    );
+    assert!(matches!(r.ask(1, false), JoinAnswer::Joined(..)));
+    let id = r.s.request_id();
+    let request = Request::SetSharing { on: true };
+    r.s.send_doc(second, ClientMessage::Request { id, request });
+    let JoinAnswer::Shows(shows) = r.ask(1, false) else {
+        panic!("not asked");
+    };
+    let ids: BTreeSet<_> = shows.iter().map(|s| s.workspace_id).collect();
+    assert_eq!(ids, BTreeSet::from([first, other]));
+    let JoinAnswer::Joined(_, feed) = r.ask_for(1, false, Some(other)) else {
+        panic!("did not join");
+    };
+    assert_eq!(feed.doc(), second);
+}
+
+/// A guest names files inside the show folder only, by where they really are: a link out of the
+/// folder is refused, as is a file that is not there, and a group whose cue names one.
+#[test]
+fn an_edit_names_a_file_only_where_it_really_is_in_the_show_folder() {
+    let mut r = rig(vec![audio(1, Path::new("old.wav"), 0), long(2)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let dir = r.env.show_dir();
+    std::fs::copy(wav(&dc(400, 0.5)), dir.join("in.wav")).unwrap();
+    let media = |r: &Rig, n| r.cue(n).kind.media().map(|m| m.as_str().to_owned());
+    assert_eq!(r.edit(&mut g, file(1, "in.wav")), Ok(()));
+    assert_eq!(media(&r, 1).as_deref(), Some("in.wav"));
+    assert_eq!(
+        r.edit(&mut g, file(1, "missing.wav")),
+        Err(ErrorCode::FileOutsideShow)
+    );
+    assert_eq!(
+        r.edit(&mut g, file(1, "../support/x.wav")),
+        Err(ErrorCode::FileOutsideShow)
+    );
+    #[cfg(unix)]
+    {
+        std::fs::write(r.env.root.path().join("secret.wav"), b"x").unwrap();
+        std::os::unix::fs::symlink("../secret.wav", dir.join("link.wav")).unwrap();
+        assert_eq!(
+            r.edit(&mut g, file(1, "link.wav")),
+            Err(ErrorCode::FileOutsideShow)
+        );
+        // Nor hidden in the cues of a group, given as what another cue is.
+        let value = CueKind::Group {
+            mode: GroupMode::Timeline,
+            children: vec![audio(9, Path::new("link.wav"), 0)],
+        };
+        assert_eq!(
+            r.edit(&mut g, set(2, CueProperty::Kind { value })),
+            Err(ErrorCode::FileOutsideShow)
+        );
+    }
+    assert_eq!(media(&r, 1).as_deref(), Some("in.wav"));
+}
+
+/// The check of a file that hangs holds up that guest's edits only: the show, the other guest
+/// and the guest's own stop go on, and the edit fails when the disk does not answer in time. An
+/// answer that comes when the guest may not edit any more changes nothing.
+#[test]
+fn a_disk_that_does_not_answer_holds_up_one_guests_edits_and_nothing_else() {
+    let gate = Arc::new(Mutex::new(()));
+    let (held, asked) = (gate.lock().unwrap(), Arc::new(Mutex::new(0)));
+    let check = {
+        let (gate, asked) = (Arc::clone(&gate), Arc::clone(&asked));
+        Arc::new(move |_: &Path, files: &[MediaRef]| {
+            *asked.lock().unwrap() += files.len();
+            drop(gate.lock().unwrap());
+            true
+        })
+    };
+    let cues = vec![audio(1, Path::new("old.wav"), 0), long(2), long(3)];
+    let mut r = rig_with(cues, |c| c.with_check(check), |_| {});
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, EDIT);
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(|id| edit(id, file(1, "new.wav")), now));
+    assert!(a.send(|id| edit(id, rename(1, "after")), now));
+    r.s.tick();
+    r.wait(100);
+    assert_eq!(r.edit(&mut b, rename(2, "b")), Ok(()));
+    start(&mut r.s, 2);
+    let stop = TransportAction::Stop {
+        cue: id(2),
+        fade_out: None,
+    };
+    let id_ = a.id();
+    let stop = ClientMessage::Transport {
+        id: id_,
+        action: stop,
+    };
+    a.line.send(stop, None).unwrap();
+    r.s.tick();
+    assert_eq!(a.results(), [Ok(())], "the stop alone is answered");
+    assert!(!r.sounds_on(2));
+    assert_eq!(r.cue(1).name, "cue 1", "in the order it was sent");
+    r.wait(10_000);
+    r.s.tick();
+    r.wait(100);
+    r.s.tick();
+    assert_eq!(a.results(), [Err(ErrorCode::Io), Ok(())]);
+    assert_eq!(r.cue(1).name, "after");
+
+    // Asked again; the right goes before the disk answers.
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(|id| edit(id, file(1, "new.wav")), now));
+    r.wait(100);
+    r.s.tick();
+    r.host(Request::SetGuestRights {
+        key: key(1),
+        rights: CONTROL,
+    });
+    drop(held);
+    let mut results = Vec::new();
+    for _ in 0..5000 {
+        r.s.wait_step();
+        r.s.tick();
+        results.extend(a.results());
+        if !results.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(results, [Err(ErrorCode::NeedsEdit)]);
+    assert_eq!(r.cue(1).kind.media().unwrap().as_str(), "old.wav");
+    assert_eq!(*asked.lock().unwrap(), 2);
+}
+
+/// What a guest may do is read when its message is acted on: a message already waiting when
+/// Show Mode comes on, or a right goes, is refused.
+#[test]
+fn rights_and_show_mode_count_when_a_message_is_acted_on() {
+    let mut r = rig(vec![long(1)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let now = Some(r.door.clock().now_ms());
+    let go = |id| ClientMessage::Transport {
+        id,
+        action: start_cue(1),
+    };
+    assert!(g.send(|id| edit(id, rename(1, "late")), now));
+    assert!(g.send(go, now));
+    r.host(Request::SetShowMode { on: true });
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::ShowModeViewOnly); 2]);
+    r.host(Request::SetShowMode { on: false });
+    r.s.tick();
+    assert!(g.send(go, now));
+    r.host(Request::SetGuestRights {
+        key: key(1),
+        rights: EDIT,
+    });
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::NeedsControl)]);
+    assert!(!r.active(1));
+    assert_eq!(r.cue(1).name, "cue 1");
+}
+
+/// A start the network, or a busy show computer, held up for over a second does nothing; nor does
+/// one whose age is not known. A stop does its work whenever it comes.
+#[test]
+fn a_late_start_is_refused_and_a_late_stop_is_not() {
+    let mut r = rig(vec![long(1)]);
+    let mut g = r.join(1, CONTROL);
+    let start_it = |id| ClientMessage::Transport {
+        id,
+        action: start_cue(1),
+    };
+    let sent = r.door.clock().now_ms();
+    // In time on arrival, too old when its turn comes.
+    r.wait(900);
+    assert!(g.send(start_it, Some(sent)));
+    r.wait(101);
+    r.s.tick();
+    assert!(g.send(start_it, None));
+    let future = r.door.clock().now_ms() + 1;
+    assert!(g.send(start_it, Some(future)));
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::TooLate); 3]);
+    assert!(!r.active(1));
+    let sent = r.door.clock().now_ms();
+    r.wait(1000);
+    assert!(g.send(start_it, Some(sent)));
+    r.s.tick();
+    assert_eq!(g.results(), [Ok(())]);
+    assert!(r.active(1));
+    let panic = |id| ClientMessage::Transport {
+        id,
+        action: TransportAction::Panic,
+    };
+    r.wait(60_000);
+    assert!(g.send(panic, Some(sent)));
+    r.s.tick();
+    assert_eq!(g.results(), [Ok(())]);
+    assert!(!r.sounds_on(1));
+}
+
+/// A cue a guest plays by holding its trigger stops when the guest lets go, late and in Show
+/// Mode too, and when the guest is gone. A cue the show computer started plays on.
+#[test]
+fn a_held_cue_never_sounds_on_after_its_guest_let_go_or_left() {
+    let mut r = rig(vec![hold(1), hold(2), long(3)]);
+    let mut g = r.join(1, CONTROL);
+    let mut other = r.join(2, CollabRights::ALL);
+    assert_eq!(r.transport(&mut g, start_cue(1)), Ok(()));
+    start(&mut r.s, 2);
+    r.host(Request::SetShowMode { on: true });
+    r.wait(5000);
+    // Not theirs to let go of.
+    assert_eq!(
+        r.transport(&mut other, released(1)),
+        Err(ErrorCode::ShowModeViewOnly)
+    );
+    assert_eq!(
+        r.transport(&mut g, released(2)),
+        Err(ErrorCode::ShowModeViewOnly)
+    );
+    assert!(r.active(1) && r.active(2));
+    assert!(g.send(
+        |id| ClientMessage::Transport {
+            id,
+            action: released(1)
+        },
+        Some(0)
+    ));
+    r.s.tick();
+    assert_eq!(g.results(), [Ok(())]);
+    assert!(!r.sounds_on(1));
+    r.host(Request::SetShowMode { on: false });
+
+    // A press on a paused cue only lets it go on: it stays the show computer's.
+    r.s.transport(TransportAction::Pause { cue: id(2) });
+    assert_eq!(r.transport(&mut g, start_cue(1)), Ok(()));
+    assert_eq!(r.transport(&mut g, start_cue(2)), Ok(()));
+    assert_eq!(r.transport(&mut g, start_cue(3)), Ok(()));
+    drop(g);
+    r.s.tick();
+    assert!(!r.sounds_on(1));
+    assert!(r.sounds_on(2) && r.sounds_on(3));
+}
+
+/// Undo takes back the person's own last edit: a guest never undoes a setting of the show
+/// computer's, nor it an edit of a guest's, and each is told of its own steps only.
+#[test]
+fn each_person_undoes_their_own_edits() {
+    let mut r = rig(memos(2));
+    let mut g = r.join(1, EDIT);
+    r.host_edit(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::PanicDuration { value: 7.0 },
+    });
+    let told = g.document(&mut r.s).expect("told of the edit");
+    assert!(!told.can_undo && told.undo_name.is_none());
+    assert_eq!(r.undo(&mut g), Ok(()));
+    let panic_duration = |r: &Rig| r.s.control().workspace().settings.panic_duration;
+    assert_eq!(panic_duration(&r), 7.0);
+    // The same gesture key from both is two gestures.
+    let named = |id, n, name: &str| ClientMessage::Command {
+        id,
+        command: Box::new(rename(n, name)),
+        coalesce: Some("drag".into()),
+    };
+    let host_id = r.s.request_id();
+    r.s.send(named(host_id, 1, "host"));
+    let id_ = g.id();
+    assert_eq!(r.answer(&mut g, named(id_, 2, "guest")), Ok(()));
+    assert!(g.document(&mut r.s).expect("told").can_undo);
+    r.host_undo();
+    assert_eq!(
+        (r.cue(1).name.as_str(), r.cue(2).name.as_str()),
+        ("cue 1", "guest")
+    );
+    assert_eq!(panic_duration(&r), 7.0);
+    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(r.cue(2).name, "cue 2");
+    assert!(!g.document(&mut r.s).expect("told").can_undo);
+    r.host_undo();
+    assert_eq!(panic_duration(&r), 0.1);
+}
+
+/// A guest is never told where the show is on the disk, nor what other shows are doing: not by a
+/// broadcast, an answer, or a failure's text.
+#[test]
+fn everything_a_guest_is_sent_is_filtered() {
+    let mut r = rig(vec![audio(1, Path::new("/private/a.wav"), 0)]);
+    let mut g = r.join(1, EDIT);
+    let second = r.s.open_doc(DocSource::New).unwrap();
+    r.s.take_outbound();
+    r.host_edit(rename(1, "x"));
+    let id = r.s.request_id();
+    r.s.send_doc(
+        second,
+        edit(id, Command::RenameWorkspace { name: "y".into() }),
+    );
+    r.wait(5000);
+    assert!(g.send(
+        |id| ClientMessage::Request {
+            id,
+            request: Request::Snapshot
+        },
+        None
+    ));
+    assert!(g.send(
+        |id| ClientMessage::Request {
+            id,
+            request: Request::Save
+        },
+        None
+    ));
+    r.s.tick();
+    r.wait(100);
+    r.s.settle_docs();
+    let answers = g.outputs();
+    let sent: Vec<ServerMessage> = (r.s.take_outbound_tagged().iter())
+        .filter_map(|out| g.feed.broadcast(out))
+        .chain(answers.into_iter().filter_map(|o| match o {
+            GuestOutput::Message(m) => Some(*m),
+            GuestOutput::Notice(_) => None,
+        }))
+        .collect();
+    let mut kinds = std::collections::HashSet::new();
+    let folder = r.env.root.path().to_str().unwrap().to_owned();
+    for message in &sent {
+        let text = serde_json::to_string(message).unwrap();
+        for secret in [folder.as_str(), "/private"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert!(!matches!(
+            message,
+            ServerMessage::Log { .. }
+                | ServerMessage::Workspaces { .. }
+                | ServerMessage::Collaboration { .. }
+        ));
+        kinds.insert(std::mem::discriminant(message));
+    }
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, ServerMessage::Snapshot { .. }))
+    );
+    assert!(
+        sent.iter()
+            .any(|m| matches!(m, ServerMessage::ModelChanged { .. }))
+    );
+    assert!(kinds.len() >= 4, "document and results too");
+}
+
+/// One guest that sends without end is refused what is over its share, and never the stop; the
+/// show computer's GO is carried out in the wake it comes, and a wake does one piece of work.
+#[test]
+fn a_guest_that_floods_the_show_delays_neither_a_go_nor_anyones_stop() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let mut quiet = r.join(2, EDIT);
+    r.wait(100);
+    r.s.tick();
+    let now = Some(r.door.clock().now_ms());
+    let taken = (0..100)
+        .filter(|n| g.send(|id| edit(id, rename(3, &n.to_string())), now))
+        .count();
+    assert_eq!(taken, 8);
+    let taken = (0..100)
+        .filter(|_| {
+            g.send(
+                |id| ClientMessage::Transport {
+                    id,
+                    action: start_cue(2),
+                },
+                now,
+            )
+        })
+        .count();
+    assert_eq!(taken, 8);
+    let panic = TransportAction::PanicCue { cue: id(2) };
+    assert!(g.send(|id| ClientMessage::Transport { id, action: panic }, now));
+    assert!(quiet.send(|id| edit(id, rename(1, "quiet")), now));
+    let revision = r.s.control().revision();
+    go(&mut r.s);
+    assert!(r.active(1), "before anything of the guests'");
+    r.s.tick();
+    assert_eq!(r.s.control().revision(), revision + 1);
+    r.wait(20);
+    r.s.tick();
+    r.s.tick();
+    assert_eq!(r.cue(1).name, "quiet", "the guests take turns");
+    assert!(!r.sounds_on(2), "the panic came after the starts before it");
+    // Nothing more is taken until answers are read.
+    assert!(!g.send(
+        |id| ClientMessage::Request {
+            id,
+            request: Request::Save
+        },
+        now
+    ));
+    assert!(!g.results().is_empty());
+    assert!(g.send(
+        |id| ClientMessage::Request {
+            id,
+            request: Request::Save
+        },
+        now
+    ));
+    // Too much in one edit.
+    let ids = (0..501).map(id).collect();
+    let property = CueProperty::Flagged { value: true };
+    let huge = Command::BatchSet { ids, property };
+    assert_eq!(r.edit(&mut quiet, huge), Err(ErrorCode::BadRequest));
+}
+
+/// The whole show is copied for one person at most every five seconds, however often it joins,
+/// and meanwhile the others and the show go on.
+#[test]
+fn a_person_gets_a_snapshot_every_five_seconds_also_by_joining_again() {
+    let mut r = rig(memos(1));
+    let ask = |id| ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    let mut g = r.join(1, EDIT);
+    assert!(g.send(ask, None) && g.send(ask, None));
+    r.s.tick();
+    assert_eq!(g.results(), [Ok(())]);
+    for _ in 0..3 {
+        g = r.join(1, EDIT);
+        assert!(g.send(ask, None));
+        r.wait(1000);
+        r.s.tick();
+        assert_eq!(g.results(), []);
+    }
+    let mut other = r.join(2, EDIT);
+    assert_eq!(r.edit(&mut other, rename(1, "x")), Ok(()));
+    r.wait(2000);
+    r.s.tick();
+    assert_eq!(g.results(), [Ok(())]);
+}
+
+/// A costly piece of a guest's work is followed by a rest four times as long, for all of them.
+#[test]
+fn guests_work_takes_a_fifth_of_the_loops_time_at_most() {
+    let mut r = rig(memos(1));
+    let mut g = r.join(1, EDIT);
+    r.wait(1000);
+    for name in ["a", "b"] {
+        assert!(g.send(|id| edit(id, rename(1, name)), None));
+    }
+    // The clock is read as the work begins and as it ends: it takes 25 ms.
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(25, Ordering::Release);
+    r.s.tick();
+    step.store(0, Ordering::Release);
+    assert_eq!(r.cue(1).name, "a");
+    r.wait(99);
+    r.s.tick();
+    assert_eq!(r.cue(1).name, "a");
+    r.wait(1);
+    r.s.tick();
+    assert_eq!(r.cue(1).name, "b");
+}
+
+/// Guests' waveforms are read two at a time over all of them, and one nobody waits for any more
+/// is called off.
+#[test]
+fn guests_cannot_fill_the_waveform_reader() {
+    let paths: Vec<PathBuf> = (0..4).map(|_| wav(&dc(4000, 0.5))).collect();
+    let cues = (1u128..).zip(&paths).map(|(n, p)| audio(n, p, 0)).collect();
+    let mut r = rig_with(cues, |c| c, |c| c.waveform = gated_waveform);
+    let mut a = r.join(1, EDIT);
+    let mut b = r.join(2, EDIT);
+    gate(&paths[0]);
+    let ask = |n: u128| {
+        move |id_| ClientMessage::Request {
+            id: id_,
+            request: Request::Waveform {
+                cue: id(n),
+                start: 0.0,
+                end: 1.0,
+                buckets: 100,
+            },
+        }
+    };
+    assert!(a.send(ask(1), None) && a.send(ask(2), None));
+    assert!(!a.send(ask(3), None), "two of one guest's in flight");
+    assert!(b.send(ask(3), None));
+    for _ in 0..5 {
+        r.wait(100);
+        r.s.tick();
+    }
+    assert_eq!(r.s.control().waveforms_pending(), 2);
+    drop(a);
+    r.wait(100);
+    r.s.tick();
+    release(&paths[0]);
+    r.s.settle_media();
+    r.wait(100);
+    r.s.tick();
+    r.s.settle_media();
+    assert_eq!(b.results(), [Ok(())]);
+    assert_eq!(r.s.control().waveforms_pending(), 0);
+}
+
+/// A guest that vanishes with everything under way leaves nothing: what was not done is not done,
+/// its undo steps are gone, and its place is free.
+#[test]
+fn a_guest_that_vanishes_leaves_nothing_half_done() {
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let check = {
+        let gate = Arc::clone(&gate);
+        Arc::new(move |_: &Path, _: &[MediaRef]| {
+            drop(gate.lock().unwrap());
+            true
+        })
+    };
+    let cues = vec![audio(1, Path::new("old.wav"), 0), hold(2)];
+    let mut r = rig_with(cues, |c| c.with_check(check), |_| {});
+    let mut g = r.join(1, CollabRights::ALL);
+    assert_eq!(r.edit(&mut g, rename(2, "mine")), Ok(()));
+    let now = Some(r.door.clock().now_ms());
+    assert!(g.send(|id| edit(id, file(1, "new.wav")), now));
+    assert!(g.send(|id| edit(id, rename(1, "never")), now));
+    r.wait(100);
+    r.s.tick();
+    let press = |id| ClientMessage::Transport {
+        id,
+        action: start_cue(2),
+    };
+    assert!(g.send(press, Some(r.door.clock().now_ms())));
+    drop(g);
+    r.s.tick();
+    drop(held);
+    r.wait(20_000);
+    for _ in 0..20 {
+        r.s.wait_step();
+        r.s.tick();
+    }
+    assert!(!r.sounds_on(2), "started, and let go as it left");
+    assert_eq!(r.cue(1).kind.media().unwrap().as_str(), "old.wav");
+    assert_eq!(r.cue(1).name, "cue 1");
+    let mut back = r.join(1, EDIT);
+    assert_eq!(r.undo(&mut back), Ok(()));
+    assert_eq!(r.cue(2).name, "mine", "not a step of the new visit");
+    // Alone again, the show computer can undo what it adds.
+    drop(back);
+    r.s.tick();
+    let at = Position {
+        list: list_id(),
+        parent: None,
+        index: 0,
+    };
+    let add = |n| Command::AddCue {
+        at: at.clone(),
+        cue: cue(n, CueKind::Memo),
+        auto_number: false,
+    };
+    r.host_edit(add(8));
+    r.host_undo();
+    let find = |r: &Rig, n| r.s.control().workspace().find_cue(id(n)).is_some();
+    assert!(!find(&r, 8));
+    let _g = r.join(1, EDIT);
+    r.host_edit(add(9));
+    r.host_undo();
+    assert!(find(&r, 9), "while another person can edit it stays");
+}
+
+/// Whoever may not be there any more is told why and is gone at once, with what it had waiting.
+#[test]
+fn a_guest_is_let_go_when_its_access_or_the_show_ends() {
+    let mut r = rig(memos(1));
+    let end = |r: &mut Rig, request, why| {
+        let mut g = r.join(1, EDIT);
+        g.notices();
+        let now = Some(r.door.clock().now_ms());
+        assert!(g.send(|id| edit(id, rename(1, "waiting")), now));
+        r.host(request);
+        r.wait(100);
+        r.s.tick();
+        assert_eq!(
+            g.outputs(),
+            [GuestOutput::Notice(GuestNotice::Ended(why))],
+            "{why:?}"
+        );
+        assert!(!g.send(|id| edit(id, rename(1, "after")), now));
+        assert_eq!(r.cue(1).name, "cue 1");
+    };
+    end(
+        &mut r,
+        Request::SetSharing { on: false },
+        RemoteEnd::AccessEnded,
+    );
+    r.host(Request::SetSharing { on: true });
+    let nothing = Request::SetGuestRights {
+        key: key(1),
+        rights: CollabRights::NONE,
+    };
+    end(&mut r, nothing, RemoteEnd::AccessEnded);
+    assert_eq!(refusal(r.ask(1, true)), ErrorCode::NoAccess);
+    r.host(Request::ForgetGuest { key: key(1) });
+    end(
+        &mut r,
+        Request::ForgetGuest { key: key(1) },
+        RemoteEnd::Forgotten,
+    );
+    let mut g = r.join(1, EDIT);
+    g.notices();
+    r.s.control_mut().close_doc(DocId(0), true).unwrap();
+    r.s.tick();
+    assert_eq!(g.notices(), [GuestNotice::Ended(RemoteEnd::ShowClosed)]);
+}
+
+/// A show shared before its first save is shared at the file it gets, and goes on being shared
+/// where a Save As takes it: there, and not at the file it left. Guests stay joined.
+#[test]
+fn sharing_moves_with_the_first_save_and_a_save_as() {
+    let mut r = rig_with(memos(1), |c| c, |c| c.show_path = None);
+    let mut g = r.join(1, EDIT);
+    g.notices();
+    let (a, b) = (r.env.show_path(), r.env.show_dir().join("b/B.openlab"));
+    std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+    let save_as = |r: &mut Rig, path: &Path| {
+        r.host(Request::SaveAs {
+            path: path.to_str().unwrap().to_owned(),
+        });
+    };
+    let shared_at = |r: &Rig, path: &Path| {
+        let style = openlab_core::PathStyle::host();
+        let hash =
+            openlab_core::path_hash(&openlab_core::to_portable(path.to_str().unwrap(), style));
+        let ws: &Workspace = r.s.control().workspace();
+        r.s.control().machine().is_shared(ws.id, Some(&hash))
+    };
+    save_as(&mut r, &a);
+    assert!(shared_at(&r, &a));
+    save_as(&mut r, &b);
+    assert!(shared_at(&r, &b) && !shared_at(&r, &a));
+    assert_eq!(r.edit(&mut g, rename(1, "still here")), Ok(()));
+    // Opened again it is shared, and a copy of it elsewhere is not.
+    r.host(Request::Save);
+    r.s.control_mut().close_doc(DocId(0), true).unwrap();
+    std::fs::copy(&b, &a).unwrap();
+    let sharing = |r: &mut Rig, path: &Path| {
+        let source = DocSource::Open {
+            path: path.to_path_buf(),
+            recovery: Default::default(),
+        };
+        let doc = r.s.open_doc(source).unwrap();
+        let state = r.host(Request::Collaboration);
+        r.s.control_mut().close_doc(doc, true).unwrap();
+        matches!(state, Some(ResultData::Collaboration(s)) if s.sharing)
+    };
+    assert!(sharing(&mut r, &b));
+    assert!(!sharing(&mut r, &a));
+}
+
+/// Places are limited, and the same computer again takes its old place over.
+#[test]
+fn a_computer_joining_again_replaces_its_dead_link() {
+    let mut r = rig(memos(1));
+    let mut guests: Vec<Guest> = (0..MAX_GUESTS)
+        .map(|n| r.join(u8::try_from(n).unwrap(), EDIT))
+        .collect();
+    assert_eq!(refusal(r.ask(99, true)), ErrorCode::CommandRefused);
+    let again = r.join(0, EDIT);
+    guests.push(again);
+    assert!(!guests[0].send(|id| edit(id, rename(1, "old link")), None));
+    let mut last = guests.pop().unwrap();
+    assert_eq!(r.edit(&mut last, rename(1, "new link")), Ok(()));
+}

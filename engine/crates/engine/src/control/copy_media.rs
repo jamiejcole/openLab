@@ -773,8 +773,11 @@ impl DocCx<'_> {
         let now = self.now();
         let command = retarget_command(self.doc.model.ws(), &retargets);
         let footprint = command.footprint();
+        let shared = self.eng.shared_with_editors(self.doc.id, None);
         let mut edit = self.doc.model.edit();
         let result = self.doc.history.execute_within(
+            None,
+            shared,
             &mut edit,
             command,
             Some(applying.key.as_str()),

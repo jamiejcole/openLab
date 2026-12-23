@@ -5,11 +5,11 @@
 
 use std::path::PathBuf;
 
-use openlab_core::Command;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome, PatchMappingEntry,
     Request, ResultData, ServerMessage, TransportAction, WireResolution,
 };
+use openlab_core::{Command, Editor};
 
 use super::docs::DocSource;
 
@@ -35,6 +35,9 @@ fn osc_result(
 use super::inbox::reply;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
+
+/// The answer to a collaboration request this engine has nothing behind.
+const NO_SHARING: &str = "this engine cannot share a show with other computers yet";
 
 impl Control {
     /// Handles one inbox message. A connection's message goes to the doc it is bound to, or is
@@ -133,6 +136,7 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
+            Inbox::Guest(mail) => self.eng.guests.mail(mail),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue
@@ -337,14 +341,14 @@ impl Control {
                     ..
                 } if self.cx_of(doc).is_some() => {
                     let flow = match self.cx_of(doc) {
-                        Some(mut cx) => cx.client(message, to),
+                        Some(mut cx) => cx.client(None, message, to),
                         None => no_doc(message, to),
                     };
                     self.push_doc_video_outputs(doc);
                     flow
                 }
                 message => match self.cx_of(doc) {
-                    Some(mut cx) => cx.client(message, to),
+                    Some(mut cx) => cx.client(None, message, to),
                     None => no_doc(message, to),
                 },
             },
@@ -558,19 +562,23 @@ impl Control {
                         },
                     );
                 }
-                // Shows are not shared by this engine yet (#949): nothing listens or joins.
-                Request::Collaboration
+                // The shipping engine takes no guests yet, and joins no show (#949).
+                request @ (Request::Collaboration
                 | Request::SetSharing { .. }
                 | Request::SetGuestRights { .. }
-                | Request::ForgetGuest { .. }
-                | Request::JoinShow { .. }
-                | Request::ListHosts
-                | Request::ForgetHost { .. } => fail(
-                    to,
-                    id,
-                    ErrorCode::Unsupported,
-                    "this engine cannot share a show with other computers yet",
-                ),
+                | Request::ForgetGuest { .. }) => {
+                    let doc = match from {
+                        Addr::Doc(doc) => doc,
+                        Addr::App => None,
+                    };
+                    if let Some(flow) = self.collaboration_request(doc, id, &request, to) {
+                        return Ok(flow);
+                    }
+                    fail(to, id, ErrorCode::Unsupported, NO_SHARING);
+                }
+                Request::JoinShow { .. } | Request::ListHosts | Request::ForgetHost { .. } => {
+                    fail(to, id, ErrorCode::Unsupported, NO_SHARING)
+                }
                 #[cfg(feature = "test-support")]
                 Request::Advance { frames } => return Ok(self.advance(id, frames, to)),
                 #[cfg(feature = "test-support")]
@@ -723,17 +731,11 @@ enum Addr {
 /// The answer to a workspace message with no doc to act on (none open, the one it names is
 /// closed, or an app connection sent it): `no_workspace`; a shutdown still shuts down.
 fn no_doc(message: ClientMessage, to: &ReplyTx) -> Flow {
-    let id = match message {
-        ClientMessage::Goodbye { shutdown: true } => return Flow::Shutdown,
-        ClientMessage::Hello { .. } | ClientMessage::Goodbye { .. } => return Flow::Continue,
-        ClientMessage::Transport { id, .. }
-        | ClientMessage::Command { id, .. }
-        | ClientMessage::Undo { id }
-        | ClientMessage::Redo { id }
-        | ClientMessage::Request { id, .. }
-        | ClientMessage::Close { id, .. }
-        | ClientMessage::Panic { id }
-        | ClientMessage::Hotkey { id, .. } => id,
+    if let ClientMessage::Goodbye { shutdown: true } = message {
+        return Flow::Shutdown;
+    }
+    let Some(id) = message.request_id() else {
+        return Flow::Continue;
     };
     fail(to, id, ErrorCode::NoWorkspace, "no workspace is open");
     Flow::Continue
@@ -753,7 +755,9 @@ impl DocCx<'_> {
             .send(Some(self.doc.id), ServerMessage::OscCaptured { address });
     }
 
-    fn client(&mut self, message: ClientMessage, to: &ReplyTx) -> Flow {
+    /// A message for this doc from `who`: a client of this computer's, or a guest whose message
+    /// was admitted (`guests`).
+    pub(super) fn client(&mut self, who: Editor, message: ClientMessage, to: &ReplyTx) -> Flow {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
@@ -802,8 +806,11 @@ impl DocCx<'_> {
                 }
                 let footprint = command.footprint();
                 let sets_media = openlab_core::media_set_by(self.doc.model.ws(), &command);
+                let shared = self.eng.shared_with_editors(self.doc.id, who);
                 let mut edit = self.doc.model.edit();
                 let result = self.doc.history.execute_within(
+                    who,
+                    shared,
                     &mut edit,
                     command,
                     coalesce.as_deref(),
@@ -817,7 +824,10 @@ impl DocCx<'_> {
                         // `model_changed`, not dirty.
                         if changed {
                             self.edited(now, &footprint);
-                            self.copy_on_add(sets_media);
+                            // A guest's files are in the show folder already.
+                            if who.is_none() {
+                                self.copy_on_add(sets_media);
+                            }
                         }
                         reply(to, ok(id, Some(self.doc.revision)));
                     }
@@ -830,11 +840,7 @@ impl DocCx<'_> {
             ClientMessage::Undo { id } | ClientMessage::Redo { id } => {
                 let undo = matches!(message, ClientMessage::Undo { .. });
                 // The step about to be applied says what it changes.
-                let step = if undo {
-                    self.doc.history.peek_undo()
-                } else {
-                    self.doc.history.peek_redo()
-                };
+                let step = self.doc.history.peek(who, undo);
                 // A step that removes a stage in use is refused as the command would be; it
                 // stays on the stack for once the cue is done.
                 if let Some(e) = step.and_then(|c| self.stage_removal_refused(c)) {
@@ -845,11 +851,16 @@ impl DocCx<'_> {
                 // A step that removes an active cue (an undo of its add, a redo of its delete)
                 // is performed, as QLab 5 does; the engine stops the cue as it stops a deleted
                 // one when it follows the edit.
+                let steps = |doc: &super::Doc| {
+                    let history = doc.history.of(who);
+                    (history.undo_len(), history.redo_len())
+                };
+                let before = steps(self.doc);
                 let mut edit = self.doc.model.edit();
-                let result = self
-                    .doc
-                    .history
-                    .step_within(&mut edit, undo, &mut self.doc.weight);
+                let result =
+                    self.doc
+                        .history
+                        .step_within(who, &mut edit, undo, &mut self.doc.weight);
                 edit.ended(&footprint, &result);
                 match result {
                     Ok(true) => {
@@ -859,6 +870,10 @@ impl DocCx<'_> {
                     Ok(false) => reply(to, ok(id, None)),
                     Err(e) => {
                         self.partly_changed(now, &e);
+                        // The step went with the refusal: undo may not be possible any more.
+                        if steps(self.doc) != before {
+                            self.document();
+                        }
                         reply(to, refused(id, &e));
                     }
                 }

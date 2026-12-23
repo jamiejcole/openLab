@@ -24,6 +24,7 @@ impl Control {
         self.eng.last_tick_stalled = rendered == self.eng.last_tick_rendered;
         self.eng.last_tick_rendered = rendered;
         self.poll_device();
+        self.guests_tick();
         self.inputs_tick();
         // MIDI left over from a busy turn (or with its wake still on the way).
         if self.midi_waiting() {

@@ -29,6 +29,7 @@ mod edits;
 mod execute;
 mod faults;
 mod fonts;
+pub mod guests;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -83,8 +84,8 @@ use openlab_core::protocol::{
     WireProblem, WireWarning,
 };
 use openlab_core::{
-    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError, History,
-    Input, MachineSettings, MediaStatus, SampleTime, Workspace,
+    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError,
+    Histories, Input, MachineSettings, MediaStatus, SampleTime, Workspace,
 };
 
 pub use copy_media::{COPY_PROGRESS_EVERY, CopyConfig};
@@ -321,6 +322,9 @@ pub struct ControlConfig {
     pub midi: midi::MidiConfig,
     /// Which audio inputs Mic cues read: none unless set.
     pub inputs: inputs::InputConfig,
+    /// Other computers may join shows open here (NET-06). `None`: no show can be shared, and the
+    /// collaboration requests answer `unsupported`.
+    pub guests: Option<guests::GuestConfig>,
 }
 
 impl ControlConfig {
@@ -378,6 +382,7 @@ impl ControlConfig {
             virtual_device: None,
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
+            guests: None,
         }
     }
 }
@@ -565,6 +570,8 @@ struct Engine {
     closed_unsent: Vec<DocId>,
     /// What was last said on `config.awake` (SM-07).
     awake: bool,
+    /// The people at other computers, joined to the shows shared here.
+    guests: guests::Guests,
 }
 
 /// One doc as the `workspaces` list showed it, to tell when the list changes without
@@ -605,7 +612,8 @@ struct Doc {
     id: DocId,
     /// The workspace and its cue engine: an edit of the workspace always reaches the engine.
     model: DocModel,
-    history: History,
+    /// Each person's undo steps: the show computer's, and every guest's.
+    history: Histories,
     /// An upper bound on how much of a snapshot frame the workspace takes: an edit that would
     /// take it past what one frame carries is refused (`History::execute_within`).
     weight: openlab_core::Weight,
@@ -664,6 +672,9 @@ struct Doc {
     /// saved or autosaved copy (`saved_workspace`); changing it does not mark the doc unsaved.
     /// Holds off sleep (SM-07).
     show_mode: bool,
+    /// Other computers may join it (NET-06): kept in this machine's settings for its file, and
+    /// moved with it by a save elsewhere.
+    sharing: bool,
     /// Output routes whose alignment guides show (`set_route_guides`): a view aid, never saved
     /// and no undo step, so a reopened workspace shows none. A route that goes takes its
     /// guides with it (`DocCx::edited`), and the doc's closing takes them all.
@@ -864,6 +875,7 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
+        let guests = guests::Guests::new(config.guests.clone());
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -930,6 +942,7 @@ impl Control {
             list_unsent: false,
             closed_unsent: Vec::new(),
             awake: false,
+            guests,
         };
         if let Some(e) = writer_error {
             eng.record(
@@ -1390,10 +1403,12 @@ impl Doc {
             Arc::clone(&eng.net_disabled),
             eng.lookups.clone(),
         );
+        let sharing = eng.is_shared(model.ws().id, show_path.as_deref());
         Self {
             id,
             model,
-            history: History::new(),
+            history: Histories::default(),
+            sharing,
             weight,
             media,
             net,
@@ -1449,16 +1464,18 @@ impl Doc {
     }
 
     fn document_state(&self) -> DocumentState {
+        // The show computer's own; a guest is sent its own (`guests`).
+        let history = self.history.of(None);
         DocumentState {
             path: self
                 .show_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             dirty: self.revision != self.saved_revision,
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
-            undo_name: self.history.undo_name(),
-            redo_name: self.history.redo_name(),
+            can_undo: history.can_undo(),
+            can_redo: history.can_redo(),
+            undo_name: history.undo_name(),
+            redo_name: history.redo_name(),
             show_mode: self.show_mode,
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
@@ -1571,6 +1588,7 @@ impl DocCx<'_> {
     }
 
     fn document(&mut self) {
+        self.tell_undo_states();
         let document = self.doc.document_state();
         self.doc.resend_document = !self
             .eng

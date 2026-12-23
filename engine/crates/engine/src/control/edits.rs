@@ -309,7 +309,7 @@ mod tests {
         let c = s.control_mut();
         assert_eq!(c.revision(), revision + 1);
         assert!(c.docs[0].revision != c.docs[0].saved_revision);
-        assert!(!c.docs[0].history.can_undo() && !c.docs[0].history.can_redo());
+        assert!(!c.docs[0].history.of(None).can_undo() && !c.docs[0].history.of(None).can_redo());
         assert_eq!(c.engine().unsignalled_model_changes(), 0);
         assert_ne!(c.engine().state(cue), CueState::PreWaiting);
         let (entries, ..) = c.eng.log_tail(None);
@@ -411,7 +411,7 @@ mod tests {
         let c = s.control_mut();
         assert_eq!(c.revision(), before + 1);
         assert!(c.docs[0].revision != c.docs[0].saved_revision);
-        assert!(!c.docs[0].history.can_undo() && !c.docs[0].history.can_redo());
+        assert!(!c.docs[0].history.of(None).can_undo() && !c.docs[0].history.of(None).can_redo());
         assert_eq!(c.engine().unsignalled_model_changes(), 0);
         let (entries, ..) = c.eng.log_tail(None);
         assert!(

@@ -14,6 +14,7 @@ mod default_mapping;
 mod devices;
 mod docs;
 mod feedback;
+mod guests;
 mod live_levels;
 mod media;
 mod media_durations;
