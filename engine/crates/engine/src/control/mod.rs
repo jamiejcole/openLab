@@ -160,9 +160,13 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// keeps a picture from showing. An output slower still (a network speaker) has its picture
 /// ahead of its sound by the rest.
 pub const MAX_HEARD_LAG_S: f64 = 1.0;
-/// Feedback rounds one input may cause before the loop stops following them (a safety net; the
-/// cue engine bounds its own chains).
+/// Feedback rounds one input may cause in a wake; the rest is carried to the next, so that a GO
+/// of thousands of cues whose starts all fail is told of every one.
 const FEEDBACK_LIMIT: usize = 4096;
+/// Wakes in a row that may carry feedback on before it is taken for a loop and dropped (a
+/// safety net; the cue engine bounds its own chains): with [`FEEDBACK_LIMIT`], some 260,000
+/// rounds.
+const MAX_CARRIES: u32 = 64;
 /// Workspaces open at once (REQUIREMENTS §21); one more is `command_refused`.
 pub const MAX_DOCS: usize = 8;
 // Every open show's show file and recovery file may be stuck on a hung volume with a writer
@@ -229,6 +233,8 @@ pub struct ControlConfig {
     pub preload_budget: u64,
     pub prime_cues: usize,
     pub max_primes: usize,
+    /// Feedback rounds of a wake ([`FEEDBACK_LIMIT`]).
+    pub feedback_limit: usize,
     /// Where backups, autosaves and the settings file live. `None`: nothing can be saved
     /// (saves answer `io`), autosave and recovery are off.
     pub app_dirs: Option<AppDirs>,
@@ -349,6 +355,7 @@ impl ControlConfig {
             fail_relink_spawn: false,
             shutdown_wait: SHUTDOWN_WAIT,
             prime_cues: PRIME_CUES,
+            feedback_limit: FEEDBACK_LIMIT,
             max_primes: MAX_PRIMES,
             probe: openlab_audio::probe,
             probe_timeout: PROBE_TIMEOUT,
@@ -631,6 +638,9 @@ struct Doc {
     runtime_seq: u64,
     /// Feedback dated on a sample the loop has not passed yet.
     deferred: Vec<(SampleTime, Input)>,
+    /// Feedback was carried on since the last wake, and how many wakes in a row did so.
+    carried: bool,
+    carries: u32,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -708,7 +718,6 @@ struct Seen {
     disabled_units: std::collections::BTreeMap<OutputKey, openlab_audio::DisabledUnits>,
     alloc_violations: u64,
     outbound_dropped: u64,
-    feedback_overflow: u64,
 }
 
 impl Control {
@@ -1409,6 +1418,8 @@ impl Doc {
             saved_revision: 0,
             runtime_seq: 0,
             deferred: Vec::new(),
+            carried: false,
+            carries: 0,
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,

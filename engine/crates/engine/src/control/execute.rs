@@ -13,7 +13,7 @@ use openlab_core::{
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
-use super::{DocCx, FEEDBACK_LIMIT, ProbeAnswer};
+use super::{DocCx, MAX_CARRIES, ProbeAnswer};
 
 /// A runtime notice from the binary.
 fn notice_change(
@@ -128,13 +128,24 @@ impl DocCx<'_> {
         self.doc.voices.follow_rates(&runs, &env, fx);
     }
 
+    /// The reports whose sample has passed, in order, at most a wake's worth.
     pub(super) fn deliver_deferred(&mut self, now: SampleTime) {
+        self.doc.carries = if std::mem::take(&mut self.doc.carried) {
+            self.doc.carries.saturating_add(1)
+        } else {
+            0
+        };
         if self.doc.deferred.is_empty() {
             return;
         }
+        let mut room = self.eng.config.feedback_limit;
         let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doc.deferred)
             .into_iter()
-            .partition(|(at, _)| *at < now);
+            .partition(|(at, _)| {
+                let take = *at < now && room > 0;
+                room -= usize::from(take);
+                take
+            });
         self.doc.deferred = wait;
         for (_, input) in due {
             self.feed(input, now);
@@ -145,16 +156,15 @@ impl DocCx<'_> {
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
         let mut queue = VecDeque::from([input]);
         let mut rounds = 0;
-        while let Some(input) = queue.pop_front() {
-            rounds += 1;
-            if rounds > FEEDBACK_LIMIT {
-                self.eng.seen.feedback_overflow += 1;
-                self.log(
-                    LogLevel::Error,
-                    format!("feedback loop cut after {FEEDBACK_LIMIT} rounds"),
-                );
+        while !queue.is_empty() {
+            if rounds >= self.eng.config.feedback_limit {
+                self.carry(queue);
                 break;
             }
+            rounds += 1;
+            let Some(input) = queue.pop_front() else {
+                break;
+            };
             let actions = self.doc.model.handle(input, now);
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
@@ -173,6 +183,25 @@ impl DocCx<'_> {
             }
             queue.extend(self.execute(&actions, now));
         }
+    }
+
+    /// Feedback past what one wake follows: due at the next (dated 0, so [`Self::wait_hint`]
+    /// asks for that at once), ahead of the reports that wait for their sample.
+    ///
+    /// [`Self::wait_hint`]: super::Control::wait_hint
+    fn carry(&mut self, rest: VecDeque<Input>) {
+        if self.doc.carries >= MAX_CARRIES {
+            self.log(
+                LogLevel::Error,
+                format!("feedback loop cut after {MAX_CARRIES} wakes in a row carried it on"),
+            );
+            return;
+        }
+        self.doc.carried = true;
+        let after = self.doc.deferred.partition_point(|(at, _)| *at == 0);
+        self.doc
+            .deferred
+            .splice(after..after, rest.into_iter().map(|input| (0, input)));
     }
 
     /// Carries out one `handle` call's actions: runtime changes to the clients, `SetArmed` to the

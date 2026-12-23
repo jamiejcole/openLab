@@ -553,3 +553,41 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
     assert_eq!(s.control().engine().state(id(2)), CueState::Broken);
 }
+
+/// A GO of a group with more cues than one wake's feedback rounds, none of which gets a stream:
+/// every start's failure still reaches the cue engine, so the group ends. The cue after it, on
+/// auto-follow, starts, and nothing is logged as cut.
+#[test]
+fn a_group_of_more_cues_than_a_wake_follows_with_no_stream_left_ends() {
+    const CUES: u128 = 60;
+    let path = wav(&dc(800, 0.25));
+    let children = (1..=CUES).map(|n| audio(n, &path, 0)).collect();
+    let mut group = cue(
+        10_000,
+        CueKind::Group {
+            mode: GroupMode::Timeline,
+            children,
+        },
+    );
+    group.continue_mode = ContinueMode::AutoFollow;
+    let ws = workspace(vec![group, cue(10_001, CueKind::Wait { duration: 60.0 })]);
+    let mut c = config(&ws);
+    c.prime_cues = 0;
+    c.streamer.max_streams = 1;
+    c.feedback_limit = 20;
+    let mut s = show_with(ws, c);
+    s.take_outbound();
+    go(&mut s);
+    s.run(u64::from(RATE));
+    let engine = s.control().engine();
+    let left = (1..=CUES)
+        .filter(|&n| engine.state(id(n)).is_active())
+        .count();
+    assert_eq!(left, 0, "cues still shown running");
+    assert!(!engine.state(id(10_000)).is_active(), "the group ended");
+    assert_eq!(engine.state(id(10_001)), CueState::Running);
+    let cut = (s.control().show_log().tail(2000).into_iter())
+        .filter(|e| e.message.contains("feedback loop"))
+        .count();
+    assert_eq!(cut, 0);
+}
