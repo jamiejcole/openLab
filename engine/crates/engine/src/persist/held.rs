@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which show files may not be opened, written, renamed or deleted right now, and why. The
-//! control loop lists them; every thread that is about to do one of those asks here.
+//! control loop lists them; every request that is about to do one of those asks here.
+//!
+//! Asking never touches a disk. A holder's file is resolved by the holder's own thread, on
+//! its own volume, and the asker resolves only the file it is about to touch: nobody waits
+//! for a volume it does not use.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use super::lexical_key;
+
+/// [`super::file_key`] of a held file, filled in by its holder's thread. Empty until then,
+/// and the file is then known by its spelling alone.
+pub type Key = Arc<OnceLock<String>>;
 
 /// Who holds a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,29 +44,30 @@ impl Holder {
 struct Held {
     by: Holder,
     path: PathBuf,
-    /// [`super::file_key`] of `path`, where it was resolved already: nothing more is asked of
-    /// its volume.
-    key: Option<String>,
+    key: Key,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Holdings(Vec<Held>);
 
 impl Holdings {
-    pub fn add(&mut self, by: Holder, path: PathBuf, key: Option<String>) {
+    pub fn add(&mut self, by: Holder, path: PathBuf, key: Key) {
         self.0.push(Held { by, path, key });
     }
 
-    /// Who holds the file at `path`. `key_of` says what names a file: [`lexical_key`] on the
-    /// control thread, [`super::file_key`] where the disk may be read.
-    pub fn holder(&self, path: &Path, key_of: fn(&Path) -> String) -> Option<Holder> {
+    pub fn without(mut self, by: Holder) -> Self {
+        self.0.retain(|held| held.by != by);
+        self
+    }
+
+    /// Who holds the file at `path`, which `key` names: its [`super::file_key`] where the
+    /// disk may be read, its [`lexical_key`] on the control thread.
+    pub fn holder(&self, path: &Path, key: &str) -> Option<Holder> {
         let spelled = lexical_key(path);
-        let target = key_of(path);
         self.0
             .iter()
-            .find(|held| match &held.key {
-                Some(key) => *key == target || lexical_key(&held.path) == spelled,
-                None => key_of(&held.path) == target,
+            .find(|held| {
+                lexical_key(&held.path) == spelled || held.key.get().is_some_and(|k| k == key)
             })
             .map(|held| held.by)
     }

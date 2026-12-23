@@ -26,7 +26,7 @@ use super::docs::{MAX_STUCK_WORKERS, load_show_text, random_id, read_show_text, 
 use super::inbox::reply;
 use super::{Control, DocId, Inbox, ReplyTx, fail, ok};
 use crate::persist::{
-    AppDirs, Holdings, PersistError, Template, file_key, find_template, lexical_key,
+    AppDirs, Holdings, Key, PersistError, Template, file_key, find_template, lexical_key,
     list_templates, media_path, rename_template, template_path, write_template,
 };
 
@@ -75,12 +75,19 @@ pub(super) fn existing(folder: &Path, name: &str) -> Result<Template, Failure> {
         })
 }
 
-/// Refuses to change a file that is held. A link is renamed or deleted itself, whatever it
-/// points at.
+/// What names the file a change is about to touch: a link is renamed or deleted itself,
+/// whatever it points at.
+fn own_key(path: &Path) -> String {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        lexical_key(path)
+    } else {
+        file_key(path)
+    }
+}
+
+/// Refuses to change a file that is held.
 fn unheld(path: &Path, held: &Holdings) -> Result<(), Failure> {
-    let link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    let key_of = if link { lexical_key } else { file_key };
-    match held.holder(path, key_of) {
+    match held.holder(path, &own_key(path)) {
         Some(by) => Err((
             ErrorCode::AlreadyOpen,
             format!("{} {}", path.display(), by.why()),
@@ -355,11 +362,16 @@ fn run(
     }
 }
 
+/// The templates a change is at, by name, each with its file's key once the thread has it.
+type Targets = Vec<(String, Key)>;
+
 struct Order {
     ticket: u64,
     folder: PathBuf,
     job: Job,
     claimed: Holdings,
+    /// The keys of the templates it changes, for the thread to fill in.
+    at: Targets,
     fault: bool,
     state: Arc<AtomicU8>,
 }
@@ -376,7 +388,7 @@ struct Running {
     reply: ReplyTx,
     started: Instant,
     /// The templates it saves over, renames or deletes.
-    at: Vec<String>,
+    at: Targets,
     changes: bool,
     state: Arc<AtomicU8>,
 }
@@ -412,7 +424,7 @@ pub(super) struct Templates {
     waiting: VecDeque<Waiting>,
     running: Option<Running>,
     /// Requests answered while inside a change: the files may still change.
-    stalled: Vec<(Arc<AtomicU8>, Vec<String>)>,
+    stalled: Vec<(Arc<AtomicU8>, Targets)>,
     ticket: u64,
     stuck: Arc<Stuck>,
 }
@@ -472,6 +484,11 @@ fn spawn(
                 if let Some(hook) = &hook {
                     (hook.0)();
                 }
+                // Before anything changes: others compare with these, and ask no disk for
+                // them.
+                for (name, key) in &order.at {
+                    let _ = key.set(own_key(&template_path(&order.folder, name)));
+                }
                 let changes = order.job.changes();
                 let mut guard = Unwound {
                     ticket: order.ticket,
@@ -529,7 +546,7 @@ impl Control {
 
     /// The files a change under way is at: until it is answered, and longer for one that
     /// stalled inside the change, until its thread ends.
-    pub(super) fn templates_changing(&self) -> Vec<PathBuf> {
+    pub(super) fn templates_changing(&self) -> Vec<(PathBuf, Key)> {
         let templates = &self.eng.templates;
         let running = templates.running.iter().flat_map(|r| &r.at);
         let stalled = templates
@@ -541,7 +558,7 @@ impl Control {
             .map(|folder| {
                 running
                     .chain(stalled)
-                    .map(|name| template_path(&folder, name))
+                    .map(|(name, key)| (template_path(&folder, name), Key::clone(key)))
                     .collect()
             })
             .unwrap_or_default()
@@ -678,7 +695,11 @@ impl Control {
                 continue;
             };
             let claimed = self.holdings(None);
-            let at = job.at();
+            let at: Targets = job
+                .at()
+                .into_iter()
+                .map(|name| (name, Key::default()))
+                .collect();
             #[cfg(any(test, feature = "test-support"))]
             let fault = self
                 .eng
@@ -696,6 +717,7 @@ impl Control {
                 folder,
                 job,
                 claimed,
+                at: at.clone(),
                 fault,
                 state: Arc::clone(&state),
             };

@@ -59,9 +59,10 @@ use super::{
     Scope, fail, notice, ok,
 };
 use crate::persist::{
-    AppDirs, Autosaved, BeforeWrite, Holder, Holdings, JobKind, MAX_RECOVERY_ENTRIES, PersistError,
-    RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery, file_key,
-    find_in_folder, lexical_key, media_path, modified_ms, path_key, read_text, scan_recovery,
+    AppDirs, Autosaved, BeforeWrite, Holder, Holdings, JobKind, Key, MAX_RECOVERY_ENTRIES,
+    PersistError, RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery,
+    file_key, find_in_folder, lexical_key, media_path, modified_ms, path_key, read_text,
+    scan_recovery,
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
@@ -411,6 +412,8 @@ enum DocJob {
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
         config: EngineConfig,
+        /// Filled with `path`'s key before anything is read.
+        resolved: Key,
         /// The held files: `already_open` if `path` is one of them under another spelling (a
         /// symlink, `/var` for `/private/var`).
         others: Holdings,
@@ -548,6 +551,8 @@ struct PendingDoc {
     reply: ReplyTx,
     /// The show file an `open` reads: claimed while it is read, so a save-as cannot take it.
     path: Option<PathBuf>,
+    /// The worker's key of it.
+    key: Key,
     /// When the request was handed to the worker ([`ControlConfig::stall_clock`]: a wall-clock
     /// step must neither fail a read early nor hold off its timeout).
     started: Instant,
@@ -560,6 +565,8 @@ struct PendingDoc {
 }
 
 struct PendingSave {
+    /// The writer's key of the file.
+    key: Key,
     rx: Receiver<Result<SaveReport, PersistError>>,
     revision: u64,
     path: PathBuf,
@@ -920,8 +927,11 @@ fn work(
                 recovery,
                 config,
                 others,
+                resolved,
             } => {
-                if let Some(by) = others.holder(&path, file_key) {
+                let key = file_key(&path);
+                let _ = resolved.set(key.clone());
+                if let Some(by) = others.holder(&path, &key) {
                     failed(
                         ticket,
                         ErrorCode::AlreadyOpen,
@@ -1294,7 +1304,7 @@ fn named_show_path(text: &str, entry: &RecoveryEntry) -> Option<PathBuf> {
 /// its autosaves replace the current one, which a set-aside autosave must not cost.
 fn why_not_bound(path: &Path, entry: &RecoveryEntry, others: &Holdings) -> Option<String> {
     let shown = path.display();
-    if let Some(by) = others.holder(path, file_key) {
+    if let Some(by) = others.holder(path, &file_key(path)) {
         return Some(format!("{shown} {}", by.why()));
     }
     if entry.stale {
@@ -1958,15 +1968,18 @@ impl DocCx<'_> {
             }
             None => (None, None),
         };
+        let key = Key::default();
         let rx = writer.save_unless(
             copy,
             path.clone(),
             self.config_clock_ms(),
             self.doc.revision,
             others,
+            Key::clone(&key),
             before,
         );
         self.doc.file.saves.push(PendingSave {
+            key,
             rx,
             revision: self.doc.revision,
             path,
@@ -2570,6 +2583,7 @@ impl Engine {
             id,
             reply: to.clone(),
             path: None,
+            key: Key::default(),
             started: self.config.stall_clock.now(),
             extra_ms: 0,
             template: None,
@@ -2669,7 +2683,7 @@ impl Control {
         }
         let others = self.holdings(None);
         if let DocSource::Open { path, .. } = &source
-            && let Some(by) = others.holder(path, lexical_key)
+            && let Some(by) = others.holder(path, &lexical_key(path))
         {
             fail(
                 to,
@@ -2692,12 +2706,20 @@ impl Control {
                 if let Some(pending) = &mut self.eng.docs.pending {
                     pending.path = Some(path.clone());
                 }
+                let resolved = self
+                    .eng
+                    .docs
+                    .pending
+                    .as_ref()
+                    .map(|p| Key::clone(&p.key))
+                    .unwrap_or_default();
                 DocJob::Open {
                     ticket,
                     path,
                     recovery,
                     config,
                     others,
+                    resolved,
                 }
             }
             DocSource::Recovery {
@@ -2801,20 +2823,28 @@ impl Control {
         let mut held = Holdings::default();
         for doc in self.docs.iter().filter(|d| Some(d.id) != except) {
             if let Some(path) = &doc.show_path {
-                held.add(Holder::Open, path.clone(), doc.file.show_key.clone());
+                let key = doc.file.show_key.clone();
+                let key = key.map_or_else(Key::default, |k| Key::new(k.into()));
+                held.add(Holder::Open, path.clone(), key);
             }
             for save in &doc.file.saves {
-                held.add(Holder::Saving, save.path.clone(), None);
+                held.add(Holder::Saving, save.path.clone(), Key::clone(&save.key));
             }
         }
         for save in &self.eng.docs.orphans {
-            held.add(Holder::ClosedSaving, save.path.clone(), None);
+            held.add(
+                Holder::ClosedSaving,
+                save.path.clone(),
+                Key::clone(&save.key),
+            );
         }
-        if let Some(path) = self.eng.docs.pending.as_ref().and_then(|p| p.path.clone()) {
-            held.add(Holder::Opening, path, None);
+        if let Some(pending) = &self.eng.docs.pending
+            && let Some(path) = &pending.path
+        {
+            held.add(Holder::Opening, path.clone(), Key::clone(&pending.key));
         }
-        for path in self.templates_changing() {
-            held.add(Holder::TemplateChange, path, None);
+        for (path, key) in self.templates_changing() {
+            held.add(Holder::TemplateChange, path, key);
         }
         held
     }
@@ -2847,7 +2877,12 @@ impl Control {
             let mut kept = Vec::new();
             for (workspace, path) in ready {
                 match &self.eng.docs.writer {
-                    Some(writer) if self.holdings(None).holder(&path, lexical_key).is_none() => {
+                    Some(writer)
+                        if self
+                            .holdings(None)
+                            .holder(&path, &lexical_key(&path))
+                            .is_none() =>
+                    {
                         self.eng
                             .docs
                             .clears
@@ -2878,25 +2913,22 @@ impl Control {
         request: Request,
         to: &ReplyTx,
     ) -> super::Flow {
-        let others = self.holdings(Some(doc));
-        let target = match &request {
-            Request::SaveAs { path } => Some(PathBuf::from(path)),
-            _ => self
-                .docs
-                .iter()
-                .find(|d| d.id == doc)
-                .and_then(|d| d.show_path.clone()),
-        };
-        if let Some(path) = target
-            && let Some(by) = others.holder(&path, lexical_key)
-        {
-            fail(
-                to,
-                id,
-                ErrorCode::AlreadyOpen,
-                format!("{} {}", path.display(), by.why()),
-            );
-            return super::Flow::Continue;
+        let mut others = self.holdings(Some(doc));
+        match &request {
+            Request::SaveAs { path } => {
+                let path = Path::new(path);
+                if let Some(by) = others.holder(path, &lexical_key(path)) {
+                    fail(
+                        to,
+                        id,
+                        ErrorCode::AlreadyOpen,
+                        format!("{} {}", path.display(), by.why()),
+                    );
+                    return super::Flow::Continue;
+                }
+            }
+            // A change to the template this doc has open is refused, for the doc holds it.
+            _ => others = others.without(Holder::TemplateChange),
         }
         match self.cx_of(doc) {
             Some(mut cx) => cx.doc_request(id, request, to, others),
@@ -3099,7 +3131,7 @@ impl Control {
         }
         // Another doc may have been saved to this path while it was read.
         if let Some(path) = &parts.path
-            && let Some(by) = self.holdings(None).holder(path, lexical_key)
+            && let Some(by) = self.holdings(None).holder(path, &lexical_key(path))
         {
             fail(
                 to,
@@ -3754,6 +3786,7 @@ mod tests {
                 let (tx, rx) = std::sync::mpsc::channel();
                 tx.send(result).unwrap();
                 PendingSave {
+                    key: Key::default(),
                     rx,
                     revision,
                     path: PathBuf::from("/s.openlab"),

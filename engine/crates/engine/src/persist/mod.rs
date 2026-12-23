@@ -32,7 +32,7 @@ pub use backup::{backup_existing, backup_workspace, backups_dir};
 pub use files::{modified_ms, read_text, unique_sibling};
 pub(crate) use files::{path_key, remove_if_present};
 pub(crate) use files::{read_bytes, regular_file_or_absent};
-pub use held::{Holder, Holdings};
+pub use held::{Holder, Holdings, Key};
 pub use media_copy::{
     COPY_CHUNK, COPY_PAUSE, Copied, CopyError, CopyFailure, CopyHooks, CopyPacing, CopyProgress,
     CopyWork, FolderIndexes, MAX_INDEX_ENTRIES, copy_into,

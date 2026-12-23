@@ -1304,3 +1304,60 @@ fn a_template_request_that_panics_holds_nothing_up() {
     ok(request(&mut r.s, delete("Tour")));
     assert_eq!(r.s.control().stuck_templates(), 0);
 }
+
+/// A change stalled on the Templates volume, before and after it has resolved what it
+/// changes, holds up nobody working elsewhere. The template is a link to the show worked on:
+/// nothing may resolve it for another's request.
+#[cfg(unix)]
+#[test]
+fn a_stalled_templates_folder_holds_up_nobody_else() {
+    for inside in [false, true] {
+        let (held, change, time) = (Gate::default(), Gate::default(), ProbeTime::new());
+        let hooks = (held.hook(), change.hook(), time.clock(), time.clock());
+        let mut r = rig_tweak(memos(&[1]), env(), |c| {
+            c.template_hook = Some(hooks.0);
+            c.template_change_hook = Some(hooks.1);
+            c.stall_clock = hooks.2;
+            c.autosave_clock = hooks.3;
+        });
+        let _release = Release(vec![held.clone(), change.clone()]);
+        let show = r.env.show_path();
+        fs::write(&show, save_show(&memos(&[5])).unwrap()).unwrap();
+        fs::create_dir_all(folder(&r)).unwrap();
+        std::os::unix::fs::symlink(&show, file(&r, "Tour")).unwrap();
+        let gate = if inside { &change } else { &held };
+        gate.armed.store(true, Ordering::SeqCst);
+        post(&mut r, delete("Tour"));
+        assert!(r.s.wait_for(|_| gate.entered.load(Ordering::SeqCst)));
+
+        let path = show.to_string_lossy().into_owned();
+        let doc = opened(ask(
+            &mut r,
+            Request::Open {
+                path: path.clone(),
+                recovery: None,
+            },
+        ));
+        ok(ask_from(&mut r, Some(doc), Request::Save));
+        ok(ask_from(&mut r, Some(doc), Request::SaveAs { path }));
+        let id = r.s.request_id();
+        let (reply, _unread) = openlab_engine::control::reply_channel();
+        r.s.control_mut()
+            .handle(openlab_engine::control::Inbox::Conn {
+                doc: Some(doc),
+                message: ClientMessage::Command {
+                    id,
+                    command: Box::new(Command::RenameWorkspace { name: "x".into() }),
+                    coalesce: None,
+                },
+                reply,
+            });
+        let autosaves = r.env.dirs.recovery_dir();
+        r.s.control_mut().tick();
+        time.advance(Duration::from_secs(60));
+        assert!(
+            r.s.wait_for(|_| !files_under(&autosaves).is_empty()),
+            "{inside}"
+        );
+    }
+}
