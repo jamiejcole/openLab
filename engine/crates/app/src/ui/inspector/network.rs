@@ -204,7 +204,10 @@ fn destination_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, row: Re
     // The duration and Send stand at the row's end.
     let mut send_now = false;
     let end = along(ui, row, Layout::right_to_left(Align::Center), &mut |ui| {
-        send_now = ctl::Button::new(strings::SEND).show(ui).clicked();
+        // Off for several cues, as the Mac's.
+        ui.add_enabled_ui(!chosen.many(), |ui| {
+            send_now = ctl::Button::new(strings::SEND).show(ui).clicked();
+        });
         entry(
             ui,
             view,

@@ -330,8 +330,9 @@ const FOOT: f32 = 15.0;
 
 fn settings_foot(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], foot: Rect) {
     let at = |x: f32| Rect::from_min_size(pos2(x, foot.top()), vec2(FOOT, FOOT));
-    let out = at(foot.left());
-    let further = at(out.right() + 4.0);
+    // As the Mac's Network cue: the reset at the left, the zoom at the right.
+    let further = at(foot.right() - FOOT);
+    let out = at(further.left() - 4.0 - FOOT);
     let mut button = |rect, icon, name| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             glyph(ui, icon, name).clicked()
@@ -344,7 +345,7 @@ fn settings_foot(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], foot: Rect) {
     if button(further, Icon::More, strings::PATH_ZOOM_IN) {
         view.win.inspector.path.canvas.zoom_by(ZOOM);
     }
-    if button(at(foot.right() - FOOT), Icon::Reset, strings::PATH_RESET) {
+    if button(at(foot.left()), Icon::Reset, strings::PATH_RESET) {
         view.win.inspector.path.canvas.choose(Vec::new());
         edit(view, ids, None, |p| p.points.clear());
     }
