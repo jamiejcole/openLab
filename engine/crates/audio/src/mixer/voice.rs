@@ -415,6 +415,9 @@ pub(super) struct Voice {
     /// Resumed from silence (its tails and effects over) and not rendered since: nothing is heard, so
     /// a gain set with no fade of its own is there at once, as on its start sample.
     pub(super) hushed: bool,
+    /// Whose it is ([`VoiceStart::show`]), and the send order of its start.
+    pub(super) show: u64,
+    pub(super) sent: u64,
     pub(super) underrunning: bool,
     /// Frames missed to underruns and not yet told (`Event::UnderrunEnded`).
     pub(super) missed: u64,
@@ -519,6 +522,8 @@ impl Voice {
             slip_gap: 0,
             fresh: false,
             hushed: false,
+            show: 0,
+            sent: 0,
             underrunning: false,
             missed: 0,
             paused: None,
@@ -798,6 +803,7 @@ impl Voice {
         self.epoch = next_epoch(self.epoch);
         meters.assign(self.slot, s.voice, self.epoch, true);
         self.id = s.voice;
+        self.show = s.show;
         self.channels = usize::from(s.channels);
         self.patch = usize::from(s.patch);
         self.skip = s.skip_frames;
@@ -1359,6 +1365,56 @@ impl Voice {
             at,
             reason,
         });
+    }
+
+    /// Whether something has stopped it already: it is fading out, or ends with its pause's tail.
+    fn stopping(&self) -> bool {
+        self.stop_end.is_some()
+            || self.release_end.is_some()
+            || self.paused.is_some_and(|p| p.stopped)
+    }
+
+    /// Stops it on sample `t` as [`super::CommandKind::StopVoice`] says. `scratch` holds `block`
+    /// frames.
+    pub(super) fn stop(
+        &mut self,
+        t: SampleTime,
+        fade: Fade,
+        dezip: u64,
+        block: usize,
+        scratch: &mut [f32],
+        outbox: &mut Outbox,
+    ) {
+        let silent = self.silent();
+        if self.paused.is_some() && !silent && self.fx.active() {
+            // Its echoes still sound: they fade out, with the declick at least.
+            self.stop_paused(t, block, scratch, outbox);
+            self.hush(t, Fade::new(fade.frames.max(dezip), fade.curve));
+        } else if let Some(p) = self.paused.as_mut().filter(|_| !silent) {
+            // Still fading out: any stop, faded or not, ends the voice with its
+            // tail, the fade it is already making.
+            p.stopped = true;
+        } else if fade.frames == 0 || self.paused.is_some() {
+            // A paused voice past its tail is silent already.
+            self.finish(t, FinishReason::Stopped, outbox);
+        } else {
+            self.hush(t, fade);
+        }
+    }
+
+    /// [`super::CommandKind::StopShow`] on sample `t`: cut, and whether nothing had stopped it
+    /// before.
+    pub(super) fn sweep(
+        &mut self,
+        t: SampleTime,
+        dezip: u64,
+        block: usize,
+        scratch: &mut [f32],
+        outbox: &mut Outbox,
+    ) -> bool {
+        let stray = !self.stopping();
+        self.stop(t, Fade::NONE, dezip, block, scratch, outbox);
+        stray
     }
 
     /// Whether it is over by sample `t`, being faded out already.

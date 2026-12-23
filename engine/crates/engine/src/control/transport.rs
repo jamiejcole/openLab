@@ -106,6 +106,10 @@ impl DocCx<'_> {
         };
         let scope = orphan_scope(&action);
         let panic = matches!(action, TransportAction::Panic);
+        let cuts = matches!(
+            action,
+            TransportAction::HardStopAll | TransportAction::ResetAll
+        );
         self.observe_transport(&action);
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
@@ -142,6 +146,10 @@ impl DocCx<'_> {
             if press != Press::Timecode {
                 self.silence_audition_orphans(scope, now);
             }
+        }
+        // A panic within the fade of the one before cuts everything, as a hard stop does.
+        if cuts || (panic && self.doc.model.engine().panic_end().is_none()) {
+            self.eng.sweep(self.doc.id, now);
         }
         // QLab 5 manual p. 227: a panic takes down the black of every stage that keeps it,
         // once the pictures on it have faded.
