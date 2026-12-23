@@ -2314,8 +2314,15 @@ fn stop_cues_and_fades_that_stop_let_ring_what_can_be_heard() {
         rings(&rig.at(9100, stop(0.5))),
         vec![(run, 9100, Some(500), false)]
     );
-    // Stopped again on its way to silence: cut.
+    // Stopped again on its way to silence: cut. So is a paused one, which has nothing to fade.
     assert_eq!(rings(&rig.stop(9200, 1)), vec![(run, 9200, None, false)]);
+    rig.start(9300, 1);
+    let run = rig.run(1);
+    rig.pause(9400, 1);
+    assert_eq!(
+        rings(&rig.at(9500, stop(0.5))),
+        vec![(run, 9500, None, false)]
+    );
     assert!(!rig.engine.lets_ring(run));
 }
 

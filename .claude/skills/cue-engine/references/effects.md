@@ -19,7 +19,7 @@ What the state machine does about the effects of a cue's sound (AUD-16). Sources
 |---|---|---|
 | Stop, Stop All, Stop cue, second trigger `Stop`, stop-target-when-done, playlist next / previous | rings | go on |
 | the same on a cue already fading out, or one whose main level is at silence | cut | go on (Stop All cuts those fading out) |
-| Stop with a fade, fade and stop others | fades to silence, cut there | go on |
+| Stop with a fade, fade and stop others | fades to silence, cut there (paused: cut) | go on |
 | Hard Stop, Hard Stop All, second trigger `HardStop` or `HardStopAndRestart`, a trigger on a cue fading in a panic, Reset, Reset All | cut | cut |
 | Panic, a cue's own panic | fades to silence on `E`, cut there | fade to silence on `E` |
 | a second panic, `panic_duration` 0 | cut | cut |
@@ -33,6 +33,7 @@ What the state machine does about the effects of a cue's sound (AUD-16). Sources
 - An effect ticked in the Fade (`on`) moves that effect of the Fade's own target to the Fade's values, found by id and kind. Each parameter is a level of the target's run, `LevelParam::Effect { effect, param }` (`param`: its catalogue key; a switch is 0 or 1), sent as a `Ramp`. So takeover by another Fade, pause, resume, stop, a re-timed duration, revert, `fading`, seeks and device moves are the levels' own code (`fade-levels.md`).
 - A number glides from where it is over the duration on the Fade's curve, evenly in its own unit. A switch, or one of a few values, cannot glide: it is set on the first sample. A value already where the Fade wants it and held by no Fade is not touched.
 - The values are absolute in either mode. The target's own tick is never changed: an effect that is off is moved unheard and is there when it is ticked. A Fade of a Group moves no effect inside it.
+- The live fade preview (`fade-levels.md`) does not follow a Fade's effects.
 - Problems: nothing ticked and nothing else to fade is `nothing_to_fade`; a ticked effect the target (Audio, Mic, Video) does not have is `effect_missing { effect }`, whatever else is set. For a target that cannot have effects the ticks count for nothing. One openLab lacks can be ticked but moves nothing.
 
 ## Edits while it plays (`follow_effect_edits`)

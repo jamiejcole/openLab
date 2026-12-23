@@ -862,6 +862,9 @@ fn an_edit_of_a_playing_cues_effects_reaches_its_voice() {
     let a = set(&mut rig, 600, 2, serde_json::json!([delay(1, 90.0)]));
     assert!(matches!(a[..], [Action::SetEffects { at: 600, .. }]));
     assert!(set(&mut rig, 700, 1, serde_json::json!([delay(1, 90.0)])).is_empty());
+    let second = rig.run(2);
+    rig.ended(800, 2, 800);
+    assert!(rig.engine.lets_ring(second));
 }
 
 #[test]

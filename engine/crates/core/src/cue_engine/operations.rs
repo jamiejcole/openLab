@@ -284,8 +284,10 @@ impl CueEngine {
         }
         if let Some(slot) = self.remove_slot(cue, now, Exit::Stopped, cx) {
             let mut ring = false;
-            // One fading out already is on its way to silence: a second stop cuts it.
+            // Not of a stop asked to fade (a paused cue has nothing to fade, and ends at once),
+            // nor of a cue fading out already: both end in silence.
             if how != StopHow::Cut
+                && frames == 0
                 && let Slot::Active(run) = &slot
                 && let Voice::Started { at: started, .. } = run.voice
                 && run.stop_end.is_none()
