@@ -445,9 +445,12 @@ final class EngineSessionTests: XCTestCase {
         await assertEventually { own.model != nil && own.connectionState == .connected }
 
         try await runs.crash()
+        // Joined before: without that the engine refuses at once, asking for a code, and calls nobody.
+        try runs.remember(host: "Far", at: "127.0.0.1:\(silent.port)")
         try await runs.start(collaboration: "Laptop")
         let back = await pump { s.doc(of: own) != nil && own.connectionState == .connected && !s.isReattaching }
         XCTAssertTrue(back, "the show of this Mac is back")
+        await assertEventually("the other computer is called") { silent.isCalled }
         XCTAssertEqual(s.detached.count, 1)
         XCTAssertTrue(s.detached.first?.store === far, "the other is still being joined")
     }
@@ -733,6 +736,12 @@ private final class SilentPort {
         }
         self.fd = fd
         port = UInt16(bigEndian: addr.sin_port)
+    }
+
+    /// A connection waits to be taken.
+    var isCalled: Bool {
+        var asked = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return poll(&asked, 1, 0) == 1
     }
 
     func stop() { close(fd) }
