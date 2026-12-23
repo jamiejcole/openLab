@@ -36,7 +36,7 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 
 ## Received messages (control side, `Control::midi_news`)
 Each event goes to every open doc, in open order (`DocCx::midi_event`):
-0. MTC (TRG-04): a `Quarter`, and every SysEx, also go to the doc's cue lists that follow MTC from that input (`control/timecode_in.rs`; `MtcReader` in core `timecode_follow.rs` reads quarter-frame sets and full frames). A quarter frame is never logged and does nothing else; overrides do not apply to it (no timecode input override is built, Q1619).
+0. MTC (TRG-04): a `Quarter`, and every SysEx, also go to the doc's cue lists that follow MTC from that input (`control/timecode_in.rs`; `MtcReader` in core `timecode_follow.rs` reads quarter-frame sets and full frames). A quarter frame is never logged and does nothing else; the MIDI overrides do not apply to it (the timecode input override does, at the follower: skill `engine-control`).
 1. Log: a `midi_in` record while the doc's `log_midi_in` is on, marked when that input kind is overridden (rate-limited as OSC).
 2. Overrides: an overridden kind stops here.
 3. Voice: a capture wait (`set_midi_capture`) takes the message, on any channel, and it does nothing else; the app judges the channel (a trigger keeps it; a controls row wants the workspace's, else keeps waiting and says why).

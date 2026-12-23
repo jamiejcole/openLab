@@ -981,6 +981,7 @@ pub fn relinked(done: usize, left: usize) -> String {
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
 pub const OVERRIDE_NETWORK: &str = "Network cues send nothing";
 pub const OVERRIDE_TIMECODE: &str = "Timecode cues send nothing";
+pub const OVERRIDE_TIMECODE_INPUT: &str = "Incoming timecode starts nothing";
 pub const OVERRIDES_NOTE: &str =
     "For every open workspace, until switched back or openLab starts again. Cues still run.";
 

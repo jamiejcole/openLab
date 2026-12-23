@@ -441,6 +441,9 @@ fn overrides(store: &crate::store::Store) -> Option<String> {
         output.then_some(strings::FOOTER_OUTPUT_OVERRIDE),
         midi.any_input_disabled()
             .then_some(strings::FOOTER_INPUT_OVERRIDE),
+        status
+            .timecode_input_disabled
+            .then_some(strings::FOOTER_TIMECODE_INPUT_OVERRIDE),
     ];
     let words: Vec<&str> = words.into_iter().flatten().collect();
     (!words.is_empty()).then(|| words.join(" \u{b7} "))

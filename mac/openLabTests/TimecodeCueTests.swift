@@ -975,6 +975,44 @@ extension MidiTests {
         XCTAssertNotEqual(store.timecodeInputs[second]?.state, .running, "B no longer reads code")
     }
 
+    /// Override Controls' timecode input switch: off, MTC starts nothing and the footer says so while the Timecode
+    /// Status window still shows the code; on again, the list takes the code up as if it had just begun.
+    func testTheTimecodeInputSwitchHoldsIncomingTimecodeBack() async throws {
+        try await newWorkspace()
+        let one = try await timecodeCue(at: "1:00:00:00")
+        await syncToMtc("TC In")
+        app.showOverrideControls()
+        app.showTimecodeStatus()
+        addTeardownBlock { @MainActor in
+            self.app?.overrides.panel?.close()
+            self.app?.timecodeStatus.window?.close()
+        }
+        await soon("the switch follows the engine") { self.app.overrides.timecodeInputSwitch.isEnabled }
+        app.overrides.timecodeInputSwitch.performClick(nil)
+        await soon("the footer says so") {
+            try? await self.play(0.3)
+            return self.wc.footer.overrideLabel.stringValue == loc("footer.overrideTimecodeInput")
+                && !self.wc.footer.overrideLabel.isHidden
+        }
+        XCTAssertEqual(app.overrides.timecodeInputSwitch.state, .off)
+        XCTAssertEqual(app.overrides.timecodeSwitch.state, .on, "the output switch is its own")
+        try await mtc("TC In", from: "0:59:59:00", seconds: 1.5)
+        XCTAssertFalse(running(one), "nothing starts")
+        await soon("the status window shows what arrives") {
+            self.app.timecodeStatus.incoming.first?.state == .running
+        }
+        XCTAssertTrue(
+            incomingCells().first?.contains { $0.hasPrefix(loc("timecodeStatus.inputOff")) } == true,
+            "\(incomingCells())")
+        app.overrides.timecodeInputSwitch.performClick(nil)
+        await soon("the footer clears") {
+            try? await self.play(0.3)
+            return self.wc.footer.overrideLabel.isHidden
+        }
+        try await mtc("TC In", from: "1:00:01:00", seconds: 1)
+        await soon("cue 1 starts, by the list's on-start choice") { self.running(one) }
+    }
+
     // MARK: LTC, fed to a virtual input by the engine's test-support `input_ltc`
 
     /// LTC at 30 fps non-drop from `from` on `channel` of the virtual input "Desk In" from now on, running on with

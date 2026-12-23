@@ -315,6 +315,22 @@ impl FollowCues for Look<'_> {
     }
 }
 
+impl super::Control {
+    /// The timecode input override, for every doc.
+    pub(super) fn set_timecode_input_disabled(&mut self, disabled: bool) {
+        if self.eng.timecode_input_disabled == disabled {
+            return;
+        }
+        self.eng.timecode_input_disabled = disabled;
+        let text = if disabled {
+            "timecode input disabled: incoming timecode starts nothing"
+        } else {
+            "timecode input enabled"
+        };
+        self.eng.log(LogLevel::Warn, text.to_owned());
+    }
+}
+
 impl DocCx<'_> {
     /// Each wake: every list that follows timecode reads its source and acts.
     pub(super) fn timecode_inputs(&mut self, now: SampleTime) {
@@ -425,6 +441,9 @@ impl DocCx<'_> {
         // An input delivers a callback at a time: a frame still on its way is no dropout. With no
         // stream (its device gone) the code is not coming.
         let heard = follow.ltc.as_ref().map_or(now, |l| l.heard);
+        // Switched off (Override Controls): the list still reads and reports the code, and does
+        // nothing about it, its on-stop choice included.
+        follow.follower.set_held(self.eng.timecode_input_disabled);
         let actions = (follow.follower).step(cue_list, &readings, now, heard, rate, &look);
         let format = follow.source.format();
         let state = follow.follower.state();

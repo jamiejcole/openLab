@@ -203,6 +203,11 @@ impl Control {
         self.eng.timecode_disabled()
     }
 
+    /// Whether the timecode input override is on.
+    pub fn timecode_input_disabled(&self) -> bool {
+        self.eng.timecode_input_disabled
+    }
+
     /// The first open doc's workspace.
     pub fn workspace(&self) -> &Workspace {
         self.first().map_or(&self.none.ws, |d| d.model.ws())

@@ -812,6 +812,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     let networkOutputDisabled: Bool
     /// The timecode output override is on: Timecode cues run but send no LTC.
     let timecodeOutputDisabled: Bool
+    /// The timecode input override is on: incoming LTC and MTC act on nothing.
+    let timecodeInputDisabled: Bool
     /// The MIDI overrides on (all off when absent).
     let midiOverrides: MidiOverrides
     enum CodingKeys: String, CodingKey {
@@ -822,6 +824,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case logSeq = "log_seq"
         case networkOutputDisabled = "network_output_disabled"
         case timecodeOutputDisabled = "timecode_output_disabled"
+        case timecodeInputDisabled = "timecode_input_disabled"
         case midiOverrides = "midi_overrides"
     }
 
@@ -837,6 +840,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         logSeq = try c.decodeIfPresent(UInt64.self, forKey: .logSeq) ?? 0
         networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
         timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
+        timecodeInputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeInputDisabled) ?? false
         midiOverrides = try c.decodeIfPresent(MidiOverrides.self, forKey: .midiOverrides) ?? MidiOverrides()
     }
 }

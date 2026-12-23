@@ -1775,3 +1775,184 @@ fn jittering_code_neither_loses_a_trigger_nor_fires_it_twice() {
         assert_eq!(got, (1, 1), "run {run}: {labels:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The timecode input override: after a real stop, as if the switch had never been touched
+
+#[derive(Clone, Debug)]
+enum Op {
+    /// Code running from `from` frames after 0:59:59:00, for `len` frames.
+    Run { from: u32, len: u32 },
+    /// Silence long enough to be a stop, and for a trigger that fired as the clock ran on into it
+    /// to be free to fire again (held, it never fired, so it is free at once).
+    Stop,
+    /// Cue `cue`'s trigger (the list's own for 3) moved to `second` seconds past 1:00:00:00.
+    Edit { cue: usize, second: u8 },
+}
+
+/// Plays `ops` into a fresh follower, held over the ops in `held`, and returns what it decides
+/// during each op.
+fn play(
+    ops: &[Op],
+    held: std::ops::Range<usize>,
+    on_start: TimecodeStart,
+) -> Vec<Vec<FollowAction>> {
+    let mut list = three();
+    list.timecode.on_start = on_start;
+    list.timecode.lookback = 2.0;
+    list.settings.triggers.timecode = tc_trigger(1, 0, 6, 0);
+    let mut cues = Cues::default();
+    for n in 1..=3 {
+        cues.spans.insert(cue_id(n), 0.05);
+    }
+    let mut fol = TimecodeFollower::new(false);
+    let mut at: SampleTime = 0;
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        fol.set_held(held.contains(&i));
+        let mut got = Vec::new();
+        match *op {
+            Op::Run { from, len } => {
+                for k in 0..len {
+                    at += SPF as SampleTime;
+                    let r = TimecodeReading {
+                        frame: f30("0:59:59:00") + from + k,
+                        at,
+                        frame_samples: SPF,
+                        stream: Some((30, false)),
+                        jump: false,
+                        ahead: 0,
+                    };
+                    got.extend(fol.step(&list, &[r], at, at, SR, &cues));
+                }
+            }
+            Op::Stop => {
+                for _ in 0..40 {
+                    at += SampleTime::from(SR / 10);
+                    got.extend(quiet(&mut fol, &list, &cues, at));
+                }
+            }
+            Op::Edit { cue, second } => {
+                let triggers = match list.cues.get_mut(cue) {
+                    Some(cue) => &mut cue.triggers,
+                    None => &mut list.settings.triggers,
+                };
+                triggers.timecode = tc_trigger(1, 0, second, 0);
+            }
+        }
+        out.push(got);
+    }
+    out
+}
+
+/// Code stops while held, the switch goes back, and the code returns on cue 1's own frame:
+/// cue 1 fires, as it would have.
+#[test]
+fn after_a_stop_while_held_the_next_code_starts_its_first_frames_cue() {
+    let ops = [
+        Op::Run { from: 0, len: 45 },
+        Op::Stop,
+        Op::Run { from: 30, len: 20 },
+    ];
+    for on_start in [TimecodeStart::AllEarlier, TimecodeStart::DoNotStart] {
+        let never = play(&ops, 0..0, on_start);
+        assert!(!never[2].is_empty(), "{on_start:?}");
+        assert_eq!(play(&ops, 1..2, on_start)[2], never[2], "{on_start:?}");
+    }
+}
+
+/// A trigger set while the code is stopped and the switch off counts when the code returns.
+#[test]
+fn a_trigger_set_during_a_stop_while_held_counts_from_the_next_code() {
+    let ops = [
+        Op::Run { from: 0, len: 45 },
+        Op::Stop,
+        Op::Edit { cue: 1, second: 3 },
+        Op::Run { from: 90, len: 45 },
+    ];
+    let never = play(&ops, 0..0, TimecodeStart::AllEarlier);
+    assert_eq!(never[3].len(), 2, "{never:?}");
+    assert_eq!(play(&ops, 1..3, TimecodeStart::AllEarlier)[3], never[3]);
+}
+
+/// The ops around the list's own trigger, 6 s past the hour (frame 210): passed while held it is
+/// never made up for, whether the code runs on, had only just begun or stops there.
+#[test]
+fn a_lists_own_frame_passed_while_held_starts_nothing_when_released() {
+    let lists = |ops: &[Op], held| {
+        let got = play(ops, held, TimecodeStart::AllEarlier).concat();
+        got.iter()
+            .filter(|a| matches!(a, FollowAction::StartList { .. }))
+            .count()
+    };
+    let run = |from, len| Op::Run { from, len };
+    let on = [run(150, 50), run(200, 20), run(220, 60)];
+    assert_eq!(lists(&on, 0..0), 1, "never held");
+    assert_eq!(lists(&on, 1..2), 0);
+    // Begun held a few frames past where the last pass ended, and released a few on.
+    // (The clock runs on into the silence, so where the pass ends is tried out.)
+    let mut near = 0;
+    for len in 1..60 {
+        let begun = [run(150, len), Op::Stop, run(207, 6), run(213, 60)];
+        if lists(&begun[..2], 0..0) == 0 {
+            near += lists(&begun, 0..0);
+            assert_eq!(lists(&begun, 2..3), 0, "{len}");
+        }
+    }
+    assert!(near > 0, "never held");
+    // Rewound while held: the code runs over it again once released.
+    let rewound = [run(150, 90), run(150, 20), run(170, 60)];
+    assert_eq!(lists(&rewound, 1..2), 2);
+    // Released before it comes, it is a GO as ever.
+    assert_eq!(lists(&on, 0..1), 1);
+}
+
+/// Code that stalls a few frames back over a trigger while held was not rewound: the cue taken
+/// before is not fired again on release.
+#[test]
+fn code_that_stalls_back_while_held_fires_nothing_twice() {
+    // Cue 1's frame is 30.
+    let ops = [
+        Op::Run { from: 0, len: 33 },
+        Op::Run { from: 27, len: 80 },
+        Op::Run { from: 107, len: 30 },
+    ];
+    for held in [0..0, 1..2] {
+        let got = play(&ops, held.clone(), TimecodeStart::AllEarlier).concat();
+        let first =
+            |a: &&FollowAction| matches!(a, FollowAction::Start { cue, .. } if *cue == cue_id(1));
+        assert_eq!(got.iter().filter(first).count(), 1, "{held:?}: {got:?}");
+    }
+}
+
+fn op() -> impl proptest::strategy::Strategy<Value = Op> {
+    use proptest::prelude::*;
+    prop_oneof![
+        3 => (0u32..400, 1u32..90).prop_map(|(from, len)| Op::Run { from, len }),
+        2 => Just(Op::Stop),
+        1 => (0usize..4, 0u8..12).prop_map(|(cue, second)| Op::Edit { cue, second }),
+    ]
+}
+
+proptest::proptest! {
+    /// Any run, stop, jump and edit, held over any part of it: once the code has really
+    /// stopped, what the next code does is what it would have done never held.
+    #[test]
+    fn after_a_real_stop_holding_has_left_no_trace(
+        mut ops in proptest::collection::vec(op(), 0..10),
+        a in 0usize..12,
+        b in 0usize..12,
+        from in 0u32..400,
+        len in 1u32..120,
+        choice in 0usize..3,
+    ) {
+        let on_start = [TimecodeStart::AllEarlier, TimecodeStart::DoNotStart, TimecodeStart::Lookback][choice];
+        ops.push(Op::Stop);
+        let held = a.min(b).min(ops.len())..a.max(b).min(ops.len());
+        ops.push(Op::Run { from, len });
+        proptest::prop_assert_eq!(
+            play(&ops, held, on_start).pop(),
+            play(&ops, 0..0, on_start).pop()
+        );
+    }
+}

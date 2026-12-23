@@ -480,6 +480,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
         midi: crate::midi::MidiOverrides,
     },
+    /// The timecode input override (QLab's Override Controls, manual p. 162), for the whole
+    /// engine: while `disabled`, incoming LTC and MTC start, pause and stop nothing; lists go on
+    /// reading and reporting what arrives. Not saved, gone when the engine restarts. A request of
+    /// its own, so that it and [`Self::SetOutputOverrides`] never change one another. The
+    /// `status` message reports it. Answers `ok`. App-scope.
+    SetTimecodeInputOverride {
+        disabled: bool,
+    },
     /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
     /// `midi_devices`. App-scope.
     ListMidiDevices,

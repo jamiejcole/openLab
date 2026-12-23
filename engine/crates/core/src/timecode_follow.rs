@@ -165,6 +165,8 @@ struct Pass {
     started: BTreeSet<CueId>,
     /// The furthest frame the clock has reached since the lock, the last jump or midnight.
     reached: f64,
+    /// Begun while held: the code runs, and no cue of it has been judged yet.
+    unjudged: bool,
     freewheel: Option<SampleTime>,
     /// Frames a day.
     day: f64,
@@ -223,6 +225,17 @@ pub struct TimecodeFollower {
     /// When each trigger last fired, the list's own as `None`, while that was less than
     /// [`REPEAT_SECONDS`] ago and the code has not been moved since.
     due: BTreeMap<Option<CueId>, SampleTime>,
+    /// Switched off (Override Controls): the clock follows the code and no cue is judged.
+    held: bool,
+    /// The code ran held, and the pass has not caught up with it.
+    behind: bool,
+    /// The dropout under way began while held: it runs no on-stop.
+    unseen_stop: bool,
+    /// The earliest frame the code was moved to since the pass was last caught up; a stall
+    /// ([`STALL_FRAMES`]) is no move.
+    landing: Option<f64>,
+    /// How far the code has run while held, as a pass that judged it would have reached.
+    trail: Option<f64>,
 }
 
 impl TimecodeFollower {
@@ -238,7 +251,21 @@ impl TimecodeFollower {
             last_code: None,
             left: None,
             due: BTreeMap::new(),
+            held: false,
+            behind: false,
+            unseen_stop: false,
+            landing: None,
+            trail: None,
         }
+    }
+
+    /// Holds the cues off the code, or lets them see it again. Held, [`Self::step`] decides
+    /// nothing. Released with the code never stopped, what the pass has taken is kept: the
+    /// cues the code passed meanwhile follow the on-start choice, once, and none taken before
+    /// fires again; the list's own trigger, which only code running over it fires, does not for a
+    /// frame passed meanwhile. Once the code has stopped, the next code is a new pass, as never held.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
     }
 
     /// What it is doing at `now`.
@@ -330,15 +357,21 @@ impl TimecodeFollower {
         let mut out = Vec::new();
         // The frame the code's run began on, when it locked or jumped in these readings.
         let mut began = None;
+        // The same, when it was moved there and had not just stalled.
+        let mut moved = None;
         for r in readings {
             if r.stream.is_some() {
                 self.stream = r.stream;
             }
             let landed = self.read(*r);
-            if let (Some(to), Some(last)) = (landed, self.last_code)
-                && nearest(f64::from(to) - last, f64::from(self.day)).abs() > STALL_FRAMES
-            {
+            let day = f64::from(self.day);
+            let stalled = |to: u32| {
+                (self.last_code)
+                    .is_some_and(|last| nearest(f64::from(to) - last, day).abs() <= STALL_FRAMES)
+            };
+            if let Some(to) = landed.filter(|to| !stalled(*to)) {
                 self.due.clear();
+                moved = Some(to);
             }
             if let Clock::Running { frame, agreed, .. } = &self.clock
                 && *agreed == r.at
@@ -350,16 +383,33 @@ impl TimecodeFollower {
         let Some(raw) = self.clock_at(now) else {
             return out;
         };
+        let lost = self.lost_since(now, heard, sample_rate).is_some();
+        if self.held || (self.unseen_stop && lost) {
+            self.trail(began, raw);
+            self.hold(sync.freewheel, moved, now, heard, sample_rate);
+            return out;
+        }
+        self.trail = None;
+        if std::mem::take(&mut self.behind) {
+            if self.pass.as_ref().is_some_and(|p| !p.unjudged) {
+                began = None;
+                self.catch_up(list, moved, raw, sample_rate, cues, &mut out);
+            } else {
+                // Nothing of this code is judged: it begins here, as it would have. What it
+                // ran over while held is not between here and where the last pass ended.
+                if self.pass.take().is_some() {
+                    self.left = None;
+                }
+                self.landing = None;
+                self.unseen_stop = false;
+            }
+        }
         if self.pass.is_none() {
             let first = began.map_or(raw, f64::from);
             self.begin(list, first, raw, sample_rate, cues, &mut out);
             return out;
         }
         let fps = self.fps(sample_rate);
-        let agreed = match &self.clock {
-            Clock::Running { agreed, .. } => *agreed,
-            _ => now,
-        };
         let Some(pass) = self.pass.as_mut() else {
             return out;
         };
@@ -383,23 +433,141 @@ impl TimecodeFollower {
             reach(pass, p, fps, &mut members, cues, &mut out);
         }
         // A dropout: freewheel, then the on-stop choice.
-        let frame_samples = f64::from(sample_rate.max(1)) / fps;
-        let gap = LOSS_FRAMES * frame_samples;
-        let stall = STALL_SECONDS * f64::from(sample_rate.max(1));
-        let since = |t: SampleTime| t as f64 - agreed as f64;
-        let lost = since(heard.min(now)) > gap || since(now) > gap + stall;
-        if !lost {
-            pass.freewheel = None;
+        let Some(lost_at) = self.lost_since(now, heard, sample_rate) else {
+            if let Some(pass) = self.pass.as_mut() {
+                pass.freewheel = None;
+            }
             return out;
-        }
-        let until = *pass.freewheel.get_or_insert_with(|| {
-            let lost_at = agreed as f64 + LOSS_FRAMES * frame_samples;
-            (lost_at + sync.freewheel * f64::from(sample_rate.max(1))) as SampleTime
-        });
+        };
+        let Some(pass) = self.pass.as_mut() else {
+            return out;
+        };
+        let until = *pass
+            .freewheel
+            .get_or_insert_with(|| freewheel_end(lost_at, sync.freewheel, sample_rate));
         if now >= until {
             self.end(sync.on_stop, raw, cues, &mut out);
         }
         out
+    }
+
+    /// Since which sample the running code has been lost, if it has.
+    fn lost_since(&self, now: SampleTime, heard: SampleTime, sample_rate: u32) -> Option<f64> {
+        let Clock::Running { agreed, .. } = self.clock else {
+            return None;
+        };
+        let frame_samples = f64::from(sample_rate.max(1)) / self.fps(sample_rate);
+        let gap = LOSS_FRAMES * frame_samples;
+        let stall = STALL_SECONDS * f64::from(sample_rate.max(1));
+        let since = |t: SampleTime| t as f64 - agreed as f64;
+        (since(heard.min(now)) > gap || since(now) > gap + stall).then_some(agreed as f64 + gap)
+    }
+
+    /// The code ran on while held, to frame `raw`, having locked or jumped at `began`: how far a pass
+    /// that judged it would have come (as [`Self::decide`] and [`reach`] move `Pass::reached`).
+    fn trail(&mut self, began: Option<u32>, raw: f64) {
+        let day = f64::from(self.day.max(1));
+        let p = raw.rem_euclid(day);
+        let judged = self.pass.as_ref().filter(|pass| !pass.unjudged);
+        let Some(mut reached) = self.trail.or(judged.map(|pass| pass.reached)) else {
+            self.trail = Some(p);
+            return;
+        };
+        match began.map(f64::from) {
+            Some(to) if to < reached || to - reached > STALL_FRAMES => reached = to,
+            None if p < reached - day / 2.0 => reached = p,
+            _ => {}
+        }
+        self.trail = Some(reached.max(p));
+    }
+
+    /// A step while held: the pass stands as it was, its cues' record with it. A dropout is
+    /// shown as one; a stop ends the pass and the clock, and runs no on-stop choice.
+    fn hold(
+        &mut self,
+        freewheel: f64,
+        moved: Option<u32>,
+        now: SampleTime,
+        heard: SampleTime,
+        sample_rate: u32,
+    ) {
+        self.behind = true;
+        if let Some(frame) = moved.map(f64::from) {
+            self.landing = Some(self.landing.map_or(frame, |l| l.min(frame)));
+        }
+        let lost_at = self.lost_since(now, heard, sample_rate);
+        let day = f64::from(self.day.max(1));
+        let pass = self.pass.get_or_insert_with(|| Pass {
+            day,
+            unjudged: true,
+            ..Pass::default()
+        });
+        let Some(lost_at) = lost_at else {
+            pass.freewheel = None;
+            self.unseen_stop = false;
+            return;
+        };
+        if pass.freewheel.is_none() {
+            self.unseen_stop = true;
+        }
+        let until = *pass
+            .freewheel
+            .get_or_insert_with(|| freewheel_end(lost_at, freewheel, sample_rate));
+        if now >= until {
+            self.pass = None;
+            self.unseen_stop = false;
+            self.landing = None;
+            self.left = self.trail.take();
+            self.clock = Clock::Waiting;
+        }
+    }
+
+    /// Released, with the code at frame `raw` and never stopped since the pass last judged:
+    /// the pass keeps what it took; code further back re-arms the cues from there, and the
+    /// cues the code passed while held follow the on-start choice.
+    fn catch_up(
+        &mut self,
+        list: &CueList,
+        moved: Option<u32>,
+        raw: f64,
+        sample_rate: u32,
+        cues: &impl FollowCues,
+        out: &mut Vec<FollowAction>,
+    ) {
+        self.unseen_stop = false;
+        let landing = (moved.map(f64::from).into_iter())
+            .chain(self.landing.take())
+            .reduce(f64::min);
+        let fps = self.fps(sample_rate);
+        let Some(pass) = self.pass.as_mut() else {
+            return;
+        };
+        pass.freewheel = None;
+        let p = raw.rem_euclid(pass.day);
+        // The frame up to which the cues have been judged.
+        let floor = match landing {
+            Some(l) if l < pass.reached => {
+                pass.fired
+                    .retain(|cue| (pass.triggers.iter()).any(|&(f, c)| c == *cue && f < l));
+                pass.list_fired &= pass.list.is_some_and(|(f, _)| f < l);
+                l
+            }
+            None if p < pass.reached - pass.day / 2.0 => {
+                pass.fired.clear();
+                pass.list_fired = false;
+                0.0
+            }
+            _ => pass.reached,
+        };
+        let judged: Vec<CueId> = (pass.triggers.iter())
+            .filter(|&&(f, _)| f < floor)
+            .map(|&(_, cue)| cue)
+            .collect();
+        pass.fired.extend(judged);
+        let mut members = Members::of(list);
+        on_start(pass, &list.timecode, p, p, fps, &mut members, cues, out);
+        pass.reached = p;
+        reach(pass, p, fps, &mut members, cues, out);
     }
 
     /// Frames a second of the code, as the clock measures it.
@@ -525,20 +693,12 @@ impl TimecodeFollower {
     ) {
         let fps = self.fps(sample_rate);
         let mut members = Members::of(list);
-        let format = list.timecode.format;
-        let mut frames: Vec<(u32, CueId)> = crate::tree::descendants(&list.cues)
-            .filter(|c| c.triggers.timecode.enabled)
-            .map(|c| (c.triggers.timecode.frame(format), c.id))
-            .collect();
-        frames.sort_by_key(|&(f, _)| f);
         let mut pass = Pass {
             day: f64::from(self.day.max(1)),
-            triggers: (frames.iter())
-                .map(|&(f, cue)| (f64::from(f), cue))
-                .collect(),
+            triggers: triggers_of(list),
             list: Some(&list.settings.triggers.timecode)
                 .filter(|t| t.enabled)
-                .map(|t| (f64::from(t.frame(format)), list.id)),
+                .map(|t| (f64::from(t.frame(list.timecode.format)), list.id)),
             ..Pass::default()
         };
         let mut stopped = BTreeSet::new();
@@ -637,7 +797,29 @@ impl TimecodeFollower {
         self.left = None;
         self.last_code = None;
         self.due.clear();
+        self.behind = false;
+        self.unseen_stop = false;
+        self.landing = None;
+        self.trail = None;
     }
+}
+
+/// Each enabled trigger of the list: frame and cue, in frame order.
+fn triggers_of(list: &CueList) -> Vec<(f64, CueId)> {
+    let format = list.timecode.format;
+    let mut frames: Vec<(u32, CueId)> = crate::tree::descendants(&list.cues)
+        .filter(|c| c.triggers.timecode.enabled)
+        .map(|c| (c.triggers.timecode.frame(format), c.id))
+        .collect();
+    frames.sort_by_key(|&(f, _)| f);
+    (frames.into_iter())
+        .map(|(f, cue)| (f64::from(f), cue))
+        .collect()
+}
+
+/// When a dropout from sample `lost_at` has been freewheeled through for `secs`.
+fn freewheel_end(lost_at: f64, secs: f64, sample_rate: u32) -> SampleTime {
+    (lost_at + secs * f64::from(sample_rate.max(1))) as SampleTime
 }
 
 /// Which cues are in the list now (one moved out or removed since the lock is not started),

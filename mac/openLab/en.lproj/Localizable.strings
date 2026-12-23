@@ -137,8 +137,9 @@
 "overrides.window" = "Output Overrides";
 "overrides.network" = "Network output";
 "overrides.timecode" = "Timecode output";
+"overrides.timecodeInput" = "Timecode input";
 "footer.override" = "Output override on";
-"overrides.note" = "For every open workspace. Off: the cues run but send nothing.";
+"overrides.note" = "For every open workspace. Output off: cues run but send nothing. Timecode input off: it starts nothing.";
 "overrides.noWorkspace" = "Open a workspace to change the overrides.";
 "overrides.midi" = "MIDI";
 "overrides.midi.in" = "In";
@@ -151,6 +152,7 @@
 "overrides.midi.sysex-in" = "SysEx in";
 "overrides.midi.sysex-out" = "SysEx out";
 "footer.overrideInput" = "MIDI input override on";
+"footer.overrideTimecodeInput" = "Timecode input override on";
 "footer.warnings.tooltip" = "Show the Warnings list";
 "footer.alarm" = "ALARM:";
 "footer.alarm.deviceLost" = "Audio device lost";
@@ -2243,6 +2245,7 @@
 "timecodeTrigger.refused.realTime" = "Type a time as hours:minutes:seconds.hundredths.";
 "timecodeTrigger.noCode" = "No timecode is arriving for the list “%@” now.";
 "timecodeTrigger.notSynced" = "The list “%@” does not follow timecode: turn it on in the list's Timecode tab.";
+"timecodeStatus.inputOff" = "Input off";
 "timecodeStatus.window" = "Timecode Status";
 "timecodeStatus.float" = "Float";
 "timecodeStatus.show" = "Show";

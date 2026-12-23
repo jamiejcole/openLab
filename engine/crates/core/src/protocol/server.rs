@@ -698,6 +698,10 @@ pub struct SystemStatus {
     /// send no LTC. The UI must show this plainly while it is true.
     #[serde(default)]
     pub timecode_output_disabled: bool,
+    /// The timecode input override is on: incoming LTC and MTC act on nothing. The UI must
+    /// show this plainly while it is true.
+    #[serde(default)]
+    pub timecode_input_disabled: bool,
     /// The MIDI input and output overrides on (each kind switches on its own); absent: all
     /// off. The UI must show these plainly while any is on.
     #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]

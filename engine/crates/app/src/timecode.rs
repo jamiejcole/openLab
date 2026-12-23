@@ -325,7 +325,15 @@ pub fn incoming(store: &Store, workspace: &str) -> Vec<Incoming> {
                 return None;
             }
             let seen = mismatch(status, settings);
+            let off = store
+                .status
+                .as_ref()
+                .is_some_and(|s| s.timecode_input_disabled);
             let mut detail = state_text(status, settings);
+            // First, so that a narrow window keeps it.
+            if off {
+                detail = format!("{} \u{2013} {detail}", words::INPUT_OFF);
+            }
             if let Some(seen) = seen {
                 detail.push_str(" \u{2013} ");
                 detail.push_str(&words::mismatch(seen, settings.format));
@@ -342,7 +350,7 @@ pub fn incoming(store: &Store, workspace: &str) -> Vec<Incoming> {
                 problem: status.is_some_and(|s| s.problem.is_some()),
                 code: frame_text(status, settings.format),
                 detail,
-                mismatch: seen.is_some(),
+                mismatch: seen.is_some() || off,
                 freewheel_left,
                 on_stop: settings.on_stop,
                 order: if has_code(status) {

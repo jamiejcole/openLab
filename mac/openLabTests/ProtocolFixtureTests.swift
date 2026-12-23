@@ -89,6 +89,15 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(position, 3.5)
     }
 
+    func testTheTimecodeInputOverrideRequestDecodesFromItsFixture() throws {
+        let text = try Fixtures.text("client", "request_set_timecode_input_override")
+        guard
+            case .request(_, .setTimecodeInputOverride(let disabled)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(text.utf8))
+        else { return XCTFail("set_timecode_input_override") }
+        XCTAssertTrue(disabled)
+    }
+
     func testOutputDeviceAndPatchMappingMessagesDecodeFromTheirFixtures() throws {
         guard
             case .request(_, .setOutputDevice(let device)) = try JSONDecoder().decode(
