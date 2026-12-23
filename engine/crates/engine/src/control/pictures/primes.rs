@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::suspects::Opens;
 use super::{DocCx, DocId, Engine, PictureReady, Plays, ToStage, same_file};
+use openlab_core::CueId;
 use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::FileId;
-use openlab_core::{CueId, SampleTime};
 
 /// The most pictures one doc keeps open ahead: each holds a decoder and a few frames on the
 /// stage host.
@@ -61,20 +62,22 @@ pub(in crate::control) struct Primes {
     unprimed: BTreeSet<String>,
     /// Opens asked ahead so far (tests).
     asked: u64,
-    /// Files being opened ahead at stage host crashes: how many crashes, from when. Kept when
-    /// the file is barred, until a run of it takes the count over.
-    suspected: BTreeMap<String, (u32, SampleTime)>,
 }
 
 impl Primes {
     /// Keeps `load`'s file from being opened ahead again.
     fn bar(&mut self, load: &ToStage) {
+        if let Some(key) = prime_key(load) {
+            self.keep_from(key);
+        }
+    }
+
+    /// Keeps what `key` names from being opened ahead; a prime of it goes at the next pass.
+    pub(super) fn keep_from(&mut self, key: String) {
         if self.unprimed.len() >= MAX_UNPRIMED {
             self.unprimed.clear();
         }
-        if let Some(key) = prime_key(load) {
-            self.unprimed.insert(key);
-        }
+        self.unprimed.insert(key);
     }
 
     /// The stage host has none of them: those let go go, the others are to be sent again.
@@ -87,27 +90,8 @@ impl Primes {
         }
     }
 
-    /// Counts a crash against `file`, opening ahead then (a count older than `window` starts
-    /// again): the count now.
-    pub(super) fn suspect(&mut self, file: &str, now: SampleTime, window: SampleTime) -> u32 {
-        if self.suspected.len() >= MAX_UNPRIMED {
-            self.suspected.clear();
-        }
-        let entry = self.suspected.entry(file.to_owned()).or_insert((0, now));
-        if now.saturating_sub(entry.1) >= window {
-            *entry = (0, now);
-        }
-        entry.0 += 1;
-        entry.0
-    }
-
-    /// The crashes counted against `file` while it opened ahead, handed to a run's picture.
-    pub(super) fn take_suspicion(&mut self, file: &str) -> Option<(u32, SampleTime)> {
-        self.suspected.remove(file)
-    }
-
     /// Whether a prime's open is under way (the next waits for it).
-    fn opening(&self) -> bool {
+    pub(super) fn opening(&self) -> bool {
         self.by_id.values().any(Primed::opening)
     }
 }
@@ -172,7 +156,7 @@ impl Engine {
         p.shows = file;
         // Opened without a crash: not suspected any more.
         if let Some(key) = prime_key(&p.load) {
-            self.pictures.primes.suspected.remove(&key);
+            self.stages.suspects.opened_ahead(&(key, p.file.clone()));
         }
         if p.dropped {
             self.pictures.primes.by_id.remove(&picture);
@@ -205,18 +189,18 @@ impl Engine {
     /// The stage host stopped: after a crash, the file of the prime that was opening (one at
     /// most), a suspect. Primes let go go now (the next stage host never had them); the others
     /// are sent again one at a time.
-    pub(in crate::control) fn primes_host_stopped(&mut self, crashed: bool) -> Option<String> {
+    pub(in crate::control) fn primes_host_stopped(&mut self, crashed: bool) -> Option<Opens> {
         let primes = &mut self.pictures.primes;
         let opening = (primes.by_id.values())
             .find(|p| p.opening())
-            .and_then(|p| prime_key(&p.load))
+            .and_then(|p| Some((prime_key(&p.load)?, p.file.clone())))
             .filter(|_| crashed);
         primes.forget_sent();
         opening
     }
 
     /// `file` crashed the stage host twice while opened ahead, alone the second time: it is
-    /// not opened ahead again. Its crash count stays for its cue's next run to take over, so a
+    /// not opened ahead again. Its crash count stays and its cue's next run goes on from it, so a
     /// GO that crashes the stage host once more within the window breaks the cue: a bad file
     /// costs three crashes in all, or four if that stage host had a picture fail first, not
     /// more (which with the relaunches would near the stage host's restart limit, blacking out
@@ -226,10 +210,7 @@ impl Engine {
         primes
             .by_id
             .retain(|_, p| prime_key(&p.load).as_deref() != Some(file));
-        if primes.unprimed.len() >= MAX_UNPRIMED {
-            primes.unprimed.clear();
-        }
-        primes.unprimed.insert(file.to_owned());
+        primes.keep_from(file.to_owned());
     }
 
     /// A stage host started: it has no picture opened ahead (one sent before it was ready was

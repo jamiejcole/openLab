@@ -258,11 +258,10 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// A received packet, for every open workspace: its stops are carried out now, the rest too
-    /// unless this turn of the loop has carried out [`MIDI_EVENTS_PER_TURN`] or more waits already.
+    /// Received messages, for every open workspace: their stops are carried out now, the rest too
+    /// unless this turn of the loop has carried out [`MIDI_EVENTS_PER_TURN`] or some wait already.
     fn midi_packet(&mut self, packet: &Packet) {
-        self.eng.midi.io.taken();
-        self.eng.midi.refused += packet.skipped as u64;
+        self.eng.midi.io.taken(packet.events.len());
         for event in &packet.events {
             self.each_doc(|cx| cx.midi_event(&packet.device, event));
         }
@@ -501,9 +500,6 @@ impl DocCx<'_> {
     /// list's playhead cue.
     pub(super) fn midi_control(&mut self, action: OscControlAction, now: SampleTime) {
         if let Some(transport) = self.control_transport(action) {
-            if let Some(why) = self.audition_refusal(&transport) {
-                return self.msc_warning(format!("{}: {why}", action.words()), "midi");
-            }
             self.transport(transport, now);
         }
     }

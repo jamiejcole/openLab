@@ -18,6 +18,7 @@ use openlab_core::stage_link::{
 };
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
+use super::audition_pictures::{Place, Why};
 use super::inbox::reply;
 use super::pictures::PaceNews;
 use super::{Control, DocCx, DocId, Engine, Inbox, ReplyTx, failed, ok};
@@ -77,7 +78,10 @@ pub(super) struct Grids {
 /// The file a stage's mask names, as the link carries it: absolute, at most its path limit, no
 /// control characters. One the link would refuse (it would cost the whole stage set) is not sent:
 /// the stage draws unmasked.
-fn mask_file(mask: Option<&openlab_core::MediaRef>, show_dir: Option<&Path>) -> Option<String> {
+pub(super) fn mask_file(
+    mask: Option<&openlab_core::MediaRef>,
+    show_dir: Option<&Path>,
+) -> Option<String> {
     let path = crate::persist::media_path(mask?, show_dir)?;
     let text = path.to_str()?;
     (!text.is_empty()
@@ -97,22 +101,47 @@ impl Grids {
     }
 }
 
+/// The show log's level for a line of a stage host.
+pub(super) fn log_level(level: LinkLevel) -> LogLevel {
+    match level {
+        LinkLevel::Info => LogLevel::Info,
+        LinkLevel::Warn => LogLevel::Warn,
+        LinkLevel::Error => LogLevel::Error,
+    }
+}
+
 /// At most this many routes wait for the first display list ([`Stages::unplaced`]): more than
 /// the workspaces that can be open, so only builds that never opened are dropped.
 const MAX_UNPLACED: usize = 4 * super::MAX_DOCS;
 
-/// The stage host as the control thread knows it.
+/// The link to one stage host process: the show's, or the auditions' (`audition_pictures.rs`).
 #[derive(Default)]
-pub(super) struct Stages {
-    host: Option<StageHost>,
+pub(super) struct Link {
+    pub(super) host: Option<StageHost>,
     /// The stage host has answered `hello` and not stopped since.
     pub(super) up: bool,
     /// Its process id, from that `hello`.
-    pid: Option<u32>,
+    pub(super) pid: Option<u32>,
     /// What its `hello` said; `None` before the first.
     pub(super) video: Option<bool>,
     /// What becomes of blend modes and effects on it.
     pub(super) effects: super::pictures::StageEffects,
+}
+
+impl Link {
+    /// The stage host that is up, or was last, has no video output.
+    pub(super) fn no_video(&self) -> bool {
+        self.video == Some(false)
+    }
+}
+
+/// The stages and the stage host as the control thread knows them.
+#[derive(Default)]
+pub(super) struct Stages {
+    /// The show's stage host.
+    pub(super) link: Link,
+    /// What was open when a stage host crashed, the show's or the auditions'.
+    pub(super) suspects: super::pictures::Suspects,
     pub(super) displays: Vec<Display>,
     /// A stage host has listed its displays (an empty list too) since the engine started.
     listed: bool,
@@ -181,10 +210,22 @@ pub(super) struct Stages {
     probes: Vec<(ProbeTarget, RequestId, ReplyTx)>,
 }
 
+impl Stages {
+    /// The operator's app as last heard: connected or not, and its process id.
+    pub(super) fn app(&self) -> Option<(bool, Option<u32>)> {
+        self.app
+    }
+
+    /// Something `video_outputs` carries changed.
+    pub(super) fn push_outputs(&mut self) {
+        self.push_due = true;
+    }
+}
+
 impl Engine {
     /// Starts the stage host supervisor if the engine has one configured and it is not running.
     pub(super) fn start_stage_host(&mut self) {
-        if self.stages.host.is_some() {
+        if self.stages.link.host.is_some() {
             return;
         }
         let Some(config) = self.config.stage_host.clone() else {
@@ -195,7 +236,7 @@ impl Engine {
             let _ = inbox.send(Inbox::Stage(e));
         });
         match StageHost::start(config, events) {
-            Ok(host) => self.stages.host = Some(host),
+            Ok(host) => self.stages.link.host = Some(host),
             Err(e) => self.log(
                 LogLevel::Error,
                 format!("could not start the video output supervisor ({e}); stages are not shown"),
@@ -362,10 +403,10 @@ impl Engine {
         let s = &mut self.stages;
         s.stand_back_seq = s.stand_back_seq.wrapping_add(1);
         let seq = s.stand_back_seq;
-        let sent = match &s.host {
+        let sent = match &s.link.host {
             Some(host) => {
                 host.picture(openlab_core::stage_link::ToStage::StandBack { on, seq });
-                s.up
+                s.link.up
             }
             None => false,
         };
@@ -454,9 +495,10 @@ impl Engine {
             );
         }
         self.start_stage_host();
-        if let Some(host) = &self.stages.host {
+        if let Some(host) = &self.stages.link.host {
             host.set_app(connected, pid);
         }
+        self.audition_host_app(connected, pid);
     }
 
     /// Whether the stages are down for want of an app (`set_app`).
@@ -475,15 +517,16 @@ impl Engine {
         {
             return;
         }
-        if let Some(host) = &self.stages.host {
+        if let Some(host) = &self.stages.link.host {
             host.alive();
             self.stages.alive_ms = Some(now);
         }
+        self.audition_host_alive();
     }
 
     /// The stage host supervisor, if video output runs.
     pub(super) fn stages_host(&self) -> Option<&StageHost> {
-        self.stages.host.as_ref()
+        self.stages.link.host.as_ref()
     }
 
     /// The stage host has been told about every stage and has said where each one is.
@@ -498,7 +541,7 @@ impl Engine {
         }
         match &s.sent {
             None => true,
-            Some(sent) => s.up && sent.routes.iter().all(|o| s.states.contains_key(&o.id)),
+            Some(sent) => s.link.up && sent.routes.iter().all(|o| s.states.contains_key(&o.id)),
         }
     }
 }
@@ -716,7 +759,7 @@ impl Control {
             return;
         }
         self.eng.start_stage_host();
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.set_stages(set.clone());
         }
         // A route whose output, or the regions drawn on it, are new or changed waits for the
@@ -788,7 +831,7 @@ impl Control {
     fn video_outputs(&self, doc: &super::Doc) -> ServerMessage {
         ServerMessage::VideoOutputs {
             displays: self.eng.stages.displays.clone(),
-            video: self.eng.stages.video,
+            video: self.eng.stages.link.video,
             routes: self.route_entries(doc),
             stages: self.stage_entries(doc),
         }
@@ -825,6 +868,7 @@ impl Control {
                     // app must not put its own black up meanwhile.
                     panicked: !self.eng.stages.armed.contains(&s.id),
                     monitor: self.eng.stages.monitors.contains(&s.id),
+                    audition_window: self.eng.audition_window(doc.id, s.id),
                     grids: s
                         .regions
                         .iter()
@@ -851,10 +895,10 @@ impl Control {
                 effects,
             } => {
                 let s = &mut self.eng.stages;
-                s.up = true;
-                s.pid = Some(pid);
-                s.video = Some(video);
-                s.effects.started(effects);
+                s.link.up = true;
+                s.link.pid = Some(pid);
+                s.link.video = Some(video);
+                s.link.effects.started(effects);
                 s.states.clear();
                 self.eng.log(
                     LogLevel::Info,
@@ -870,6 +914,7 @@ impl Control {
                 // A new stage host (after a crash too) shows the pictures that are up, and is
                 // sent the pictures opened ahead again, and stands back if the app asks.
                 self.eng.resend_pictures();
+                self.eng.turned(Place::Outputs).resend_pictures();
                 self.fonts_host_started();
                 if self.eng.stages.stand_back {
                     self.eng.set_stand_back(true, None);
@@ -908,14 +953,24 @@ impl Control {
                 restarting,
                 crashed,
                 effects_off,
+                hung,
+                by_guest,
             } => {
                 let s = &mut self.eng.stages;
-                s.effects.crashed |= effects_off;
-                s.up = false;
-                s.pid = None;
+                s.link.effects.crashed |= effects_off;
+                s.link.up = false;
+                s.link.pid = None;
                 s.states.clear();
                 // Its windows are gone with it: nothing of it is over the app's black now.
                 self.eng.stood_back(None);
+                // Auditions drawn on it end: one of them may be why, and none is tried again.
+                // A crash put down to them is no picture's of the show.
+                let why = Why {
+                    crashed: crashed && by_guest,
+                    hung: hung && by_guest,
+                };
+                self.eng.lose_audition_pictures(Place::Outputs, why);
+                let crashed = crashed && !by_guest;
                 self.eng.pictures_host_stopped(crashed);
                 self.reprime();
                 let reason = if effects_off {
@@ -972,7 +1027,8 @@ impl Control {
             } => self.mask_status(stage, problem, missing),
             StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
             StageEvent::PictureOpened { picture, file } => {
-                if self.eng.picture_opened(picture, file) {
+                let place = self.eng.place_on_show_host(picture);
+                if self.eng.turned(place).picture_opened(picture, file) {
                     self.reprime();
                 }
             }
@@ -980,15 +1036,17 @@ impl Control {
                 picture,
                 state,
                 reason,
-            } => self.eng.effects_status(picture, state, reason),
+            } => {
+                let place = picture.map_or(Place::Show, |p| self.eng.place_on_show_host(p));
+                (self.eng.turned(place)).effects_status(picture, state, reason);
+            }
             StageEvent::Fonts { checked, missing } => self.fonts_answered(&checked, &missing),
             StageEvent::Paced {
                 picture,
                 from,
                 at,
                 into,
-            } => self
-                .eng
+            } => (self.eng.turned(self.eng.place_on_show_host(picture)))
                 .picture_paced(picture, PaceNews::At { from, at, into }),
             StageEvent::PaceLost {
                 picture,
@@ -996,7 +1054,7 @@ impl Control {
                 at,
                 into,
                 reason,
-            } => self.eng.picture_paced(
+            } => (self.eng.turned(self.eng.place_on_show_host(picture))).picture_paced(
                 picture,
                 PaceNews::Lost {
                     from,
@@ -1006,19 +1064,18 @@ impl Control {
                 },
             ),
             StageEvent::PictureFailed { picture, reason } => {
-                self.eng.picture_let_go();
-                if self.eng.prime_failed(picture, &reason) {
+                let place = self.eng.place_on_show_host(picture);
+                let mut on = self.eng.turned(place);
+                on.picture_let_go();
+                if on.prime_failed(picture, &reason) {
+                    drop(on);
                     self.reprime();
                 } else {
-                    self.eng.picture_failed(picture, reason);
+                    on.picture_failed(picture, reason);
                 }
             }
             StageEvent::Log { level, message } => {
-                let level = match level {
-                    LinkLevel::Info => LogLevel::Info,
-                    LinkLevel::Warn => LogLevel::Warn,
-                    LinkLevel::Error => LogLevel::Error,
-                };
+                let level = log_level(level);
                 self.eng.report_line(level, message);
             }
             #[cfg(feature = "test-support")]
@@ -1281,7 +1338,7 @@ impl Control {
             self.eng.stages.monitor_changes = self.eng.stages.monitor_changes.wrapping_add(1);
             // The stage host gets the new set at once, not at the next tick.
             self.sync_stages();
-        } else if open && let Some(host) = &self.eng.stages.host {
+        } else if open && let Some(host) = &self.eng.stages.link.host {
             host.raise_monitor(stage);
         }
         reply(to, ok(id, None));
@@ -1527,7 +1584,7 @@ impl Control {
                     revision: None,
                     data: Some(ResultData::Displays {
                         displays: self.eng.stages.displays.clone(),
-                        video: self.eng.stages.video,
+                        video: self.eng.stages.link.video,
                     }),
                 }),
             },
@@ -1713,7 +1770,13 @@ impl Control {
             .iter()
             .find(|d| d.id == doc)
             .is_some_and(|d| d.model.ws().stages.iter().any(|s| s.id == stage));
-        let host = self.eng.stages.host.as_ref().filter(|_| self.eng.stages.up);
+        let host = self
+            .eng
+            .stages
+            .link
+            .host
+            .as_ref()
+            .filter(|_| self.eng.stages.link.up);
         match (known, host) {
             (false, _) => reply(
                 to,
@@ -1760,7 +1823,14 @@ impl Control {
         to: &ReplyTx,
     ) {
         use openlab_core::stage_link::ToStage;
-        match self.eng.stages.host.as_ref().filter(|_| self.eng.stages.up) {
+        match self
+            .eng
+            .stages
+            .link
+            .host
+            .as_ref()
+            .filter(|_| self.eng.stages.link.up)
+        {
             None => reply(
                 to,
                 failed(
@@ -1808,7 +1878,7 @@ impl Control {
                 failed(id, ErrorBody::new(ErrorCode::NotFound, "no such stage")),
             );
         }
-        if self.eng.stages.host.is_none() || !self.eng.stages.up {
+        if self.eng.stages.link.host.is_none() || !self.eng.stages.link.up {
             return reply(
                 to,
                 failed(
@@ -1841,7 +1911,7 @@ impl Control {
         window: u32,
         action: openlab_core::stage_link::MonitorUi,
     ) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::MonitorUi {
                 stage,
                 window,
@@ -1853,7 +1923,7 @@ impl Control {
     /// Test support: tells the stage host whether the operator's app is the front application.
     #[cfg(feature = "test-support")]
     pub fn operator_front(&self, front: bool) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::OperatorFront { front });
         }
     }
@@ -1863,7 +1933,7 @@ impl Control {
     #[cfg(feature = "test-support")]
     pub fn probe_monitor_windows(&mut self, stage: StageId) {
         self.eng.stages.monitor_windows.remove(&stage);
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::ProbeMonitorWindows { stage });
         }
     }
@@ -1900,7 +1970,7 @@ impl Control {
     /// button).
     #[cfg(feature = "test-support")]
     pub fn close_monitor_window(&self, stage: StageId) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::CloseMonitorWindow { stage });
         }
     }
@@ -1910,7 +1980,7 @@ impl Control {
     /// unanswered, one it sent before may still be answered.
     #[cfg(feature = "test-support")]
     pub fn hang_stage_host(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-        match &self.eng.stages.host {
+        match &self.eng.stages.link.host {
             Some(host) => host.send_queued(openlab_core::stage_link::ToStage::Hang),
             None => std::sync::Arc::default(),
         }
@@ -1920,7 +1990,7 @@ impl Control {
     /// cue's picture message (dropped while none has answered `hello`).
     #[cfg(feature = "test-support")]
     pub fn send_stage_picture(&self, message: openlab_core::stage_link::ToStage) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.picture(message);
         }
     }
@@ -1932,7 +2002,7 @@ impl Control {
         &self,
         message: openlab_core::stage_link::ToStage,
     ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-        match &self.eng.stages.host {
+        match &self.eng.stages.link.host {
             Some(host) => host.send_queued(message),
             None => std::sync::Arc::default(),
         }
@@ -1949,7 +2019,7 @@ impl Control {
     /// `--media-clock-by-hand`).
     #[cfg(feature = "test-support")]
     pub fn advance_stage_media_clock(&self, ms: u64) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::AdvanceMediaClock { ms });
         }
     }
@@ -1960,7 +2030,7 @@ impl Control {
     #[cfg(feature = "test-support")]
     pub fn advance_display_clock(&mut self, refreshes: u32) {
         self.eng.picture_clock_now();
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::AdvanceDisplayClock { refreshes });
         }
     }
@@ -1984,7 +2054,7 @@ impl Control {
     /// hand).
     #[cfg(feature = "test-support")]
     pub fn wake_stage_supervisor(&self) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.wake();
         }
     }
@@ -1993,7 +2063,7 @@ impl Control {
     /// plugged in or unplugged.
     #[cfg(feature = "test-support")]
     pub fn set_virtual_displays(&mut self, displays: Vec<Display>) {
-        if let Some(host) = &self.eng.stages.host {
+        if let Some(host) = &self.eng.stages.link.host {
             host.send(openlab_core::stage_link::ToStage::SetDisplays { displays });
         }
     }
@@ -2039,7 +2109,7 @@ impl Control {
 
     /// The running stage host's process id, once it has answered `hello`.
     pub fn stage_host_pid(&self) -> Option<u32> {
-        self.eng.stages.pid.filter(|_| self.eng.stages.up)
+        self.eng.stages.link.pid.filter(|_| self.eng.stages.link.up)
     }
 }
 

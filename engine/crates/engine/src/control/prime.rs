@@ -128,6 +128,7 @@ impl DocCx<'_> {
             .copied();
         let keys: Vec<String> = (self.held_picture_cues().into_iter())
             .chain(near)
+            .chain(self.held_audition_cues())
             .filter_map(
                 |c| match &self.doc.media.index().locate(self.doc.model.ws(), c)?.kind {
                     CueKind::Audio { media: Some(m), .. }

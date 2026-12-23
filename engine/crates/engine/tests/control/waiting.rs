@@ -365,6 +365,25 @@ fn a_start_that_stops_the_others_voids_the_waiting_starts_too() {
     assert_eq!(running(&first, &script), []);
 }
 
+/// What an audition stops is an audition: a cue of the show plays on, and the show's starts that wait
+/// have their turn.
+#[test]
+fn an_auditions_stop_touches_neither_the_show_nor_its_waiting_starts() {
+    let first = [App(start_of(2))];
+    for n in [STOPS_3, ALONE] {
+        let audition = TransportAction::Start {
+            cue: id(n),
+            audition: true,
+        };
+        for by in [App(audition.clone()), Osc(audition)] {
+            let starts = [Osc(start_of(3)), Note(1)];
+            let script = with(with(busy(), [Burst, Burst]), starts);
+            let script = with(script, [by.clone()]);
+            assert_eq!(running(&first, &script), [1, 2, 3], "{by:?}");
+        }
+    }
+}
+
 /// The start of a group that runs waits while the app stops a cue in it and starts it again: the group
 /// is not cut and started afresh under it.
 #[test]
@@ -399,6 +418,23 @@ fn a_stop_gets_through_a_full_line() {
         let script = with(full.clone(), [stop.clone()]);
         assert_eq!(running(&first, &script), stopped, "{stop:?}");
     }
+}
+
+/// A panic at the end of one packet that holds more messages than are handed over at once.
+#[test]
+fn a_panic_at_the_end_of_a_long_packet_stops_the_show() {
+    let ws = the_show();
+    let midi = VirtualMidi::with(&["Keys"], &[]);
+    let mut config = config(&ws);
+    config.midi = MidiConfig::Virtual(midi.clone());
+    let mut s = show_with(ws, config);
+    assert!(s.wait_for(|_| midi.input_open("Keys")));
+    s.transport(start_of(3));
+    let mut packet = [0x90, FILLER, 127].repeat(1000);
+    packet.extend([0x90, PANIC, 127]);
+    assert!(midi.receive("Keys", &packet));
+    s.tick();
+    assert_eq!(s.control().engine().state(id(3)), CueState::Idle);
 }
 
 /// The end of a key that comes before its press has had its turn ends it.

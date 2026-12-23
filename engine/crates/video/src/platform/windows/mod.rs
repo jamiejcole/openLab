@@ -1141,6 +1141,7 @@ mod tests {
             at_refresh: false,
             look: Default::default(),
             geometry: VideoGeometry::default(),
+            guest: false,
         };
         let size = (card::WIDTH as u32, card::HEIGHT as u32);
         let display = Display {

@@ -35,7 +35,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 /// The stand-in: `$1` is a directory holding its `hello` answer and what it says next (`say`).
-const HOST: &str = r#"
+pub(crate) const HOST: &str = r#"
 while IFS= read -r line; do
   case "$line" in
     '{"type":"hello"'*) cat "$1/hello" ;;
@@ -58,7 +58,7 @@ struct Rig {
     markers: u64,
 }
 
-fn stage_id() -> StageId {
+pub(crate) fn stage_id() -> StageId {
     StageId(Uuid::from_u128(0x5_0001))
 }
 
@@ -87,7 +87,7 @@ fn look(mode: BlendMode, list: serde_json::Value) -> PictureLook {
     }
 }
 
-fn text_cue(n: u128, look: PictureLook) -> Cue {
+pub(crate) fn text_cue(n: u128, look: PictureLook) -> Cue {
     let style = openlab_core::TextStyle {
         text: format!("cue {n}"),
         ..Default::default()
@@ -104,7 +104,7 @@ fn text_cue(n: u128, look: PictureLook) -> Cue {
 }
 
 /// A Video cue of `path` with colour effect 1 of its picture and these of its sound.
-fn video_cue(n: u128, path: &Path, sound: serde_json::Value) -> Cue {
+pub(crate) fn video_cue(n: u128, path: &Path, sound: serde_json::Value) -> Cue {
     let kind = json!({
         "type": "video", "media": path, "stage": stage_id(), "patch": patch_id(),
         "picture_effects": [colour(1, 1.0, 0.0)], "effects": sound,
@@ -119,7 +119,7 @@ fn video_cue(n: u128, path: &Path, sound: serde_json::Value) -> Cue {
 }
 
 /// A movie with sound, half a second of it.
-fn movie() -> PathBuf {
+pub(crate) fn movie() -> PathBuf {
     let sound = include_bytes!("../../../audio/tests/fixtures/tone.m4a");
     file("m4a", sound)
 }
@@ -142,7 +142,7 @@ fn fade(n: u128, to: f64, seconds: f64) -> Cue {
 }
 
 /// A movie (`m4a`: its sound is real) or a still, as its name says, once its file is not gated.
-fn probe(path: &Path) -> Result<ProbeReport, openlab_audio::MediaError> {
+pub(crate) fn probe(path: &Path) -> Result<ProbeReport, openlab_audio::MediaError> {
     gated_open(path);
     if path.extension().is_some_and(|e| e == "m4a") {
         return Ok(ProbeReport::Video {
@@ -160,7 +160,7 @@ fn probe(path: &Path) -> Result<ProbeReport, openlab_audio::MediaError> {
     })
 }
 
-fn line(message: &FromStage) -> String {
+pub(crate) fn line(message: &FromStage) -> String {
     encode(message).unwrap()
 }
 

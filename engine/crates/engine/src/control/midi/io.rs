@@ -25,15 +25,15 @@ use super::super::inbox::Inbox;
 /// never wait, so none is. At a few hundred a second from a fader bank, this is about a second of
 /// input.
 pub const MAX_MIDI_WAITING: usize = 512;
-/// Packets on their way to the control thread, which alone can tell a stop from a start and does so
-/// within microseconds: a bound on memory should the loop stand still, twenty seconds of a MIDI
-/// cable at its fastest. Past it whatever comes is dropped and counted.
+/// Messages on their way to the control thread, which alone can tell a stop from a start and does so
+/// within microseconds: a bound on memory should the loop stand still, a minute of a MIDI cable at
+/// its fastest. Past it whatever comes is dropped and counted.
 pub const MAX_MIDI_UNREAD: usize = 65_536;
 /// Received messages the control thread carries out in one turn of its loop (what comes before a
 /// tick, and the tick's share of what waits); the rest wait but for the stops, so a flood never
 /// holds back the tick that runs the show.
 pub const MIDI_EVENTS_PER_TURN: usize = 64;
-/// Messages read from one packet; the rest of a packet holding more are dropped and counted.
+/// Messages handed over at once: a packet holding more is taken apart, as others may come between.
 pub const MAX_EVENTS_PER_PACKET: usize = 64;
 /// Devices listed in each direction; a machine with more has the rest left out (and logged).
 pub const MAX_MIDI_DEVICES: usize = 64;
@@ -48,7 +48,7 @@ pub enum MidiNews {
         inputs: Vec<String>,
         outputs: Vec<String>,
     },
-    /// A packet received, at most [`MAX_MIDI_UNREAD`] on their way at a time.
+    /// Messages received, at most [`MAX_MIDI_UNREAD`] on their way at a time.
     Input(Packet),
     /// A MIDI cue's message did not reach its device.
     SendFailed {
@@ -100,12 +100,11 @@ pub(crate) trait OutputPort: Send {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
 }
 
-/// Messages read from one packet from `device`; `skipped` were left out of it.
+/// Messages read from one packet from `device`.
 #[derive(Debug)]
 pub struct Packet {
     pub device: Arc<str>,
     pub events: Vec<MidiEvent>,
-    pub skipped: usize,
 }
 
 /// Where every input's packets go, and how many are on their way.
@@ -128,27 +127,24 @@ impl InputSink {
     /// One packet of bytes from the device.
     pub fn receive(&self, bytes: &[u8]) {
         let mut events = Vec::new();
-        let skipped = parse_midi(bytes, &mut events, MAX_EVENTS_PER_PACKET);
-        if events.is_empty() && skipped == 0 {
-            return;
-        }
-        let packet = Packet {
-            device: Arc::clone(&self.device),
-            events,
-            skipped,
-        };
         let r = &self.received;
-        let room = r
-            .unread
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_MIDI_UNREAD).then_some(n + 1)
+        let mut lost = parse_midi(bytes, &mut events, MAX_MIDI_UNREAD);
+        for some in events.chunks(MAX_EVENTS_PER_PACKET) {
+            let room = (r.unread).try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_MIDI_UNREAD).then_some(n + some.len())
             });
-        if room.is_err() {
-            r.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
+            if room.is_err() {
+                lost += some.len();
+                continue;
+            }
+            let packet = Packet {
+                device: Arc::clone(&self.device),
+                events: some.to_vec(),
+            };
+            // The control loop gone: the engine is stopping, nothing to tell.
+            let _ = r.inbox.send(Inbox::Midi(MidiNews::Input(packet)));
         }
-        // The control loop gone: the engine is stopping, nothing to tell.
-        let _ = r.inbox.send(Inbox::Midi(MidiNews::Input(packet)));
+        r.dropped.fetch_add(lost as u64, Ordering::Relaxed);
     }
 }
 
@@ -233,12 +229,12 @@ impl MidiIo {
         }
     }
 
-    /// A received packet has come out of the inbox.
-    pub(super) fn taken(&self) {
-        self.unread.fetch_sub(1, Ordering::AcqRel);
+    /// `n` received messages have come out of the inbox.
+    pub(super) fn taken(&self, n: usize) {
+        self.unread.fetch_sub(n, Ordering::AcqRel);
     }
 
-    /// Received packets still in the inbox.
+    /// Received messages still in the inbox.
     pub(super) fn unread(&self) -> usize {
         self.unread.load(Ordering::Acquire)
     }

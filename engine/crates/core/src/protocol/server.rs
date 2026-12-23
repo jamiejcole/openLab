@@ -535,6 +535,10 @@ pub struct StageEntry {
     /// The stage's monitor window is open (`set_stage_monitor`). Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub monitor: bool,
+    /// The window its pictures are auditioned in is open (PB-09, `set_audition_windows`). Absent:
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audition_window: bool,
     /// The regions whose test grid shows (`set_region_grids`). Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grids: Vec<crate::RegionId>,
