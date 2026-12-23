@@ -15,8 +15,8 @@ use crate::plan::{MAX_SLICES, Plays};
 use super::inserts::free_slots;
 use super::{
     AdmittedEffects, Command, CommandKind, EffectCommand, EffectEvent, Event, FinishReason,
-    GainTarget, Mixer, PENDING_CAPACITY, PatchRamp, RejectReason, Returned, SampleTime, ShapedRamp,
-    Shared, Voice, VoiceId, VoiceStart,
+    GainTarget, Mixer, PENDING_ROOM, Patch, PatchRamp, RejectReason, Returned, SampleTime,
+    ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
 };
 
 /// Audio-thread side of the queues back to the controller.
@@ -157,7 +157,7 @@ impl Eq for Pending {}
 
 impl Mixer {
     pub(super) fn pull_commands(&mut self) {
-        while self.pending.len() < PENDING_CAPACITY {
+        while self.pending.len() < PENDING_ROOM {
             let Ok(cmd) = self.commands.pop() else { break };
             // The controller's send order breaks ties, however batches and held commands arrive.
             self.pending.push(Pending {
@@ -166,7 +166,7 @@ impl Mixer {
                 cmd,
             });
         }
-        if self.pending.len() >= PENDING_CAPACITY && !self.commands.is_empty() {
+        if self.pending.len() >= PENDING_ROOM && !self.commands.is_empty() {
             self.outbox
                 .shared
                 .pending_full_blocks
@@ -275,7 +275,8 @@ impl Mixer {
     pub(super) fn make_way(&mut self, t: SampleTime) {
         let by = t.saturating_add(self.dezip);
         let (mut total, mut free, mut tails) = (0u64, 0, false);
-        for v in &self.voices {
+        // The guests' slots are no room for the others.
+        for v in self.voices.iter().take(self.show_voices) {
             let tail = v.ringing.is_some();
             if !v.is_active() || (tail && v.gone_by(by)) {
                 free += 1;
@@ -288,7 +289,7 @@ impl Mixer {
         }
         let budget = self.outbox.shared.effects.budget();
         let fade = Fade::new(self.dezip, Curve::Linear);
-        while tails && (total > budget || free < free_slots(self.voices.len())) {
+        while tails && (total > budget || free < free_slots(self.show_voices)) {
             let lasting = |v: &&mut Voice| v.ringing.is_some() && !v.gone_by(by);
             let oldest = self.voices.iter_mut().filter(lasting);
             let Some(v) = oldest.min_by_key(|v| v.ringing) else {
@@ -408,7 +409,7 @@ impl Mixer {
                 } = self;
                 if o < self.cue_outputs
                     && d < outs
-                    && let Some(p) = patches.get_mut(usize::from(patch))
+                    && let Some(p) = routed(patches).get_mut(usize::from(patch))
                     && !p.health.disabled
                     && let Some(g) = p.gains.get_mut(o * outs + d)
                 {
@@ -427,7 +428,7 @@ impl Mixer {
                     outbox,
                     ..
                 } = self;
-                if let Some(p) = patches.get_mut(usize::from(ramp.patch))
+                if let Some(p) = routed(patches).get_mut(usize::from(ramp.patch))
                     && !p.health.disabled
                 {
                     let frames = ramp.frames.max(1);
@@ -455,7 +456,7 @@ impl Mixer {
                 self.outbox.give_back_patch(ramp);
             }
             CommandKind::SnapPatch { patch } => {
-                if let Some(p) = self.patches.get_mut(usize::from(patch))
+                if let Some(p) = routed(&mut self.patches).get_mut(usize::from(patch))
                     && !p.health.disabled
                 {
                     for g in &mut p.gains {
@@ -466,7 +467,7 @@ impl Mixer {
             }
             CommandKind::MoveVoice { voice, patch } => {
                 let to = usize::from(patch);
-                let known = to < self.patches.len();
+                let known = to < routed(&mut self.patches).len();
                 let Mixer { voices, outbox, .. } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
                     v.moves = v.moves.wrapping_add(1);
@@ -560,7 +561,7 @@ impl Mixer {
         let ch = usize::from(s.channels);
         let reject = if ch == 0 || ch > self.max_voice_channels {
             Some(RejectReason::BadChannelCount)
-        } else if usize::from(s.patch) >= self.patches.len()
+        } else if usize::from(s.patch) >= self.patches.len() - usize::from(!s.guest)
             || s.cue_outputs.is_empty()
             || s.cue_outputs.len() > self.cue_outputs
             || s.crosspoints.len() != ch * s.cue_outputs.len()
@@ -583,12 +584,22 @@ impl Mixer {
         } else {
             None
         };
+        let show = self.show_voices;
         let Mixer { voices, outbox, .. } = self;
-        let mut slot = voices.iter().position(|v| !v.is_active());
+        let (first, count) = if s.guest {
+            (show, voices.len().saturating_sub(show))
+        } else {
+            (0, show)
+        };
+        let part = || (first, count);
+        let mut slot = (voices.iter().enumerate().skip(first).take(count))
+            .find(|(_, v)| !v.is_active())
+            .map(|(k, _)| k);
         if reject.is_none() && slot.is_none() {
             // Only a burst of starts finds none of the slots kept free: a tail is cut short, the
             // one nearest its end or else the oldest.
-            let tails = voices.iter().enumerate();
+            let (first, count) = part();
+            let tails = voices.iter().enumerate().skip(first).take(count);
             slot = tails
                 .filter(|(_, v)| v.ringing.is_some())
                 .min_by_key(|(_, v)| (v.stop_end.unwrap_or(u64::MAX), v.ringing))
@@ -618,6 +629,11 @@ impl Mixer {
             }
         }
     }
+}
+
+/// The patches that can be routed: all but the last, which stays silent.
+fn routed(patches: &mut [Patch]) -> &mut [Patch] {
+    patches.split_last_mut().map_or(&mut [], |(_, p)| p)
 }
 
 #[cfg(test)]

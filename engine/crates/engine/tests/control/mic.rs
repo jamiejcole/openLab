@@ -1502,3 +1502,27 @@ fn a_mic_cue_auditions_on_the_audition_patch_and_ends_with_its_input() {
     silent(&r.tail(1, 400), "the phones, unplugged");
     silent(&r.s.channel(0), "the house");
 }
+
+/// Forty Mic cues auditioned on one input, more taps than it has for all: a Mic cue of the show
+/// still gets its own and is heard.
+#[test]
+fn auditioned_mic_cues_leave_the_show_its_taps() {
+    let cues = (1..=41).map(|n| mic(n, Some(1), 1, 1)).collect();
+    let mixer = openlab_audio::MixerConfig {
+        max_voices: 64,
+        ..mixer_config()
+    };
+    let mut r = Rig::with_mixer(cues, mixer, |ws, _| {
+        ws.settings.audition.audio = openlab_core::AuditionOutput::None;
+    });
+    for n in 1..=40 {
+        let (cue, audition) = (id(n), true);
+        (r.s).transport(TransportAction::Start { cue, audition });
+        r.run(BLOCK);
+    }
+    let (cue, audition) = (id(41), false);
+    (r.s).transport(TransportAction::Start { cue, audition });
+    r.run(1600);
+    assert_eq!(r.state(41), CueState::Running);
+    steady(&r.tail(0, 400), heard(DEVICE, 0), "the show's Mic cue");
+}

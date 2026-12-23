@@ -19,11 +19,12 @@ use openlab_core::protocol::{
     TransportAction, WireCueState, WireWarning,
 };
 use openlab_core::{
-    AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
+    AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue, CueId,
     CueKind, CueProperty, CueState, DeviceInfo, FadeCueCurve, FadeCurve, FadeLevels, PatchId,
     PatchMapping, SliceMarker, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{DocId, DocSource};
 
 const HOUSE: [usize; 2] = [0, 1];
 const PHONES: [usize; 2] = [2, 3];
@@ -56,21 +57,7 @@ fn mapping(channels: impl IntoIterator<Item = u32>) -> Option<PatchMapping> {
 /// `cues` with the house and the headphones on one device of four outputs, auditions on
 /// `outputs`; `most`: the voices its mixer and the streams its disk side have room for.
 fn rig_with(cues: Vec<Cue>, outputs: AuditionOutputs, most: (usize, usize)) -> OfflineShow {
-    rig_of(cues, outputs, most, 2)
-}
-
-/// [`rig_with`], the house the first `wide` outputs of the device and the headphones as many
-/// after them.
-fn rig_of(
-    cues: Vec<Cue>,
-    outputs: AuditionOutputs,
-    most: (usize, usize),
-    wide: u32,
-) -> OfflineShow {
     let mut ws = workspace(cues);
-    let house = &mut ws.patches[0].outputs;
-    let one = house[0].clone();
-    house.resize(wide as usize, one);
     let mut patch = ws.patches[0].clone();
     patch.id = patch_b();
     patch.name = "Phones".into();
@@ -79,23 +66,30 @@ fn rig_of(
     let mut c = config(&ws);
     c.devices = vec![DeviceInfo {
         name: "Offline".into(),
-        output_channels: 2 * wide,
+        output_channels: 4,
     }];
-    for (patch, on) in [(patch_id(), 0..wide), (patch_b(), wide..2 * wide)] {
+    for (patch, on) in [(patch_id(), [0, 1]), (patch_b(), [2, 3])] {
         let on = mapping(on).unwrap();
         c.machine.set_patch_mapping(ws.id, patch, on).unwrap();
     }
     c.mixer_patches = 4;
     c.streamer.max_streams = most.1;
+    c.streamer.after_prepare = at_once;
     if most.1 < 8 {
         // No primes: they would hold streams of their own.
         c.max_primes = 0;
     }
     let mut m = mixer_config();
-    (m.output_channels, m.patches, m.max_voices) = (2 * wide as usize, 4, most.0);
+    (m.output_channels, m.patches, m.max_voices) = (4, 4, most.0);
     let mut s = OfflineShow::new(ws, m, c).unwrap();
     s.settle_media();
     s
+}
+
+/// Every stream is filled as soon as it is made: whether a seek finds its stream ready at once or a
+/// block later is otherwise the disk workers' speed, and a render that of the machine's load.
+fn at_once(stream: &openlab_audio::StreamHandle) {
+    let _ = stream.wait_primed(Duration::from_secs(30));
 }
 
 fn rig(cues: Vec<Cue>) -> OfflineShow {
@@ -269,21 +263,6 @@ fn an_audition_go_is_heard_on_the_audition_patch_alone_with_the_shows_timing() {
     assert!(tried.control().is_idle());
 }
 
-/// House outputs in the random shows: each cue has one of its own. Three voices or more on one
-/// output are added up in the order the mixer's pool has them, which an audition's place in it can
-/// change, and with it the sum's last bit; two are the same either way round.
-const ALONE: u32 = 8;
-
-/// Audio cue `n` on output `n - 1` of the patch it plays through.
-fn alone(n: u128, path: &std::path::Path) -> Cue {
-    let mut c = audio(n, path, n as u32 - 1);
-    if let CueKind::Audio { levels, .. } = &mut c.kind {
-        let one = levels.outputs[0];
-        levels.outputs.resize(ALONE as usize, one);
-    }
-    c
-}
-
 /// One step of a random show, and of the auditions beside it.
 #[derive(Clone, Copy, Debug)]
 enum Act {
@@ -338,8 +317,8 @@ fn act(s: &mut OfflineShow, act: Act) {
                         }
                     });
                 }
-                14 => return map(s, patch_id(), mapping((0..ALONE).rev())),
-                15 => return map(s, patch_id(), mapping(0..ALONE)),
+                14 => return map(s, patch_id(), mapping([1, 0])),
+                15 => return map(s, patch_id(), mapping([0, 1])),
                 _ => TransportAction::ResetAll,
             };
             s.transport(action);
@@ -349,8 +328,8 @@ fn act(s: &mut OfflineShow, act: Act) {
             4 | 5 => preview(s, 1 + n % 3),
             // The switch is the app's to send by: it moves nothing that runs, nor what others start.
             8 | 9 => drop(request(s, Request::SetAlwaysAudition { on: kind == 8 })),
-            6 => map(s, patch_b(), mapping((ALONE..2 * ALONE).rev())),
-            _ => map(s, patch_b(), mapping(ALONE..2 * ALONE)),
+            6 => map(s, patch_b(), mapping([3, 2])),
+            _ => map(s, patch_b(), mapping([2, 3])),
         },
     }
 }
@@ -363,11 +342,11 @@ fn act(s: &mut OfflineShow, act: Act) {
 fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
     let files = [tone(4000), tone(5000), tone(2500)];
     let cues = || {
-        let looping = with_slices(alone(3, &files[2]), &[(secs(1000), 0)], 1);
-        let mut ducks = alone(6, &files[1]);
+        let looping = with_slices(audio(3, &files[2], 0), &[(secs(1000), 0)], 1);
+        let mut ducks = audio(6, &files[1], 1);
         ducks.duck_others.enabled = true;
         ducks.duck_others.db = -9.0;
-        let mut stops = alone(7, &files[0]);
+        let mut stops = audio(7, &files[0], 0);
         // Played from memory.
         if let CueKind::Audio { preload, .. } = &mut stops.kind {
             *preload = true;
@@ -375,8 +354,8 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
         stops.fade_and_stop_others.enabled = true;
         stops.fade_and_stop_others.duration = secs(300);
         vec![
-            then(alone(1, &files[0]), ContinueMode::AutoContinue),
-            alone(2, &files[1]),
+            then(audio(1, &files[0], 0), ContinueMode::AutoContinue),
+            audio(2, &files[1], 1),
             looping,
             fade(4, 1, 1200, -20.0),
             fade(5, 3, 900, -12.0),
@@ -410,7 +389,7 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
             })
             .collect();
         let render = |auditions: bool| {
-            let mut s = rig_of(cues(), to_phones(), (64, 256), ALONE);
+            let mut s = rig(cues());
             for acts in &script {
                 for &a in acts {
                     if auditions || matches!(a, Act::Show(..)) {
@@ -423,7 +402,7 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
             s
         };
         let (without, beside) = (render(false), render(true));
-        for c in 0..ALONE as usize {
+        for c in HOUSE {
             let (a, b) = (without.channel(c), beside.channel(c));
             let at = a
                 .iter()
@@ -431,11 +410,8 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
                 .position(|(x, y)| x.to_bits() != y.to_bits());
             assert_eq!(at, None, "seed {seed}, output {c}: {script:?}");
         }
-        let phones = |s: &OfflineShow| {
-            (ALONE..2 * ALONE).any(|c| first_nonzero(&s.channel(c as usize)).is_some())
-        };
-        assert!(!phones(&without));
-        tried += usize::from(phones(&beside));
+        assert!(!heard(&without, PHONES));
+        tried += usize::from(heard(&beside, PHONES));
     }
     assert!(tried > 12, "auditions were heard in {tried} runs of 24");
 }
@@ -456,8 +432,8 @@ fn an_audition_with_nothing_set_plays_on_the_shows_outputs() {
     assert!(same(tried.audio(), shown.audio()));
 }
 
-/// No output chosen: nothing is heard anywhere, and the sequence keeps its time. The mixer slot it
-/// plays through goes back afterwards.
+/// No output chosen: nothing is heard anywhere, the sequence keeps its time, and it takes none of
+/// the show's patch slots.
 #[test]
 fn an_audition_sent_nowhere_is_silent_and_keeps_its_time() {
     let a = tone(2000);
@@ -470,7 +446,7 @@ fn an_audition_sent_nowhere_is_silent_and_keeps_its_time() {
     let engine = s.control().engine();
     assert_eq!(engine.audition_state(id(1)), CueState::Running);
     assert_eq!(s.control().live_voices(), 1);
-    assert_eq!(s.control().free_mixer_patches(), free - 1);
+    assert_eq!(s.control().free_mixer_patches(), free);
     s.run_until(from + 2000 + BLOCK * 2);
     let engine = s.control().engine();
     assert_eq!(engine.audition_state(id(1)), CueState::Idle);
@@ -645,38 +621,276 @@ fn panic_stop_all_and_closing_silence_auditions() {
     }
 }
 
-/// The mixer's voices, or the disk's streams, all taken: a start in the show ends the oldest
-/// audition and plays from its first sample, as it would alone; one more audition is what fails.
-#[test]
-fn a_start_of_the_show_takes_the_place_of_the_oldest_audition() {
-    let a = tone(8000);
-    for most in [(3, 256), (64, 3)] {
-        let cues = || (1..=5).map(|n| audio(n, &a, 0)).collect::<Vec<_>>();
-        let mut s = rig_with(cues(), to_phones(), most);
-        let mut alone = rig_with(cues(), to_phones(), most);
-        for n in [1, 2, 3] {
-            audition(&mut s, n);
-            s.run(BLOCK);
-            alone.run(BLOCK);
-        }
-        s.take_outbound();
-        for s in [&mut s, &mut alone] {
-            start(s, 4);
-            s.run(800);
-        }
-        assert_eq!(
-            notices(&s.take_outbound()),
-            vec!["audition_failed"],
-            "{most:?}"
-        );
-        let engine = s.control().engine();
-        let tried: Vec<_> = engine.auditioning().collect();
-        assert_eq!(tried, vec![id(2), id(3)], "{most:?}");
-        assert_eq!(engine.state(id(4)), CueState::Running);
-        for c in HOUSE {
-            assert!(same(&s.channel(c), &alone.channel(c)), "{most:?}");
+/// The first doc and a second one of `cues` each, on a mixer with room for `voices` of the show, a
+/// pair of outputs a doc and one for the headphones of both. The show's patches have every slot.
+fn two_docs(cues: impl Fn() -> Vec<Cue>, voices: usize) -> (OfflineShow, [DocId; 2]) {
+    let doc = |n: u128| {
+        let mut ws = workspace(cues());
+        ws.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(n));
+        let mut patch = ws.patches[0].clone();
+        patch.id = patch_b();
+        ws.patches.push(patch);
+        ws.settings.audition = to_phones();
+        ws
+    };
+    let (first, second) = (doc(1), doc(2));
+    let mut c = config(&first);
+    c.devices = vec![DeviceInfo {
+        name: "Offline".into(),
+        output_channels: 6,
+    }];
+    for (ws, on) in [(&first, [0, 1]), (&second, [2, 3])] {
+        for (patch, on) in [(patch_id(), on), (patch_b(), [4, 5])] {
+            let on = mapping(on).unwrap();
+            c.machine.set_patch_mapping(ws.id, patch, on).unwrap();
         }
     }
+    c.mixer_patches = 4;
+    c.streamer.after_prepare = at_once;
+    let mut m = mixer_config();
+    (m.output_channels, m.patches, m.max_voices) = (6, 4, voices);
+    let mut s = OfflineShow::new(first, m, c).unwrap();
+    let one = s.control().doc_ids()[0];
+    let two = s.open_doc(DocSource::Workspace(Box::new(second))).unwrap();
+    s.settle_media();
+    (s, [one, two])
+}
+
+fn started(s: &OfflineShow, doc: DocId, cues: impl IntoIterator<Item = u128>) -> bool {
+    let view = s.control().doc(doc).unwrap();
+    (cues.into_iter()).all(|n| view.engine().state(id(n)) == CueState::Running)
+}
+
+/// Forty cues auditioned in one workspace, more than may be at once: those past it are refused with
+/// a notice, and a GO in the other workspace has all the voices there are.
+#[test]
+fn auditions_of_another_workspace_leave_the_show_its_voices() {
+    let a = tone(8000);
+    let (mut s, [one, two]) = two_docs(|| (1..=40).map(|n| audio(n, &a, 0)).collect(), 4);
+    s.take_outbound();
+    for n in 1..=40 {
+        let (cue, audition) = (id(n), true);
+        s.transport_doc(two, TransportAction::Preview { cue, audition });
+    }
+    let refused = notices(&s.take_outbound());
+    s.run(800);
+    let auditioning =
+        |s: &OfflineShow| s.control().doc(two).unwrap().engine().auditioning().count();
+    let before = auditioning(&s);
+    for n in 1..=4 {
+        let (cue, audition) = (id(n), false);
+        s.transport_doc(one, TransportAction::Start { cue, audition });
+    }
+    s.run(800);
+    assert!(started(&s, one, 1..=4));
+    assert_eq!(refused, vec!["audition_failed"; 24]);
+    assert_eq!((before, auditioning(&s)), (16, 16), "none ended for it");
+}
+
+/// Auditions fading out still hold their voices: a GO right after they are stopped has its own.
+#[test]
+fn auditions_fading_out_leave_the_show_its_voices() {
+    let a = tone(8000);
+    let cues = (1..=20).map(|n| audio(n, &a, 0)).collect();
+    let mut s = rig_with(cues, to_phones(), (4, 256));
+    for n in 1..=20 {
+        preview(&mut s, n);
+    }
+    s.run(800);
+    s.transport(TransportAction::StopPreview { cue: None });
+    for n in 1..=4 {
+        start(&mut s, n);
+    }
+    s.run(BLOCK * 2);
+    let doc = s.control().doc_ids()[0];
+    assert!(started(&s, doc, 1..=4));
+}
+
+/// The voice a seek of a show cue is to swap in is not one an audition can take meanwhile.
+#[test]
+fn an_audition_during_a_seek_leaves_the_show_the_voice_it_moves_to() {
+    let a = tone(8000);
+    let cues = (1..=6).map(|n| audio(n, &a, 0)).collect();
+    let mut s = rig_with(cues, to_phones(), (2, 256));
+    start(&mut s, 1);
+    s.run(800);
+    for n in 2..=5 {
+        audition(&mut s, n);
+    }
+    let position = secs(4000);
+    s.transport(TransportAction::Seek {
+        cue: id(1),
+        position,
+    });
+    audition(&mut s, 6);
+    s.run(1600);
+    let doc = s.control().doc_ids()[0];
+    assert!(started(&s, doc, [1]));
+    assert_eq!(s.control().engine().auditioning().count(), 5);
+}
+
+/// With an audition playing nowhere, the show can still use every patch it could: the last slot
+/// goes to a patch added meanwhile, and a cue on it plays.
+#[test]
+fn a_silent_audition_leaves_the_show_every_patch() {
+    let a = tone(8000);
+    let mut s = rig_with(vec![audio(1, &a, 0), audio(2, &a, 0)], nowhere(), (64, 256));
+    let free = s.control().free_mixer_patches();
+    audition(&mut s, 1);
+    s.run(400);
+    let mut last = None;
+    for n in 0..free {
+        let mut patch = s.control().workspace().patches[0].clone();
+        patch.id = PatchId(uuid::Uuid::from_u128(0xA0 + n as u128));
+        last = Some(patch.id);
+        command(&mut s, Command::AddPatch { index: 2, patch });
+        map(&mut s, last.unwrap(), mapping([0, 1]));
+    }
+    assert_eq!(s.control().free_mixer_patches(), 0);
+    edit(&mut s, 2, |k| {
+        if let CueKind::Audio { patch, .. } = k {
+            *patch = last.unwrap();
+        }
+    });
+    let from = s.channel(0).len();
+    start(&mut s, 2);
+    s.run(800);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Running);
+    assert!(s.channel(0)[from..].iter().any(|x| *x != 0.0));
+    assert_eq!(
+        s.control().engine().audition_state(id(1)),
+        CueState::Running
+    );
+}
+
+/// A patch an audition plays through is deleted and its slot given to another at once: the
+/// audition is cut on that sample, and not a frame of it is heard where the slot goes now.
+#[test]
+fn an_audition_is_cut_before_its_slot_is_another_patchs() {
+    let a = tone(8000);
+    let mut s = rig(vec![audio(1, &a, 0)]);
+    // The show's patches take every slot, so the deleted one's is the next handed out.
+    for n in 0..s.control().free_mixer_patches() {
+        let mut patch = s.control().workspace().patches[0].clone();
+        patch.id = PatchId(uuid::Uuid::from_u128(0xA0 + n as u128));
+        command(&mut s, Command::AddPatch { index: 2, patch });
+    }
+    audition(&mut s, 1);
+    s.run(800);
+    let mut patch = s.control().workspace().patches[0].clone();
+    patch.id = PatchId(uuid::Uuid::from_u128(0xB0));
+    let new = patch.id;
+    let swap = vec![
+        Command::RemovePatch {
+            id: patch_b(),
+            even_if_used: false,
+        },
+        Command::AddPatch { index: 1, patch },
+    ];
+    command(&mut s, Command::Transaction { commands: swap });
+    map(&mut s, new, mapping([0, 1]));
+    s.run(800);
+    assert!(!heard(&s, HOUSE), "heard in the house");
+    assert_eq!(s.control().engine().auditioning().count(), 0);
+    assert!(s.control().is_idle());
+}
+
+/// Two workspaces open, their shows short of voices and with every patch slot in use: whatever is
+/// auditioned in either, each start, seek and stop of both shows gets exactly what it gets without,
+/// refusals included, and both houses hear the same samples.
+#[test]
+fn every_start_of_two_shows_gets_what_it_gets_without_auditions() {
+    let files = [tone(4000), tone(5000), tone(2500)];
+    let cues = || {
+        let looping = with_slices(audio(3, &files[2], 0), &[(secs(600), 0)], 1);
+        let mut list = vec![
+            then(audio(1, &files[0], 0), ContinueMode::AutoContinue),
+            audio(2, &files[1], 1),
+            looping,
+            fade(4, 1, 1200, -20.0),
+            audio(5, &files[1], 0),
+            audio(6, &files[0], 1),
+        ];
+        list.extend((7..=16).map(|n| audio(n, &files[1], (n % 2) as u32)));
+        list
+    };
+    let (mut short, mut full) = (0, 0);
+    for seed in 1..=16u64 {
+        let mut rng = seed;
+        let mut next = |n: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) % n
+        };
+        // Each: the show's or an audition, the doc, what, the cue.
+        let script: Vec<Vec<(bool, usize, u64, u128)>> = (0..30)
+            .map(|_| {
+                (0..next(6))
+                    .map(|_| {
+                        let (doc, n) = (next(2) as usize, u128::from(next(16)) + 1);
+                        (next(3) == 0, doc, next(12), n)
+                    })
+                    .collect()
+            })
+            .collect();
+        let render = |auditions: bool| {
+            let (mut s, docs) = two_docs(cues, 5);
+            let mut states = Vec::new();
+            let mut refused = 0;
+            for acts in &script {
+                for &(show, doc, what, n) in acts {
+                    let (doc, cue, audition) = (docs[doc], id(n), !show);
+                    if audition && !auditions {
+                        continue;
+                    }
+                    let active = {
+                        let view = s.control().doc(doc).unwrap();
+                        view.engine().state(cue).is_active()
+                    };
+                    let action = match what {
+                        0..=5 => TransportAction::Start { cue, audition },
+                        _ if audition => TransportAction::Preview { cue, audition },
+                        6 | 7 if active => TransportAction::Seek {
+                            cue,
+                            position: secs(700),
+                        },
+                        8 => TransportAction::HardStop { cue },
+                        9 => TransportAction::StopAll,
+                        10 => TransportAction::Panic,
+                        _ => TransportAction::Start { cue, audition },
+                    };
+                    s.transport_doc(doc, action);
+                }
+                s.run(BLOCK * 4);
+                states.push(docs.map(|doc| {
+                    let view = s.control().doc(doc).unwrap();
+                    view.engine().cue_states().collect::<Vec<_>>()
+                }));
+                refused += notices(&s.take_outbound())
+                    .iter()
+                    .filter(|code| *code == "audition_failed")
+                    .count();
+            }
+            assert_eq!(s.stalls(), 0);
+            (s, states, refused)
+        };
+        let ((alone, states, _), (beside, same_states, refused)) = (render(false), render(true));
+        for (step, (a, b)) in states.iter().zip(&same_states).enumerate() {
+            assert_eq!(a, b, "seed {seed}, step {step}: {script:?}");
+        }
+        for c in 0..4 {
+            assert!(
+                same(&alone.channel(c), &beside.channel(c)),
+                "seed {seed}, {c}"
+            );
+        }
+        let broken = |s: &(CueId, CueState)| s.1 == CueState::Broken;
+        short += usize::from(states.iter().flatten().flatten().any(broken));
+        full += refused;
+    }
+    assert!(short > 4, "the shows were short of voices in {short} runs");
+    assert!(full > 0, "the auditions never had all of theirs");
 }
 
 /// A cue with a picture has no audition output yet: auditioned itself it is refused by name and

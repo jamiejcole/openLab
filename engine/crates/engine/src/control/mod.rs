@@ -457,8 +457,9 @@ struct Engine {
     streamer: DiskStreamer,
     /// Mixer voice ids: engine-wide, never reused (shared by every workspace).
     voice_ids: VoiceIds,
-    /// What every doc has taken as of the last wake ([`DocCx::make_room`]).
-    load: auditions::Load,
+    /// The auditions' voices each doc holds, for the most there may be together
+    /// ([`auditions::MAX_AUDITIONS`]).
+    auditions: std::collections::BTreeMap<DocId, usize>,
     patches: Patches,
     /// What patches resolve against: the devices that play, each with its output (a device is
     /// left out while it is away).
@@ -626,8 +627,6 @@ struct Doc {
     voices: Voices,
     /// The voices of this doc's auditions, which no function of the show's reaches.
     auditions: Voices,
-    /// This doc's part of the engine's `load`.
-    load: auditions::Load,
     checks: PlanChecks,
     /// The show file, if saved: relative media references resolve against its folder.
     show_path: Option<PathBuf>,
@@ -848,7 +847,8 @@ impl Control {
         }
         let (cue_outputs, device_outputs) = (mixer.cue_outputs(), mixer.device_outputs());
         let dezip = openlab_audio::dezip_frames(mixer.sample_rate());
-        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip);
+        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip)
+            .with_silent(mixer.silent_patch());
         let name = match backend.device() {
             Some(d) => d.info().name.clone(),
             None => config
@@ -890,7 +890,7 @@ impl Control {
             patches,
             playable: Vec::new(),
             outputs_dirty: true,
-            load: auditions::Load::default(),
+            auditions: Default::default(),
             output_warned: std::collections::HashSet::new(),
             unusable: std::collections::HashMap::new(),
             settings_writer,
@@ -1226,6 +1226,12 @@ impl Engine {
     /// Sends commands, each to the mixer of the device its voice plays on, as batches each
     /// mixer applies whole.
     fn send_commands(&mut self, commands: Vec<(SampleTime, CommandKind)>) {
+        self.send_routed(commands, false);
+    }
+
+    /// [`Self::send_commands`]; `guest`: commands of auditions' voices, in the room the mixers
+    /// set aside for them.
+    fn send_routed(&mut self, commands: Vec<(SampleTime, CommandKind)>, guest: bool) {
         for commands in stops_apart(commands) {
             let commands = ramps_together(commands);
             let patches = &self.patches;
@@ -1233,7 +1239,11 @@ impl Engine {
                 .outputs
                 .route(commands, |slot| patches.slot_output(slot));
             for (key, batch) in routed {
-                self.send_to(key, batch);
+                if !guest {
+                    self.send_to(key, batch);
+                } else if let Some(output) = self.outputs.get_mut(key) {
+                    output.mixer.send_guest_batch(batch);
+                }
             }
         }
     }
@@ -1415,7 +1425,6 @@ impl Doc {
             voices: Voices::new(),
             auditions: Voices::for_auditions(),
             always_audition: false,
-            load: auditions::Load::default(),
             checks: PlanChecks::default(),
             show_path,
             file: DocFile::new(),

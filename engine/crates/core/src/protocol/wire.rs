@@ -681,7 +681,7 @@ impl WireWarning {
                         "not auditioned: this openLab cannot audition Video and Text cues yet"
                     }
                     AuditionLimit::Room => {
-                        "its audition ended: the show needed the place it played on"
+                        "not auditioned: too many cues are being auditioned at once"
                     }
                 }
                 .to_owned(),

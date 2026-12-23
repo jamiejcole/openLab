@@ -1042,21 +1042,21 @@ fn an_audition_ends_with_its_device_and_nothing_else_does() {
     assert_eq!(voice_starts(&audition_voices(&again)).len(), 1);
 }
 
-/// An audition the binary has no picture output for is skipped and what follows it goes on; one it
-/// ends to make room starts nothing. Either can be auditioned again, and a run of the show is not
-/// ended so.
+/// An audition the binary refuses, for its picture or because it has as many as it can, is skipped
+/// and what follows it goes on; it can be auditioned again, and a run of the show is not ended so.
 #[test]
 fn an_audition_the_binary_refuses_says_why_and_leaves_the_show_alone() {
-    let mut rig = stage_and_phones(vec![timed(sound(1), 0.0, 0.0, AF), sound(2), sound(3)]);
+    let follow = |n| timed(sound(n), 0.0, 0.0, AF);
+    let mut rig = stage_and_phones(vec![follow(1), follow(2), sound(4), sound(3)]);
     rig.start(0, 3);
     rig.audition(0, 1);
-    for (n, why, next) in [(1, AuditionLimit::Picture, 1), (2, AuditionLimit::Room, 0)] {
+    for (n, why) in [(1, AuditionLimit::Picture), (2, AuditionLimit::Room)] {
         let (cue, run) = (id(n), rig.audition_run(n));
         let out = rig.at(100, Input::AuditionRefused { cue, run, why });
         house_untouched(&out);
         let told = EngineWarning::AuditionRefused { cue, why };
         assert_eq!(warnings(&out), vec![told]);
-        assert_eq!(voice_starts(&audition_voices(&out)).len(), next);
+        assert_eq!(voice_starts(&audition_voices(&out)).len(), 1);
     }
     assert_eq!(rig.shown(1), CueState::Idle);
     let run = rig.engine.run_of(id(3)).unwrap();

@@ -1639,7 +1639,7 @@ fn place(
 ) -> Option<Place> {
     let patch = outlet_patch(kind, outlet);
     let (slot, sized) = if outlet == AuditionOutput::None {
-        (patches.silent()?, kind.sound_patch())
+        (patches.silent(), kind.sound_patch())
     } else {
         (patches.mixer_patch(doc, patch?)?, patch)
     };
@@ -1774,7 +1774,7 @@ impl Fades {
 /// frames, as that is past the fade-in's start) and the `crossfade` it takes over on
 /// (`Fade::NONE` for a start). `gliding`: its stream glides and has made the fades.
 fn voice_start(
-    (muted, outlet): (bool, AuditionOutput<PatchId>),
+    (muted, guest, outlet): (bool, bool, AuditionOutput<PatchId>),
     env: &Env<'_>,
     cue: CueId,
     prepared: PreparedStream,
@@ -1791,6 +1791,7 @@ fn voice_start(
     let width = patch_outputs.clamp(1, env.cue_outputs.max(1));
     let (mut vs, handle) = prepared.into_voice(id, width);
     vs.patch = to.slot;
+    vs.guest = guest;
     // A Timecode cue's LTC goes at its own level to its one output, and nowhere else.
     if let CueKind::Timecode { channel, .. } = &c.kind {
         let output = usize::from(*channel).checked_sub(1)?;

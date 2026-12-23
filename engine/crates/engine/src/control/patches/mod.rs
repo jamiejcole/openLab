@@ -181,9 +181,10 @@ pub struct Patches {
     docs: BTreeMap<DocId, DocSlots>,
     /// Free slots, the least recently freed first (a slot is reused as late as possible).
     free: VecDeque<u16>,
-    /// The slot auditions that go nowhere play through while there are any: silent, on the
-    /// primary, no patch's.
-    silent: Option<u16>,
+    /// The mixers' silent patch, where auditions that go nowhere play.
+    silent: u16,
+    /// Slots handed out since [`Self::take_handed`].
+    handed: Vec<u16>,
     /// A slot went back to the free list since [`Self::take_freed`]: a doc waiting for one
     /// can have it.
     freed: bool,
@@ -227,7 +228,8 @@ impl Patches {
         Self {
             docs: BTreeMap::new(),
             free: (0..count).filter_map(|p| u16::try_from(p).ok()).collect(),
-            silent: None,
+            silent: u16::MAX,
+            handed: Vec::new(),
             freed: false,
             sent: HashMap::new(),
             slot_out: vec![0; count],
@@ -314,6 +316,10 @@ impl Patches {
 
     /// The output slot `slot`'s gains are on.
     pub fn slot_output(&self, slot: u16) -> Option<OutputKey> {
+        if slot == self.silent {
+            // The primary's: the same silence on any.
+            return Some(0);
+        }
         self.slot_out.get(usize::from(slot)).copied()
     }
 
@@ -639,6 +645,7 @@ impl Patches {
                     }
                     d.slots.insert(patch.id, (slot, patch.outputs.len()));
                     given.push(slot);
+                    self.handed.push(slot);
                 }
                 None => d.exhausted.push(patch.id),
             }
@@ -651,47 +658,21 @@ impl Patches {
         given
     }
 
-    /// The slot nothing is heard through ([`Self::take_silent`]).
-    pub fn silent(&self) -> Option<u16> {
+    /// The mixers' silent patch is `patch` ([`Self::silent`]).
+    pub fn with_silent(mut self, patch: usize) -> Self {
+        self.silent = u16::try_from(patch).unwrap_or(u16::MAX);
+        self
+    }
+
+    /// The slot nothing is heard through: the mixers' silent patch, no doc's and never handed out.
+    pub fn silent(&self) -> u16 {
         self.silent
     }
 
-    /// Takes a free slot for the auditions that go nowhere, the one the show would take last,
-    /// and has it silent from `at` on; none is taken when the show has them all. Returns the
-    /// mixer commands for `at`.
-    pub fn take_silent(&mut self, at: SampleTime) -> PatchCommands {
-        let mut commands = Vec::new();
-        if self.silent.is_some() {
-            return commands;
-        }
-        // Not one whose last patch's Fade still moves it.
-        let settled = |s: &u16| !self.settling.iter().any(|((_, p), t)| p == s && *t > at);
-        let Some(i) = self.free.iter().rposition(settled) else {
-            return commands;
-        };
-        let Some(slot) = self.free.remove(i) else {
-            return commands;
-        };
-        if let Some(out) = self.slot_out.get_mut(usize::from(slot)) {
-            *out = 0;
-        }
-        let zero = Want {
-            end: vec![0.0; self.cells()],
-            now: None,
-        };
-        self.diff(slot, &zero, None, at, &LiveRamp::NOW, &mut commands);
-        // At once: gains of the patch it had last may still be on their way down.
-        commands.push((0, CommandKind::SnapPatch { patch: slot }));
-        self.silent = Some(slot);
-        commands
-    }
-
-    /// No audition plays through the silent slot any more: it is the show's to take again.
-    pub fn free_silent(&mut self) {
-        if let Some(slot) = self.silent.take() {
-            self.free.push_back(slot);
-            self.freed = true;
-        }
+    /// The slots handed out of the free list since the last call: nothing that played through one
+    /// before may still.
+    pub fn take_handed(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.handed)
     }
 
     /// Whether a retired slot of `doc` could be freed now that only `busy` slots are in use
@@ -1085,7 +1066,6 @@ impl Patches {
             d.retired.remove(&slot);
         }
         self.free.retain(|&s| s != slot);
-        self.silent = self.silent.filter(|&s| s != slot);
         let i = usize::from(slot);
         if let Some(base) = self.bases.get_mut(i) {
             base.fill(0.0);

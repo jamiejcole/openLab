@@ -570,7 +570,7 @@ impl CueEngine {
         });
     }
 
-    /// The binary cannot carry out run `run` of an audition: it fails, told as `why`.
+    /// The binary does not carry out run `run` of an audition: it is skipped, told as `why`.
     pub(super) fn audition_refused(
         &mut self,
         cue: CueId,
@@ -582,8 +582,7 @@ impl CueEngine {
             return;
         }
         let from = cx.out.len();
-        let unplayed = why == AuditionLimit::Picture;
-        self.action_failed(cue, run, BrokenReason::VoiceRejected, unplayed, cx);
+        self.action_failed(cue, run, BrokenReason::VoiceRejected, true, cx);
         for action in cx.out.iter_mut().skip(from) {
             if let Action::Warning(warning) = action
                 && matches!(warning, EngineWarning::AuditionFailed { cue: of, .. }

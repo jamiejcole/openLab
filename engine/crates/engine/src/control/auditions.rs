@@ -14,14 +14,25 @@ use std::collections::{BTreeSet, HashSet};
 use openlab_audio::{CommandKind, Event, Fade, VoiceId};
 use openlab_core::protocol::{LogLevel, TransportAction};
 use openlab_core::{
-    Action, AuditionLimit, AuditionOutput, BrokenReason, CueId, CueKind, CueState, Input, PatchId,
-    RunId, SampleTime,
+    Action, AuditionLimit, BrokenReason, CueId, CueKind, CueState, Input, PatchId, RunId,
+    SampleTime,
 };
 
+use super::DocCx;
 use super::devices::OutputKey;
 use super::transport::Scope;
 use super::voices::{self, Effects, Env, Held, Voices};
-use super::{Control, Doc, DocCx};
+
+/// The most voices of auditions, all docs' together, loaded, waiting, playing and fading out: one
+/// that finds them all taken is refused. A seek or a move to another device has two for a moment,
+/// so half of what the mixers, the streamer and the inputs set aside for guests.
+pub(super) const MAX_AUDITIONS: usize = 16;
+
+const _: () = assert!(
+    2 * MAX_AUDITIONS <= openlab_audio::GUEST_VOICES
+        && 2 * MAX_AUDITIONS <= openlab_audio::GUEST_STREAMS
+        && 2 * MAX_AUDITIONS <= openlab_audio::GUEST_TAPS
+);
 
 /// Why a cue whose picture would be auditioned is refused.
 const NO_PICTURES: &str =
@@ -83,18 +94,25 @@ impl DocCx<'_> {
         if theirs.is_empty() {
             return refused;
         }
-        let nowhere = |(outputs, ..): &(&openlab_core::AuditionOutputs, _, _)| {
-            outputs.audio == AuditionOutput::None || outputs.timecode == AuditionOutput::None
-        };
-        if theirs.iter().any(nowhere) {
-            let commands = self.eng.patches.take_silent(now);
-            self.eng.send_on(now, commands);
-        }
+        // What auditions may hold is set aside for them, all docs' together, so there is a most.
+        let doc = self.doc.id;
+        let others = self.eng.auditions.iter().filter(|(d, _)| **d != doc);
+        let elsewhere: usize = others.map(|(_, n)| n).sum();
+        let full = &mut refused;
         let fx = self.with_auditions(now, |voices, _, env, fx| {
             for (outputs, cue, action) in theirs {
+                if let Some(run) = made_run(action).filter(|_| !moves(action))
+                    && !voices.holds(run)
+                    && elsewhere.saturating_add(voices.live()) >= MAX_AUDITIONS
+                {
+                    let why = AuditionLimit::Room;
+                    full.push(Input::AuditionRefused { cue, run, why });
+                    continue;
+                }
                 voices.apply_audition(outputs, cue, action, env, fx);
             }
         });
+        self.eng.auditions.insert(doc, self.doc.auditions.live());
         let mut feedback = self.after_auditions(fx, now);
         feedback.append(&mut refused);
         feedback
@@ -141,6 +159,8 @@ impl DocCx<'_> {
                 }
             }
         }
+        let commands = std::mem::take(&mut fx.commands);
+        self.eng.send_routed(commands, true);
         self.after(fx)
     }
 
@@ -169,6 +189,7 @@ impl DocCx<'_> {
         // Nothing primes a cue for having been auditioned.
         voices.take_freed();
         if voices.is_idle() {
+            self.eng.auditions.remove(&self.doc.id);
             return;
         }
         for e in events {
@@ -193,9 +214,9 @@ impl DocCx<'_> {
                 .collect();
             self.follow_audition_plans(now, &cues);
         }
-        for input in self.make_room(0, now) {
-            self.feed(input, now);
-        }
+        self.eng
+            .auditions
+            .insert(self.doc.id, self.doc.auditions.live());
     }
 
     /// End times edited while their cues audition, as `DocCx::follow_end_times`.
@@ -315,7 +336,7 @@ impl DocCx<'_> {
                 (at, CommandKind::StopVoice { voice, fade })
             })
             .collect();
-        self.send_commands(stops);
+        self.eng.send_routed(stops, true);
     }
 
     /// [`Self::silence_orphans`] for the auditions: voices still sounding for a cue in `scope`
@@ -346,50 +367,49 @@ impl DocCx<'_> {
                 (at, CommandKind::StopVoice { voice, fade })
             })
             .collect();
-        self.send_commands(commands);
+        self.eng.send_routed(commands, true);
     }
 
-    /// The show is about to put `starts` more voices in the mixer: when those, or the streams it
-    /// has opened, do not fit beside the auditions, the oldest of these end first. Without
-    /// auditions there is nothing to do, and with them a start of the show finds the room it
-    /// would have alone. Returns what to hand the engine.
-    pub(super) fn make_room(&mut self, starts: usize, now: SampleTime) -> Vec<Input> {
-        let playing = self.doc.auditions.oldest();
-        if playing.is_empty() {
+    /// After the patches were synced and before the slots handed out are routed: auditions that
+    /// played through a slot that is another patch's now, or whose patch is gone, are cut on the
+    /// sample, and end. Returns what to hand the engine.
+    pub(super) fn cut_displaced_auditions(&mut self, now: SampleTime) -> Vec<Input> {
+        let handed = self.eng.patches.take_handed();
+        if self.doc.auditions.is_idle() {
             return Vec::new();
         }
-        // Another doc's as of the last wake.
-        let (all, here, now_here) = (self.eng.load, self.doc.load, self.doc.load_now());
-        let voices = all.voices.saturating_sub(here.voices) + now_here.voices;
-        let tried = all.streams.saturating_sub(here.streams) + now_here.streams;
-        let most = (self.eng.outputs.iter())
-            // A meter read has room for two entries a voice.
-            .map(|(_, o)| o.mixer.voice_meter_capacity() / 2)
-            .min()
-            .unwrap_or(usize::MAX);
-        let over = (voices.saturating_add(starts)).saturating_sub(most);
-        // Counted by what the auditions hold: a stream let go of is closed a moment later.
-        let streams = self.eng.streamer.show_streams().saturating_add(tried);
-        let over = over.max(streams.saturating_sub(self.eng.config.streamer.max_streams));
-        if over == 0 {
+        let (doc, ws) = (self.doc.id, self.doc.model.ws());
+        let gone = (self.doc.auditions).displaced(&handed, doc, ws, &self.eng.patches);
+        let runs = self.drop_auditions(gone, now);
+        let reason = BrokenReason::DeviceLost;
+        (runs.into_iter())
+            .map(|(cue, run)| Input::ActionFailed { cue, run, reason })
+            .collect()
+    }
+
+    /// Cuts `voices` of the auditions and forgets them; returns their runs. What has not reached
+    /// the mixer yet never does. The stops do not wait behind other commands of auditions: what
+    /// they played through may be the show's from this sample on.
+    pub(super) fn drop_auditions(
+        &mut self,
+        voices: Vec<VoiceId>,
+        now: SampleTime,
+    ) -> Vec<(CueId, RunId)> {
+        if voices.is_empty() {
             return Vec::new();
         }
-        // One ending already gives its place up by itself.
-        let model = &self.doc.model;
-        let leaving = playing
-            .iter()
-            .filter(|(_, cue, run)| !model.holds_run(*cue, *run))
-            .count();
-        let ending: Vec<_> = (playing.into_iter())
-            .filter(|(_, cue, run)| model.holds_run(*cue, *run))
-            .take(over.saturating_sub(leaving))
-            .collect();
+        for output in self.eng.outputs.iter_mut() {
+            (output.mixer).withdraw_guests(|c| {
+                super::outputs::command_voice(c).is_some_and(|v| voices.contains(&v))
+            });
+        }
         let floor = self.stop_floor();
-        let voices = ending.iter().map(|(voice, ..)| *voice).collect();
-        self.cut_auditions(voices, now, floor);
-        let why = AuditionLimit::Room;
-        (ending.into_iter())
-            .map(|(_, cue, run)| Input::AuditionRefused { cue, run, why })
+        let stops = (voices.iter())
+            .flat_map(|&voice| self.doc.auditions.cut(voice, now, floor))
+            .collect();
+        self.send_commands(stops);
+        (voices.into_iter())
+            .filter_map(|voice| self.doc.auditions.refuse(voice))
             .collect()
     }
 
@@ -413,41 +433,12 @@ impl DocCx<'_> {
     }
 }
 
-/// What is taken of what the show and auditions share ([`DocCx::make_room`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Load {
-    /// Voices in the mixers, the auditions' too.
-    voices: usize,
-    /// Streams the auditions hold.
-    streams: usize,
-}
-
-impl Doc {
-    fn load_now(&self) -> Load {
-        Load {
-            voices: self.voices.started().count() + self.auditions.started().count(),
-            streams: self.auditions.streams(),
-        }
-    }
-}
-
-impl Control {
-    /// Once a wake: what every doc has taken, for [`DocCx::make_room`], and the silent slot given
-    /// back once no audition goes nowhere.
-    pub(super) fn auditions_settle(&mut self) {
-        for doc in &mut self.docs {
-            doc.load = doc.load_now();
-        }
-        self.eng.load = Load {
-            voices: self.docs.iter().map(|d| d.load.voices).sum(),
-            streams: self.docs.iter().map(|d| d.load.streams).sum(),
-        };
-        if self.eng.patches.silent().is_some()
-            && !self.docs.iter().any(|d| d.auditions.needs_silence())
-        {
-            self.eng.patches.free_silent();
-        }
-    }
+/// Whether an action goes on with a voice there is, rather than adding one.
+fn moves(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::SeekVoice { .. } | Action::RelocateVoice { .. } | Action::ResumeVoice { .. }
+    )
 }
 
 /// The cue whose voice an action is about.
@@ -493,6 +484,7 @@ mod tests {
     use super::*;
     use crate::control::tests::memo_workspace;
     use crate::control::{ControlConfig, DocId};
+    use openlab_core::AuditionOutput;
     use openlab_core::protocol::ServerMessage;
 
     /// The last check before the mixer: a voice of an audition bound for the house's slot, by a
@@ -536,8 +528,8 @@ mod tests {
             s.run(640);
             s.take_outbound();
             let mut cx = s.control_mut().cx_of(DocId(0)).unwrap();
-            let (voice, ..) = cx.doc.auditions.oldest()[0];
-            let theirs = cx.eng.patches.silent().unwrap();
+            let voice = cx.doc.auditions.playing_ids()[0];
+            let theirs = cx.eng.patches.silent();
             let shows = cx.eng.patches.mixer_patch(DocId(0), house).unwrap();
             assert_ne!(theirs, shows);
             let now = cx.now();

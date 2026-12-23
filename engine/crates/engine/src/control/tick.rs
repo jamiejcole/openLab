@@ -39,7 +39,6 @@ impl Control {
         self.sync_osc_listeners();
         self.clear_left_autosaves();
         self.end_meter_round();
-        self.auditions_settle();
         self.balance_primes();
         // A Save As into another folder taken up this wake gave its catalog thousands of new
         // keys: the watch share takes them at the start of the next wake, so the wake that
@@ -458,19 +457,15 @@ impl DocCx<'_> {
         self.docs_tick();
     }
 
-    /// The mixer slots a voice of this doc may still play through, an audition's too.
-    pub(super) fn slots_in_use(&self) -> std::collections::BTreeSet<u16> {
-        let mut busy = self.doc.voices.slots_in_use();
-        busy.extend(self.doc.auditions.slots_in_use());
-        busy
-    }
-
     /// A retired patch slot whose last voice has left is freed (zeroed), and a patch waiting
     /// for a slot gets it.
     fn reclaim_slots(&mut self, now: SampleTime) {
         let doc = self.doc.id;
         if !self.eng.patches.has_retired(doc)
-            || !self.eng.patches.reclaimable(doc, &self.slots_in_use())
+            || !self
+                .eng
+                .patches
+                .reclaimable(doc, &self.doc.voices.slots_in_use())
         {
             return;
         }

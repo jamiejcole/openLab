@@ -35,6 +35,6 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - Only what a client draws is one state of the two, the audition's while it is active and the show's is not: `shown_state`, `shown_states`, merged last, in `RuntimeChange::from_action` and the snapshot (a change may repeat the state drawn). The MIDI Pause or Resume Selected goes by it, as an operator does by the row. Also for display only: `timers`, `previewing`, `is_tailing`.
 - `AuditionChanged` marks a cue that runs or is previewed as an audition. `audition_runs` lists the auditions' runs with their outputs.
 - A cue an auditioned Load cue has loaded shows nothing and stays loaded until it is auditioned, reset, stopped by Stop All or a panic, or started in the show.
-- A binary that cannot carry a run out says so with `AuditionRefused { why }`: a cue with a picture is skipped as for `StartFailed`, one ended to make room for the show starts nothing. The notice is `AuditionRefused`.
+- A binary that does not start or load a run says so with `AuditionRefused { why }` (a picture, or as many auditions as there may be): the cue is skipped as for `StartFailed`. The notice is `AuditionRefused`.
 - A failed audition ends (`AuditionFailed`), is not shown broken or left paused by a lost device, and can be tried again. No played colour, playlist mark or problem is reported for one.
 - Live fade preview acts on the show's runs only.

@@ -180,7 +180,8 @@ pub(crate) struct DisabledFlags {
     meters: AtomicBool,
 }
 
-// A unit past bit 63 would never be published, so a lost report of it would go unfound.
+// A unit past bit 63 would never be published, so a lost report of it would go unfound (the silent
+// patch after 64 others may be: disabled, it is as silent).
 const _: () = assert!(MAX_PATCHES <= 64 && MAX_OUTPUT_CHANNELS <= 64);
 
 impl DisabledFlags {

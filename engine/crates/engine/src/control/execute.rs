@@ -200,19 +200,6 @@ impl DocCx<'_> {
         let mut armed = Vec::new();
         let mut fx = Effects::default();
         self.log_playback(actions);
-        // The show's starts find the room they would have with nothing auditioning.
-        let starts = (actions.iter())
-            .filter(|a| {
-                matches!(
-                    a,
-                    Action::StartVoice { .. }
-                        | Action::PreviewStart { .. }
-                        | Action::SeekVoice { .. }
-                        | Action::RelocateVoice { .. }
-                )
-            })
-            .count();
-        let ended = self.make_room(starts, now);
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
         // Sound starts of a call that starts a picture wait with it (one GO's sequence).
@@ -302,7 +289,6 @@ impl DocCx<'_> {
             self.document();
         }
         // After the show's, in batches of their own: its commands go out as without them.
-        feedback.extend(ended);
         feedback.extend(self.execute_auditions(actions, now));
         feedback
     }

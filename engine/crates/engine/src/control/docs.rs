@@ -1731,7 +1731,8 @@ impl DocCx<'_> {
             })
             .collect();
         self.send_commands(stops);
-        self.cut_auditions(self.doc.auditions.playing_ids(), now, floor);
+        self.drop_auditions(self.doc.auditions.ids(), now);
+        self.eng.auditions.remove(&self.doc.id);
         self.doc.voices.forget_all();
         self.doc.auditions.forget_all();
         self.doc.deferred.clear();

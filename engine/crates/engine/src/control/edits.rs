@@ -218,7 +218,7 @@ impl DocCx<'_> {
         self.map_unmapped_patches();
         // A slot belongs to one doc's patch at a time, so only this doc's voices can be on its
         // slots: its own slots in use are all that hold a retired one back.
-        let busy = self.slots_in_use();
+        let busy = self.doc.voices.slots_in_use();
         let now = self.now();
         let (cmds, changed) = self.eng.patches.sync(
             self.doc.id,
@@ -229,6 +229,9 @@ impl DocCx<'_> {
             &busy,
             now,
         );
+        // An audition on a slot that is another's now, or no one's, is cut before that slot is
+        // routed: the slots are the show's to give, as without auditions.
+        let cut = self.cut_displaced_auditions(now);
         // One batch per device (split only past the queue's size), so a limit change moves
         // every patch on the same sample.
         self.eng.send_on(now, cmds);
@@ -255,7 +258,7 @@ impl DocCx<'_> {
         } else {
             changed
         };
-        let mut inputs = Vec::new();
+        let mut inputs = cut;
         if !patches.is_empty() {
             inputs.push(Input::Availability {
                 media: Vec::new(),

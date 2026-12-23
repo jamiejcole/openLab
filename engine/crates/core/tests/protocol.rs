@@ -4687,7 +4687,7 @@ fn audition_notices() -> Vec<(EngineWarning, WireWarning)> {
             },
             notice(
                 "audition_failed",
-                "its audition ended: the show needed the place it played on",
+                "not auditioned: too many cues are being auditioned at once",
                 None,
             ),
         ),

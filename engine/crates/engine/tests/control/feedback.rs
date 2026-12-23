@@ -303,7 +303,8 @@ fn a_lost_rejection_breaks_the_cue() {
     s.settle_media();
     start(&mut s, 1);
     s.run(BLOCK * 12);
-    s.render_only(400 * 1100);
+    // More loops than the event queue holds, the guests' part of it included.
+    s.render_only(400 * 1500);
     start(&mut s, 2);
     s.render_only(BLOCK * 4);
     assert!(s.control().mixer().dropped_events() > 0);

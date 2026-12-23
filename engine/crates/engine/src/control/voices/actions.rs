@@ -1013,11 +1013,11 @@ impl Voices {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
         let handed_over = std::mem::take(&mut r.hands_over);
-        let muted = self.timecode_muted;
+        let (muted, guest) = (self.timecode_muted, self.auditions);
         let outlet = r.outlet;
         let started = fades.and_then(|f| {
             let onto = (first, hand_over, r.line.is_some());
-            let started = voice_start((muted, outlet), env, cue, prepared, id, &f, onto)?;
+            let started = voice_start((muted, guest, outlet), env, cue, prepared, id, &f, onto)?;
             Some((started, f))
         });
         match started {

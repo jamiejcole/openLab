@@ -2537,3 +2537,74 @@ fn random_shows_with_effects_are_the_same_in_any_blocks() {
         assert_eq!(whole.1, parts.1, "seed {seed}");
     }
 }
+
+/// What guests have is their own: with their part of the pool full and their commands piled up, a
+/// voice of the others starts in the slot it has without them and its commands apply on their
+/// samples, a guest past the part is refused, and one on the silent patch is heard nowhere, however
+/// it is routed.
+#[test]
+fn guests_take_nothing_of_the_others() {
+    let render = |guests: bool| {
+        let (mut ctl, mut r) = setup(MixerConfig {
+            max_voices: 2,
+            patches: 1,
+            ..config(2)
+        });
+        let silent = u16::try_from(ctl.silent_patch()).unwrap();
+        let start = |id: u64, guest: bool, patch: u16| {
+            let tone: Vec<f32> = (0..4096).map(|k| (k as f32 * 0.37).sin() * 0.3).collect();
+            let rx = source(&tone);
+            let mut v = VoiceStart::new(VoiceId(id), rx, 1, 2);
+            v.set_crosspoint(0, 0, 1.0);
+            (v.guest, v.patch) = (guest, patch);
+            (0, CommandKind::StartVoice(Box::new(v)))
+        };
+        if guests {
+            let starts = 0..=openlab_audio::GUEST_VOICES as u64;
+            ctl.send_guest_batch(starts.map(|k| start(100 + k, true, silent)).collect());
+            ctl.send(0, CommandKind::SnapPatch { patch: silent });
+            let gain = CommandKind::SetPatchRouting {
+                patch: silent,
+                cue_output: 0,
+                device_output: 0,
+                gain: 1.0,
+            };
+            ctl.send(0, gain);
+            let ramp = |_| {
+                let (voice, target) = (VoiceId(100), GainTarget::Master);
+                let (gain, fade) = (1.0, Fade::NONE);
+                let ramp = CommandKind::Ramp {
+                    voice,
+                    target,
+                    gain,
+                    fade,
+                };
+                (0, ramp)
+            };
+            ctl.send_guest_batch((0..20_000).map(ramp).collect());
+        }
+        ctl.send_batch(vec![start(1, false, 0), start(2, false, 0)])
+            .unwrap();
+        ctl.send_batch(vec![start(3, false, 0)]).unwrap();
+        let mut out = Vec::new();
+        for _ in 0..16 {
+            out.extend(r.render(64, &[64]));
+            ctl.pump();
+        }
+        let mut refused = Vec::new();
+        while let Some(e) = ctl.poll_event() {
+            if let Event::VoiceRejected { voice, reason, .. } = e {
+                assert_eq!(reason, RejectReason::PoolFull);
+                refused.push(voice.0);
+            }
+        }
+        (out, refused)
+    };
+    let (alone, refused) = render(false);
+    assert_eq!(refused, vec![3]);
+    let (beside, mut refused) = render(true);
+    refused.sort_unstable();
+    assert_eq!(refused, vec![3, 100 + openlab_audio::GUEST_VOICES as u64]);
+    assert!(alone.iter().any(|x| *x != 0.0));
+    assert!(alone == beside, "the others were changed");
+}

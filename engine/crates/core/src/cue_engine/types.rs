@@ -238,9 +238,8 @@ pub enum Input {
         run: RunId,
         reason: BrokenReason,
     },
-    /// Feedback: the binary cannot carry out, or go on with, this run of an audition; `why` is
-    /// told in place of a failure. One it did not start (`AuditionLimit::Picture`) is skipped as
-    /// for `StartFailed`. Ignored for a run of the show.
+    /// Feedback: the binary did not start or load this run of an audition: skipped as for
+    /// `StartFailed`, `why` told in place of a failure. Ignored for a run of the show.
     AuditionRefused {
         cue: CueId,
         run: RunId,
@@ -1144,7 +1143,7 @@ impl Input {
 pub enum AuditionLimit {
     /// The cue shows a picture, which has no audition output here.
     Picture,
-    /// The show needs the voice or the stream it plays on.
+    /// As many cues are auditioned as can be: what the show may need is not theirs to take.
     Room,
 }
 
@@ -1246,7 +1245,7 @@ pub enum EngineWarning {
         cue: CueId,
         reason: BrokenReason,
     },
-    /// The binary did not audition the cue, or ended its audition (`Input::AuditionRefused`).
+    /// The binary did not audition the cue (`Input::AuditionRefused`).
     AuditionRefused {
         cue: CueId,
         why: AuditionLimit,
