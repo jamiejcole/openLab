@@ -190,7 +190,13 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         cue_states: vec![],
         problems: vec![],
         group_warnings: vec![],
-        playheads: vec![],
+        // Every list has an entry, as in the engine's.
+        playheads: (ws.cue_lists.iter())
+            .map(|l| openlab_core::protocol::PlayheadEntry {
+                list: l.id,
+                cue: None,
+            })
+            .collect(),
         previewing: vec![],
         played: vec![],
         playlist_next: vec![],

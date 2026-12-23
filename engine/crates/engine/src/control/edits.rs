@@ -162,6 +162,8 @@ impl DocCx<'_> {
     /// makes the document dirty (as in QLab 5), but it is not an undo step.
     pub(super) fn model_changed(&mut self, footprint: &Footprint) -> Vec<Input> {
         self.doc.revision += 1;
+        let gone = &footprint.lists.removed;
+        self.doc.playhead_lists.retain(|l| !gone.contains(l));
         // The catalog's cue index follows the edit first; the changes are read through it, at
         // the cost of the edit's cues. The walk is the fallback.
         self.doc.media.sync_cues(self.doc.model.ws(), footprint);

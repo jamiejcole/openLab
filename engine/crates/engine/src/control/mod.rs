@@ -689,8 +689,12 @@ struct Doc {
     /// The MIDI capture wait under way (`set_midi_capture`), by its number; never saved.
     midi_capture: Option<u64>,
     midi_capture_serial: u64,
-    /// The list whose playhead moved last: what a MIDI GO or playhead control acts on.
+    /// The list whose playhead moved last: what a MIDI GO or playhead control acts on. Until one
+    /// moves, the main list as the show was opened, so putting another list first does not turn
+    /// GO to that one.
     active_list: Option<openlab_core::CueListId>,
+    /// The lists whose playhead has been reported: another report is a move.
+    playhead_lists: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
     /// The cue lists following incoming timecode (TRG-04): runtime only.
@@ -1390,6 +1394,7 @@ impl Doc {
             Arc::clone(&eng.net_disabled),
             eng.lookups.clone(),
         );
+        let main_list = model.ws().main_list();
         Self {
             id,
             model,
@@ -1435,7 +1440,8 @@ impl Doc {
             osc_capture_serial: 0,
             midi_capture: None,
             midi_capture_serial: 0,
-            active_list: None,
+            active_list: main_list,
+            playhead_lists: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
         }

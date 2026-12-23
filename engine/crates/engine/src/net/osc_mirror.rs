@@ -74,7 +74,8 @@ pub struct Mirror {
     /// Cues that are not idle.
     states: HashMap<CueId, WireCueState>,
     /// The list `/go` and `/playhead` act on: the one whose playhead moved last (QLab: the list
-    /// on display, which selecting a cue in another list switches). `None` means the first.
+    /// on display, which selecting a cue in another list switches). Until one moves, the main list
+    /// as the copy was made, so putting another list first does not turn `/go` to that one.
     active: Option<CueListId>,
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
@@ -93,6 +94,7 @@ struct Location {
 impl Mirror {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         Self {
+            active: snapshot.workspace.main_list(),
             playheads: snapshot.playheads.iter().map(|p| (p.list, p.cue)).collect(),
             states: snapshot
                 .cue_states
@@ -103,7 +105,6 @@ impl Mirror {
             revision: snapshot.revision,
             runtime_seq: snapshot.runtime_seq,
             document: snapshot.document,
-            active: None,
             lengths: snapshot
                 .media_durations
                 .iter()
@@ -227,7 +228,10 @@ impl Mirror {
         for delete in deletes {
             match delete {
                 Delete::Cue { id } => push_unique(&mut touched, *id),
-                Delete::CueList { .. } => root = true,
+                Delete::CueList { id } => {
+                    self.playheads.remove(id);
+                    root = true;
+                }
                 Delete::Patch { .. }
                 | Delete::NetworkPatch { .. }
                 | Delete::MidiPatch { .. }
@@ -326,10 +330,11 @@ impl Mirror {
                     }
                 },
                 // Only a move is news: the insert says what was there.
-                RuntimeChange::Playhead { list, cue }
-                    if self.playheads.insert(*list, *cue) != Some(*cue) =>
-                {
-                    self.active = Some(*list);
+                RuntimeChange::Playhead { list, cue } if self.playheads.get(list) != Some(cue) => {
+                    // The first word of a new list's playhead is not a move of it.
+                    if self.playheads.insert(*list, *cue).is_some() {
+                        self.active = Some(*list);
+                    }
                     playheads.push(Update::Playhead {
                         list: *list,
                         cue: *cue,
@@ -1370,6 +1375,7 @@ mod tests {
             timecode: Default::default(),
             cart: None,
         });
+        m.playheads.insert(CueListId(Uuid::from_u128(901)), None);
         m
     }
 
@@ -1394,6 +1400,29 @@ mod tests {
         // A list that is deleted is no longer active.
         m.set_active(second);
         m.model_changed(1, &[], &[Delete::CueList { id: second }]);
+        assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
+    }
+
+    /// `/go` stays on the main list when another list is put first or a new one's playhead is first
+    /// heard of.
+    #[test]
+    fn go_stays_on_its_list_when_lists_are_reordered_or_added() {
+        let mut m = two_lists();
+        let new = CueListId(Uuid::from_u128(902));
+        let mut ws = m.workspace.clone();
+        let add = openlab_core::Command::AddCueList {
+            index: 0,
+            id: new,
+            name: "New".into(),
+        };
+        ws.apply(add.clone()).unwrap();
+        let (upserts, deletes) = openlab_core::model_changes(&ws, &add.footprint());
+        m.model_changed(1, &upserts, &deletes);
+        let head = RuntimeChange::Playhead {
+            list: new,
+            cue: None,
+        };
+        m.runtime(1, &[head]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }
 

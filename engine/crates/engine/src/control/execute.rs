@@ -257,7 +257,11 @@ impl DocCx<'_> {
                 Action::SendMidi {
                     cue, patch, bytes, ..
                 } => self.send_midi(*cue, *patch, bytes.clone()),
-                Action::PlayheadChanged { list, .. } => self.doc.active_list = Some(*list),
+                // The first report of a list (the show opened, the list added) says where its
+                // playhead stands: nobody moved it.
+                Action::PlayheadChanged { list, .. } if !self.doc.playhead_lists.insert(*list) => {
+                    self.doc.active_list = Some(*list);
+                }
                 _ => {}
             }
         }

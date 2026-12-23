@@ -1108,3 +1108,40 @@ fn a_system_midi_source_plugged_in_after_start_is_listed_and_one_that_returns_fi
     assert_eq!(playhead(&s), Some(id(1)));
     source.end();
 }
+
+/// A show opened with several lists, and a list added to it, leave a MIDI GO on the main list:
+/// the first word of where a list's playhead stands is not a move of it.
+#[test]
+fn midi_go_fires_the_main_list_after_opening_a_show_with_two_and_adding_a_third() {
+    let midi = devices();
+    let mut s = midi_show(vec![wait(1), wait(2)], &midi, |ws| {
+        ws.cue_lists.push(CueList {
+            id: CueListId(Uuid::from_u128(901)),
+            name: "Second".into(),
+            number: None,
+            cues: vec![wait(20)],
+            timecode: Default::default(),
+            cart: None,
+        });
+        ws.settings.midi_controls.musical = true;
+        ws.settings.midi_controls.controls =
+            vec![control(OscControlAction::Go, MidiCommand::NoteOn, 60)];
+    });
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(
+        (state(&s, 1), state(&s, 20)),
+        (CueState::Running, CueState::Idle)
+    );
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::AddCueList {
+            index: 0,
+            id: CueListId(Uuid::from_u128(902)),
+            name: "New".into(),
+        }),
+        coalesce: None,
+    });
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(state(&s, 2), CueState::Running);
+}
