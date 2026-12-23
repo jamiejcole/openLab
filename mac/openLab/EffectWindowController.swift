@@ -52,7 +52,11 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
         window.contentView?.layoutSubtreeIfNeeded()
         let least = window.contentView?.fittingSize ?? .zero
         window.contentMinSize = least
-        window.setContentSize(NSSize(width: least.width + 40, height: least.height + 20))
+        if editor.graphIsBeside {
+            window.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: least.height)
+        }
+        window.setContentSize(
+            NSSize(width: least.width + 40, height: least.height + (editor.graphIsBeside ? 0 : 20)))
         editor.onEdit = { [weak self] values, phase in self?.edit(values, phase) }
         editor.onInvalid = { [weak self] in self?.say($0) }
         subs = [

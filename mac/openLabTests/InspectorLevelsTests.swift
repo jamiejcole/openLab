@@ -3526,18 +3526,10 @@ final class AudioEffectsTests: XCTestCase {
     private var store: WorkspaceStore { rig.store }
     private var vc: InspectorViewController { wc.inspector }
 
-    override func setUp() async throws { try await open("Effects") }
-
-    private func open(_ show: String) async throws {
-        close()
-        rig = try await Rig.open(show) { folder in
-            if show == "Effects" {
-                try writeTestMedia(folder.appendingPathComponent("media/a.wav"), seconds: 30)
-                try writeTestMedia(folder.appendingPathComponent("media/short.wav"), seconds: 2)
-            } else {
-                try writeTestMedia(
-                    folder.appendingPathComponent("media/talk.mov"), seconds: 4, sound: "pcm:2:48000")
-            }
+    override func setUp() async throws {
+        rig = try await Rig.open("Effects") { folder in
+            try writeTestMedia(folder.appendingPathComponent("media/a.wav"), seconds: 30)
+            try writeTestMedia(folder.appendingPathComponent("media/short.wav"), seconds: 2)
         }
         wc = WorkspaceWindowController(store: rig.store)
         wc.presentSheet = { _ in }
@@ -3585,6 +3577,10 @@ final class AudioEffectsTests: XCTestCase {
         return made
     }
 
+    private func texts(in view: NSView) -> [NSTextField] {
+        view.subviews.flatMap { ($0 as? NSTextField).map { [$0] } ?? texts(in: $0) }
+    }
+
     private func mouse(_ type: NSEvent.EventType, _ view: NSView, _ at: NSPoint) throws -> NSEvent {
         try XCTUnwrap(
             NSEvent.mouseEvent(
@@ -3628,6 +3624,13 @@ final class AudioEffectsTests: XCTestCase {
         let window = try window(Self.plain, 0)
         XCTAssertEqual(window.window?.title, "1 \u{00B7} Thunder \u{2013} " + loc("effect.kind.eq"))
         XCTAssertEqual(window.onCheck.state, .on)
+        // Its boxes are whole, each on the line of its row's name.
+        let field = try XCTUnwrap(window.editor.controls["band_1.freq"]?.field)
+        let label = try XCTUnwrap(texts(in: window.editor).first { $0.stringValue == loc("effect.eq.row.freq") })
+        let middle = { (view: NSView) in view.convert(NSPoint(x: 0, y: view.bounds.midY), to: nil).y }
+        XCTAssertEqual(middle(field), middle(label), accuracy: 1)
+        XCTAssertEqual(label.frame.height, label.intrinsicContentSize.height, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(field.frame.height, field.intrinsicContentSize.height)
 
         // The least window: another cue's long name is cut, its buttons whole and inside the row.
         wc.window?.setContentSize(NSSize(width: 800, height: 500))
@@ -3785,26 +3788,12 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertFalse(vc.fadeRate.takeButton.isEnabled)
     }
 
-    /// Flow 9 (what the app does): a Mic cue and a Video cue with sound have the same tab, and an effect added
-    /// there is the cue's.
-    func testMicAndVideoCuesHaveTheSameEffectsTab() async throws {
+    /// Flow 9: a Mic cue has the same tab, and an effect added there is the cue's. (A Video cue's is in `VideoSoundTests`.)
+    func testAMicCueHasTheSameEffectsTab() async throws {
         await show(Self.mic)
         XCTAssertEqual(names, [loc("effect.kind.eq")])
         try add("compressor")
         await assertEventually { self.effects(Self.mic).map(\.kind) == ["eq", "compressor"] }
-
-        try await open("VideoSound")
-        let video = try XCTUnwrap(store.model?.cueLists.first?.cues.first { $0.kindType == "video" }?.id)
-        await assertEventually("its sound was probed") {
-            // The engine's probes are background work, waited for by an advance.
-            try? await self.rig.advance()
-            return self.store.mediaDurations[video]?.hasSound == true
-        }
-        await show(video)
-        XCTAssertEqual(tabs.last, "audioFx")
-        try add("reverb")
-        await assertEventually { self.effects(video).map(\.kind) == ["reverb"] }
-        XCTAssertEqual(names, [loc("effect.kind.reverb")])
     }
 
     /// Flow 10: several cues selected have no effects tab. Show Mode coming on in the middle of a drag lets go of

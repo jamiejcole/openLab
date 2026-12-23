@@ -311,7 +311,7 @@ final class MainWindowTests: XCTestCase {
             .fieldReveal: "field-reveal",
             .inspectorPopOut: "inspector-pop-out", .inspectorPopIn: "inspector-pop-in",
         ]
-        XCTAssertEqual(approved.count, 34)
+        XCTAssertEqual(approved.count, 35)
         for (icon, name) in approved {
             XCTAssertEqual(icon.drawing, name, "\(icon)")
             XCTAssertNil(icon.symbol, "\(icon) keeps a symbol")

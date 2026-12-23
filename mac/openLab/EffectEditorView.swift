@@ -37,7 +37,6 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         field.controlSize = .small
         field.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         field.widthAnchor.constraint(equalToConstant: 62).isActive = true
-        field.heightAnchor.constraint(equalToConstant: 23).isActive = true
         field.toolTip = loc("effect.value.tip")
         field.scrub = GeometryField.Scrub(
             step: Self.scrubStep, range: 0...1, whole: false,
@@ -232,8 +231,6 @@ final class EffectEditorView: NSView {
         if dim { label.textColor = .secondaryLabelColor }
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.setContentHuggingPriority(.required, for: .horizontal)
-        // Stretched to its row's height, a label draws its words at the top of it.
-        label.setContentHuggingPriority(.required, for: .vertical)
         return label
     }
 
@@ -253,23 +250,45 @@ final class EffectEditorView: NSView {
         ]
     }
 
-    private func grid(_ rows: [[NSView]]) -> NSGridView {
-        let grid = NSGridView(views: rows)
-        grid.rowSpacing = 8
+    private static let rowHeight: CGFloat = 23
+
+    /// A grid of rows of one height, each view in the middle of its row. A grid view stretches or squeezes the
+    /// views of a row to the height of one that has its own (a label then draws its words at the top), so every
+    /// cell holds its view in a holder of the row's height.
+    private static func grid(_ rows: [[NSView]]) -> NSGridView {
+        let grid = NSGridView(
+            views: rows.map { row in
+                row.map { view in
+                    guard view !== NSGridCell.emptyContentView else { return view }
+                    let holder = NSView()
+                    view.translatesAutoresizingMaskIntoConstraints = false
+                    holder.addSubview(view)
+                    NSLayoutConstraint.activate([
+                        holder.heightAnchor.constraint(equalToConstant: rowHeight),
+                        view.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+                        view.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
+                        view.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
+                    ])
+                    return holder
+                }
+            })
+        grid.rowSpacing = 6
         grid.columnSpacing = 8
-        grid.rowAlignment = .none
-        for row in 0..<grid.numberOfRows { grid.row(at: row).yPlacement = .center }
         grid.column(at: 0).xPlacement = .trailing
         if grid.numberOfColumns > 1 { grid.column(at: 1).xPlacement = .trailing }
         return grid
     }
 
+    /// The compressor's graph is square and stands beside its settings: more height would show nothing more.
+    var graphIsBeside: Bool { spec.kind == "compressor" }
+
     private func rowsLayout() -> NSView {
-        let rows = grid(spec.params.compactMap { controls[$0.key].map(cells) })
+        let rows = Self.grid(spec.params.compactMap { controls[$0.key].map(cells) })
         for control in controls.values where control.param.limits != nil {
             control.slider.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
         }
-        let side = spec.kind == "compressor"
+        rows.setContentHuggingPriority(.required, for: .vertical)
+        let side = graphIsBeside
         let stack = NSStackView(views: [graph, rows])
         stack.orientation = side ? .horizontal : .vertical
         stack.alignment = side ? .centerY : .leading
@@ -282,7 +301,6 @@ final class EffectEditorView: NSView {
             graph.heightAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
             graph.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             rows.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            rows.setContentHuggingPriority(.required, for: .vertical)
             graph.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         }
         return stack
@@ -294,16 +312,13 @@ final class EffectEditorView: NSView {
         func row(_ title: String, _ cell: (String) -> NSView?) -> [NSView] {
             [Self.label(title, dim: true)] + EqResponse.filters.map { cell($0) ?? empty }
         }
-        let filters = NSGridView(views: [
+        let filters = Self.grid([
             [empty] + EqResponse.filters.map { controls["\($0).on"]?.tick ?? empty },
             row(loc("effect.eq.row.freq")) { controls["\($0).freq"]?.field },
             row(loc("effect.eq.row.gain")) { controls["\($0).gain"]?.field ?? controls["\($0).slope"]?.popup },
             row(loc("effect.eq.row.width")) { controls["\($0).q"]?.field },
         ])
-        filters.rowSpacing = 8
         filters.columnSpacing = 6
-        filters.column(at: 0).xPlacement = .trailing
-        for n in 0..<filters.numberOfRows { filters.row(at: n).yPlacement = .center }
         for (n, filter) in EqResponse.filters.enumerated() {
             let column = filters.column(at: n + 1)
             column.xPlacement = .leading
