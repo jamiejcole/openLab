@@ -16,8 +16,9 @@ use openlab_core::protocol::{
     ServerMessage, TransportAction,
 };
 use openlab_core::{
-    CollabKey, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState, GroupMode,
-    MediaRef, Position, SecondTrigger, Workspace, WorkspaceSetting,
+    CollabKey, CollabRight, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState,
+    GroupMode, MediaRef, Position, SecondTrigger, Workspace, WorkspaceSetting, message_class,
+    rights_in_force,
 };
 use openlab_engine::control::guests::HostLink;
 use openlab_engine::control::guests::{
@@ -1616,6 +1617,112 @@ fn a_wake_does_one_dear_piece_of_guests_work() {
     }
     assert_eq!(g.results(), [Ok(()); 3]);
     assert!(r.active(3) && r.active(4) && !r.active(6));
+}
+
+/// Every message, request, action and command the protocol has a sample of (and it has one of each
+/// kind there is), from a guest without the right for it: refused by its reason, and nothing of
+/// the show, this computer's settings or its files changes. With every right, what is the show
+/// computer's alone is refused all the same, and each of the others is answered once.
+#[test]
+fn every_message_without_its_right_changes_nothing() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/protocol/client"
+    );
+    let mut samples: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    samples.sort();
+    let samples: Vec<_> = (samples.iter())
+        .map(|path| {
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let text = std::fs::read_to_string(path).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            (name, json)
+        })
+        .collect();
+    let with_id = |sample: &serde_json::Value, id: RequestId| -> ClientMessage {
+        let mut sample = sample.clone();
+        if sample.get("id").is_some() {
+            sample["id"] = id.0.into();
+        }
+        serde_json::from_value(sample).unwrap()
+    };
+
+    let mut r = rig(vec![hold(1), long(2), cue(10, CueKind::Memo), long(11)]);
+    r.host(Request::Save);
+    r.s.settle_media();
+    let state = |r: &Rig| {
+        let control = r.s.control();
+        let files = crate::common::names(&r.env.show_dir());
+        let playhead = control.engine().playhead(list_id());
+        (
+            (control.workspace().clone(), control.machine().clone()),
+            (files, playhead, control.engine().has_active_cues()),
+        )
+    };
+    let mut refusals = 0;
+    for (show_mode, given) in [
+        (false, openlab_core::NEW_GUEST_RIGHTS),
+        (false, EDIT),
+        (false, CONTROL),
+        (true, CollabRights::ALL),
+        (false, CollabRights::ALL),
+    ] {
+        r.host(Request::SetShowMode { on: show_mode });
+        let mut g = r.join(1, given);
+        let before = state(&r);
+        for (name, sample) in &samples {
+            let id = g.id();
+            let message = with_id(sample, id);
+            let class = message_class(&message, r.s.control().workspace());
+            let right = class.right();
+            let allowed = rights_in_force(given, show_mode);
+            if message.request_id().is_none() || right.is_some_and(|right| allowed.allows(right)) {
+                continue;
+            }
+            let expected = match right {
+                None => ErrorCode::HostOnly,
+                _ if show_mode => ErrorCode::ShowModeViewOnly,
+                Some(CollabRight::Edit) => ErrorCode::NeedsEdit,
+                Some(_) => ErrorCode::NeedsControl,
+            };
+            assert_eq!(r.answer(&mut g, message), Err(expected), "{name}");
+            assert!(state(&r) == before, "{name} changed something");
+            refusals += 1;
+        }
+    }
+    assert!(refusals > 3 * samples.len(), "{refusals}");
+
+    let mut g = r.join(1, CollabRights::ALL);
+    for (name, sample) in &samples {
+        let id = g.id();
+        let message = with_id(sample, id);
+        if message.request_id().is_none() {
+            continue;
+        }
+        let now = r.door.clock().now_ms();
+        if let Err(refused) = g.line.send(message, Some(now)) {
+            assert!(code(outcome(Some(&refused))).is_err(), "{name}");
+            continue;
+        }
+        let mut answers = 0;
+        for _ in 0..2000 {
+            r.s.wait_step();
+            r.s.tick();
+            // A snapshot is had once in five seconds.
+            r.wait(1000);
+            answers += g.results().len();
+            if answers > 0 {
+                break;
+            }
+        }
+        r.s.tick();
+        answers += g.results().len();
+        assert_eq!(answers, 1, "{name}");
+    }
+    r.s.shutdown();
 }
 
 /// One guest's stops without end, each dear, keep neither another's edits and GOs waiting nor a
