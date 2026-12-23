@@ -1210,7 +1210,8 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
 fn self_check(s: &mut Screen, folder: &std::path::Path) -> Result<String, String> {
     use openlab_app::ui::self_check::{Outcome, SelfCheck};
     let outcome: Outcome = std::sync::Arc::default();
-    let mut check = SelfCheck::new(folder.to_owned(), outcome);
+    // The harness draws without the system: there is no window whose icon could be looked at.
+    let mut check = SelfCheck::new(folder.to_owned(), outcome, || None);
     s.until("the self-check ends", |s| {
         let ctx = s.h.ctx.clone();
         check.step(s.h.state_mut(), &ctx);
@@ -6425,4 +6426,21 @@ fn at_the_least_window_a_wide_cart_shows_its_next_row_and_basics_whole() {
             "{size:?}: Continue ends at {drawn} of {foot}"
         );
     }
+}
+
+/// Esc in the notes beside GO panics and keeps what was typed there, as the macOS app's does.
+#[test]
+fn escape_in_the_notes_beside_go_keeps_them_and_panics() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.settle();
+    s.click("Notes of the cue standing by");
+    s.type_text("lights first");
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.settle();
+    assert_eq!(s.store().cue(cue_id(2)).unwrap().notes, "lights first");
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Idle);
 }

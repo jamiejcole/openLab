@@ -149,6 +149,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .map(|t| Tab {
             title: strings::tab(*t),
             marked: false,
+            off: false,
         })
         .collect();
     let picked = cell

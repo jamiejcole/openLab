@@ -75,6 +75,11 @@ impl ListWindow {
         }
     }
 
+    /// The cell being typed in here, taken for what must have it now.
+    pub(super) fn take_editing(&mut self) -> Option<CellEdit> {
+        self.editing.take()
+    }
+
     /// Trades what the list keeps with the workspace window's, so the list is drawn by the same
     /// code; done again, it trades them back.
     pub(super) fn trade(&mut self, win: &mut Window) {

@@ -431,8 +431,14 @@ impl<'a> Button<'a> {
         if self.crossed {
             let edge = Stroke::new(1.5, look.red);
             painter.rect_stroke(rect, rounded(5.0), edge, StrokeKind::Inside);
+            // The cross and the title are centred together, 4 points apart.
             let arm = 3.5;
-            let at = pos2(rect.left() + 15.0, rect.center().y);
+            let title = match self.content {
+                Content::Text(text) => text_width(ui, text, self.size),
+                Content::Icon(..) => 0.0,
+            };
+            let left = (rect.width() - title - 13.0) / 2.0;
+            let at = pos2(rect.left() + left.max(4.0) + 4.5, rect.center().y);
             for way in [vec2(arm, arm), vec2(arm, -arm)] {
                 painter.line_segment([at - way, at + way], Stroke::new(1.25, colour));
             }
@@ -1110,6 +1116,8 @@ fn segments_at(
 pub struct Tab<'a> {
     pub title: &'a str,
     pub marked: bool,
+    /// It cannot be chosen now: its title is drawn faint.
+    pub off: bool,
 }
 
 /// The inspector's tab strip, as the macOS app draws it: 24 points high, each tab its title in
@@ -1128,7 +1136,13 @@ pub fn tab_strip(
     for (i, tab) in tabs.iter().enumerate() {
         let width = text_width(ui, tab.title, Size::Small).ceil() + 2.0 * TAB_PAD;
         let (rect, _) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::hover());
-        let response = ui.interact(rect, id.with(i), Sense::click());
+        let enabled = enabled && !tab.off;
+        let sense = if tab.off {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let response = ui.interact(rect, id.with(i), sense);
         let is_chosen = chosen == Some(i);
         response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, is_chosen, tab.title));
         let painter = &crisp(ui);

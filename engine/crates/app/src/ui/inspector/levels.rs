@@ -637,7 +637,8 @@ fn left(
             let below = Size::Small.mark() + Size::Small.height() + 8.0;
             let used = ui.min_rect().bottom() - top;
             ui.add_space((height - used - below - 8.0).max(0.0));
-            foot(ui, view, chosen);
+            let half = (SIDE - 6.0) / 2.0;
+            foot(ui, view, chosen, (half, half), 6.0);
         }
     }
 }
@@ -663,12 +664,17 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
 
 /// A Fade's own settings at the foot of its tabs: whether its target stops when it is done, then
 /// how its levels are read beside Preview.
-pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+pub fn foot(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    (mode_width, preview_width): (f32, f32),
+    apart: f32,
+) {
     let free = !view.doc.show_mode();
     stop_tick(ui, view, chosen);
-    let half = (SIDE - 6.0) / 2.0;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = apart;
         let modes =
             [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
         let mode = |c: &Cue| match c.kind {
@@ -677,7 +683,7 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         };
         let now = chosen.same(mode);
         ui.add_enabled_ui(free, |ui| {
-            if let Some(to) = pick(ui, strings::FADE_MODE, half, now.as_ref(), &modes) {
+            if let Some(to) = pick(ui, strings::FADE_MODE, mode_width, now.as_ref(), &modes) {
                 change(view, chosen, None, |kind| {
                     if let CueKind::Fade { mode, .. } = kind {
                         *mode = to;
@@ -685,7 +691,7 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 });
             }
         });
-        preview(ui, view, half);
+        preview(ui, view, preview_width);
     });
 }
 

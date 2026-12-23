@@ -34,6 +34,44 @@ extension WorkspaceSettingsWindowController {
         return editor
     }
 
+    /// Commits what is being typed in a stage or patch editor, as the settings window's own fields are,
+    /// and waits for the engine's answers to edits already sent (whatever those are: they were made
+    /// before the close). False: what was being typed was refused; that editor is brought forward (not
+    /// key) with the reason.
+    func commitEditors() async -> Bool {
+        var taken = true
+        for editor in stageEditors.values {
+            let typing = editor.window?.firstResponder is NSText
+            if typing {
+                editor.messageLabel.stringValue = ""
+                editor.endTyping()
+            }
+            await editor.editing?.value
+            let refusal = editor.messageLabel.stringValue
+            guard typing, !refusal.isEmpty else { continue }
+            taken = false
+            bringForward(editor, refusal)
+        }
+        for editor in patchEditors.values {
+            let typing = editor.window?.firstResponder is NSText
+            if typing {
+                model.message = nil
+                editor.window?.makeFirstResponder(nil)
+            }
+            await editor.editing?.value
+            guard typing, let refusal = model.message else { continue }
+            taken = false
+            bringForward(editor, refusal)
+        }
+        return taken
+    }
+
+    /// As the settings window comes back (`bringBack`): never in front of a running show.
+    private func bringForward(_ editor: NSWindowController, _ reason: String) {
+        guard !model.store.showMode, !showElsewhere() else { return onQuietRefusal(reason) }
+        if presentsEditors { editor.window?.orderFront(nil) }
+    }
+
     /// Opens the editor of `route` as a dialog run modally over the app (none while one is up, or
     /// for a route gone since its row was drawn); returns once it is up (off screen) or, on screen,
     /// once it is done.

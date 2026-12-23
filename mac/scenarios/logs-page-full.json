@@ -1,0 +1,90 @@
+{
+  "about": "The Logs page with more records than fit opens on the newest.",
+  "show": "Demo",
+  "steps": [
+    {
+      "select": "1"
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "select": "1"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "focus": "status"
+    },
+    {
+      "tab": "logs"
+    },
+    {
+      "shot": "logs-open-at-newest"
+    }
+  ]
+}

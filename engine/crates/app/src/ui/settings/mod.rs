@@ -170,6 +170,9 @@ pub struct State {
     asked: Option<Page>,
     /// What is being typed in a field, until typing ends.
     draft: Option<(Id, String)>,
+    /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
+    /// ends the one and leaves the other.
+    patch_draft: Option<(Id, String)>,
     /// The next key pressed becomes this action's key.
     pub capture: Option<TransportKey>,
     /// Why the key last pressed for an action was not taken: said under the action's name until an
@@ -197,6 +200,10 @@ pub struct State {
     /// This window was closed with something typed in it: it is drawn once more, for that to be
     /// kept.
     closing: Option<Which>,
+    /// A close, quit or Show Mode waits for what is typed: each window ends the typing in its
+    /// field as it is next drawn. False: the settings window's own only, as entering Show Mode
+    /// leaves the editors' as typed.
+    end_asked: Option<bool>,
     template: Option<&'static str>,
     /// The Cue Templates page's tab.
     template_tab: crate::ui::inspector::Tab,
@@ -262,6 +269,7 @@ impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
         self.draft = None;
+        self.patch_draft = None;
         self.patch_typing = None;
         self.end_capture();
     }
@@ -286,6 +294,11 @@ impl State {
         }
     }
 
+    /// Puts the patch editor's typing where the fields write, and back.
+    fn swap_patch_draft(&mut self) {
+        std::mem::swap(&mut self.draft, &mut self.patch_draft);
+    }
+
     /// Whether a window of it that was closed goes now. With something typed it stays for one
     /// more drawing, in which its field ends the typing and what was typed is kept.
     fn goes(&mut self, which: Which) -> bool {
@@ -296,18 +309,68 @@ impl State {
         false
     }
 
-    /// Takes the keys from the field typed in, in the last drawing of a window that was closed.
+    /// Takes the keys from the field typed in, in the last drawing of a window that was closed,
+    /// or when what is typed is waited for.
     fn end_typing(&self, ui: &Ui, which: Which) {
-        if self.closing == Some(which)
+        let asked = |editors| editors || which.tool == Tool::Settings;
+        if (self.closing == Some(which) || self.end_asked.is_some_and(asked))
             && let Some(field) = ui.ctx().memory(|m| m.focused())
         {
             ui.ctx().memory_mut(|m| m.surrender_focus(field));
         }
     }
 
+    /// Asks the windows with something typed to end it as they are next drawn, as Return in the
+    /// field would. False when nothing is typed.
+    pub(super) fn ask_end(&mut self, editors: bool) -> bool {
+        // Only what will be ended counts, or it would be waited for again.
+        let in_editors =
+            self.patch_draft.is_some() || self.editors.iter().any(|e| e.draft.is_some());
+        if self.draft.is_none() && !(editors && in_editors) {
+            return false;
+        }
+        self.end_asked = Some(editors);
+        self.problem = None;
+        for editor in &mut self.editors {
+            editor.message.clear();
+        }
+        true
+    }
+
+    /// The windows have been drawn since [`Self::ask_end`]. True when what was typed in one was
+    /// refused: it says why, and is brought to the front.
+    pub(super) fn ended(&mut self) -> bool {
+        let Some(editors) = self.end_asked.take() else {
+            return false;
+        };
+        // A draft whose field was not drawn goes, so it cannot be waited for again.
+        self.draft = None;
+        if editors {
+            self.patch_draft = None;
+            self.patch_typing = None;
+        }
+        let mut refused = self.problem.is_some();
+        self.front |= refused;
+        for editor in &mut self.editors {
+            if editors {
+                editor.draft = None;
+            }
+            if !editor.message.is_empty() {
+                editor.front = true;
+                refused = true;
+            }
+        }
+        refused
+    }
+
     /// Whether text is being typed in one of its fields.
     pub fn typing(&self) -> bool {
-        self.draft.is_some()
+        self.draft.is_some() || self.patch_draft.is_some()
+    }
+
+    /// Nothing is waited for any more: the fields keep the keys.
+    pub(super) fn forget_end(&mut self) {
+        self.end_asked = None;
     }
 
     /// The page's answers are asked for again when it is next drawn.
