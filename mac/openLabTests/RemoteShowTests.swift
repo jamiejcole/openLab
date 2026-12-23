@@ -241,8 +241,12 @@ final class RemoteShowTests: XCTestCase {
         let host = try await booth.open("Demo")
         let (address, _) = try await booth.share(host)
         await host.requestShowMode(true)
-        let windows = NSApp.windows.filter(\.isVisible).count
+        // Both computers' windows are this process's: the one the guest types in is up before they are counted.
+        await laptop.app.showConnect()?.value
         let connect = laptop.app.connectWindow
+        XCTAssertEqual(connect.window?.isVisible, true)
+        let up = { NSApp.windows.filter { $0.isVisible && isAppWindow($0) }.map(\.title).sorted() }
+        let before = up()
         for _ in 0..<5 {
             await laptop.connect(address, "0000000000")
             XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.wrong_code"))
@@ -250,9 +254,30 @@ final class RemoteShowTests: XCTestCase {
         await laptop.connect(address, "0000000000")
         XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.join_locked"))
         XCTAssertTrue(laptop.app.allWindows.isEmpty)
-        XCTAssertEqual(NSApp.windows.filter(\.isVisible).count, windows, "nothing came up")
+        XCTAssertEqual(up(), before, "nothing came up")
         XCTAssertNil(host.window?.attachedSheet)
         XCTAssertEqual(booth.alerts.log + booth.alerts.errors, [])
+    }
+
+    /// After a wrong code the caret is in the code's box, where macOS may put a window of its own beside it.
+    func testTheConnectWindowClosedAfterAWrongCodeStaysClosedAndLeavesTheKeysToTheShow() async throws {
+        let host = try await booth.open("Demo")
+        let (address, code) = try await booth.share(host)
+        await laptop.app.showConnect()?.value
+        let connect = laptop.app.connectWindow
+        for _ in 0..<2 { await laptop.connect(address, "0000000000") }
+        XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.wrong_code"))
+        connect.closeButton.performClick(nil)
+        await connect.readHosts()  // an answer that comes late draws the closed window again
+        XCTAssertEqual(connect.window?.isVisible, false, "closed")
+
+        await laptop.app.showConnect()?.value
+        await laptop.connect(address, "0000000000")
+        await laptop.connect(address, code)
+        let remote = try await laptop.remoteWindow()
+        await connect.readHosts()
+        XCTAssertEqual(connect.window?.isVisible, false, "the show is open")
+        XCTAssertEqual(remote.window?.isVisible, true)
     }
 
     func testPickingAComputerJoinedBeforeOpensItsShowWithNoCode() async throws {
