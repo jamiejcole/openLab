@@ -151,6 +151,8 @@ pub enum ProbeAnswer {
         key: String,
         ticket: u64,
         result: Result<(PathBuf, Probed), MediaError>,
+        /// The file at the path as the probe began, if it could be told.
+        file: Option<super::watch::Fingerprint>,
     },
     Preloaded {
         key: String,

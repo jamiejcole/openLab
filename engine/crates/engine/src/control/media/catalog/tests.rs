@@ -126,7 +126,7 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
     let again = answered(&mut cat, print(1));
     assert!(Arc::ptr_eq(&first, &again), "found again");
     let told: Vec<KeyChange> = cat.take_key_changes();
-    let probed = |c: &&KeyChange| matches!(c, KeyChange::Probed { id, fp, .. } if *id == watch && Some(*fp) == print(1));
+    let probed = |c: &&KeyChange| matches!(c, KeyChange::Probed { id, fp, .. } if *id == watch && *fp == print(1));
     assert_eq!(told.iter().filter(probed).count(), 2, "{told:?}");
 
     assert!(cat.recheck(key, watch, None));
@@ -438,6 +438,11 @@ fn the_watch_follows_the_files_the_catalog_knows() {
     follow_keys(&mut cat, &mut watched);
     assert_eq!(watched.len(), 2);
     settle(&mut cat, &rx);
+    // Each probe told the watch which file it read.
+    let told = cat.take_key_changes();
+    assert_eq!(told.len(), 2, "{told:?}");
+    let known = |c: &KeyChange| matches!(c, KeyChange::Probed { fp: Some(_), .. });
+    assert!(told.iter().all(known), "{told:?}");
     // A re-probe is not a new watch.
     cat.reprobe(&a);
     assert!(cat.take_key_changes().is_empty());
@@ -463,6 +468,7 @@ fn the_watch_follows_the_files_the_catalog_knows() {
     c3.id = CueId(uuid::Uuid::from_u128(903));
     set_media(&mut c3, "sounds/rel.wav", false);
     ws.cue_lists[0].cues.push(c3);
+    cat.take_key_changes();
     cat.sync(&ws);
     assert!(cat.take_key_changes().is_empty());
     assert!(matches!(cat.get("sounds/rel.wav"), Some(Probe::Failed)));

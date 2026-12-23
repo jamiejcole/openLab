@@ -16,9 +16,10 @@ use std::time::Duration;
 use crate::show::*;
 use openlab_audio::{MediaError, MediaInfo, Probed, Seeking};
 use openlab_core::protocol::{
-    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, WireProblem, WireWarning,
+    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, TransportAction, WireProblem,
+    WireWarning,
 };
-use openlab_core::{CueProblem, CueState, Workspace};
+use openlab_core::{CueKind, CueProblem, CueState, MediaRef, Workspace};
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::watch::{FakeFs, WatchConfig, WatchMode};
 use openlab_engine::control::{ControlConfig, Inbox, ManualClock};
@@ -158,6 +159,188 @@ fn a_replaced_file_is_probed_again_and_plays_its_new_length() {
     assert_eq!(last_nonzero(&s.channel(0)), Some(at + 799));
     assert_eq!(s.channel(0)[at + 500], 0.25);
     assert_eq!(s.stalls(), 0);
+}
+
+/// A show of `ws` whose files the watch reads from the disk and has not looked at yet: their
+/// probes have answered.
+fn unwatched(ws: Workspace) -> OfflineShow {
+    let mut c = config(&ws);
+    c.watch.mode = WatchMode::Manual;
+    show_with(ws, c)
+}
+
+/// A file of `frames` at `value` takes the place of the one at `path`, as a save does it.
+fn put_over(path: &Path, frames: usize, value: f32) {
+    std::fs::rename(wav(&dc(frames, value)), path).unwrap();
+}
+
+/// GO on the cue list's next cue: the first and last sample heard, and the one in the middle.
+fn heard(s: &mut OfflineShow, frames: u64) -> Option<(usize, f32)> {
+    let at = go(s) as usize;
+    s.run(frames);
+    let out = &s.channel(0)[at..];
+    let first = first_nonzero(out)?;
+    assert_eq!(first, 0);
+    Some((last_nonzero(out)? + 1, out[first + 10]))
+}
+
+/// A file replaced after its probe read it and before the watch first looked plays its new
+/// length, replaced once or twice; a file nobody touched is not probed again.
+#[test]
+fn a_file_replaced_before_the_watch_first_looks_plays_its_new_length() {
+    for twice in [false, true] {
+        let (path, same) = (wav(&dc(2000, 0.5)), wav(&dc(300, 0.5)));
+        let mut s = unwatched(workspace(vec![audio(1, &path, 0), audio(2, &same, 1)]));
+        if twice {
+            put_over(&path, 5000, 0.125);
+            assert!(!s.watch_pass(), "seen once: it may still be being copied");
+        }
+        put_over(&path, 12_000, 0.25);
+        assert!(!s.watch_pass());
+        assert!(s.watch_pass(), "twice: {twice}");
+        assert_eq!(s.control().probes_pending(), 1, "only the replaced file");
+        s.settle_media();
+        assert_eq!(heard(&mut s, 14_000), Some((12_000, 0.25)));
+        assert!(!s.watch_pass());
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
+/// The same while its cue plays, or is paused: that run keeps the file it opened to its end, and
+/// the next GO plays the new one.
+#[test]
+fn a_file_replaced_early_under_a_playing_or_paused_cue_plays_on_and_the_next_go_is_the_new_one() {
+    for paused in [false, true] {
+        let path = wav(&dc(4000, 0.5));
+        let mut s = unwatched(workspace(vec![audio(1, &path, 0)]));
+        let at = start(&mut s, 1) as usize;
+        s.run(1000);
+        if paused {
+            s.transport(TransportAction::Pause { cue: id(1) });
+            s.run(1000);
+        }
+        put_over(&path, 6000, 0.25);
+        assert!(!s.watch_pass());
+        assert!(s.watch_pass());
+        s.settle_media();
+        if paused {
+            s.transport(TransportAction::Resume { cue: id(1) });
+        }
+        s.run(5000);
+        let out = &s.channel(0)[at..];
+        // (A pause's fades may pass through the new file's value.)
+        let new = out.iter().filter(|&&v| v == 0.25).count();
+        assert!(new < 10, "the old file to the end, paused {paused}: {new}");
+        let full = out.iter().filter(|&&v| v == 0.5).count();
+        assert!((3600..=4000).contains(&full), "{paused}: {full}");
+        let at = start(&mut s, 1) as usize;
+        s.run(7000);
+        let out = &s.channel(0)[at..];
+        assert_eq!(last_nonzero(out), Some(5999), "paused: {paused}");
+        assert_eq!(out[5000], 0.25);
+    }
+}
+
+/// A probe held up on a slow volume, the file replaced meanwhile, before or after the watch
+/// first looked at it: whichever file the probe then read, the cue ends with the new one.
+#[test]
+fn a_file_replaced_while_its_probe_waits_plays_its_new_length() {
+    for looked in [false, true] {
+        let path = wav(&dc(2000, 0.5));
+        gate(&path);
+        let ws = workspace(vec![audio(1, &path, 0)]);
+        let mut c = config(&ws);
+        c.watch.mode = WatchMode::Manual;
+        c.probe = gated_probe;
+        let mut s = OfflineShow::new(ws, mixer_config(), c).unwrap();
+        wait_probed(std::slice::from_ref(&path), 1);
+        if looked {
+            assert!(!s.watch_pass());
+        }
+        put_over(&path, 12_000, 0.25);
+        assert!(!s.watch_pass());
+        release(&path);
+        s.settle_media();
+        for _ in 0..3 {
+            s.watch_pass();
+            s.settle_media();
+        }
+        assert_eq!(heard(&mut s, 14_000), Some((12_000, 0.25)), "{looked}");
+        assert!(!s.watch_pass(), "nothing more to say");
+    }
+}
+
+/// A file still being exported when it was probed (its header not written yet) breaks its cue;
+/// finished before the watch first looks, or later, it is probed again and plays. One that
+/// stays unplayable is not probed over and over.
+#[test]
+fn a_file_finished_after_its_probe_failed_unbreaks_its_cue() {
+    for looked in [false, true] {
+        let path = file("wav", &[0; 4096]);
+        let mut s = unwatched(workspace(vec![audio(1, &path, 0)]));
+        assert!(matches!(
+            s.control().engine().problems(id(1)),
+            [CueProblem::MediaUnsupported { .. }]
+        ));
+        if looked {
+            for _ in 0..3 {
+                assert!(!s.watch_pass(), "nothing changed");
+            }
+        }
+        put_over(&path, 800, 0.25);
+        assert!(!s.watch_pass());
+        assert!(s.watch_pass(), "looked at while broken: {looked}");
+        s.settle_media();
+        assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+        assert_eq!(heard(&mut s, 1600), Some((800, 0.25)));
+        assert!(!s.watch_pass());
+    }
+}
+
+/// A Video cue on no stage playing `path`.
+fn video(n: u128, path: &Path) -> openlab_core::Cue {
+    let kind = CueKind::Video {
+        media: Some(MediaRef::new(path.to_str().unwrap())),
+        stage: None,
+        duration: None,
+        geometry: Default::default(),
+        timing: Default::default(),
+        sound: Default::default(),
+    };
+    cue(n, kind)
+}
+
+/// A picture still being written when it was probed: its Video cue un-breaks likewise.
+#[test]
+fn a_picture_finished_after_its_probe_failed_unbreaks_its_cue() {
+    use openlab_core::video_probe::ProbeReport;
+    fn still(path: &Path) -> Result<ProbeReport, MediaError> {
+        match std::fs::read(path) {
+            Ok(b) if b == b"whole" => Ok(ProbeReport::Still {
+                format: openlab_core::video_probe::StillFormat::Png,
+                width: 4,
+                height: 4,
+            }),
+            _ => Err(MediaError::Unsupported("half a file".into())),
+        }
+    }
+    let path = file("png", b"half");
+    let ws = workspace(vec![video(1, &path)]);
+    let mut c = config(&ws);
+    c.watch.mode = WatchMode::Manual;
+    c.picture_probe = Some(still);
+    let mut s = show_with(ws, c);
+    let unsupported = |s: &OfflineShow| {
+        (s.control().engine().problems(id(1)).iter())
+            .any(|p| matches!(p, CueProblem::MediaUnsupported { .. }))
+    };
+    assert!(unsupported(&s));
+    std::fs::write(&path, b"whole").unwrap();
+    assert!(!s.watch_pass());
+    assert!(s.watch_pass());
+    s.settle_media();
+    assert!(!unsupported(&s));
+    assert!(!s.watch_pass());
 }
 
 static DENIED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());

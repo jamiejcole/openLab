@@ -830,6 +830,7 @@ impl Control {
             inbox.clone(),
             config.probe,
             picture,
+            Arc::clone(&config.watch.fs),
             config.probe_timeout,
             config.probe_clock.clone(),
         )?;

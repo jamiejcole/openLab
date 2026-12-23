@@ -226,7 +226,7 @@ fn a_file_whose_probe_found_nothing_is_reported_back_however_soon_it_appears() {
 
 #[test]
 fn a_file_replaced_after_its_probe_is_reported_however_soon() {
-    let fp = |fs: &FakeFs| fs.stat(std::path::Path::new(A)).unwrap().fp;
+    let fp = |fs: &FakeFs| fs.stat(std::path::Path::new(A)).ok().map(|s| s.fp);
     let probed = |core: &mut WatchCore, id, fp| {
         core.apply(WatchJob::Probed {
             key: A.into(),
@@ -244,6 +244,14 @@ fn a_file_replaced_after_its_probe_is_reported_however_soon() {
     fs.replace(A);
     assert!(core.pass(&fs).is_empty(), "it may still be being copied");
     assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Changed { .. }]));
+    // A file still being written changes from pass to pass: reported once it has settled.
+    let growing = fp(&fs);
+    for size in 2000..2005 {
+        fs.set_size(A, size);
+        assert!(core.pass(&fs).is_empty());
+        probed(&mut core, 1, growing);
+    }
+    assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Changed { .. }]));
     // Its new probe reads what was reported: nothing more to say.
     let now = fp(&fs);
     probed(&mut core, 1, now);
@@ -256,6 +264,23 @@ fn a_file_replaced_after_its_probe_is_reported_however_soon() {
     fs.replace(A);
     assert!(core.pass(&fs).is_empty());
     assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Changed { .. }]));
+    // A probe that could not tell its file (it was not there as the probe began, or could not be
+    // examined): what is there is reported, once.
+    for looked in [false, true] {
+        let (mut core, fs) = if looked {
+            setup(&[A])
+        } else {
+            let fs = FakeFs::new();
+            fs.put(A, 1);
+            let mut core = WatchCore::new();
+            watch(&mut core, A, 1);
+            (core, fs)
+        };
+        probed(&mut core, 1, None);
+        assert!(core.pass(&fs).is_empty());
+        assert!(matches!(&core.pass(&fs)[..], [WatchEvent::Changed { .. }]));
+        assert!(core.pass(&fs).is_empty());
+    }
     // A probe of an earlier watch of the key changes nothing, nor one of a file gone since.
     probed(&mut core, 99, read);
     assert!(core.pass(&fs).is_empty());

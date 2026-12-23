@@ -440,12 +440,13 @@ pub enum KeyChange {
         id: u64,
         missing: bool,
     },
-    /// The file's probe read `fp`: a file replaced since is told apart from it, even before the
-    /// watch first looked.
+    /// The file's probe read `fp`, whether it plays or not: a file replaced, or finished, since
+    /// is told apart from it, even before the watch first looked. `None`: which file it read
+    /// could not be told.
     Probed {
         key: String,
         id: u64,
-        fp: Fingerprint,
+        fp: Option<Fingerprint>,
     },
 }
 
@@ -456,6 +457,26 @@ pub(super) struct Use {
     preload: bool,
     /// A Video cue's file.
     picture: bool,
+}
+
+/// What a probe that read `file` came to, for the watch: `failed` is its error. A file that was
+/// not there has nothing to compare with.
+fn tell_watch(
+    changes: &mut Vec<KeyChange>,
+    key: &str,
+    id: u64,
+    failed: Option<&MediaError>,
+    fp: Option<Fingerprint>,
+) {
+    let missing = matches!(failed, Some(MediaError::NotFound(_)));
+    if failed.is_some() {
+        let key = key.to_owned();
+        changes.push(KeyChange::ProbeFailed { key, id, missing });
+    }
+    if !missing {
+        let key = key.to_owned();
+        changes.push(KeyChange::Probed { key, id, fp });
+    }
 }
 
 impl Entry {
@@ -522,7 +543,8 @@ impl MediaCatalog {
         clock: ProbeClock,
     ) -> std::io::Result<Self> {
         let picture = crate::stage_probe::picture_probe(None, Duration::from_secs(1));
-        let pool = ProbePool::new(inbox, probe, picture, timeout, clock)?;
+        let fs = std::sync::Arc::new(super::super::watch::RealFs);
+        let pool = ProbePool::new(inbox, probe, picture, fs, timeout, clock)?;
         let mut catalog = Self::new(pool.handle(DocId(0)), show_dir, preload_budget);
         catalog.own_pool = Some(pool);
         Ok(catalog)
@@ -1113,11 +1135,14 @@ impl MediaCatalog {
                 key,
                 ticket,
                 result,
+                file,
             } => {
                 let entry = self
                     .entries
                     .get_mut(&key)
                     .filter(|e| e.ticket == ticket && e.asking)?;
+                let failed = result.as_ref().err();
+                tell_watch(&mut self.key_changes, &key, entry.watch, failed, file);
                 entry.asking = false;
                 entry.changed = false;
                 entry.stuck_jobs = 0;
@@ -1126,14 +1151,7 @@ impl MediaCatalog {
                         Probe::Ready(Arc::new(Ready { path, probed })),
                         MediaStatus::Available,
                     ),
-                    Err(e) => {
-                        self.key_changes.push(KeyChange::ProbeFailed {
-                            key: key.clone(),
-                            id: entry.watch,
-                            missing: matches!(e, MediaError::NotFound(_)),
-                        });
-                        (Probe::Failed, status_of(&e))
-                    }
+                    Err(e) => (Probe::Failed, status_of(&e)),
                 };
                 let ready = matches!(probe, Probe::Ready(_));
                 entry.probe = probe;
@@ -1181,15 +1199,10 @@ impl MediaCatalog {
                         file,
                     })
                 });
+                let failed = result.as_ref().err();
+                tell_watch(&mut self.key_changes, &key, entry.watch, failed, file);
                 let (probe, status) = match result {
                     Ok(ready) => {
-                        if let Some(fp) = ready.file {
-                            self.key_changes.push(KeyChange::Probed {
-                                key: key.clone(),
-                                id: entry.watch,
-                                fp,
-                            });
-                        }
                         // The same file found again keeps its record, so everything open from
                         // it, picture and sound, stays good.
                         let ready = match &entry.probe {
@@ -1198,14 +1211,7 @@ impl MediaCatalog {
                         };
                         (Probe::Picture(ready), MediaStatus::Available)
                     }
-                    Err(e) => {
-                        self.key_changes.push(KeyChange::ProbeFailed {
-                            key: key.clone(),
-                            id: entry.watch,
-                            missing: matches!(e, MediaError::NotFound(_)),
-                        });
-                        (Probe::Failed, status_of(&e))
-                    }
+                    Err(e) => (Probe::Failed, status_of(&e)),
                 };
                 entry.probe = probe;
                 self.plan_changes.keys.insert(key.clone());
