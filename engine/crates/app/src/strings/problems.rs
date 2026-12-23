@@ -378,7 +378,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Its picture could not be decoded, so the cue stopped. Try a different copy of the file."
         }
         "video_effects_failed" => {
-            "Its blend mode and video effects could not be drawn, so it plays without them."
+            "Its blend mode and video effects are not all drawn, so it plays without what is missing."
         }
         "video_effects_off" => {
             "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows."

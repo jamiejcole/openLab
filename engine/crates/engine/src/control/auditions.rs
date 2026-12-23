@@ -100,6 +100,7 @@ impl DocCx<'_> {
         let elsewhere: usize = others.map(|(_, n)| n).sum();
         let full = &mut refused;
         let fx = self.with_auditions(now, |voices, _, env, fx| {
+            voices.hold_together(theirs.iter().map(|(_, _, action)| &***action));
             for (outputs, cue, action) in theirs {
                 if let Some(run) = made_run(action).filter(|_| !moves(action))
                     && !voices.holds(run)

@@ -431,7 +431,11 @@ impl Ws {
                 if let Outcome::Ok(ok) = &outcome
                     && let Some(r) = ok.revision
                 {
-                    assert_eq!(r, self.revision, "the result came before its model_changed");
+                    // Another person's edit may have come since.
+                    assert!(
+                        r <= self.revision,
+                        "the result came before its model_changed"
+                    );
                 }
                 return outcome;
             }

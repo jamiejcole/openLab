@@ -1878,6 +1878,7 @@ impl DocCx<'_> {
             .collect();
         self.send_commands(stops);
         self.drop_auditions(self.doc.auditions.ids(), now);
+        self.eng.sweep(self.doc.id, now);
         self.eng.auditions.remove(&self.doc.id);
         self.doc.voices.forget_all();
         self.doc.auditions.forget_all();
