@@ -552,6 +552,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             let Some(stage) = stages.get(at) else {
                 return 0.0;
             };
+            let ui = &mut controls::keyed(ui, stage.id.0);
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("stage grip", stage.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&stage.name));
@@ -808,6 +809,7 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             let Some(route) = routes.get(at) else {
                 return 0.0;
             };
+            let ui = &mut controls::keyed(ui, route.id.0);
             let entry = entries.iter().find(|e| e.route == route.id);
             let row_h = Size::Small.field_height();
             rects.push(grip.union(*cross));

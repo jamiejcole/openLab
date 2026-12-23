@@ -23,6 +23,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
   - A pop-up's menu is at least as wide as it and ticks the choice in force (`menu_choice`); its rows, separators and submenus are `menu_rows`, `menu_separator` and `submenu`.
   - egui's own widgets take the same faces until a surface uses these.
 - A press acts when it is let go inside what was pressed, however long it was held or far it slid there, and never outside (`ui/press.rs`, one egui plugin `theme::install` adds: it sets egui's click limits before each window takes its input). What can be dragged too keeps egui's 6 points, past which the press is a drag; a finger's long press still opens a menu.
+- A row that can go or move while the button is down has an id of its cue, patch or file, never of its place, or the press acts on another row: `ui.interact` with such an id, or `controls::keyed` for a row of controls (egui's own ids count the widgets before, inside `push_id` too).
 - A control draws with `crisp`, which keeps a disabled control's own measured colours instead of egui's fade.
 - Icons are the Mac's own SVG drawings, read from `mac/openLab/Assets.xcassets/Icons` and rasterised at the size shown (`ui/svg.rs`, `icons::drawing`); a few still drawn as shapes (`ui/icons.rs`).
 - All text is in `strings.rs`, in our own words.

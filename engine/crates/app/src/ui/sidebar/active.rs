@@ -208,6 +208,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
             TransportAction::Pause { cue: cue.id },
         )
     };
+    // By its cue: one that ends takes its row from under a press on the next one's button.
+    let ui = &mut controls::keyed(ui, cue.id.0);
     let press = |ui: &mut Ui, at: Rect, drawing: &'static str, name: &str, enabled: bool| {
         let said = format!("{name}: {title}");
         ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {

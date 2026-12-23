@@ -141,6 +141,15 @@ impl State {
     }
 }
 
+/// A part of `ui` whose controls are known by `key`, not by how many were drawn before them. For
+/// a row of a list that can change while the button is down: egui gives a press to the control of
+/// its id, and by place alone that is another row's once a row above it has gone.
+pub fn keyed(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug) -> Ui {
+    let id = ui.scope_id().with(("keyed", key));
+    let room = ui.max_rect();
+    ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(room))
+}
+
 /// The text colour's own tone at `alpha`: white over the dark window, black over the light one.
 pub fn tone(look: &Look, alpha: f32) -> Color32 {
     let a = (alpha.clamp(0.0, 1.0) * 255.0).round();

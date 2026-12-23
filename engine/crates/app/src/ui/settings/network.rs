@@ -138,6 +138,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 })
                 .collect();
             for (at, (patch, rect)) in patches.iter().zip(&rows).enumerate() {
+                let ui = &mut controls::keyed(ui, patch.id.0);
                 let grip_rect = Rect::from_min_size(rect.min, vec2(GRIP, row_h));
                 let id = ui.make_persistent_id(("network grip", patch.id.0));
                 let grip = super::grip(ui, grip_rect, id, words::GRIP);

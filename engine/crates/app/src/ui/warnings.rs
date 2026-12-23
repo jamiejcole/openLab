@@ -705,8 +705,10 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         (look.label, look.label_dim)
                     };
                     let laid = lay_out(ui, row, width - CELL_LEAD, colours);
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, laid.height), Sense::click());
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, laid.height), Sense::hover());
+                    let ui = &mut controls::keyed(ui, &row.key);
+                    let response = ui.interact(rect, ui.scope_id().with("row"), Sense::click());
                     let said = if row.detail.is_empty() {
                         row.title.clone()
                     } else {

@@ -397,8 +397,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
             };
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            // By its cue, not its place: a cue removed above it moves the rows under a press.
+            let id = ui.scope_id().with(("cue-row", row.cue.0));
+            let response = ui.interact(rect, id, Sense::click_and_drag());
             let parts = Parts {
                 columns: Columns::new(rect, size, widths.target, least),
                 at,

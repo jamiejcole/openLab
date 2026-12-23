@@ -195,13 +195,15 @@ fn draw_tile(
 ) -> Option<CartPosition> {
     let look = view.look;
     // Of this window's grid: a cart shown in two windows draws a tile in each.
+    // And of its cue: a press on a cue is not another's that takes its tile.
+    let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
+    let on = cue.as_ref().map(|c| c.id.0);
     let id = ui
         .scope_id()
-        .with(("cart-tile", list.0, tile.row, tile.column));
+        .with(("cart-tile", list.0, tile.row, tile.column, on));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
-    let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
         || view.win.new_drag.is_some())
         && cue.is_none()

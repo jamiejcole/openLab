@@ -7714,3 +7714,58 @@ fn a_quick_click_on_each_of_two_recents_opens_neither() {
     s.settle();
     assert!(s.h.state().windows().is_empty(), "a workspace was opened");
 }
+
+/// The panic button of a cue's Active Cues row is that cue's from the press on: a cue above it
+/// that ends while the button is down moves the rows, and never makes it another's.
+#[test]
+fn an_active_cues_panic_stops_the_cue_it_was_pressed_on_though_the_rows_move() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[4.0, 60.0, 60.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let ids = [1, 2, 3].map(cue_id);
+    for id in ids {
+        select_row(&mut s, id);
+        s.key(NONE, Key::Space);
+        s.advance(0.1);
+    }
+    s.click(&strings::active_count_tab(3));
+    let panic = |s: &Screen, n: u8| {
+        s.at(&format!("{}: {n} \u{b7} cue {n}", strings::PANIC_CUE))
+            .center()
+    };
+    // On cue 1's: it ends, cue 2's row takes its place, and cue 2 plays on.
+    s.advance(3.5);
+    let at = panic(&s, 1);
+    s.button(at, true);
+    s.advance(0.4);
+    assert!(!playing(&s, ids[0]), "cue 1 has ended");
+    s.button(at, false);
+    s.advance(10.0);
+    assert!(playing(&s, ids[1]), "cue 2 was stopped by a press on cue 1");
+    assert!(playing(&s, ids[2]));
+}
+
+/// A press on a cue's file cell is that cue's, though a cue removed above it moves the rows
+/// before the button comes up.
+#[test]
+fn a_press_on_a_cues_file_cell_is_that_cues_though_the_rows_move() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c", "other"], 1.0);
+    s.drop_files(&files[..3]);
+    let ids: Vec<_> = list_cues(&s);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(ids[1]).unwrap());
+    let at = s.cell(&title, Field::Target);
+    s.picks.borrow_mut().push_back(files[3].clone());
+    s.button(at, true);
+    s.edit(Command::RemoveCue { id: ids[0] });
+    s.button(at, false);
+    s.settle();
+    s.settle();
+    let file = |s: &Screen, id| match &s.store().cue(id).unwrap().kind {
+        CueKind::Audio { media, .. } => format!("{media:?}"),
+        _ => panic!("not an Audio cue"),
+    };
+    assert!(file(&s, ids[1]).contains("other"), "{}", file(&s, ids[1]));
+    assert!(!file(&s, ids[2]).contains("other"), "{}", file(&s, ids[2]));
+}
