@@ -49,6 +49,9 @@ QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset
   - Ownership, takeover, pause, stop and stop-target-when-done are the levels' own code. No de-zipper: the binary glides it along the stream, a Video cue's picture with its sound (skill `video`, Q1355). A Group's Fade moves no rate.
 - `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio or a Video cue (one with no sound too: its picture has a rate) or missing.
 
+### Effects (AUD-16)
+The ticked effects of the Fade's own target are levels of its run too (`LevelParam::Effect`): `effects.md`.
+
 ### Picture values (VID-05)
 - A Fade whose own target is a Video cue also moves the picture values its `geometry` ticks (opacity, position x and y, scale x and y; `FadeGeometry::targets`; and its turn, `FadeGeometry::turn_target`), as levels of the run: `LevelParam::Picture(PictureParam)`, one `Level` each in `Run::levels`, one `Ramp` action each (`gain` is the value).
   - The turn is the `Picture(Rotation)` level, its angle from 0 to the turn's degrees, with its `Turn` (base and axis) in `Level::turn`, sent as `Action::Picture { turn }` (skill `video`, Fade cues on pictures); a takeover begins a new turn from the orientation the old one has on `S`.

@@ -931,6 +931,26 @@ pub enum Action {
         frames: SampleTime,
         cap: f32,
     },
+    /// The effects of the run's cue were edited while it plays: one was added, removed or moved.
+    /// Its sound goes through `effects` in that order from sample `at` (without a gap, those that
+    /// stay keeping what they sound if they can), at the values given there; `Ramp`s that follow
+    /// put those a Fade cue holds or moves where they are. An effect openLab does not have is
+    /// passed over.
+    SetEffects {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        effects: crate::effects::Effects,
+    },
+    /// Take effect `effect` of the run's voice in or out of its sound on sample `at` (its tick in
+    /// the cue was changed); its values stay.
+    SwitchEffect {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        effect: crate::model::EffectId,
+        on: bool,
+    },
     /// Leave the run's voice's current loop at the end of the play under way when the command
     /// applies on sample `at` (the mixer's `Devamp`); `stop` ends the voice there. The audio side
     /// answers with [`Input::DevampScheduled`] or [`Input::DevampIgnored`].

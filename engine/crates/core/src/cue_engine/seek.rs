@@ -295,42 +295,9 @@ impl CueEngine {
 /// still moving, and its duck, on its first sample, as a voice restarted there needs.
 fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
     let voice: RunId = run.run;
-    for (&param, level) in &run.levels {
-        // The moved voice goes on at the rate of the one before it, and to where that was going:
-        // the binary hands it on.
-        if param == LevelParam::Rate {
-            continue;
-        }
-        let now = level.value(at);
-        let held = Action::Ramp {
-            cue,
-            run: voice,
-            at,
-            param,
-            gain: now,
-            frames: 0,
-            curve: RampCurve::LINEAR,
-        };
-        cx.out.push(level::with_shape(held, level, now));
-        if let Some(frames) = moving(level, at) {
-            let rest = Action::Ramp {
-                cue,
-                run: voice,
-                at,
-                param,
-                gain: level.to,
-                frames,
-                curve: level.curve.clone(),
-            };
-            // A path goes on from the share of the way it has come.
-            let on = Level {
-                path: (level.path.as_ref())
-                    .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start)))),
-                ..level.clone()
-            };
-            cx.out.push(level::with_shape(rest, &on, now));
-        }
-    }
+    // The moved voice goes on at the rate of the one before it, and to where that was going: the
+    // binary hands it on.
+    regive(cue, run, at, |param| param != LevelParam::Rate, cx);
     let duck = run.duck;
     let value = duck.value(at);
     let left = duck.start.saturating_add(duck.frames).saturating_sub(at);
@@ -367,4 +334,47 @@ fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
 /// Frames a Fade's ramp still moves after `at`, if it is moving.
 fn moving(level: &Level, at: SampleTime) -> Option<SampleTime> {
     (at < level.end() && level.frames > 0).then(|| level.end() - at)
+}
+
+/// Sends the run's voice, on `at`, those values Fade cues have set or are moving that `which`
+/// picks: where each is, then the rest of its way.
+pub(super) fn regive(
+    cue: CueId,
+    run: &Run,
+    at: SampleTime,
+    which: impl Fn(LevelParam) -> bool,
+    cx: &mut Ctx,
+) {
+    let voice = run.run;
+    for (&param, level) in run.levels.iter().filter(|(p, _)| which(**p)) {
+        let now = level.value(at);
+        let held = Action::Ramp {
+            cue,
+            run: voice,
+            at,
+            param,
+            gain: now,
+            frames: 0,
+            curve: RampCurve::LINEAR,
+        };
+        cx.out.push(level::with_shape(held, level, now));
+        if let Some(frames) = moving(level, at) {
+            let rest = Action::Ramp {
+                cue,
+                run: voice,
+                at,
+                param,
+                gain: level.to,
+                frames,
+                curve: level.curve.clone(),
+            };
+            // A path goes on from the share of the way it has come.
+            let on = Level {
+                path: (level.path.as_ref())
+                    .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start)))),
+                ..level.clone()
+            };
+            cx.out.push(level::with_shape(rest, &on, now));
+        }
+    }
 }

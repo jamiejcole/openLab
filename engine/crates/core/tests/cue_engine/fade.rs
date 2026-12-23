@@ -1777,3 +1777,159 @@ fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
         None
     );
 }
+
+// ---- Effects (AUD-16) ----
+
+const TIME: LevelParam = LevelParam::Effect {
+    effect: EffectId(uuid::Uuid::from_u128(1)),
+    param: "time",
+};
+
+/// A Fade of cue 1 over `seconds` that moves delay 1 to `time` ms and nothing else.
+fn delay_fade(n: u128, seconds: f64, time: f64) -> Cue {
+    let mut c = master_fade(n, seconds, 0.0);
+    if let CueKind::Fade { levels, .. } = &mut c.kind {
+        levels.master_db = None;
+    }
+    set_effects(&mut c.kind, effects(serde_json::json!([delay(1, time)])));
+    c
+}
+
+/// Flow 8: a changed band glides over the Fade's duration from where it is; what the Fade leaves as
+/// it is is not touched, and a switch is set as the Fade starts.
+#[test]
+fn a_fade_glides_the_ticked_effects_of_its_target() {
+    let eq = |on: bool, gain: f64| {
+        effects(serde_json::json!([
+            { "id": effect_id(1), "kind": "eq", "params": { "band_1": { "on": on, "gain": gain } } },
+            { "id": effect_id(2), "kind": "eq", "params": { "output": gain }, "on": false },
+        ]))
+    };
+    let param = |param| LevelParam::Effect {
+        effect: effect_id(1),
+        param,
+    };
+    // The same in either mode, and whether the target's effect is on or not.
+    for (mode, on) in [(FadeMode::Absolute, true), (FadeMode::Relative, false)] {
+        let mut first = sound(1);
+        let mut own = serde_json::to_value(eq(false, 2.0)).unwrap();
+        own[0]["on"] = on.into();
+        set_effects(&mut first.kind, effects(own));
+        let mut fade = delay_fade(2, 4.0, 0.0);
+        set_effects(&mut fade.kind, eq(true, -10.0));
+        if let CueKind::Fade { mode: m, .. } = &mut fade.kind {
+            *m = mode;
+        }
+        let mut rig = Rig::new(vec![first, fade]);
+        rig.start(0, 1);
+        let go = rig.start(1000, 2);
+        assert_eq!(
+            ramps(&go),
+            vec![
+                ramp(1, 1000, param("band_1.on"), 1.0, 0),
+                ramp(1, 1000, param("band_1.gain"), -10.0, 4000),
+            ]
+        );
+        assert_eq!(rig.state(1), CueState::Fading);
+        assert_eq!(rig.level(1, param("band_1.gain"), 3000), Some(-4.0));
+        rig.tick(5000);
+        assert_eq!(
+            (rig.state(1), rig.state(2)),
+            (CueState::Running, CueState::Idle)
+        );
+        assert_eq!(rig.level(1, param("band_1.gain"), 9000), Some(-10.0));
+    }
+}
+
+/// Paused it holds the value, resumed it goes on; a later Fade takes it over and the first does no
+/// more; stopped it stays; a revert puts it back.
+#[test]
+fn a_faded_effect_is_held_resumed_taken_over_and_reverted_as_a_level_is() {
+    let mut rig = Rig::new(vec![
+        echoing(1),
+        delay_fade(2, 1.0, 1350.0),
+        delay_fade(3, 1.0, 350.0),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    assert_eq!(
+        ramps(&rig.pause(500, 2)),
+        vec![ramp(1, 500, TIME, 850.0, 0)]
+    );
+    assert_eq!(
+        ramps(&rig.resume(2000, 2)),
+        vec![ramp(1, 2000, TIME, 1350.0, 500)]
+    );
+    // Both on it: the later one has it, also where it is already where that one wants it.
+    assert_eq!(
+        ramps(&rig.start(2250, 3)),
+        vec![ramp(1, 2250, TIME, 350.0, 1000)]
+    );
+    assert!(ramps(&rig.stop(2300, 2)).is_empty());
+    assert_eq!(
+        ramps(&rig.stop(2750, 3)),
+        vec![ramp(1, 2750, TIME, 725.0, 0)]
+    );
+    assert_eq!(
+        ramps(&revert(&mut rig, 3000, 3)),
+        vec![ramp(1, 3000, TIME, 1100.0, 0)]
+    );
+    // The next run starts from the cue's own.
+    rig.stop(3100, 1);
+    rig.start(3200, 1);
+    assert_eq!(rig.level(1, TIME, 3200), None);
+}
+
+/// An effect removed from the target while a Fade moves it: the Fade goes on with the rest, ends on
+/// its time and still does what it does then. Moved about, the effect keeps where the Fade has it.
+#[test]
+fn a_fade_goes_on_when_the_effects_of_its_target_are_moved_or_removed() {
+    let mut fade = delay_fade(2, 1.0, 1350.0);
+    if let CueKind::Fade {
+        levels,
+        stop_target_when_done,
+        ..
+    } = &mut fade.kind
+    {
+        levels.master_db = Some(-6.0);
+        *stop_target_when_done = true;
+    }
+    let mut rig = Rig::new(vec![echoing(1), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let run = rig.run(1);
+    let set = |rig: &mut Rig, now, list| {
+        set_effects(&mut rig.find_mut(1).kind, effects(list));
+        rig.tick(now)
+    };
+    let moved = serde_json::json!([delay(2, 90.0), delay(1, 350.0)]);
+    let a = set(&mut rig, 500, moved.clone());
+    assert_eq!(
+        a.first(),
+        Some(&Action::SetEffects {
+            cue: id(1),
+            run,
+            at: 500,
+            effects: effects(moved),
+        })
+    );
+    assert_eq!(
+        ramps(&a),
+        vec![
+            ramp(1, 500, TIME, 850.0, 0),
+            ramp(1, 500, TIME, 1350.0, 500)
+        ]
+    );
+    let a = set(&mut rig, 600, serde_json::json!([delay(2, 90.0)]));
+    assert!(ramps(&a).is_empty());
+    assert_eq!(rig.level(1, TIME, 600), None);
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Fading, CueState::Running)
+    );
+    // Back (an undo), at its own value and nobody's.
+    assert!(ramps(&set(&mut rig, 700, serde_json::json!([delay(1, 350.0)]))).is_empty());
+    let a = rig.tick(1000);
+    assert_eq!(rings(&a), vec![(run, 1000, None, true)]);
+    assert_eq!(rig.state(2), CueState::Idle);
+}

@@ -256,6 +256,7 @@ impl CueEngine {
                         model: levels.clone(),
                         played: level::played(levels),
                         rate: model.kind.playback_rate().map(|r| r as f32),
+                        effects: model.kind.effects().cloned().unwrap_or_default(),
                         may_ring: (model.kind.effects()).is_some_and(|e| super::effects::any_on(e)),
                     });
                 }

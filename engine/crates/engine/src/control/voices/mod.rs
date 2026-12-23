@@ -1453,7 +1453,7 @@ pub fn to_curve(c: FadeCurve) -> Curve {
 }
 
 /// The mixer gain `p` names; `None` for a picture's value (VID-05), which no voice has, and for
-/// the rate, which is its stream's.
+/// the rate, which is its stream's, or an effect's value (no voice has effects yet).
 fn target(p: LevelParam) -> Option<GainTarget> {
     let clamp = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
     Some(match p {
@@ -1466,7 +1466,7 @@ fn target(p: LevelParam) -> Option<GainTarget> {
         LevelParam::Input(i) => GainTarget::Input(clamp(i)),
         LevelParam::Trim => GainTarget::Trim,
         LevelParam::OutputTrim(o) => GainTarget::CueOutputTrim(clamp(o)),
-        LevelParam::Picture(_) | LevelParam::Rate => return None,
+        LevelParam::Picture(_) | LevelParam::Rate | LevelParam::Effect { .. } => return None,
     })
 }
 

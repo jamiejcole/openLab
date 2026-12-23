@@ -104,6 +104,7 @@ impl CueEngine {
             }
         }
         self.follow_geometry_edits(&mut ended, cx);
+        self.follow_effect_edits(&mut ended, cx);
         self.complete_fades_now(&ended, cx);
     }
 

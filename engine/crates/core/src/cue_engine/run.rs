@@ -248,6 +248,9 @@ pub(super) struct Given {
     /// The rate its file plays at from the start (no Fade has moved it yet); an edit of the
     /// cue's is heard from its next start.
     pub rate: Option<f32>,
+    /// The model's effects as of the last comparison: what the voice's sound goes through, but
+    /// for the values Fade cues hold or move (`Run::levels`).
+    pub effects: crate::effects::Effects,
     /// Its sound has gone through an effect that is on: something may sound on after its end,
     /// also when an edit has taken the effect away since (the edit may have come too late).
     pub may_ring: bool,

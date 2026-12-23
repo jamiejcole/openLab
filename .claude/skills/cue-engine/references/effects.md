@@ -1,6 +1,6 @@
-# Effects: tails and stops
+# Effects: tails, stops, Fades and live edits
 
-What the state machine does about the effects of a cue's sound (AUD-16). Source: `tails.rs`. The model, its limits and its edits: skill `edit-commands`. Nothing in the binary sends the tail events yet: until it does, no cue tails.
+What the state machine does about the effects of a cue's sound (AUD-16). Sources: `tails.rs`, `effects.rs`. The model, its limits and its edits: skill `edit-commands`. Nothing in the binary sends the tail events or carries out the effect actions yet: until it does, no cue tails and no Fade is heard on an effect.
 
 ## Tails
 - A cue whose effects only sound on (a reverb dying away) is not running: its run ended on its file's end or its stop, and with it its time, post-wait, continue and part in its group. So follow-ons, playlists and groups go by the file's end, a start plays it afresh (no second trigger) while the old tail goes on, and nothing of it is in `slots`.
@@ -28,3 +28,15 @@ What the state machine does about the effects of a cue's sound (AUD-16). Source:
 - A cue's own panic with nothing of it running acts on what it still sounds, and a second press cuts it. A batch's group and child count as one press, as for runs.
 - A file that ends while its cue fades out leaves a tail that fades on and is over at the fade's end.
 - Pause is a pause: the cue is `paused`, its echoes dying away are the mixer's and no tail. Resume plays on from the same place. A stop of a paused cue rings.
+
+## Fade cues on effects
+- An effect ticked in the Fade (`on`) moves that effect of the Fade's own target to the Fade's values, found by id and kind. Each parameter is a level of the target's run, `LevelParam::Effect { effect, param }` (`param`: its catalogue key; a switch is 0 or 1), sent as a `Ramp`. So takeover by another Fade, pause, resume, stop, a re-timed duration, revert, `fading`, seeks and device moves are the levels' own code (`fade-levels.md`).
+- A number glides from where it is over the duration on the Fade's curve, evenly in its own unit. A switch, or one of a few values, cannot glide: it is set on the first sample. A value already where the Fade wants it and held by no Fade is not touched.
+- The values are absolute in either mode. The target's own tick is never changed: an effect that is off is moved unheard and is there when it is ticked. A Fade of a Group moves no effect inside it.
+- Problems: nothing ticked and nothing else to fade is `nothing_to_fade`. For a target that cannot have effects the ticks count for nothing. One openLab lacks can be ticked but moves nothing.
+
+## Edits while it plays (`follow_effect_edits`)
+- Compared once per started voice after a model change, with what the voice was given (`Given::effects`), after the level edits. Loaded, pre-waiting and idle cues, previews and tails are not followed.
+- A value: a `Ramp` over the 10 ms edit ramp (a switch: 0 frames). A tick: `SwitchEffect`. An effect added, removed, moved or replaced: `SetEffects` with the whole list, then where Fades hold or move the values that stay.
+- An edited value a Fade holds or moves is taken over and ends that Fade at once, as an edited level does (`fade-levels.md` "The edit wins over a Fade"); its other values stay where they are. A tick or a move ends no Fade.
+- An effect removed under a running Fade leaves it: the Fade goes on with the rest to its end and still stops its target then. Put back (an undo), the effect has its own values and is nobody's.

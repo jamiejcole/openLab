@@ -195,6 +195,8 @@ Q1640 | After a stop or the file's own end a cue's effects sound on: its time ha
 Q1641 | A panic leaves no tail: what plays fades out and nothing rings after, and what only rings fades out over the same time; a second panic cuts it | measured in QLab 5.6.5, 2026-12-23 (#786) that none is left; the fade of a lone tail assumed (searched: panic, effects, tail)
 Q1642 | Stop, Stop All, a Stop cue, a Fade that stops its target and a playlist stepped by hand let effects ring; Hard Stop, Hard Stop All, Reset, Reset All, a restart, a deleted cue and a lost device cut them. A second stop on a cue fading out cuts | stop and hard stop chosen by the user 2026-12-23 (#786); the rest assumed (searched: stop cue, reset, fade, effects)
 Q1643 | A cue faded to silence and then stopped leaves no tail, as its levels come after its effects; a stop with a fade ends in silence | assumed 2026-12-23 from the design in #786 (searched: stop, fade, tail)
+Q1645 | A Fade's effect values are where its target's end in either mode, numbers gliding evenly in their own unit on its curve; a switch or a value of a few is set as it starts; the target's own tick is never changed | assumed 2026-12-23 (searched: fade, effects, relative, bypass)
+Q1646 | An edit of an effect value a running Fade moves ends that Fade at once, as an edit of a level does; a tick, a new order or a removal ends none, the Fade going on with what is left | assumed 2026-12-23 from the level rule (searched: fade, effects, live edit)
 
 ## Timecode input (TRG-04, CUE-09)
 

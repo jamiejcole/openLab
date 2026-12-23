@@ -1747,6 +1747,21 @@ fn facts_of<'w>(
         (target.and_then(&cue_of))
             .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
     };
+    // The ticked effects, but for a target that can have none (a Group, a Text cue), whose Fade
+    // passes over them as it does over picture values. One openLab does not have moves nothing.
+    let ticked = || {
+        let holder =
+            |t: &Cue| t.kind.effects().is_some() && !matches!(t.kind, CueKind::Fade { .. });
+        let own = match &cue.kind {
+            CueKind::Fade { target, .. }
+                if !aimed_at_patch && target.and_then(&cue_of).is_none_or(holder) =>
+            {
+                cue.kind.effects()
+            }
+            _ => None,
+        };
+        own.into_iter().flat_map(|e| e.iter()).filter(|e| e.on)
+    };
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
         _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
@@ -1755,7 +1770,8 @@ fn facts_of<'w>(
             && levels.crosspoints.is_empty()
             && !(levels.input_db.iter().any(Option::is_some) && inputs_moved(target))
             && !((geometry.any() || path.on) && pictured(target))
-            && !(rate.on && has_rate(target))),
+            && !(rate.on && has_rate(target))
+            && ticked().all(|e| e.kind().is_none())),
     };
     let path_too_short = !aimed_at_patch
         && matches!(&cue.kind, CueKind::Fade { path, target, .. }

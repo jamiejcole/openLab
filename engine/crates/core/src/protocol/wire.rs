@@ -889,6 +889,8 @@ impl RuntimeChange {
             | Action::Ramp { .. }
             | Action::PatchRamp { .. }
             | Action::Picture { .. }
+            | Action::SetEffects { .. }
+            | Action::SwitchEffect { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }
