@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 99,
+  "request": {
+    "type": "set_default_template",
+    "name": "Panto"
+  }
+}

@@ -298,6 +298,8 @@ struct ErrorCode: Hashable, Sendable, Codable, ExpressibleByStringLiteral, Custo
     static let noWorkspace: ErrorCode = "no_workspace"
     static let unsavedChanges: ErrorCode = "unsaved_changes"
     static let io: ErrorCode = "io"
+    /// A template of that name is there already.
+    static let alreadyExists: ErrorCode = "already_exists"
     static let badShowFile: ErrorCode = "bad_show_file"
     /// A show file saved by a newer openLab: not opened, not damaged.
     static let showFileTooNew: ErrorCode = "show_file_too_new"
@@ -811,6 +813,12 @@ struct RelinkResult: Hashable, Sendable {
     var masks: [MaskMatch] = []
 }
 
+/// One template in the Templates folder; `valid` false: it can only be renamed or deleted.
+struct TemplateEntry: Hashable, Sendable, Decodable {
+    let name: String
+    let valid: Bool
+}
+
 struct RecoveryEntryInfo: Hashable, Sendable, Decodable {
     let workspaceId: ModelID
     let pathHash: String?
@@ -1070,6 +1078,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     case relink(RelinkResult)
     case recoveryOffer(path: String, workspaceName: String, modifiedMs: Int64)
     case recoveryEntries([RecoveryEntryInfo])
+    /// `listTemplates`: by name, without the built-in blank one. `defaultName` nil: blank.
+    case templates([TemplateEntry], defaultName: String?, folder: String, warning: String?)
     /// `inspectQlab`: what a QLab workspace converts to.
     case qlabReport(QlabReport)
     /// `seq`: the number of the newest record when it was answered (0: none, or an older engine).
@@ -1140,6 +1150,12 @@ enum ResultData: Sendable, Equatable, Decodable {
                 workspaceName: try c.decode(String.self, forKey: "workspace_name"),
                 modifiedMs: try c.decode(Int64.self, forKey: "modified_ms"))
         case "recovery_entries": self = .recoveryEntries(try c.decode([RecoveryEntryInfo].self, forKey: "entries"))
+        case "templates":
+            self = .templates(
+                try c.decode([TemplateEntry].self, forKey: "templates"),
+                defaultName: try c.decodeIfPresent(String.self, forKey: "default"),
+                folder: try c.decode(String.self, forKey: "folder"),
+                warning: try c.decodeIfPresent(String.self, forKey: "warning"))
         case "qlab_report": self = .qlabReport(try QlabReport(from: decoder))
         case "log_tail":
             self = .logTail(

@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 97,
+  "request": {
+    "type": "rename_template",
+    "name": "Panto",
+    "new_name": "Panto 2027"
+  }
+}
