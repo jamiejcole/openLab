@@ -929,6 +929,28 @@ fn a_cue_whose_effects_are_late_is_silent_for_a_moment_and_never_dry() {
     assert_eq!(s.channel(0)[t0..t0 + 900], ramp(len)[..900], "all off");
 }
 
+/// A cue no longer than that silence would be over before it was heard: it plays dry at once, whole
+/// and on time, and says so.
+#[test]
+fn a_cue_shorter_than_the_wait_for_its_effects_is_heard_dry_and_says_so() {
+    for len in [40, 400] {
+        let c = with_effects(audio(1, &wav(&ramp(len)), 0), &[trim(1, 0.0)]);
+        let mut s = show(workspace(vec![c]));
+        s.control_mut().hold_chains(true);
+        let add = serde_json::json!({ "type": "add", "index": 1, "effect": trim(2, -24.0) });
+        edit_effects(&mut s, 1, add);
+        s.take_outbound();
+        let t0 = go(&mut s) as usize;
+        s.run(1000);
+        assert_eq!(s.channel(0)[t0..t0 + len], ramp(len)[..], "{len} frames");
+        let told = notices(&s.take_outbound(), id(1));
+        assert_eq!(told, ["effects_late"], "{len} frames");
+        s.control_mut().hold_chains(false);
+        s.run(BLOCK * 2);
+        assert!(s.control().is_idle());
+    }
+}
+
 /// Stopped, paused, and its effects taken away while it waits for them: nothing of it is heard that
 /// should not be, and a cue left with none does not wait on.
 #[test]

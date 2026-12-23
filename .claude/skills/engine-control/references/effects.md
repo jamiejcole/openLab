@@ -19,6 +19,7 @@ How the control loop plays cues through their effects (AUD-16). Sources: `contro
 - **Late** (a cold start: a cue nobody expected, or many at once): the voice starts on its sample and the mixer holds it silent (`VoiceStart::effects_within`) until the chain is there, then it comes in where it is, through it, over 5 ms.
   - At most `WAIT` (50 ms) and one block: more than building a full budget of chains takes, and as late as a sound may come before it is heard as late. The block is there because a chain just built reaches the mixer with the next one.
   - Past that it is heard dry, with `effects_late`; the chain still crossfades in when it is there. A failed or refused build, or a list edited to nothing, ends the wait at once. Effects that are all off are not waited for.
+  - A voice no longer than that wait plays dry at once, with `effects_late`, rather than not at all. One that plays to its end still waiting is told of too.
   - Nothing is moved in time: position, length, continues, the rest of a group and a Video cue's picture are as they would have been, so all stays in step. What is lost is the sound of that moment.
   - A voice that takes over from one that sounds (seek, rate, plan, device) is not started before its chain is there (`Rack::is_due`): the old one plays on, as for a stream not filled yet, with the same limits.
 - **Admitted** in `place_chains`, as the commands go out: with the `StartVoice` it is for, or as `Replace`. A hand-over does not count the chain it takes over from.
