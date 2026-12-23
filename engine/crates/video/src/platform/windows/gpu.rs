@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_FLAG, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC,
-    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC,
+    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BOX, D3D11_BUFFER_DESC,
     D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
     D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
@@ -42,9 +42,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::{PCSTR, s};
 
-use crate::host::{Guide, Layer};
+use crate::effects::{self, ChainBytes};
+use crate::host::{EffectsEvent, Guide, Layer};
+use crate::platform::building::Building;
 use crate::platform::paint::{
-    self, BlendBytes, Graphics, Item, MeshBytes, Painter, QuadBytes, TextureFormat,
+    self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, Painter, QuadBytes,
+    TextureFormat,
 };
 
 /// A texture the stage drawing samples, and may draw into.
@@ -498,24 +501,15 @@ float4 effect_fragment(V v) : SV_Target {
 }
 "#;
 
-/// The bytes of the shader's `QuadData`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct QuadData {
-    quad: QuadBytes,
-    covers: [f32; 2],
-    edge: [f32; 2],
-}
-
-/// `entry` of the stage shader compiled for `target` (a shader model).
-fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
+/// `entry` of the shader text `source` compiled for `target` (a shader model).
+fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
     let (mut code, mut errors) = (None, None);
     // SAFETY: the source is a string alive for the call, its length given; the names are
     // null-terminated literals; no macros and no includes.
     let result = unsafe {
         D3DCompile(
-            SHADER.as_ptr().cast::<c_void>(),
-            SHADER.len(),
+            source.as_ptr().cast::<c_void>(),
+            source.len(),
             s!("stage"),
             None,
             None,
@@ -544,6 +538,65 @@ fn blob(b: &ID3DBlob) -> Vec<u8> {
     }
 }
 
+/// The bytes `quad` is drawn from `texture` with.
+fn covered(quad: &QuadBytes, texture: &Texture) -> CoveredQuad {
+    CoveredQuad {
+        quad: *quad,
+        covers: texture.covers,
+        edge: texture.edge,
+    }
+}
+
+/// Copies the part `from` of `source` to the top left of `to`.
+fn copy(context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: &Clip, to: &Texture) {
+    let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let part = D3D11_BOX {
+        left: side(from.x),
+        top: side(from.y),
+        front: 0,
+        right: side(from.x + from.width),
+        bottom: side(from.y + from.height),
+        back: 1,
+    };
+    // SAFETY: plain calls on this thread's own context. `from` lies within `source`
+    // (`Painter::plan` cuts it to the pass's texture) and `to` has that texture's size and
+    // format; `to` is not left bound from the draw before, which read it.
+    unsafe {
+        context.PSSetShaderResources(1, Some(&[None]));
+        context.CopySubresourceRegion(&to.texture, 0, 0, 0, 0, source, 0, Some(&part));
+    }
+}
+
+/// The shaders drawing a picture with its effects and blend mode.
+struct LookShaders {
+    vertex: ID3D11VertexShader,
+    fragment: ID3D11PixelShader,
+}
+
+impl LookShaders {
+    /// From the Direct3D text `source`, on `d3d`.
+    fn build(d3d: &ID3D11Device, source: &str) -> Result<Self, String> {
+        // SAFETY: a plain query of a live device.
+        let level = unsafe { d3d.GetFeatureLevel() };
+        if level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+            return Err("this computer's graphics card is too old for them (Direct3D 11)".into());
+        }
+        let failed = |e: windows::core::Error| format!("could not make the effects shader: {e}");
+        let (mut vertex, mut fragment) = (None, None);
+        let code = compile(source, s!("effects_vertex"), s!("vs_5_0"))?;
+        // SAFETY: bytecode the compiler just made for a vertex shader; the device may be used
+        // from any thread (it was not made single-threaded).
+        unsafe { d3d.CreateVertexShader(&code, None, Some(&mut vertex)) }.map_err(failed)?;
+        let code = compile(source, s!("effects_fragment"), s!("ps_5_0"))?;
+        // SAFETY: as above, for a pixel shader.
+        unsafe { d3d.CreatePixelShader(&code, None, Some(&mut fragment)) }.map_err(failed)?;
+        Ok(Self {
+            vertex: made(vertex, "a vertex shader")?,
+            fragment: made(fragment, "a pixel shader")?,
+        })
+    }
+}
+
 pub struct Gpu {
     quad_vertex: ID3D11VertexShader,
     quad_fragment: ID3D11PixelShader,
@@ -555,6 +608,9 @@ pub struct Gpu {
     effect_fragment: ID3D11PixelShader,
     quad_data: ID3D11Buffer,
     blend_data: ID3D11Buffer,
+    look_data: ID3D11Buffer,
+    /// Draws pictures with effects or a blend mode; `None`: not asked for.
+    look_shaders: Option<Building<LookShaders>>,
     /// Smooth, then nearest-neighbour.
     samplers: [Option<ID3D11SamplerState>; 2],
     over: ID3D11BlendState,
@@ -569,14 +625,14 @@ impl Gpu {
         let d3d = device.d3d.clone();
         let failed = |e: windows::core::Error| format!("could not build the stage pipeline: {e}");
         let pixel = |entry: PCSTR| {
-            let code = compile(entry, s!("ps_4_0"))?;
+            let code = compile(SHADER, entry, s!("ps_4_0"))?;
             let mut shader = None;
             // SAFETY: bytecode the compiler just made for a pixel shader.
             unsafe { d3d.CreatePixelShader(&code, None, Some(&mut shader)) }.map_err(failed)?;
             made(shader, "a pixel shader")
         };
         let vertex = |entry: PCSTR| {
-            let code = compile(entry, s!("vs_4_0"))?;
+            let code = compile(SHADER, entry, s!("vs_4_0"))?;
             let mut shader = None;
             // SAFETY: bytecode the compiler just made for a vertex shader.
             unsafe { d3d.CreateVertexShader(&code, None, Some(&mut shader)) }.map_err(failed)?;
@@ -650,7 +706,7 @@ impl Gpu {
         // SAFETY: a plain description alive for the call.
         unsafe { d3d.CreateRasterizerState(&desc, Some(&mut raster)) }.map_err(failed)?;
         // SAFETY: both are plain numbers, for which all zeroes are values.
-        let (quad, blend): (QuadData, BlendBytes) = unsafe { std::mem::zeroed() };
+        let (quad, blend): (CoveredQuad, BlendBytes) = unsafe { std::mem::zeroed() };
         Ok(Self {
             quad_vertex,
             quad_fragment: pixel(s!("quad_fragment"))?,
@@ -660,6 +716,8 @@ impl Gpu {
             effect_fragment: pixel(s!("effect_fragment"))?,
             quad_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[quad], true)?,
             blend_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[blend], true)?,
+            look_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[ChainBytes::default()], true)?,
+            look_shaders: None,
             samplers,
             over: made(over, "a blend state")?,
             raster: made(raster, "a rasterizer state")?,
@@ -669,6 +727,28 @@ impl Gpu {
 
     pub fn device(&self) -> &Device {
         self.painter.device()
+    }
+
+    /// Starts building what draws effects and blend modes, off this thread: cues are drawn
+    /// plain until it is there.
+    pub fn build_effects(&mut self) {
+        self.build_effects_from(effects::HLSL);
+    }
+
+    pub fn build_effects_from(&mut self, source: &'static str) {
+        let d3d = self.device().d3d.clone();
+        self.look_shaders = Some(Building::start(move || LookShaders::build(&d3d, source)));
+    }
+
+    pub fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        self.painter.effects_events(self.look_shaders.as_mut())
+    }
+
+    /// Waits for what draws effects.
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn wait_for_effects(&self) -> Result<(), String> {
+        let building = self.look_shaders.as_ref().ok_or("not being built")?;
+        building.wait().map(|_| ())
     }
 
     /// Draws a clear to black and then what `layers` and `guides` show (`Painter::plan`) into
@@ -683,12 +763,13 @@ impl Gpu {
         see_through: bool,
         pictures: &mut Pictures<'_>,
     ) -> Result<(), String> {
-        let plan = self.painter.plan(size, layers, guides, pictures)?;
+        let effects = (self.look_shaders.as_ref()).is_some_and(|b| b.built().is_some());
+        let plan = (self.painter).plan(size, layers, guides, effects, pictures)?;
         for (texture, inside) in &plan.passes {
             let into = texture.target.as_ref().ok_or("a pass into no target")?;
-            self.encode(into, texture.size, true, inside)?;
+            self.encode(into, Some(&texture.texture), texture.size, true, inside)?;
         }
-        self.encode(target, size, see_through, &plan.items)?;
+        self.encode(target, None, size, see_through, &plan.items)?;
         // Nothing stays bound: a window's back buffer, and the textures of pictures let go.
         // SAFETY: plain state calls on this thread's own context.
         unsafe {
@@ -699,10 +780,12 @@ impl Gpu {
         Ok(())
     }
 
-    /// One pass into `target`, cleared first (transparent with `clear`, else black).
+    /// One pass into `target`, cleared first (transparent with `clear`, else black). `drawn` is
+    /// the texture `target` views, for a pass that copies from it.
     fn encode(
         &self,
         target: &ID3D11RenderTargetView,
+        drawn: Option<&ID3D11Texture2D>,
         (width, height): (u32, u32),
         clear: bool,
         items: &[Item<Texture>],
@@ -735,7 +818,16 @@ impl Gpu {
             );
         }
         for item in items {
-            let (Item::Quad(_, texture, clip) | Item::Mesh { texture, clip, .. }) = item;
+            let (texture, clip) = match item {
+                Item::Quad(_, texture, clip)
+                | Item::Mesh { texture, clip, .. }
+                | Item::Look { texture, clip, .. } => (texture, clip),
+                Item::Copy { from, to } => {
+                    let source = drawn.ok_or("a copy from a target that cannot be read")?;
+                    copy(context, source, from, to);
+                    continue;
+                }
+            };
             if clip.is_empty() {
                 continue;
             }
@@ -748,14 +840,7 @@ impl Gpu {
             };
             match item {
                 Item::Quad(quad, ..) => {
-                    device.fill(
-                        &self.quad_data,
-                        &QuadData {
-                            quad: *quad,
-                            covers: texture.covers,
-                            edge: texture.edge,
-                        },
-                    )?;
+                    device.fill(&self.quad_data, &covered(quad, texture))?;
                     // SAFETY: plain state and draw calls as above; the vertex shader makes its
                     // four corners from the constant buffer just filled, with no vertex buffer.
                     unsafe {
@@ -768,6 +853,31 @@ impl Gpu {
                         context.Draw(4, 0);
                     }
                 }
+                Item::Look {
+                    quad, chain, below, ..
+                } => {
+                    let built = self.look_shaders.as_ref().and_then(Building::built);
+                    let Some(look) = built else { continue };
+                    device.fill(&self.quad_data, &covered(quad, texture))?;
+                    device.fill(&self.look_data, &**chain)?;
+                    // SAFETY: as a plain quad's. Constant buffer 1 and texture 1 are bound for
+                    // each such draw, and buffer 1 for each blended mesh: the two shaders keep
+                    // different things there.
+                    unsafe {
+                        context.RSSetScissorRects(Some(&[scissor]));
+                        context.IASetInputLayout(None);
+                        context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                        context.VSSetShader(&look.vertex, None);
+                        context.PSSetShader(&look.fragment, None);
+                        context.PSSetConstantBuffers(1, Some(&[Some(self.look_data.clone())]));
+                        context.PSSetShaderResources(
+                            0,
+                            Some(&[Some(texture.view.clone()), Some(below.view.clone())]),
+                        );
+                        context.Draw(4, 0);
+                    }
+                }
+                Item::Copy { .. } => {}
                 Item::Mesh {
                     corners, effect, ..
                 } => {
@@ -802,6 +912,7 @@ impl Gpu {
                         );
                         context.VSSetShader(&self.mesh_vertex, None);
                         context.PSSetShader(shader, None);
+                        context.PSSetConstantBuffers(1, Some(&[Some(self.blend_data.clone())]));
                         context.PSSetShaderResources(0, Some(&[Some(texture.view.clone()), mask]));
                         context.Draw(count, 0);
                     }

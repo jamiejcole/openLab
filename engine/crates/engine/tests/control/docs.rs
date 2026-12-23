@@ -367,6 +367,7 @@ fn every_repair_on_opening_is_logged_and_a_cue_problem_is_not_listed_twice() {
     ws.cue_lists[0].cues.push(cue(
         60,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(99)),
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),

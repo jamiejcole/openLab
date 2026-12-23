@@ -33,6 +33,7 @@ fn fade_on_idle(n: u128, target: u128, seconds: f64) -> openlab_core::Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),

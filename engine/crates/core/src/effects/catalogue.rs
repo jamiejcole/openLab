@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The catalogue of openLab's own effects (AUD-16): each kind, its parameters, their ranges,
+//! The catalogue of openLab's own effects, of sound (AUD-16) and of pictures (VID-10): each kind, its parameters, their ranges,
 //! units and defaults. The only copy: reading, defaults, checks and edits all go by it, and
 //! clients get it in `welcome`, so no app keeps ranges of its own. Keys only, never words to
 //! show: each app names them itself.
@@ -12,13 +12,22 @@ use serde::{Deserialize, Serialize};
 use super::{MAX_CUE_EFFECTS, MAX_OUTPUT_EFFECTS};
 
 /// An effect openLab has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectKind {
     Eq,
     Compressor,
     Delay,
     Reverb,
+    // Pictures (VID-10), in menu order.
+    Colour,
+    Exposure,
+    Gamma,
+    Tint,
+    Invert,
+    Temperature,
+    Key,
+    Shutter,
 }
 
 /// What an effect works on, and so which of a cue's lists of effects it belongs in.
@@ -27,9 +36,12 @@ pub enum EffectKind {
 pub enum Medium {
     #[default]
     Sound,
+    Picture,
 }
 
 impl Medium {
+    pub(crate) const ALL: [Self; 2] = [Self::Sound, Self::Picture];
+
     pub(crate) fn is_sound(&self) -> bool {
         *self == Self::Sound
     }
@@ -49,6 +61,10 @@ pub enum Unit {
     Ratio,
     /// A bare number (a filter's Q).
     None,
+    Degrees,
+    /// Photographic stops (EV): each doubles the light.
+    Stops,
+    Kelvin,
 }
 
 /// A parameter's value: a switch or a number.
@@ -86,6 +102,10 @@ pub enum ParamRange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParamSpec {
     pub key: Cow<'static, str>,
+    /// Numbers that share one are one control: `colour` is red, green and blue, in that order,
+    /// which an app draws as a swatch. Absent: a control of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Cow<'static, str>>,
     #[serde(flatten)]
     pub range: ParamRange,
 }
@@ -132,7 +152,20 @@ impl Default for EffectCatalogue {
 
 impl EffectKind {
     /// Every kind, in menu order.
-    pub const ALL: [Self; 4] = [Self::Eq, Self::Compressor, Self::Delay, Self::Reverb];
+    pub const ALL: [Self; 12] = [
+        Self::Eq,
+        Self::Compressor,
+        Self::Delay,
+        Self::Reverb,
+        Self::Colour,
+        Self::Exposure,
+        Self::Gamma,
+        Self::Tint,
+        Self::Invert,
+        Self::Temperature,
+        Self::Key,
+        Self::Shutter,
+    ];
 
     /// Its `kind` in a file and on the wire.
     pub fn name(self) -> &'static str {
@@ -141,6 +174,14 @@ impl EffectKind {
             Self::Compressor => "compressor",
             Self::Delay => "delay",
             Self::Reverb => "reverb",
+            Self::Colour => "colour",
+            Self::Exposure => "exposure",
+            Self::Gamma => "gamma",
+            Self::Tint => "tint",
+            Self::Invert => "invert",
+            Self::Temperature => "temperature",
+            Self::Key => "key",
+            Self::Shutter => "shutter",
         }
     }
 
@@ -151,6 +192,14 @@ impl EffectKind {
     pub fn medium(self) -> Medium {
         match self {
             Self::Eq | Self::Compressor | Self::Delay | Self::Reverb => Medium::Sound,
+            Self::Colour
+            | Self::Exposure
+            | Self::Gamma
+            | Self::Tint
+            | Self::Invert
+            | Self::Temperature
+            | Self::Key
+            | Self::Shutter => Medium::Picture,
         }
     }
 
@@ -161,6 +210,14 @@ impl EffectKind {
             Self::Compressor => COMPRESSOR,
             Self::Delay => DELAY,
             Self::Reverb => REVERB,
+            Self::Colour => COLOUR,
+            Self::Exposure => EXPOSURE,
+            Self::Gamma => GAMMA,
+            Self::Tint => TINT,
+            Self::Invert => INVERT,
+            Self::Temperature => TEMPERATURE,
+            Self::Key => KEY,
+            Self::Shutter => SHUTTER,
         }
     }
 }
@@ -193,9 +250,26 @@ impl ParamSpec {
     }
 }
 
+impl ParamSpec {
+    /// As [`Self::nearest`], for what a Fade cue holds for a number of a picture: what it goes to
+    /// (its range) or, in a relative Fade, what is added to it (from minus to plus the width of
+    /// its range). Both whatever the Fade's mode is now, so a change of the mode loses nothing;
+    /// the Fade holds what comes of it within the range when it runs.
+    pub(crate) fn nearest_faded(&self, value: ParamValue) -> ParamValue {
+        match (&self.range, value) {
+            (ParamRange::Number { min, max, .. }, ParamValue::Number(v)) if !v.is_nan() => {
+                let width = max - min;
+                ParamValue::Number(v.clamp(min.min(-width), max.max(width)))
+            }
+            _ => self.nearest(value),
+        }
+    }
+}
+
 const fn switch(key: &'static str, default: bool) -> ParamSpec {
     ParamSpec {
         key: Cow::Borrowed(key),
+        group: None,
         range: ParamRange::Switch { default },
     }
 }
@@ -203,6 +277,7 @@ const fn switch(key: &'static str, default: bool) -> ParamSpec {
 const fn number(key: &'static str, min: f64, max: f64, default: f64, unit: Unit) -> ParamSpec {
     ParamSpec {
         key: Cow::Borrowed(key),
+        group: None,
         range: ParamRange::Number {
             min,
             max,
@@ -231,6 +306,7 @@ const fn percent(key: &'static str, max: f64, default: f64) -> ParamSpec {
 const fn slope(key: &'static str) -> ParamSpec {
     ParamSpec {
         key: Cow::Borrowed(key),
+        group: None,
         range: ParamRange::Choice {
             values: Cow::Borrowed(&[12.0, 24.0]),
             default: 12.0,
@@ -298,4 +374,82 @@ static REVERB: &[ParamSpec] = &[
     number("low_cut", 20.0, 1000.0, 100.0, Unit::Hz),
     percent("width", 100.0, 100.0),
     percent("mix", 100.0, 20.0),
+];
+
+/// A number of a picture effect without a unit.
+const fn plain(key: &'static str, min: f64, max: f64, default: f64) -> ParamSpec {
+    number(key, min, max, default, Unit::None)
+}
+
+/// One of two named things, stored as 0 or 1.
+const fn either(key: &'static str) -> ParamSpec {
+    ParamSpec {
+        key: Cow::Borrowed(key),
+        group: None,
+        range: ParamRange::Choice {
+            values: Cow::Borrowed(&[0.0, 1.0]),
+            default: 0.0,
+            unit: Unit::None,
+        },
+    }
+}
+
+/// A channel of an effect's colour, white by default.
+const fn channel(key: &'static str) -> ParamSpec {
+    ParamSpec {
+        key: Cow::Borrowed(key),
+        group: Some(Cow::Borrowed("colour")),
+        range: ParamRange::Number {
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            unit: Unit::None,
+        },
+    }
+}
+
+// The ranges of pictures are those the stage host's maths fits to (`openlab-video`,
+// `effects::ranges`); a test there holds the two together.
+static COLOUR: &[ParamSpec] = &[
+    plain("brightness", -1.0, 1.0, 0.0),
+    plain("contrast", 0.0, 4.0, 1.0),
+    number("hue", -180.0, 180.0, 0.0, Unit::Degrees),
+    plain("saturation", 0.0, 4.0, 1.0),
+];
+
+static EXPOSURE: &[ParamSpec] = &[number("stops", -8.0, 8.0, 0.0, Unit::Stops)];
+
+static GAMMA: &[ParamSpec] = &[plain("power", 0.1, 10.0, 1.0)];
+
+/// `mode` 0 is sepia, 1 the colour.
+static TINT: &[ParamSpec] = &[
+    either("mode"),
+    channel("red"),
+    channel("green"),
+    channel("blue"),
+    plain("amount", 0.0, 1.0, 1.0),
+];
+
+/// What black becomes and what white does: inverted as added.
+static INVERT: &[ParamSpec] = &[plain("min", 0.0, 1.0, 1.0), plain("max", 0.0, 1.0, 0.0)];
+
+static TEMPERATURE: &[ParamSpec] = &[number("kelvin", 4000.0, 25_000.0, 6504.0, Unit::Kelvin)];
+
+/// `screen` 0 is green, 1 blue. It keys as added.
+static KEY: &[ParamSpec] = &[
+    either("screen"),
+    plain("threshold", 0.0, 1.0, 0.2),
+    plain("softness", 0.0, 1.0, 0.1),
+    plain("spill", 0.0, 1.0, 0.5),
+];
+
+/// `shape` 0 is a rectangle, 1 an ellipse; the sides and the softness are fractions of the
+/// picture.
+static SHUTTER: &[ParamSpec] = &[
+    either("shape"),
+    plain("left", 0.0, 1.0, 0.0),
+    plain("right", 0.0, 1.0, 0.0),
+    plain("top", 0.0, 1.0, 0.0),
+    plain("bottom", 0.0, 1.0, 0.0),
+    plain("softness", 0.0, 1.0, 0.0),
 ];

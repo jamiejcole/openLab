@@ -364,6 +364,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 new_target: Some(cue_id(u128::from(s.second) % (specs.len() as u128 + 2) + 1)),
             },
             13 | 25 | 26 => CueKind::Fade {
+                picture_effects: Default::default(),
                 target,
                 duration: f64::from(s.post) * 0.6,
                 curve: FadeCueCurve::like(FadeCurve::SCurve),
@@ -416,6 +417,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     devamp_mode: DevampMode::CurrentSlice,
                 },
                 28 | 39 => CueKind::Fade {
+                    picture_effects: Default::default(),
                     target: Some(cue_id(sound)),
                     duration: f64::from(s.post) * 0.3,
                     curve: FadeCueCurve::like(FadeCurve::EqualPower),
@@ -512,8 +514,9 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
     top
 }
 
-/// Half the sounds and pictures go through a delay, and a Fade of one of those moves it. By their
-/// ids, so the cases already found keep their shape.
+/// Half the sounds and movies go through a delay, those movies' pictures through a colour effect
+/// under the same id, and a Fade of one of those moves both. By their ids, so the cases already
+/// found keep their shape.
 fn give_effects(cues: &mut [Cue]) {
     let has = |id: CueId| (id.0.as_u128() / 3).is_multiple_of(2);
     let mut holds = BTreeSet::new();
@@ -529,13 +532,21 @@ fn give_effects(cues: &mut [Cue]) {
                 CueKind::Fade {
                     target: Some(target),
                     effects,
+                    picture_effects,
                     ..
-                } if holds.contains(target) => **effects = delays(&[(1, 900.0)]),
+                } if holds.contains(target) => {
+                    **effects = delays(&[(1, 900.0)]);
+                    // (Passed over where the target turns out to be a sound.)
+                    **picture_effects = colours(&[(1, 1.0)], &["brightness"]);
+                }
                 CueKind::Group { children, .. } => {
                     children.iter_mut().for_each(|c| give(c, holds));
                 }
                 kind @ (CueKind::Audio { .. } | CueKind::Video { .. }) if own => {
                     set_effects(kind, delays(&[(1, 200.0)]));
+                    if matches!(kind, CueKind::Video { .. }) {
+                        set_picture_effects(kind, colours(&[(1, -0.5)], &[]));
+                    }
                 }
                 _ => {}
             }
@@ -549,6 +560,15 @@ fn give_effects(cues: &mut [Cue]) {
 /// Delays with these ids and times.
 fn delays(list: &[(u128, f64)]) -> Effects {
     effects(list.iter().map(|(n, time)| delay(*n, *time)).collect())
+}
+
+/// Colour effects with these ids and brightnesses, in a Fade cue moving the numbers `ticks`.
+fn colours(list: &[(u128, f64)], ticks: &[&str]) -> Effects {
+    let colour = |(n, brightness): &(u128, f64)| {
+        let params = serde_json::json!({ "brightness": brightness });
+        picture_effect(*n, "colour", params, ticks)
+    };
+    effects(list.iter().map(colour).collect())
 }
 
 /// The timing a generated Video cue has besides holding at its end.
@@ -1295,7 +1315,7 @@ struct Sim {
     effects: BTreeSet<CueId>,
     /// By the id the engine addresses, as `voices`.
     rings: BTreeMap<RunId, Ring>,
-    /// The effect values a voice was sent, as they move there from the ramps alone.
+    /// The effect values a voice or its picture was sent, as they move there from the ramps alone.
     values: BTreeMap<(RunId, LevelParam), Glide>,
 }
 
@@ -1472,12 +1492,20 @@ impl Sim {
                 Action::Ramp {
                     run,
                     at,
-                    param: param @ LevelParam::Effect { .. },
+                    param:
+                        param @ LevelParam::Effect {
+                            kind, param: name, ..
+                        },
                     gain,
                     frames,
                     curve,
                     ..
                 } => {
+                    let spec = kind.params().iter().find(|s| s.key == *name);
+                    let sent = ParamValue::Number(f64::from(*gain));
+                    if spec.is_none_or(|s| s.nearest(sent) != sent) {
+                        (self.errors).push(format!("{param:?} of {run:?} sent to {gain}"));
+                    }
                     let key = (*run, *param);
                     // (The first starts where the cue has it, which the simulation is not told.)
                     let from = self.values.get(&key).map_or(f32::NAN, |g| g.value(*at));
@@ -1490,8 +1518,18 @@ impl Sim {
                     };
                     self.values.insert(key, glide);
                 }
-                Action::SetEffects { run, effects, .. } => {
-                    if let Some(v) = self.voices.get_mut(run) {
+                Action::SetEffects {
+                    run, list, effects, ..
+                } => {
+                    // The list has every value; what a Fade has hold of is sent after it.
+                    self.values.retain(|(of, param), _| {
+                        of != run
+                            || !matches!(param, LevelParam::Effect { kind, .. }
+                                if kind.medium() == *list)
+                    });
+                    if let Some(v) = self.voices.get_mut(run)
+                        && *list == Medium::Sound
+                    {
                         v.fx = !effects.is_empty();
                     }
                 }
@@ -2795,7 +2833,12 @@ impl Run {
                 && let Some(engine) = self.engine.fade_level(voice.cue, *param, at)
                 && !glide.value(at).is_nan()
             {
-                self.reached.insert("effect value followed");
+                self.reached.insert(match param {
+                    LevelParam::Effect { kind, .. } if kind.medium() == Medium::Picture => {
+                        "picture effect value followed"
+                    }
+                    _ => "effect value followed",
+                });
                 prop_assert!(
                     (engine - glide.value(at)).abs() < 0.01,
                     "{param:?} of {run:?} at {at}: {engine}, and the voice at {glide:?}"
@@ -3478,6 +3521,17 @@ impl Run {
                         if matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. }) {
                             set_effects(&mut c.kind, delays(new));
                         }
+                        // And its picture's, not always with them.
+                        let new: &[(u128, f64)] = match s.b % 7 {
+                            0 => &[],
+                            1 => &[(1, -0.5)],
+                            2 => &[(1, -0.5), (2, 0.5)],
+                            3 => &[(2, 0.5), (1, 0.25)],
+                            _ => &[(1, 0.75)],
+                        };
+                        if matches!(c.kind, CueKind::Video { .. }) {
+                            set_picture_effects(&mut c.kind, colours(new, &[]));
+                        }
                     }
                 }
                 Input::Tick
@@ -4079,6 +4133,7 @@ proptest! {
                 target: Some(cue_id(2)), target_patch: None, target_type: Default::default(),
             },
             _ => CueKind::Fade {
+picture_effects: Default::default(),
                 target: Some(cue_id(2)),
                 duration: action,
                 curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -5247,6 +5302,7 @@ fn the_generator_reaches_what_the_rules_are_about() {
         "Hard Stop All",
         "tail heard",
         "effect value followed",
+        "picture effect value followed",
         "own panic",
         "own panic in a batch",
         "own panic faded out",

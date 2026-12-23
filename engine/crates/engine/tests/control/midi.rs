@@ -522,6 +522,7 @@ fn the_audition_controls_audition_and_the_others_stay_in_the_show() {
     let midi = devices();
     let file = wav(&dc(40_000, 0.5));
     let text = CueKind::Text {
+        picture: Default::default(),
         stage: None,
         geometry: Default::default(),
         style: Default::default(),

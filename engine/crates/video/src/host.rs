@@ -9,12 +9,13 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, PACE_MOST_DRIFT,
-    PACE_SLACK, RouteOutput, RouteState, StageOutput, TextPicture, ToStage, decode_to_stage,
-    encode, read_line,
+    Display, EffectsState, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout,
+    PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState, StageOutput, TextPicture, ToStage,
+    decode_to_stage, encode, read_line,
 };
 use std::sync::Arc;
 
+use crate::effects::Chain;
 use crate::monitor_layout::{CLONE_STEP, Frame, Report, fit_frame};
 
 use openlab_core::{
@@ -60,6 +61,8 @@ pub struct CuePicture {
     pub at_refresh: bool,
     /// Where it sits on its stage, how opaque, its layer and its sampling.
     pub geometry: VideoGeometry,
+    /// Its effects and its blend mode, drawn where the platform has built what draws them.
+    pub look: Chain,
 }
 
 /// How long before a jump in a picture's plan (the end of a loop's pass) its decoder is told
@@ -544,6 +547,7 @@ struct Pic {
     /// When it first played, for the stacking (later on top): (sample, arrival order).
     order: (u64, u64),
     geometry: VideoGeometry,
+    look: Chain,
     /// Its integrated fades, as its last play gave them.
     fades: PictureFades,
     /// The geometry values Fade cues move (VID-05), drawn over `geometry`'s: per value, its
@@ -797,6 +801,7 @@ impl Pic {
             pass: place.pass,
             opacity: stopping * faded,
             geometry: self.geometry_at(clock),
+            look: self.look,
             at_refresh,
         })
     }
@@ -974,6 +979,16 @@ pub trait Platform {
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         Vec::new()
     }
+    /// Starts building what draws effects and blend modes, and comes back at once: until it is
+    /// built, and when it cannot be, every picture is drawn plain. How it went is an
+    /// [`EffectsEvent`]; an error here is one too.
+    fn build_effects(&mut self) -> Result<(), String> {
+        Err("this computer's openLab has no video output".into())
+    }
+    /// What became of drawing effects and blend modes since the last call.
+    fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        Vec::new()
+    }
     /// Whether the engine's clock runs on between its messages (windows on real displays):
     /// offscreen, a picture is drawn exactly at the last clock the engine sent.
     fn live(&self) -> bool {
@@ -1127,6 +1142,10 @@ pub enum PictureEvent {
     Failed(u64, String),
 }
 
+/// Whether effects and blend modes can be drawn (or why not): of every picture (`None`), or of
+/// one.
+pub type EffectsEvent = (Option<u64>, Result<(), String>);
+
 /// The engine's sample clock as last told.
 #[derive(Clone, Copy, Debug)]
 struct Clock {
@@ -1197,6 +1216,15 @@ pub struct Host<P: Platform> {
     masks: crate::mask::Masks,
     /// Each warped region's triangles, by stage and region index, from the last `stages`.
     meshes: HashMap<(StageId, usize), Arc<[WarpVertex]>>,
+    /// `hello` says that effects and blend modes are drawn, and what draws them is built: off as
+    /// shipped, as `effect_ramp` is not followed yet (#1006). Never built without being said: a
+    /// graphics driver that crashes building them would then stop every stage host the engine
+    /// starts, which leaves them out only after a crash of one that said so.
+    offers_effects: bool,
+    /// They are to be built from the next poll: once `hello` has gone out.
+    build_due: bool,
+    /// What was last told of them for every picture.
+    effects_told: Option<EffectsState>,
 }
 
 impl<P: Platform> Host<P> {
@@ -1228,6 +1256,9 @@ impl<P: Platform> Host<P> {
             #[cfg(feature = "test-support")]
             front: None,
             meshes: HashMap::new(),
+            offers_effects: false,
+            build_due: false,
+            effects_told: None,
         }
     }
 
@@ -1312,6 +1343,7 @@ impl<P: Platform> Host<P> {
                 offset,
                 geometry,
                 text,
+                look,
             } => {
                 self.drop_picture(picture);
                 if !self.stages.iter().any(|s| s.id == stage) {
@@ -1341,6 +1373,7 @@ impl<P: Platform> Host<P> {
                                     stop: None,
                                     order: (u64::MAX, 0),
                                     geometry,
+                                    look: Chain::from(&look),
                                     fades: PictureFades::NONE,
                                     ramps: BTreeMap::new(),
                                     pace: None,
@@ -1433,8 +1466,15 @@ impl<P: Platform> Host<P> {
             }
             ToStage::Unload { picture } => self.drop_picture(picture),
             // Drawn so from the next frame; its run (and the decoder) are untouched.
-            ToStage::Geometry { picture, geometry } => match self.pics.get_mut(&picture) {
-                Some(p) => p.geometry = geometry,
+            ToStage::Geometry {
+                picture,
+                geometry,
+                look,
+            } => match self.pics.get_mut(&picture) {
+                Some(p) => {
+                    p.geometry = geometry;
+                    p.look = Chain::from(&look);
+                }
                 None => return,
             },
             ToStage::Ramp {
@@ -1488,6 +1528,7 @@ impl<P: Platform> Host<P> {
         self.platform.keep_keys_with_operator();
         self.check_silence(now, out);
         self.report_failures(out);
+        self.take_effects(out);
         self.take_masks(out);
         // A picture that failed leaves its display now, whether or not others still play:
         // nothing else would draw a stage left with none. A display starved of drawables is
@@ -1504,6 +1545,40 @@ impl<P: Platform> Host<P> {
         self.monitor_levels();
         self.report_monitors(false, out);
         draw
+    }
+
+    /// Starts building what draws effects if that is due, and tells the engine what became of
+    /// them. Once built, the stages are drawn again: a still standing there gets its effects.
+    fn take_effects(&mut self, out: &mut Vec<FromStage>) {
+        let mut events = Vec::new();
+        if std::mem::take(&mut self.build_due)
+            && let Err(why) = self.platform.build_effects()
+        {
+            events.push((None, Err(why)));
+        }
+        events.extend(self.platform.take_effects_events());
+        for (picture, became) in events {
+            let (state, reason) = match became {
+                Ok(()) => (EffectsState::Drawn, None),
+                Err(why) => (EffectsState::Unavailable, Some(short(why))),
+            };
+            match picture {
+                Some(id) if !self.pics.contains_key(&id) => continue,
+                Some(_) => {}
+                None => {
+                    self.redraw_due = true;
+                    // Built again for a graphics card in another's place: nothing new.
+                    if self.effects_told.replace(state) == Some(state) {
+                        continue;
+                    }
+                }
+            }
+            out.push(FromStage::EffectsStatus {
+                picture,
+                state,
+                reason,
+            });
+        }
     }
 
     /// Takes the mask thread's reads: a changed mask draws its stage again, and each change of
@@ -2033,6 +2108,12 @@ impl<P: Platform> Host<P> {
         &mut self.platform
     }
 
+    /// Test support: effects and blend modes are drawn (`--effects`).
+    #[cfg(feature = "test-support")]
+    pub fn offer_effects(&mut self) {
+        self.offers_effects = true;
+    }
+
     /// Test support: how long the engine may be silent (`--engine-silence-ms`).
     #[cfg(feature = "test-support")]
     pub fn set_engine_silence(&mut self, limit: std::time::Duration) {
@@ -2073,11 +2154,14 @@ impl<P: Platform> Host<P> {
 
     fn handle_message(&mut self, message: ToStage, out: &mut Vec<FromStage>) -> Flow {
         match message {
-            ToStage::Hello { version } => {
+            ToStage::Hello { version, effects } => {
+                let effects = effects && self.offers_effects && self.platform.video();
                 out.push(FromStage::Hello {
                     version: LINK_VERSION,
                     pid: std::process::id(),
                     video: self.platform.video(),
+                    // Without, the engine sends none, and says that they are not drawn.
+                    effects,
                 });
                 if version != LINK_VERSION {
                     return Flow::Quit;
@@ -2086,6 +2170,7 @@ impl<P: Platform> Host<P> {
                 // first list comes, so a machine with no display says so now, not when a
                 // projector is first plugged in.
                 self.read_displays(true, out);
+                self.build_due = effects;
             }
             ToStage::Stages { mut stages, routes } => {
                 self.meshes = warp_meshes(&mut stages, out);
@@ -2990,6 +3075,10 @@ fn starved_reason() -> String {
 
 /// What the reader thread hands the loop: a message, a warning about a line it skipped, or the
 /// end of input.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one a line, moved straight to the loop"
+)]
 enum Incoming {
     Message(ToStage),
     Skipped(String),
@@ -3154,6 +3243,9 @@ pub(crate) mod tests {
         /// The display whose window stands back, as last told.
         stood_back: Option<String>,
         fail: bool,
+        /// Times what draws effects was asked for, and what became of it, not yet taken.
+        builds: u32,
+        effects: Vec<EffectsEvent>,
         /// So many probes fail to draw (as a GPU fault would) before they draw again.
         fail_probes: u32,
         /// Each frame is skipped (no drawable), the window staying up.
@@ -3192,6 +3284,13 @@ pub(crate) mod tests {
     }
 
     impl Platform for Fake {
+        fn build_effects(&mut self) -> Result<(), String> {
+            self.builds += 1;
+            Ok(())
+        }
+        fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+            std::mem::take(&mut self.effects)
+        }
         fn display_clock(&mut self, display: &str) -> Refresh {
             self.refresh
                 .get(display)
@@ -3393,6 +3492,7 @@ pub(crate) mod tests {
         send(
             host,
             ToStage::Load {
+                look: Default::default(),
                 picture,
                 stage: id(n),
                 file: "clip.mov".into(),
@@ -3448,7 +3548,13 @@ pub(crate) mod tests {
             },
         );
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, display, false)]));
         clock(&mut h, 1000);
         load(&mut h, 7, 1);
@@ -3751,7 +3857,13 @@ pub(crate) mod tests {
         let mut h = host(&["D", "E"]);
         h.platform.displays[1].fps = 120;
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(
             &mut h,
             stages_msg(vec![stage(1, Some("D"), false), stage(2, Some("E"), false)]),
@@ -4309,6 +4421,7 @@ pub(crate) mod tests {
             send(
                 h,
                 ToStage::Geometry {
+                    look: Default::default(),
                     picture,
                     geometry: on_layer(layer),
                 },
@@ -4330,6 +4443,112 @@ pub(crate) mod tests {
         assert_eq!(order(&mut h), vec![3, 1, 2]);
     }
 
+    /// What draws effects is built only by a stage host whose `hello` says that it draws them, on
+    /// the poll after that went out. What became of it is told once, a picture's failure only
+    /// while it is there, and stages drawn before are drawn again.
+    #[test]
+    fn effects_are_built_after_a_hello_that_offers_them_and_what_became_of_them_is_told() {
+        let hello = |h: &mut Host<Fake>, effects| {
+            let version = LINK_VERSION;
+            let said = send(h, ToStage::Hello { version, effects });
+            assert_eq!(h.platform.builds, 0, "not before hello is out");
+            h.step(None, &mut Vec::new());
+            let offered = said.iter().find_map(|m| match m {
+                FromStage::Hello { effects, .. } => Some(*effects),
+                _ => None,
+            });
+            (offered.unwrap(), h.platform.builds)
+        };
+        assert_eq!(hello(&mut host(&["D"]), true), (false, 0), "as shipped");
+        let offering = || {
+            let mut h = host(&["D"]);
+            h.offers_effects = true;
+            h
+        };
+        assert_eq!(
+            hello(&mut offering(), false),
+            (false, 0),
+            "asked to leave out"
+        );
+        let mut h = offering();
+        assert_eq!(hello(&mut h, true), (true, 1));
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        load(&mut h, 1, 1);
+        play(&mut h, 1, 0);
+        clock(&mut h, 100);
+        h.step(None, &mut Vec::new());
+        let mut told = |events: Vec<EffectsEvent>| {
+            h.platform.effects = events;
+            let presents = h.platform.presents;
+            let mut out = Vec::new();
+            assert_eq!(h.poll(&mut out), h.platform.presents > presents);
+            let said: Vec<_> = (out.into_iter())
+                .filter_map(|m| match m {
+                    FromStage::EffectsStatus {
+                        picture,
+                        state,
+                        reason,
+                    } => Some((picture, state, reason.is_some())),
+                    _ => None,
+                })
+                .collect();
+            (said, h.platform.presents > presents)
+        };
+        let drawn = (None, EffectsState::Drawn, false);
+        assert_eq!(told(vec![(None, Ok(()))]), (vec![drawn], true));
+        assert_eq!(told(vec![(None, Ok(()))]), (vec![], true));
+        let failed = |p| (p, Err("no memory".to_owned()));
+        let one = (Some(1), EffectsState::Unavailable, true);
+        assert_eq!(told(vec![failed(Some(1)), failed(Some(9))]).0, vec![one]);
+        let none = (None, EffectsState::Unavailable, true);
+        assert_eq!(told(vec![failed(None)]), (vec![none], true));
+        assert_eq!(h.platform.builds, 1);
+    }
+
+    /// The blend mode and effects a picture was opened with, and those an edit gives it, are
+    /// what its stage draws.
+    #[test]
+    fn a_pictures_look_and_its_edits_reach_its_stage() {
+        use openlab_core::PictureLook;
+        let mut h = host(&["D"]);
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        let look = |mode| PictureLook {
+            blend_mode: mode,
+            ..Default::default()
+        };
+        let (multiply, screen) = (
+            look(openlab_core::BlendMode::Multiply),
+            look(openlab_core::BlendMode::Screen),
+        );
+        send(
+            &mut h,
+            ToStage::Load {
+                look: multiply.clone(),
+                picture: 1,
+                stage: id(1),
+                file: "clip.mov".into(),
+                still: false,
+                offset: 0.0,
+                geometry: VideoGeometry::default(),
+                text: None,
+            },
+        );
+        play(&mut h, 1, 0);
+        clock(&mut h, 100);
+        let drawn = |h: &mut Host<Fake>| drawn(h, 1)[0].look;
+        assert_eq!(drawn(&mut h), Chain::from(&multiply));
+        send(
+            &mut h,
+            ToStage::Geometry {
+                look: screen.clone(),
+                picture: 1,
+                geometry: VideoGeometry::default(),
+            },
+        );
+        assert_eq!(drawn(&mut h), Chain::from(&screen));
+        assert_ne!(Chain::from(&multiply), Chain::from(&screen));
+    }
+
     /// A geometry change reaches the picture as it plays: its position in the file runs on.
     #[test]
     fn a_geometry_change_keeps_the_picture_running() {
@@ -4347,6 +4566,7 @@ pub(crate) mod tests {
         send(
             &mut h,
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 1,
                 geometry: g,
             },
@@ -4446,6 +4666,7 @@ pub(crate) mod tests {
         send(
             &mut h,
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 1,
                 geometry: VideoGeometry {
                     opacity: 0.9,
@@ -4520,6 +4741,7 @@ pub(crate) mod tests {
         let out = send(
             &mut h,
             ToStage::Load {
+                look: Default::default(),
                 picture: 1,
                 stage: id(1),
                 file: "bad".into(),
@@ -4547,7 +4769,13 @@ pub(crate) mod tests {
         for keep_black in [true, false] {
             let mut h = host(&["D"]);
             let version = LINK_VERSION;
-            send(&mut h, ToStage::Hello { version });
+            send(
+                &mut h,
+                ToStage::Hello {
+                    version,
+                    effects: true,
+                },
+            );
             send(&mut h, stages_msg(vec![stage(1, Some("D"), keep_black)]));
             load(&mut h, 3, 1);
             play(&mut h, 3, 0);
@@ -4590,7 +4818,13 @@ pub(crate) mod tests {
         let mut h = host(&["D1"]);
         let mut out = Vec::new();
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D1"), true)]));
         h.platform.skip = true;
         h.displays_changed(&mut out);
@@ -4640,7 +4874,13 @@ pub(crate) mod tests {
         let mut h = host(&["D1"]);
         let mut out = Vec::new();
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D1"), true)]));
         h.platform.skip = true;
         h.displays_changed(&mut out);
@@ -4750,7 +4990,13 @@ pub(crate) mod tests {
     fn a_skipped_frame_after_a_picture_fails_is_drawn_again_at_the_next_tick() {
         let mut h = host(&["D"]);
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D"), true)]));
         load(&mut h, 3, 1);
         play(&mut h, 3, 0);
@@ -4782,7 +5028,13 @@ pub(crate) mod tests {
         let mut h = host(&["M", "D"]);
         h.platform.menu_bar = Some("M".into());
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(
             &mut h,
             stages_msg(vec![stage(1, Some("M"), true), stage(2, Some("D"), true)]),
@@ -5020,6 +5272,8 @@ pub(crate) mod tests {
             menu_bar: None,
             stood_back: None,
             fail: false,
+            builds: 0,
+            effects: Vec::new(),
             fail_probes: 0,
             skip: false,
             presents: 0,
@@ -5062,6 +5316,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5124,6 +5379,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5148,6 +5404,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5190,6 +5447,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5213,6 +5471,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5244,6 +5503,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5304,6 +5564,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5325,7 +5586,13 @@ pub(crate) mod tests {
         let mut h = host(&[]);
         let mut out = Vec::new();
         assert_eq!(
-            h.handle(ToStage::Hello { version: 99 }, &mut out),
+            h.handle(
+                ToStage::Hello {
+                    version: 99,
+                    effects: true
+                },
+                &mut out
+            ),
             Flow::Quit
         );
         assert!(matches!(
@@ -5368,6 +5635,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5383,6 +5651,7 @@ pub(crate) mod tests {
             &mut h,
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
         );
         h
@@ -6209,6 +6478,7 @@ pub(crate) mod tests {
             &mut h,
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
         );
         let main: Vec<(String, bool)> = out

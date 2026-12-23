@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::audition::AuditionOutputs;
 use crate::cue::{FadeCurve, FadeSpec, MediaRef, OscArg};
+use crate::effects::Medium;
 use crate::fade_curve::RampCurve;
 use crate::mic::InputResolution;
 use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
@@ -473,9 +474,10 @@ pub enum CueProblem {
     },
     /// A Fade cue that sets no level to fade (QLab: "No parameters set to fade").
     NothingToFade,
-    /// A Fade cue has an effect ticked that its target does not have (any more): `effect` is the
-    /// first such one, by its id in the target and the Fade.
+    /// A Fade cue has an effect ticked, or a number of one, that its target does not have (any
+    /// more): `effect` is the first such one, by its id in `list` of the target and the Fade.
     EffectMissing {
+        list: Medium,
         effect: crate::model::EffectId,
     },
     /// A Fade cue in Path mode whose path has fewer than two points (VID-05).
@@ -625,10 +627,14 @@ impl fmt::Display for CueProblem {
             Self::NothingToFade => {
                 write!(f, "no levels, rate, effects or picture values set to fade")
             }
-            Self::EffectMissing { effect } => {
+            Self::EffectMissing { list, effect } => {
+                let of = match list {
+                    Medium::Sound => "",
+                    Medium::Picture => "picture ",
+                };
                 write!(
                     f,
-                    "its target does not have effect {}, which it fades",
+                    "its target does not have {of}effect {}, which it fades",
                     effect.0
                 )
             }
@@ -919,8 +925,9 @@ pub enum Action {
     /// Ramp one gain of the run's voice to `gain` (linear amplitude, as the mixer's `Ramp`) over
     /// `frames` samples from sample `at`, with `curve`. The mixer starts the ramp from the value
     /// the gain has on `at`, so an interrupted ramp continues smoothly. `frames` 0 sets the gain
-    /// (de-zippered, or at once on the voice's start sample). A value of an effect
-    /// (`LevelParam::Effect`) goes the same way in its own unit; a switch changes at once.
+    /// (de-zippered, or at once on the voice's start sample). A value of an effect of the cue's
+    /// sound or of its picture (`LevelParam::Effect`, whose `kind` says which) goes the same way
+    /// in its own unit, always within its range; a switch changes at once.
     Ramp {
         cue: CueId,
         run: RunId,
@@ -975,23 +982,25 @@ pub enum Action {
         cap: f32,
     },
     /// The effects of the run's cue were edited while it plays: one was added, removed or moved.
-    /// Its sound goes through `effects` in that order from sample `at` (without a gap, those that
-    /// stay keeping what they sound if they can), at the values given there; `Ramp`s that follow
-    /// put those a Fade cue holds or moves where they are. An effect openLab does not have is
-    /// passed over.
+    /// Its sound or its picture (`list`) goes through `effects` in that order from sample `at`
+    /// (without a gap, those that stay keeping what they sound if they can), at the values given
+    /// there, whatever `Ramp`s of that list's effects went before; `Ramp`s that follow put those
+    /// a Fade cue holds or moves where they are. An effect openLab does not have is passed over.
     SetEffects {
         cue: CueId,
         run: RunId,
         at: SampleTime,
+        list: Medium,
         effects: crate::effects::Effects,
     },
-    /// Take effect `effect` of the run's voice in or out of its sound on sample `at` (its tick in
-    /// the cue was changed); its values stay.
+    /// Take effect `effect`, of kind `kind`, of the run's sound or picture in or out on sample
+    /// `at` (its tick in the cue was changed); its values stay.
     SwitchEffect {
         cue: CueId,
         run: RunId,
         at: SampleTime,
         effect: crate::model::EffectId,
+        kind: crate::effects::EffectKind,
         on: bool,
     },
     /// Leave the run's voice's current loop at the end of the play under way when the command

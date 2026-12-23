@@ -210,6 +210,7 @@ fn fade(n: u128, target: u128, frames: u64, db: f64) -> Cue {
             target_patch: None,
             target_type: Default::default(),
             effects: Default::default(),
+            picture_effects: Default::default(),
         },
     )
 }
@@ -899,6 +900,7 @@ fn every_start_of_two_shows_gets_what_it_gets_without_auditions() {
 fn a_cue_with_a_picture_is_not_auditioned_and_says_so() {
     let a = tone(2000);
     let text = CueKind::Text {
+        picture: Default::default(),
         stage: None,
         geometry: Default::default(),
         style: Default::default(),

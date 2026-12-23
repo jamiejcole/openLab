@@ -163,6 +163,7 @@ fn a_control_cue_whose_target_went_away_unsignalled_only_warns() {
 #[test]
 fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
     let fade = CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(id(2)),
         duration: 1.0,
         curve: crate::FadeCueCurve::like(FadeCurve::Linear),

@@ -1807,6 +1807,7 @@ impl Converter<'_, '_> {
             to: self.rate(f, common, "rate")?,
         });
         Ok(CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: time(ar.number(f.get("duration"))?),
             curve,
@@ -2097,6 +2098,7 @@ impl Converter<'_, '_> {
             .filter(|d| *d > 0.0)
             .map(round_time);
         Ok(CueKind::Video {
+            picture: Default::default(),
             media,
             stage,
             duration: duration.map(|d| d.min(MAX_TIME)),

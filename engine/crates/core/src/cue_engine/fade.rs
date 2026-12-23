@@ -4,7 +4,8 @@
 //! over the cue's duration, as `Ramp` actions the mixer carries out: absolute for an audio cue,
 //! relative for the audio cues in a group (QLab check F2). A Video target's ticked picture values
 //! (opacity, position, scale, rotation) are faded by the same ramps, which the binary sends to
-//! the stage host instead of the mixer. So are the ticked effects of its target (AUD-16).
+//! the stage host instead of the mixer. So are the ticked effects of its target's sound (AUD-16)
+//! and picture (VID-10).
 
 use std::collections::BTreeSet;
 
@@ -41,6 +42,7 @@ impl CueEngine {
             path,
             rate,
             effects,
+            picture_effects,
             ..
         }) = ws.find_cue(cue).map(|c| &c.kind)
         else {
@@ -299,9 +301,9 @@ impl CueEngine {
                     frames,
                 });
             }
-            // The target's effects, in either mode to the Fade's values; a Group has none.
+            // The target's effects, those of its sound and its picture; a Group has none.
             if c.id == target {
-                for m in effect_moves(run, effects, start) {
+                for m in effect_moves(run, [effects, picture_effects], relative, start) {
                     let frames = if m.glides { frames } else { 0 };
                     moved |= m.glides;
                     cx.out.push(Action::Ramp {
@@ -439,7 +441,7 @@ impl CueEngine {
             let mut held = fade.clone();
             if fade.taken_over {
                 let mut circling = Vec::new();
-                for r in fade.ramps.iter().filter(|r| r.param.picture().is_some()) {
+                for r in fade.ramps.iter().filter(|r| r.param.is_drawn()) {
                     if let Some(level) = self.level_mut(r.cue, r.seq, r.param)
                         && level.owner == Some((cue, seq))
                     {
@@ -451,7 +453,7 @@ impl CueEngine {
                     }
                 }
                 held.ramps
-                    .retain(|r| r.param.picture().is_none() || circling.contains(&r.param));
+                    .retain(|r| !r.param.is_drawn() || circling.contains(&r.param));
             }
             return self.hold_fade(cue, seq, &held, when, false, cx);
         }

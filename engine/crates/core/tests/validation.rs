@@ -275,6 +275,7 @@ fn a_video_cues_missing_stage_warns_and_none_is_quiet() {
         cue(
             n,
             CueKind::Video {
+                picture: Default::default(),
                 media: Some(MediaRef::new("v.mov")),
                 stage,
                 duration: None,
@@ -306,6 +307,7 @@ fn a_video_cues_still_duration_is_clamped_like_any_time() {
         cue(
             n,
             CueKind::Video {
+                picture: Default::default(),
                 media: Some(MediaRef::new("still.png")),
                 stage: None,
                 duration,
@@ -347,6 +349,7 @@ fn a_video_cues_trims_fades_and_slices_load_checked_as_an_audio_cues() {
         cue(
             n,
             CueKind::Video {
+                picture: Default::default(),
                 media: Some(MediaRef::new("v.mov")),
                 stage: None,
                 duration: None,
@@ -1020,6 +1023,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         levels.gangs = vec![vec![0, 127], vec![130, 128]];
     });
     let f = CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(cue_id(1)),
         duration: 1.0,
         curve: Default::default(),
@@ -1148,6 +1152,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         levels.gangs = vec![vec![0, 1, 0], vec![1]];
     });
     let f = CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(cue_id(1)),
         duration: 1.0,
         curve: Default::default(),

@@ -8,7 +8,7 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::{
-    CueId, CueListId, InputPatchId, InputResolution, MidiPatchId, NetworkPatchId, PatchId,
+    CueId, CueListId, InputPatchId, InputResolution, Medium, MidiPatchId, NetworkPatchId, PatchId,
     SysExProblem,
 };
 
@@ -62,9 +62,15 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
         WireProblem::NothingToFade => {
             "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.".into()
         }
-        WireProblem::EffectMissing { .. } => {
-            "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
-        }
+        WireProblem::EffectMissing { list, .. } => match list {
+            Medium::Sound => {
+                "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
+            }
+            Medium::Picture => {
+                "It fades a picture effect its target no longer has. Untick it on the Video FX tab."
+                    .into()
+            }
+        },
         WireProblem::PathTooShort => {
             "Its path has fewer than two points. Draw at least two on the Geometry tab.".into()
         }
@@ -358,6 +364,18 @@ fn notice_text(code: &str) -> Option<&'static str> {
         }
         "video_decode_failed" => {
             "Its picture could not be decoded, so the cue stopped. Try a different copy of the file."
+        }
+        "video_effects_failed" => {
+            "Its blend mode and video effects could not be drawn, so it plays without them."
+        }
+        "video_effects_off" => {
+            "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows."
+        }
+        "video_effects_overloaded" => {
+            "A display cannot keep up, so cues play without their blend modes and video effects for now."
+        }
+        "video_effects_unavailable" => {
+            "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
         }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,

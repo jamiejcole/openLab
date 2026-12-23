@@ -109,6 +109,14 @@ final class WarningsTests: XCTestCase {
         }
     }
 
+    /// A Fade missing an effect of its target's picture points at that tab, not the sound's.
+    func testAMissingPictureEffectPointsAtTheVideoFXTab() throws {
+        let missing = try problemVariants().filter { $0.1.type == "effect_missing" }
+        let texts = missing.map { ProblemText.problem($0.1, label: { $0.raw }) }
+        XCTAssertEqual(
+            Set(texts), [loc("problem.effect_missing"), loc("problem.effect_missing.picture")])
+    }
+
     func testProblemTextNamesTheThingsItIsAbout() throws {
         let missing = try XCTUnwrap(problemVariants().first { $0.0.contains("media_missing") }).1
         // The operator knows a file by its name; the folder is in the inspector.

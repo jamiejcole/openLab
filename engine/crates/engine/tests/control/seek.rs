@@ -328,6 +328,7 @@ fn a_fade_on_the_cue_carries_on_on_the_moved_voice() {
     let fader = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -593,6 +594,7 @@ fn fade_and_stop(secs: f64) -> openlab_core::Cue {
     cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),

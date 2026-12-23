@@ -1206,6 +1206,7 @@ fn fade_with(n: u128, levels: FadeLevels, stop: bool) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -2035,6 +2036,7 @@ fn a_fade_of_effects_its_target_lacks_is_broken_and_says_so() {
     let nothing = || vec![CueProblem::NothingToFade];
     let missing = |n| {
         vec![CueProblem::EffectMissing {
+            list: Medium::Sound,
             effect: effect_id(n),
         }]
     };

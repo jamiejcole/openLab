@@ -60,8 +60,8 @@ use openlab_core::stage_link::{Display, FromStage, LinkLevel, ToStage};
 use self::displays::Found;
 pub use self::gpu::Gpu;
 use crate::host::{
-    Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
-    Presented, Refresh, write_all,
+    EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
+    Platform, Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
 #[cfg(feature = "test-support")]
@@ -405,6 +405,15 @@ impl Platform for Mac {
 
     fn close_picture(&mut self, picture: u64) {
         self.media.remove(&picture);
+    }
+
+    fn build_effects(&mut self) -> Result<(), String> {
+        self.gpu.as_mut().map_err(|e| e.clone())?.build_effects();
+        Ok(())
+    }
+
+    fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
     }
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
@@ -1317,6 +1326,10 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
     });
     if let Some(limit) = options.engine_silence {
         host.set_engine_silence(limit);
+    }
+    if let Some(build) = options.effects {
+        super::building::fault::set(build);
+        host.offer_effects();
     }
     crate::host::serve(
         std::io::BufReader::new(std::io::stdin()),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Edits of one list of effects (AUD-16): a cue's, a Fade cue's or a patch output's. An edit is
+//! Edits of one list of effects (AUD-16, VID-10): a cue's, a Fade cue's or a patch output's. An edit is
 //! made to the list as it is when the command arrives, so two clients changing different
 //! parameters both hold; what undoes it is the whole list before, so a drag of a parameter, sent
 //! with one `coalesce` key, is one undo step that holds one list.
@@ -39,6 +39,12 @@ pub enum EffectEdit {
         id: EffectId,
         param: String,
         value: ParamValue,
+    },
+    /// Ticks or clears one number of a picture's effect in a Fade cue: whether the Fade moves it.
+    SetFade {
+        id: EffectId,
+        param: String,
+        value: bool,
     },
 }
 
@@ -83,6 +89,14 @@ pub(crate) fn edited(effects: &Effects, edit: &EffectEdit) -> Result<Effects, Co
             if !(list.get_mut(at)).is_some_and(|effect| effect.set_param(param, *value)) {
                 return Err(CommandError::InvalidValue(
                     "that effect has no such parameter",
+                ));
+            }
+        }
+        EffectEdit::SetFade { id, param, value } => {
+            let at = find(list, *id)?;
+            if !(list.get_mut(at)).is_some_and(|effect| effect.set_tick(param, *value)) {
+                return Err(CommandError::InvalidValue(
+                    "that effect has no such number to fade",
                 ));
             }
         }

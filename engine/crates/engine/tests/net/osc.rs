@@ -2621,6 +2621,7 @@ async fn a_workspace_that_moves_off_a_shared_port_to_a_held_one_is_not_reached_t
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_duration_by_number() {
     let fade = CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(id(1)),
         duration: 5.0,
         curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -4432,6 +4433,7 @@ async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_video_cues_geometry_and_out_of_range_is_refused() {
     let video = CueKind::Video {
+        picture: Default::default(),
         media: None,
         stage: None,
         duration: None,
@@ -4495,6 +4497,7 @@ async fn an_osc_client_sets_and_reads_a_video_cues_geometry_and_out_of_range_is_
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
     let video = CueKind::Video {
+        picture: Default::default(),
         media: None,
         stage: None,
         duration: None,
@@ -4557,6 +4560,7 @@ async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
     let fade = CueKind::Fade {
+        picture_effects: Default::default(),
         target: None,
         duration: 5.0,
         curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -4605,6 +4609,7 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
 #[tokio::test]
 async fn crop_edges_sent_back_to_back_or_in_one_bundle_both_hold() {
     let video = CueKind::Video {
+        picture: Default::default(),
         media: None,
         stage: None,
         duration: None,

@@ -416,6 +416,7 @@ impl DocCx<'_> {
         self.doc.voices.note_drifts(|v| outputs.drift(v));
         self.follow_paces(now, &mut fx);
         self.follow_sound_clocks(now, &mut fx);
+        self.tell_effects_not_drawn(&mut fx);
         self.follow(fx, now);
         self.auditions_tick(of_auditions, (start_limit, hold), now);
         self.flush_underruns();

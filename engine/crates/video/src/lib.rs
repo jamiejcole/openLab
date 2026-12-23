@@ -7,6 +7,7 @@
 
 #[cfg(feature = "test-support")]
 pub mod card;
+pub mod effects;
 pub mod hap;
 pub mod host;
 pub mod mask;

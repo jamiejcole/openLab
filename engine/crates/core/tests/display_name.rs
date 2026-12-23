@@ -43,6 +43,7 @@ fn fixture_cases() {
             kind
         } else if case.video {
             CueKind::Video {
+                picture: Default::default(),
                 media: case.media.as_deref().map(MediaRef::new),
                 stage: None,
                 duration: None,

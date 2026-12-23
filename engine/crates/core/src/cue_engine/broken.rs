@@ -27,6 +27,7 @@ use crate::audition::{AuditionOutput, AuditionOutputs, AuditionPatchCues, Auditi
 use crate::changes::Footprint;
 use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
+use crate::effects::Medium;
 use crate::mic::InputResolution;
 use crate::midi::MidiPatch;
 use crate::model::{
@@ -73,7 +74,7 @@ struct Facts {
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
     /// Fade cues: the first ticked effect its target, which could have it, does not have.
-    effect_missing: Option<EffectId>,
+    effect_missing: Option<(Medium, EffectId)>,
     /// Fade cues in Path mode whose path has fewer than two points.
     path_too_short: bool,
 }
@@ -1356,8 +1357,8 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if f.nothing_to_fade {
         found.push(CueProblem::NothingToFade);
     }
-    if let Some(effect) = f.effect_missing {
-        found.push(CueProblem::EffectMissing { effect });
+    if let Some((list, effect)) = f.effect_missing {
+        found.push(CueProblem::EffectMissing { list, effect });
     }
     if f.path_too_short {
         found.push(CueProblem::PathTooShort);
@@ -1947,25 +1948,34 @@ fn facts_of<'w>(
         (target.and_then(&cue_of))
             .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
     };
-    // The ticked effects, but for a target that can have none (a Group, a Text cue), whose Fade
-    // passes over them as it does over picture values. One openLab does not have moves nothing.
-    let ticked = || {
-        let holder =
-            |t: &Cue| t.kind.effects().is_some() && !matches!(t.kind, CueKind::Fade { .. });
-        let own = match &cue.kind {
-            CueKind::Fade { target, .. }
-                if !aimed_at_patch && target.and_then(&cue_of).is_none_or(holder) =>
-            {
-                cue.kind.effects()
-            }
-            _ => None,
-        };
-        own.into_iter().flat_map(|e| e.iter()).filter(|e| e.on)
+    // The ticked effects of its target's sound and picture, but for a target that can have none
+    // of that sort (a Group; a Text cue's sound), whose Fade passes over them as it does over
+    // picture values. One openLab does not have moves nothing.
+    let fade_target = match &cue.kind {
+        CueKind::Fade { target, .. } if !aimed_at_patch => Some(target.and_then(&cue_of)),
+        _ => None,
     };
-    let effect_missing = (cue.kind.target().and_then(&cue_of))
-        .and_then(|t| t.kind.effects())
-        .and_then(|held| ticked().find(|e| held.get(e.id).is_none_or(|h| h.kind() != e.kind())))
-        .map(|e| e.id);
+    let ticked = || {
+        Medium::ALL.into_iter().flat_map(move |list| {
+            let counts =
+                fade_target.is_some_and(|t| t.is_none_or(|t| t.kind.own_effects(list).is_some()));
+            let own = counts.then(|| cue.kind.effects_in(list)).flatten();
+            (own.into_iter().flat_map(|e| e.iter()))
+                .filter(move |e| match list {
+                    Medium::Sound => e.on,
+                    Medium::Picture => e.faded().next().is_some(),
+                })
+                .map(move |e| (list, e))
+        })
+    };
+    let effect_missing = fade_target.flatten().and_then(|t| {
+        ticked()
+            .find(|(list, e)| {
+                (t.kind.own_effects(*list).and_then(|held| held.get(e.id)))
+                    .is_none_or(|h| h.kind() != e.kind())
+            })
+            .map(|(list, e)| (list, e.id))
+    });
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
         _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
@@ -1976,7 +1986,7 @@ fn facts_of<'w>(
             && !((geometry.any() || path.on) && pictured(target))
             && !(rate.on && has_rate(target))
             && effect_missing.is_none()
-            && ticked().all(|e| e.kind().is_none())),
+            && ticked().all(|(_, e)| e.kind().is_none())),
     };
     let path_too_short = !aimed_at_patch
         && matches!(&cue.kind, CueKind::Fade { path, target, .. }

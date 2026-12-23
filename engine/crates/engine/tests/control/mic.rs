@@ -476,6 +476,7 @@ fn stop_panic_and_a_set_duration() {
     let mut fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 0.5,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
