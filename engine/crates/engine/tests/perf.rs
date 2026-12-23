@@ -43,6 +43,10 @@ const HEADROOM: u32 = 2;
 /// Independent timed runs; a gate passes as soon as one is under budget (the copy gate: each wake's
 /// best run).
 const RUNS: usize = 5;
+/// Samples of each two-doc step timed once a run (install and remove, Save As): all are taken,
+/// so the best (which is gated) and the median printed say how much headroom a step has. Odd,
+/// so the median is one of the samples.
+const STEP_SAMPLES: usize = 11;
 /// Four times the cues may cost at most this many times the time (linear is 4, quadratic 16).
 const MAX_SCALING: f64 = 12.0;
 /// NFR-24: a workspace of at least 2,000 cues opens in under this on minimum spec.
@@ -1001,9 +1005,26 @@ fn relative_media(cues: &mut [Cue]) {
     }
 }
 
-/// One open and close of the doc at `path` beside the playing one, each step's time kept in
-/// `took` (install, wakes after it, remove, wakes after it) if it is the shortest so far.
-fn install_remove_once(s: &mut OfflineShow, path: &std::path::Path, took: &mut [Duration]) {
+/// Prints each step's best and median sample; returns the steps whose best is not under `limit`.
+fn judge_steps(names: &[&str], took: &mut [Vec<Duration>], limit: Duration) -> Option<String> {
+    let mut failed = Vec::new();
+    for (name, samples) in names.iter().zip(took) {
+        samples.sort_unstable();
+        let (best, median) = (samples[0], samples[samples.len() / 2]);
+        eprintln!(
+            "2,000-cue doc {name}: best {best:?}, median {median:?} of {} (limit {limit:?})",
+            samples.len()
+        );
+        if best >= limit {
+            failed.push(format!("{name}: {best:?}"));
+        }
+    }
+    (!failed.is_empty()).then(|| failed.join("; "))
+}
+
+/// One open and close of the doc at `path` beside the playing one, each step's time added
+/// to its samples in `took` (install, wakes after it, remove, wakes after it).
+fn install_remove_once(s: &mut OfflineShow, path: &std::path::Path, took: &mut [Vec<Duration>]) {
     use openlab_engine::control::DocSource;
     s.take_outbound();
     let rid = s.request_id();
@@ -1019,15 +1040,15 @@ fn install_remove_once(s: &mut OfflineShow, path: &std::path::Path, took: &mut [
     let answer = s.next_doc_answer().expect("the document worker answers");
     let t = Instant::now();
     s.deliver(answer);
-    took[0] = took[0].min(t.elapsed());
-    took[1] = took[1].min(longest_wake(s));
+    took[0].push(t.elapsed());
+    took[1].push(longest_wake(s));
     let (_, doc) = s.control_mut().take_opened().pop().expect("opened");
     s.settle_media();
     s.run(BLOCK * 4);
     let t = Instant::now();
     s.control_mut().close_doc(doc, false).unwrap();
-    took[2] = took[2].min(t.elapsed());
-    took[3] = took[3].min(longest_wake(s));
+    took[2].push(t.elapsed());
+    took[3].push(longest_wake(s));
     s.settle_docs();
     s.run(BLOCK * 4);
 }
@@ -1075,15 +1096,11 @@ fn install_and_remove(second: &std::path::Path) -> Option<String> {
         "remove (files watched already)",
         "wakes after remove (files watched already)",
     ];
-    let mut took = [Duration::MAX; 8];
+    let mut took: [Vec<Duration>; 8] = Default::default();
     // Each step is timed once per run, so a shared runner's noise needs more runs than the
-    // loops that time a thousand ticks; the budget is unchanged. Each step keeps its minimum
-    // over up to 20 runs (the minima may come from different runs), and the loop ends as soon
-    // as every minimum is under budget.
-    for _ in 0..RUNS * 4 {
-        if took.iter().all(|t| *t < limit) {
-            break;
-        }
+    // loops that time a thousand ticks. Each step is judged by its own best (the best times
+    // may come from different runs).
+    for _ in 0..STEP_SAMPLES {
         install_remove_once(&mut s, second, &mut took[..4]);
         install_remove_once(&mut s, &copy_path, &mut took[4..]);
         assert!(playing(&s), "the first doc's cue plays on");
@@ -1093,26 +1110,19 @@ fn install_and_remove(second: &std::path::Path) -> Option<String> {
         .any(|w| matches!(w, openlab_core::protocol::WireWarning::LateStart { .. }));
     assert!(!late, "a late start in the playing doc");
     assert_eq!(s.stalls(), 0);
-    let mut failed = Vec::new();
-    for (name, took) in names.iter().zip(took) {
-        eprintln!("2,000-cue doc {name}: {took:?} (limit {limit:?})");
-        if took >= limit {
-            failed.push(format!("{name}: {took:?}"));
-        }
-    }
-    (!failed.is_empty()).then(|| failed.join("; "))
+    judge_steps(&names, &mut took, limit)
 }
 
 /// One Save As of doc `doc` to `to`: the control thread's handling of the request, and the
 /// longest wake from then until the save is answered and the media watch share has nothing
-/// waiting (the doc's files all taken up from the new folder), each kept in `took` if it is the
-/// shortest so far. Probe answers that come meanwhile are handled between the wakes: the wake
+/// waiting (the doc's files all taken up from the new folder), each added to its samples in
+/// `took`. Probe answers that come meanwhile are handled between the wakes: the wake
 /// that takes them all is over the limit (about 2.7 ms on an M4) and is not measured (#768).
 fn save_as_once(
     s: &mut OfflineShow,
     doc: openlab_core::protocol::DocId,
     to: &std::path::Path,
-    took: &mut [Duration],
+    took: &mut [Vec<Duration>],
 ) {
     use openlab_core::protocol::Request;
     s.take_outbound();
@@ -1125,7 +1135,7 @@ fn save_as_once(
     };
     let t = Instant::now();
     s.control_mut().handle_doc(doc, request, &tx);
-    took[0] = took[0].min(t.elapsed());
+    took[0].push(t.elapsed());
     let mut longest = Duration::ZERO;
     let began = Instant::now();
     loop {
@@ -1141,7 +1151,7 @@ fn save_as_once(
         );
         s.wait_step();
     }
-    took[1] = took[1].min(longest);
+    took[1].push(longest);
     let replies: Vec<ServerMessage> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     assert!(
         replies.iter().any(|m| matches!(
@@ -1198,13 +1208,10 @@ fn save_as_elsewhere() -> Option<String> {
     };
     assert!(playing(&s));
     let names = ["save as request", "wakes after save as"];
-    let mut took = [Duration::MAX; 2];
-    for _ in 0..RUNS * 4 {
-        if took.iter().all(|t| *t < limit) {
-            break;
-        }
-        save_as_once(&mut s, doc, &away, &mut took);
-        save_as_once(&mut s, doc, &home, &mut took);
+    let mut took: [Vec<Duration>; 2] = Default::default();
+    for n in 0..STEP_SAMPLES {
+        let to = if n % 2 == 0 { &away } else { &home };
+        save_as_once(&mut s, doc, to, &mut took);
         assert!(playing(&s), "the other doc's cue plays on");
     }
     let late = warnings(&s.take_outbound())
@@ -1212,14 +1219,7 @@ fn save_as_elsewhere() -> Option<String> {
         .any(|w| matches!(w, openlab_core::protocol::WireWarning::LateStart { .. }));
     assert!(!late, "a late start in the playing doc");
     assert_eq!(s.stalls(), 0);
-    let mut failed = Vec::new();
-    for (name, took) in names.iter().zip(took) {
-        eprintln!("2,000-cue doc {name}: {took:?} (limit {limit:?})");
-        if took >= limit {
-            failed.push(format!("{name}: {took:?}"));
-        }
-    }
-    (!failed.is_empty()).then(|| failed.join("; "))
+    judge_steps(&names, &mut took, limit)
 }
 
 /// Render rate at 48 kHz, block 512 (cpu_budget's gate) of 64 stereo cues fading in throughout
