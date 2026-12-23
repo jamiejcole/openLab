@@ -18,7 +18,10 @@ extension AppController {
                 guard let self, let store else { return }
                 Task { await self.closeWorkspace(store) }
             }
-            wc.onGo = { [weak self, weak wc] in Task { await self?.go(store, list: wc?.cueList) } }
+            wc.onGo = { [weak self, weak wc] in
+                let target = wc.flatMap { $0.goTarget(from: $0.cueList) }
+                Task { await self?.go(store, list: wc?.cueList, target: target) }
+            }
             wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }
             wc.onResumeAll = { [weak self] in Task { await self?.run(.resumeAll, on: store) } }
             wc.onPanic = { [weak self] in Task { _ = await self?.panicAll() } }

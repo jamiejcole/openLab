@@ -334,6 +334,7 @@ extension CueListViewController: NSMenuDelegate {
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {
         guard let list = listID else { return }
+        store.goTo(list: list)
         Task { await store.transport(.setPlayhead(list: list, cue: id)) }
     }
 

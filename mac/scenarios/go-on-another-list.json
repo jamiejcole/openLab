@@ -1,0 +1,25 @@
+{
+  "about": "A GoTo cue takes GO to another list, dark: Main stays on screen, the GO area names the list GO is on and its standing-by cue in the caution colour; with the GO area put away the footer says it; Space fires that list; a list window showing Main says it in its footer; Main picked in the sidebar takes GO back.",
+  "show": "list-triggers.openlab",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"select": "2"},
+    {"shot": "before-goto"},
+    {"key": " "},
+    {"advance": 0.2},
+    {"shot": "go-on-the-other-list"},
+    {"click": "toggle-masthead"},
+    {"shot": "go-area-away-footer-says"},
+    {"click": "toggle-masthead"},
+    {"advance": 1},
+    {"key": " "},
+    {"advance": 0.5},
+    {"shot": "space-fired-the-other-list"},
+    {"focus": "list-window"},
+    {"shot": "list-window-says"},
+    {"focus": "workspace"},
+    {"list": "Main"},
+    {"shot": "main-picked-again"}
+  ]
+}

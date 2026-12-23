@@ -52,6 +52,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
     let cueListView = CueListInspectorView()
+    /// The notes being shown: the list's own while one is.
+    var shownNotes: NotesTextView { shownCueList == nil ? notesView : cueListView.notesView }
     /// The pins of `cueListView` to the inspector: active only while it is shown, since a hidden view's
     /// constraints still count and its content's height held the inspector above its least.
     var cueListPins: [NSLayoutConstraint] = []
@@ -296,8 +298,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    /// What the inspector is on: the cue list chosen in the sidebar while one is, else the cues selected.
+    var shownIDs: [ModelID] { shownCueList.map { [$0] } ?? selection }
+
+    /// The one cue shown; a cue list chosen in the sidebar as the cue its settings are read on (`ListAsCue`).
     var cue: Cue? {
-        guard selection.count == 1, let id = selection.first else { return nil }
+        guard shownIDs.count == 1, let id = shownIDs.first else { return nil }
         return modelCue(id)
     }
 
@@ -329,13 +335,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     }
 
     /// The cue `id` as this inspector shows it: its template while it is the type's template id, else the
-    /// workspace's cue.
-    private func modelCue(_ id: ModelID) -> Cue? {
+    /// workspace's cue, or the stand-in of the list or cart that has the id.
+    func modelCue(_ id: ModelID) -> Cue? {
         if let kind = templateKind {
             guard id == CueTemplates.id(for: kind), let model = store.model else { return nil }
             return CueTemplates.shown(kind, in: model)
         }
-        return store.model?.cue(id)
+        return store.model?.listAsCue(id) ?? store.model?.cue(id)
     }
 
     /// `triggers`, `fade_and_stop_others` and `duck_others` are each replaced whole, so an edit made
@@ -435,17 +441,19 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             f.usesSingleLineMode = true
         }
         notesView.setAX(AX.inspectorNotes)
-        notesView.delegate = self
-        // Styled, as QLab 5's notes are (manual p. 127); pictures are not kept.
-        notesView.isRichText = true
-        notesView.importsGraphics = false
-        notesView.isAutomaticQuoteSubstitutionEnabled = false
-        notesView.isAutomaticDashSubstitutionEnabled = false
-        notesView.isVerticallyResizable = true
-        notesView.autoresizingMask = .width
-        notesView.font = .systemFont(ofSize: NSFont.systemFontSize)
-        notesView.typingAttributes = notesView.styleBase.attributes
-        notesView.textContainerInset = NSSize(width: 2, height: 4)
+        for notes in [notesView, cueListView.notesView] {
+            notes.delegate = self
+            // Styled, as QLab 5's notes are (manual p. 127); pictures are not kept.
+            notes.isRichText = true
+            notes.importsGraphics = false
+            notes.isAutomaticQuoteSubstitutionEnabled = false
+            notes.isAutomaticDashSubstitutionEnabled = false
+            notes.isVerticallyResizable = true
+            notes.autoresizingMask = .width
+            notes.font = .systemFont(ofSize: NSFont.systemFontSize)
+            notes.typingAttributes = notes.styleBase.attributes
+            notes.textContainerInset = NSSize(width: 2, height: 4)
+        }
         colourPopup.setAX(AX.inspectorColour)
         continuePopup.setAX(AX.inspectorContinue)
         flaggedCheck.setAX(AX.inspectorFlagged)
@@ -710,7 +718,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         popButton.target = self
         popButton.action = #selector(popClicked)
         showPopButton()
-        for v in [tabBar, tabView, cueListView, emptyLabel, messageLabel, popButton] {
+        // The tab view is over the list's view: it shows a list's Triggers tab in the list's own pane.
+        for v in [tabBar, cueListView, tabView, emptyLabel, messageLabel, popButton] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -1164,20 +1173,23 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         send(InspectorEdit.setTriggers(cue, hotkey: .some(nil), enabled: false), cue: cue.id, key: "hotkey", revert: [])
     }
 
-    private func fillPopups() {
-        for popup in [colourPopup, secondColourPopup] {
-            for key in Self.colourItems {
-                guard let key else {
-                    popup.menu?.addItem(.separator())
-                    continue
-                }
-                let title = loc(CueKindStyle.colours[key]?.labelKey ?? "cue.colour.none")
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.image = CueKindStyle.swatch(key)
-                item.representedObject = key
-                popup.menu?.addItem(item)
+    /// The colours a cue or a list can have, as a pop-up's items (`colourItems`).
+    static func fillColours(_ popup: NSPopUpButton) {
+        for key in colourItems {
+            guard let key else {
+                popup.menu?.addItem(.separator())
+                continue
             }
+            let title = loc(CueKindStyle.colours[key]?.labelKey ?? "cue.colour.none")
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.image = CueKindStyle.swatch(key)
+            item.representedObject = key
+            popup.menu?.addItem(item)
         }
+    }
+
+    private func fillPopups() {
+        for popup in [colourPopup, secondColourPopup] { Self.fillColours(popup) }
         for key in Self.continueModes {
             continuePopup.menu?.addItem(
                 NSMenuItem(title: loc("inspector.continue.\(key)"), action: nil, keyEquivalent: ""))
@@ -1269,6 +1281,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         {
             window.makeFirstResponder(nil)
         }
+        // The playhead taking the selection with it (the list's own trigger or a GO) is not the operator
+        // choosing a cue: the list stays shown, and the cues now selected wait behind it.
+        if byFollow, shownCueList != nil {
+            selection = ids
+            onSelectionApplied?()
+            return
+        }
         // Another cue shown (not an announcement of the one already there) leaves the cue list.
         shownCueList = nil
         // A click on a Fade's level box waiting out the double-click time belongs to the cue it was on.
@@ -1302,7 +1321,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Puts the model's values in the controls. A field being edited keeps its text unless `force`.
     func render(force: Set<InspectorField> = []) {
         _ = view
-        if renderCueList() { return }
+        if renderCueList(force: force) { return }
         if isBatch, let model = store.model, case let cues = batchCues, !cues.isEmpty {
             return renderBatch(cues, model: model, force: force)
         }
@@ -1357,24 +1376,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
         // Nor is a cart's cue's: nothing follows it.
         postWaitField.isEnabled = mode != "auto_follow" && cue.cartPosition == nil
-        let shownTriggers = (cueForEdit ?? cue).raw["triggers"]
-        let hotkey = shownTriggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
-        hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""
-        hotkeyClear.isEnabled = hotkey != nil
-        onReleaseCheck.isEnabled = hotkey != nil
-        // The box shows the stored switch and can be ticked before a key is typed (QLab 5, manual p. 128);
-        // a key switched off stays shown, faint.
-        let hotkeyOn = shownTriggers?["hotkey_enabled"] != .bool(false)
-        hotkeyEnableCheck.state = hotkeyOn ? .on : .off
-        hotkeyEnableCheck.isEnabled = !isLocked
-        hotkeyField.textColor = hotkeyOn ? .controlTextColor : .disabledControlTextColor
-        renderWallClock(cueForEdit ?? cue)
-        renderMidiTrigger(cueForEdit ?? cue)
-        renderTimecodeTrigger(cueForEdit ?? cue)
-        renderOthers(cueForEdit ?? cue)
-        onReleaseCheck.state = cue.raw["second_trigger_on_release"] == .bool(true) ? .on : .off
-        let secondTrigger = cue.raw["second_trigger"]?.stringValue ?? "nothing"
-        secondTriggerPopup.selectItem(at: Self.secondTriggers.firstIndex(of: secondTrigger) ?? 0)
+        renderTriggers(cueForEdit ?? cue)
         flaggedCheck.state = cue.raw["flagged"] == .bool(true) ? .on : .off
         armedCheck.state = cue.raw["armed"] == .bool(false) ? .off : .on
         renderMode(cue)
@@ -1391,6 +1393,28 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderTimeLoops(cueForEdit ?? cue)
         updatePreviewButton()
         if isLocked { applyLock() }
+    }
+
+    /// The Triggers tab of one cue, or of a list or cart as a cue (its typed fields are filled by the caller).
+    func renderTriggers(_ cue: Cue) {
+        let triggers = cue.raw["triggers"]
+        let hotkey = triggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
+        hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""
+        hotkeyClear.isEnabled = hotkey != nil && !isLocked
+        onReleaseCheck.isEnabled = hotkey != nil && !isLocked
+        // The box shows the stored switch and can be ticked before a key is typed (QLab 5, manual p. 128);
+        // a key switched off stays shown, faint.
+        let hotkeyOn = triggers?["hotkey_enabled"] != .bool(false)
+        hotkeyEnableCheck.state = hotkeyOn ? .on : .off
+        hotkeyEnableCheck.isEnabled = !isLocked
+        hotkeyField.textColor = hotkeyOn ? .controlTextColor : .disabledControlTextColor
+        renderWallClock(cue)
+        renderMidiTrigger(cue)
+        renderTimecodeTrigger(cue)
+        renderOthers(cue)
+        onReleaseCheck.state = cue.raw["second_trigger_on_release"] == .bool(true) ? .on : .off
+        let secondTrigger = cue.raw["second_trigger"]?.stringValue ?? "nothing"
+        secondTriggerPopup.selectItem(at: Self.secondTriggers.firstIndex(of: secondTrigger) ?? 0)
     }
 
     /// Show Mode does not lock a preview button: a preview plays outside the show and edits nothing (QLab's docs
@@ -1501,20 +1525,25 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         dirty.remove(f)
         let typedFor = f == .notes ? notesTypedFor : nil
         if f == .notes { notesTypedFor = nil }
+        // The list went while its notes were typed: they are offered, never taken for a cue's.
+        if wasDirty, shownCueList == nil, let typedFor, typedFor == cueListView.listID {
+            if !isLocked { onNotesNotSaved?(typedFor, cueListView.notesView.string, .notConnected) }
+            return true
+        }
         guard !isLocked, isBatch || cueForEdit != nil, let model = store.model else {
             // The cue went while its notes were typed: the text is offered, not dropped.
             if wasDirty, !isLocked, let typedFor {
-                let text = notesView.string
+                let text = shownNotes.string
                 onNotesNotSaved?(typedFor, text, .notConnected)
             }
             return true
         }
-        let text = f == .notes ? notesView.string : (field(f)?.stringValue ?? "")
+        let text = f == .notes ? shownNotes.string : (field(f)?.stringValue ?? "")
         if isBatch { return commitBatch(f, text: text, typed: wasDirty) }
         guard let cue = cueForEdit else { return true }
         switch InspectorEdit.command(
             f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id],
-            notesRuns: f == .notes ? notesView.styledRuns : nil)
+            notesRuns: f == .notes ? shownNotes.styledRuns : nil)
         {
         case .failure(let r):
             show(rejection: r)
@@ -1540,7 +1569,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     func takePendingNotes() -> String? {
         guard dirty.contains(.notes), !isLocked else { return nil }
         dirty.remove(.notes)
-        return notesView.string
+        return shownNotes.string
     }
 
     /// Commits every field typed in and not yet committed, then waits for the sends to be answered.
@@ -1573,9 +1602,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         kinds: [ModelID: JSONValue] = [:], notes: String? = nil, refusedAs: String? = nil
     ) {
         guard !isLocked else { return }
-        // The selection the edit was made for: a several-cue edit's refusal shows their values again
+        // The cues the edit was made for: a several-cue edit's refusal shows their values again
         // only while the same cues are shown.
-        let shown = selection
+        let shown = shownIDs
         let seqKey = "\(shown.count > 1 ? "batch" : cue.raw)/\(key)"
         let n = (editSeq[seqKey] ?? 0) + 1
         editSeq[seqKey] = n
@@ -1613,25 +1642,28 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0, setUp: setsUp) }
             }
             if setsUp, let kind = templateKind { templateSetups.insert(kind) }
-            let outcome = await store.send(command: sent ?? command, coalesce: coalesce)
+            // A list's edits go as the list's own.
+            let lists = Set(store.model?.cueLists.map(\.id) ?? [])
+            let outcome = await store.send(
+                command: ListAsCue.rewrite(sent ?? command, lists: lists), coalesce: coalesce)
             if setsUp, let kind = templateKind { templateSetups.remove(kind) }
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {
                 pendingKinds[cue] = nil
                 // The panels were last drawn with the overlay; show the model's kind now it is gone.
-                if selection == [cue] { render() }
+                if shownIDs == [cue] { render() }
             }
             if !kinds.isEmpty, kinds.contains(where: { pendingKinds[$0.key] == $0.value }) {
                 for (id, kind) in kinds where pendingKinds[id] == kind { pendingKinds[id] = nil }
-                if selection == shown { render() }
+                if shownIDs == shown { render() }
             }
             if case .failure(let error) = outcome {
                 if key == "\(InspectorField.notes)", let text = property?["value"]?.stringValue ?? notes {
                     // The notice carries the text (Copy Text); the field shows what the cue holds, and
                     // Close and Save go on.
                     onNotesNotSaved?(cue, text, error)
-                    guard selection == [cue] || (shown.count > 1 && selection == shown), editSeq[seqKey] == n else {
+                    guard shownIDs == [cue] || (shown.count > 1 && shownIDs == shown), editSeq[seqKey] == n else {
                         return
                     }
                     render(force: revert.subtracting(dirty))
@@ -1646,7 +1678,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                     showRefusal(loc("inspector.failed"))
                 }
                 // A newer edit of the same thing is in flight or being typed: it decides what shows.
-                guard selection == [cue] || (shown.count > 1 && selection == shown), editSeq[seqKey] == n else {
+                guard shownIDs == [cue] || (shown.count > 1 && shownIDs == shown), editSeq[seqKey] == n else {
                     return
                 }
                 render(force: revert.subtracting(dirty))

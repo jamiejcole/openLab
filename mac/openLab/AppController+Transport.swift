@@ -69,7 +69,9 @@ extension AppController {
     /// View > Select Next / Previous Inspector Tab (the inspector must be showing).
     func selectAdjacentInspectorTab(by delta: Int) {
         guard let front = frontController, front.isVisible(.inspector) else { return }
-        if delta > 0 {
+        if front.inspector.shownCueList != nil {
+            front.inspector.cueListView.chooseAdjacent(by: delta)
+        } else if delta > 0 {
             front.inspector.tabView.selectNextTabViewItem(nil)
         } else {
             front.inspector.tabView.selectPreviousTabViewItem(nil)
@@ -97,14 +99,15 @@ extension AppController {
     func performNow(_ command: TransportCommand, isRepeat: Bool) {
         let front = frontController
         let cues = front?.keyList.selectedIDs()
-        Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues) }
+        let goList = command == .go ? front.flatMap { $0.goTarget(from: $0.keyList) } : nil
+        Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues, goList: goList) }
     }
 
     /// Runs `command` on `target`, else the key window's workspace (Panic: every workspace). A held key is ignored
     /// after its first press: a repeating GO would fire cue after cue.
     func perform(
         _ command: TransportCommand, isRepeat: Bool = false, on target: WorkspaceWindowController? = nil,
-        cues: [ModelID]? = nil, list shown: CueListViewController? = nil
+        cues: [ModelID]? = nil, list shown: CueListViewController? = nil, goList: ModelID? = nil
     )
         async
     {
@@ -119,7 +122,7 @@ extension AppController {
         let cueList = shown ?? wc.keyList
         let selected = cues ?? cueList.selectedIDs()
         switch command {
-        case .go: _ = await go(store, list: cueList)
+        case .go: _ = await go(store, list: cueList, target: goList)
         case .pauseAll: await run(.pauseAll, on: store)
         case .resumeAll: await run(.resumeAll, on: store)
         // QLab's sidebar reset: no confirmation, as for the other workspace transport buttons.
@@ -285,17 +288,22 @@ extension AppController {
         if opening { await tool.chooseFolderAndSearch() }
     }
 
+    /// GO from the window `shown` is in: on the list GO is on (`WorkspaceWindowController.goTarget`), which the
+    /// GO area names when it is not the one shown. `target`: that list as it was when the key went down.
     @discardableResult
-    func go(_ store: WorkspaceStore, list shown: CueListViewController? = nil) async -> Result<OkBody, EngineError>? {
-        guard let cueList = shown ?? controllers[ObjectIdentifier(store)]?.keyList, let list = cueList.listID else {
-            return nil
-        }
+    func go(
+        _ store: WorkspaceStore, list shown: CueListViewController? = nil, target: ModelID? = nil
+    ) async -> Result<OkBody, EngineError>? {
+        guard let wc = controllers[ObjectIdentifier(store)] else { return nil }
+        let cueList = shown ?? wc.keyList
+        guard cueList.listID != nil else { return nil }
         // A cart has no playhead: its GO (the Preview button, Space) starts the selected tiles, and moves
         // nothing (QLab 5, manual p. 136).
         if cueList.showsCart {
             await runAll(cueList.selectedIDs().map { .start(cue: $0) }, on: store)
             return nil
         }
+        guard let list = target ?? wc.goTarget(from: cueList) else { return nil }
         return await run(.go(list: list), on: store)
     }
 }

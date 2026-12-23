@@ -1,0 +1,22 @@
+{
+  "about": "A cue list's Triggers tab in the light appearance at the least window with the sidebar open: the rows wrapped as a cue's, the tabs, the disarmed words beside them cut rather than widening the window; then Show Mode (the inspector is away).",
+  "show": "list-triggers.openlab",
+  "appearance": "light",
+  "window": {"width": 800, "height": 500},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"list": "Interval music"},
+    {"click": "inspector-tab-triggers"},
+    {"shot": "least-triggers"},
+    {"click": "inspector-tab-basics"},
+    {"click": "inspector-cue-list-armed"},
+    {"advance": 0.2},
+    {"click": "inspector-tab-triggers"},
+    {"shot": "least-disarmed"},
+    {"list": "Spots"},
+    {"shot": "least-cart-triggers"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"shot": "least-show-mode"}
+  ]
+}

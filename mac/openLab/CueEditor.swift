@@ -492,19 +492,26 @@ final class CueEditor {
 
     /// The notice for notes typed for `id` that `error` kept from being saved. Both notes fields use it.
     func reportNotesNotSaved(of id: ModelID, text: String, _ error: EngineError) {
+        if let list = store.model?.cueLists.first(where: { $0.id == id }) {
+            return notesNotSaved(
+                NotesNotice(
+                    message: Self.notSaved(String(format: loc("notes.listLabel"), list.name), error), text: text))
+        }
         guard let model = store.model, let cue = model.cue(id) else {
             return notesNotSaved(NotesNotice(message: loc("notes.notSaved.cueGone"), text: text))
         }
         let name = [cue.number, model.listName(cue)].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: " \u{00B7} ")
         let label = String(format: loc("notes.cueLabel"), name.isEmpty ? CueKindStyle.kindLabel(cue.kindType) : name)
-        let message: String
+        notesNotSaved(NotesNotice(message: Self.notSaved(label, error), text: text))
+    }
+
+    /// Why the notes of `label` (a cue or a list, named) were not saved.
+    private static func notSaved(_ label: String, _ error: EngineError) -> String {
         if case .engine = error {
-            message = String(format: loc("notes.notSaved.refused"), label, FailureText.editReason(error))
-        } else {
-            message = String(format: loc("notes.notSaved.notDelivered"), label)
+            return String(format: loc("notes.notSaved.refused"), label, FailureText.editReason(error))
         }
-        notesNotSaved(NotesNotice(message: message, text: text))
+        return String(format: loc("notes.notSaved.notDelivered"), label)
     }
 
     func undo() async {

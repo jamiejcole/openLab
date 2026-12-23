@@ -54,6 +54,24 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Per list, the runtime `seq` at which the head shown goes back to the engine's: the answer to
     /// the last move came before the `runtime` messages up to its `seq` (they travel separately).
     private var settleAt: [ModelID: UInt64] = [:]
+    /// The list the engine says GO acts on (`snapshot.active_list`, a `playhead` that is `active`): what a
+    /// MIDI or OSC GO fires.
+    private(set) var activeList: ModelID?
+    /// The list this app's GO fires: the engine's active list, or the list the operator has gone to here
+    /// since the engine last said (`goTo(list:)`; the engine hears of that with the next GO or playhead move
+    /// there). Never a cart. It moves with no list shown: the views say when it is not the one they show.
+    private(set) var goList: ModelID?
+    /// The transport messages sent, numbered, and those not answered yet.
+    private var transportsSent = 0
+    private var transportsOpen: Set<Int> = []
+    /// The highest runtime `seq` an answer has named.
+    private var answeredTransportSeq: UInt64 = 0
+    /// The last message sent before the operator chose the GO list, and the runtime `seq` its answers reach:
+    /// a move the engine reports up to there was asked for before the choice and does not undo it.
+    private var chosenAfter = 0
+    private var chosenAtSeq: UInt64 = 0
+    /// The last active list reported while those messages were unanswered.
+    private var heldActive: (list: ModelID, seq: UInt64)?
     @Published private(set) var previewing: Set<ModelID> = []
     /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
     /// every level at the patch's saved value). Runtime only: the patch in the model is unchanged.
@@ -311,14 +329,71 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return heads
     }
 
+    /// The operator went to `list` (chose it, or a cue in it, or its window): this app's GO fires it from
+    /// now on, until the engine reports a later move of GO to another. A cart has no playhead and takes none.
+    func goTo(list id: ModelID) {
+        guard let list = model?.cueLists.first(where: { $0.id == id }), !list.isCart else { return }
+        chosenAfter = transportsSent
+        chosenAtSeq = answeredTransportSeq
+        heldActive = nil
+        if setGoList(id) { changes.send(.runtime(cues: [], playheads: [])) }
+    }
+
+    private func setGoList(_ id: ModelID?) -> Bool {
+        guard goList != id else { return false }
+        goList = id
+        return true
+    }
+
+    /// A transport message is sent and not answered yet.
+    var isAwaitingTransport: Bool { !transportsOpen.isEmpty }
+
+    /// Messages sent before the operator's choice of the GO list are still unanswered.
+    private var choiceUnsettled: Bool { transportsOpen.contains { $0 <= chosenAfter } }
+
+    /// The engine made `list` the active one in the runtime message `seq`. Whether the GO list moved.
+    private func takeActive(_ list: ModelID, seq: UInt64) -> Bool {
+        activeList = list
+        if choiceUnsettled {
+            heldActive = (list, seq)
+            return false
+        }
+        return seq > chosenAtSeq && setGoList(list)
+    }
+
+    private func beginTransport() -> Int {
+        transportsSent += 1
+        transportsOpen.insert(transportsSent)
+        return transportsSent
+    }
+
+    private func endTransport(_ sent: Int, _ result: Result<OkBody, EngineError>) {
+        transportsOpen.remove(sent)
+        if case .success(let ok) = result, case .transport(let seq)? = ok.data {
+            answeredTransportSeq = max(answeredTransportSeq, seq)
+            if sent <= chosenAfter { chosenAtSeq = max(chosenAtSeq, seq) }
+        }
+        guard let held = heldActive, !choiceUnsettled else { return }
+        heldActive = nil
+        if held.seq > chosenAtSeq, setGoList(held.list) { changes.send(.runtime(cues: [], playheads: [])) }
+    }
+
     @discardableResult
     func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
-        await client.send { .transport(id: $0, action) }
+        let sent = beginTransport()
+        let result = await client.send { .transport(id: $0, action) }
+        endTransport(sent, result)
+        return result
     }
 
     /// Several actions sent together (Start Selected and the like); one result each, in order.
     func transport(_ actions: [TransportAction]) async -> [Result<OkBody, EngineError>] {
-        await client.sendAll(actions.map { action in { .transport(id: $0, action) } })
+        let sent = actions.map { _ in beginTransport() }
+        let results = await client.sendAll(actions.map { action in { .transport(id: $0, action) } })
+        for (n, id) in sent.enumerated() {
+            endTransport(id, results.indices.contains(n) ? results[n] : .failure(.notConnected))
+        }
+        return results
     }
 
     func go(list: ModelID) async -> Result<OkBody, EngineError> { await transport(.go(list: list)) }
@@ -729,6 +804,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         movesInFlight = [:]
         answeredSeq = [:]
         settleAt = [:]
+        // A snapshot that says what the engine last said (a resync) leaves the operator on the list they chose.
+        let active = s.activeList ?? s.workspace.mainList
+        if active != activeList || goList.map(s.workspace.isList) != true { goList = active }
+        activeList = active
+        answeredTransportSeq = 0
+        chosenAtSeq = 0
+        heldActive = nil
         previewing = Set(s.previewing)
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
@@ -822,6 +904,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .unknown: return .gap
             }
         }
+        // The active list is gone: GO is on the main list then, as the engine has it, and says nothing.
+        if let gone = activeList, !m.isList(gone) { activeList = m.mainList }
+        if let gone = goList, !m.isList(gone) { goList = activeList }
         model = m
         revision = rev
         changes.send(.model(upserts: upserts, deletes: deletes))
@@ -889,6 +974,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var progressEnded = Set<ModelID>()
         var waitsEnded = Set<ModelID>()
         var noticed = false
+        var goMoved = false
         for change in changes {
             switch change {
             case .cueState(let cue, let state, let reason, _):
@@ -915,8 +1001,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .groupWarning(let group, let on):
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
-            case .playhead(let list, let cue):
+            case .playhead(let list, let cue, let active):
                 engineHeads[list] = cue
+                if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown
                 // ahead stays (an earlier move's echo must not pull it back); the settle reconciles.
                 if movesInFlight[list] == nil, settleAt[list] == nil {
@@ -995,7 +1082,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             }
             if runtimeWarnings.count != before { noticed = true }
         }
-        if !cues.isEmpty || !heads.isEmpty { self.changes.send(.runtime(cues: cues, playheads: heads)) }
+        if !cues.isEmpty || !heads.isEmpty || goMoved {
+            self.changes.send(.runtime(cues: cues, playheads: heads))
+        }
         if !progressEnded.isEmpty { self.changes.send(.progress(progressEnded)) }
         if !waitsEnded.isEmpty { self.changes.send(.waits(waitsEnded)) }
         if noticed { self.changes.send(.notices) }

@@ -32,7 +32,7 @@ extension InspectorViewController {
     }
 
     /// Several cues are selected.
-    var isBatch: Bool { selection.count > 1 }
+    var isBatch: Bool { shownIDs.count > 1 }
 
     /// The selected cues still in the show, each with its unanswered edits (several selected only).
     var batchCues: [Cue] {
