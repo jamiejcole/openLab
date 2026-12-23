@@ -25,7 +25,10 @@ use super::{SampleTime, Shared, VoiceId};
 /// The processor time one mixer's effects may take together, in millionths of one core: 30 %. A
 /// block then still has room for the voices themselves and for a burst of new effects while the
 /// tails they push out fade (`tests/cpu_budget.rs` measures both). At 48 kHz it is, on stereo
-/// voices, about 45 reverbs, or 20 chains of an equaliser, a compressor and a reverb.
+/// voices, 48 reverbs, or 21 chains of an equaliser, a compressor and a reverb. A mixer whose device
+/// asks for blocks of less than 48 frames has less ([`MixerController::effects_budget`]).
+///
+/// [`MixerController::effects_budget`]: crate::MixerController::effects_budget
 pub const EFFECTS_BUDGET: u64 = 300_000;
 
 /// Slots of the voice pool kept free of tails, so that a new voice seldom has to cut one short:
@@ -48,19 +51,15 @@ fn frame_cost(kind: EffectKind, channels: u64) -> u64 {
     }
 }
 
-/// Nanoseconds per call of the audio callback on top, whatever its length: a voice's effects have left
-/// the processor's caches since the last one, a reverb's many lines most of all. Next to nothing
-/// in blocks of 512 frames, half the price of a reverb in blocks of 16.
-fn call_cost(kind: EffectKind, channels: u64) -> u64 {
-    match kind {
-        EffectKind::Eq | EffectKind::Compressor => 100,
-        EffectKind::Delay => 400,
-        EffectKind::Reverb => 2_000 * channels.div_ceil(2),
-    }
-}
+/// The shortest blocks that have the whole budget, in frames. In shorter ones the voices that
+/// start together, their effects out of the processor's caches, take too much of their first block:
+/// blocks of 32 frames have two thirds of it, blocks of 16 one third.
+const WHOLE_BUDGET_BLOCK: u64 = 48;
 
-/// The same for the voice around its effects.
-const VOICE_CALL_COST: u64 = 500;
+/// [`EFFECTS_BUDGET`] at a block size.
+fn budget(block: u64) -> u64 {
+    EFFECTS_BUDGET * block.min(WHOLE_BUDGET_BLOCK) / WHOLE_BUDGET_BLOCK
+}
 
 /// Frames of a callback before there was one.
 const USUAL_BLOCK: u64 = 512;
@@ -70,9 +69,7 @@ const USUAL_BLOCK: u64 = 512;
 pub struct VoiceEffects {
     chain: Chain,
     rate: u32,
-    /// Nanoseconds of one core per frame, and per callback.
-    per_frame: u64,
-    per_call: u64,
+    cost: u64,
 }
 
 impl VoiceEffects {
@@ -80,29 +77,27 @@ impl VoiceEffects {
     pub fn new(rate: u32, channels: u16, effects: &[EffectSpec]) -> Result<Self, BuildError> {
         let chain = Chain::new(rate, usize::from(channels), effects)?;
         // Bypassed effects count: they can be switched on at any time.
-        let sum = |cost: fn(EffectKind, u64) -> u64| {
-            let each = effects.iter().map(|e| cost(e.kind, u64::from(channels)));
-            each.sum::<u64>()
-        };
+        let each = effects
+            .iter()
+            .map(|e| frame_cost(e.kind, u64::from(channels)));
+        let per_frame: u64 = each.sum();
         Ok(VoiceEffects {
             chain,
             rate,
-            per_frame: sum(frame_cost),
-            per_call: VOICE_CALL_COST + sum(call_cost),
+            cost: (per_frame * u64::from(rate)).div_ceil(1000),
         })
     }
 
-    /// What it takes of [`EFFECTS_BUDGET`] in callbacks of `block` frames.
-    fn cost(&self, block: u64) -> u64 {
-        let per_block = self.per_frame * block + self.per_call;
-        (per_block * u64::from(self.rate)).div_ceil(1000 * block.max(1))
+    /// What it takes of [`EFFECTS_BUDGET`].
+    pub fn cost(&self) -> u64 {
+        self.cost
     }
 }
 
 /// Why a mixer does not take a chain. The voice can play without it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectsRefused {
-    /// It would go over [`EFFECTS_BUDGET`]: it costs `cost`, and `free` is left (tails that would
+    /// It would go over the budget ([`EFFECTS_BUDGET`], less in short blocks): it costs `cost`, and `free` is left (tails that would
     /// make way for it counted as free).
     Budget { cost: u64, free: u64 },
     /// Built for another sample rate than the mixer's.
@@ -140,8 +135,7 @@ impl AdmittedEffects {
             return Err(EffectsRefused::SampleRate);
         }
         let load = &shared.effects;
-        let cost = effects.cost(load.block());
-        let chain = effects.chain;
+        let VoiceEffects { chain, cost, .. } = effects;
         // Only the control thread adds to `held`. A tail counted here and over by the time the
         // chain arrives leaves more room, not less.
         let making_way = load
@@ -149,7 +143,7 @@ impl AdmittedEffects {
             .load(Ordering::Acquire)
             .saturating_add(replaces);
         let playing = load.held().saturating_sub(making_way);
-        let free = EFFECTS_BUDGET.saturating_sub(playing);
+        let free = load.budget().saturating_sub(playing);
         if cost > free {
             return Err(EffectsRefused::Budget { cost, free });
         }
@@ -162,7 +156,7 @@ impl AdmittedEffects {
         }))
     }
 
-    /// What it takes of [`EFFECTS_BUDGET`], at the block size the mixer ran at when it was admitted.
+    /// What it takes of [`EFFECTS_BUDGET`].
     pub fn cost(&self) -> u64 {
         self.cost
     }
@@ -298,12 +292,19 @@ impl EffectLoad {
 
     /// The stream's block size: the longer of the last two callbacks, as a host's buffer may be
     /// rendered in a long and a short part.
+    ///
+    /// Always the present one, so a device opened again with another block size changes the budget.
     fn block(&self) -> u64 {
         let calls = self.calls.load(Ordering::Relaxed);
         match (calls >> 32).max(calls & u64::from(u32::MAX)) {
             0 => USUAL_BLOCK,
             frames => frames,
         }
+    }
+
+    /// What the effects may cost at the stream's present block size.
+    pub(crate) fn budget(&self) -> u64 {
+        budget(self.block())
     }
 
     pub(super) fn ring(&self, slot: usize, voice: VoiceId, cost: u64) {

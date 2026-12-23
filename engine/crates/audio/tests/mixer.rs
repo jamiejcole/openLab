@@ -2411,12 +2411,22 @@ fn effects_past_the_budget_are_refused_and_tails_make_way() {
     assert!(admit(&mut ctl, 1, &hall).is_err());
     drop(all);
 
-    // In short blocks each costs more; a short rest of a longer one is no short block.
-    r.render(1024 + 6, &[1024, 6]);
-    let usual = admit(&mut ctl, 1, &hall).unwrap().cost();
-    r.render(64, &[16]);
-    let short = admit(&mut ctl, 1, &hall).unwrap().cost();
-    assert!(usual <= cost && short > cost * 3 / 2, "{usual} {short}");
+    // Short blocks have less of it, as soon as the device asks for them and as long as it does; the
+    // short rest of a longer one is no short block.
+    for (blocks, thirds) in [
+        (&[1024, 6][..], 3),
+        (&[64], 3),
+        (&[32], 2),
+        (&[16], 1),
+        (&[256], 3),
+    ] {
+        r.render(1030, blocks);
+        let budget = EFFECTS_BUDGET * thirds / 3;
+        assert_eq!(ctl.effects_budget(), budget, "{blocks:?}");
+        let all: Vec<_> = std::iter::from_fn(|| admit(&mut ctl, 1, &hall).ok()).collect();
+        assert_eq!(all.len() as u64, budget / cost, "{blocks:?}");
+        drop(all);
+    }
 }
 
 /// Effects made for other channels or another mixer never reach the sound.

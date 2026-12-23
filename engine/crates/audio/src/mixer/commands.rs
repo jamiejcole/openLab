@@ -14,9 +14,9 @@ use crate::plan::{MAX_SLICES, Plays};
 
 use super::inserts::free_slots;
 use super::{
-    AdmittedEffects, Command, CommandKind, EFFECTS_BUDGET, EffectCommand, EffectEvent, Event,
-    FinishReason, GainTarget, Mixer, PENDING_CAPACITY, PatchRamp, RejectReason, Returned,
-    SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
+    AdmittedEffects, Command, CommandKind, EffectCommand, EffectEvent, Event, FinishReason,
+    GainTarget, Mixer, PENDING_CAPACITY, PatchRamp, RejectReason, Returned, SampleTime, ShapedRamp,
+    Shared, Voice, VoiceId, VoiceStart,
 };
 
 /// Audio-thread side of the queues back to the controller.
@@ -239,12 +239,11 @@ impl Mixer {
                 }
             }
             EffectCommand::Replace { voice, effects } => {
-                let cost = effects.as_ref().map_or(0, |fx| fx.cost());
                 let Mixer { voices, outbox, .. } = self;
                 match voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
                     Some(v) if v.ringing.is_none() || effects.is_none() => {
                         v.take_effects(effects, t, dezip, outbox);
-                        self.make_room(cost, t);
+                        self.crowded = true;
                     }
                     _ => {
                         if let Some(fx) = effects {
@@ -269,55 +268,35 @@ impl Mixer {
         }
     }
 
-    /// Effects of `cost` came in on sample `t`: while those in the mixer together cost more than the
-    /// budget, the oldest tails make way, over the de-zipper. The control thread admitted no more
-    /// than fits without the tails.
-    fn make_room(&mut self, cost: u64, t: SampleTime) {
-        if cost == 0 {
-            return;
-        }
+    /// After the commands of sample `t` that brought voices or effects, once for all of them: the
+    /// oldest tails fade out over the de-zipper until the effects cost no more than the budget
+    /// (the control thread admitted no more than fits without the tails), and until a few slots
+    /// are free for the next starts.
+    pub(super) fn make_way(&mut self, t: SampleTime) {
         let by = t.saturating_add(self.dezip);
-        let mut total: u64 = self
-            .voices
-            .iter()
-            .filter(|v| v.is_active() && !v.gone_by(by))
-            .map(|v| v.fx.cost())
-            .sum();
-        while total > EFFECTS_BUDGET {
-            let Some(freed) = self.end_oldest_tail(t) else {
+        let (mut total, mut free, mut tails) = (0u64, 0, false);
+        for v in &self.voices {
+            let tail = v.ringing.is_some();
+            if !v.is_active() || (tail && v.gone_by(by)) {
+                free += 1;
+            } else {
+                tails |= tail;
+                if !v.gone_by(by) {
+                    total = total.saturating_add(v.fx.cost());
+                }
+            }
+        }
+        let budget = self.outbox.shared.effects.budget();
+        let fade = Fade::new(self.dezip, Curve::Linear);
+        while tails && (total > budget || free < free_slots(self.voices.len())) {
+            let lasting = |v: &&mut Voice| v.ringing.is_some() && !v.gone_by(by);
+            let oldest = self.voices.iter_mut().filter(lasting);
+            let Some(v) = oldest.min_by_key(|v| v.ringing) else {
                 return;
             };
-            total = total.saturating_sub(freed);
-        }
-    }
-
-    /// Fades out the voice that has only been ringing for the longest, over the de-zipper from `t`
-    /// (none that is over by then anyway). Returns what its effects cost.
-    fn end_oldest_tail(&mut self, t: SampleTime) -> Option<u64> {
-        let fade = Fade::new(self.dezip, Curve::Linear);
-        let by = t.saturating_add(self.dezip);
-        let v = self
-            .voices
-            .iter_mut()
-            .filter(|v| v.ringing.is_some() && !v.gone_by(by))
-            .min_by_key(|v| v.ringing)?;
-        v.hush(t, fade);
-        Some(v.fx.cost())
-    }
-
-    /// With few free slots left after a start, the oldest tails fade out to free some, so that the
-    /// next starts find room.
-    fn keep_slots_free(&mut self, t: SampleTime) {
-        let by = t.saturating_add(self.dezip);
-        let free = self
-            .voices
-            .iter()
-            .filter(|v| !v.is_active() || (v.ringing.is_some() && v.gone_by(by)))
-            .count();
-        for _ in free..free_slots(self.voices.len()) {
-            if self.end_oldest_tail(t).is_none() {
-                return;
-            }
+            v.hush(t, fade);
+            total = total.saturating_sub(v.fx.cost());
+            free += 1;
         }
     }
 
@@ -605,26 +584,28 @@ impl Mixer {
             None
         };
         let Mixer { voices, outbox, .. } = self;
-        if reject.is_none() && voices.iter().all(Voice::is_active) {
+        let mut slot = voices.iter().position(|v| !v.is_active());
+        if reject.is_none() && slot.is_none() {
             // Only a burst of starts finds none of the slots kept free: a tail is cut short, the
             // one nearest its end or else the oldest.
-            let tails = voices.iter_mut().filter(|v| v.ringing.is_some());
-            if let Some(v) = tails.min_by_key(|v| (v.stop_end.unwrap_or(u64::MAX), v.ringing)) {
+            let tails = voices.iter().enumerate();
+            slot = tails
+                .filter(|(_, v)| v.ringing.is_some())
+                .min_by_key(|(_, v)| (v.stop_end.unwrap_or(u64::MAX), v.ringing))
+                .map(|(k, _)| k);
+            if let Some(v) = slot.and_then(|k| voices.get_mut(k)) {
                 v.finish(t, FinishReason::Stopped, outbox);
             }
         }
-        let free = voices.iter_mut().find(|v| !v.is_active());
-        match (reject, free) {
+        match (reject, slot.and_then(|k| voices.get_mut(k))) {
             (None, Some(v)) => {
                 let mut s = s;
                 let effects = s.effects.take();
                 v.begin(s, t, &outbox.shared.meters);
                 if effects.is_some() {
                     v.take_effects(effects, t, self.dezip, outbox);
-                    let cost = v.fx.cost();
-                    self.make_room(cost, t);
                 }
-                self.keep_slots_free(t);
+                self.crowded = true;
             }
             (reason, _) => {
                 let voice = s.voice;

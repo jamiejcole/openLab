@@ -722,6 +722,8 @@ pub struct Mixer {
     /// Earliest `(at, seq)` on top. Never grows past [`PENDING_CAPACITY`].
     pending: BinaryHeap<Pending>,
     pending_full: bool,
+    /// Voices or effects came in on this sample: tails may have to make way.
+    crowded: bool,
     outbox: Outbox,
     voices: Vec<Voice>,
     patches: Vec<Patch>,
@@ -828,6 +830,7 @@ impl Mixer {
             commands: cmd_rx,
             pending: BinaryHeap::with_capacity(PENDING_CAPACITY),
             pending_full: false,
+            crowded: false,
             outbox: Outbox {
                 events: ev_tx,
                 effect_events: fx_tx,
@@ -988,6 +991,9 @@ impl Mixer {
                     }
                     self.stage.now = Stage::Idle;
                 }
+            }
+            if std::mem::take(&mut self.crowded) {
+                self.make_way(t);
             }
             let end = match self.pending.peek() {
                 Some(p) if p.at < self.now + n as u64 => (p.at - self.now) as usize,

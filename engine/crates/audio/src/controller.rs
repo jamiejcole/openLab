@@ -111,7 +111,7 @@ impl MixerController {
         self.pump();
     }
 
-    /// Lets a voice play through `effects`, if the budget ([`EFFECTS_BUDGET`]) has room: ask for
+    /// Lets a voice play through `effects`, if the budget ([`Self::effects_budget`]) has room: ask for
     /// it when the voice is to start or its effects change, not when a cue is only loaded, for what
     /// this returns holds its share until it is dropped, played or not. Refused: play the voice
     /// without, and say so. Voices that only ring do not count, they make way.
@@ -119,8 +119,6 @@ impl MixerController {
     /// The result goes into [`crate::VoiceStart::effects`] or [`EffectCommand::Replace`], for a
     /// voice of this mixer. `replaces` is the cost of the chain it takes the place of (0 for none),
     /// which does not count either.
-    ///
-    /// [`EFFECTS_BUDGET`]: crate::EFFECTS_BUDGET
     pub fn admit_effects(
         &mut self,
         effects: VoiceEffects,
@@ -130,10 +128,15 @@ impl MixerController {
         AdmittedEffects::admit(effects, replaces, self.sample_rate, &self.shared)
     }
 
-    /// What every chain admitted and not yet freed takes of [`EFFECTS_BUDGET`] together, tails
-    /// included.
+    /// What the effects of this mixer may cost together at its device's present block size:
+    /// [`EFFECTS_BUDGET`] from 48 frames up, in proportion less below.
     ///
     /// [`EFFECTS_BUDGET`]: crate::EFFECTS_BUDGET
+    pub fn effects_budget(&self) -> u64 {
+        self.shared.effects.budget()
+    }
+
+    /// What every chain admitted and not yet freed takes of the budget together, tails included.
     pub fn effects_cost(&self) -> u64 {
         self.shared.effects.held()
     }
