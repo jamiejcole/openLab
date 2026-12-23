@@ -50,6 +50,8 @@ enum CueProperty: Hashable, Sendable {
     case args([JSONValue])
     /// Video cues only: the stage the picture is drawn on; nil is "none" (the cue is broken).
     case stage(ModelID?)
+    /// Video and Text cues only: core's `BlendMode` (`normal`, `multiply`, ...).
+    case blendMode(String)
     /// Group cues only: core's `GroupMode` (`type`: timeline, start_first_and_enter,
     /// start_first_and_go_to_next, playlist, start_random; `loop`/`shuffle` for a playlist only).
     case groupMode(type: String, loop: Bool, shuffle: Bool)
@@ -99,6 +101,7 @@ enum CueProperty: Hashable, Sendable {
         case .address(let v): return p("address", .string(v))
         case .args(let v): return p("args", .array(v))
         case .stage(let v): return p("stage", v.map { .string($0.raw) } ?? .null)
+        case .blendMode(let v): return p("blend_mode", .string(v))
         case .groupMode(let type, let loop, let shuffle):
             var mode: [String: JSONValue] = ["type": .string(type)]
             if type == "playlist" {

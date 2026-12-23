@@ -158,7 +158,7 @@ struct CueStateEntry: Sendable, Decodable {
     let tailing: Bool?
 }
 
-/// The audio effects this engine has (AUD-16; core's `EffectCatalogue`), sent in `welcome`: the only
+/// The effects this engine has, of sound (AUD-16) and of pictures (VID-10) (core's `EffectCatalogue`), sent in `welcome`: the only
 /// source of their parameters, ranges, units and defaults. Keys, never words to show.
 struct EffectCatalogue: Hashable, Sendable, Decodable {
     let maxPerCue: Int
@@ -171,10 +171,10 @@ struct EffectCatalogue: Hashable, Sendable, Decodable {
     }
 }
 
-/// One kind of effect (`eq`, `compressor`, `delay`, `reverb`) with its parameters, in order.
+/// One kind of effect (`eq`, `reverb`, `colour`, `key`, ...) with its parameters, in order.
 struct EffectSpec: Hashable, Sendable, Decodable {
     let kind: String
-    /// What it works on: `sound`.
+    /// What it works on: `sound` or `picture`.
     let medium: String
     let params: [EffectParam]
 }
@@ -193,6 +193,8 @@ struct EffectParam: Hashable, Sendable, Decodable {
     }
 
     let key: String
+    /// Numbers that share one are one control (`colour`: red, green, blue, drawn as a swatch).
+    let group: String?
     let range: Range
 
     init(from decoder: Decoder) throws {
@@ -200,6 +202,7 @@ struct EffectParam: Hashable, Sendable, Decodable {
         func number(_ name: Key) throws -> Double { try c.decode(Double.self, forKey: name) }
         func unit() throws -> String { try c.decode(String.self, forKey: "unit") }
         key = try c.decode(String.self, forKey: "key")
+        group = try c.decodeIfPresent(String.self, forKey: "group")
         switch try c.decode(String.self, forKey: "type") {
         case "switch":
             range = .toggle(initial: try c.decode(Bool.self, forKey: "default"))
