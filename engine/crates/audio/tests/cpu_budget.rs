@@ -36,9 +36,9 @@ use common::media::*;
 use common::*;
 use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
-    CommandKind, Curve, DiskStreamer, EFFECTS_BUDGET, EffectCommand, EffectParam, Event, Fade,
-    GainTarget, Media, MixerConfig, MixerController, Plays, StreamHandle, StreamRequest,
-    StreamerConfig, VoiceId, plan, preload, probe_media,
+    CommandKind, Curve, DiskStreamer, EffectCommand, EffectParam, Event, Fade, GainTarget, Media,
+    MixerConfig, MixerController, Plays, StreamHandle, StreamRequest, StreamerConfig, VoiceId,
+    plan, preload, probe_media,
 };
 use rtrb::Producer;
 
@@ -518,9 +518,14 @@ struct EffectsLoad {
     /// The same while new voices start over their tails: the de-zipper's length.
     burst: f64,
     worst_burst: f64,
+    /// The first of those blocks: every new voice starts in it.
+    starts: f64,
     /// The middle block of those that commands cut into parts of two frames.
     cut: f64,
 }
+
+/// A device's voice pool.
+const POOL: usize = 128;
 
 /// Voices of `channels` channels playing through `kinds` until the effects budget is full, every
 /// value moving all the time; then they all end, and while they ring as many new ones start, so for
@@ -529,8 +534,8 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
     let (mut ctl, mut r) = setup(MixerConfig {
         sample_rate: RATE,
         max_block_frames: DENSE_BLOCK,
-        // Room for the cheapest effect twice over: the budget is the limit here, not the pool.
-        max_voices: 512,
+        // As a device's mixer has: with the cheapest effects the new voices cut tails short.
+        max_voices: POOL,
         max_voice_channels: 24,
         ..config(2)
     });
@@ -550,7 +555,10 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
     for round in 0..2u64 {
         let first = round * 1000;
         let mut id = first;
-        while let Ok(fx) = admit(&mut ctl, channels, &specs) {
+        while let Some(fx) = Some(())
+            .filter(|()| id - first < POOL as u64)
+            .and_then(|()| admit(&mut ctl, channels, &specs).ok())
+        {
             let mut v = voice(&ctl, id, source(&noise), channels);
             v.effects = Some(fx);
             send_start(&mut ctl, start + round * len, v);
@@ -628,6 +636,7 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
         let worst = shares.last().copied().unwrap_or(0.0);
         (shares.get(shares.len() / 2).copied().unwrap_or(0.0), worst)
     };
+    let starts = burst.first().copied().unwrap_or(0.0);
     let ((playing, worst), (burst, worst_burst)) =
         (middle_and_worst(playing), middle_and_worst(burst));
     Ok(EffectsLoad {
@@ -636,6 +645,7 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
         worst,
         burst,
         worst_burst,
+        starts,
         cut: middle_and_worst(cut).0,
     })
 }
@@ -658,29 +668,32 @@ fn noise_like(samples: usize) -> Vec<f32> {
 const WHOLE_BLOCK: usize = 512;
 
 /// A full effects budget against the block's time, new voices over their tails included, best of
-/// [`GATE_RUNS`]: the worst block at [`WHOLE_BLOCK`], the middle one at shorter blocks.
+/// [`GATE_RUNS`] and in short blocks of [`SHORT_BLOCK_RUNS`]: the worst block at [`WHOLE_BLOCK`]; at
+/// shorter ones the middle block and the one all the voices start in.
 fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16, block: usize) -> f64 {
+    let whole = block >= WHOLE_BLOCK;
+    let runs = if whole { GATE_RUNS } else { SHORT_BLOCK_RUNS };
     let mut best = f64::MAX;
-    for attempt in 1..=GATE_RUNS {
+    for attempt in 1..=runs {
         let l =
             effects_load(kinds, channels, block).expect("the effects workload must run cleanly");
         println!(
-            "effects {name} x{channels}ch block={block} #{attempt}: {} voices fill the budget ({:.0} %): blocks take {:.0} %, worst {:.0} %; over tails {:.0} %, worst {:.0} %; cut up {:.0} %",
+            "effects {name} x{channels}ch block={block} #{attempt}: {} voices fill the budget: blocks take {:.0} %, worst {:.0} %; over tails {:.0} %, worst {:.0} %, starting {:.0} %; cut up {:.0} %",
             l.voices,
-            EFFECTS_BUDGET as f64 / 10_000.0,
             l.playing * 100.0,
             l.worst * 100.0,
             l.burst * 100.0,
             l.worst_burst * 100.0,
+            l.starts * 100.0,
             l.cut * 100.0
         );
-        best = best.min(if block >= WHOLE_BLOCK {
+        best = best.min(if whole {
             // With many voices such parts mostly wait for memory, each voice's in turn, for every
-            // part again: reported only. 46 reverbs take about all of the block.
+            // part again: reported only. 48 reverbs take about all of the block.
             let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
             l.worst.max(l.worst_burst).max(cut)
         } else {
-            l.playing.max(l.burst)
+            l.playing.max(l.burst).max(l.starts)
         });
         if best <= 1.0 {
             break;
@@ -688,6 +701,9 @@ fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16, block: usize) -
     }
     best
 }
+
+/// Independent runs at blocks a single preemption makes late.
+const SHORT_BLOCK_RUNS: usize = 5;
 
 /// Mean cost of the `Instant::now` + `elapsed` pair `OutputHost::render` adds per callback.
 fn instant_pair_ns() -> f64 {
@@ -760,7 +776,7 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
     // The effects budget, full, in the kinds of chain it is made of and in the widest voice.
     let strip = [EffectKind::Eq, EffectKind::Compressor, EffectKind::Reverb];
     let mut effects: f64 = 0.0;
-    for block in [WHOLE_BLOCK, 16] {
+    for block in [WHOLE_BLOCK, 64, 32, 16] {
         for (name, kinds, channels) in [
             ("eq", &strip[..1], 2),
             ("compressor", &strip[1..2], 1),
