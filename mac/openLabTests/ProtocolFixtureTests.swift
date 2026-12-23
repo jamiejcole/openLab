@@ -468,6 +468,7 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(effects.maxPerCue, 8)
         XCTAssertEqual(effects.maxPerOutput, 4)
         XCTAssertEqual(effects.kinds.map(\.kind), ["eq", "compressor", "delay", "reverb"])
+        XCTAssertEqual(Set(effects.kinds.map(\.medium)), ["sound"])
         let eq = try XCTUnwrap(effects.kinds.first).params
         func range(_ key: String) -> EffectParam.Range? { eq.first { $0.key == key }?.range }
         XCTAssertEqual(range("high_pass.on"), .toggle(initial: false))

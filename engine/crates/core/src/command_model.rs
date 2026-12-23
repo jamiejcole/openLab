@@ -2652,9 +2652,14 @@ impl Command {
             h.finish()
         };
         Some(match self {
-            Self::SetCueProperty { id, property } => {
-                (0, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
-            }
+            Self::SetCueProperty { id, property } => (
+                0,
+                id.0,
+                hash(&|h| {
+                    std::mem::discriminant(property).hash(h);
+                    property.effect_list().hash(h);
+                }),
+            ),
             Self::SetWorkspaceSetting { setting } => (
                 1,
                 uuid::Uuid::nil(),

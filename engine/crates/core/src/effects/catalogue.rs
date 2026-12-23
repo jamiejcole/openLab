@@ -21,6 +21,20 @@ pub enum EffectKind {
     Reverb,
 }
 
+/// What an effect works on, and so which of a cue's lists of effects it belongs in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Medium {
+    #[default]
+    Sound,
+}
+
+impl Medium {
+    pub(crate) fn is_sound(&self) -> bool {
+        *self == Self::Sound
+    }
+}
+
 /// What a number is counted in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +94,7 @@ pub struct ParamSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectSpec {
     pub kind: EffectKind,
+    pub medium: Medium,
     pub params: Cow<'static, [ParamSpec]>,
 }
 
@@ -101,6 +116,7 @@ impl EffectCatalogue {
                 .into_iter()
                 .map(|kind| EffectSpec {
                     kind,
+                    medium: kind.medium(),
                     params: Cow::Borrowed(kind.params()),
                 })
                 .collect(),
@@ -130,6 +146,12 @@ impl EffectKind {
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    pub fn medium(self) -> Medium {
+        match self {
+            Self::Eq | Self::Compressor | Self::Delay | Self::Reverb => Medium::Sound,
+        }
     }
 
     /// Its parameters, in the order they are stored and shown.

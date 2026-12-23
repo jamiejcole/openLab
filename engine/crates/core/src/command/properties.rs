@@ -7,7 +7,7 @@ use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, PatchFadeLevels, SecondTrigger,
     TargetType, Triggers,
 };
-use crate::effects::{EffectIssue, Effects};
+use crate::effects::{EffectIssue, Effects, Medium};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
 use crate::playback_rate::{FadeRate, hold_rate};
@@ -96,8 +96,9 @@ impl CueProperty {
                 }
                 _ => return None,
             },
-            Self::Effects { .. } | Self::EditEffects { .. } => Self::Effects {
-                value: cue.kind.effects()?.clone(),
+            Self::Effects { list, .. } | Self::EditEffects { list, .. } => Self::Effects {
+                list: *list,
+                value: effects_in(&cue.kind, *list)?.clone(),
             },
             Self::Destination { .. } => match &cue.kind {
                 CueKind::Network { destination, .. } => Self::Destination {
@@ -145,6 +146,15 @@ impl CueProperty {
     /// Whether `other` sets the same field (`History` coalescing).
     pub(crate) fn same_slot(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
+            && self.effect_list() == other.effect_list()
+    }
+
+    /// Which list of effects it sets, if it sets one: a different list is a different value.
+    pub(crate) fn effect_list(&self) -> Option<Medium> {
+        match self {
+            Self::Effects { list, .. } | Self::EditEffects { list, .. } => Some(*list),
+            _ => None,
+        }
     }
 
     /// Sets the property. Returns `false`, changing nothing, if `cue` cannot have it.
@@ -191,7 +201,10 @@ impl CueProperty {
                 CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage = *value,
                 _ => return false,
             },
-            Self::Effects { value } => match cue.kind.effects_mut() {
+            Self::Effects {
+                list: Medium::Sound,
+                value,
+            } => match cue.kind.effects_mut() {
                 Some(effects) => effects.clone_from(value),
                 None => return false,
             },
@@ -263,6 +276,13 @@ fn sized(cue: &[Cue; 1], field: &str) -> usize {
             .max()
             .unwrap_or(0),
         _ => 0,
+    }
+}
+
+/// The list of effects of `kind` that `list` names, if the kind has one.
+fn effects_in(kind: &CueKind, list: Medium) -> Option<&Effects> {
+    match list {
+        Medium::Sound => kind.effects(),
     }
 }
 
@@ -453,9 +473,10 @@ pub(super) fn set_property(
                 value: merge_kind_fields(id, &cue.kind, &value)?,
             }
         }
-        CueProperty::EditEffects { edit } => CueProperty::Effects {
+        CueProperty::EditEffects { list, edit } => CueProperty::Effects {
+            list,
             value: edited_effects(
-                (cue.kind.effects()).ok_or(CommandError::PropertyNotApplicable(id))?,
+                effects_in(&cue.kind, list).ok_or(CommandError::PropertyNotApplicable(id))?,
                 &edit,
             )?,
         },

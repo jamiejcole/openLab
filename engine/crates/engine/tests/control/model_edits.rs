@@ -18,7 +18,7 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, ServerMessage, TransportAction, WireProblem,
 };
 use openlab_core::{
-    Command, CueKind, CueProperty, Effect, EffectEdit, EffectKind, NetworkPatch,
+    Command, CueKind, CueProperty, Effect, EffectEdit, EffectKind, Medium, NetworkPatch,
     NetworkPatchProperty, NetworkProtocol, OutputPatch, ParamValue, PatchId, PatchMapping,
     PatchOutput, PatchPlace, PatchProperty, SILENCE_DB, TransportKey, Workspace, WorkspaceSetting,
 };
@@ -1177,7 +1177,10 @@ fn effects_edited_while_a_cue_plays_reach_clients_and_leave_its_sound_alone() {
     let effect = openlab_core::EffectId(uuid::Uuid::from_u128(1));
     let on_cue = |edit| Command::SetCueProperty {
         id: id(1),
-        property: CueProperty::EditEffects { edit },
+        property: CueProperty::EditEffects {
+            list: Medium::Sound,
+            edit,
+        },
     };
     let add = EffectEdit::Add {
         index: 0,

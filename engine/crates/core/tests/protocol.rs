@@ -1295,6 +1295,7 @@ fn fixtures() -> Vec<(String, Sample)> {
     let effect_properties = std::iter::once((
         "effects".to_owned(),
         CueProperty::Effects {
+            list: Medium::Sound,
             value: sample_effects(),
         },
     ))
@@ -1322,7 +1323,10 @@ fn fixtures() -> Vec<(String, Sample)> {
         .map(|edit| {
             (
                 format!("edit_effects_{}", tag(&edit)),
-                CueProperty::EditEffects { edit },
+                CueProperty::EditEffects {
+                    list: Medium::Sound,
+                    edit,
+                },
             )
         }),
     );

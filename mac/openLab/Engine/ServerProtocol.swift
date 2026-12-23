@@ -174,6 +174,8 @@ struct EffectCatalogue: Hashable, Sendable, Decodable {
 /// One kind of effect (`eq`, `compressor`, `delay`, `reverb`) with its parameters, in order.
 struct EffectSpec: Hashable, Sendable, Decodable {
     let kind: String
+    /// What it works on: `sound`.
+    let medium: String
     let params: [EffectParam]
 }
 

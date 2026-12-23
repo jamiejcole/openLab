@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 pub use catalogue::{
-    EffectCatalogue, EffectKind, EffectSpec, ParamRange, ParamSpec, ParamValue, Unit,
+    EffectCatalogue, EffectKind, EffectSpec, Medium, ParamRange, ParamSpec, ParamValue, Unit,
 };
 
 use crate::model::EffectId;

@@ -282,6 +282,7 @@ fn make_cue(ws: &Workspace, g: &mut Gen, p: &Pick) -> Cue {
 fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
     match variant % 21 {
         20 => CueProperty::EditEffects {
+            list: Medium::Sound,
             edit: effect_edit(p),
         },
         0 => CueProperty::Name {

@@ -36,7 +36,7 @@ use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, DuckOthers, FadeAndStopOthers, GroupMode, MediaRef,
     OscArg, SecondTrigger, Triggers,
 };
-use crate::effects::Effects;
+use crate::effects::{Effects, Medium};
 use crate::model::{
     CueId, CueListId, EffectId, NetworkPatch, NetworkPatchId, OutputPatch, PatchId, RegionId,
     RouteId, StageId, Workspace,
@@ -166,11 +166,17 @@ pub enum CueProperty {
     /// Only for Audio, Mic, Video and Fade cues: every effect, in order (AUD-16). Ids need only
     /// differ within the list, so several cues may be given the same one.
     Effects {
+        /// Which of the cue's lists. Left out: the sound's.
+        #[serde(default, skip_serializing_if = "Medium::is_sound")]
+        list: Medium,
         value: Effects,
     },
     /// One change to the cue's effects as the engine has them now. Judged as the whole new list
     /// is; the inverse is an [`Self::Effects`].
     EditEffects {
+        /// Which of the cue's lists. Left out: the sound's.
+        #[serde(default, skip_serializing_if = "Medium::is_sound")]
+        list: Medium,
         edit: EffectEdit,
     },
     /// Only for Network cues. A new value must name an existing network patch.

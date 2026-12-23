@@ -78,7 +78,13 @@ fn set(n: u128, property: CueProperty) -> Command {
 }
 
 fn edit(n: u128, edit: EffectEdit) -> Command {
-    set(n, CueProperty::EditEffects { edit })
+    set(
+        n,
+        CueProperty::EditEffects {
+            list: Medium::Sound,
+            edit,
+        },
+    )
 }
 
 fn param(effect: u128, param: &str, value: ParamValue) -> EffectEdit {
@@ -114,6 +120,9 @@ fn the_catalogue_lists_every_kind_with_its_ranges_and_defaults() {
         (&json!(8), &json!(4))
     );
     let mut lines = Vec::new();
+    for kind in sent["kinds"].as_array().unwrap() {
+        assert_eq!(kind["medium"], "sound");
+    }
     for kind in sent["kinds"].as_array().unwrap() {
         for p in kind["params"].as_array().unwrap() {
             let range = match p["type"].as_str().unwrap() {
@@ -430,7 +439,10 @@ fn effects_out_of_range_are_refused_on_every_path_that_carries_them() {
             bad_cue.id = cue_id(99);
             let mut fields = serde_json::Map::new();
             fields.insert("effects".into(), json.clone());
-            let property = CueProperty::Effects { value: effects };
+            let property = CueProperty::Effects {
+                list: Medium::Sound,
+                value: effects,
+            };
             let fields = CueProperty::KindFields { value: fields };
             let commands = [
                 set(n, property.clone()),
@@ -717,6 +729,7 @@ fn a_loaded_effect_over_its_size_limit_can_be_edited_around() {
         set(
             10,
             CueProperty::Effects {
+                list: Medium::Sound,
                 value: longer.clone(),
             },
         ),
@@ -1016,6 +1029,26 @@ fn a_show_without_effects_has_no_key_of_them() {
     assert!(!patch.contains("channels"));
 }
 
+/// The list an edit acts on is the sound's when it is not named, and is then not written; one
+/// openLab does not have is an error, never taken for the sound's.
+#[test]
+fn an_edit_names_its_list_and_the_sound_s_is_the_default() {
+    for mut json in [
+        json!({"type": "effects", "value": []}),
+        json!({"type": "edit_effects", "edit": {"type": "remove", "id": fx(1)}}),
+    ] {
+        let plain: CueProperty = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&plain).unwrap(), json);
+        json["list"] = json!("sound");
+        assert_eq!(
+            serde_json::from_value::<CueProperty>(json.clone()).unwrap(),
+            plain
+        );
+        json["list"] = json!("smell");
+        assert!(serde_json::from_value::<CueProperty>(json).is_err());
+    }
+}
+
 /// Several cues given the same effects, and one property of a kind that leaves effects out.
 #[test]
 fn effects_are_set_on_several_cues_at_once_and_by_the_kind_s_field() {
@@ -1026,6 +1059,7 @@ fn effects_are_set_on_several_cues_at_once_and_by_the_kind_s_field() {
         .apply(Command::BatchSet {
             ids: (10..=13).map(cue_id).collect(),
             property: CueProperty::Effects {
+                list: Medium::Sound,
                 value: value.clone(),
             },
         })

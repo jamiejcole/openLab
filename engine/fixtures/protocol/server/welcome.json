@@ -471,6 +471,7 @@
     "kinds": [
       {
         "kind": "eq",
+        "medium": "sound",
         "params": [
           {
             "key": "high_pass.on",
@@ -688,6 +689,7 @@
       },
       {
         "kind": "compressor",
+        "medium": "sound",
         "params": [
           {
             "key": "threshold",
@@ -754,6 +756,7 @@
       },
       {
         "kind": "delay",
+        "medium": "sound",
         "params": [
           {
             "key": "time",
@@ -796,6 +799,7 @@
       },
       {
         "kind": "reverb",
+        "medium": "sound",
         "params": [
           {
             "key": "size",
