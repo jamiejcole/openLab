@@ -114,13 +114,23 @@ final class PathToolButton: NSButton {
     }
 }
 
-/// A Fade's Path mode (QLab 5 manual pp. 243-245; UI map `inspector.fade.geometry`, its path demo
-/// captures): the Parameters pop-up the left column holds, and in the middle and right of the tab
+/// The path editor, of a Fade's Path mode and of a Network cue's 2D fade. A Fade's (QLab 5 manual
+/// pp. 243-245; UI map `inspector.fade.geometry`, its path demo captures): the Parameters pop-up the left column holds, and in the middle and right of the tab
 /// the custom parameters' column when asked for, the canvas with its tool strip and the path's
 /// settings. Each change goes out through `onEdit` as the parts of `path` it changed (a drag's moves
-/// with one coalesce key).
+/// with one coalesce key). A Network cue's (manual pp. 368-369; UI map
+/// `inspector.network.settings`, its 2D fade capture) is the canvas and the settings alone: its values
+/// stand for nothing on a stage, so it has no parameters and no merge.
 @MainActor
 final class FadePathPanel: NSObject, NSTextFieldDelegate {
+    enum Use {
+        case fade, network
+
+        /// What its controls' identifiers start with.
+        var prefix: String { self == .fade ? "fade-path" : "network-path" }
+    }
+
+    let use: Use
     let view = GeometryFieldsView()
     let parametersPopup = NSPopUpButton()
     let xAxisPopup = NSPopUpButton()
@@ -148,7 +158,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
     var onHold: ((Bool) -> Void)? {
         didSet { canvas.onHold = onHold }
     }
-    /// The Fade shown; another one forgets the selection and a chosen "custom".
+    /// The cue shown; another one forgets the selection and a chosen "custom".
     var cueID: ModelID? {
         didSet {
             guard cueID != oldValue else { return }
@@ -173,9 +183,10 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    override init() {
+    init(use: Use = .fade) {
+        self.use = use
         func tool(_ symbol: String, _ key: String) -> PathToolButton {
-            PathToolButton(symbol: symbol, id: "fade-path-tool-\(key)", tip: loc("inspector.fadePath.tool.\(key)"))
+            PathToolButton(symbol: symbol, id: "\(use.prefix)-tool-\(key)", tip: loc("inspector.fadePath.tool.\(key)"))
         }
         toolButtons = [tool("rectangle.dashed", "select"), tool("pencil", "draw"), tool("circle", "circle")]
         flipVerticalButton = tool("arrow.up.and.down.righttriangle.up.righttriangle.down", "flipVertical")
@@ -183,7 +194,8 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         turnButton = tool("arrow.clockwise", "turn")
         reverseButton = tool("arrow.left.and.right", "reverse")
         super.init()
-        parametersPopup.setAX("fade-path-parameters", label: loc("inspector.fadePath.parameters"))
+        canvas.setAX("\(use.prefix)-canvas", label: loc("inspector.fadePath.canvas"))
+        parametersPopup.setAX("\(use.prefix)-parameters", label: loc("inspector.fadePath.parameters"))
         parametersPopup.controlSize = .small
         parametersPopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         for key in ["none", "translation", "custom"] {
@@ -197,7 +209,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
     }
 
     private func buildPieces() {
-        for (popup, id, key) in [(xAxisPopup, "fade-path-x-axis", "x"), (yAxisPopup, "fade-path-y-axis", "y")] {
+        for (popup, id, key) in [(xAxisPopup, "\(use.prefix)-x-axis", "x"), (yAxisPopup, "\(use.prefix)-y-axis", "y")] {
             popup.setAX(id, label: loc("inspector.fadePath.\(key)Axis"))
             popup.controlSize = .small
             popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -205,7 +217,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             popup.target = self
             popup.action = #selector(axisChosen(_:))
         }
-        originPopup.setAX("fade-path-origin", label: loc("inspector.fadePath.origin"))
+        originPopup.setAX("\(use.prefix)-origin", label: loc("inspector.fadePath.origin"))
         originPopup.controlSize = .mini
         originPopup.font = .systemFont(ofSize: NSFont.systemFontSize(for: .mini))
         for o in FadePathModel.origins { originPopup.addItem(withTitle: loc("inspector.fadePath.origin.\(o)")) }
@@ -226,14 +238,14 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         }
         helpButton.bezelStyle = .helpButton
         helpButton.title = ""
-        helpButton.setAX("fade-path-help", label: loc("inspector.fadePath.help"))
+        helpButton.setAX("\(use.prefix)-help", label: loc("inspector.fadePath.help"))
         helpButton.toolTip = loc("inspector.fadePath.help")
         helpButton.target = self
         helpButton.action = #selector(helpPressed)
         let fields: [(GeometryField, String, String)] = [
-            (widthField, "fade-path-width", "width"), (heightField, "fade-path-height", "height"),
-            (mergeField, "fade-path-merge", "merge"), (pointXField, "fade-path-point-x", "pointX"),
-            (pointYField, "fade-path-point-y", "pointY"),
+            (widthField, "\(use.prefix)-width", "width"), (heightField, "\(use.prefix)-height", "height"),
+            (mergeField, "\(use.prefix)-merge", "merge"), (pointXField, "\(use.prefix)-point-x", "pointX"),
+            (pointYField, "\(use.prefix)-point-y", "pointY"),
         ]
         for (f, id, key) in fields {
             f.setAX(id, label: loc("inspector.fadePath.\(key)"))
@@ -243,8 +255,8 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         }
         let checks: [(NSButton, String, Selector)] = [
-            (smoothCheck, "fade-path-smooth", #selector(smoothToggled)),
-            (loopCheck, "fade-path-loop", #selector(loopToggled)),
+            (smoothCheck, "\(use.prefix)-smooth", #selector(smoothToggled)),
+            (loopCheck, "\(use.prefix)-loop", #selector(loopToggled)),
         ]
         for (c, id, action) in checks {
             c.setAX(id, label: c.title)
@@ -254,10 +266,10 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             c.action = action
         }
         let buttons: [(NSButton, String, String, String, Selector)] = [
-            (zoomOutButton, "minus.circle", "fade-path-zoom-out", "zoomOut", #selector(zoomOut)),
-            (zoomInButton, "plus.circle", "fade-path-zoom-in", "zoomIn", #selector(zoomIn)),
+            (zoomOutButton, "minus.circle", "\(use.prefix)-zoom-out", "zoomOut", #selector(zoomOut)),
+            (zoomInButton, "plus.circle", "\(use.prefix)-zoom-in", "zoomIn", #selector(zoomIn)),
             (
-                resetPointsButton, "arrow.counterclockwise", "fade-path-reset-points", "resetPoints",
+                resetPointsButton, "arrow.counterclockwise", "\(use.prefix)-reset-points", "resetPoints",
                 #selector(resetPoints)
             ),
         ]
@@ -289,7 +301,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         let customRule = GeometryRule()
         // Like the tools below, the settings scroll in a short tab: their foot keeps under the boxes.
         let settings = FlippedView()
-        let settingsScroll = Self.scrolling(settings, id: "fade-path-settings-scroll", width: Self.settingsWidth)
+        let settingsScroll = Self.scrolling(settings, id: "\(use.prefix)-settings-scroll", width: Self.settingsWidth)
         for v in [customColumn, canvas, settingsScroll, settingsRule] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
@@ -314,11 +326,14 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         percent.alignment = .left
         for f in [widthField, heightField] { f.widthAnchor.constraint(equalToConstant: 66).isActive = true }
         mergeField.widthAnchor.constraint(equalToConstant: 49).isActive = true
-        let rows = NSGridView(views: [
+        var lines: [[NSView]] = [
             [label("inspector.fadePath.width"), widthField],
             [label("inspector.fadePath.height"), heightField],
-            [label("inspector.fadePath.merge"), GeometryColumns.line([mergeField, percent])],
-        ])
+        ]
+        if use == .fade {
+            lines.append([label("inspector.fadePath.merge"), GeometryColumns.line([mergeField, percent])])
+        }
+        let rows = NSGridView(views: lines)
         rows.rowSpacing = 8
         rows.columnSpacing = 6
         rows.rowAlignment = .firstBaseline
@@ -327,13 +342,23 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         checks.orientation = .vertical
         checks.alignment = .leading
         checks.spacing = 6
-        let top = GeometryColumns.stack([rows, checks])
-        let foot = NSStackView(views: [zoomOutButton, zoomInButton, NSView(), resetPointsButton])
-        foot.spacing = 4
+        // A Network cue's boxes stand at the column's foot over the buttons, a Fade's under its merge.
+        let top = GeometryColumns.stack(use == .fade ? [rows, checks] : [rows])
+        let buttons =
+            use == .fade
+            ? [zoomOutButton, zoomInButton, NSView(), resetPointsButton]
+            : [resetPointsButton, NSView(), zoomOutButton, zoomInButton]
+        let footButtons = NSStackView(views: buttons)
+        footButtons.spacing = 4
+        let foot = NSStackView(views: use == .fade ? [footButtons] : [checks, footButtons])
+        foot.orientation = .vertical
+        foot.alignment = .leading
+        foot.spacing = 12
         for v in [top, foot] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             settings.addSubview(v)
         }
+        footButtons.widthAnchor.constraint(equalTo: foot.widthAnchor).isActive = true
         settingsRule.translatesAutoresizingMaskIntoConstraints = false
         // The canvas's overlays: the tool strip, the origin pop-up, help, and the selected point's boxes.
         let strip = NSStackView(
@@ -348,7 +373,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         // The strip and help stand in a scroll view of their own: dragged to the inspector's least height, the
         // column scrolls instead of holding the inspector open or drawing outside the canvas.
         let tools = FlippedView()
-        let toolScroll = Self.scrolling(tools, id: "fade-path-tools-scroll", width: FadePathCanvas.toolColumnWidth)
+        let toolScroll = Self.scrolling(tools, id: "\(use.prefix)-tools-scroll", width: FadePathCanvas.toolColumnWidth)
         for v in [strip, helpButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             tools.addSubview(v)
@@ -369,7 +394,9 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             customRule.trailingAnchor.constraint(equalTo: customColumn.trailingAnchor),
             customRule.widthAnchor.constraint(equalToConstant: 1),
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
-            canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            // Under a Network cue's canvas is the tab's help line.
+            canvas.bottomAnchor.constraint(
+                equalTo: view.bottomAnchor, constant: use == .fade ? 0 : -NetworkFadePanel.footHeight),
             canvas.leadingAnchor.constraint(equalTo: customColumn.trailingAnchor),
             canvas.trailingAnchor.constraint(equalTo: settingsRule.leadingAnchor),
             settingsRule.topAnchor.constraint(equalTo: view.topAnchor),
@@ -431,7 +458,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
 
     // MARK: Showing
 
-    /// Shows a Fade's `kind` aimed at a picture of geometry `target` (nil: no Video target) on a
+    /// Shows a cue's `kind`, a Fade's aimed at a picture of geometry `target` (nil: no Video target) on a
     /// stage of `stage` pixels.
     func show(kind: JSONValue, target: VideoGeometry?, stage: CGSize?) {
         path = FadePathModel(kind: kind)
@@ -573,7 +600,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         let lines = NSTextField(wrappingLabelWithString: loc("inspector.fadePath.help.text"))
         lines.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         lines.preferredMaxLayoutWidth = 300
-        lines.setAX("fade-path-help-text")
+        lines.setAX("\(use.prefix)-help-text")
         let title = NSTextField(labelWithString: loc("inspector.fadePath.help.title"))
         title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
         let stack = NSStackView(views: [title, lines])

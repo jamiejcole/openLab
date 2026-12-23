@@ -5,9 +5,9 @@ import AppKit
 extension InspectorViewController {
     /// The fade choices, by their stored `fade_type`.
     static let networkFadeTypes = ["none", "fade_1d", "fade_2d"]
-    /// The send rates the pop-up offers (QLab 5, manual p. 367: several, from 1 to 120 a second). A
-    /// cue set to another rate (by OSC) shows it as one more item.
-    static let networkRates = [1, 2, 5, 10, 15, 20, 24, 25, 30, 48, 50, 60, 100, 120]
+    /// The send rates the pop-up offers, QLab 5's. A cue set to another rate (by OSC) shows it as one
+    /// more item.
+    static let networkRates = [1, 10, 20, 30, 60, 100, 120]
 
     /// The Settings tab of a Network cue (CT-30; QLab 5, manual pp. 366-367): the patch it sends to,
     /// how it sends over its duration (once, again and again, or with faded values) and at what rate,
@@ -18,10 +18,9 @@ extension InspectorViewController {
         networkPatchPopup.setAX("inspector-network-patch")
         networkPatchPopup.target = self
         networkPatchPopup.action = #selector(networkPatchChosen)
-        networkPatchPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+        networkPatchPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
+        networkFade.numberPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         networkMessageField.placeholderString = loc("inspector.network.messageHint")
-        networkMessageField.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        networkMessageField.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         networkSendButton.setAX("inspector-network-send")
         networkSendButton.target = self
         networkSendButton.action = #selector(networkSendClicked)
@@ -34,7 +33,6 @@ extension InspectorViewController {
         networkMessageField.maximumNumberOfLines = 0
         networkMessageField.cell?.usesSingleLineMode = false
         networkMessageField.alignment = .left
-        networkMessageField.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
         let patchLabel = NSTextField(labelWithString: loc("inspector.network.patch"))
         patchLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         patchLabel.textColor = .secondaryLabelColor
@@ -55,49 +53,46 @@ extension InspectorViewController {
         networkRatePopup.setAX("inspector-network-rate")
         networkRatePopup.target = self
         networkRatePopup.action = #selector(networkRateChosen)
-        for popup in [networkFadePopup, networkRatePopup] {
+        networkFade.numberPopup.target = self
+        networkFade.numberPopup.action = #selector(networkNumberTypeChosen)
+        for popup in [networkFadePopup, networkRatePopup, networkFade.numberPopup] {
             popup.controlSize = .small
             popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             popup.setContentHuggingPriority(.required, for: .horizontal)
         }
         networkDurationField.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        // The duration sits at the row's end beside Send, the fade and rate after the patch (QLab's row).
-        let gap = NSView()
-        gap.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         let patchRow = NSStackView(views: [
             patchLabel, networkPatchPopup, small("inspector.network.fade"), networkFadePopup,
-            small("inspector.network.at"), networkRatePopup, gap, small("cuelist.col.duration"),
+            small("inspector.network.at"), networkRatePopup, networkFade.numberLabel, networkFade.numberPopup,
+            small("cuelist.col.duration"),
             networkDurationField, networkSendButton,
         ])
         patchRow.spacing = 6
         patchRow.alignment = .firstBaseline
         patchRow.distribution = .fill
+        // The destination takes the room the row has to spare, as QLab's. The number type keeps its place
+        // while there is no fade, so choosing one moves nothing. In a narrow window these two give way.
+        patchRow.detachesHiddenViews = false
         networkPatchPopup.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        networkTokenHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        networkTokenHint.textColor = .secondaryLabelColor
-        networkTokenHint.setAX("inspector-network-token-hint")
-        networkTokenHint.isHidden = true
-        let content = column([patchRow, networkMessageField, networkTokenHint], nil)
-        content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        for v in content.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -24).isActive = true
+        for popup in [networkPatchPopup, networkFade.numberPopup] {
+            popup.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(240), for: .horizontal)
         }
+        networkFade.numberLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        networkFade.numberLabel.textColor = .secondaryLabelColor
+        networkFade.numberLabel.setContentHuggingPriority(.required, for: .horizontal)
+        networkTokenHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        networkTokenHint.maximumNumberOfLines = 2
+        networkTokenHint.setAX("inspector-network-token-hint")
+        networkFade.previewButton.target = self
+        networkFade.previewButton.action = #selector(networkPreviewClicked)
+        networkFade.onCurve = { [weak self] edit in self?.sendNetworkCurve(edit) }
+        networkFade.onPath = { [weak self] parts, coalesce in self?.sendNetworkPath(parts, coalesce: coalesce) }
+        networkFade.path.onRefuse = { [weak self] message in self?.showRefusal(message) }
+        networkFade.onHold = { [weak self] on in self?.gestureHold(on) }
+        networkFade.layOut(top: patchRow, message: networkMessageField, hint: networkTokenHint)
         let item = NSTabViewItem(identifier: "network")
         item.label = loc("inspector.tab.network")
-        // The tab view sizes its item's view by frame; a stack view given that frame keeps its own fitted
-        // width until the next resize, so the area sat small. A plain container takes the frame and
-        // the stack is pinned to its edges.
-        let container = NSView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            content.topAnchor.constraint(equalTo: container.topAnchor),
-            // Pinned at the bottom too: the message area takes the tab's height under the patch row, as QLab's.
-            content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-        item.view = container
+        item.view = networkFade.view
         return item
     }
 
@@ -156,25 +151,36 @@ extension InspectorViewController {
         }
         showChoice(networkRatePopup, items.map(String.init), rates.map(String.init))
         networkRatePopup.isEnabled = timed && !isLocked
-        let hint = Self.networkTokenHint(kinds)
-        networkTokenHint.stringValue = hint ?? ""
-        networkTokenHint.isHidden = hint == nil
+        let lacking = Self.networkHintLacking(kinds)
+        let alike = Set(kinds.map { $0["fade_type"]?.stringValue }).count == 1
+        networkTokenHint.stringValue = loc(lacking ?? Self.networkHint(alike ? kinds.first : nil))
+        networkTokenHint.textColor = lacking == nil ? .secondaryLabelColor : MarkColour.caution
+        renderNetworkFade(cues.filter { $0.kindType == "network" })
     }
 
-    /// The help line for cues whose fade has nowhere to put its values: a 1D fade needs `#v#` in the message,
-    /// a 2D fade `#x#` and `#y#` (QLab 5, manual pp. 366-367). Nil when every cue's message has its tokens.
-    static func networkTokenHint(_ kinds: [JSONValue]) -> String? {
-        let lacking = kinds.compactMap { kind -> String? in
+    /// The help line for `kind`'s fade: what to type in the message.
+    static func networkHint(_ kind: JSONValue?) -> String {
+        switch kind?["fade_type"]?.stringValue {
+        case "fade_1d": return "inspector.network.tokenHint1d"
+        case "fade_2d": return "inspector.network.tokenHint2d"
+        default: return "inspector.network.hint"
+        }
+    }
+
+    /// The help line of the first of `kinds` whose message cannot be sent as it is: it has no address, or
+    /// its fade has nowhere to put its values (a 1D fade needs `#v#` in the message, a 2D fade `#x#` and
+    /// `#y#`; QLab 5, manual pp. 366-368). Nil when every cue's message has what it needs.
+    static func networkHintLacking(_ kinds: [JSONValue]) -> String? {
+        kinds.first { kind in
+            guard kind["address"]?.stringValue?.hasPrefix("/") == true else { return true }
             let message = NetworkMessage.format(
                 address: kind["address"]?.stringValue ?? "", args: kind["args"]?.arrayValue ?? [])
             switch kind["fade_type"]?.stringValue {
-            case "fade_1d": return message.contains("#v#") ? nil : "inspector.network.tokenHint1d"
-            case "fade_2d":
-                return message.contains("#x#") && message.contains("#y#") ? nil : "inspector.network.tokenHint2d"
-            default: return nil
+            case "fade_1d": return !message.contains("#v#")
+            case "fade_2d": return !message.contains("#x#") || !message.contains("#y#")
+            default: return false
             }
-        }
-        return lacking.first.map { loc($0) }
+        }.map { networkHint($0) }
     }
 
     @objc func networkFadeChosen() {

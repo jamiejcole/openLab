@@ -195,7 +195,6 @@ final class FadePathCanvas: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        setAX("fade-path-canvas", label: loc("inspector.fadePath.canvas"))
         setAccessibilityRole(.group)
         // The canvas is black in either appearance, so what stands on it (help, the origin pop-up,
         // the point boxes) is drawn as on dark: in light the help button did not show.

@@ -207,7 +207,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let networkFadePopup = NSPopUpButton()
     let networkRatePopup = NSPopUpButton()
     let networkDurationField = NSTextField()
-    /// Under the message: says where a 1D or 2D fade puts its values while the message has no place for them.
+    /// Its fade's controls, and the tab's layout for each kind of fade.
+    let networkFade = NetworkFadePanel()
+    /// Under the message: what to type, and where a fade's values go; in the caution colour while the
+    /// message cannot be sent as it is.
     let networkTokenHint = NSTextField(wrappingLabelWithString: "")
     var networkRateItems: [Int] = []
     var networkPatchIDs: [ModelID?] = []
@@ -376,6 +379,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         geometry.thumbnail.endDrag()
         geometry.endScrubbing()
         fadeGeometry.endScrubbing()
+        networkFade.endDrag()
         audioLevels.endGesture()
         trimLevels.endGesture()
 
@@ -399,6 +403,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         case .duckTime: return duckTimeField
         case .wallClock: return wallClockField
         case .networkDuration: return networkDurationField
+        case .networkFrom: return networkFade.fromField
+        case .networkTo: return networkFade.toField
         case .notes: return nil
         }
     }
@@ -419,6 +425,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             (fadeOthersTimeField, "inspector-fade-others-time"),
             (duckDbField, "inspector-duck-others-db"), (duckTimeField, "inspector-duck-others-time"),
             (wallClockField, AX.inspectorWallClockTime), (networkDurationField, "inspector-network-duration"),
+            (networkFade.fromField, "inspector-network-from"), (networkFade.toField, "inspector-network-to"),
         ] {
             f.setAX(id)
             f.delegate = self
@@ -1391,6 +1398,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // A template is no cue to play.
         let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         for button in fadePreviewButtons { button.isEnabled = cue?.kindType == "fade" && on }
+        networkFade.previewButton.isEnabled = editCues.contains { $0.kindType == "network" } && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
     }
 
@@ -1405,17 +1413,18 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         [fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton]
     }
 
-    /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
+    /// A Fade's Preview buttons, and a Network cue's 2D fade's, stand for the workspace's live fade preview (QLab 5 manual pp. 199,
     /// 246): off they show a red outline and a cross, on they are plain.
     func showLiveFadePreview(_ on: Bool) {
-        for button in fadePreviewButtons {
+        for button in fadePreviewButtons + [networkFade.previewButton] {
             button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
             button.imagePosition = on ? .noImage : .imageLeading
             button.wantsLayer = true
             button.layer?.borderColor = NSColor.systemRed.cgColor
             button.layer?.borderWidth = on ? 0 : 1.5
             button.layer?.cornerRadius = 5
-            button.toolTip = loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
+            let tip = button === networkFade.previewButton ? "inspector.network.preview.tip" : "inspector.preview.tip"
+            button.toolTip = loc("\(tip).\(on ? "on" : "off")")
             button.setAccessibilityValue(on ? "1" : "0")
         }
     }
@@ -1464,6 +1473,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
+        networkFade.isLocked = isLocked
         fadeRate.isLocked = isLocked
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
@@ -1680,23 +1690,29 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let type = property["type"]?.stringValue
         if type == "kind" { return property["value"] }
         if type == "kind_fields", let fields = property["value"]?.objectValue,
-            let edited = cueForEdit, edited.id == cue, var kind = edited.raw["kind"]
+            let edited = cueForEdit, edited.id == cue, let kind = edited.raw["kind"]
         {
-            for (field, value) in fields {
-                // A Video cue's pair or crop, or a Fade's picture values, may carry only their changed
-                // parts, a pair's parts too (the engine merges them).
-                if VideoGeometry.partialFields.contains(field), case .object = value, case .object? = kind[field] {
-                    kind.set(field, Self.merged(kind[field] ?? .null, value))
-                } else {
-                    kind.set(field, value)
-                }
-            }
-            return kind
+            return Self.kind(kind, with: fields)
         }
         guard let type, type == "duration" || type == "load_to_time", let value = property["value"],
             let edited = cueForEdit, edited.id == cue, var kind = edited.raw["kind"]
         else { return nil }
         kind.set(type, value)
+        return kind
+    }
+
+    /// `kind` once the kind fields `fields` land in it.
+    static func kind(_ kind: JSONValue, with fields: [String: JSONValue]) -> JSONValue {
+        var kind = kind
+        for (field, value) in fields {
+            // A Video cue's pair or crop, or a Fade's picture values, may carry only their changed
+            // parts, a pair's parts too (the engine merges them).
+            if VideoGeometry.partialFields.contains(field), case .object = value, case .object? = kind[field] {
+                kind.set(field, merged(kind[field] ?? .null, value))
+            } else {
+                kind.set(field, value)
+            }
+        }
         return kind
     }
 
