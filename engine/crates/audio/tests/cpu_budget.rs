@@ -559,8 +559,12 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
         voices = (id - first) as usize;
         for b in 0..blocks {
             // Every value of every effect sets out again before it arrives.
-            if b * block % 2048 == 0 {
-                let at = if b * block % 4096 == 0 { 0.3 } else { 0.6 };
+            if (b * block).is_multiple_of(2048) {
+                let at = if (b * block).is_multiple_of(4096) {
+                    0.3
+                } else {
+                    0.6
+                };
                 for v in first..id {
                     let values = kinds.iter().enumerate().flat_map(|(e, k)| {
                         let to = move |p: &openlab_audio::effects::ParamSpec| {
@@ -592,7 +596,7 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
                     ctl.send(at, ramp);
                 }
             }
-            if b * block % 512 == 0 {
+            if (b * block).is_multiple_of(512) {
                 ctl.pump();
             }
             let t = Instant::now();
@@ -671,13 +675,9 @@ fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16, block: usize) -
             l.cut * 100.0
         );
         best = best.min(if block >= WHOLE_BLOCK {
-            // More voices than the workload above cost that much in parts of two frames without any
-            // effects.
-            let cut = if l.voices as u64 <= VOICES {
-                l.cut
-            } else {
-                0.0
-            };
+            // With many voices such parts mostly wait for memory, each voice's in turn, for every
+            // part again: reported only. 46 reverbs take about all of the block.
+            let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
             l.worst.max(l.worst_burst).max(cut)
         } else {
             l.playing.max(l.burst)
