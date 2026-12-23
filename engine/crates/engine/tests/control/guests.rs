@@ -1054,8 +1054,8 @@ fn each_person_undoes_their_own_edits() {
     assert_eq!(panic_duration(&r), 0.1);
 }
 
-/// A guest is never told where the show is on the disk, nor what other shows are doing: not by a
-/// broadcast, an answer, or a failure's text.
+/// A guest is never told where the show is on the disk, what other shows are doing, nor an OSC
+/// passcode: not by a broadcast, an answer, or a failure's text.
 #[test]
 fn everything_a_guest_is_sent_is_filtered() {
     let mut r = rig(vec![audio(1, Path::new("/private/a.wav"), 0)]);
@@ -1063,6 +1063,11 @@ fn everything_a_guest_is_sent_is_filtered() {
     let second = r.s.open_doc(DocSource::New).unwrap();
     r.s.take_outbound();
     r.host_edit(rename(1, "x"));
+    r.host_edit(Command::AddOscPasscode {
+        index: 0,
+        passcode: "8317".into(),
+        rights: crate::common::rights(true, true, true),
+    });
     let id = r.s.request_id();
     r.s.send_doc(
         second,
@@ -1098,7 +1103,7 @@ fn everything_a_guest_is_sent_is_filtered() {
     let folder = r.env.root.path().to_str().unwrap().to_owned();
     for message in &sent {
         let text = serde_json::to_string(message).unwrap();
-        for secret in [folder.as_str(), "/private"] {
+        for secret in [folder.as_str(), "/private", "8317"] {
             assert!(!text.contains(secret), "{text}");
         }
         assert!(!matches!(
