@@ -619,9 +619,9 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
 
     /// The templates tab's rows, and what New Workspace says it starts from.
     func reload(templates listing: TemplateListing) {
-        newButton.setDetail(
-            listing.defaultName.map { String(format: loc("launcher.new.detail.template"), $0) }
-                ?? loc("launcher.new.detail"))
+        let copied = listing.defaultName.map { String(format: loc("launcher.new.detail.template"), $0) }
+        newButton.setDetail(copied ?? loc("launcher.new.detail"))
+        newButton.toolTip = copied
         let next = TemplateItem.all(listing)
         guard next != templates else { return }
         let chosen = selectedTemplate?.choice
@@ -767,19 +767,25 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     private func templateCell(_ row: Int) -> NSView? {
         guard templates.indices.contains(row) else { return nil }
         let template = templates[row]
-        let name = NSTextField(labelWithString: template.marked)
+        // The name gives way to the mark beside it, which is always whole.
+        let name = NSTextField(labelWithString: template.title)
         name.lineBreakMode = .byTruncatingTail
-        name.textColor = template.valid ? .labelColor : .secondaryLabelColor
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        name.translatesAutoresizingMaskIntoConstraints = false
+        let mark = NSTextField(labelWithString: template.marks.joined(separator: " "))
+        mark.setContentCompressionResistancePriority(.required, for: .horizontal)
         let cell = NSTableCellView()
-        cell.addSubview(name)
+        for text in [name, mark] {
+            text.textColor = template.valid ? .labelColor : .secondaryLabelColor
+            text.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(text)
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
+        }
         cell.textField = name
-        cell.toolTip = template.title
+        cell.toolTip = template.marked
         NSLayoutConstraint.activate([
             name.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
-            name.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
-            name.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            mark.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: template.marks.isEmpty ? 0 : 2),
+            mark.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -12),
         ])
         return cell
     }

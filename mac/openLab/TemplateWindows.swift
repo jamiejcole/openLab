@@ -7,7 +7,9 @@ final class TemplateTile: NSView {
     static let size = NSSize(width: 92, height: 124)
     let item: TemplateItem
     private let icon = NSImageView()
-    private(set) var label = NSTextField(wrappingLabelWithString: "")
+    let label = NSTextField(wrappingLabelWithString: "")
+    /// The default and the unusable are marked under the name, on lines a long name never takes.
+    let markLabel = NSTextField(wrappingLabelWithString: "")
     /// Told of a press; `true` for the second press of a double-click.
     var onPress: ((Bool) -> Void)?
     var selected = false {
@@ -39,20 +41,27 @@ final class TemplateTile: NSView {
             icon.contentTintColor = item.valid ? .secondaryLabelColor : .systemOrange
         }
         icon.imageScaling = .scaleProportionallyDown
-        // The default and the unusable are marked on a line of their own under the name.
-        let marks = item.marked.dropFirst(item.title.count).trimmingCharacters(in: .whitespaces)
-        label.stringValue = marks.isEmpty ? item.title : item.title + "\n" + marks
-        label.alignment = .center
-        label.font = .systemFont(ofSize: 12)
-        label.maximumNumberOfLines = 3
+        label.stringValue = item.title
+        label.maximumNumberOfLines = 3 - item.marks.count
         label.cell?.truncatesLastVisibleLine = true
-        label.isSelectable = false
+        markLabel.stringValue = item.marks.joined(separator: "\n")
+        markLabel.maximumNumberOfLines = item.marks.count
         icon.frame = NSRect(x: 20, y: 64, width: 52, height: 52)
-        label.frame = NSRect(x: 2, y: 6, width: Self.size.width - 4, height: 50)
         addSubview(icon)
-        addSubview(label)
+        var top: CGFloat = 56
+        for text in [label, markLabel] where !text.stringValue.isEmpty {
+            text.alignment = .center
+            text.font = .systemFont(ofSize: 12)
+            text.isSelectable = false
+            let width = Self.size.width - 4
+            text.preferredMaxLayoutWidth = width
+            let height = ceil(text.intrinsicContentSize.height)
+            top -= height
+            text.frame = NSRect(x: 2, y: top, width: width, height: height)
+            addSubview(text)
+        }
         alphaValue = usable ? 1 : 0.45
-        toolTip = item.title
+        toolTip = item.marked
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(item.marked)
@@ -65,12 +74,13 @@ final class TemplateTile: NSView {
         guard selected else { return }
         NSColor.selectedContentBackgroundColor.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        label.textColor = .alternateSelectedControlTextColor
     }
 
     override func viewWillDraw() {
         super.viewWillDraw()
-        label.textColor = selected ? .alternateSelectedControlTextColor : .labelColor
+        for text in [label, markLabel] {
+            text.textColor = selected ? .alternateSelectedControlTextColor : .labelColor
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -157,6 +167,10 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
     private(set) var selection: TemplateChoice?
     private var available = true
     private var busy = false
+    private var said: String?
+    private var untilConnected = false
+    /// The last listing's.
+    private var warning: String?
 
     init(mode: Mode) {
         self.mode = mode
@@ -238,6 +252,9 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
             let field = NSTextField(labelWithString: loc("template.save.name"))
             field.setContentHuggingPriority(.required, for: .horizontal)
             nameField.delegate = self
+            nameField.usesSingleLineMode = true
+            nameField.cell?.wraps = false
+            nameField.cell?.isScrollable = true
             nameField.setAX(AX.templateName)
             nameField.setContentHuggingPriority(.init(1), for: .horizontal)
             let save = button("template.save", AX.templateSave, #selector(acceptClicked))
@@ -290,7 +307,8 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
                     return tile
                 })
         }
-        if messageLabel.isHidden, let warning = listing.warning { say(warning) }
+        warning = listing.warning
+        if available, untilConnected { say(nil) } else { showMessage() }
         refreshButtons()
     }
 
@@ -333,8 +351,16 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    /// Why something was not done; nil clears it.
-    func say(_ text: String?) {
+    /// Why something was not done; nil clears it. `untilConnected`: it goes once the engine is back.
+    func say(_ text: String?, untilConnected: Bool = false) {
+        said = text
+        self.untilConnected = untilConnected
+        showMessage()
+    }
+
+    /// What was refused, else what is wrong with the listing, for as long as it is.
+    private func showMessage() {
+        let text = said ?? warning
         messageLabel.stringValue = text ?? ""
         messageLabel.isHidden = text == nil
     }
@@ -379,6 +405,7 @@ final class TemplateRenameController: NSWindowController, NSWindowDelegate, NSTe
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var renameButton = NSButton()
     private(set) var cancelButton = NSButton()
+    private var untilConnected = false
 
     init(name: String) {
         field = NSTextField(string: name)
@@ -432,10 +459,16 @@ final class TemplateRenameController: NSWindowController, NSWindowDelegate, NSTe
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func say(_ text: String) {
-        messageLabel.stringValue = text
-        messageLabel.isHidden = false
+    /// `untilConnected`: it goes once the engine is back.
+    func say(_ text: String?, untilConnected: Bool = false) {
+        self.untilConnected = untilConnected
+        messageLabel.stringValue = text ?? ""
+        messageLabel.isHidden = text == nil
         if let content = window?.contentView { window?.setContentSize(content.fittingSize) }
+    }
+
+    func reconnected() {
+        if untilConnected { say(nil) }
     }
 
     func controlTextDidChange(_ notification: Notification) {

@@ -30,13 +30,13 @@ struct TemplateItem: Equatable {
 
     var title: String { choice.name ?? loc("template.blank") }
 
-    /// Its title with what marks it: the default, or a file that cannot be used.
-    var marked: String {
-        var marks: [String] = []
-        if isDefault { marks.append(loc("template.mark.default")) }
-        if !valid { marks.append(loc("template.mark.invalid")) }
-        return ([title] + marks).joined(separator: " ")
+    /// What marks it: the default, or a file that cannot be used.
+    var marks: [String] {
+        (isDefault ? [loc("template.mark.default")] : []) + (valid ? [] : [loc("template.mark.invalid")])
     }
+
+    /// Its whole title with its marks.
+    var marked: String { ([title] + marks).joined(separator: " ") }
 
     /// Blank first, then the engine's order.
     static func all(_ listing: TemplateListing) -> [TemplateItem] {
@@ -129,6 +129,7 @@ final class TemplateCenter {
     /// The engine came or went: the windows' actions follow, and what they show is read again.
     func connectionChanged() {
         draw()
+        if available { renamer?.reconnected() }
         guard available, chooser != nil || manager != nil || saver != nil || app.launcher.window?.isVisible == true
         else { return }
         Task { await self.refresh() }
@@ -257,16 +258,15 @@ final class TemplateCenter {
         await app.afterLaunch()
         guard !busy else { return }
         setBusy(true)
-        var refused: String?
-        let result = await app.opened(onFailure: { refused = self.words(for: $0) }) {
-            await self.app.session.newWorkspace(template: choice.name)
-        }
+        var refused: EngineError?
+        let create = { await self.app.session.newWorkspace(template: choice.name) }
+        let result = await app.opened(onFailure: { refused = $0 }, create)
         setBusy(false)
         if case .success = result {
             closeChooser()
         } else if let refused {
             if chooser == nil { showNew() }
-            chooser?.say(refused)
+            chooser?.say(words(for: refused), untilConnected: refused.isConnectionLoss)
             await refresh()
         }
     }
@@ -298,7 +298,7 @@ final class TemplateCenter {
         window?.say(nil)
         let result = await work()
         setBusy(false)
-        if case .failure(let e) = result { window?.say(words(for: e)) }
+        if case .failure(let e) = result { window?.say(words(for: e), untilConnected: e.isConnectionLoss) }
         await refresh()
         if case .success = result { return true }
         return false
@@ -353,7 +353,7 @@ final class TemplateCenter {
         case .success:
             if renamer === box { closeRename() }
             manager?.select(.template(newName))
-        case .failure(let e): box.say(words(for: e))
+        case .failure(let e): box.say(words(for: e), untilConnected: e.isConnectionLoss)
         }
         await refresh()
     }
@@ -367,8 +367,10 @@ final class TemplateCenter {
         controller.say(nil)
         // What is typed in the inspector goes into the template, as it goes into a saved file.
         // Show Mode or a close may have taken the sheet away meanwhile.
-        guard await app.commitEdits(doc), saver === controller else {
+        let committed = await app.commitEdits(doc)
+        guard committed, saver === controller else {
             setBusy(false)
+            if !committed { controller.say(loc("template.error.edit")) }
             return
         }
         let result = await wc.store.client.send { .request(id: $0, .saveTemplate(name: name, replace: replace)) }
@@ -378,7 +380,7 @@ final class TemplateCenter {
             if saver === controller { closeSaver() }
         case .failure(.engine(.alreadyExists, _)) where !replace:
             if saver === controller { askReplace(name) }
-        case .failure(let e): controller.say(words(for: e))
+        case .failure(let e): controller.say(words(for: e), untilConnected: e.isConnectionLoss)
         }
         await refresh()
     }
@@ -395,4 +397,9 @@ final class TemplateCenter {
             Task { await self?.save(name, replace: true) }
         }
     }
+}
+
+extension EngineError {
+    /// The request failed because there was no connection to the engine.
+    fileprivate var isConnectionLoss: Bool { self == .notConnected || self == .disconnected }
 }

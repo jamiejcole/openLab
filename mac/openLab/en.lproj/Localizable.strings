@@ -2320,4 +2320,5 @@
 "template.error.inUse" = "That template file is open or being saved. Close it, then try again.";
 "template.error.gone" = "That template is no longer there.";
 "template.error.damaged" = "That template is damaged and cannot be opened.";
+"template.error.edit" = "What is typed in the workspace window was refused, so no template was saved. Cancel to correct it.";
 "template.error.name" = "That name cannot be used. %@";

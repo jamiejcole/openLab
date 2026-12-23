@@ -119,7 +119,9 @@ final class TemplateTests: XCTestCase {
         try click(try await tile(title, in: manager))
         manager.defaultButton?.performClick(nil)
         await assertEventually("\(title) is marked the default") {
-            manager.grid.tiles.contains { $0.item.title == title && $0.label.stringValue.contains("(Default)") }
+            manager.grid.tiles.contains {
+                $0.item.title == title && $0.markLabel.stringValue == loc("template.mark.default")
+            }
         }
     }
 
@@ -290,6 +292,9 @@ final class TemplateTests: XCTestCase {
         await assertEventually("the footer names the template") {
             blank.footer.noticeLabel.stringValue.contains("House")
         }
+        XCTAssertTrue(
+            blank.footer.noticeLabel.stringValue.hasPrefix("This workspace is blank"),
+            "said first, so a narrow footer still says it")
         XCTAssertTrue(running(wc, cue), "the cue goes on playing")
         XCTAssertTrue(alerts?.errors.isEmpty == true, "nothing modal")
     }
@@ -302,7 +307,7 @@ final class TemplateTests: XCTestCase {
 
         let manager = try manager()
         let broken = try await tile("Broken", in: manager)
-        XCTAssertTrue(broken.label.stringValue.contains("(Unusable)"))
+        XCTAssertEqual(broken.markLabel.stringValue, loc("template.mark.invalid"))
         try click(broken)
         XCTAssertEqual(manager.defaultButton?.isEnabled, false)
         XCTAssertEqual(manager.deleteButton?.isEnabled, true)
@@ -340,7 +345,7 @@ final class TemplateTests: XCTestCase {
         box.renameButton.performClick(nil)
         await assertEventually { self.templates.renamer == nil && !self.templates.busy }
         let studio = try await tile("Studio", in: manager)
-        XCTAssertTrue(studio.label.stringValue.contains("(Default)"), "renaming keeps it the default")
+        XCTAssertEqual(studio.markLabel.stringValue, loc("template.mark.default"), "renaming keeps it the default")
 
         try click(studio)
         manager.deleteButton?.performClick(nil)
@@ -349,7 +354,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file("Studio").path), "Cancel keeps it")
         try await delete("Studio")
         await assertEventually("Blank is the default again") {
-            manager.grid.tiles.first?.label.stringValue.contains("(Default)") == true
+            manager.grid.tiles.first?.markLabel.stringValue == loc("template.mark.default")
         }
     }
 
@@ -505,6 +510,7 @@ final class TemplateTests: XCTestCase {
             return !self.running(wc, cue)
         }
         XCTAssertNotNil(templates.chooser, "Esc is the panic's, not the chooser's")
+        XCTAssertNotNil(templates.deleteQuestion)
     }
 
     private func key(_ text: String, _ code: UInt16) throws -> NSEvent {
@@ -578,5 +584,114 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(recents, 0, "never the workspace selected behind them")
         list.keyDown(with: try key("\r", 36))
         XCTAssertEqual(recents, 1, "with none up, Return is the list's again")
+    }
+
+    private static let longName =
+        "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+
+    func testALongNameIsCutAndItsMarkIsNot() async throws {
+        let app = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, Self.longName)
+        try await setDefault(Self.longName)
+        let whole = "\(Self.longName) \(loc("template.mark.default"))"
+        let tile = try await tile(Self.longName, in: try manager())
+        XCTAssertTrue(tile.bounds.contains(tile.markLabel.frame))
+        XCTAssertFalse(tile.markLabel.frame.intersects(tile.label.frame))
+        XCTAssertLessThanOrEqual(tile.markLabel.attributedStringValue.size().width, tile.markLabel.frame.width)
+        XCTAssertEqual(tile.label.maximumNumberOfLines, 2)
+        XCTAssertEqual(tile.toolTip, whole)
+
+        let launcher = app.launcher
+        app.showLauncher()
+        launcher.show(tab: 1)
+        await assertEventually { launcher.templates.count == 2 }
+        let window = try XCTUnwrap(launcher.window)
+        window.setContentSize(LauncherWindowController.leastSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(find(AX.launcherTemplates, in: XCTUnwrap(window.contentView)) as? NSTableView)
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView)
+        cell.layoutSubtreeIfNeeded()
+        let name = try XCTUnwrap(cell.textField)
+        let mark = try XCTUnwrap(
+            cell.subviews.first { ($0 as? NSTextField)?.stringValue == loc("template.mark.default") })
+        XCTAssertGreaterThanOrEqual(mark.frame.width, mark.intrinsicContentSize.width - 0.5)
+        XCTAssertLessThanOrEqual(mark.frame.maxX, cell.bounds.maxX)
+        XCTAssertLessThan(name.frame.width, name.intrinsicContentSize.width, "the name is what is cut")
+        XCTAssertEqual(cell.toolTip, whole)
+    }
+
+    func testALongNameInTheSaveSheetStaysOnOneLine() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        templates.showSaveAs(for: wc)
+        let saver = try XCTUnwrap(templates.saver)
+        let content = try XCTUnwrap(saver.window?.contentView)
+        type("House", in: saver)
+        content.layoutSubtreeIfNeeded()
+        let height = saver.nameField.frame.height
+        type(Self.longName, in: saver)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(saver.nameField.frame.height, height)
+        let cell = try XCTUnwrap(saver.nameField.cell)
+        XCTAssertLessThanOrEqual(cell.cellSize(forBounds: saver.nameField.bounds).height, height + 0.5)
+    }
+
+    func testAnUnreadableFolderIsSaidOnlyWhileItIsUnreadable() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        let manager = try manager()
+        _ = try await tile("House", in: manager)
+        let files = FileManager.default
+        let folder = folder
+        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        await templates.refresh()
+        XCTAssertFalse(manager.messageLabel.isHidden, "it says why the list is empty")
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        await templates.refresh()
+        _ = try await tile("House", in: manager)
+        XCTAssertTrue(manager.messageLabel.isHidden, manager.messageLabel.stringValue)
+    }
+
+    /// What was refused for want of an engine goes when it is back; any other refusal stays.
+    func testARefusalForWantOfAnEngineGoesWhenItIsBack() {
+        let window = TemplateWindowController(mode: .manage)
+        window.say("No engine", untilConnected: true)
+        window.show(TemplateListing(), available: false, busy: false)
+        XCTAssertFalse(window.messageLabel.isHidden)
+        window.show(TemplateListing(), available: true, busy: false)
+        XCTAssertTrue(window.messageLabel.isHidden)
+        window.say("In use")
+        window.show(TemplateListing(), available: true, busy: false)
+        XCTAssertEqual(window.messageLabel.stringValue, "In use")
+
+        let box = TemplateRenameController(name: "House")
+        box.say("In use")
+        box.reconnected()
+        XCTAssertFalse(box.messageLabel.isHidden)
+        box.say("No engine", untilConnected: true)
+        box.reconnected()
+        XCTAssertTrue(box.messageLabel.isHidden)
+    }
+
+    func testARefusedInspectorEditSaysWhyNoTemplateWasSaved() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        let cue = try XCTUnwrap(wc.store.model?.cueLists.first?.cues.first?.id)
+        wc.inspector.setSelection([cue])
+        wc.inspector.preWaitField.stringValue = "abc"
+        wc.inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: wc.inspector.preWaitField))
+        templates.showSaveAs(for: wc)
+        let saver = try XCTUnwrap(templates.saver)
+        type("House", in: saver)
+        saver.acceptButton?.performClick(nil)
+        await assertEventually("the sheet says why") {
+            !saver.messageLabel.isHidden && saver.messageLabel.stringValue == loc("template.error.edit")
+        }
+        XCTAssertNotNil(templates.saver)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file("House").path))
     }
 }
