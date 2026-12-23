@@ -167,7 +167,7 @@ impl GuestDoor {
 
 /// Which allowance a message counts against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lane {
+pub(crate) enum Lane {
     Stop,
     Start,
     Waveform,
@@ -175,7 +175,7 @@ enum Lane {
 }
 
 impl Lane {
-    fn of(message: &ClientMessage) -> Self {
+    pub(crate) fn of(message: &ClientMessage) -> Self {
         match message {
             ClientMessage::Transport { action, .. } if may_only_stop(action) => Self::Stop,
             ClientMessage::Transport { .. } => Self::Start,
@@ -187,7 +187,7 @@ impl Lane {
         }
     }
 
-    fn limit(self) -> usize {
+    pub(crate) fn limit(self) -> usize {
         match self {
             Self::Stop => usize::MAX,
             Self::Start => MAX_STARTS,
@@ -223,7 +223,7 @@ pub(super) struct Shared {
 
 /// A stop of everything that plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum ShowStop {
+pub(crate) enum ShowStop {
     PauseAll,
     StopAll,
     HardStopAll,
@@ -233,13 +233,17 @@ pub(super) enum ShowStop {
 impl ShowStop {
     fn of(message: &ClientMessage) -> Option<Self> {
         match message {
-            ClientMessage::Transport { action, .. } => match action {
-                TransportAction::PauseAll => Some(Self::PauseAll),
-                TransportAction::StopAll => Some(Self::StopAll),
-                TransportAction::HardStopAll => Some(Self::HardStopAll),
-                TransportAction::Panic => Some(Self::Panic),
-                _ => None,
-            },
+            ClientMessage::Transport { action, .. } => Self::of_action(action),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn of_action(action: &TransportAction) -> Option<Self> {
+        match action {
+            TransportAction::PauseAll => Some(Self::PauseAll),
+            TransportAction::StopAll => Some(Self::StopAll),
+            TransportAction::HardStopAll => Some(Self::HardStopAll),
+            TransportAction::Panic => Some(Self::Panic),
             _ => None,
         }
     }
@@ -254,7 +258,7 @@ impl ShowStop {
     }
 
     /// How often at one moment does more than once: a second panic cuts the fade of the first.
-    pub(super) fn most(self) -> usize {
+    pub(crate) fn most(self) -> usize {
         if self == Self::Panic { 2 } else { 1 }
     }
 }

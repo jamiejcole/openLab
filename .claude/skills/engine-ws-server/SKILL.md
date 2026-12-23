@@ -63,4 +63,4 @@ The fan-out task also offers every doc's `model_changed`, `runtime`, `document`,
 The client-visible rules above (held `result`, `result.revision` ahead of the model means request a `snapshot`, never pipeline snapshot requests, results may reorder, gaps are forwarded, reserved id) are client obligations; if you change one, change `docs/protocol.md` and the Swift client (`EngineClient`) in the same commit.
 
 ## Collaboration link
-`net/collab/` lets a second computer's engine join over the network, on a thread and listener of its own. Read `references/collab-link.md` before touching it.
+`net/collab/` lets a second computer's engine join over the network, on a thread and listener of its own, and offers shows joined on other computers to the apps here as more docs (`Conn::remote`). Read `references/collab-link.md` before touching it.

@@ -137,6 +137,10 @@ impl Control {
                 self.eng.set_app(false, None);
             }
             Inbox::Guest(mail) => self.eng.guests.mail(mail),
+            Inbox::Hosts(mail) => self.host_mail(mail),
+            Inbox::BesideRemote { message, reply: to } => {
+                return self.beside_a_remote_show(message, &to);
+            }
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue
@@ -562,7 +566,7 @@ impl Control {
                         },
                     );
                 }
-                // The shipping engine takes no guests yet, and joins no show (#949).
+                // An engine that takes no guests, or joins no shows, has nothing behind these.
                 request @ (Request::Collaboration
                 | Request::SetSharing { .. }
                 | Request::SetGuestRights { .. }
@@ -576,8 +580,13 @@ impl Control {
                     }
                     fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                 }
-                Request::JoinShow { .. } | Request::ListHosts | Request::ForgetHost { .. } => {
-                    fail(to, id, ErrorCode::Unsupported, NO_SHARING)
+                // The network layer takes `join_show` if this engine joins shows.
+                request @ (Request::JoinShow { .. }
+                | Request::ListHosts
+                | Request::ForgetHost { .. }) => {
+                    if !self.hosts_request(id, &request, to) {
+                        fail(to, id, ErrorCode::Unsupported, NO_SHARING);
+                    }
                 }
                 #[cfg(feature = "test-support")]
                 Request::Advance { frames } => return Ok(self.advance(id, frames, to)),
@@ -675,6 +684,15 @@ impl Control {
             message => return Err(message),
         }
         Ok(Flow::Continue)
+    }
+
+    /// [`Self::app_scope`] for a sender that has no doc.
+    pub(super) fn app_scope_alone(
+        &mut self,
+        message: ClientMessage,
+        to: &ReplyTx,
+    ) -> Result<Flow, ClientMessage> {
+        self.app_scope(Addr::App, message, to)
     }
 
     /// The OSC and plain-text state of the workspace in `doc`, for `osc_state`. `None`: OSC is

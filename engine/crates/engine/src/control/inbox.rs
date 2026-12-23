@@ -143,6 +143,14 @@ pub enum Inbox {
     /// From another computer joined to a show here, or asking to join: queued as it comes and
     /// acted on at the next tick (`guests`).
     Guest(super::guests::GuestMail),
+    /// From the relay of other computers' shows.
+    Hosts(super::hosts::HostMail),
+    /// A request about this computer on a connection bound to another computer's show: carried
+    /// out if it is one of the app-scope ones, and `host_only` otherwise.
+    BesideRemote {
+        message: ClientMessage,
+        reply: ReplyTx,
+    },
     /// Stop the control loop.
     Shutdown,
 }

@@ -14,7 +14,9 @@ use openlab_core::{CollabKey, MachineSettings};
 
 use super::super::inbox::Inbox;
 use super::{GuestDoor, GuestMail};
-use crate::net::collab::{Admission, Bye, HostState, Listener, ListenerConfig, People};
+use crate::net::collab::{
+    Admission, Broadcasts, Bye, HostState, Listener, ListenerConfig, People, Shows,
+};
 
 /// How long a computer that gave the right code waits to be kept in this machine's settings.
 const REMEMBER_WAIT: Duration = Duration::from_secs(5);
@@ -105,8 +107,13 @@ impl People for GuestDoor {
 
 impl GuestDoor {
     /// What a [`Listener`] for this control loop is made with. Its pings carry the clock the ages
-    /// of guests' messages are measured on.
-    pub fn listener_config(&self, key_file: PathBuf, name: String) -> ListenerConfig {
+    /// of guests' messages are measured on. `broadcasts`: this engine's.
+    pub fn listener_config(
+        &self,
+        key_file: PathBuf,
+        name: String,
+        broadcasts: Broadcasts,
+    ) -> ListenerConfig {
         let (news, clock) = (self.inbox.clone(), self.clock.clone());
         let mut config = ListenerConfig::new(
             key_file,
@@ -118,6 +125,10 @@ impl GuestDoor {
             }),
         );
         config.clock = Arc::new(move || clock.elapsed());
+        config.shows = Some(Shows {
+            door: self.clone(),
+            broadcasts,
+        });
         config
     }
 }

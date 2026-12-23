@@ -27,7 +27,8 @@ use openlab_engine::control::guests::{
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, DocId, DocSource};
 use openlab_engine::net::collab::{
-    Admission, Bye, Credential, Ended, Hello, HostState, Identity, Listener, People, connect,
+    Admission, Broadcasts, Bye, Credential, Ended, Hello, HostState, Identity, Listener, People,
+    connect,
 };
 
 use crate::common::{Env, env};
@@ -1599,7 +1600,9 @@ fn a_computer_joins_through_the_real_link_and_is_let_go() {
     r.host(Request::SetSharing { on: false });
     r.s.tick();
     let key_file = r.env.root.path().join("collab.key");
-    let mut listener = r.door.listener_config(key_file, "Booth".into());
+    let mut listener = r
+        .door
+        .listener_config(key_file, "Booth".into(), Broadcasts::default());
     listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
     let listener = Arc::new(Listener::new(listener));
     config.unwrap().set_link(Arc::<Listener>::clone(&listener));

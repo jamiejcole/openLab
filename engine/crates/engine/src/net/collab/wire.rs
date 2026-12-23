@@ -398,9 +398,7 @@ impl FromHost {
             Self::Rights(rights) => {
                 Writer::new(5).bytes(&[rights.view, rights.edit, rights.control].map(u8::from))
             }
-            Self::Part { end, bytes } => {
-                Writer::new(6).bytes(&[index_of(&ENDS, end)]).bytes(bytes)
-            }
+            Self::Part { end, bytes } => Writer::new(6).bytes(&[index_of(&ENDS, end)]).bytes(bytes),
         }
         .frame()
     }

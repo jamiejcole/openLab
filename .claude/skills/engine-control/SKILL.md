@@ -64,6 +64,7 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - `Doc.sharing` is whether others may join; `sharing_at` keeps it for the doc's file (skill `persistence`). `follow_sharing` has the link listen while any doc is shared.
 - `guests/link.rs` answers the link (`People`) from a copy of the settings' list in memory (`Book`). Every change to that list goes through `guests_kept`, before the link is told to let anyone go, or one joining at that moment slips through. `remember` keeps the rights a known computer has.
 - The join code goes to this computer's app in `collaboration` and nowhere else: never in a log line or anything a guest is sent.
+- `control/hosts.rs` is the other way round, shows on other computers joined from here: the list of hosts and doc ids only, no show.
 - Tests (`tests/control/guests.rs`) play the link themselves and move the clock by hand.
 
 ## Inbox and replies

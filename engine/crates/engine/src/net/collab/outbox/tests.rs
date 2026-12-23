@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use openlab_core::protocol::{ClientMessage, ServerMessage, decode_client};
+use openlab_core::{Command, CueProperty, SecondTrigger};
+
+use super::super::testing::{id, list, memo, show};
+use super::super::wire::{PART_BYTES, Parts};
+use super::*;
+use crate::control::{ReplyRx, reply_channel};
+
+/// The outbox of a show with cues 1 to 9 in it, 9 one whose release starts it again, and a
+/// window that asks.
+struct Rig {
+    outbox: Outbox,
+    show: Workspace,
+    index: CueIndex,
+    now: Instant,
+    to: ReplyTx,
+    answers: ReplyRx,
+    /// What the show computer has of each stream.
+    ordered: Parts,
+    urgent: Parts,
+}
+
+fn rig() -> Rig {
+    let mut show = show((1..=9).map(memo).collect());
+    let again = &mut show.cue_lists[0].cues[8];
+    again.second_trigger = SecondTrigger::HardStopAndRestart;
+    again.second_trigger_on_release = true;
+    let (to, answers) = reply_channel();
+    Rig {
+        outbox: Outbox::default(),
+        index: CueIndex::build(&show),
+        show,
+        now: Instant::now(),
+        to,
+        answers,
+        ordered: Parts::of_guest(),
+        urgent: Parts::of_guest(),
+    }
+}
+
+impl Rig {
+    fn ask(&mut self, n: u64, make: impl FnOnce(RequestId) -> ClientMessage) {
+        let asked = Asked {
+            id: RequestId(n),
+            to: self.to.clone(),
+        };
+        let show = (&self.show, &self.index);
+        self.outbox.ask(make(RequestId(n)), asked, self.now, show);
+    }
+
+    fn transport(&mut self, n: u64, action: TransportAction) {
+        self.ask(n, |id| ClientMessage::Transport { id, action });
+    }
+
+    fn notes(&mut self, n: u64, length: usize) {
+        let property = CueProperty::Notes {
+            value: "x".repeat(length),
+            runs: Vec::new(),
+        };
+        let command = Box::new(Command::SetCueProperty {
+            id: id(1),
+            property,
+        });
+        self.ask(n, |id| ClientMessage::Command {
+            id,
+            command,
+            coalesce: None,
+        });
+    }
+
+    fn request(&mut self, n: u64, request: Request) {
+        self.ask(n, |id| ClientMessage::Request { id, request });
+    }
+
+    /// The next part goes out; the message it completes there.
+    fn part(&mut self) -> Option<Option<ClientMessage>> {
+        let Some(FromGuest::Part {
+            stream, end, bytes, ..
+        }) = self.outbox.next_part(|_| Some(7))
+        else {
+            return None;
+        };
+        let parts = match stream {
+            Stream::Ordered => &mut self.ordered,
+            Stream::Urgent => &mut self.urgent,
+        };
+        let whole = parts.add(end, &bytes).unwrap();
+        Some(whole.map(|text| decode_client(&text).unwrap()))
+    }
+
+    /// Everything that may go out now, as the show computer gets it.
+    fn arrives(&mut self) -> Vec<ClientMessage> {
+        std::iter::from_fn(|| self.part()).flatten().collect()
+    }
+
+    fn actions(&mut self) -> Vec<TransportAction> {
+        (self.arrives().into_iter())
+            .filter_map(|m| match m {
+                ClientMessage::Transport { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Who was answered since, and how.
+    fn told(&mut self) -> Vec<(u64, Result<(), ErrorCode>)> {
+        std::iter::from_fn(|| self.answers.try_recv().ok())
+            .map(|m| match m {
+                ServerMessage::Result {
+                    id,
+                    outcome: Outcome::Ok(_),
+                } => (id.0, Ok(())),
+                ServerMessage::Result {
+                    id,
+                    outcome: Outcome::Error(e),
+                } => (id.0, Err(e.code)),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+}
+
+fn go() -> TransportAction {
+    TransportAction::Go { list: list() }
+}
+
+fn start(n: u128) -> TransportAction {
+    TransportAction::Start { cue: id(n) }
+}
+
+fn stop(n: u128) -> TransportAction {
+    TransportAction::HardStop { cue: id(n) }
+}
+
+const OFF: Result<(), ErrorCode> = Err(ErrorCode::CommandRefused);
+
+/// A panic goes between the parts of a long edit, ahead of everything that waits. It calls off
+/// every start that is not on the wire whole, one of which half is there already included, and no
+/// edit.
+#[test]
+fn a_panic_overtakes_everything_that_waits_here() {
+    let mut r = rig();
+    r.notes(1, 3 * PART_BYTES);
+    assert_eq!(r.part(), Some(None), "half an edit is there");
+    r.transport(2, go());
+    r.transport(3, stop(5));
+    r.notes(4, 1);
+    r.transport(5, start(3));
+    r.request(6, Request::Save);
+    r.transport(7, TransportAction::Panic);
+    assert_eq!(r.told(), [(2, OFF), (5, OFF)]);
+    let arrived = r.arrives();
+    let kinds: Vec<_> = arrived.iter().map(ClientMessage::type_name).collect();
+    assert_eq!(
+        kinds,
+        ["transport", "transport", "command", "command", "request"]
+    );
+    assert!(matches!(
+        &arrived[0],
+        ClientMessage::Transport {
+            action: TransportAction::Panic,
+            ..
+        }
+    ));
+
+    // Many starts at once, half sent.
+    let actions: Vec<_> = (1..=300).map(start).collect();
+    r.transport(8, TransportAction::Batch { actions });
+    assert_eq!(r.part(), Some(None));
+    r.transport(9, TransportAction::Panic);
+    assert_eq!(r.told(), [(8, OFF)]);
+    r.transport(10, start(1));
+    assert_eq!(r.actions(), [TransportAction::Panic, start(1)]);
+}
+
+/// The rule for a stop of one cue is the show computer's own: the start it is meant for never
+/// arrives after it, and a GO is made first if no edit is ahead of it.
+#[test]
+fn a_stop_never_arrives_before_a_start_it_is_meant_for() {
+    let mut r = rig();
+    r.transport(1, start(1));
+    r.transport(2, go());
+    r.transport(3, start(2));
+    r.transport(4, stop(1));
+    assert_eq!(r.told(), [(1, OFF)]);
+    assert_eq!(r.actions(), [go(), stop(1), start(2)]);
+
+    // Behind an edit nobody knows what a GO will start.
+    r.notes(5, 1);
+    r.transport(6, go());
+    r.transport(7, stop(1));
+    assert_eq!(r.told(), [(6, OFF)]);
+    assert_eq!(r.actions(), [stop(1)]);
+
+    // A GO that goes ahead of one stop is still before the next, and a panic calls it off.
+    r.transport(8, go());
+    r.transport(9, stop(1));
+    r.transport(10, stop(2));
+    r.transport(11, TransportAction::Panic);
+    assert_eq!(r.told(), [(8, OFF)]);
+    assert_eq!(r.actions(), [TransportAction::Panic, stop(1), stop(2)]);
+
+    // Letting go of this cue starts it again: no stop.
+    let release = TransportAction::TriggerReleased { cue: id(9) };
+    r.transport(12, start(4));
+    r.transport(13, release.clone());
+    assert_eq!(r.actions(), [start(4), release]);
+    assert_eq!(r.told(), []);
+}
+
+/// Panics that wait are two at most, as more do nothing, and whoever asked for one more learns
+/// what became of those.
+#[test]
+fn many_panics_are_two_and_none_is_refused() {
+    let mut r = rig();
+    for n in 1..=100 {
+        r.transport(n, TransportAction::Panic);
+        r.transport(n + 100, stop(1));
+    }
+    // Those past what is kept are told at once that nobody will tell them.
+    let told = r.told();
+    let (panics, stops): (Vec<_>, _) = told.iter().partition(|(n, _)| *n <= 100);
+    assert!(stops.iter().all(|(n, was)| *n > 100 + 62 && *was == OFF));
+    let unknown = Err(ErrorCode::OutcomeUnknown);
+    assert!(panics.iter().all(|(_, was)| *was == unknown));
+    let refused = panics.len();
+    let arrived = r.arrives();
+    let panics: Vec<_> = (arrived.iter())
+        .filter_map(|m| match m {
+            ClientMessage::Transport {
+                id,
+                action: TransportAction::Panic,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(panics.len(), 2);
+    let asked: usize = panics.iter().map(|id| r.outbox.answered(*id).len()).sum();
+    assert_eq!((asked, refused), (65, 35));
+}
+
+/// The show computer is sent no more than it takes, in the order asked for; a save waits for the
+/// edits before it and holds nothing up. Past what may wait here one more is refused at once.
+#[test]
+fn edits_wait_for_room_and_the_queues_are_bounded() {
+    let mut r = rig();
+    for n in 1..=9 {
+        r.notes(n, 1);
+    }
+    r.request(10, Request::Save);
+    r.transport(11, start(1));
+    let sent: Vec<_> = r
+        .arrives()
+        .iter()
+        .filter_map(ClientMessage::request_id)
+        .collect();
+    assert_eq!(sent.len(), 8, "a GO never overtakes the edit before it");
+    assert_eq!(r.outbox.answered(sent[0]).len(), 1);
+    assert_eq!(r.outbox.answered(sent[0]).len(), 0, "answered once");
+    let next: Vec<_> = r.arrives().iter().map(ClientMessage::type_name).collect();
+    assert_eq!(next, ["command", "transport"]);
+    r.outbox.answered(sent[1]);
+    assert_eq!(r.arrives().len(), 1, "the save");
+
+    for n in 20..20 + MAX_WAITING as u64 {
+        r.notes(n, 1);
+    }
+    assert_eq!(r.told(), []);
+    r.notes(200, 1);
+    r.transport(201, go());
+    assert_eq!(r.told(), [(200, OFF), (201, OFF)]);
+    let mut r = rig();
+    for n in 0..12 {
+        r.notes(n, 900_000);
+    }
+    assert!(r.outbox.bytes <= MAX_WAITING_BYTES);
+    assert_eq!(r.told().len(), 3);
+}
+
+/// When the link ends, everyone is told once, and what nobody can know is told apart from what
+/// was never sent. Nothing of it goes out on the next link.
+#[test]
+fn nothing_is_ever_sent_again() {
+    let mut r = rig();
+    r.transport(1, go());
+    assert_eq!(r.actions(), [go()]);
+    r.notes(2, 2 * PART_BYTES);
+    assert_eq!(r.part(), Some(None));
+    r.transport(3, go());
+    r.request(4, Request::Save);
+    r.outbox.fail();
+    let mut told = r.told();
+    told.sort_by_key(|(n, _)| *n);
+    let not_sent = Err(ErrorCode::HostUnreachable);
+    let unknown = Err(ErrorCode::OutcomeUnknown);
+    assert_eq!(
+        told,
+        [(1, unknown), (2, not_sent), (3, not_sent), (4, not_sent)]
+    );
+    r.outbox.fail();
+    assert_eq!((r.part(), r.told()), (None, vec![]));
+}

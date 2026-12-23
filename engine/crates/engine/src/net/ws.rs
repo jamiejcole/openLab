@@ -26,6 +26,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config};
 
 use super::NetError;
+use super::collab::{Broadcasts, Relay, RelayConfig, ShowHandle};
 use super::gated::Gated;
 use super::hub::{self, Broadcast, Hub, Kind, TapSlot};
 use super::liveness::Liveness;
@@ -44,6 +45,8 @@ const PRE_AUTH_BYTES: usize = 16 * 1024;
 /// Requests a connection may have outstanding at the control loop; it stops reading the socket
 /// beyond that, so a flood is held back by TCP instead of piling up in the inbox.
 const MAX_INFLIGHT: usize = 64;
+/// As [`MAX_INFLIGHT`], on a connection bound to another computer's show ([`Conn::reads`]).
+const MAX_INFLIGHT_REMOTE: usize = 512;
 /// Unreadable frames in a row before the connection is closed as abusive.
 const MAX_BAD_FRAMES: u32 = 32;
 /// Reserved `RequestId` for the server's own `snapshot` requests; a client may not use it.
@@ -86,6 +89,9 @@ pub struct ServerConfig {
     /// What to do when an app connection ends without `goodbye` (the UI crashed).
     /// `None`: only log it.
     pub relaunch: Option<Relaunch>,
+    /// Shows on other computers can be joined. `None`: `join_show` is the control loop's to
+    /// refuse.
+    pub joins: Option<RelayConfig>,
     /// Set when the engine's shutdown begins (by a `goodbye { shutdown: true }` here, or by the
     /// host): an app connection that ends after it is not relaunched.
     pub stopping: Stopping,
@@ -109,6 +115,7 @@ impl Default for ServerConfig {
             refusal_log_interval: Duration::from_secs(10),
             osc: None,
             relaunch: None,
+            joins: None,
             stopping: Stopping::default(),
         }
     }
@@ -118,6 +125,8 @@ struct Shared {
     token: String,
     inbox: Sender<Inbox>,
     hub: Arc<Hub>,
+    /// Shows on other computers; `None`: this engine joins none.
+    relay: Option<Arc<Relay>>,
     config: ServerConfig,
     handshaking: Arc<Semaphore>,
     connections: Arc<Semaphore>,
@@ -139,6 +148,8 @@ pub struct WsServer {
     shutdown: watch::Sender<bool>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     osc: Option<Arc<osc::OscServer>>,
+    broadcasts: Broadcasts,
+    relay: Option<Arc<Relay>>,
 }
 
 impl std::fmt::Debug for WsServer {
@@ -179,10 +190,14 @@ impl WsServer {
             .clone()
             .map(|osc_config| osc::OscServer::start(osc_config, inbox.clone(), tap_slot.clone()));
         let (shutdown, shutdown_rx) = watch::channel(false);
+        let hub = Arc::new(Hub::default());
+        let relay = (config.joins.clone())
+            .map(|joins| Arc::new(Relay::new(joins, hub.clone(), inbox.clone())));
         let shared = Arc::new(Shared {
             token: token.clone(),
             inbox,
-            hub: Arc::new(Hub::default()),
+            hub,
+            relay: relay.clone(),
             handshaking: Arc::new(Semaphore::new(config.max_handshaking)),
             connections: Arc::new(Semaphore::new(config.max_connections)),
             config,
@@ -191,7 +206,13 @@ impl WsServer {
             app_edge: Mutex::new(()),
             app: Mutex::new(None),
         });
-        runtime.spawn(hub::distribute(shared.hub.clone(), outbound, tap_slot));
+        let broadcasts = Broadcasts::default();
+        runtime.spawn(hub::distribute(
+            shared.hub.clone(),
+            outbound,
+            tap_slot,
+            broadcasts.clone(),
+        ));
         let accept_shared = shared.clone();
         runtime.spawn(async move {
             if let Ok(listener) = TcpListener::from_std(listener) {
@@ -204,6 +225,8 @@ impl WsServer {
             shutdown,
             runtime: Mutex::new(Some(runtime)),
             osc,
+            broadcasts,
+            relay,
         })
     }
 
@@ -226,6 +249,11 @@ impl WsServer {
         self.osc.clone()
     }
 
+    /// The broadcasts for guests' links ([`Shows`](super::collab::Shows)).
+    pub fn broadcasts(&self) -> Broadcasts {
+        self.broadcasts.clone()
+    }
+
     /// The token a client must present in `hello` (written to `engine.json`).
     pub fn token(&self) -> &str {
         &self.token
@@ -235,6 +263,9 @@ impl WsServer {
     pub fn stop(&self) {
         if let Some(osc) = &self.osc {
             osc.stop();
+        }
+        if let Some(relay) = &self.relay {
+            relay.stop();
         }
         let _ = self.shutdown.send(true);
         let runtime = lock(&self.runtime).take();
@@ -399,6 +430,8 @@ struct Conn {
     shared: Arc<Shared>,
     /// The doc this connection is bound to; `None`: the app connection.
     doc: Option<DocId>,
+    /// Where its messages go instead of the control loop: the doc is another computer's show.
+    remote: Option<ShowHandle>,
     hub_id: u64,
     bcast: mpsc::Receiver<Broadcast>,
     lagged: Arc<AtomicBool>,
@@ -423,9 +456,10 @@ struct Conn {
 }
 
 async fn run(shared: Arc<Shared>, ws: Ws, doc: Option<DocId>, pid: Option<u32>) {
+    let remote = doc.and_then(|doc| shared.relay.as_ref()?.show(doc));
     let registration = {
         let _edge = doc.is_none().then(|| lock(&shared.app_edge));
-        let registration = shared.hub.register(doc);
+        let registration = shared.hub.register(doc, remote.is_some());
         if doc.is_none() {
             let _ = shared.inbox.send(Inbox::AppConnected { pid });
         }
@@ -435,6 +469,7 @@ async fn run(shared: Arc<Shared>, ws: Ws, doc: Option<DocId>, pid: Option<u32>) 
     let mut conn = Conn {
         ws,
         doc,
+        remote,
         hub_id: registration.id,
         bcast: registration.rx,
         lagged: registration.lagged,
@@ -617,7 +652,7 @@ impl Conn {
                         protocol_version: PROTOCOL_VERSION,
                         doc: None,
                         snapshot: None,
-                        workspaces: Some(workspaces),
+                        workspaces: Some(self.shared.hub.with_remote(&workspaces)),
                         effects: None,
                     };
                 }
@@ -677,7 +712,7 @@ impl Conn {
                     Some(m) => self.reply(m).await?,
                     None => return Ok(()),
                 },
-                frame = self.ws.next(), if self.inflight < MAX_INFLIGHT => {
+                frame = self.ws.next(), if self.reads() => {
                     self.liveness.heard();
                     match frame {
                         None | Some(Ok(Message::Close(_))) => return Ok(()),
@@ -707,7 +742,7 @@ impl Conn {
                 () = ping_due(&mut ticker, &config) => {
                     // A connection that is not being read cannot be heard: its pings are not
                     // counted against it.
-                    if self.inflight < MAX_INFLIGHT && !self.liveness.ping_due() {
+                    if self.reads() && !self.liveness.ping_due() {
                         let _ = self.shared.inbox.send(Inbox::Log {
                             level: LogLevel::Warn,
                             message: format!(
@@ -743,8 +778,56 @@ impl Conn {
         })
     }
 
-    /// Hands a message to the control loop, for the doc this connection is bound to.
+    /// Whether the client's next frame is read. A show on another computer may leave many
+    /// messages unanswered while its link stalls, and its window must still be able to stop it:
+    /// its task refuses at once what is too much, so the higher limit is never reached for long.
+    fn reads(&self) -> bool {
+        let most = if self.remote.is_some() {
+            MAX_INFLIGHT_REMOTE
+        } else {
+            MAX_INFLIGHT
+        };
+        self.inflight < most
+    }
+
+    /// Hands a message to the control loop, or to another computer's show, for the doc this
+    /// connection is bound to.
     fn to_control(&self, message: ClientMessage) -> Result<(), Closed> {
+        let relay = self.shared.relay.as_ref();
+        match message {
+            ClientMessage::Close { id, doc, .. }
+                if let Some(show) = doc.or(self.doc).and_then(|doc| relay?.show(doc)) =>
+            {
+                show.leave(id, &self.reply_tx);
+                Ok(())
+            }
+            ClientMessage::Request {
+                id,
+                request:
+                    Request::JoinShow {
+                        address,
+                        code,
+                        workspace,
+                    },
+            } if let Some(relay) = relay => {
+                relay.join(id, address, code, workspace, &self.reply_tx);
+                Ok(())
+            }
+            // The engine's end and another doc's are the control loop's, wherever they come from.
+            message @ (ClientMessage::Goodbye { .. } | ClientMessage::Close { .. }) => {
+                self.to_inbox(message)
+            }
+            message => match &self.remote {
+                Some(show) => {
+                    show.ask(message, &self.reply_tx);
+                    Ok(())
+                }
+                None => self.to_inbox(message),
+            },
+        }
+    }
+
+    fn to_inbox(&self, message: ClientMessage) -> Result<(), Closed> {
         self.shared
             .inbox
             .send(Inbox::Conn {
@@ -865,6 +948,10 @@ impl Conn {
                 self.inflight = self.inflight.saturating_sub(1);
                 self.send(&result).await
             }
+            ServerMessage::Workspaces { workspaces } => {
+                let workspaces = self.shared.hub.with_remote(workspaces);
+                self.send(&ServerMessage::Workspaces { workspaces }).await
+            }
             _ => self.send(&message).await,
         }
     }
@@ -946,8 +1033,9 @@ impl Conn {
                 }
                 self.inflight += 1;
                 // Edits and requests are the UI's own business; a transport action, the panic
-                // and a hotkey are triggers the show log records (DX-02).
-                if is_trigger(&other) {
+                // and a hotkey are triggers the show log records (DX-02). Those of a show on another
+                // computer are for its log.
+                if self.remote.is_none() && is_trigger(&other) {
                     let _ = self.shared.inbox.send(Inbox::Trigger {
                         source: "ui".to_owned(),
                         detail: super::describe(&other),
