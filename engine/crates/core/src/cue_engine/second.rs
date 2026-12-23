@@ -5,13 +5,15 @@
 
 use crate::cue::{Cue, DevampMode, SecondTrigger};
 use crate::model::{CueId, Workspace};
+use crate::stops::release_stops;
 
 use super::control::DevampOrder;
 use super::operations::StopHow;
 use super::run::Slot;
 use super::time::SampleTime;
 use super::types::EngineWarning;
-use super::{Ctx, CueEngine, Halt};
+use super::waiting::Covers;
+use super::{Ctx, CueEngine};
 
 impl CueEngine {
     /// A trigger on `cue` at `at` while it is active (not broken, not fading out in a panic),
@@ -25,9 +27,6 @@ impl CueEngine {
         at: SampleTime,
         cx: &mut Ctx,
     ) {
-        if let SecondTrigger::Panic | SecondTrigger::Stop | SecondTrigger::HardStop = option {
-            self.halts.push(Halt::Cue(cue));
-        }
         match option {
             SecondTrigger::Nothing => {
                 let state = self.state(cue);
@@ -116,6 +115,10 @@ impl CueEngine {
             return;
         }
         let option = model.second_trigger.effective(&model.kind);
+        // Also when the press it ends still waits.
+        if release_stops(model) {
+            self.halt(Covers::Cue(cue));
+        }
         let active = matches!(
             self.slots.get(&cue),
             Some(Slot::Active(run)) if !run.is_broken() && !run.panicked

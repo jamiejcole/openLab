@@ -274,8 +274,6 @@ pub(super) struct ShowStops {
     pub(super) ids: Vec<(ShowStop, RequestId)>,
     /// The place of the last among the guest's messages: starts sent before it are called off.
     pub(super) seq: u64,
-    /// More than one was asked for.
-    pub(super) several: bool,
 }
 
 /// How many cues a stop names.
@@ -397,7 +395,6 @@ impl GuestLine {
         if let Some(stop) = ShowStop::of(&message) {
             let mut stops = crate::lock(&self.shared.show_stops);
             let first = stops.asked.is_empty();
-            stops.several = !first;
             match stops.asked.iter_mut().find(|(kind, _)| *kind == stop) {
                 Some((_, times)) => *times = (*times + 1).min(stop.most()),
                 None => stops.asked.push((stop, 1)),
@@ -407,7 +404,7 @@ impl GuestLine {
             }
             stops.seq = seq;
             if first {
-                let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop(self.id)));
+                let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop));
             }
             return Ok(());
         }

@@ -190,6 +190,11 @@ impl Control {
         self.midi_waiting()
     }
 
+    /// How much of what received MIDI asks for waits for its turn.
+    pub fn midi_in_line(&self) -> usize {
+        self.eng.midi.in_line()
+    }
+
     /// The MIDI overrides on now.
     pub fn midi_overrides(&self) -> openlab_core::MidiOverrides {
         self.eng.midi.overrides

@@ -33,9 +33,9 @@ fn osc_result(
         }),
     }
 }
-use super::halts::{STOPPED_FIRST, Turn};
 use super::inbox::reply;
 use super::transport::NO_AUDITION;
+use super::waiting::OVERTAKEN;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -52,19 +52,10 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
-        let place = self.eng.arrived();
-        self.handle_at(Turn::Message(place), msg)
+        self.carry_out(msg)
     }
 
-    /// Handles a message that has its place in the order of arrival.
-    pub(super) fn handle_at(&mut self, turn: Turn, msg: Inbox) -> Flow {
-        let under_way = self.eng.begin(turn);
-        let flow = self.carry_out(msg);
-        self.eng.begin(under_way);
-        flow
-    }
-
-    fn carry_out(&mut self, msg: Inbox) -> Flow {
+    pub(super) fn carry_out(&mut self, msg: Inbox) -> Flow {
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
@@ -168,10 +159,7 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
-            Inbox::Guest(mail) => {
-                let place = self.eng.place();
-                self.eng.guests.mail(mail, place);
-            }
+            Inbox::Guest(mail) => self.guest_mail(mail),
             Inbox::Hosts(mail) => self.host_mail(mail),
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
@@ -852,7 +840,7 @@ impl DocCx<'_> {
                     return Flow::Continue;
                 }
                 if !self.transport(action, now) {
-                    fail(to, id, ErrorCode::CommandRefused, STOPPED_FIRST);
+                    fail(to, id, ErrorCode::CommandRefused, OVERTAKEN);
                     return Flow::Continue;
                 }
                 reply(

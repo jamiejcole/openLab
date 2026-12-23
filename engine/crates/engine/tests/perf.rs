@@ -630,7 +630,9 @@ fn performance_budgets() {
 fn waiting_starts_budget() {
     use openlab_core::protocol::TransportAction;
     use openlab_core::{ByteMatch, MidiCommand};
-    use openlab_engine::control::midi::{MIDI_EVENTS_PER_TURN, MidiConfig, VirtualMidi};
+    use openlab_engine::control::midi::{
+        MAX_MIDI_WAITING, MIDI_EVENTS_PER_TURN, MidiConfig, VirtualMidi,
+    };
 
     let mut ws = scaled_workspace(1);
     let lasting = |n: u128| cue(700_000 + n, CueKind::Wait { duration: 9999.0 });
@@ -673,6 +675,33 @@ fn waiting_starts_budget() {
         ratio(stopped, plain) < 1.5,
         "a stop makes the starts that waited dearer: {stopped:?}, {plain:?} without"
     );
+
+    // Esc behind a line full of notes, the show's thousand cues running.
+    let actions: Vec<_> = (0..1000).map(start).collect();
+    let mut esc = Duration::MAX;
+    for _ in 0..5 {
+        s.transport(TransportAction::StopAll);
+        s.step();
+        s.transport(TransportAction::Batch {
+            actions: actions.clone(),
+        });
+        s.step();
+        for _ in 0..MAX_MIDI_WAITING + MIDI_EVENTS_PER_TURN {
+            midi.receive("Keys", &[0x90, 1, 127]);
+        }
+        let began = Instant::now();
+        s.send_app(ClientMessage::Panic {
+            id: openlab_core::protocol::RequestId(1),
+        });
+        esc = esc.min(began.elapsed());
+        assert_eq!(s.control().midi_in_line(), MAX_MIDI_WAITING);
+        assert!(!s.control().engine().state(id(700_001)).is_active());
+        while s.control().midi_input_waiting() {
+            s.tick();
+        }
+    }
+    eprintln!("Esc behind {MAX_MIDI_WAITING} notes that wait: {esc:?}");
+    assert!(esc < Duration::from_millis(24), "{esc:?}");
 }
 
 /// NET-06: the dearest things a person at another computer may do, in a show five times as large

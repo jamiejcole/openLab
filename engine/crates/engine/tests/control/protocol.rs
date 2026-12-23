@@ -655,7 +655,7 @@ fn an_app_panic_stop_all_or_pause_all_voids_the_osc_starts_waiting_before_it() {
 
 /// Stop and Stop Selected from the app while a console's starts wait: a start of a stopped cue sent
 /// before the stop is void, by its name or as a GO's chain reaches it; the other cues start, the
-/// console's own stop still stops its cue, and a start sent after the stop starts its cue again.
+/// console's own stop goes ahead of them, and a start sent after the stop starts its cue again.
 #[test]
 fn an_app_stop_of_a_cue_voids_its_osc_starts_waiting_before_it() {
     const FLOOD: u64 = 300;
@@ -750,7 +750,7 @@ fn an_app_stop_of_a_cue_voids_its_osc_starts_waiting_before_it() {
     let refused: Vec<u64> = (answers.iter())
         .filter_map(|(n, refused)| refused.then_some(*n))
         .collect();
-    assert_eq!(refused, [named, 1001]);
+    assert_eq!(refused, [named, consoles, 1001]);
     assert_eq!(answers.len() as u64, FLOOD + 8);
 }
 

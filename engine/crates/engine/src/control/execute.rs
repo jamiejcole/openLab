@@ -188,7 +188,6 @@ impl DocCx<'_> {
             }
             *count += 1;
             let actions = self.doc.model.handle(input, now);
-            self.note_halts();
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
                 self.doc.seen_unsignalled = unsignalled;

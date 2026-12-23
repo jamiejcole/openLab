@@ -39,7 +39,7 @@ mod time;
 mod timers;
 mod transport;
 mod types;
-mod waited;
+mod waiting;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +59,6 @@ pub use time::*;
 pub use timers::{Timer, TimerProgress};
 pub use transport::PANIC_CURVE;
 pub use types::*;
-pub use waited::{Halt, LaterHalts};
 
 use crate::cue::{Cue, CueKind, LevelLimits};
 use crate::model::{CueId, CueListId, Workspace};
@@ -70,6 +69,7 @@ use playhead::Playhead;
 use preview::{PanickedPreview, Preview};
 use rng::SplitMix64;
 use run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
+use waiting::Covers;
 
 /// Cue starts allowed per call on top of the workspace's cue count. Without trigger cycles a call
 /// starts each cue at most once, so only a cycle reaches the limit.
@@ -211,11 +211,13 @@ pub struct CueEngine {
     /// has: what a cue's audition gives way to, also when the run is over at once.
     started: Vec<CueId>,
     faded: Vec<CueId>,
-    /// What this call has stopped or paused (`waited.rs`).
-    halts: Vec<Halt>,
-    /// What was stopped or paused since the command under way arrived, and the cues of those it has
-    /// started.
-    later: Option<LaterHalts>,
+    /// The place of the call under way in the order of arrival, and what was done at which place
+    /// while commands wait, in the show and to the auditions (`waiting.rs`).
+    order: waiting::Order,
+    notes: waiting::Notes,
+    /// The auditions' engine has them during its call.
+    audition_notes: waiting::Notes,
+    /// Cues the command under way has started that were stopped since it arrived.
     called_off: Vec<CueId>,
 }
 
@@ -320,8 +322,9 @@ impl CueEngine {
             begun: None,
             started: Vec::new(),
             faded: Vec::new(),
-            halts: Vec::new(),
-            later: None,
+            order: waiting::Order::default(),
+            notes: waiting::Notes::default(),
+            audition_notes: waiting::Notes::default(),
             called_off: Vec::new(),
         }
     }
@@ -419,7 +422,7 @@ impl CueEngine {
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
         self.started.clear();
         self.faded.clear();
-        self.halts.clear();
+        let waited = self.begin_order();
         if now < self.last_now {
             self.clock_went_back(now);
         }
@@ -505,6 +508,8 @@ impl CueEngine {
             self.follow_fade_preview(&mut cx);
         }
         self.send_preview_points(&mut cx);
+        self.order_input(waited);
+        self.halt_auditions(&input);
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);
@@ -802,19 +807,6 @@ impl CueEngine {
     }
 
     fn apply(&mut self, input: Input, cx: &mut Ctx) {
-        self.halts.extend(match &input {
-            Input::Panic | Input::StopAll | Input::HardStopAll | Input::ResetAll => {
-                Some(Halt::Everything)
-            }
-            Input::PauseAll => Some(Halt::PauseAll),
-            Input::Stop { cue, .. }
-            | Input::HardStop { cue }
-            | Input::Pause { cue }
-            | Input::Reset { cue }
-            | Input::PanicCue { cue }
-            | Input::PanicCueInBatch { cue } => Some(Halt::Cue(*cue)),
-            _ => None,
-        });
         match input {
             Input::Tick => {}
             Input::Go { list } => {
@@ -832,10 +824,6 @@ impl CueEngine {
             // They reach the auditions' engine as a start and a preview (`handle_both`).
             Input::AuditionStart { .. } | Input::AuditionPreview { .. } => {}
             Input::InShow(input) => self.apply(*input, cx),
-            Input::Waited { input, later } => {
-                self.later = Some(later);
-                self.apply(*input, cx);
-            }
             Input::Start { cue } => {
                 if self.known(cue, cx) {
                     self.start(cue, cx.now, self.new_route(), cx);
@@ -939,7 +927,10 @@ impl CueEngine {
             Input::DeviceMoved { cue, run } => self.device_moved(cue, run, false, cx),
             Input::PlanEdited { cue, run } => self.device_moved(cue, run, true, cx),
             Input::Preview { cue } => self.preview(cue, self.new_route(), cx),
-            Input::StopPreview { cue } => self.stop_previews(cue, false, cx),
+            Input::StopPreview { cue } => {
+                self.halt(Covers::Preview(cue));
+                self.stop_previews(cue, false, cx);
+            }
             Input::Panic => self.panic(cx),
             Input::StopAll => self.stop_all(StopHow::Ring, cx),
             Input::HardStopAll => self.stop_all(StopHow::Cut, cx),

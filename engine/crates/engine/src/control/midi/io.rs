@@ -21,13 +21,17 @@ use openlab_core::{CueId, MidiEvent, parse_midi};
 use super::super::DocId;
 use super::super::inbox::Inbox;
 
-/// Packets of received MIDI that may wait for the control thread; more are dropped and counted.
-/// At a few hundred a second from a fader bank, this is about a second of input.
+/// What received messages ask for that may wait for its turn; more is refused and counted. Stops
+/// never wait, so none is. At a few hundred a second from a fader bank, this is about a second of
+/// input.
 pub const MAX_MIDI_WAITING: usize = 512;
-/// Received messages the control thread acts on in one turn of its loop (a wake or a tick); the
-/// rest wait for the next, so a flood never holds back the tick that runs the show. Each is
-/// matched against every cue's trigger, so this bounds a turn on a large show; at a turn per
-/// 5 ms tick it still takes far more than a fader bank sends.
+/// Packets on their way to the control thread, which alone can tell a stop from a start and does so
+/// within microseconds: a bound on memory should the loop stand still, twenty seconds of a MIDI
+/// cable at its fastest. Past it whatever comes is dropped and counted.
+pub const MAX_MIDI_UNREAD: usize = 65_536;
+/// Received messages the control thread carries out in one turn of its loop (what comes before a
+/// tick, and the tick's share of what waits); the rest wait but for the stops, so a flood never
+/// holds back the tick that runs the show.
 pub const MIDI_EVENTS_PER_TURN: usize = 64;
 /// Messages read from one packet; the rest of a packet holding more are dropped and counted.
 pub const MAX_EVENTS_PER_PACKET: usize = 64;
@@ -44,7 +48,7 @@ pub enum MidiNews {
         inputs: Vec<String>,
         outputs: Vec<String>,
     },
-    /// A packet received, at most [`MAX_MIDI_WAITING`] under way at a time.
+    /// A packet received, at most [`MAX_MIDI_UNREAD`] on their way at a time.
     Input(Packet),
     /// A MIDI cue's message did not reach its device.
     SendFailed {
@@ -104,11 +108,11 @@ pub struct Packet {
     pub skipped: usize,
 }
 
-/// Where every input's packets go, and how many are on their way or wait.
+/// Where every input's packets go, and how many are on their way.
 #[derive(Clone)]
 struct Received {
     inbox: Sender<Inbox>,
-    waiting: Arc<AtomicUsize>,
+    unread: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -135,9 +139,9 @@ impl InputSink {
         };
         let r = &self.received;
         let room = r
-            .waiting
+            .unread
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_MIDI_WAITING).then_some(n + 1)
+                (n < MAX_MIDI_UNREAD).then_some(n + 1)
             });
         if room.is_err() {
             r.dropped.fetch_add(1, Ordering::Relaxed);
@@ -162,7 +166,7 @@ pub(crate) enum Job {
 /// it is on); nothing waits for it.
 pub struct MidiIo {
     jobs: Option<Arc<Sender<Job>>>,
-    waiting: Arc<AtomicUsize>,
+    unread: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
     sends_waiting: Arc<AtomicUsize>,
 }
@@ -173,7 +177,7 @@ impl MidiIo {
     pub fn off() -> Self {
         Self {
             jobs: None,
-            waiting: Arc::default(),
+            unread: Arc::default(),
             dropped: Arc::default(),
             sends_waiting: Arc::default(),
         }
@@ -187,13 +191,13 @@ impl MidiIo {
     ) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(MAX_SENDS_WAITING);
         let dropped = Arc::new(AtomicU64::new(0));
-        let waiting = Arc::new(AtomicUsize::new(0));
+        let unread = Arc::new(AtomicUsize::new(0));
         let sends_waiting = Arc::new(AtomicUsize::new(0));
         let worker = Worker {
             inbox: inbox.clone(),
             received: Received {
                 inbox: inbox.clone(),
-                waiting: Arc::clone(&waiting),
+                unread: Arc::clone(&unread),
                 dropped: Arc::clone(&dropped),
             },
             sends_waiting: Arc::clone(&sends_waiting),
@@ -223,20 +227,20 @@ impl MidiIo {
         }
         Self {
             jobs: Some(Arc::new(tx)),
-            waiting,
+            unread,
             dropped,
             sends_waiting,
         }
     }
 
-    /// A received packet has had its turn.
+    /// A received packet has come out of the inbox.
     pub(super) fn taken(&self) {
-        self.waiting.fetch_sub(1, Ordering::AcqRel);
+        self.unread.fetch_sub(1, Ordering::AcqRel);
     }
 
-    /// Whether received packets wait, in the inbox or for their turn.
-    pub fn input_waiting(&self) -> bool {
-        self.waiting.load(Ordering::Acquire) > 0
+    /// Received packets still in the inbox.
+    pub(super) fn unread(&self) -> usize {
+        self.unread.load(Ordering::Acquire)
     }
 
     #[cfg(feature = "test-support")]

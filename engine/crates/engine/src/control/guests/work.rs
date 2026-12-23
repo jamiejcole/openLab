@@ -29,12 +29,11 @@ use openlab_core::{
 };
 
 use super::super::docs::folder_of;
-use super::super::halts::Turn;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{ShowStop, rest_after, stopped_cues};
 use super::stops::{Before, Stopped, before_stop, may_start};
-use super::{Checking, HostClock, Pace, Seat};
+use super::{Checking, GuestMail, HostClock, Pace};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
@@ -65,7 +64,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) struct Waiting {
     /// Its place among everything guests sent.
     pub(super) seq: u64,
-    /// Its place among all that arrived at the engine (`halts`).
+    /// Its place in the order in which all arrived at the show (`CueEngine::waits`).
     pub(super) place: u64,
     pub(super) message: ClientMessage,
     pub(super) sent: Option<u64>,
@@ -88,12 +87,13 @@ pub(super) struct Wake<'a> {
 }
 
 impl<'a> Wake<'a> {
-    pub(super) fn new(clock: &'a HostClock) -> Self {
+    /// `stopped`: when the whole show was stopped ahead of it, whose time counts as this wake's.
+    pub(super) fn new(clock: &'a HostClock, stopped: Option<Instant>) -> Self {
         Self {
             clock,
-            began: clock.now(),
+            began: stopped.unwrap_or_else(|| clock.now()),
             any: false,
-            show_stopped: false,
+            show_stopped: stopped.is_some(),
             starts: STARTS_PER_WAKE,
             worked: false,
         }
@@ -137,29 +137,39 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 }
 
 impl Control {
+    /// What came from the guests' links. A stop of the whole show is carried out at once.
+    pub(in super::super) fn guest_mail(&mut self, mail: GuestMail) {
+        let mut place = 0;
+        match &mail {
+            GuestMail::ShowStop => {
+                let config = self.eng.guests.config.as_ref();
+                if let Some(clock) = config.map(|(c, _)| c.clock.clone()) {
+                    let mut wake = Wake::new(&clock, self.eng.guests.stopped_from);
+                    self.guest_show_stops(&mut wake);
+                    self.eng.guests.stopped_from = wake.show_stopped.then_some(wake.began);
+                }
+            }
+            GuestMail::Message { guest, .. } => {
+                let doc = self.eng.guests.seat(*guest).map(|s| s.doc);
+                if let Some(cx) = doc.and_then(|doc| self.cx_of(doc)) {
+                    place = cx.doc.model.waits();
+                }
+            }
+            _ => {}
+        }
+        self.eng.guests.mail(mail, place);
+    }
+
     /// Carries out the guests' stops of the whole show, all of them and before anything else.
     pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
         // What several ask for at once is done as often as does anything, and answered to each.
         let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
-        let asks = |s: &&Seat| !crate::lock(&s.shared.show_stops).asked.is_empty();
-        let one = self.eng.guests.seats.iter().filter(asks).count() == 1;
         for guest in self.eng.guests.in_turn() {
             let Some(seat) = self.eng.guests.seat(guest) else {
                 continue;
             };
             let stops = std::mem::take(&mut *crate::lock(&seat.shared.show_stops));
             seat.called_off = seat.called_off.max(stops.seq);
-            if stops.asked.is_empty() {
-                continue;
-            }
-            // One alone counts from when it came; more, or one the loop has no word of yet, from
-            // now: what else has come may have come before the last.
-            let place = seat.show_stop.take();
-            seat.show_stops_due += usize::from(place.is_none());
-            let turn = match place {
-                Some(place) if one && !stops.several => Turn::Message(place),
-                _ => Turn::Now,
-            };
             let (doc, to) = (seat.doc, seat.to.clone());
             for (stop, times) in stops.asked {
                 wake.show_stopped = true;
@@ -176,9 +186,7 @@ impl Control {
                                 break;
                             }
                             let (answer, mut answered) = reply_channel();
-                            let under_way = self.eng.begin(turn);
                             self.guest_transport(guest, message.clone(), u64::MAX, Some(&answer));
-                            self.eng.begin(under_way);
                             let entry = done.entry((doc, stop)).or_default();
                             entry.0 += 1;
                             if let Ok(ServerMessage::Result { outcome, .. }) = answered.try_recv() {
@@ -349,10 +357,9 @@ impl Control {
     fn do_transport(&mut self, guest: GuestId, waiting: Waiting, clock: &HostClock) {
         let (unread, _) = reply_channel();
         let to = (!waiting.answered).then_some(&unread);
-        // Judged against what stopped since it came as the OSC and MIDI that waited are.
-        let under_way = self.eng.begin(Turn::Waited(waiting.place));
+        self.eng.waited = Some(waiting.place);
         self.guest_transport(guest, waiting.message, clock.age_ms(waiting.sent), to);
-        self.eng.begin(under_way);
+        self.eng.waited = None;
     }
 
     /// Carries out a transport action if the guest may give it; `to`: where the answer goes in

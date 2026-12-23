@@ -10,7 +10,6 @@ use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
-use super::halts::waited;
 use super::voices::Effects;
 use super::{Control, DocCx, voices};
 
@@ -27,7 +26,7 @@ enum Press {
 
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey). `false`:
-    /// not carried out, as something was stopped or paused while it waited (`halts`).
+    /// not carried out, as what it is about was stopped or started while it waited (`waiting`).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) -> bool {
         // Refused before it comes here; whatever else asks starts nothing either.
         if self.audition_refusal(&action).is_some() {
@@ -36,6 +35,13 @@ impl DocCx<'_> {
         let Some(action) = self.not_void(action) else {
             return false;
         };
+        self.doc.model.waited(self.eng.waited);
+        self.transport_now(action, now);
+        self.doc.model.waited(None);
+        true
+    }
+
+    fn transport_now(&mut self, action: TransportAction, now: SampleTime) {
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.
@@ -55,10 +61,9 @@ impl DocCx<'_> {
                     self.transport_one(item, now, Press::Operator);
                 }
             }
-            return true;
+            return;
         }
         self.transport_one(action, now, Press::Operator);
-        true
     }
 
     /// The stops of a batch that follow each other, in one call of the cue engine.
@@ -117,7 +122,6 @@ impl DocCx<'_> {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
         };
-        let later = self.behind_halts(&action);
         if let Some(input) = transport_input(action) {
             let input = match input {
                 Input::StartList { list, .. } => Input::StartList {
@@ -127,7 +131,7 @@ impl DocCx<'_> {
                 input if press == Press::Timecode => Input::InShow(Box::new(input)),
                 input => input,
             };
-            self.feed(waited(input, later), now);
+            self.feed(input, now);
         }
         if let Some(list) = started {
             self.observe_cart_load(list);

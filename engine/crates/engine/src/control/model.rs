@@ -65,6 +65,26 @@ impl DocModel {
         self.engine.handle(&self.ws, input, now)
     }
 
+    /// [`CueEngine::waits`].
+    pub(super) fn waits(&mut self) -> u64 {
+        self.engine.waits()
+    }
+
+    /// [`CueEngine::waited`].
+    pub(super) fn waited(&mut self, place: Option<u64>) {
+        self.engine.waited(place);
+    }
+
+    /// [`CueEngine::nothing_waits`].
+    pub(super) fn nothing_waits(&mut self) {
+        self.engine.nothing_waits();
+    }
+
+    /// [`CueEngine::is_void`].
+    pub(super) fn is_void(&self, input: &Input, place: u64) -> bool {
+        self.engine.is_void(&self.ws, input, place)
+    }
+
     /// [`CueEngine::set_live_fade_preview`].
     pub(super) fn set_live_fade_preview(&mut self, on: bool) {
         self.engine.set_live_fade_preview(&self.ws, on);

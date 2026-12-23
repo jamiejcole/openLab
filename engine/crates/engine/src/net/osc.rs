@@ -23,7 +23,7 @@ use openlab_core::protocol::{
     ClientMessage, DocId, LogLevel, Outcome, Request, RequestId, ServerMessage, TransportAction,
     WorkspaceInfo,
 };
-use openlab_core::{OscAccess, WorkspaceId};
+use openlab_core::{OscAccess, WorkspaceId, is_stop};
 use rosc::{OscMessage, OscType};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -72,6 +72,9 @@ pub const TAP_QUEUE: usize = 1024;
 /// Public so a test can fill it whatever its size.
 pub const MAX_HELD_INPUTS: usize = UDP_QUEUE + EVENT_QUEUE;
 const MAX_HELD_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Stops forwarded and not yet answered past which no more input is read from the queues above: none
+/// is dropped once read, so this is what bounds a flood of them.
+const MAX_STOPS_INFLIGHT: usize = 4096;
 /// Bytes of frames (each with its [`HELD_FRAME_COST`]) the actor holds for one TCP connection while a copy is not ready, not
 /// counting its largest frame (which may be a whole 1 MiB message); the frames past it are
 /// dropped, counted as `inputs_dropped`, and the connection closed. Held input is handled in
@@ -475,6 +478,7 @@ pub fn start(
         held_tap: VecDeque::new(),
         release_due: false,
         inflight: HashSet::new(),
+        stops_inflight: HashSet::new(),
         overrides_waiting: Vec::new(),
         fail_udp_sends: config.fail_udp_sends,
         start: Instant::now(),
@@ -1299,6 +1303,8 @@ struct Actor {
     /// A request of ours was answered since held work was last looked at.
     release_due: bool,
     inflight: HashSet<RequestId>,
+    /// The stops among what is forwarded and not yet answered: the limit is not theirs.
+    stops_inflight: HashSet<RequestId>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
     overrides_waiting: Vec<(RequestId, OverrideSwitch, bool)>,
@@ -1357,7 +1363,8 @@ impl Actor {
                 self.answer_query();
             }
             let room = self.held_input.len() < MAX_HELD_INPUTS
-                && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
+                && self.held_input_bytes < MAX_HELD_INPUT_BYTES
+                && self.stops_inflight.len() < MAX_STOPS_INFLIGHT;
             tokio::select! {
                 biased;
                 reply = replies.recv() => match reply {
@@ -1476,6 +1483,7 @@ impl Actor {
             }
             ServerMessage::Result { id, outcome } => {
                 self.inflight.remove(&id);
+                self.stops_inflight.remove(&id);
                 self.overrides_waiting.retain(|w| w.0 != id);
                 let held = self.held.take();
                 let ok = matches!(outcome, Outcome::Ok(_));
@@ -2287,12 +2295,23 @@ impl Actor {
     }
 
     fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput) {
-        if self.inflight.len() >= self.config.max_inflight {
+        let full = self.inflight.len() >= self.config.max_inflight;
+        // The cue a start names is looked for only if it is to be refused otherwise.
+        let stop = matches!(&input, OscInput::Transport(action)
+            if is_stop(action, &|_| None, &|_| None)
+                || (full && (self.docs.iter().find(|d| d.doc == doc))
+                    .and_then(|d| d.mirror.as_ref())
+                    .is_some_and(|mirror| mirror.is_stop(action))));
+        if full && !stop {
             self.listener.inputs_dropped += 1;
             return;
         }
         let id = self.next_id();
-        self.inflight.insert(id);
+        if stop {
+            self.stops_inflight.insert(id);
+        } else {
+            self.inflight.insert(id);
+        }
         let ip = match peer {
             Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
         };
@@ -2343,6 +2362,7 @@ impl Actor {
         });
         if sent.is_err() {
             self.inflight.remove(&id);
+            self.stops_inflight.remove(&id);
         }
     }
 

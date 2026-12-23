@@ -34,7 +34,6 @@ mod faults;
 mod fire;
 mod fonts;
 pub mod guests;
-mod halts;
 pub mod hosts;
 mod inbox;
 pub mod inputs;
@@ -66,6 +65,7 @@ mod transport;
 pub mod virtual_device;
 mod voice_ids;
 mod voices;
+mod waiting;
 mod wake;
 pub mod wall_clock;
 pub mod watch;
@@ -584,8 +584,12 @@ struct Engine {
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
     inbox: Sender<Inbox>,
-    /// The order in which messages arrived, and the OSC ones waiting.
-    arrivals: halts::Arrivals,
+    /// The OSC listeners' messages that wait for their turn.
+    osc_line: std::collections::VecDeque<waiting::Held>,
+    /// The place of the message under way, if it waited (`waiting`).
+    waited: Option<u64>,
+    /// Starts that came to nothing as they waited, for the log.
+    void_starts: crate::diag::health::Throttle,
     /// Builds the effect chains of voices, on a thread of its own.
     chains: chain_builder::ChainBuilder,
     /// The last chain asked for (each has its own number, whichever doc's).
@@ -711,8 +715,7 @@ struct Doc {
     /// Feedback dated on a sample the loop has not passed yet.
     deferred: Vec<(SampleTime, Input)>,
     carries: Carries,
-    /// The stops and pauses made while commands that arrived before them wait.
-    halts: halts::Halts,
+    midi_index: midi::MidiIndex,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -1022,7 +1025,9 @@ impl Control {
             ringing: std::collections::HashSet::new(),
             over_budget: std::collections::BTreeMap::new(),
             inbox,
-            arrivals: halts::Arrivals::default(),
+            osc_line: std::collections::VecDeque::new(),
+            waited: None,
+            void_starts: crate::diag::health::Throttle::default(),
             stages: stages::Stages::default(),
             fonts: fonts::FontChecks::default(),
             pictures: pictures::Pictures::default(),
@@ -1532,7 +1537,7 @@ impl Doc {
             runtime_seq: 0,
             deferred: Vec::new(),
             carries: Carries::default(),
-            halts: halts::Halts::default(),
+            midi_index: midi::MidiIndex::default(),
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,

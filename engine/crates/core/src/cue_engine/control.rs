@@ -14,7 +14,7 @@ use super::playhead;
 use super::run::{DevampWait, Phase, Run, Slot, Voice};
 use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, EngineWarning, GoIgnoredReason, RunId};
-use super::{Ctx, CueEngine, Halt, PlayheadMove};
+use super::{Ctx, CueEngine, PlayheadMove};
 
 /// What a devamp is asked to do: a Devamp cue's settings, or the second trigger `devamp`
 /// (no next cue, no stop, the current slice).
@@ -62,9 +62,6 @@ impl CueEngine {
             return;
         }
         let route = self.route_of(cue);
-        if let CueKind::Stop { .. } | CueKind::Pause { .. } | CueKind::Reset { .. } = model.kind {
-            self.halts.push(Halt::Cue(target));
-        }
         match &model.kind {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
             CueKind::Start { .. } => self.start(target, at, route, cx),
@@ -77,6 +74,7 @@ impl CueEngine {
                 self.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
             }
             CueKind::Reset { .. } => self.as_of(at, cx, |e, cx| e.reset_tree(target, cx)),
+            CueKind::Devamp { .. } if self.started_since(target) => {}
             CueKind::Devamp {
                 start_next_cue,
                 stop_target_when_slice_ends,

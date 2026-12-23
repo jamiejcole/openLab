@@ -133,12 +133,6 @@ pub enum Input {
     /// The input, for the show alone: a Stop, Pause or Resume that is not the operator's own hand
     /// (incoming timecode's) leaves the cue's audition be.
     InShow(Box<Input>),
-    /// A command that waited for its turn while the cues `later` names were stopped or paused: it
-    /// leaves those that are active as they are, and what it starts of them does not play.
-    Waited {
-        input: Box<Input>,
-        later: super::waited::LaterHalts,
-    },
     /// The hotkey or MIDI key that triggers `cue` was released (the binary sends it on key-up).
     /// Acts as a second trigger if the cue has `second_trigger_on_release` set and is active;
     /// otherwise it is ignored without a warning.

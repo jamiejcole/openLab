@@ -2522,103 +2522,400 @@ fn stops_given_together_do_what_they_do_one_by_one() {
     }
 }
 
-/// A command that waited, `later` stopped or paused meanwhile.
-fn waited(input: Input, later: &[u128]) -> Input {
-    let cues = later.iter().map(|n| (id(*n), 5)).collect();
-    Input::Waited {
-        input: Box::new(input),
-        later: LaterHalts::new(std::sync::Arc::new(cues), 4),
-    }
+/// Carries out `input` as one that waited from `place`.
+fn late(rig: &mut Rig, now: SampleTime, place: u64, input: Input) {
+    rig.engine.waited(Some(place));
+    rig.at(now, input);
+    rig.engine.waited(None);
 }
 
-/// What a waiting command would start of the cues stopped since is stopped in the call, in a group or
-/// a chain (a playlist ends with its child, as a stop ends it); one that is active stays as it is; the
-/// rest plays.
+fn go() -> Input {
+    Input::Go { list: list() }
+}
+
+/// A command that waited starts nothing of the cues stopped since, in a chain or a group, and the
+/// rest plays; a GO whose own cue was stopped only moves the playhead.
 #[test]
 fn a_command_that_waited_starts_nothing_of_the_cues_stopped_since() {
-    let mut first = sound(1);
-    first.continue_mode = AC;
-    let playlist = GroupMode::Playlist {
-        loop_: true,
-        shuffle: false,
-    };
-    let cues = vec![
-        first,
-        sound(2),
-        grp(10, GroupMode::Timeline, vec![sound(11), sound(12)]),
-        grp(20, playlist, vec![sound(21), sound(22), sound(23)]),
-    ];
-    let mut rig = Rig::new(cues);
-    rig.at(100, waited(Input::Go { list: list() }, &[2]));
-    assert_eq!(
-        (rig.state(1), rig.state(2)),
-        (CueState::Running, CueState::Idle)
-    );
-
-    rig.at(200, waited(Input::Start { cue: id(10) }, &[11]));
-    let states = [10, 11, 12].map(|n| rig.state(n));
-    assert_eq!(
-        states,
-        [CueState::Running, CueState::Idle, CueState::Running]
-    );
-
     let (runs, idle) = (CueState::Running, CueState::Idle);
-    for (now, later) in [(300, 20), (400, 21)] {
-        rig.at(now, waited(Input::Start { cue: id(20) }, &[later]));
-        assert!([20, 21, 22, 23].iter().all(|n| rig.state(*n) == idle));
-    }
-    rig.at(500, waited(Input::Start { cue: id(20) }, &[22]));
-    assert_eq!([20, 21, 22].map(|n| rig.state(n)), [runs, runs, idle]);
+    let chain = |n| {
+        let mut c = sound(n);
+        c.continue_mode = AC;
+        c
+    };
+    let show = || {
+        let inside = vec![sound(11), sound(12)];
+        Rig::new(vec![
+            chain(1),
+            chain(2),
+            sound(3),
+            grp(10, GroupMode::Timeline, inside),
+        ])
+    };
+    let mut rig = show();
+    let place = rig.engine.waits();
+    rig.stop(100, 2);
+    late(&mut rig, 100, place, go());
+    assert_eq!([1, 2, 3].map(|n| rig.state(n)), [runs, idle, runs]);
 
-    rig.at(700, Input::StopAll);
-    rig.start(700, 1);
-    rig.start(700, 12);
-    rig.pause(800, 1);
-    rig.pause(800, 12);
-    rig.at(900, waited(Input::ResumeAll, &[10]));
-    assert_eq!((rig.state(1), rig.state(12)), (runs, CueState::Paused));
+    let mut rig = show();
+    let place = rig.engine.waits();
+    rig.stop(100, 1);
+    late(&mut rig, 100, place, go());
+    assert_eq!([1, 2, 3].map(|n| rig.state(n)), [idle; 3]);
+    assert_ne!(rig.playhead(), Some(id(1)));
+
+    let place = rig.engine.waits();
+    rig.stop(200, 11);
+    late(&mut rig, 200, place, Input::Start { cue: id(10) });
+    assert_eq!([10, 11, 12].map(|n| rig.state(n)), [runs, idle, runs]);
+
+    // A later pause stands; what was paused before goes on.
+    rig.start(300, 1);
+    rig.at(400, Input::PauseAll);
+    let place = rig.engine.waits();
+    rig.pause(500, 10);
+    late(&mut rig, 500, place, Input::ResumeAll);
+    let states = [1, 12].map(|n| rig.state(n));
+    assert_eq!(states, [runs, CueState::Paused]);
     // Only for that one command.
-    rig.at(1000, Input::ResumeAll);
+    rig.at(600, Input::ResumeAll);
     assert_eq!(rig.state(12), runs);
 }
 
-/// The same of an audition's GO, whose cue starts beside the show.
+/// What a command that waited would stop, restart or fade plays on if it was started since: by a
+/// second trigger of its group, by "fade and stop others", by a Stop cue it fires.
 #[test]
-fn an_auditions_go_that_waited_starts_nothing_of_the_cues_stopped_since() {
-    for (later, starts) in [(vec![2], true), (vec![1], false)] {
-        let mut rig = Rig::new(vec![sound(1), sound(2)]);
-        rig.at(100, waited(Input::AuditionGo { list: list() }, &later));
+fn a_command_that_waited_leaves_what_was_started_since() {
+    let runs = CueState::Running;
+    let mut group = grp(1, GroupMode::Timeline, vec![sound(2), sound(3)]);
+    group.second_trigger = SecondTrigger::HardStopAndRestart;
+    let mut alone = sound(4);
+    alone.fade_and_stop_others.enabled = true;
+    let target = Some(id(1));
+    let stop = cue(5, CueKind::Stop { target });
+    for (n, left) in [(1, runs), (4, CueState::Stopping), (5, CueState::Idle)] {
+        let mut rig = Rig::new(vec![group.clone(), alone.clone(), stop.clone()]);
+        rig.start(100, 1);
+        let place = rig.engine.waits();
+        rig.stop(200, 2);
+        rig.start(200, 2);
+        let run = rig.run(2);
+        late(&mut rig, 300, place, Input::Start { cue: id(n) });
+        assert_eq!((rig.state(2), rig.run(2)), (runs, run), "{n}");
+        // What was not touched since is.
+        assert_eq!(rig.state(3), left, "{n}");
+    }
+}
+
+/// An audition's GO that waited is judged as the show's, and the stops of either side cover its own:
+/// the operator's both, an auditioned Stop cue the auditions alone.
+#[test]
+fn an_auditions_stops_and_starts_are_judged_apart_from_the_shows() {
+    let target = Some(id(1));
+    let cues = || vec![sound(1), sound(2), cue(3, CueKind::Stop { target })];
+    let start = Input::Start { cue: id(1) };
+    let audition = Input::AuditionStart { cue: id(1) };
+    let stop = |n| Input::HardStop { cue: id(n) };
+    for (by, show, auditions) in [
+        (stop(1), true, true),
+        (stop(2), false, false),
+        (Input::Panic, true, true),
+        (Input::Start { cue: id(3) }, true, false),
+        (Input::AuditionStart { cue: id(3) }, false, true),
+    ] {
+        let mut rig = Rig::new(cues());
+        let place = rig.engine.waits();
+        rig.at(100, by.clone());
+        let void = [&start, &audition].map(|i| rig.engine.is_void(&rig.ws, i, place));
+        assert_eq!(void, [show, auditions], "{by:?}");
+    }
+    for (stopped, starts) in [(2, true), (1, false)] {
+        let mut rig = Rig::new(cues());
+        let place = rig.engine.waits();
+        rig.at(100, stop(stopped));
+        late(&mut rig, 100, place, Input::AuditionGo { list: list() });
         assert_eq!(rig.engine.is_auditioning(id(1)), starts);
         assert_eq!(rig.playhead(), Some(id(2)));
     }
 }
 
-/// The engine tells what each call stopped or paused, by a command, a cue or a second trigger.
+/// Whether `input` stops, pauses or resets something by itself. No wildcard: a new input has to be
+/// placed here, and a stop among the kinds of the test below.
+fn is_a_stop(input: &Input) -> bool {
+    match input {
+        Input::Stop { .. }
+        | Input::HardStop { .. }
+        | Input::Each { .. }
+        | Input::Pause { .. }
+        | Input::Reset { .. }
+        | Input::StopPreview { .. }
+        | Input::Panic
+        | Input::PanicCue { .. }
+        | Input::PanicCueInBatch { .. }
+        | Input::StopAll
+        | Input::HardStopAll
+        | Input::PauseAll
+        | Input::ResetAll
+        | Input::DeviceLost
+        // By the second trigger of the cue or list.
+        | Input::Start { .. }
+        | Input::TriggerReleased { .. }
+        | Input::StartList { .. }
+        | Input::ListTriggerReleased { .. } => true,
+        Input::InShow(input) => is_a_stop(input),
+        Input::Tick
+        | Input::Go { .. }
+        | Input::AuditionGo { .. }
+        | Input::AuditionGoFrom { .. }
+        | Input::AuditionStart { .. }
+        | Input::AuditionPreview { .. }
+        | Input::EventBegins
+        | Input::EventEnds
+        | Input::GoFrom { .. }
+        | Input::Resume { .. }
+        | Input::Load { .. }
+        | Input::Seek { .. }
+        | Input::PlayheadNext { .. }
+        | Input::PlayheadPrevious { .. }
+        | Input::PlayheadSequence { .. }
+        | Input::SetPlayhead { .. }
+        | Input::SetPlayheadByNumber { .. }
+        | Input::ActionEnded { .. }
+        | Input::TailBegan { .. }
+        | Input::TailEnded { .. }
+        | Input::ActionFailed { .. }
+        | Input::StartFailed { .. }
+        | Input::AuditionRefused { .. }
+        | Input::ActionLength { .. }
+        | Input::ActionLengthUnknown { .. }
+        | Input::CueLengths { .. }
+        | Input::CuePassLengths { .. }
+        | Input::SliceProblems { .. }
+        | Input::DevampScheduled { .. }
+        | Input::DevampIgnored { .. }
+        | Input::DeviceMoved { .. }
+        | Input::PlanEdited { .. }
+        | Input::Preview { .. }
+        | Input::RevertFade { .. }
+        | Input::ResumeAll
+        | Input::MediaStatus { .. }
+        | Input::PatchStatus { .. }
+        | Input::Availability { .. }
+        | Input::MediaSound { .. }
+        | Input::FontStatus { .. }
+        | Input::MidiOutputs { .. }
+        | Input::InputStatus { .. } => false,
+    }
+}
+
+/// Whether the action of a cue of this kind stops, pauses or resets its target.
+fn cue_stops(kind: &CueKind) -> bool {
+    match kind {
+        CueKind::Stop { .. } | CueKind::Pause { .. } | CueKind::Reset { .. } => true,
+        CueKind::Fade {
+            stop_target_when_done,
+            ..
+        } => *stop_target_when_done,
+        CueKind::Audio { .. }
+        | CueKind::Mic { .. }
+        | CueKind::Video { .. }
+        | CueKind::Text { .. }
+        | CueKind::Timecode { .. }
+        | CueKind::Group { .. }
+        | CueKind::Wait { .. }
+        | CueKind::Memo
+        | CueKind::Network { .. }
+        | CueKind::Midi { .. }
+        | CueKind::Start { .. }
+        | CueKind::Load { .. }
+        | CueKind::Devamp { .. }
+        | CueKind::GoTo { .. }
+        | CueKind::Arm { .. }
+        | CueKind::Disarm { .. }
+        | CueKind::Target { .. } => false,
+    }
+}
+
+fn option_stops(option: SecondTrigger) -> bool {
+    match option {
+        SecondTrigger::Panic
+        | SecondTrigger::Stop
+        | SecondTrigger::HardStop
+        | SecondTrigger::HardStopAndRestart => true,
+        SecondTrigger::Nothing
+        | SecondTrigger::Devamp
+        | SecondTrigger::PlayNext
+        | SecondTrigger::PlayPrevious => false,
+    }
+}
+
+const OPTIONS: [SecondTrigger; 8] = [
+    SecondTrigger::Nothing,
+    SecondTrigger::Panic,
+    SecondTrigger::Stop,
+    SecondTrigger::HardStop,
+    SecondTrigger::HardStopAndRestart,
+    SecondTrigger::Devamp,
+    SecondTrigger::PlayNext,
+    SecondTrigger::PlayPrevious,
+];
+
+/// Every kind of stop makes void the start of cue 2 that waits, though the cue does not run: an input
+/// by itself, a cue's action, a second trigger, "fade and stop others", a list's.
 #[test]
-fn each_call_tells_what_it_stopped_or_paused() {
-    let mut again = sound(1);
-    again.second_trigger = SecondTrigger::Stop;
-    let target = Some(id(1));
-    let cues = vec![
-        again,
-        cue(2, CueKind::Stop { target }),
-        cue(3, CueKind::Pause { target }),
+fn every_kind_of_stop_voids_the_waiting_starts_it_covers() {
+    let one = || Input::Pause { cue: id(2) };
+    let cue_2 = id(2);
+    let inputs = vec![
+        Input::Stop {
+            cue: cue_2,
+            fade_out: None,
+        },
+        Input::HardStop { cue: cue_2 },
+        Input::Each {
+            inputs: vec![one()],
+        },
+        one(),
+        Input::InShow(Box::new(one())),
+        Input::Reset { cue: cue_2 },
+        Input::Panic,
+        Input::PanicCue { cue: cue_2 },
+        Input::PanicCueInBatch { cue: cue_2 },
+        Input::StopAll,
+        Input::HardStopAll,
+        Input::PauseAll,
+        Input::ResetAll,
+        Input::DeviceLost,
+        // The group around it.
+        Input::Stop {
+            cue: id(1),
+            fade_out: None,
+        },
     ];
-    let mut rig = Rig::new(cues);
-    let mut told = |now, input| {
-        rig.at(now, input);
-        rig.engine.halts().to_vec()
+    let around = |inside| grp(1, GroupMode::StartFirstAndGoToNext, inside);
+    let void = |rig: &Rig, place| {
+        let waits = Input::Start { cue: id(2) };
+        rig.engine.is_void(&rig.ws, &waits, place)
     };
-    let start = |n| Input::Start { cue: id(n) };
-    let one = [Halt::Cue(id(1))];
-    assert_eq!(told(100, start(1)), []);
-    assert_eq!(told(200, start(1)), one);
-    assert_eq!(told(300, start(1)), []);
-    assert_eq!(told(400, start(2)), one);
-    assert_eq!(told(500, start(3)), one);
-    assert_eq!(told(600, Input::Tick), []);
-    assert_eq!(told(700, Input::PauseAll), [Halt::PauseAll]);
-    assert_eq!(told(800, Input::Panic), [Halt::Everything]);
-    let inputs = vec![Input::Pause { cue: id(1) }, Input::PanicCue { cue: id(1) }];
-    assert_eq!(told(900, Input::Each { inputs }), [one, one].concat());
+    for input in inputs {
+        assert!(is_a_stop(&input));
+        let mut rig = Rig::new(vec![around(vec![sound(3), sound(2)])]);
+        let place = rig.engine.waits();
+        rig.at(100, input.clone());
+        assert!(void(&rig, place), "{input:?}");
+        let place = rig.engine.waits();
+        assert!(!void(&rig, place), "one that arrives after {input:?}");
+    }
+
+    let target = Some(id(2));
+    for kind in [
+        CueKind::Stop { target },
+        CueKind::Pause { target },
+        CueKind::Reset {
+            target,
+            target_patch: None,
+            target_type: Default::default(),
+        },
+        master_fade(9, 2, 1.0, 0.0).kind,
+        CueKind::Start {
+            target: Some(id(3)),
+        },
+    ] {
+        let stops = cue_stops(&kind);
+        let mut rig = Rig::new(vec![cue(9, kind.clone()), sound(2), sound(3)]);
+        let place = rig.engine.waits();
+        rig.start(100, 9);
+        assert_eq!(void(&rig, place), stops, "{kind:?}");
+    }
+
+    for option in OPTIONS {
+        // Pressed again, and let go of: also while its press waits, but for a restart.
+        for on_release in [false, true] {
+            let mut group = around(vec![sound(3), sound(2)]);
+            group.second_trigger = option;
+            group.second_trigger_on_release = on_release;
+            let mut rig = Rig::new(vec![group]);
+            rig.start(100, 1);
+            let place = rig.engine.waits();
+            if on_release {
+                rig.release(200, 1);
+            } else {
+                rig.start(200, 1);
+            }
+            assert_eq!(void(&rig, place), option_stops(option), "{option:?}");
+
+            let mut rig = Rig::new(vec![sound(3), sound(2)]);
+            rig.ws.cue_lists[0].settings.second_trigger = option;
+            rig.ws.cue_lists[0].settings.second_trigger_on_release = on_release;
+            rig.start(100, 3);
+            let place = rig.engine.waits();
+            let press = if on_release {
+                Input::ListTriggerReleased { list: list() }
+            } else {
+                Input::StartList {
+                    list: list(),
+                    room: 0,
+                }
+            };
+            rig.at(200, press);
+            assert_eq!(void(&rig, place), option_stops(option), "list {option:?}");
+        }
+    }
+    let mut held = sound(2);
+    held.second_trigger = SecondTrigger::Stop;
+    held.second_trigger_on_release = true;
+    let mut rig = Rig::new(vec![held]);
+    let place = rig.engine.waits();
+    rig.release(100, 2);
+    assert!(void(&rig, place), "let go of before its press had its turn");
+}
+
+/// "Fade and stop others" covers the waiting starts in its scope, as it stops what runs there: not the
+/// cue's own, what is in it or around it.
+#[test]
+fn fade_and_stop_others_voids_the_waiting_starts_in_its_scope() {
+    for scope in [OthersScope::Peers, OthersScope::List, OthersScope::All] {
+        let mut by = grp(11, GroupMode::Timeline, vec![sound(12)]);
+        by.fade_and_stop_others.enabled = true;
+        by.fade_and_stop_others.scope = scope;
+        let inside = vec![by, sound(13)];
+        let mut ws = workspace(vec![grp(10, GroupMode::Timeline, inside), sound(20)]);
+        let mut other = ws.cue_lists[0].clone();
+        other.id = list_id(2);
+        other.cues = vec![sound(30)];
+        ws.cue_lists.push(other);
+        let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
+        let place = rig.engine.waits();
+        rig.start(100, 11);
+        // 10 is around it; a peer, a cue of its list, one of another list.
+        let void = [10, 13, 20, 30].map(|n| {
+            rig.engine
+                .is_void(&rig.ws, &Input::Start { cue: id(n) }, place)
+        });
+        let wide = scope != OthersScope::Peers;
+        let expected = [false, true, wide, scope == OthersScope::All];
+        assert_eq!(void, expected, "{scope:?}");
+    }
+    // A list's, over the other lists.
+    let mut ws = workspace(vec![sound(20)]);
+    let mut by = ws.cue_lists[0].clone();
+    by.id = list_id(2);
+    by.cues = vec![sound(30), sound(31)];
+    by.settings.fade_and_stop_others.enabled = true;
+    ws.cue_lists.push(by);
+    let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
+    let place = rig.engine.waits();
+    rig.at(
+        100,
+        Input::StartList {
+            list: list_id(2),
+            room: 0,
+        },
+    );
+    let void = [20, 31].map(|n| {
+        rig.engine
+            .is_void(&rig.ws, &Input::Start { cue: id(n) }, place)
+    });
+    assert_eq!(void, [true, false]);
 }

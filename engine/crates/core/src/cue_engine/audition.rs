@@ -32,6 +32,7 @@ use super::time::SampleTime;
 use super::types::{
     Action, AuditionLimit, BrokenReason, CueState, EngineConfig, EngineWarning, Input, RunId,
 };
+use super::waiting::Covers;
 use super::{Ctx, CueEngine};
 
 /// Set in the id of every audition's run and preview, and in none of the show's (those count up
@@ -253,16 +254,13 @@ impl CueEngine {
     /// Whether `input` concerns the auditions: something auditions, or it asks for one.
     pub(super) fn needs_auditions(&self, input: &Input) -> bool {
         self.awake().is_some()
-            || match input {
-                Input::Waited { input, .. } => self.needs_auditions(input),
-                input => matches!(
-                    input,
-                    Input::AuditionGo { .. }
-                        | Input::AuditionGoFrom { .. }
-                        | Input::AuditionStart { .. }
-                        | Input::AuditionPreview { .. }
-                ),
-            }
+            || matches!(
+                input,
+                Input::AuditionGo { .. }
+                    | Input::AuditionGoFrom { .. }
+                    | Input::AuditionStart { .. }
+                    | Input::AuditionPreview { .. }
+            )
     }
 
     /// A call that concerns the auditions: the show's part of it first, then theirs.
@@ -274,21 +272,10 @@ impl CueEngine {
     ) -> Vec<Action> {
         let before = self.awake().map(Self::own_auditioning).unwrap_or_default();
         let panic = self.panic;
-        let later = match &input {
-            Input::Waited { later, .. } => Some(later.clone()),
-            _ => None,
-        };
         let (show, mut auditions) = self.split(input, ws);
         let shown = self.run(ws, show, now);
         if let Some(cue) = self.begun.take() {
-            let start = Input::Start { cue };
-            auditions = match later {
-                Some(later) => Input::Waited {
-                    input: Box::new(start),
-                    later,
-                },
-                None => start,
-            };
+            auditions = Input::Start { cue };
         }
         let asked = !matches!(auditions, Input::Tick);
         if self.awake().is_none() && !asked {
@@ -328,6 +315,7 @@ impl CueEngine {
         std::mem::swap(&mut self.patch_live, &mut side.patch_live);
         std::mem::swap(&mut self.temp_targets, &mut side.temp_targets);
         std::mem::swap(&mut self.temp_target_changes, &mut side.temp_target_changes);
+        std::mem::swap(&mut self.audition_notes, &mut side.notes);
     }
 
     /// The part of `input` that is the show's, and the auditions'.
@@ -381,18 +369,6 @@ impl CueEngine {
             }
             // Always told: it begins the record of a batch (`batch_panicked`).
             Input::PanicCue { cue } if ws.find_cue(cue).is_some() => (input.clone(), input),
-            // What an audition's GO starts comes back in `begun`.
-            Input::Waited { input, later } => {
-                let wrap = |input| match input {
-                    Input::Tick => Input::Tick,
-                    input => Input::Waited {
-                        input: Box::new(input),
-                        later: later.clone(),
-                    },
-                };
-                let (show, auditions) = self.split(*input, ws);
-                (wrap(show), wrap(auditions))
-            }
             // For the show alone, whoever asks.
             Input::InShow(_) => (input, Input::Tick),
             // A cue playing in the show is moved there, also while its audition fades out; one that
@@ -488,6 +464,7 @@ impl CueEngine {
             self.reverts.remove(fade);
         }
         self.armed = show.armed.clone();
+        self.order = show.order;
         self.config.lookahead = show.config.lookahead;
         // The fade under way before this call, also one that began while nothing auditioned: a
         // second Panic cuts both.
@@ -712,6 +689,7 @@ impl CueEngine {
         });
         for cue in started {
             let inside = ws.find_cue(cue).map(descendants).unwrap_or_default();
+            let halted = self.halt(Covers::Cue(cue));
             self.with_ducks_held(cx, |e, cx| {
                 for id in inside.into_iter().rev().chain(std::iter::once(cue)) {
                     // One on its way out keeps its fade; a second stop would cut it.
@@ -723,7 +701,7 @@ impl CueEngine {
                         None => true,
                     };
                     if !leaving {
-                        e.stop_one(id, how, cx);
+                        e.stop_one(id, how, halted, cx);
                     }
                 }
             });

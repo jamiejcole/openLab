@@ -120,7 +120,7 @@ pub enum GuestMail {
         inside: bool,
     },
     /// A guest stops the whole show: the loop looks for itself what it asked for.
-    ShowStop(GuestId),
+    ShowStop,
     /// The guest left, or its link dropped.
     Left(GuestId),
     Remember(Remember),
@@ -157,10 +157,6 @@ struct Seat {
     reads: VecDeque<Waiting>,
     /// Starts sent before this are called off: it stopped the whole show then.
     called_off: u64,
-    /// The place in the order of arrival of a stop of the whole show it asked for, and how many the
-    /// loop carried out before it had word of their place.
-    show_stop: Option<u64>,
-    show_stops_due: usize,
     checking: Option<Checking>,
     /// The cues it started that letting go of the trigger stops, with the run it started.
     held: BTreeMap<CueId, RunId>,
@@ -211,6 +207,8 @@ pub(super) struct Guests {
     turn: Option<GuestId>,
     /// No guest's work before this.
     rest_until: Option<Instant>,
+    /// When the first stop of the whole show since the last wake's work was begun.
+    stopped_from: Option<Instant>,
     /// Who may join, or is joined, changed since the docs' clients were told.
     changed: bool,
 }
@@ -237,6 +235,7 @@ impl Guests {
             work_next: false,
             turn: None,
             rest_until: None,
+            stopped_from: None,
             changed: false,
         }
     }
@@ -253,8 +252,7 @@ impl Guests {
         self.seats.iter_mut().find(|s| s.id == id)
     }
 
-    /// Takes in what arrived: nothing but queues change.
-    /// Queues what came, `place` in the order of arrival.
+    /// Takes in what arrived, `place` in the order of arrival: nothing but queues change.
     pub(super) fn mail(&mut self, mail: GuestMail, place: u64) {
         match mail {
             GuestMail::Join(join) if self.enabled() => self.joins.push_back(*join),
@@ -292,14 +290,8 @@ impl Guests {
                     checking.inside = Some(inside);
                 }
             }
-            GuestMail::ShowStop(guest) => {
-                if let Some(seat) = self.seat(guest) {
-                    match seat.show_stops_due.checked_sub(1) {
-                        Some(due) => seat.show_stops_due = due,
-                        None => seat.show_stop = Some(place),
-                    }
-                }
-            }
+            // Carried out as it comes (`Control::guest_mail`).
+            GuestMail::ShowStop => {}
             GuestMail::Left(guest) => self.left.push(guest),
             // Dropped, and so refused, by an engine that takes no guests.
             GuestMail::Remember(new) if self.enabled() => self.remembers.push_back(new),
@@ -308,10 +300,9 @@ impl Guests {
         }
     }
 
-    /// The place in the order of arrival of the first of what waits.
-    pub(super) fn first_waiting(&self) -> Option<u64> {
-        let queues = (self.seats.iter()).flat_map(|s| [&s.effects, &s.stops]);
-        (queues.filter_map(VecDeque::front)).map(|w| w.place).min()
+    /// Whether something a guest sent waits for its turn.
+    pub(super) fn wait(&self) -> bool {
+        (self.seats.iter()).any(|s| !s.effects.is_empty() || !s.stops.is_empty())
     }
 
     /// The seats in turn, the one after the last served first.
@@ -393,7 +384,7 @@ impl Control {
             return;
         };
         self.review_guests();
-        let mut wake = Wake::new(&clock);
+        let mut wake = Wake::new(&clock, self.eng.guests.stopped_from.take());
         // Before it leaves: a guest's last word may be a panic.
         self.guest_show_stops(&mut wake);
         let work_first = std::mem::take(&mut self.eng.guests.work_next);
@@ -584,8 +575,6 @@ impl Control {
             effects: VecDeque::new(),
             reads: VecDeque::new(),
             called_off: 0,
-            show_stop: None,
-            show_stops_due: 0,
             checking: None,
             held: BTreeMap::new(),
         });

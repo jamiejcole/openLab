@@ -2834,6 +2834,15 @@ async fn unanswered_requests_are_capped_and_the_rest_dropped() {
         })
         .await;
     assert!(sent <= 256, "{sent}");
+    // A stop is let through, and does not count.
+    for address in ["/stop", "/panic"] {
+        f.udp_send(&msg(address, vec![])).await;
+    }
+    f.control
+        .wait_seen("the stops", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() as u64 == sent + 2
+        })
+        .await;
 }
 
 #[tokio::test]

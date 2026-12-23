@@ -1282,6 +1282,33 @@ fn a_stop_made_here_voids_a_guests_waiting_starts() {
     }
 }
 
+/// What is started here after a guest's stop came plays on, though a stop of a cue has its turn only
+/// at the end of the wake.
+#[test]
+fn a_start_made_here_after_a_guests_stop_plays() {
+    for stop in [
+        TransportAction::Panic,
+        TransportAction::PauseAll,
+        TransportAction::HardStop { cue: id(1) },
+    ] {
+        let mut r = rig((1..=2).map(long).collect());
+        let mut g = r.join(1, CollabRights::ALL);
+        start(&mut r.s, 2);
+        let now = Some(r.door.clock().now_ms());
+        let action = stop.clone();
+        assert!(g.send(|id| ClientMessage::Transport { id, action }, now));
+        start(&mut r.s, 1);
+        r.s.tick();
+        r.s.tick();
+        assert_eq!(
+            r.s.control().engine().state(id(1)),
+            CueState::Running,
+            "{stop:?}"
+        );
+        assert_eq!(g.results(), [Ok(())], "{stop:?}");
+    }
+}
+
 /// A stop is made once, when it is sent: a start of the guest's it was meant for is called off,
 /// and what the show computer starts afterwards plays on. A playhead move before it still counts.
 #[test]

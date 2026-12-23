@@ -11,8 +11,8 @@
 //! than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of any doc. The rest
 //! waits for the next wake, which comes at once. What the OSC listeners send
 //! ([`Inbox::Osc`]) waits in a line of its own behind everything else, so a GO or a panic from
-//! the app never waits behind a console's flood; each line keeps its order. A stop or
-//! pause covers the starts that arrived before it and still wait (`halts`).
+//! the app never waits behind a console's flood; each line keeps its order. A stop waits in no line
+//! (`waiting`).
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -64,7 +64,7 @@ pub fn run_clocked(
         // Messages left from the last wake: no sleep.
         let (wanted, first);
         let began = Instant::now();
-        if control.osc_waiting() {
+        if control.lines_wait() {
             (wanted, first) = (Duration::ZERO, None);
         } else {
             wanted = control.wait_hint();
@@ -74,7 +74,7 @@ pub fn run_clocked(
                 Err(RecvTimeoutError::Disconnected) => break,
             };
         }
-        let timed_out = first.is_none() && !control.osc_waiting();
+        let timed_out = first.is_none() && !control.lines_wait();
         if handle_arrived(first, &mut control, inbox, &mut clock) == Flow::Shutdown {
             break;
         }
@@ -84,7 +84,6 @@ pub fn run_clocked(
             timed_out,
         };
         control.tick();
-        control.drop_void_osc();
         observe(&mut control, wake);
     }
     control.shutdown();
@@ -102,7 +101,7 @@ fn handle_arrived(
 ) -> Flow {
     let began = clock();
     let mut had_a_turn = false;
-    let mut next = first.and_then(|msg| or_hold(control, msg));
+    let mut next = first.and_then(|msg| control.or_hold(msg));
     loop {
         let other = next.take().or_else(|| next_other(control, inbox));
         had_a_turn |= other.is_none();
@@ -116,7 +115,6 @@ fn handle_arrived(
         if flow == Flow::Shutdown {
             return Flow::Shutdown;
         }
-        control.drop_void_osc();
         if clock().saturating_sub(began) >= MAX_WAIT {
             break;
         }
@@ -127,23 +125,14 @@ fn handle_arrived(
     control.handle_osc().unwrap_or(Flow::Continue)
 }
 
-/// The next message in the inbox that is not OSC; the OSC ones before it join the line. Looks at no
+/// The next message in the inbox that does not wait; the OSC ones before it join their line. Looks at no
 /// more than are there now, so a sender cannot hold the loop here.
 fn next_other(control: &mut Control, inbox: &Receiver<Inbox>) -> Option<Inbox> {
     for _ in 0..inbox.len() {
         let msg = inbox.try_recv().ok()?;
-        if let Some(other) = or_hold(control, msg) {
+        if let Some(other) = control.or_hold(msg) {
             return Some(other);
         }
     }
     None
-}
-
-/// `msg` back if it is not OSC; an OSC one joins the line.
-fn or_hold(control: &mut Control, msg: Inbox) -> Option<Inbox> {
-    if matches!(msg, Inbox::Osc(_)) {
-        control.hold_osc(msg);
-        return None;
-    }
-    Some(msg)
 }

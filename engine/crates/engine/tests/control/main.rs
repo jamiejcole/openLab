@@ -16,7 +16,7 @@ mod devices;
 mod docs;
 mod feedback;
 mod guests;
-mod halts;
+
 mod live_levels;
 mod media;
 mod media_durations;
@@ -42,6 +42,7 @@ mod timecode_in;
 mod timing;
 mod undo_active;
 mod video_effects;
+mod waiting;
 mod wall_clock;
 mod watch;
 mod wide_media;

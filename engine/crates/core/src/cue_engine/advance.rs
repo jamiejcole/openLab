@@ -196,7 +196,8 @@ impl CueEngine {
             Some(Slot::Active(r)) if r.broken.is_some() && !r.unplayed);
         let broken =
             problems || matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.is_broken());
-        let skipped = !self.is_armed(model) || broken;
+        // One called off does nothing itself; its continue goes on.
+        let skipped = !self.is_armed(model) || broken || self.called_off.contains(&cue);
         let act = match &model.kind {
             _ if skipped => Act::Silent(0),
             // A Video cue's picture is a voice too: the binary plays it on the stage host.
@@ -233,7 +234,7 @@ impl CueEngine {
         // QLab: a Devamp cue's "start next cue" is its continue, fired when the loop is left
         // (see `devamp`), so its own continue mode does not also start the next cue. A broken
         // one sends no devamp, so, like a disarmed one, its own continue mode applies.
-        let continue_mode = if starts_next_on_devamp(model, self.is_armed(model) && !broken) {
+        let continue_mode = if starts_next_on_devamp(model, !skipped) {
             ContinueMode::DoNotContinue
         } else {
             group::effective_continue(ws, model)

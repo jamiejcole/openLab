@@ -186,6 +186,7 @@ impl CueEngine {
             return cx.warn(ignored(PreviewIgnoredReason::NothingToPreview));
         }
         self.group_previews.insert(cue, started);
+        self.note_preview(cue);
         cx.out.push(Action::PreviewChanged {
             cue,
             active: true,
@@ -233,6 +234,7 @@ impl CueEngine {
         if let (Some(side), Route::Audition(outputs)) = (&mut self.side, route) {
             side.preview_routes.insert(cue, outputs);
         }
+        self.note_preview(cue);
         let run = self.new_preview_run();
         let at = cx.now;
         let timed = cx
@@ -413,7 +415,7 @@ impl CueEngine {
     pub(super) fn resume_previews(&mut self, cx: &mut Ctx) {
         let now = cx.now;
         let paused: Vec<CueId> = (self.previews.iter())
-            .filter(|(cue, p)| p.paused_at.is_some() && !self.halted_since(**cue))
+            .filter(|(cue, p)| p.paused_at.is_some() && !self.comes_late(**cue, cx.ws))
             .map(|(cue, _)| *cue)
             .collect();
         for cue in paused {
