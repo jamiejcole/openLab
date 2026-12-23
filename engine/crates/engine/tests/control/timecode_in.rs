@@ -538,6 +538,58 @@ fn an_input_with_big_callbacks_and_its_own_clock_is_followed_without_a_dropout()
     }
 }
 
+/// The clock's frame in the last status before now, frames of 30 a second after `from`.
+fn clock_since(r: &mut Rig, from: &str) -> Option<f64> {
+    let last = statuses(&r.take_out()).pop()?;
+    let from = TimecodeRate::Fps30Nd.parse(from).unwrap();
+    Some((f64::from(last.frame?) - f64::from(from)) / 30.0)
+}
+
+/// Input callbacks missed while locked, without a word from the device (an overloaded
+/// computer): the frames after them are dated by when they came, so the clock keeps to the
+/// code, and each cue starts once, on its frame, those due during the gap and the correction
+/// included.
+#[test]
+fn missed_input_callbacks_do_not_move_the_clock() {
+    let rate = TimecodeRate::Fps30Nd;
+    for (missed, callback) in [(4, 480), (20, 480), (50, 480), (6, 4096)] {
+        let what = format!("{missed} callbacks of {callback}");
+        // In the gap, just after it, while the clock was off by it, and long after.
+        let cues = vec![
+            timed(1, "1:00:02:03", 30.0),
+            timed(2, "1:00:02:20", 30.0),
+            timed(3, "1:00:03:05", 30.0),
+            timed(4, "1:00:05:00", 30.0),
+            // Over at once, so that a second start would show.
+            timed(5, "1:00:02:21", 0.02),
+            timed(6, "1:00:03:06", 0.02),
+        ];
+        let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+        sync.freewheel = 2.0;
+        let mut r = ltc_rig(cues, sync, ltc(rate, "0:59:59:00", 9.0));
+        r.clock.insert(DEVICE.to_owned(), (0, callback));
+        let t0 = r.s.rendered();
+        run_secs(&mut r, 3.0);
+        r.missed.insert(DEVICE.to_owned(), missed);
+        for _ in 0..40 {
+            run_secs(&mut r, 0.1);
+            let code = (r.s.rendered() - t0) as f64 / f64::from(SR) - 1.0;
+            // The status goes out each 0.1 s; a big callback is dated as late as it comes.
+            if let Some(clock) = clock_since(&mut r, "1:00:00:00") {
+                assert!(clock < code + 0.04, "{what}: {clock} is ahead of {code}");
+                assert!(clock > code - 0.25, "{what}: {clock} is behind {code}");
+            }
+        }
+        assert_eq!(fired(&r), [1, 2, 5, 3, 6, 4].map(id), "{what}");
+        run_secs(&mut r, 0.1);
+        let e = elapsed(&r.take_out(), &[1, 2, 3, 4]);
+        for (n, apart) in [(1, 17.0), (2, 32.0), (3, 87.0)] {
+            let got = e[0] - e[n];
+            assert!((got - apart / 30.0).abs() < 0.02, "{what}: cue {n}: {got}");
+        }
+    }
+}
+
 /// Input device lost while locked: the list freewheels and its on-stop choice applies; it says
 /// its source is missing; once the device is back and code plays, it follows again.
 #[test]

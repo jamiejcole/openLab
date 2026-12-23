@@ -12,7 +12,12 @@
 //! has delivered: the input's sample 0 sits at an anchor, the lowest `now - delivered` seen
 //! (a wake that comes just after a callback sees the least delay), allowed to rise slowly so an
 //! input clock a little slower than the outputs' is followed, and set again at once when the
-//! input dropped frames. **MTC** comes from the MIDI thread's messages (quarter frames, full
+//! input dropped frames. An input may also lose sound without a word (callbacks the computer
+//! had no time for): everything after comes later than the anchor says, for good. A delivery
+//! that comes late may only be a late one, so while they do, the frames read are held, the
+//! follower's clock running on by itself, until one comes on time (they are dated as ever) or
+//! none has for [`LAG_SECONDS`] of sound (the anchor moves by the least they were late). So no
+//! frame is ever dated wrongly, which would take the clock ahead and back again. **MTC** comes from the MIDI thread's messages (quarter frames, full
 //! frames as SysEx), dated at the wake that hands them over.
 //!
 //! A cue starts at the wake that finds the code past its trigger, from where it would be by
@@ -48,6 +53,13 @@ const STATUS_EVERY: f64 = 0.1;
 /// How far the LTC input's anchor may rise per sample delivered: an input clock up to this
 /// much slower than the outputs' (200 ppm; real devices are within 100).
 const ANCHOR_RISE: f64 = 2e-4;
+/// Deliveries that all come this much later than the anchor says, and an output block more (by
+/// which the audio clock steps), are late: more than a wake is after its callback.
+const LAG_FLOOR: f64 = 0.01;
+/// Sound that was lost, not late: every delivery late for this long and for
+/// [`LAG_DELIVERIES`] of them.
+const LAG_SECONDS: f64 = 0.1;
+const LAG_DELIVERIES: u32 = 3;
 /// The `source` of the log records of cues timecode starts.
 const SOURCE: &str = "timecode";
 
@@ -111,6 +123,19 @@ struct LtcIn {
     backwards_at: Option<u64>,
     /// The audio clock's sample up to which the input has delivered.
     heard: SampleTime,
+    /// The last deliveries all came late.
+    lag: Option<Lag>,
+}
+
+/// Deliveries coming later than the anchor says.
+struct Lag {
+    /// The least any was late, audio clock samples.
+    least: f64,
+    /// The input samples before the first of them, and how many there were.
+    since: u64,
+    deliveries: u32,
+    /// The frames read from them, not dated yet.
+    frames: Vec<LtcFrame>,
 }
 
 impl LtcIn {
@@ -128,17 +153,72 @@ impl LtcIn {
             backwards: 0,
             backwards_at: None,
             heard: 0,
+            lag: None,
         }
+    }
+
+    /// The anchor after `taken` samples more at `now`, and the frames to date by it: `frames`
+    /// and any held before them, or none while the deliveries come late (`floor`: by more than
+    /// this) and it is not told yet whether for good.
+    fn settle(
+        &mut self,
+        now: SampleTime,
+        taken: usize,
+        gap: bool,
+        floor: f64,
+        mut frames: Vec<LtcFrame>,
+    ) -> (f64, Vec<LtcFrame>) {
+        let candidate = now as f64 - self.fed as f64 * self.ratio;
+        let (before, at) = match self.anchor {
+            Some(anchor) if !gap => anchor,
+            _ => {
+                self.lag = None;
+                return (candidate, frames);
+            }
+        };
+        let risen = before + (self.fed - at) as f64 * self.ratio * ANCHOR_RISE;
+        let late = candidate - risen;
+        // A wake that finds nothing new tells nothing: the next callback may be on its way.
+        if taken == 0 {
+            return (candidate.min(risen), frames);
+        }
+        if late <= floor {
+            if let Some(lag) = self.lag.take() {
+                frames.splice(0..0, lag.frames);
+            }
+            return (candidate.min(risen), frames);
+        }
+        let since = self.fed - taken as u64;
+        let lag = self.lag.get_or_insert(Lag {
+            least: late,
+            since,
+            deliveries: 0,
+            frames: Vec::new(),
+        });
+        lag.least = lag.least.min(late);
+        lag.deliveries += 1;
+        if lag.frames.len() < MAX_PENDING {
+            lag.frames.append(&mut frames);
+        }
+        let lasted = (self.fed - lag.since) as f64 >= LAG_SECONDS * f64::from(self.rate);
+        if lasted && lag.deliveries >= LAG_DELIVERIES {
+            let anchor = risen + lag.least;
+            let frames = std::mem::take(&mut lag.frames);
+            self.lag = None;
+            return (anchor, frames);
+        }
+        (risen, Vec::new())
     }
 
     /// Takes what the input delivered since the last wake into readings at `format`'s labels,
     /// dated on the audio clock at `now`; returns the problem it shows, if any. `locked`: the
-    /// list follows the code now.
+    /// list follows the code now. `block`: the audio clock's step.
     fn drain(
         &mut self,
         now: SampleTime,
         format: TimecodeFormat,
         locked: bool,
+        block: SampleTime,
         out: &mut Vec<TimecodeReading>,
     ) -> Option<TimecodeInputProblem> {
         let mut frames: Vec<LtcFrame> = Vec::new();
@@ -147,16 +227,14 @@ impl LtcIn {
         let dropped = self.taps.input_monitor().dropped_frames();
         let gap = dropped != self.dropped;
         self.dropped = dropped;
-        let candidate = now as f64 - self.fed as f64 * self.ratio;
-        let anchor = match self.anchor {
-            Some((a, at)) if !gap => {
-                let risen = a + (self.fed - at) as f64 * self.ratio * ANCHOR_RISE;
-                candidate.min(risen)
-            }
-            _ => candidate,
-        };
+        let floor = LAG_FLOOR * f64::from(self.rate) * self.ratio + block as f64;
+        let (anchor, frames) = self.settle(now, taken, gap, floor, frames);
         self.anchor = Some((anchor, self.fed));
-        self.heard = (anchor + self.fed as f64 * self.ratio).clamp(0.0, now as f64) as SampleTime;
+        // Held frames are not heard yet: they are no dropout.
+        if self.lag.is_none() {
+            self.heard =
+                (anchor + self.fed as f64 * self.ratio).clamp(0.0, now as f64) as SampleTime;
+        }
         for f in &frames {
             if out.len() >= MAX_PENDING {
                 break;
@@ -353,7 +431,7 @@ impl DocCx<'_> {
 
     /// An LTC list's tap: made when its input is open, dropped when that stream goes, drained.
     fn read_ltc(&mut self, list: CueListId, now: SampleTime) {
-        let master = self.eng.rate.get();
+        let (master, block) = (self.eng.rate.get(), self.eng.block);
         let ws = self.doc.model.ws();
         let Some(follow) = self.doc.timecode_in.lists.get_mut(&list) else {
             return;
@@ -403,7 +481,7 @@ impl DocCx<'_> {
         }
         if let Some(ltc) = follow.ltc.as_mut() {
             let locked = follow.follower.state() == FollowState::Running;
-            follow.problem = ltc.drain(now, format, locked, &mut follow.pending);
+            follow.problem = ltc.drain(now, format, locked, block, &mut follow.pending);
         }
     }
 
