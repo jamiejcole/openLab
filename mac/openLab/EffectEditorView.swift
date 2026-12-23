@@ -18,6 +18,8 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
     private var value = 0.0
     private var dirty = false
     var isLocked = false { didSet { applyLock() } }
+    /// Nothing for this setting to do as the effect stands (a ceiling with its limiter off).
+    var isOff = false { didSet { applyLock() } }
 
     /// How far a drag up or down on the box goes along the range, for each point.
     static let scrubStep = 1.0 / 220
@@ -43,6 +45,8 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
             start: { [weak self] in self.flatMap { $0.isLocked ? nil : $0.param.position(of: $0.value) } },
             moved: { [weak self] in self?.scrubbed(to: $0) },
             ended: { [weak self] in self?.scrubEnded() })
+        // A value being typed in another box is taken first, as with a slider.
+        field.scrub?.began = { [weak self] in _ = self?.field.window?.makeFirstResponder(nil) }
         tick.setAX(id, label: name)
         tick.controlSize = .small
         tick.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -75,10 +79,11 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
     }
 
     private func applyLock() {
-        slider.isEnabled = !isLocked
-        field.isEnabled = !isLocked
-        tick.isEnabled = !isLocked
-        popup.isEnabled = !isLocked
+        let enabled = !isLocked && !isOff
+        slider.isEnabled = enabled
+        field.isEnabled = enabled
+        tick.isEnabled = enabled
+        popup.isEnabled = enabled
     }
 
     private func set(_ v: Double, _ phase: EffectDrag) { onSet?(param, .double(v), phase) }
@@ -111,9 +116,17 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         field.endScrub()
     }
 
-    @objc private func ticked() { if !isLocked { onSet?(param, .bool(tick.state == .on), .once) } }
+    // A tick or a choice leaves the keys with the window: what is typed in a box is taken first. The control's
+    // value is read before that, as taking the typed one draws every control again.
+    @objc private func ticked() {
+        let on = tick.state == .on
+        tick.window?.makeFirstResponder(nil)
+        if !isLocked { onSet?(param, .bool(on), .once) }
+    }
     @objc private func picked() {
-        if !isLocked, let v = popup.selectedItem?.representedObject as? Double { set(v, .once) }
+        let chosen = popup.selectedItem?.representedObject as? Double
+        popup.window?.makeFirstResponder(nil)
+        if !isLocked, let chosen { set(chosen, .once) }
     }
 
     func controlTextDidChange(_ obj: Notification) { dirty = true }
@@ -134,9 +147,13 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        // Esc drops what was typed.
-        if selector == #selector(NSResponder.cancelOperation(_:)) { dirty = false }
-        return control.endTyping(by: selector)
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return control.endTyping(by: selector) }
+        // Esc drops what was typed. Laying the window out has already put that text in the box's cell, so
+        // ending the editing alone would leave it on show.
+        dirty = false
+        let took = control.endTyping(by: selector)
+        field.stringValue = EffectText.number(value, unit: param.unit)
+        return took
     }
 }
 
@@ -207,6 +224,7 @@ final class EffectEditorView: NSView {
     func show(_ effect: CueEffect) {
         self.effect = effect
         graph.effect = effect
+        if let limiter = spec.param("limiter_on") { controls["ceiling"]?.isOff = !effect.isTicked(limiter) }
         for control in controls.values { control.show(effect) }
         guard spec.kind == "eq" else { return }
         // A filter that is off keeps its values in sight, faint.

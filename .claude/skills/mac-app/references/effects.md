@@ -9,9 +9,13 @@ The effects tab, the effect windows, a Fade's effects and the mark of a cue that
 - An effect's window (`EffectWindowController`, floating, hidden with the app; one per cue and effect, `EffectWindows`): the graph over the settings. A setting is a slider with a scrubbing number field, a tick or a pop-up (`effect-param-<key>`, its slider with `-slider`). `EqGraph`'s handles drag frequency and gain; an off band dragged is ticked on.
   - It closes when its cue or effect goes (delete, undo, another client, the workspace closing). A value typed and not entered is taken as it closes, and by Close, Quit and Show Mode (`commitTyping`).
   - Show Mode on lets go of a drag under way (`letGo`) and greys every control; the window stays to be read.
-  - Edit > Undo acts on its workspace while it is key; GO and the cue keys do not, Esc panics.
+  - While it is key it is one of its workspace's windows for every key, as the popped-out inspector is (`WorkspaceWindowController.ownsKeys`): GO, the key map's transport keys, cue hotkeys and the menu commands act on that workspace, also in Show Mode. A template pane's effect window belongs to the settings window, where they do not.
+  - No box has the caret as the window opens, and Return, a tick, a pop-up, a slider or graph press and a drag on a box leave none. Only a box being typed in keeps its keys. Esc in a box puts the stored value back and, as everywhere, is also the panic.
+  - A typed comma is a decimal point; thousands as in `1,500` are read as such where the system's thousands separator is a comma, and refused elsewhere (`EffectText.typed`).
+  - The compressor's ceiling is greyed while its limiter is off.
   - `EqResponse` copies the engine's filter maths and `CompressorResponse` its curve (keep them equal); the reverb's picture is a sketch.
 - A Fade's tab (`fadeAudioFx`, `FadeRatePanel`) lists its target's effects (`FadeEffect.list`): the tick says the Fade moves it, its window holds the end values. The take button (`fade-effects-take`) copies the target's values and keeps the ticks. One the target lost stays with a note and a remove button.
 - Paste Cue Properties has the effects as a category (`PasteProperty.audioEffects`): between cues with sound, and from Fade to Fade.
 - Ringing on: `WorkspaceStore.tailing` (from `cue_state`). `stateMark` gives `CueStateStyle.tailing` (`Icon.stateTailing`, caution colour) to a cue that stopped and still sounds, in the list, a cart and the sidebar; its time stands (`tailStands`, kept from its last progress because the engine says `tailing` a moment after it says the cue ended) with the bar as far as it got. A cue started again beside its tail shows as running.
-- Tests: `AudioEffectsTests`; a Video cue's in `VideoSoundTests`. Scenarios `effects-*` (show `Effects`; `focus` `effect-window`: the effect window opened last, drawn off screen).
+  - A tail counts for `anyActive`, so the row menu's Panic is offered while only a tail sounds.
+- Tests: `AudioEffectsTests`; a Video cue's in `VideoCueTests`. Scenarios `effects-*` (show `Effects`; `focus` `effect-window`: the effect window opened last, drawn off screen).
