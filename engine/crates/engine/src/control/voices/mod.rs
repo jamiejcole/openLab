@@ -549,6 +549,35 @@ impl VoiceRec {
         self.hard_swap = plan.seam;
     }
 
+    /// The sample its start, or its latest pause or resume, is dated: nothing for it is dated
+    /// earlier.
+    fn began(&self) -> SampleTime {
+        (self.start_at)
+            .max(self.resumed_at.unwrap_or(0))
+            .max(self.paused_at.unwrap_or(0))
+    }
+
+    /// Its sound is `late` frames further behind the cue engine's count of its run than it was
+    /// (ahead: negative): the engine is told the run's length anew, so its end stays the voice's.
+    fn put_back(&mut self, late: i64, fx: &mut Effects) {
+        if late == 0 {
+            return;
+        }
+        self.delay = self.delay.saturating_add(late);
+        if let Some(total) = self.total
+            && !self.preview
+        {
+            let frames = (self.offset)
+                .saturating_add(total)
+                .saturating_add_signed(self.delay);
+            fx.feedback.push(Input::ActionLength {
+                cue: self.cue,
+                run: self.run,
+                frames,
+            });
+        }
+    }
+
     /// The frame of its table (its device's frames) its sound has reached once its position
     /// is `played` master frames past its start: its device's drift and its slips on, its
     /// underruns back.
@@ -824,6 +853,8 @@ pub struct Voices {
     /// Per cue, the sample before which a seek (or a load at a point of the file) prepares no
     /// stream ([`SEEK_PREPARE_INTERVAL`]).
     seek_gate: HashMap<CueId, SampleTime>,
+    /// No pause of the call being carried out is dated earlier ([`Voices::hold_together`]).
+    hold: SampleTime,
     /// A show cue's record left since the last [`Voices::take_freed`]: a priming pass skips a
     /// cue that still has one, so the one after it is gone may prime the cue again.
     freed: bool,
@@ -832,6 +863,9 @@ pub struct Voices {
     /// Voices let go for one that took over their run (or was to), which they sound on for: their
     /// effects, or a stop's fade.
     trails: HashMap<VoiceId, RunId>,
+    /// Voices without effects crossfading out to the one that took over their run, and the sample
+    /// they are gone by: a stop of the run that is over sooner takes them with it.
+    outgoing: HashMap<VoiceId, (RunId, SampleTime)>,
     /// Voices that are over and whose effects ring on.
     rings: HashMap<VoiceId, chains::Ring>,
     /// Runs with effects whose own voice is over, until the cue engine was told that nothing of
@@ -930,7 +964,7 @@ impl Voices {
             return;
         }
         r.slipped = r.slipped.saturating_add(frames);
-        let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+        let at = now.max(r.began());
         fx.commands
             .push((at, CommandKind::SlipVoice { voice, frames }));
     }
@@ -1871,6 +1905,7 @@ fn voice_start(
     let (mut vs, handle) = prepared.into_voice(id, width);
     vs.patch = to.slot;
     vs.guest = guest;
+    vs.show = env.doc.0;
     // A Timecode cue's LTC goes at its own level to its one output, and nowhere else.
     if let CueKind::Timecode { channel, .. } = &c.kind {
         let output = usize::from(*channel).checked_sub(1)?;

@@ -1275,3 +1275,36 @@ fn pictures_started_on_one_sample_lie_in_list_order() {
         assert_eq!(rig.stacked(), [first, "cue 12"], "{how}, started again");
     }
 }
+
+/// A movie whose slices are edited as it plays takes the new plan with its sound, in a voice of
+/// its own: a Hard Stop All, or a pause, resume and double Panic, on each block around that
+/// voice's start leaves nothing sounding.
+#[test]
+fn a_stop_as_a_movies_sound_changes_voice_silences_it() {
+    for paused in [false, true] {
+        for blocks in 0..16 {
+            let mut rig = Rig::new(vec![video_cue(1, &movie(), json!([]))], true);
+            start(&mut rig.s, 1);
+            rig.s.run(1280);
+            let fields = json!({ "slices": [{ "time": 0.4, "play_count": 0 }] });
+            let value = fields.as_object().cloned().unwrap();
+            rig.edit(1, CueProperty::KindFields { value });
+            rig.s.run(blocks * BLOCK);
+            if paused {
+                rig.s.transport(TransportAction::PauseAll);
+                rig.s.run(5 * BLOCK);
+                rig.s.transport(TransportAction::ResumeAll);
+                rig.s.run(5 * BLOCK);
+                rig.s.transport(TransportAction::Panic);
+                rig.s.transport(TransportAction::Panic);
+            } else {
+                rig.s.transport(TransportAction::HardStopAll);
+            }
+            let from = (rig.s.now() + BLOCK) as usize;
+            assert!(first_nonzero(&rig.s.channel(0)).is_some(), "it plays");
+            rig.s.run(2400);
+            let on = last_nonzero(&rig.s.channel(0)[from..]);
+            assert_eq!(on, None, "{blocks} blocks after, paused {paused}");
+        }
+    }
+}

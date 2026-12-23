@@ -87,6 +87,14 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 frames: if id % 2 == 0 { 3 } else { -3 },
             },
         );
+        // The sweep of a show, late among them.
+        ctl.send(
+            2_000 + id,
+            CommandKind::StopShow {
+                show: id,
+                guest: false,
+            },
+        );
         // An end moved: ignored without a table to cut, a glide with one.
         let entry = if id % 6 == 1 { 1 } else { 0 };
         ctl.send(

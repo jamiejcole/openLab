@@ -796,6 +796,7 @@ struct Seen {
     dropped_events: u64,
     faults: u64,
     faulted_voices: u64,
+    stray_voices: u64,
     faulted_stages: u64,
     faulted_effects: u64,
     /// Each output's mixer's disabled units at the last health check.
@@ -1342,6 +1343,20 @@ impl Engine {
         }
     }
 
+    /// The end of a hard stop of all of `doc` on `now`, after the stops the cue engine asked for:
+    /// every mixer cuts whatever of the show and its auditions still sounds, also a voice the
+    /// control thread has lost track of (told by [`Control::health`]).
+    fn sweep(&mut self, doc: DocId, now: SampleTime) {
+        let floor = self.stop_floor();
+        for (key, at) in self.outputs.sweep_dates(now, floor) {
+            let sweep = |guest| vec![(at, CommandKind::StopShow { show: doc.0, guest })];
+            self.send_to(key, sweep(false));
+            if let Some(output) = self.outputs.get_mut(key) {
+                output.mixer.send_guest_batch(sweep(true));
+            }
+        }
+    }
+
     /// Sends patch-slot commands dated `at`, each to the output it names.
     fn send_on(&mut self, at: SampleTime, commands: Vec<(OutputKey, CommandKind)>) {
         let mut by_output: Vec<(OutputKey, Vec<(SampleTime, CommandKind)>)> = Vec::new();
@@ -1733,6 +1748,7 @@ impl Control {
             // A second panic within the fade is a hard stop.
             cx.feed(Input::Panic, now);
             cx.feed(Input::Panic, now);
+            cx.eng.sweep(cx.doc.id, now);
             cx.doc.voices.clear_primes();
         });
         self.eng.outputs.pump();

@@ -1020,6 +1020,9 @@ impl Voices {
                 return;
             }
         }
+        let old_began = (self.recs.get(&id).and_then(|r| r.replaces))
+            .and_then(|o| self.recs.get(&o))
+            .map_or(0, VoiceRec::began);
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -1044,8 +1047,9 @@ impl Voices {
             planned,
             source,
         } = *ready;
-        // A start the probe held up plays as soon as it can, from its head (a cold start).
-        let at = start.max(env.now);
+        // A start the probe held up plays as soon as it can, from its head (a cold start). One that
+        // takes over from a voice whose own start is still ahead does so there.
+        let at = start.max(env.now).max(old_began);
         let crossfade = Fade::new(seconds_to_samples(SEEK_CROSSFADE, env.rate), Curve::Linear);
         // A move onto a seam of its new plan (a loop set to end where the sound is) cuts from
         // the one voice to the other there: the seam is the plan's own, and a crossfade would
@@ -1532,6 +1536,20 @@ impl Voices {
                     .push((at, CommandKind::StopVoice { voice, fade }));
             }
         }
+        // The voice crossfading out to this run's goes with it, unless it is gone sooner anyway.
+        let mut outgoing: Vec<(VoiceId, SampleTime)> = (self.outgoing.iter())
+            .filter(|(_, (of, _))| *of == run)
+            .map(|(id, (_, gone))| (*id, *gone))
+            .collect();
+        outgoing.sort_by_key(|(id, _)| id.0);
+        for (voice, gone) in outgoing {
+            let at = self.stop_date(voice, at, floor);
+            if at.saturating_add(mixer_fade.frames) < gone {
+                let fade = mixer_fade;
+                fx.commands
+                    .push((at, CommandKind::StopVoice { voice, fade }));
+            }
+        }
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
@@ -1560,20 +1578,19 @@ impl Voices {
 
     /// A pause of a voice on the primary device during its outage (`floor`) is dated, like a
     /// stop, on the first sample the mixer renders when the device is back, so no voice plays
-    /// one more block (a voice on another device, which plays on, is paused on `at`). The mixer then holds
-    /// the voice `at − date` frames earlier than the engine thinks: that is counted into the
-    /// action's length (`delay`) and sent again, so the engine's end stays the voice's.
+    /// one more block (a voice on another device, which plays on, is paused on `at`). One whose
+    /// start is still ahead is paused on that start, and the others of the call with it
+    /// ([`Self::hold_together`]). The mixer then holds the voice `at − date` frames earlier (or
+    /// later: negative) than the engine thinks: that is counted into the action's length
+    /// ([`VoiceRec::put_back`]), so the engine's end stays the voice's.
     fn pause(&mut self, run: RunId, at: SampleTime, env: &Env<'_>, fx: &mut Effects) {
         let floor = env.floor;
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
         // What sounds is a waiting move's old voice, on its own device.
-        let sounding = (self.recs.get(&id))
-            .and_then(|r| r.replaces)
-            .filter(|o| self.recs.contains_key(o))
-            .unwrap_or(id);
-        let date = self.stop_date(sounding, at, floor);
+        let sounding = self.sounding_for(id);
+        let date = self.stop_date(sounding, at, floor).max(self.hold);
         // A move still waiting: what its voice will play from the pause (its cue's edited plan
         // when it follows one).
         let plan_at_pause = self
@@ -1595,23 +1612,7 @@ impl Voices {
                 fx.commands
                     .push((date, CommandKind::PauseVoice { voice: id }));
                 r.hold_values(id, date, fx);
-                let early = at.saturating_sub(date);
-                if early > 0 {
-                    r.delay = r.delay.saturating_add(signed_diff(at, date));
-                    if let Some(total) = r.total
-                        && !r.preview
-                    {
-                        let frames = r
-                            .offset
-                            .saturating_add(total)
-                            .saturating_add_signed(r.delay);
-                        fx.feedback.push(Input::ActionLength {
-                            cue: r.cue,
-                            run,
-                            frames,
-                        });
-                    }
-                }
+                r.put_back(signed_diff(at, date), fx);
             }
             Phase::Waiting {
                 paused,
@@ -1658,6 +1659,12 @@ impl Voices {
         };
         self.by_run.remove(&paused);
         r.run = run;
+        // Not before the pause, which may still be ahead: the mixer would ignore it.
+        let asked = at;
+        let at = match r.phase {
+            Phase::Playing => at.max(r.began()),
+            _ => at,
+        };
         r.resumed_at = Some(at);
         r.frozen = None;
         // A move to another device resumed takes no answer of its old voice from now on: the
@@ -1687,6 +1694,7 @@ impl Voices {
                         new_id: new,
                     },
                 ));
+                r.put_back(signed_diff(at, asked), fx);
                 self.insert(new, r);
             }
             Phase::Waiting {
@@ -1813,6 +1821,7 @@ impl Voices {
         }
         self.drop_aliases(&r);
         self.trails.remove(&id);
+        self.outgoing.remove(&id);
         if r.rack.is_some() && !r.retired {
             self.leave(r.cue, r.run);
         }
