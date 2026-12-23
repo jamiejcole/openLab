@@ -428,7 +428,9 @@ final class RemoteShowTests: XCTestCase {
         try laptop.pressSpace()
         await assertEventually { self.refusal(remote) == loc("collab.refused.show_mode_view_only") }
         XCTAssertEqual(name(intro, host), "Intro")
-        XCTAssertEqual(laptop.transports, [])
+        await host.store.client.sendAndWait()
+        XCTAssertFalse(
+            host.store.cueStates.values.contains { $0.state == .running }, "the host refused it: nothing runs there")
         await host.requestShowMode(false)
         await assertEventually { remote.footer.rightsLabel.stringValue == loc("collab.rights.all") }
         XCTAssertFalse(remote.isEditLocked)

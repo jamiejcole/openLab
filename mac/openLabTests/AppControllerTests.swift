@@ -616,7 +616,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(reverts.first?.1.action, #selector(AppDelegate.revertFade(_:)))
         XCTAssertEqual(
             MainMenu.make().bar.items[1].submenu?.items.map(
-                \.keyEquivalent), ["n", "", "o", "", "", "", "w", "w", "s", "S", "", "", ""])
+                \.keyEquivalent), ["n", "", "o", "", "K", "", "", "w", "w", "s", "S", "", "", ""])
     }
 
     // MARK: Front-window routing
