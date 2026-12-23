@@ -11,7 +11,7 @@ This file is the only copy of every rule below; other files link here instead of
 4. **Style and everything else:** proceed and say what you chose in your report.
 
 ## Layout and commands
-`engine/` Rust workspace (`crates/core` pure logic, `crates/audio` devices/decode/mixer/render, `crates/video` stage host `openlab-stage`, `crates/engine` binary, `crates/app` the Windows app `openlab-app`). `mac/` Swift + AppKit app (XcodeGen from `mac/project.yml`; never commit `.xcodeproj`). `docs/` contracts. Machine setup: `docs/dev-setup.md`.
+`engine/` Rust workspace (`crates/core` pure logic, `crates/adapters` Windows network adapters, `crates/audio` devices/decode/mixer/render, `crates/video` stage host `openlab-stage`, `crates/engine` binary, `crates/app` the Windows app `openlab-app`). `mac/` Swift + AppKit app (XcodeGen from `mac/project.yml`; never commit `.xcodeproj`). `docs/` contracts. Machine setup: `docs/dev-setup.md`.
 `make lint`, `make test`, `make test-rust`, `make test-mac` (unit tests + the UI smoke set, `scripts/ui-smoke.txt`), `scripts/mac-local-gate.sh` (a PR's macOS app gate, run on the dev Mac: `make test-mac` and `make test-mac-local-only`, posted as the `mac-local` status), `make test-mac-ui-full` (every UI test; nightly in CI, which skips `scripts/ui-local-only.txt`), `make test-mac-local-only` (those tests, on a Mac), `make mac`, `make verify-bundle`, `make run-app`, `make app-shots OUT=<dir>` (the Windows app, which also runs and draws on a Mac), `make prepush` (the pre-push gate; prints `PREPUSH PASS <sha>` or `PREPUSH FAIL: <step>`).
 
 ## Real-time audio thread (anything the audio callback calls)
