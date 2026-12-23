@@ -541,6 +541,12 @@ fn selected<'a>(doc: &'a Doc, selection: &Selection) -> Vec<&'a Cue> {
         .collect()
 }
 
+/// The app's pass: the inspector popped out is drawn inside its workspace window's, and each window
+/// counts passes of its own.
+fn pass_of(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
+}
+
 /// Sends a draft whose field is gone from the window (another cue was chosen, the tab or the
 /// inspector closed): nothing typed is lost by a click elsewhere.
 pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
@@ -548,7 +554,7 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.inspector.set_popped(popped, ctx);
     }
     view.win.inspector.path.frame_ended();
-    let pass = ctx.cumulative_pass_nr();
+    let pass = pass_of(ctx);
     // The row a key is waited for in is no longer shown: the key goes to the show again.
     let state = &mut view.win.inspector;
     if state.recording.is_some() && state.recording_pass != pass {
@@ -919,7 +925,7 @@ fn typed_in(
     add: impl FnOnce(&mut Ui, &mut String, Id, bool) -> egui::Response,
 ) -> egui::Response {
     let id = field_id(chosen.key, name);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = pass_of(ui.ctx());
     let mine = view.win.inspector.draft.take_if(|d| d.id == id);
     let same = chosen.same(text);
     let mixed = same.is_none();
@@ -1495,7 +1501,7 @@ mod window_tests {
     use super::*;
     use crate::ui::keys::Press;
     use crate::ui::tool_window::tests::{
-        click_elsewhere, doc_of, drawn, drawn_on, edits, key, panics, typed_in_each,
+        click_elsewhere, doc_of, drawn, drawn_apart, drawn_on, edits, key, panics, typed_in_each,
     };
     use crate::ui::window::Window;
     use egui::{Event, Key, Modifiers};
@@ -1514,6 +1520,57 @@ mod window_tests {
     fn shown(ui: &mut Ui, view: &mut View<'_>) {
         window(ui.ctx(), view);
         settle(ui.ctx(), view);
+    }
+
+    /// The inspector popped out after its workspace window has drawn a few passes, so the two count
+    /// theirs apart; `at` is done to the window before the second pass it is out for.
+    fn popped_later(
+        kind: &'static str,
+        tab: Tab,
+        events: Vec<Vec<Event>>,
+        at: impl Fn(&mut Window, CueId),
+    ) -> (Vec<Do>, Window) {
+        let doc = doc_of(kind);
+        let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+        let mut frames = vec![Vec::new(); 5];
+        frames.extend(events);
+        let mut pass = 0;
+        drawn_apart(&doc, frames, popped(&doc, kind, tab), |ui, view| {
+            view.win.inspector.popped = pass >= 3;
+            if pass == 4 {
+                at(view.win, cue);
+            }
+            pass += 1;
+            shown(ui, view);
+        })
+    }
+
+    /// A key waited for in the inspector's own window is the hotkey, and does nothing in the show.
+    #[test]
+    fn a_hotkey_waited_for_in_the_inspectors_window_takes_the_next_key() {
+        let space = key(Key::Space, Modifiers::NONE);
+        let (out, _) = popped_later("memo", Tab::Triggers, vec![vec![space]], |w, cue| {
+            w.inspector.recording = Some(cue);
+        });
+        let presses: Vec<_> = out.iter().filter(|d| matches!(d, Do::Press(_))).collect();
+        assert!(
+            matches!(presses.as_slice(), [Do::Press(Press::Record(Some(_)))]),
+            "one press, the hotkey's"
+        );
+    }
+
+    /// What is typed in the inspector's own window is sent when the typing ends, not as it goes.
+    #[test]
+    fn typing_in_the_inspectors_window_is_not_sent_a_letter_at_a_time() {
+        let mut fields = 0;
+        for tabs in 1..16 {
+            let mut frames = vec![vec![key(Key::Tab, Modifiers::NONE)]; tabs];
+            frames.extend(["7", "5"].map(|t| vec![Event::Text(t.into())]));
+            let (out, win) = popped_later("memo", Tab::Basics, frames, |_, _| {});
+            assert_eq!(edits(&out), 0, "{tabs} tabs in");
+            fields += usize::from(win.inspector.is_typing());
+        }
+        assert!(fields >= 3, "{fields} fields typed in");
     }
 
     /// Esc in a field of the inspector's own window panics and drops what was typed, on every

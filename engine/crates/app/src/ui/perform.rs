@@ -413,6 +413,7 @@ impl App {
             };
             locked.then_some((window.list, (now != Some(lead)).then_some(lead)))
         });
+        self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
         if let Some((list, _)) = to {
             self.go_to(key, list);
@@ -420,8 +421,17 @@ impl App {
         self.playhead(key, to.and_then(|(_, to)| to));
     }
 
+    /// The operator chose a cue of the workspace window: its inspector shows cues again, not the list
+    /// picked in the sidebar.
+    fn leave_list(&mut self, key: DocKey) {
+        if let Some(window) = self.window_mut(key).filter(|w| w.acting_in.is_none()) {
+            window.leave_list();
+        }
+    }
+
     fn playhead(&mut self, key: DocKey, to: Option<CueId>) {
         let Some(cue) = to else { return };
+        self.leave_list(key);
         // A cart has no playhead: choosing a tile moves none.
         let Some(list) = self.with(key, |doc, window| {
             doc.store

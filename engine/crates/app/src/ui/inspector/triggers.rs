@@ -273,7 +273,7 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             view.edit(command);
         }
         if view.win.inspector.recording.is_some() {
-            view.win.inspector.recording_pass = ui.ctx().cumulative_pass_nr();
+            view.win.inspector.recording_pass = super::pass_of(ui.ctx());
         }
     });
 }

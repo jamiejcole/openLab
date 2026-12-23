@@ -749,6 +749,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
+    view.win.go_button = egui::Rect::NOTHING;
     if masthead::shown(view) {
         Panel::top("masthead")
             .frame(plain)

@@ -10034,3 +10034,37 @@ fn a_list_in_the_inspector_stays_while_its_playhead_moves() {
     s.settle();
     assert_eq!(s.window().inspected_list(), None);
 }
+
+/// Down in the list is a choice of a cue: the inspector leaves the list picked in the sidebar, so an
+/// edit made next is the cue's.
+#[test]
+fn an_arrow_in_the_list_leaves_the_list_in_the_inspector() {
+    let mut s = Screen::workspace();
+    two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    assert!(s.window().inspected_list().is_some());
+    s.key(NONE, Key::ArrowDown);
+    s.settle();
+    assert_eq!(s.selected(), ["b 2"]);
+    assert_eq!(s.window().inspected_list(), None);
+}
+
+/// Come to a list window by the keyboard, GO goes to its list though the pointer rests on GO.
+#[test]
+fn a_list_window_come_to_with_the_pointer_on_go_takes_go() {
+    let mut s = Screen::workspace();
+    let other = a_list_in_each_window(&mut s);
+    click_main_row(&mut s, "1 \u{b7} cue 1");
+    let go = s.at(go_name()).center();
+    s.point(go);
+    let key = key_of(&s);
+    let window = s.h.state_mut().window_mut(key).unwrap();
+    window.open_list_window(other);
+    s.frame();
+    s.frame();
+    assert!(s.window().keys_in.is_some());
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(playing(&s, cue_id(101)));
+    assert!(!playing(&s, cue_id(1)));
+}

@@ -726,8 +726,11 @@ impl App {
         self.go_with_pick(key);
         self.carry_out(&ctx, key, out);
         if focused && !ctx.embed_viewports() {
-            let on_go = self.on_go(&ctx, key);
-            self.come_to(key, None, on_go);
+            self.follow_window(&ctx, key, None);
+        }
+        // A key pressed here is the operator's in this window, wherever the pointer rests.
+        if !presses.is_empty() {
+            self.come_to(key, None, false);
         }
         for press in presses {
             self.press(&ctx, key, press);
@@ -820,8 +823,7 @@ impl App {
             }
         }
         if let Some(view) = in_view {
-            let on_go = self.on_go(&ctx, key);
-            self.come_to(key, view, on_go);
+            self.follow_window(&ctx, key, view);
         }
         self.go_with_pick(key);
         // A list window or the inspector's in front has this workspace's keys: a hotkey held
@@ -871,6 +873,16 @@ impl App {
                 Some(key),
                 if last { Action::Quit } else { Action::Close },
             );
+        }
+    }
+
+    /// The operator's keys are in `view` of the workspace. Come to the workspace window with the pointer
+    /// on its GO button, they may be about to press it, and the system can say so a frame later: until
+    /// they do, press a key or point elsewhere, GO stays where its area says.
+    fn follow_window(&mut self, ctx: &Context, key: DocKey, view: Option<u64>) {
+        let on_go = view.is_none() && self.on_go(ctx, key);
+        if !on_go || ctx.input(|i| i.pointer.primary_pressed() || i.pointer.primary_down()) {
+            self.come_to(key, view, on_go);
         }
     }
 
