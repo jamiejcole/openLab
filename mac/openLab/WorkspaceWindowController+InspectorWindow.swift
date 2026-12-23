@@ -51,9 +51,7 @@ extension WorkspaceWindowController {
         inspectorWindow = popped
         inspector.setPoppedOut(true)
         window.contentView?.layoutSubtreeIfNeeded()
-        if present { popped.window?.orderFront(nil) }
-        // Ordering it in gives its first box the caret, which would take GO's key from the cue list.
-        popped.window?.makeFirstResponder(nil)
+        if present { popped.show() }
         footer.toggles[.inspector]?.state = .on
         // The keys go to the cue list, as when the inspector's own field lost the focus.
         if let held = window.firstResponder as? NSView, held.window !== window { _ = window.makeFirstResponder(nil) }
