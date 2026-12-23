@@ -99,6 +99,14 @@ impl Client {
                 continue;
             };
             let failure = match answer {
+                // Its window was closed meanwhile: the show is left again.
+                answer if self.doc(rejoin.key).is_none() => {
+                    if let Ok(Some(ResultData::Opened { doc })) = answer.map(|body| body.data) {
+                        self.leave(doc);
+                    }
+                    done = true;
+                    continue;
+                }
                 Ok(body) => match body.data {
                     Some(ResultData::Opened { doc }) => {
                         self.bind(rejoin.key, doc);

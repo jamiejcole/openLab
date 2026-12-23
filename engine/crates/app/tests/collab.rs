@@ -878,6 +878,34 @@ fn an_engine_that_crashes_here_joins_the_other_computers_show_again() {
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "needs Unix signals")]
+fn a_remote_window_closed_while_it_is_joined_again_stays_closed() {
+    let mut pair = Pair::joined(true, false);
+    let run = |s: &Screen| read_info(&common::launch(s.dir.path()).info_path()).map(|i| i.pid);
+    let old = run(&pair.laptop);
+    // Booth answers nothing, so the joining goes on until it does.
+    let paused = pair.booth.pause_engine();
+    kill(&pair.laptop);
+    pair.laptop.until("a new engine", |l| {
+        l.h.state().client.is_connected() && run(l) != old
+    });
+    assert_eq!(pair.laptop.h.state().windows().len(), 1);
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.laptop
+        .until("it is closed", |l| l.h.state().windows().is_empty());
+    let waiting = pair.laptop.h.state().client.waiting();
+    assert!(waiting > 0, "the joining is not answered yet");
+    drop(paused);
+    pair.until("the joining is over", |_, l| {
+        assert!(l.h.state().windows().is_empty(), "it came back");
+        l.h.state().client.waiting() == 0
+    });
+    pair.booth.settle();
+    pair.laptop.settle();
+    assert!(pair.laptop.h.state().windows().is_empty());
+}
+
+#[test]
 fn a_list_window_of_a_remote_show_says_why_space_did_nothing_in_its_own_foot() {
     let mut pair = Pair::joined(false, false);
     pair.laptop.key(CTRL, Key::L);

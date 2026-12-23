@@ -264,6 +264,9 @@ pub struct Client {
     pub(crate) reattach: Option<Reattach>,
     /// Windows on other computers' shows being joined again in a new engine run.
     pub(crate) rejoins: Vec<Rejoin>,
+    /// Those of this run joined again after their window was closed, and left at once: a list sent
+    /// before the engine had closed one still names it, and must not bring its window back.
+    pub(crate) left: HashSet<DocId>,
     queue: VecDeque<DocRequest>,
     queue_call: Option<(Call, DocRequest)>,
     queue_wait_until: f64,
@@ -289,6 +292,7 @@ impl Client {
             workspaces: Vec::new(),
             reattach: None,
             rejoins: Vec::new(),
+            left: HashSet::new(),
             queue: VecDeque::new(),
             queue_call: None,
             queue_wait_until: 0.0,
@@ -558,8 +562,8 @@ impl Client {
             return Call::answered(Err(Failure::NotConnected));
         };
         if d.detached {
-            self.rejoins.retain(|r| r.key != doc);
-            // No engine has it: nothing to close but the window.
+            // No engine has it: nothing to close but the window. A show being joined again is left
+            // once it has been (`advance_rejoins`).
             self.docs.retain(|d| d.key != doc);
             return Call::answered(Ok(OkBody::default()));
         }
@@ -572,6 +576,16 @@ impl Client {
             doc: Some(id),
             discard_changes: discard,
         })
+    }
+
+    /// Closes another computer's show that no window here is to have.
+    pub(crate) fn leave(&mut self, id: DocId) {
+        self.left.insert(id);
+        self.ask(APP, Report::No, |request| ClientMessage::Close {
+            id: request,
+            doc: Some(id),
+            discard_changes: true,
+        });
     }
 
     /// Ends the session. `shutdown`: the engine quits too; otherwise it plays on. Waits for the
@@ -838,6 +852,7 @@ impl Client {
         }
         self.reattach = None;
         self.rejoins.clear();
+        self.left.clear();
     }
 
     fn drop_conn(&mut self, conn: ConnId) {
@@ -1010,13 +1025,14 @@ impl Client {
             .chain(self.opening.values().copied())
             .collect();
         // One of another computer's listed while such windows wait may be theirs, joined again.
-        let rejoining = self.docs.iter().any(|d| d.detached && d.is_remote());
+        let rejoining =
+            !self.rejoins.is_empty() || self.docs.iter().any(|d| d.detached && d.is_remote());
         let missing: Vec<DocId> = self
             .workspaces
             .iter()
             .filter(|w| !(rejoining && w.host.is_some()))
             .map(|w| w.doc)
-            .filter(|id| !known.contains(id))
+            .filter(|id| !known.contains(id) && !self.left.contains(id))
             .collect();
         for id in missing {
             let conn = self.session.open(id, &token);
