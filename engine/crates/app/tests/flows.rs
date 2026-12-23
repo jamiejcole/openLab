@@ -3545,13 +3545,12 @@ fn add_a_mic_cue() {
     tab(&mut s, "Basics");
     assert!(enabled(&s, Role::TextInput, strings::DURATION));
     assert_eq!(field_text(&s, strings::DURATION), "00:00.000");
-    for name in ["Basics", "Triggers", "I/O", "Levels", "Trim"] {
+    for name in ["Basics", "Triggers", "I/O", "Levels", "Trim", "Audio FX"] {
         assert!(
             s.h.query_by_role_and_label(Role::Tab, name).is_some(),
             "{name}"
         );
     }
-    assert!(s.h.query_by_role_and_label(Role::Tab, "Audio FX").is_none());
 
     // Ctrl+2, the toolbar's second button of its first group and a double click in the toolbox
     // each add another after the one selected.
@@ -7082,4 +7081,39 @@ fn pasted_effects_replace_a_cues_own_and_none_clears_them() {
     assert!(kinds_of(&s, 1).is_empty());
     paste(&mut s, 1, 0);
     assert!(kinds_of(&s, 0).is_empty());
+}
+
+/// An effect window takes no key for itself until a box is clicked: GO and Esc work as it opens,
+/// after a typed value and after a drag.
+#[test]
+fn go_and_panic_work_with_an_effect_window_open() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Equaliser");
+    assert!(window_open(&s, "Equaliser"));
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    assert_eq!(run_of(&s, 0), WireCueState::Idle);
+
+    type_value(&mut s, "Band 1 gain", "-3", Key::Enter);
+    choose(&mut s, 0);
+    s.right_click_at(s.row(&s.row_names()[0].clone()).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -3.0);
+
+    // A value typed and not yet entered is taken as the window closes.
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, "Band 1 gain")
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.type_text("-5");
+    close_effect(&mut s, "Equaliser");
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -5.0);
 }
