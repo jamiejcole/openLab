@@ -1,0 +1,36 @@
+# Auditions (PB-09)
+
+A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731.
+
+## Two engines
+- The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks and chain budget. One cue has a run on each side at most.
+- So isolation is by construction: an operation finds only runs of its own engine. An auditioned Stop, Fade, Pause, Reset, duck or "stop others" cannot reach a show cue, nor the other way round, and what a cue starts (continue, follow, group children, Start cue, Devamp's next) plays on its side.
+- `start` and `load` take a `Route` (`Show`, or `Audition(outputs)`) from every caller; an engine refuses the other side's (`takes`).
+- It sleeps while nothing auditions (no model problems held, no work per call) and wakes with the first audition, taking the problems over from the show's. While awake an edit is followed twice.
+- Shared by swapping for the auditions' part of a call (`share`): the patches' live levels and the temporary targets.
+
+## Inputs
+- `AuditionGo`, `AuditionGoFrom`, `AuditionStart`, `AuditionPreview` begin one; nothing else does. A hotkey, MIDI, timecode or wall-clock trigger is `Input::Start`: the show's.
+- An audition's GO moves the playhead and counts for double-GO protection as a GO does; it auto-loads nothing.
+- `split` says who hears an input: feedback by its run id; Panic, Stop All, Pause All, Resume All, Reset All, `DeviceLost` and availability both; the operator's Stop, Pause, Resume, Reset and `PanicCue` on a cue both; a Seek of an auditioning cue and a Revert of a Fade whose last run was an audition only the auditions; Load, `TriggerReleased` and the rest only the show.
+- A second Panic cuts both sides, also when the first came before the audition.
+
+## Where the sides meet
+- A cue with a run in the show (paused too) is not started or loaded as an audition: `AuditionInShow`. A group passes over such a child as over one that cannot start; a random group does not pick it.
+- An auditioned control or Fade cue aimed at one, or at a group holding one, does nothing to it and says so (`AuditionInShow { by }`).
+- A cue started in the show, by anything, ends its audition (`yield_to_show`): 50 ms fade, or at once if it does not sound. Its Audition Preview goes on.
+- A child auditioned on its own while its playlist plays in the show ends alone.
+- Arm, Disarm, Target and GoTo act on the show as usual.
+
+## Outputs
+- An audition takes the rows as they are when it begins, for all that it starts; a loaded cue those of its load.
+- A row's patch or stage that is missing or unusable (`output_problem`): the cue is skipped as one with static problems, keeping its sequence's time, with `AuditionOutputUnusable`; never the cue's own output instead. A cue's own output counts only where the row is `unchanged`. Other problems (no file, no target) refuse it as in the show.
+- `none`: it runs, its voice actions carry `none`, and the binary keeps it silent; OSC and MIDI are not sent. Core redirects `SendOsc` and `SendMidi` itself; Fades and Resets aimed at a patch act only with `patch_cues` `unchanged`.
+
+## What comes out
+- Voice and picture actions come wrapped: `Action::Audition { outputs, action }`. A binary that does not unwrap one plays nothing, so a forgotten path is silent, not heard in the house.
+- Run ids have bit 62 set (`is_audition_run`), previews bits 62 and 63.
+- `AuditionChanged` marks a cue that runs or is previewed as an audition. A cue has one state (`state`, `StateChanged`), its audition's only while it is not active in the show; so for `timers`, `is_paused`, previews and tails. `run_of`, `preview_run`, `fade_ramps`, `loaded_offsets` and `panic_end` are the show's; `audition_runs` lists the auditions' runs with their outputs.
+- A cue an auditioned Load cue has loaded shows nothing and stays loaded until it is auditioned, reset, stopped by Stop All or a panic, or started in the show.
+- A failed audition ends (`AuditionFailed`), is not shown broken or left paused by a lost device, and can be tried again. No played colour, playlist mark or problem is reported for one.
+- Live fade preview acts on the show's runs only.

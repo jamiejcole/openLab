@@ -27,7 +27,7 @@ impl CueEngine {
     ) {
         match option {
             SecondTrigger::Nothing => {
-                let state = self.state(cue);
+                let state = self.own_state(cue);
                 cx.warn(EngineWarning::TriggerIgnored { cue, state });
             }
             SecondTrigger::Panic => self.as_of(at, cx, |e, cx| e.panic_tree(cue, cx)),
@@ -96,7 +96,7 @@ impl CueEngine {
         if self.slots.contains_key(&cue) {
             return;
         }
-        self.start(cue, at, cx);
+        self.start(cue, at, self.route_of(cue), cx);
         self.keep_playlist_place(cue, seq, cx);
     }
 

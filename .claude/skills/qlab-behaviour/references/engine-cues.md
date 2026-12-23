@@ -96,6 +96,13 @@ Q1721 | With nothing set, an audition uses the show's own outputs. A chosen outp
 Q1722 | An auditioned Stop, Fade or other control cue never touches a cue of the show. QLab's Stop does stop it: deliberate deviation | user 2026-12-23 (#692)
 Q1723 | An auditioned Fade or Reset aimed at a patch changes nothing by default (row `patch_cues`), as show cues may play through that patch; the row can let it act | assumed 2026-12-23 (searched: audition target patch; manual out of reach)
 Q1724 | Always audition is kept per open workspace, off at open and not saved; allowed in Show Mode with a warning | user 2026-12-23 (#692)
+Q1725 | A cue of the show that stops, fades, pauses, resets, ducks or stops others never touches an auditioning cue either; only starting the cue in the show does: its audition fades out over 50 ms (at once if paused or waiting) and the cue plays from its start | assumed 2026-12-23 (searched: audition, preview, stop others)
+Q1726 | A cue playing in the show, paused too, is not auditioned: a notice says so, the show's cue goes on, an audition's GO still moves the playhead past it. Its Audition Preview plays beside it | assumed 2026-12-23 (searched: audition, preview V4)
+Q1727 | The operator's own Stop, Pause, Resume, Reset, panic, seek and Revert on a cue act on its audition too; Load is the show's. A release of a hotkey never acts on an audition | assumed 2026-12-23 (searched: audition, trigger released, revert fade)
+Q1728 | An audition, with all it starts, keeps the outputs chosen when it began: a row changed meanwhile counts from the next audition, so nothing begun in headphones moves to the house | assumed 2026-12-23 (searched: audition, patch change)
+Q1729 | An audition marks no cue as played, loads nothing ahead for auto-load, and has random picks of its own, so it changes nothing the show does next but the playhead (GO) and what Q1730 names | assumed 2026-12-23 (searched: second colour, auto-load, random)
+Q1730 | An auditioned Arm, Disarm, Target or GoTo acts as in the show, for the show too: they change the list, not a sound | assumed 2026-12-23 (searched: audition, arm, goto)
+Q1731 | An audition whose device is lost ends with what it would have started, is not left paused or broken, and can be tried again at once | assumed 2026-12-23 (searched: device lost, audition)
 
 ## Basics and Triggers fields
 Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarmed, broken, already loaded or running is left alone; a group auto-loads as Load does | manual p. 128 + assumed

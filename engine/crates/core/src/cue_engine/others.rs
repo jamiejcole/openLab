@@ -132,6 +132,21 @@ pub(super) fn hold_duck(cue: CueId, run: &mut Run, at: SampleTime, rate: u32, cx
     }
 }
 
+/// Whether a cue inside `groups` is in `scope` of one whose nearest group is `parent`.
+pub(super) fn in_scope(
+    scope: OthersScope,
+    same_list: bool,
+    parent: Option<CueId>,
+    groups: &[CueId],
+) -> bool {
+    match scope {
+        OthersScope::All => true,
+        OthersScope::List => same_list,
+        // A peer is another cue at the cue's own level, or anything inside one.
+        OthersScope::Peers => same_list && parent.is_none_or(|p| groups.contains(&p)),
+    }
+}
+
 impl CueEngine {
     /// Whether `cue` is ducking now: its run is in its action and not broken (paused, or fading
     /// out to a stop, it still is).
@@ -146,6 +161,7 @@ impl CueEngine {
             return;
         };
         let d = model.duck_others;
+        self.warn_others_in_show(cue, OthersScope::List, cx);
         let frames = cx.secs(d.duration, &self.config);
         self.ducks.insert(cue, Duck { db: d.db, frames });
         self.apply_ducks(at, frames, cx);
@@ -332,6 +348,7 @@ impl CueEngine {
         let Some(path) = tree::find_path(ws, cue) else {
             return;
         };
+        self.warn_others_in_show(cue, settings.scope, cx);
         let around = ancestors(ws, cue);
         let mut mine: HashSet<CueId> = descendants(model).into_iter().collect();
         mine.insert(cue);
@@ -359,19 +376,7 @@ impl CueEngine {
                 continue;
             };
             let groups = ancestors(ws, *id);
-            let inside = match settings.scope {
-                OthersScope::All => true,
-                OthersScope::List => other.list == path.list,
-                // A peer is another cue at the cue's own level, or anything inside one.
-                OthersScope::Peers => {
-                    other.list == path.list
-                        && match parent {
-                            Some(p) => groups.contains(&p),
-                            None => true,
-                        }
-                }
-            };
-            if inside {
+            if in_scope(settings.scope, other.list == path.list, parent, &groups) {
                 targets.push((groups.len(), *id));
             }
         }

@@ -8,6 +8,7 @@ use crate::cue::{Cue, CueKind, DevampMode, GroupMode, TargetType};
 use crate::model::{CueId, CueListId};
 use crate::tree;
 
+use super::audition::Route;
 use super::operations::StopHow;
 use super::playhead;
 use super::run::{DevampWait, Phase, Run, Slot, Voice};
@@ -41,6 +42,7 @@ impl CueEngine {
         } = model.kind
         {
             return match model.kind.target_patch() {
+                Some(_) if !self.route_of(cue).moves_patches() => {}
                 Some(patch) => self.reset_patch(patch, at, cx),
                 None => cx.warn(EngineWarning::NoTarget { cue }),
             };
@@ -55,16 +57,21 @@ impl CueEngine {
         if ws.find_cue(target).is_none() {
             return cx.warn(EngineWarning::TargetMissing { cue, target });
         }
+        // An audition acts on no cue playing in the show.
+        if self.leaves_show_alone(model, target, cx) {
+            return;
+        }
+        let route = self.route_of(cue);
         match &model.kind {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
-            CueKind::Start { .. } => self.start(target, at, cx),
+            CueKind::Start { .. } => self.start(target, at, route, cx),
             CueKind::Stop { .. } => {
                 self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx))
             }
             CueKind::Pause { .. } => self.as_of(at, cx, |e, cx| e.pause_tree(target, cx)),
             CueKind::Load { load_to_time, .. } => {
                 let time = self.load_time(target, *load_to_time, cx);
-                self.as_of(at, cx, |e, cx| e.load_tree(target, time, true, cx));
+                self.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
             }
             CueKind::Reset { .. } => self.as_of(at, cx, |e, cx| e.reset_tree(target, cx)),
             CueKind::Devamp {
@@ -233,6 +240,11 @@ impl CueEngine {
         else {
             return;
         };
+        if let Some(side) = &mut self.side {
+            // The playheads are the show's.
+            side.goes_to.push((list, target));
+            return;
+        }
         self.move_playhead(list, Some(target), cx);
     }
 
@@ -240,10 +252,14 @@ impl CueEngine {
     /// Does nothing and says why if the playhead stands on no cue, or if the call's chain budget
     /// is spent (a trigger cycle earlier in the call): the start would be dropped, and the
     /// playhead must not move past a cue that never started.
+    ///
+    /// `route`: an audition's GO moves this playhead as any GO does, and its cue starts among the
+    /// auditions.
     pub(super) fn go_on(
         &mut self,
         list: CueListId,
         at: SampleTime,
+        route: Route,
         cx: &mut Ctx,
     ) -> Result<(), GoIgnoredReason> {
         let ws = cx.ws;
@@ -282,23 +298,42 @@ impl CueEngine {
                 .and_then(|&(level, index)| level.get(index))
                 .map(|c| c.id);
             self.move_playhead_after(list, next, None, cx);
-            self.auto_load_at_playhead(list, cx);
+            if route == Route::Show {
+                self.auto_load_at_playhead(list, cx);
+            }
             return Ok(());
         }
-        if !self.budget_left(cx) {
+        let room = match route {
+            Route::Show => self.budget_left(cx),
+            Route::Audition(_) => self.auditions_have_room(cx.now),
+        };
+        if !room {
             return Err(GoIgnoredReason::ChainLimit);
         }
-        self.start(cue.id, at, cx);
+        match route {
+            Route::Show => self.start(cue.id, at, route, cx),
+            // Started among the auditions once this engine is done with the call.
+            Route::Audition(_) => self.begun = Some(cue.id),
+        }
         // The playhead skips the rest of the cue's continue chain, as the model stands now, or
         // enters a "start first and enter" group.
         let next = playhead::after_go(
             &path,
             |c| self.is_armed(c),
             |c| self.has_problems(c.id),
-            |c| self.busy(c.id) || self.continued.contains(&c.id),
+            |c| {
+                self.busy(c.id)
+                    || self.continued.contains(&c.id)
+                    // An audition's GO leaves a group that is auditioning as the show's GO
+                    // leaves one that plays in the show.
+                    || (route != Route::Show && self.audition_continues(c.id))
+            },
         );
         self.move_playhead_after(list, next, Some(cue.id), cx);
-        self.auto_load_at_playhead(list, cx);
+        // A cue loaded ahead is loaded for the show: an audition's GO leaves it be.
+        if route == Route::Show {
+            self.auto_load_at_playhead(list, cx);
+        }
         Ok(())
     }
 

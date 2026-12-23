@@ -4283,7 +4283,7 @@ fn assert_covered(what: &str, seen: impl Iterator<Item = usize>, count: usize) {
 // Each `*_idx` is an exhaustive match: a new variant stops compiling here until it is given
 // the next index and bumped in its `*_COUNT`, and the coverage tests then want a sample for it.
 
-const ENGINE_WARNING_COUNT: usize = 16;
+const ENGINE_WARNING_COUNT: usize = 19;
 fn engine_warning_idx(w: &EngineWarning) -> usize {
     match w {
         EngineWarning::UnknownList { .. } => 0,
@@ -4302,6 +4302,9 @@ fn engine_warning_idx(w: &EngineWarning) -> usize {
         EngineWarning::PreviewIgnored { .. } => 13,
         EngineWarning::PreviewFailed { .. } => 14,
         EngineWarning::DevampIgnored { .. } => 15,
+        EngineWarning::AuditionInShow { .. } => 16,
+        EngineWarning::AuditionOutputUnusable { .. } => 17,
+        EngineWarning::AuditionFailed { .. } => 18,
     }
 }
 
@@ -4614,6 +4617,67 @@ fn warning_table() -> Vec<(EngineWarning, WireWarning)> {
         (
             EngineWarning::DevampIgnored { cue: c },
             WireWarning::DevampIgnored { cue: c },
+        ),
+    ]
+}
+
+/// The engine's warnings about auditions, which go as notices: a client that does not know their
+/// codes shows their text.
+fn audition_notices() -> Vec<(EngineWarning, WireWarning)> {
+    let (c, t, _) = ids();
+    let notice = |code: &str, message: &str, patch| WireWarning::Notice {
+        code: code.into(),
+        message: message.into(),
+        cue: Some(c),
+        device: None,
+        patch,
+        count: None,
+    };
+    let patch = patch_id(1);
+    let missing = CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::DeviceMissing {
+            device: "Phones".into(),
+        },
+    };
+    let unusable = format!("not auditioned, and not sent to the show's output: {missing}");
+    vec![
+        (
+            EngineWarning::AuditionInShow { cue: c, by: None },
+            notice(
+                "audition_in_show",
+                "not auditioned: it is playing in the show",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionInShow {
+                cue: c,
+                by: Some(t),
+            },
+            notice(
+                "audition_in_show",
+                "an auditioned cue left it as it is: it is playing in the show",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionOutputUnusable {
+                cue: c,
+                problem: missing,
+            },
+            notice("audition_output_unusable", &unusable, Some(patch)),
+        ),
+        (
+            EngineWarning::AuditionFailed {
+                cue: c,
+                reason: BrokenReason::DeviceLost,
+            },
+            notice(
+                "audition_failed",
+                "its audition ended: its audio device was lost",
+                None,
+            ),
         ),
     ]
 }
@@ -6248,9 +6312,15 @@ fn every_engine_warning_maps_to_its_wire_form() {
     let table = warning_table();
     assert_covered(
         "EngineWarning",
-        table.iter().map(|(e, _)| engine_warning_idx(e)),
+        table
+            .iter()
+            .chain(&audition_notices())
+            .map(|(e, _)| engine_warning_idx(e)),
         ENGINE_WARNING_COUNT,
     );
+    for (engine, wire) in audition_notices() {
+        assert_eq!(WireWarning::from_engine(&engine, rate), wire, "{engine:?}");
+    }
     for (engine, wire) in &table {
         assert_eq!(&WireWarning::from_engine(engine, rate), wire, "{engine:?}");
         // The wire form keeps the engine's variant name as its tag (snake case).

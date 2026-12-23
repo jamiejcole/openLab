@@ -9,6 +9,7 @@ use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
 use crate::model::{CueId, Workspace};
 use crate::tree;
 
+use super::audition::Route;
 use super::operations::StopHow;
 use super::run::{Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
@@ -176,16 +177,17 @@ impl CueEngine {
             _ => 0,
         };
         let spent = |span: Option<SampleTime>| offset > 0 && span.is_some_and(|s| offset >= s);
+        let route = self.route_of(group);
         match mode {
             GroupMode::Timeline => {
                 for child in children {
-                    self.start(child.id, at, cx);
+                    self.start(child.id, at, route, cx);
                 }
             }
             GroupMode::StartFirstAndEnter | GroupMode::StartFirstAndGoToNext => {
                 // A skipped child is not there: the first is the first that is.
                 if let Some(first) = children.iter().find(|c| !self.is_skipped(c)) {
-                    self.start(first.id, at, cx);
+                    self.start(first.id, at, route, cx);
                 }
             }
             GroupMode::Playlist { loop_, .. } => {
@@ -200,7 +202,7 @@ impl CueEngine {
                         .find(|c| c.id == child)
                         .and_then(|c| self.nominal_span(c, 1, cx));
                     if !spent(span) {
-                        self.start(child, at, cx);
+                        self.start(child, at, route, cx);
                     }
                 }
             }
@@ -242,7 +244,12 @@ impl CueEngine {
     fn pick_random(&mut self, group: CueId, children: &[Cue]) -> Option<CueId> {
         let playable: Vec<CueId> = children
             .iter()
-            .filter(|c| self.is_armed(c) && !self.has_problems(c.id) && !self.busy(c.id))
+            .filter(|c| {
+                self.is_armed(c)
+                    && !self.has_problems(c.id)
+                    && !self.busy(c.id)
+                    && !self.plays_in_show(c.id)
+            })
             .map(|c| c.id)
             .collect();
         let pool = if playable.is_empty() {
@@ -380,7 +387,7 @@ impl CueEngine {
                 p.pos = index;
             }
             p.current = None;
-            self.start(child, at, cx);
+            self.start(child, at, self.route_of(group), cx);
             if let Some(Slot::Active(run)) = self.slots.get(&child) {
                 playing = Some((child, run.seq));
                 break;
@@ -409,7 +416,7 @@ impl CueEngine {
     /// resumes on the new child. The new child's
     /// start is charged to the chain budget like any playlist move.
     pub(super) fn playlist_skip(&mut self, group: CueId, back: bool, at: SampleTime, cx: &mut Ctx) {
-        let state = self.state(group);
+        let state = self.own_state(group);
         let ws = cx.ws;
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
@@ -580,6 +587,11 @@ impl CueEngine {
             return;
         };
         if !matches!(self.slots.get(&parent), Some(Slot::Active(_))) {
+            // A child auditioned on its own while its playlist plays in the show ends alone, as
+            // one started on its own in the show does.
+            if self.plays_in_show(parent) {
+                return;
+            }
             return self.follow_through(parent, cue, at, cx);
         }
         let Some(Slot::Active(Run {
@@ -797,7 +809,7 @@ impl CueEngine {
             if next.id == group {
                 continue;
             }
-            self.start(next.id, at, cx);
+            self.start(next.id, at, self.route_of(cue), cx);
             if matches!(self.slots.get(&next.id), Some(Slot::Active(_))) || cx.budget == 0 {
                 return;
             }
@@ -868,7 +880,7 @@ impl CueEngine {
             return false;
         };
         let parent = run.started_in;
-        let before = self.state(group);
+        let before = self.own_state(group);
         self.remove_slot(group, at, Exit::Lost, cx);
         self.slots.insert(
             group,
@@ -893,7 +905,7 @@ impl CueEngine {
     /// No child of the group is busy any more: a stopping group, or one whose last child was
     /// stopped, stops; otherwise its action completes.
     pub(super) fn resolve_group(&mut self, group: CueId, exit: Exit, at: SampleTime, cx: &mut Ctx) {
-        let before = self.state(group);
+        let before = self.own_state(group);
         // A child it started was left paused by a lost device: it shows paused with it.
         if matches!(exit, Exit::Stopped | Exit::Lost) && self.end_group_as_lost(group, at, cx) {
             return;
@@ -990,7 +1002,7 @@ impl CueEngine {
             if !panicking {
                 return;
             }
-            let before = self.state(group);
+            let before = self.own_state(group);
             self.remove_slot(group, at, Exit::Stopped, cx);
             self.report(group, before, at, cx);
         }
@@ -1034,14 +1046,20 @@ impl CueEngine {
             if self.slots.contains_key(&id) {
                 self.reset_one(id, cx);
             }
-            self.forget_played(id, cx);
-            self.drop_temp_target(id);
+            self.forget_start(id, cx);
         }
         self.reset_one(cue, cx);
         self.silence_tree(cue, None, cx);
-        self.forget_played(cue, cx);
-        // A temporary target set by a Target cue goes too (QLab 5 manual p. 681).
-        self.drop_temp_target(cue);
+        self.forget_start(cue, cx);
+    }
+
+    /// A reset cue shows its first colour again and loses the temporary target a Target cue set
+    /// (QLab 5 manual p. 681). Both are the show's, so an auditioned Reset leaves them.
+    fn forget_start(&mut self, cue: CueId, cx: &mut Ctx) {
+        if self.side.is_none() {
+            self.forget_played(cue, cx);
+            self.drop_temp_target(cue);
+        }
     }
 
     pub(super) fn pause_tree(&mut self, cue: CueId, cx: &mut Ctx) {
@@ -1108,7 +1126,14 @@ impl CueEngine {
     /// start-first modes and an unshuffled playlist: the first), with their own sequences when
     /// `sequence` is set, at the time left after the group's pre-wait. Iterative over nested
     /// groups; each cue is loaded at most once, so a duplicate id cannot make it loop.
-    pub(super) fn load_tree(&mut self, cue: CueId, time: f64, sequence: bool, cx: &mut Ctx) {
+    pub(super) fn load_tree(
+        &mut self,
+        cue: CueId,
+        time: f64,
+        sequence: bool,
+        route: Route,
+        cx: &mut Ctx,
+    ) {
         let mut work = vec![(cue, time)];
         let mut done = HashSet::new();
         while let Some((first, time)) = work.pop() {
@@ -1142,7 +1167,7 @@ impl CueEngine {
                     }
                 }
                 let time = time.max(0.0);
-                self.load(id, time, cx);
+                self.load(id, time, route, cx);
                 if !matches!(self.slots.get(&id), Some(Slot::Loaded(_))) {
                     break;
                 }

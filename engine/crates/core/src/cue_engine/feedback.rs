@@ -9,7 +9,7 @@ use super::group;
 use super::run::{BrokePaused, DevampWait, Exit, Lost, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::timers::Timer;
-use super::types::{BrokenReason, RunId};
+use super::types::{BrokenReason, EngineWarning, RunId};
 use super::{Ctx, CueEngine, release};
 
 impl CueEngine {
@@ -19,7 +19,7 @@ impl CueEngine {
         if self.preview_ended(cue, run_id, at, cx) {
             return;
         }
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         // Whether the end of a paused run would start a sibling or a runless playlist's next
         // child (looked up before the run is borrowed).
         let paused = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.paused_at.is_some());
@@ -178,10 +178,10 @@ impl CueEngine {
             return;
         }
         // Of a run that had ended only the tail is lost.
-        if self.lets_ring(run_id) {
+        if self.tails.contains_key(&run_id) {
             return self.silence_tails(|run, _| run == run_id, None, cx);
         }
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         // A group owns no voice, so no feedback can concern it.
         let group = cx
             .ws
@@ -205,6 +205,9 @@ impl CueEngine {
         };
         if !current {
             return;
+        }
+        if self.side.is_some() {
+            cx.warn(EngineWarning::AuditionFailed { cue, reason });
         }
         // Silence and free the failed run now: a broken cue owns no voice, so nothing can keep
         // sounding after it (a failed stream still plays out its ring otherwise).
@@ -326,7 +329,9 @@ impl CueEngine {
     /// operator (QLab 5, measured), being stopped or panicked (it was leaving), or with nothing
     /// counting.
     pub(super) fn lost_at(&self, cue: CueId, run: &Run, now: SampleTime) -> Option<Lost> {
-        if run.paused_at.is_some() || run.stop_end.is_some() || run.panicked {
+        // An audition is over with its device: nothing of it waits for the device to return.
+        if self.side.is_some() || run.paused_at.is_some() || run.stop_end.is_some() || run.panicked
+        {
             return None;
         }
         let countdown = |timer, until: SampleTime, total: SampleTime| {

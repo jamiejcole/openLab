@@ -131,6 +131,7 @@ impl CueEngine {
     /// horizon). Messages already late (dated before now), all but the last of them, are passed
     /// over: a held-up call sends the latest late value once rather than a burst of old ones.
     pub(super) fn send_next(&mut self, cue: CueId, cx: &mut Ctx) {
+        let route = self.route_of(cue);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -176,13 +177,13 @@ impl CueEngine {
                 send,
             } => {
                 let (address, args) = send.message_at(address, args, &net.curve, share);
-                cx.out.push(Action::SendOsc {
+                cx.out.extend(route.send(Action::SendOsc {
                     cue,
                     at,
                     destination: *destination,
                     address,
                     args,
-                });
+                }));
             }
             Payload::Midi {
                 patch,
@@ -194,12 +195,12 @@ impl CueEngine {
                     return;
                 }
                 *sent = Some(value);
-                cx.out.push(Action::SendMidi {
+                cx.out.extend(route.send(Action::SendMidi {
                     cue,
                     at,
                     patch: *patch,
                     bytes: message.voice_with(value).bytes(),
-                });
+                }));
             }
         }
     }

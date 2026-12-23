@@ -1,6 +1,6 @@
 ---
 name: cue-engine
-description: "Load when changing or reviewing the cue state machine in engine/crates/core/src/cue_engine/: timing, states, chains, groups, GO, playhead, second trigger, level edits, fades, effects, tails, panic, Stop/Reset All, preview, broken cues, display_name, cues_with_hotkey (model.rs), wall_clock.rs."
+description: "Load when changing or reviewing the cue state machine in engine/crates/core/src/cue_engine/: timing, states, chains, groups, GO, playhead, second trigger, level edits, fades, effects, tails, panic, Stop/Reset All, preview, audition, broken cues, display_name, cues_with_hotkey, wall_clock.rs."
 ---
 
 # Cue engine (`openlab-core::cue_engine`)
@@ -16,6 +16,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - A level edit or a nudged fader never cuts sound (takeover completes a Fade but does not stop its target).
 - Panic ends every voice on one sample `E`; nothing scheduled fires after it, and no effect rings on.
 - A cue whose effects only sound on is not running: nothing waits for it, and a lost mixer report never leaves it ringing (`references/effects.md`).
+- An audition never sounds in the show, and neither side acts on a cue of the other (`references/audition.md`).
 - Core stays pure: no threads, clocks, files, sockets. Time and randomness (seeded SplitMix64) come in.
 - A missed model-change signal costs a late edit, never a lost start or a lost GO.
 
@@ -77,6 +78,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Does a new path that stops a voice say whether its effects ring (`StopHow`)?
 - Does anything new read the clock or I/O in core, or iterate a hash map?
 - Does a new input name a cue/run pair and ignore stale runs?
+- Does a new input, query or action say whose it is, the show's or an audition's (`audition.rs`: `split`, `merge`)?
 - Does an edit path signal `model_changed` / `model_changed_cues`?
 - Tests use the virtual clock (`now` passed in) and a fixed seed.
 
@@ -87,4 +89,5 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - `references/fade-levels.md`: Fade cues and live level edits on playing cues, volume limits, edit takeover, duck or boost others. Read for Fade, duck or level code.
 - `references/effects.md`: tails (what effects sound after their cue), Stop against Hard Stop, Fades of effects, edits of a playing cue's effects. Read for any path that stops a voice, or that touches effects.
 - `references/panic-transport.md`: Panic, Stop All, a cue's own panic, Reset All, Pause/Resume All, fade and stop others, played (second colour), previews. Read for any stop-everything, stop-others or preview change.
+- `references/audition.md`: auditions beside the show: the second engine, outputs, what each side leaves alone, what the binary and the clients are told. Read for any change to auditions, or for a new input, action or query.
 - `references/broken-and-edits.md`: static problems, availability inputs, incremental cache contract, model-edit following, running groups under edits. Read for broken-cue or edit work.

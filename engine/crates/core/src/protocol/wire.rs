@@ -635,6 +635,45 @@ impl WireWarning {
                 reason: (*reason).into(),
             },
             EngineWarning::DevampIgnored { cue } => Self::DevampIgnored { cue: *cue },
+            EngineWarning::AuditionInShow { cue, by } => Self::notice(
+                "audition_in_show",
+                match by {
+                    None => "not auditioned: it is playing in the show",
+                    Some(_) => "an auditioned cue left it as it is: it is playing in the show",
+                }
+                .to_owned(),
+                Some(*cue),
+            ),
+            EngineWarning::AuditionOutputUnusable { cue, problem } => {
+                let mut notice = Self::notice(
+                    "audition_output_unusable",
+                    format!("not auditioned, and not sent to the show's output: {problem}"),
+                    Some(*cue),
+                );
+                if let (
+                    Self::Notice { patch, .. },
+                    CueProblem::PatchMissing { patch: on }
+                    | CueProblem::DeviceUnavailable { patch: on, .. }
+                    | CueProblem::ChannelMissing { patch: on, .. },
+                ) = (&mut notice, problem)
+                {
+                    *patch = Some(*on);
+                }
+                notice
+            }
+            EngineWarning::AuditionFailed { cue, reason } => Self::notice(
+                "audition_failed",
+                match reason {
+                    BrokenReason::VoiceRejected => "its audition ended: its sound could not start",
+                    BrokenReason::StreamFailed => "its audition ended: its file could not be read",
+                    BrokenReason::DeviceLost => "its audition ended: its audio device was lost",
+                    BrokenReason::DecodeFailed => {
+                        "its audition ended: its picture could not be shown"
+                    }
+                }
+                .to_owned(),
+                Some(*cue),
+            ),
         }
     }
 }
@@ -886,6 +925,10 @@ impl RuntimeChange {
                 group: *group,
                 cue: *next,
             },
+            Action::AuditionChanged { cue, active, .. } => Self::Auditioning {
+                cue: *cue,
+                active: *active,
+            },
             Action::Warning(warning) => Self::Warning {
                 warning: WireWarning::from_engine(warning, rate),
             },
@@ -908,6 +951,7 @@ impl RuntimeChange {
             | Action::SetArmed { .. }
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
+            | Action::Audition { .. }
             | Action::SendOsc { .. }
             | Action::SendMidi { .. } => return None,
         })

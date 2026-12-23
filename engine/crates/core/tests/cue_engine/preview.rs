@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Preview / audition (CUE-05). Virtual sample clock at
+//! Preview (CUE-05) and audition (PB-09). Virtual sample clock at
 //! 1 kHz: one second is 1000 samples.
 
 use crate::common::*;
@@ -379,4 +379,771 @@ fn a_preview_does_not_use_the_chain_budget_nor_start_other_cues() {
     assert!(show_actions(&p).is_empty());
     assert_eq!(rig.state(1), CueState::Idle);
     assert_eq!(rig.state(2), CueState::Idle);
+}
+
+// ----- auditions (PB-09) -----
+
+const PHONES: u128 = 2;
+
+fn phones() -> AuditionOutputs {
+    AuditionOutputs {
+        audio: AuditionOutput::Patch(patch_id(PHONES)),
+        ..AuditionOutputs::default()
+    }
+}
+
+/// `cues` on patch 1, the house, with auditions on patch 2, the operator's headphones.
+fn stage_and_phones(cues: Vec<Cue>) -> Rig {
+    let mut ws = workspace(cues);
+    ws.patches.push(patch(PHONES, 2));
+    ws.settings.audition = phones();
+    ws.settings.panic_duration = 1.0;
+    Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap())
+}
+
+impl Rig {
+    fn audition(&mut self, now: SampleTime, n: u128) -> Vec<Action> {
+        self.at(now, Input::AuditionStart { cue: id(n) })
+    }
+
+    fn audition_go(&mut self, now: SampleTime) -> Vec<Action> {
+        self.at(now, Input::AuditionGo { list: list() })
+    }
+
+    /// The run of the cue's audition, or its preview's.
+    fn audition_run(&self, n: u128) -> RunId {
+        let mut runs = self.engine.audition_runs();
+        runs.find(|(c, ..)| *c == id(n)).unwrap().1
+    }
+
+    /// The voice of the cue's audition ends on `now`.
+    fn audition_ended(&mut self, now: SampleTime, n: u128) -> Vec<Action> {
+        let (cue, run) = (id(n), self.audition_run(n));
+        self.at(now, Input::ActionEnded { cue, run, at: now })
+    }
+
+    fn auditioning(&self) -> Vec<CueId> {
+        self.engine.auditioning().collect()
+    }
+
+    fn patch_reads(&mut self, now: SampleTime, n: u128, resolution: PatchResolution) {
+        let patch = patch_id(n);
+        self.at(now, Input::PatchStatus { patch, resolution });
+    }
+}
+
+/// The auditions' voice actions, taken out of their wrapping, with where they go.
+fn auditioned(actions: &[Action]) -> Vec<(AuditionOutputs, Action)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Audition { outputs, action } => Some((*outputs, (**action).clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn audition_voices(actions: &[Action]) -> Vec<Action> {
+    auditioned(actions).into_iter().map(|(_, a)| a).collect()
+}
+
+/// Whether anything of `actions` reaches a voice or an output of the show.
+fn reaches_house(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::Audition { .. }
+            | Action::AuditionChanged { .. }
+            | Action::StateChanged { .. }
+            | Action::PreviewChanged { .. }
+            | Action::PlayheadChanged { .. }
+            | Action::Warning(_)
+    )
+}
+
+#[track_caller]
+fn house_untouched(actions: &[Action]) {
+    let heard: Vec<&Action> = actions.iter().filter(|a| reaches_house(a)).collect();
+    assert!(heard.is_empty(), "{heard:?}");
+}
+
+fn marks(actions: &[Action]) -> Vec<(CueId, bool)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::AuditionChanged { cue, active, .. } => Some((*cue, *active)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn left_alone(cue: u128, by: Option<u128>) -> EngineWarning {
+    EngineWarning::AuditionInShow {
+        cue: id(cue),
+        by: by.map(id),
+    }
+}
+
+/// The 50 ms with which a cue started in the show leaves its audition.
+const LEAVES: Option<StopFade> = Some(StopFade {
+    frames: 50,
+    curve: FadeCurve::Linear,
+});
+
+#[test]
+fn an_audition_stays_one_through_its_whole_chain() {
+    let mut rig = stage_and_phones(vec![
+        timed(sound(1), 0.0, 0.2, AC),
+        timed(sound(2), 0.1, 0.0, AF),
+        sound(3),
+        sound(4),
+    ]);
+    let go = rig.audition_go(100);
+    house_untouched(&go);
+    assert_eq!(voice_starts(&audition_voices(&go)), vec![(id(1), 100)]);
+    assert_eq!(auditioned(&go)[0].0, phones());
+    assert_eq!(marks(&go), vec![(id(1), true)]);
+    // The playhead passes the sequence, as at any GO.
+    assert_eq!(rig.playhead(), Some(id(4)));
+    let second = rig.tick(400);
+    house_untouched(&second);
+    assert_eq!(voice_starts(&audition_voices(&second)), vec![(id(2), 400)]);
+    let third = rig.audition_ended(900, 2);
+    house_untouched(&third);
+    assert_eq!(voice_starts(&audition_voices(&third)), vec![(id(3), 900)]);
+    assert_eq!(marks(&third), vec![(id(3), true), (id(2), false)]);
+    assert_eq!(rig.auditioning(), vec![id(1), id(3)]);
+    assert!(is_audition_run(rig.audition_run(3)));
+    // Tried, not played.
+    assert_eq!(rig.engine.played().count(), 0);
+    // The next GO is the show's.
+    let house = rig.go(1000);
+    assert_eq!(voice_starts(&house), vec![(id(4), 1000)]);
+    assert!(auditioned(&house).is_empty());
+}
+
+#[test]
+fn auditions_of_a_group_run_its_children_as_auditions_and_leave_the_shows_run_of_it_alone() {
+    let playlist = |n, children| {
+        let mode = GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        };
+        cue(n, CueKind::Group { mode, children })
+    };
+    let mut rig = stage_and_phones(vec![playlist(10, vec![sound(11), sound(12)])]);
+    let go = rig.audition_go(0);
+    house_untouched(&go);
+    assert_eq!(voice_starts(&audition_voices(&go)), vec![(id(11), 0)]);
+    let next = rig.audition_ended(500, 11);
+    house_untouched(&next);
+    assert_eq!(voice_starts(&audition_voices(&next)), vec![(id(12), 500)]);
+    rig.audition_ended(900, 12);
+    assert!(rig.auditioning().is_empty());
+    // In the show, with a child tried beside it: the playlist does not move on.
+    let mut rig = stage_and_phones(vec![playlist(10, vec![sound(11), sound(12), sound(13)])]);
+    rig.start(0, 10);
+    house_untouched(&rig.audition(100, 12));
+    let ended = rig.audition_ended(200, 12);
+    house_untouched(&ended);
+    assert!(auditioned(&ended).is_empty(), "{ended:?}");
+    assert_eq!(rig.state(11), CueState::Running);
+    // The playlist gets to a child being tried: the show has it.
+    rig.audition(300, 12);
+    let moved = rig.ended(400, 11, 400);
+    assert_eq!(voice_starts(&moved), vec![(id(12), 400)]);
+    assert_eq!(
+        voice_stops(&audition_voices(&moved)),
+        vec![(id(12), 400, LEAVES)]
+    );
+}
+
+#[test]
+fn an_auditioned_cue_never_touches_one_playing_in_the_show() {
+    let target = Some(id(1));
+    let kinds = [
+        CueKind::Start { target },
+        CueKind::Stop { target },
+        CueKind::Pause { target },
+        CueKind::Reset {
+            target,
+            target_type: Default::default(),
+            target_patch: None,
+        },
+        fade(1),
+    ];
+    for kind in kinds {
+        let mut rig = stage_and_phones(vec![sound(1), cue(2, kind.clone())]);
+        rig.start(0, 1);
+        let acts = rig.audition(100, 2);
+        house_untouched(&acts);
+        assert!(auditioned(&acts).is_empty(), "{kind:?}: {acts:?}");
+        let by = (!matches!(kind, CueKind::Start { .. })).then_some(2);
+        assert_eq!(warnings(&acts), vec![left_alone(1, by)], "{kind:?}");
+        assert_eq!(rig.state(1), CueState::Running);
+        // A Fade that stops its target when done stops nothing either.
+        house_untouched(&rig.tick(6000));
+        assert_eq!(rig.state(1), CueState::Running);
+    }
+    // Nor one it stops or ducks as one of the others.
+    let mut others = sound(2);
+    others.fade_and_stop_others.enabled = true;
+    others.duck_others.enabled = true;
+    let mut rig = stage_and_phones(vec![sound(1), others, sound(3)]);
+    rig.start(0, 1);
+    rig.audition(10, 3);
+    let acts = rig.audition(100, 2);
+    house_untouched(&acts);
+    // What is auditioning beside it is another matter.
+    assert_eq!(voice_stops(&audition_voices(&acts)).len(), 1);
+    assert_eq!(
+        warnings(&acts),
+        vec![left_alone(1, Some(2)), left_alone(1, Some(2))]
+    );
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+#[test]
+fn a_cue_of_the_show_never_touches_an_audition_but_by_starting_it() {
+    let target = Some(id(1));
+    for kind in [
+        CueKind::Stop { target },
+        CueKind::Pause { target },
+        CueKind::Reset {
+            target,
+            target_type: Default::default(),
+            target_patch: None,
+        },
+        fade(1),
+    ] {
+        let mut others = cue(2, kind.clone());
+        others.fade_and_stop_others.enabled = true;
+        others.duck_others.enabled = true;
+        let mut rig = stage_and_phones(vec![sound(1), others]);
+        rig.audition(0, 1);
+        let acts = rig.start(100, 2);
+        assert!(auditioned(&acts).is_empty(), "{kind:?}: {acts:?}");
+        assert!(auditioned(&rig.tick(6000)).is_empty());
+        assert_eq!(rig.auditioning(), vec![id(1)], "{kind:?}");
+    }
+}
+
+/// A Fade of a group with one cue playing in the show and one auditioning moves only those of its
+/// own side, each from its own level.
+#[test]
+fn fades_and_level_edits_keep_to_their_side() {
+    let mut fade_group = cue(3, fade(10));
+    if let CueKind::Fade { levels, .. } = &mut fade_group.kind {
+        levels.master_db = Some(-6.0);
+    }
+    let mut rig = stage_and_phones(vec![
+        cue(10, group(vec![sound(1), sound(2)])),
+        fade_group.clone(),
+    ]);
+    rig.start(0, 1);
+    rig.audition(0, 2);
+    let ramped = |actions: &[Action]| -> Vec<CueId> {
+        (actions.iter())
+            .filter_map(|a| match a {
+                Action::Ramp { cue, .. } => Some(*cue),
+                _ => None,
+            })
+            .collect()
+    };
+    let tried = rig.audition(100, 3);
+    house_untouched(&tried);
+    assert_eq!(ramped(&audition_voices(&tried)), vec![id(2)]);
+    let shown = rig.start(200, 3);
+    assert_eq!(ramped(&shown), vec![id(1)]);
+    // An edit reaches each voice by its own way.
+    for n in [1, 2] {
+        if let CueKind::Audio { levels, .. } = &mut rig.find_mut(n).kind {
+            levels.outputs = vec![out(-3.0), out(0.0)];
+        }
+    }
+    let edit = rig.tick(300);
+    assert_eq!(ramped(&edit), vec![id(1)]);
+    assert_eq!(ramped(&audition_voices(&edit)), vec![id(2)]);
+}
+
+#[test]
+fn a_cue_started_in_the_show_leaves_its_audition() {
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.audition(0, 1);
+    let go = rig.go(500);
+    assert_eq!(voice_starts(&go), vec![(id(1), 500)]);
+    assert_eq!(
+        voice_stops(&audition_voices(&go)),
+        vec![(id(1), 500, LEAVES)]
+    );
+    // One state to show, and it is the show's from now on.
+    let states: Vec<CueState> = changes(&go, 1).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(states, vec![CueState::PreWaiting, CueState::Running]);
+    // It fades out undisturbed, and only then loses its mark.
+    let during = rig.tick(520);
+    assert!(during.is_empty(), "{during:?}");
+    let after = rig.tick(550);
+    assert_eq!(marks(&after), vec![(id(1), false)]);
+    assert!(changes(&after, 1).is_empty(), "{after:?}");
+    assert_eq!(rig.state(1), CueState::Running);
+    // A paused one goes at once, and the show plays from the start.
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.audition(0, 1);
+    rig.pause(100, 1);
+    assert_eq!(rig.state(1), CueState::Paused);
+    let go = rig.go(500);
+    assert!(go.contains(&Action::StartVoice {
+        cue: id(1),
+        run: rig.run(1),
+        at: 500,
+        offset: 0
+    }));
+    assert_eq!(voice_stops(&audition_voices(&go)), vec![(id(1), 500, None)]);
+    assert!(rig.auditioning().is_empty());
+}
+
+/// Flow "Already in the show": the cue goes on, whatever its second trigger, paused too.
+#[test]
+fn a_cue_playing_in_the_show_is_not_auditioned() {
+    let mut twice = sound(1);
+    twice.second_trigger = SecondTrigger::HardStopAndRestart;
+    let mut rig = stage_and_phones(vec![twice, sound(2)]);
+    rig.start(0, 1);
+    let refused = rig.audition_go(100);
+    house_untouched(&refused);
+    assert_eq!(warnings(&refused), vec![left_alone(1, None)]);
+    assert_eq!(rig.playhead(), Some(id(2)), "a GO all the same");
+    rig.pause(200, 1);
+    house_untouched(&rig.audition(300, 1));
+    assert_eq!(rig.state(1), CueState::Paused);
+    assert!(rig.auditioning().is_empty());
+}
+
+/// The cue plays in the show and is previewed on the audition outputs: two voices, which end,
+/// fail, seek and pause apart.
+#[test]
+fn a_cue_plays_in_the_show_and_in_an_audition_preview_at_once() {
+    let mut rig = stage_and_phones(vec![timed(sound(1), 1.0, 0.5, AC), sound(2)]);
+    rig.start(0, 1);
+    rig.tick(1000);
+    let cue = id(1);
+    let tried = rig.at(1100, Input::AuditionPreview { cue });
+    house_untouched(&tried);
+    let (outputs, start) = auditioned(&tried)[0].clone();
+    assert_eq!(outputs, phones());
+    assert!(matches!(start, Action::PreviewStart { at: 1100, .. }));
+    assert_eq!(marks(&tried), vec![(cue, true)]);
+    let run = rig.audition_run(1);
+    assert_ne!(run, rig.run(1));
+    // Previewed once at a time, wherever.
+    let again = rig.preview(1200, 1);
+    let reason = PreviewIgnoredReason::AlreadyPreviewing;
+    assert_eq!(
+        warnings(&again),
+        vec![EngineWarning::PreviewIgnored { cue, reason }]
+    );
+    // The show's stop is not the preview's, nor the other way round.
+    rig.stop(1300, 1);
+    assert_eq!(rig.auditioning(), vec![cue]);
+    rig.start(1400, 1);
+    let failed = rig.at(
+        1500,
+        Input::ActionFailed {
+            cue,
+            run,
+            reason: BrokenReason::DeviceLost,
+        },
+    );
+    house_untouched(&failed);
+    assert_eq!(marks(&failed), vec![(cue, false)]);
+    assert_eq!(rig.state(1), CueState::PreWaiting);
+}
+
+#[test]
+fn an_audition_whose_output_is_gone_is_skipped_and_its_sequence_keeps_time() {
+    let away = PatchResolution::DeviceMissing {
+        device: "Phones".into(),
+    };
+    let unusable = |n, resolution: &PatchResolution| EngineWarning::AuditionOutputUnusable {
+        cue: id(n),
+        problem: CueProblem::DeviceUnavailable {
+            patch: patch_id(PHONES),
+            resolution: resolution.clone(),
+        },
+    };
+    for resolution in [away.clone(), PatchResolution::Unmapped] {
+        let mut rig = stage_and_phones(vec![timed(sound(1), 0.0, 0.3, AC), sound(2), sound(3)]);
+        rig.patch_reads(0, PHONES, resolution.clone());
+        let go = rig.audition_go(100);
+        house_untouched(&go);
+        assert!(auditioned(&go).is_empty(), "{go:?}");
+        assert_eq!(warnings(&go), vec![unusable(1, &resolution)]);
+        assert_eq!(rig.state(1), CueState::Idle, "the row is not broken");
+        // Back in time for the next of the sequence, which plays when it would have.
+        let channels = vec![0, 1];
+        let device = "Phones".into();
+        rig.patch_reads(200, PHONES, PatchResolution::Mapped { device, channels });
+        let next = rig.tick(400);
+        house_untouched(&next);
+        assert_eq!(voice_starts(&audition_voices(&next)), vec![(id(2), 400)]);
+        // In the show nothing was ever wrong.
+        assert_eq!(voice_starts(&rig.go(500)), vec![(id(3), 500)]);
+    }
+    // Gone while the cue waits: told then.
+    let mut rig = stage_and_phones(vec![timed(sound(1), 0.5, 0.0, AF), sound(2)]);
+    rig.audition(0, 1);
+    rig.patch_reads(100, PHONES, away.clone());
+    let due = rig.tick(500);
+    house_untouched(&due);
+    assert!(auditioned(&due).is_empty(), "{due:?}");
+    assert_eq!(warnings(&due), vec![unusable(1, &away), unusable(2, &away)]);
+}
+
+/// Flow "Away from the theatre".
+#[test]
+fn a_cue_broken_only_for_its_own_output_is_auditioned_elsewhere() {
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.patch_reads(0, 1, PatchResolution::Unmapped);
+    assert_eq!(rig.state(1), CueState::Broken);
+    let tried = rig.audition(100, 1);
+    house_untouched(&tried);
+    assert_eq!(voice_starts(&audition_voices(&tried)), vec![(id(1), 100)]);
+    assert_eq!(rig.state(1), CueState::Running);
+    let ended = rig.audition_ended(900, 1);
+    assert_eq!(changes(&ended, 1), vec![(CueState::Broken, 900)]);
+    // Left on its own output it is as broken as in the show.
+    rig.ws.settings.audition = AuditionOutputs::default();
+    let left = rig.audition(1000, 1);
+    assert!(auditioned(&left).is_empty());
+    assert!(matches!(
+        warnings(&left)[..],
+        [EngineWarning::AuditionOutputUnusable { .. }]
+    ));
+    // A cue with no file plays nowhere.
+    rig.ws.settings.audition = phones();
+    if let CueKind::Audio { media, .. } = &mut rig.find_mut(1).kind {
+        *media = None;
+    }
+    let cue = id(1);
+    let broken = rig.audition(1100, 1);
+    assert_eq!(warnings(&broken), vec![EngineWarning::CueBroken { cue }]);
+}
+
+/// Sent to the house in the settings while a sequence is tried in the headphones: what was begun
+/// there stays there to its end.
+#[test]
+fn an_audition_keeps_the_outputs_it_began_on() {
+    let mut rig = stage_and_phones(vec![
+        timed(sound(1), 0.2, 0.0, AF),
+        cue(10, group(vec![sound(11)])),
+        sound(3),
+    ]);
+    rig.audition_go(0);
+    rig.ws.settings.audition = AuditionOutputs::default();
+    let first = rig.tick(200);
+    assert_eq!(auditioned(&first)[0].0, phones());
+    let group = rig.audition_ended(300, 1);
+    assert_eq!(voice_starts(&audition_voices(&group)), vec![(id(11), 300)]);
+    assert!(auditioned(&group).iter().all(|(on, _)| *on == phones()));
+    // A new one takes the new choice: said, and still told apart from the show's.
+    let new = rig.audition(400, 3);
+    house_untouched(&new);
+    assert_eq!(auditioned(&new)[0].0, AuditionOutputs::default());
+}
+
+#[test]
+fn an_auditions_messages_and_patch_fades_go_where_its_rows_say() {
+    let midi = |n| MidiPatchId(uuid::Uuid::from_u128(n));
+    let network = CueKind::Network {
+        destination: net_id(1),
+        address: "/lx/go".into(),
+        args: vec![],
+        send: Default::default(),
+    };
+    let message = CueKind::Midi {
+        patch: Some(midi(1)),
+        message: Box::default(),
+    };
+    let mut patch_fade = fade(1);
+    if let CueKind::Fade {
+        target_type,
+        target_patch,
+        patch_levels,
+        ..
+    } = &mut patch_fade
+    {
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id(1));
+        patch_levels.master_db = Some(-6.0);
+    }
+    let mut rig = stage_and_phones(vec![cue(1, network), cue(2, message), cue(3, patch_fade)]);
+    for n in [1, 2] {
+        rig.ws.midi_patches.push(MidiPatch {
+            id: midi(n),
+            name: "Desk".into(),
+            device: Some("Port".into()),
+        });
+    }
+    let mut elsewhere = rig.ws.network_patches[0].clone();
+    elsewhere.id = net_id(2);
+    rig.ws.network_patches.push(elsewhere);
+    let mut sent = |now, network, midi_to, patch_cues| {
+        rig.ws.settings.audition = AuditionOutputs {
+            network,
+            midi: midi_to,
+            patch_cues,
+            ..phones()
+        };
+        let mut all = Vec::new();
+        for n in 1..=3 {
+            all.extend(rig.audition(now, n));
+            let cue = id(n);
+            if n < 3 {
+                all.extend(rig.at(now, Input::AuditionPreview { cue }));
+            }
+        }
+        rig.at(now + 1, Input::StopAll);
+        let osc: Vec<_> = (all.iter())
+            .filter_map(|a| match a {
+                Action::SendOsc { destination, .. } => Some(*destination),
+                _ => None,
+            })
+            .collect();
+        let notes: Vec<_> = (all.iter())
+            .filter_map(|a| match a {
+                Action::SendMidi { patch, .. } => Some(*patch),
+                _ => None,
+            })
+            .collect();
+        let ramps = (all.iter())
+            .filter(|a| matches!(a, Action::PatchRamp { .. }))
+            .count();
+        (osc, notes, ramps)
+    };
+    assert_eq!(
+        sent(
+            0,
+            AuditionOutput::None,
+            AuditionOutput::None,
+            AuditionPatchCues::None
+        ),
+        (vec![], vec![], 0)
+    );
+    assert_eq!(
+        sent(
+            10,
+            AuditionOutput::Patch(net_id(2)),
+            AuditionOutput::Patch(midi(2)),
+            AuditionPatchCues::None
+        ),
+        (vec![net_id(2); 2], vec![midi(2); 2], 0)
+    );
+    assert_eq!(
+        sent(
+            20,
+            AuditionOutput::Unchanged,
+            AuditionOutput::Unchanged,
+            AuditionPatchCues::Unchanged
+        ),
+        (vec![net_id(1); 2], vec![midi(1); 2], 1)
+    );
+    // A MIDI cue with no patch of its own says so instead of passing for sent.
+    if let CueKind::Midi { patch, .. } = &mut rig.find_mut(2).kind {
+        *patch = None;
+    }
+    rig.ws.settings.audition.midi = AuditionOutput::Patch(midi(2));
+    let unset = EngineWarning::AuditionOutputUnusable {
+        cue: id(2),
+        problem: CueProblem::MidiPatchUnset,
+    };
+    assert_eq!(warnings(&rig.audition(30, 2)), vec![unset]);
+}
+
+#[test]
+fn panic_stop_all_and_pause_all_take_the_auditions_with_the_show() {
+    let playing = || {
+        let mut rig = stage_and_phones(vec![sound(1), sound(2), sound(3)]);
+        rig.start(0, 1);
+        rig.audition(0, 2);
+        rig.at(0, Input::AuditionPreview { cue: id(3) });
+        rig
+    };
+    let mut rig = playing();
+    let first = rig.at(100, Input::Panic);
+    let fades = Some(StopFade {
+        frames: 1000,
+        curve: PANIC_CURVE,
+    });
+    assert_eq!(voice_stops(&first), vec![(id(1), 100, fades)]);
+    let tried = audition_voices(&first);
+    assert_eq!(voice_stops(&tried), vec![(id(2), 100, fades)]);
+    assert_eq!(stops(&tried)[0].3, fades);
+    let second = rig.at(200, Input::Panic);
+    assert_eq!(voice_stops(&second), vec![(id(1), 200, None)]);
+    let tried = audition_voices(&second);
+    assert_eq!(voice_stops(&tried), vec![(id(2), 200, None)]);
+    assert_eq!(stops(&tried)[0].3, None);
+    assert_eq!(rig.engine.next_deadline(), None);
+    // The first press came before anything auditioned: the next is the second all the same.
+    let mut rig = stage_and_phones(vec![sound(1), sound(2)]);
+    rig.start(0, 1);
+    rig.at(100, Input::Panic);
+    rig.audition(200, 2);
+    let second = rig.at(300, Input::Panic);
+    assert_eq!(
+        voice_stops(&audition_voices(&second)),
+        vec![(id(2), 300, None)]
+    );
+    let mut rig = playing();
+    let paused = audition_voices(&rig.at(100, Input::PauseAll));
+    assert_eq!(paused.len(), 2);
+    assert!(
+        paused
+            .iter()
+            .all(|a| matches!(a, Action::PauseVoice { .. }))
+    );
+    let resumed = audition_voices(&rig.at(200, Input::ResumeAll));
+    assert_eq!(resumed.len(), 2);
+    let stopped = rig.at(300, Input::StopAll);
+    assert_eq!(audition_voices(&stopped).len(), 2);
+    assert!(rig.auditioning().is_empty() && !rig.engine.has_active_cues());
+}
+
+/// Its cues end, with what they would have started; the show and other auditions go on, and the
+/// cue can be auditioned again.
+#[test]
+fn an_audition_ends_with_its_device_and_nothing_else_does() {
+    let mut rig = stage_and_phones(vec![sound(1), timed(sound(2), 0.0, 1.0, AC), sound(3)]);
+    rig.start(0, 1);
+    rig.audition(0, 2);
+    let (cue, run, reason) = (id(2), rig.audition_run(2), BrokenReason::DeviceLost);
+    let lost = rig.at(500, Input::ActionFailed { cue, run, reason });
+    house_untouched(&lost);
+    assert_eq!(
+        warnings(&lost),
+        vec![EngineWarning::AuditionFailed { cue, reason }]
+    );
+    assert_eq!(changes(&lost, 2), vec![(CueState::Idle, 500)]);
+    assert!(rig.tick(3000).is_empty(), "nothing follows");
+    assert_eq!(rig.state(1), CueState::Running);
+    let again = rig.audition(3100, 2);
+    assert_eq!(voice_starts(&audition_voices(&again)).len(), 1);
+}
+
+#[test]
+fn a_cycle_of_auditions_costs_the_shows_go_nothing() {
+    let start = |n, target| {
+        let target = Some(id(target));
+        cue(n, CueKind::Start { target })
+    };
+    let mut rig = stage_and_phones(vec![sound(1), start(2, 3), start(3, 2)]);
+    let round = rig.audition(0, 2);
+    house_untouched(&round);
+    for _ in 0..200 {
+        rig.audition(0, 2);
+    }
+    assert_eq!(voice_starts(&rig.go(0)), vec![(id(1), 0)]);
+}
+
+/// The operator's own hand on a cue reaches its audition, and a deleted cue takes it along.
+#[test]
+fn operations_and_edits_reach_an_auditioning_cue() {
+    let mut rig = stage_and_phones(vec![sound(1), sound(2)]);
+    rig.audition(0, 1);
+    let seek = rig.at(
+        100,
+        Input::Seek {
+            cue: id(1),
+            position: 2.0,
+        },
+    );
+    house_untouched(&seek);
+    let (on, moved) = auditioned(&seek)[0].clone();
+    assert!(on == phones() && matches!(moved, Action::SeekVoice { .. }));
+    house_untouched(&rig.pause(200, 1));
+    let resumed = rig.audition(300, 1);
+    house_untouched(&resumed);
+    assert!(matches!(
+        audition_voices(&resumed)[..],
+        [Action::ResumeVoice { .. }]
+    ));
+    house_untouched(&rig.stop(400, 1));
+    assert!(rig.auditioning().is_empty());
+    rig.audition(500, 1);
+    rig.ws.cue_lists[0].cues.remove(0);
+    let gone = rig.tick(600);
+    house_untouched(&gone);
+    assert_eq!(voice_stops(&audition_voices(&gone)).len(), 1);
+    assert_eq!(marks(&gone), vec![(id(1), false)]);
+}
+
+/// The Fade ran in the show, then as an audition: Revert undoes the last run only, in the
+/// headphones.
+#[test]
+fn revert_undoes_an_auditioned_fade_where_it_ran() {
+    let mut half = cue(3, fade(10));
+    if let CueKind::Fade {
+        levels,
+        stop_target_when_done,
+        ..
+    } = &mut half.kind
+    {
+        levels.master_db = Some(-6.0);
+        *stop_target_when_done = false;
+    }
+    let mut rig = stage_and_phones(vec![cue(10, group(vec![sound(1), sound(2)])), half]);
+    rig.start(0, 1);
+    rig.audition(0, 2);
+    rig.start(100, 3);
+    rig.tick(6000);
+    let revert = |now| (now, Input::RevertFade { cue: id(3) });
+    rig.audition(6100, 3);
+    rig.tick(12000);
+    let (now, input) = revert(12100);
+    let undone = rig.at(now, input);
+    house_untouched(&undone);
+    assert!(matches!(
+        audition_voices(&undone)[..],
+        [Action::Ramp { gain: 1.0, .. }]
+    ));
+    // Run in the show since, it is the show's to undo.
+    rig.audition(12200, 3);
+    rig.tick(18000);
+    rig.start(18100, 3);
+    rig.tick(24000);
+    let (now, input) = revert(24100);
+    let undone = rig.at(now, input);
+    assert!(undone.iter().any(|a| matches!(a, Action::Ramp { .. })));
+    assert!(auditioned(&undone).is_empty(), "{undone:?}");
+}
+
+/// `Input::DeviceLost`, once no device plays any more, ends what waits in an audition too.
+#[test]
+fn nothing_of_an_audition_fires_after_the_last_device_is_lost() {
+    let mut rig = stage_and_phones(vec![timed(wait(1, 1.0), 0.0, 0.0, AC), sound(2)]);
+    rig.audition(0, 1);
+    rig.at(500, Input::DeviceLost);
+    assert!(rig.auditioning().is_empty());
+    assert!(rig.tick(2000).is_empty());
+}
+
+/// Arm, Disarm and GoTo act on the list, for the show too (assumed).
+#[test]
+fn an_auditioned_disarm_and_goto_act_as_usual() {
+    let target = Some(id(3));
+    let mut rig = stage_and_phones(vec![
+        cue(1, CueKind::Disarm { target }),
+        cue(2, CueKind::GoTo { target }),
+        sound(3),
+    ]);
+    let disarm = rig.audition(0, 1);
+    assert!(disarm.contains(&Action::SetArmed {
+        cue: id(3),
+        armed: false
+    }));
+    let goto = rig.audition(10, 2);
+    assert!(goto.contains(&Action::PlayheadChanged {
+        list: list(),
+        cue: target
+    }));
+    assert_eq!(rig.playhead(), target);
 }

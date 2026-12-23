@@ -6,6 +6,7 @@
 use crate::cue::Cue;
 use crate::model::{CueId, CueListId, Workspace};
 
+use super::audition::Route;
 use super::playhead::{self, Playhead};
 use super::types::{Action, EngineWarning, GoIgnoredReason};
 use super::{Ctx, CueEngine};
@@ -13,7 +14,7 @@ use super::{Ctx, CueEngine};
 impl CueEngine {
     // ----- GO and playheads -----
 
-    pub(super) fn go(&mut self, list: CueListId, cx: &mut Ctx) {
+    pub(super) fn go(&mut self, list: CueListId, route: Route, cx: &mut Ctx) {
         let ignored = |reason, cx: &mut Ctx| cx.out.push(Action::GoIgnored { list, reason });
         if !cx.ws.cue_lists.iter().any(|l| l.id == list) {
             return ignored(GoIgnoredReason::UnknownList, cx);
@@ -21,7 +22,7 @@ impl CueEngine {
         if self.double_go(cx) {
             return ignored(GoIgnoredReason::DoubleGo, cx);
         }
-        if let Err(reason) = self.go_on(list, cx.now, cx) {
+        if let Err(reason) = self.go_on(list, cx.now, route, cx) {
             return ignored(reason, cx);
         }
         self.last_go = Some(cx.now);
@@ -59,7 +60,7 @@ impl CueEngine {
     }
 
     /// GO from `cue`: only if the playhead can rest there.
-    pub(super) fn go_from(&mut self, list: CueListId, cue: CueId, cx: &mut Ctx) {
+    pub(super) fn go_from(&mut self, list: CueListId, cue: CueId, route: Route, cx: &mut Ctx) {
         let Some(cues) = cx
             .ws
             .cue_lists
@@ -80,7 +81,7 @@ impl CueEngine {
             });
         }
         self.move_playhead(list, Some(cue), cx);
-        self.go(list, cx);
+        self.go(list, route, cx);
     }
 
     pub(super) fn navigate(
@@ -232,6 +233,9 @@ impl CueEngine {
         for group in &playhead.around {
             if !before.contains(group) && Some(*group) != gone {
                 self.continued.remove(group);
+                if let Some(auditions) = &mut self.auditions {
+                    auditions.continued.remove(group);
+                }
             }
         }
     }

@@ -6,6 +6,7 @@
 use crate::cue::{Cue, CueKind, FadeSpec, SecondTrigger};
 use crate::model::{CueId, CueListId};
 
+use super::audition::Route;
 use super::run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, StopFade};
@@ -50,10 +51,15 @@ impl CueEngine {
 
     /// Starts `cue` at sample `at`. On a cue that is already active its second-trigger option
     /// applies (`second.rs`); with `nothing` the trigger is ignored, or a paused cue resumes.
-    pub(super) fn start(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+    /// `route` says whether it plays in the show or as an audition, and is asked of every caller:
+    /// what a cue starts goes the way the cue itself does.
+    pub(super) fn start(&mut self, cue: CueId, at: SampleTime, route: Route, cx: &mut Ctx) {
         let Some(model) = cx.ws.find_cue(cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        if !self.takes(cue, route, cx) {
+            return;
+        }
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
@@ -79,7 +85,7 @@ impl CueEngine {
         if panicked {
             self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         let (run, split, voice, seek) = match self.slots.get(&cue) {
             Some(Slot::Broken(_) | Slot::Lost(_)) => {
                 return cx.warn(EngineWarning::CueBroken { cue });
@@ -136,8 +142,9 @@ impl CueEngine {
         new.started_in = super::group::ancestors(cx.ws, cue).first().copied();
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
         // so its auto-continue fires on schedule (user decision).
-        if self.refuses(cue, cx) {
-            cx.warn(EngineWarning::CueBroken { cue });
+        let route = self.take_route(cue, voice, route);
+        if self.refuses(cue, route, cx) {
+            self.warn_refused(cue, route, cx);
             new.static_broken = true;
         }
         self.slots.insert(cue, Slot::Active(new));
@@ -201,7 +208,7 @@ impl CueEngine {
         }
         // The cue alone (and a group's first children): auto-load is a head start for the coming GO,
         // not a load of the sequence (Q576).
-        self.load_tree(next.id, 0.0, false, cx);
+        self.load_tree(next.id, 0.0, false, Route::Show, cx);
     }
 
     /// Forgets that `cue` was started: its row shows its first colour again.
@@ -213,7 +220,7 @@ impl CueEngine {
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
     pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         let now = cx.now;
         let fade_out = match how {
             StopHow::Fade(f) => Some(f),
@@ -304,7 +311,7 @@ impl CueEngine {
     }
 
     pub(super) fn pause_one(&mut self, cue: CueId, cx: &mut Ctx) {
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
@@ -337,7 +344,7 @@ impl CueEngine {
     /// left paused by a lost device has nothing to resume: its mark clears and it is idle
     /// (QLab 5; it shows broken while its device is away).
     pub(super) fn resume_one(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         let now = cx.now;
         if matches!(self.slots.get(&cue), Some(Slot::Lost(_))) {
             self.slots.remove(&cue);
@@ -414,10 +421,13 @@ impl CueEngine {
         self.report(cue, before, at, cx);
     }
 
-    pub(super) fn load(&mut self, cue: CueId, time: f64, cx: &mut Ctx) {
+    pub(super) fn load(&mut self, cue: CueId, time: f64, route: Route, cx: &mut Ctx) {
         let Some(model) = cx.ws.find_cue(cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        if !self.takes(cue, route, cx) {
+            return;
+        }
         // A skipped cue is not there to load.
         if self.is_skipped(model) {
             return;
@@ -425,8 +435,10 @@ impl CueEngine {
         if !self.clear_lost_to_start(cue, cx.now, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
-        if matches!(self.slots.get(&cue), Some(Slot::Loaded(_)) | None) && self.refuses(cue, cx) {
-            return cx.warn(EngineWarning::CueBroken { cue });
+        if matches!(self.slots.get(&cue), Some(Slot::Loaded(_)) | None)
+            && self.refuses(cue, route, cx)
+        {
+            return self.warn_refused(cue, route, cx);
         }
         match self.slots.get(&cue) {
             Some(Slot::Broken(_) | Slot::Lost(_)) => {
@@ -438,10 +450,11 @@ impl CueEngine {
             Some(Slot::Active(_)) => return cx.warn(EngineWarning::LoadIgnored { cue }),
             Some(Slot::Loaded(_)) | None => {}
         }
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         if let Some(old) = self.slots.remove(&cue) {
             release(cue, &old, false, cx);
         }
+        self.take_route(cue, Voice::None, route);
         let run = self.new_run();
         let offset = cx.secs(time, &self.config);
         let voice = self.is_armed(model) && model.kind.has_media();
@@ -485,14 +498,14 @@ impl CueEngine {
         if !self.lost_may_clear(cue) {
             return false;
         }
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         self.slots.remove(&cue);
         self.report(cue, before, at, cx);
         true
     }
 
     pub(super) fn reset_one(&mut self, cue: CueId, cx: &mut Ctx) {
-        let before = self.state(cue);
+        let before = self.own_state(cue);
         self.continued.remove(&cue);
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
             release(cue, &slot, false, cx);

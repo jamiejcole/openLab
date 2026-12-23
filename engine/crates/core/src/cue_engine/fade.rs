@@ -88,6 +88,10 @@ impl CueEngine {
             .find_cue(cue)
             .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
         {
+            // Told to leave the patches alone, an audition runs out its time and moves none.
+            if !self.route_of(cue).moves_patches() {
+                return;
+            }
             let level_curve =
                 RampCurve::of_fade(curve, curve.audio_domain, ws.settings.limits().min_db);
             let patch = self.patch_fade_begin(cue, (seq, at, end, offset), cx);
@@ -115,6 +119,7 @@ impl CueEngine {
         let Some(target_model) = ws.find_cue(target) else {
             return cx.warn(EngineWarning::TargetMissing { cue, target });
         };
+        let left_alone = self.warn_in_show(cue, target_model, cx);
         let relative = matches!(target_model.kind, CueKind::Group { .. })
             || *mode == crate::cue::FadeMode::Relative;
         let limits = ws.settings.limits();
@@ -167,7 +172,7 @@ impl CueEngine {
                 (!relative).then_some(limits),
                 c.id == target,
             );
-            let before = self.state(c.id);
+            let before = self.own_state(c.id);
             let Some(Slot::Active(run)) = self.slots.get_mut(&c.id) else {
                 continue;
             };
@@ -396,7 +401,7 @@ impl CueEngine {
             }
             self.report(c.id, before, at, cx);
         }
-        if fade.targets.is_empty() {
+        if fade.targets.is_empty() && !left_alone {
             cx.warn(EngineWarning::TargetNotRunning { cue, target });
         }
         self.note_revert(cue, seq, &fade.ramps);
@@ -630,7 +635,7 @@ impl CueEngine {
             }
         }
         for id in moving {
-            let before = self.state(id);
+            let before = self.own_state(id);
             if let Some(Slot::Active(target)) = self.slots.get_mut(&id) {
                 target.faders.insert(cue);
             }
@@ -641,7 +646,7 @@ impl CueEngine {
     /// The fade no longer moves its targets' levels: they stop reporting `fading` for it.
     fn unfade(&mut self, cue: CueId, fade: &FadeRun, at: SampleTime, cx: &mut Ctx) {
         for &(id, seq) in &fade.targets {
-            let before = self.state(id);
+            let before = self.own_state(id);
             if let Some(Slot::Active(run)) = self.slots.get_mut(&id)
                 && run.seq == seq
             {
