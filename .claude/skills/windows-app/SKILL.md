@@ -216,7 +216,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
   Arrows move in it, Return or Space chooses, which closes it: a menu item calls `ui.close()`.
   A pop-up with fields or a picture is made with `controls::popover`, which is no menu: Esc and GO go past it, and only the list's own keys wait while it is open.
 - While a question or sheet is up what is drawn under it takes no key, and has its keys again after (`controls::keys_elsewhere`, which a graph, board or canvas asks before it reads one).
-- Cut, Copy and Paste are the cues' (`Place::clipboard`), also while a graph or the level board has the list's arrows and Delete.
+- Cut, Copy and Paste are the cues' (`Place::clipboard`), also while a graph or the level board has the list's arrows and Delete, and in the inspector's own window and an effect's.
 - The list's arrows are AppKit's outline's (measured): Left closes the selected open groups, or from any other single row goes to the group around it; Right opens the selected groups; with Alt the groups inside too. A cue hidden by it leaves the selection.
 - The cell keys with several cues selected: Pre-Wait, Duration and Post-Wait put the caret in the inspector's one field, where it takes typing (`Window::edit_in_inspector`); Number, Name and Target open nothing. With one Audio or Video cue selected the Target key opens the file chooser. In a list window they and the notes key do nothing then: the inspector shows the workspace window's cue.
 - In a cue's notes (the GO area's and the inspector's, `inspector::notes_keys`) Return and Tab end the typing and Shift-Return is a new line; Esc drops what was typed in the inspector's and keeps it in the GO area's.

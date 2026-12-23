@@ -1627,6 +1627,53 @@ mod window_tests {
         assert!(win.tool_has_keys);
     }
 
+    /// Copy, Cut and Paste in the inspector's window are the cues', as on the Mac; in a field typed
+    /// in they are its text's, and under a question no one's.
+    #[test]
+    fn copy_cut_and_paste_in_the_inspectors_window_are_the_cues_unless_text_is_typed() {
+        use crate::ui::actions::Action;
+        use crate::ui::keys::Press;
+        let doc = doc_of("memo");
+        let keys = || vec![Event::Copy, Event::Cut, Event::Paste("cues".to_owned())];
+        let pressed = |typing: bool, asking: bool| {
+            let set = |w: &mut Window| {
+                popped(&doc, "memo", Tab::Basics)(w);
+                w.asking = asking;
+            };
+            let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+            let name = field_id(cue.0.as_u128(), strings::field(crate::cues::Field::Name));
+            let mut at = 0;
+            let (out, _) = drawn_on(
+                &doc,
+                vec![Vec::new(), Vec::new(), keys()],
+                set,
+                |ui, view| {
+                    at += 1;
+                    if at == 2 && typing {
+                        ui.memory_mut(|m| m.request_focus(name));
+                    }
+                    shown(ui, view);
+                },
+            );
+            out.into_iter()
+                .filter_map(|d| match d {
+                    Do::Press(press) => Some(press),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pressed(false, false),
+            [
+                Press::Act(Action::Copy),
+                Press::Act(Action::Cut),
+                Press::Paste("cues".to_owned())
+            ]
+        );
+        assert_eq!(pressed(true, false), []);
+        assert_eq!(pressed(false, true), []);
+    }
+
     /// Typing in the inspector's window holds the choice of cues it edits while the playhead moves
     /// on (an OSC GO), as on the Mac; once it ends the choice follows. A field taken away would
     /// make the next Space GO.

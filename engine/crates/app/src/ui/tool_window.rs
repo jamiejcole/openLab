@@ -497,7 +497,13 @@ impl Front {
                 false,
             ),
             Self::List { typing, .. } => (place(typing, true, false, false), false),
-            Self::Inspector { typing } => (place(typing, false, false, doing.recording), false),
+            Self::Inspector { typing } => (
+                keys::Place {
+                    clipboard: !doing.question,
+                    ..place(typing, false, false, doing.recording)
+                },
+                false,
+            ),
             Self::Settings { .. } if doing.capture => (
                 keys::Place {
                     question: false,
