@@ -93,6 +93,18 @@ type AppThen = Box<dyn FnOnce(&mut App, Answer)>;
 /// What is done with a path chosen in a dialog.
 type PathThen = Box<dyn FnOnce(&mut App, PathBuf)>;
 
+/// What the system's first window shows. It lives as long as the app and draws all the others, so
+/// it cannot close with its show: it hides then, and each other show keeps the window it has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// The launcher, while no workspace is open.
+    Launcher,
+    /// The workspace that opened over the launcher; `None`: one still to open.
+    Show(Option<DocKey>),
+    /// Nothing: its show went while others were open.
+    Hidden,
+}
+
 /// What a file dialog is for.
 enum Purpose {
     Open,
@@ -170,8 +182,8 @@ pub struct App {
     launcher_listed: Vec<(String, bool)>,
     /// The recent workspace whose disk did not answer when it was opened from the launcher.
     pub(super) launcher_notice: Option<String>,
-    /// What the first window last was made for: the launcher (true) or a workspace.
-    root_launcher: bool,
+    /// What the system's first window shows.
+    first: First,
     /// The Preferences window, one for the app.
     pub preferences: preferences::Shared,
     /// The Timecode Status window and its monitor, one for the app.
@@ -249,7 +261,11 @@ impl App {
             launcher_checked: None,
             launcher_listed: Vec::new(),
             launcher_notice: None,
-            root_launcher: launcher_first,
+            first: if launcher_first {
+                First::Launcher
+            } else {
+                First::Show(None)
+            },
             preferences: preferences::Shared::default(),
             timecode_status: timecode_status::Shared::default(),
             fronts: tool_window::Fronts::default(),
@@ -369,7 +385,7 @@ impl App {
             .unwrap_or_default();
         if !handed.is_empty() {
             self.to_open.extend(handed);
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+            ctx.send_viewport_cmd_to(self.viewport(0), ViewportCommand::Focus);
         }
         if self.client.is_connected() && !self.client.is_reattaching() {
             if !self.launched {
@@ -420,6 +436,7 @@ impl App {
             let doc = doc.and_then(|key| client.doc(key));
             !(question.takes_keys() && doc.is_some_and(Doc::show_mode))
         });
+        self.place_first_window(ctx);
         if showing && let Some(ended) = self.remote_ended.take() {
             self.tell_shows(&ended);
         }
@@ -515,7 +532,9 @@ impl App {
     /// The system's window that shows the workspace at this place.
     fn viewport(&self, at: usize) -> ViewportId {
         match self.windows.get(at) {
-            Some(window) if at > 0 => ViewportId::from_hash_of(("workspace", window.key.0)),
+            Some(window) if self.first != First::Show(Some(window.key)) => {
+                ViewportId::from_hash_of(("workspace", window.key.0))
+            }
             _ => ViewportId::ROOT,
         }
     }
@@ -690,6 +709,52 @@ impl App {
                 .map_or((window::DEFAULT_SIZE, None), |(size, corner)| {
                     (size, Some(corner))
                 }),
+        }
+    }
+
+    /// Decides what the first window shows, now that workspaces came and went. Another show never
+    /// moves into it: that show's own window, its place, size and keys, would go.
+    fn place_first_window(&mut self, ctx: &Context) {
+        let before = self.first;
+        self.first = match (before, self.windows.first().map(|w| w.key)) {
+            (_, None) => First::Launcher,
+            (First::Launcher | First::Show(None), key) => First::Show(key),
+            (First::Show(Some(own)), _) if !self.windows.iter().any(|w| w.key == own) => {
+                First::Hidden
+            }
+            _ => before,
+        };
+        if self.first == before {
+            return;
+        }
+        let root = ViewportId::ROOT;
+        let hidden = self.first == First::Hidden;
+        ctx.data_mut(|d| d.insert_temp(first_hidden(), hidden));
+        if hidden {
+            ctx.send_viewport_cmd_to(root, ViewportCommand::Visible(false));
+            return;
+        }
+        let launcher = self.first == First::Launcher;
+        if launcher != (before == First::Launcher) {
+            self.remake_first_window(ctx, launcher);
+        }
+        if before == First::Hidden {
+            ctx.send_viewport_cmd_to(root, ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(root, ViewportCommand::Minimized(false));
+        }
+    }
+
+    /// The system's news of the other windows comes only as the first one's drawing draws them.
+    /// eframe skips that drawing while every window it knows of is minimised, and one opened or
+    /// restored then would stay blank and take no keys: the drawing is asked for all the same.
+    fn draw_while_minimised(&self, ctx: &Context) {
+        let asleep = ctx.input_for(ViewportId::ROOT, |i| {
+            let all = &i.raw.viewports;
+            (all.len() > 1 || self.windows.len() > 1)
+                && all.values().all(|v| v.minimized == Some(true))
+        });
+        if asleep {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
     }
 
@@ -995,6 +1060,32 @@ impl App {
     }
 }
 
+/// Whether the first window is hidden, for the threads that wake the app.
+fn first_hidden() -> egui::Id {
+    egui::Id::unique("the first window is hidden")
+}
+
+/// Asks for a frame, from any thread. eframe holds the first window's frames back to ten a second
+/// while it is hidden or minimised, and it draws all the others: one of those that shows is then
+/// asked for its own, which comes at once. The first is asked as well, as that one may be going.
+pub fn wake(ctx: &Context) {
+    let hidden = ctx.data(|d| d.get_temp(first_hidden()).unwrap_or(false));
+    let other = ctx.input_for(ViewportId::ROOT, |i| {
+        let all = &i.raw.viewports;
+        let shown = |v: &egui::ViewportInfo| v.minimized != Some(true);
+        if !hidden && all.get(&ViewportId::ROOT).is_none_or(shown) {
+            return None;
+        }
+        (all.iter())
+            .find(|(id, v)| **id != ViewportId::ROOT && shown(v))
+            .map(|(id, _)| *id)
+    });
+    ctx.request_repaint_of(ViewportId::ROOT);
+    if let Some(other) = other {
+        ctx.request_repaint_of(other);
+    }
+}
+
 /// Files the system dropped on the window: they come one by one, and are given once no more do.
 fn take_dropped(ctx: &Context, dropped: &mut Vec<PathBuf>, look: Look) -> Option<Vec<PathBuf>> {
     let new: Vec<PathBuf> = ctx.input(|i| {
@@ -1026,6 +1117,14 @@ impl eframe::App for App {
         self.note_modifiers(ctx);
         self.fit_first_window(ctx);
         self.take_in(ctx);
+        self.draw_while_minimised(ctx);
+        // Hidden, it is closed only by the system or another program, as every window at once.
+        let closing = ctx.input_for(ViewportId::ROOT, |i| i.viewport().close_requested());
+        if closing && self.first == First::Hidden && !self.ended {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
+            let key = self.windows.first().map(|w| w.key);
+            self.act(ctx, key, Action::Quit);
+        }
         if self.ended {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
@@ -1038,10 +1137,6 @@ impl eframe::App for App {
             self.launcher_checked = None;
             // A workspace window in front takes away what the launcher said.
             self.launcher_notice = None;
-        }
-        if launcher != self.root_launcher {
-            self.root_launcher = launcher;
-            self.remake_first_window(ui.ctx(), launcher);
         }
         if launcher {
             self.launcher_open = false;
@@ -1056,10 +1151,13 @@ impl eframe::App for App {
             window_icon::keep();
             return;
         }
-        self.workspace(ui, 0);
-        for at in 1..self.windows.len() {
+        for at in 0..self.windows.len() {
             if at >= self.windows.len() {
                 break;
+            }
+            if self.viewport(at) == ViewportId::ROOT {
+                self.workspace(ui, at);
+                continue;
             }
             // A window of its own size keeps it; a new one fits on the first one's monitor.
             let monitor = ui

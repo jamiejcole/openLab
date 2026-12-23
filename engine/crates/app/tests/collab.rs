@@ -12,8 +12,13 @@
 
 mod common;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use common::{Look, Screen, cue_id, launch_as, wav};
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Role};
+use eframe::egui::{
+    self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Role, ViewportId, ViewportInfo,
+};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::client::{Doc, DocKey, Failure};
 use openlab_app::cues::Field;
@@ -729,6 +734,111 @@ fn closing_the_show_on_the_host_closes_the_remote_window_and_says_so() {
     let (_, why) = words::ended("Demo", "Booth", RemoteEnd::ShowClosed);
     assert!(pair.laptop.shows(&why));
     assert!(pair.laptop.h.state().question().is_none());
+}
+
+/// The system's windows of Laptop's other shows, drawn as eframe draws them: each in a pass of its
+/// own inside the first window's, with keys of its own.
+#[derive(Default)]
+struct OwnWindows {
+    /// Drawn since it was last looked at.
+    drawn: Vec<ViewportId>,
+    keys: Vec<Event>,
+}
+
+fn own_windows(s: &Screen) -> Rc<RefCell<OwnWindows>> {
+    let all = Rc::new(RefCell::new(OwnWindows::default()));
+    let seen = Rc::clone(&all);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+        let id = window.ids.this;
+        let mut input = RawInput {
+            viewport_id: id,
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events: std::mem::take(&mut seen.borrow_mut().keys),
+            ..RawInput::default()
+        };
+        let front = ViewportInfo {
+            focused: Some(true),
+            minimized: Some(false),
+            ..ViewportInfo::default()
+        };
+        input.viewports = std::iter::once((id, front)).collect();
+        let mut out = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        out.textures_delta.clear();
+        seen.borrow_mut().drawn.push(id);
+    });
+    s.h.ctx.set_embed_viewports(false);
+    all
+}
+
+#[test]
+fn a_show_of_ones_own_keeps_its_window_and_keys_when_the_remote_one_before_it_closes_minimised() {
+    use eframe::egui::ViewportCommand as V;
+    let mut pair = Pair::joined(false, false);
+    // Laptop's own show opens after the remote one, whose window is the app's first.
+    pair.laptop.key(CTRL, Key::N);
+    pair.until("Laptop's own", |_, l| l.h.state().windows().len() == 2);
+    let (key, list) = {
+        let window = &pair.laptop.h.state().windows()[1];
+        (window.key, window.list)
+    };
+    let add = Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index: 0,
+        },
+        cue: common::cue(9, openlab_core::CueKind::Wait { duration: 30.0 }),
+        auto_number: true,
+    };
+    let client = &mut pair.laptop.h.state_mut().client;
+    client.edit(key, add, None);
+    client.tell(
+        key,
+        openlab_core::protocol::Request::SetShowMode { on: true },
+    );
+    pair.laptop.settle();
+
+    let windows = own_windows(&pair.laptop);
+    let root = pair.laptop.h.input_mut().viewports.entry(ViewportId::ROOT);
+    let root = root.or_default();
+    (root.minimized, root.focused) = (Some(true), Some(false));
+    pair.laptop.frame();
+    let own = windows.borrow().drawn[0];
+    pair.laptop.commands.clear();
+
+    pair.booth.key_unanswered(CTRL, Key::W);
+    pair.until("the remote one is gone", |_, l| {
+        l.h.state().windows().len() == 1
+    });
+    assert_eq!(pair.laptop.window().key, key);
+    windows.borrow_mut().drawn.clear();
+    pair.laptop.frame();
+    assert_eq!(windows.borrow().drawn, [own], "the window it had");
+    let asked = &pair.laptop.commands;
+    assert!(asked.contains(&V::Visible(false)), "no show, no window");
+    assert!(!asked.iter().any(|c| matches!(c, V::InnerSize(_))));
+
+    // GO works there.
+    for pressed in [true, false] {
+        windows.borrow_mut().keys.push(Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: NONE,
+        });
+    }
+    pair.until("GO", |_, l| l.state_of(9) == WireCueState::Running);
+
+    // With no show left the first window is there again, the launcher.
+    let closed = pair.laptop.h.state_mut().client.close(key, true);
+    pair.until("the launcher", |_, l| l.h.state().windows().is_empty());
+    assert!(closed.take().is_some_and(|a| a.is_ok()));
+    assert!(pair.laptop.commands.contains(&V::Visible(true)));
+    assert!(pair.laptop.commands.contains(&V::Minimized(false)));
 }
 
 #[test]
