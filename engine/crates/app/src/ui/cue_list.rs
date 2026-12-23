@@ -697,6 +697,49 @@ pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     })
 }
 
+/// [`state_mark`] of a cue of the store: one whose own run is an audition has a mark of its own in the
+/// running mark's place, and a paused one's bars are blue, so neither reads as playing in the house.
+pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32)> {
+    let state = store.state(cue).state;
+    match (state_mark(state, look)?, store.runs_as_audition(cue)) {
+        ((Icon::Running, _), true) => Some((AUDITION, look.blue)),
+        ((Icon::Paused, _), true) => Some((Icon::Paused, look.blue)),
+        (mark, _) => Some(mark),
+    }
+}
+
+/// The audition mark: headphones round a play mark.
+const AUDITION: Icon = Icon::Drawing("audition");
+
+/// Whether the audition mark stands beside the state's: for a preview, whose cue may be playing in the
+/// show, and for an audition paused or on its way out.
+fn audition_beside(store: &Store, cue: CueId) -> bool {
+    store.auditioning.contains(&cue)
+        && (store.previewing.contains(&cue)
+            || !matches!(
+                store.state(cue).state,
+                WireCueState::PreWaiting
+                    | WireCueState::Running
+                    | WireCueState::PostWaiting
+                    | WireCueState::Fading
+            ))
+}
+
+/// What a cue's row or tile is read out as.
+pub(super) fn row_said(
+    store: &Store,
+    cue: &Cue,
+    title: &str,
+    playhead: bool,
+    held: bool,
+) -> String {
+    let mut said = strings::row(title, store.state(cue.id).state, playhead, held);
+    if store.auditioning.contains(&cue.id) {
+        said.push_str(strings::ROW_AUDITIONING);
+    }
+    said
+}
+
 /// Why a cue is marked, in words.
 pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     let run = store.state(cue);
@@ -900,7 +943,7 @@ fn draw_row(
 
     let title = cues::title(store, cue);
     let held_back = held_back(store, cue);
-    let said = strings::row(&title, run.state, playhead, held_back);
+    let said = row_said(store, cue, &title, playhead, held_back);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
     // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
@@ -994,7 +1037,7 @@ fn draw_row(
         icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
-    } else if let Some((icon, colour)) = state_mark(run.state, &look) {
+    } else if let Some((icon, colour)) = cue_mark(store, cue.id, &look) {
         icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
     } else if store.has_broken_child(cue.id) {
         icons::draw(
@@ -1006,11 +1049,12 @@ fn draw_row(
     }
     icons::draw(&painter, slot(28.0, 16.0), kind_icon(cue), ink.dim);
     let flag = flag_mark(cue, row);
-    if store.previewing.contains(&cue.id) {
+    let beside = audition_beside(store, cue.id);
+    if beside || store.previewing.contains(&cue.id) {
         icons::draw(
             &painter,
             slot(46.0, 16.0),
-            Icon::Preview,
+            if beside { AUDITION } else { Icon::Preview },
             ink.mark(look.blue),
         );
     } else if held_back {
@@ -1146,6 +1190,7 @@ fn draw_row(
         && let Some(detail) = state_detail(store, cue.id)
             .map(|why| strings::state_reason(shown_state(store, cue.id), &why))
             .or(held_back.then(|| strings::HELD_BACK.to_owned()))
+            .or((store.auditioning.contains(&cue.id)).then(|| strings::AUDITIONING.to_owned()))
     {
         // As the Mac's: which cue, then its state and why.
         let named = super::warnings::labeler(store)(strings::problems::Item::Cue(cue.id));

@@ -68,6 +68,8 @@ pub enum Press {
     Act(Action),
     /// GO, by its key: held back until the key was let go, where the workspace asks for that.
     GoKey,
+    /// Audition GO, by its key: held back as GO's.
+    AuditionGoKey,
     GoKeyUp,
     HotkeyDown(Hotkey),
     HotkeyUp(Hotkey),
@@ -251,6 +253,7 @@ fn press(
         let action = pressed.as_ref().and_then(|h| hotkeys.action_of(h));
         match action {
             Some("go") => return once(Press::GoKey),
+            Some("audition_go") => return once(Press::AuditionGoKey),
             Some(name) => {
                 if let Some(action) = transport(name) {
                     return once(Press::Act(action));
@@ -357,9 +360,10 @@ fn menu_key(doc: &Doc, key: Key, physical: Option<Key>, modifiers: Modifiers) ->
 
 fn release(doc: Option<&Doc>, key: Key, modifiers: Modifiers) -> Option<Vec<Press>> {
     let released = hotkey(key, modifiers)?;
-    let go = doc.and_then(|d| d.store.workspace().settings.hotkeys.go.as_ref());
+    let hotkeys = doc.map(|d| &d.store.workspace().settings.hotkeys);
+    let mut go = (hotkeys.into_iter()).flat_map(|h| [&h.go, &h.audition_go]);
     // Let go with other modifiers than it was pressed with, it is the same key.
-    if go.is_some_and(|go| go.key == released.key) {
+    if go.any(|go| go.as_ref().is_some_and(|go| go.key == released.key)) {
         return Some(vec![Press::GoKeyUp]);
     }
     Some(vec![Press::HotkeyUp(released)])
@@ -372,6 +376,7 @@ fn transport(name: &str) -> Option<Action> {
         "load_selected" => Action::LoadSelected,
         "pause_resume_selected" => Action::PauseResumeSelected,
         "preview_selected" => Action::PreviewSelected,
+        "audition_preview" => Action::AuditionPreview,
         "panic_selected" => Action::PanicSelected,
         _ => return None,
     })

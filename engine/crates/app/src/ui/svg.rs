@@ -79,6 +79,7 @@ const FILES: &[(&str, &str)] = drawings![
     "output-overridden",
     "playhead",
     "preview",
+    "audition",
     "settings",
     "state-broken",
     "state-loaded",

@@ -47,6 +47,25 @@ fn axis(id: &str) -> Option<Axis> {
     }
 }
 
+/// A row's pop-up on the Audition page, or its Edit button.
+fn of_audition(id: &str) -> Option<Named> {
+    let row = |id: &str| {
+        Some(match id {
+            "audio" => words::AUDITION_AUDIO,
+            "video" => words::AUDITION_VIDEO,
+            "midi" => words::AUDITION_MIDI,
+            "timecode" => words::AUDITION_TIMECODE,
+            "network" => words::AUDITION_NETWORK,
+            "patch_cues" => words::AUDITION_PATCH_CUES,
+            _ => return None,
+        })
+    };
+    match id.strip_prefix("edit-") {
+        Some(id) => named(Role::Button, words::audition_edit(row(id)?)),
+        None => named(Role::ComboBox, row(id)?),
+    }
+}
+
 impl Run<'_> {
     /// The control `id` names, if this runner knows it.
     fn control(&self, id: &str) -> Option<Named> {
@@ -172,6 +191,9 @@ impl Run<'_> {
                         .into_iter()
                         .find(|a| format!("{a:?}").to_lowercase() == name.replace('_', ""))?;
                     return named(Role::TextInput, action.words());
+                }
+                if let Some(row) = id.strip_prefix("settings-audition-") {
+                    return of_audition(row);
                 }
                 let (stem, n) = numbered(id)?;
                 let field = |column: &str| words::row_field(column, n - 1);

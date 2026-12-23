@@ -328,18 +328,19 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
         .find(|(id, _)| *id == lw.list)
         .map_or("", |(_, name)| name.as_str());
     let inner = rect.shrink2(vec2(8.0, 0.0));
+    let mut picker = inner.left();
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.horizontal_centered(|ui| {
             let mut chosen = None;
-            controls::popup(ui, shown, None, Size::Small, false, |ui| {
+            let (response, _) = controls::popup(ui, shown, None, Size::Small, false, |ui| {
                 for (id, name) in &lists {
                     if controls::menu_choice(ui, *id == lw.list, name).clicked() {
                         chosen = Some(*id);
                     }
                 }
-            })
-            .0
-            .on_hover_text(strings::LIST_WINDOW_PICKER);
+            });
+            picker = response.rect.right() + 8.0;
+            response.on_hover_text(strings::LIST_WINDOW_PICKER);
             if let Some(id) = chosen.filter(|id| *id != lw.list) {
                 lw.list = id;
                 lw.selection.clear();
@@ -349,6 +350,7 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             }
         });
     });
+    let mut end = inner.right();
     if view.doc.show_mode() {
         let words = egui::RichText::new(strings::LIST_WINDOW_SHOW_MODE)
             .font(FontId::proportional(11.0))
@@ -363,6 +365,19 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             rect.y_range(),
         );
         ui.put(cell, egui::Label::new(words).selectable(false));
+        end = cell.left() - 8.0;
+    }
+    // This window's GO key auditions too while always audition is on.
+    if let Some(text) = super::footer::audition_text(&view.doc.store) {
+        let font = super::theme::semibold(11.0);
+        let width = (ui.painter())
+            .layout_no_wrap(text.clone(), font.clone(), look.blue)
+            .size()
+            .x;
+        let cell = Rect::from_x_y_ranges((end - width.ceil()).max(picker)..=end, rect.y_range());
+        let response = ui.allocate_rect(cell, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        super::cue_list::clipped(ui.painter(), cell, 0.0, &text, &font, look.blue);
     }
 }
 

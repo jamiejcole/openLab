@@ -294,6 +294,13 @@ fn state_words(state: WireCueState) -> &'static str {
     }
 }
 
+/// A cue skipped because the patch its audition goes to cannot play.
+pub fn audition_patch_unusable(patch: &str) -> String {
+    format!(
+        "Not auditioned, and not played in the show instead: the audition output \u{201c}{patch}\u{201d} cannot be used. Check that its device is connected, or choose another in Workspace Settings > Audition."
+    )
+}
+
 /// The text for a notice's code, or `None` for a code only the binary knows.
 fn notice_text(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -306,6 +313,14 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "disk_behind" => {
             "Disk reads are falling behind: cues playing from disk may drop out or play late."
         }
+        "always_audition" => {
+            "Always audition is on: GO and Preview in this app play on the audition outputs, not in the show. Turn it off in the Tools menu before a performance."
+        }
+        "audition_in_show" => "It is playing in the show, so the audition left it as it is.",
+        "audition_output_unusable" => {
+            "Not auditioned, and not played in the show instead: its audition output cannot be used. Check Workspace Settings > Audition."
+        }
+        "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
         "wall_clock_missed" => {
             "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
         }
@@ -384,7 +399,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 9] = [
+const DETAIL_NOTICES: [&str; 10] = [
     "damaged_media",
     "preload_over_budget",
     "preload_failed",
@@ -394,6 +409,7 @@ const DETAIL_NOTICES: [&str; 9] = [
     "patch_no_device",
     "mixer_patches_exhausted",
     "network_send_failed",
+    "audition_failed",
 ];
 
 /// Straight double quotes made curly, in pairs.
@@ -638,8 +654,12 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             code,
             message,
             cue: id,
+            patch,
             ..
         } => {
+            if let ("audition_output_unusable", Some(patch)) = (code.as_str(), patch) {
+                return audition_patch_unusable(&label(Item::Patch(*patch)));
+            }
             if let Some(text) = notice_text(code) {
                 return text.to_owned();
             }

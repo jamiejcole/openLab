@@ -88,6 +88,8 @@ pub struct Store {
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
     pub previewing: HashSet<CueId>,
+    /// The cues running or previewing on the audition outputs; their state comes as any cue's.
+    pub auditioning: HashSet<CueId>,
     pub played: HashSet<CueId>,
     pub playlist_next: HashMap<CueId, CueId>,
     pub progress: HashMap<CueId, ProgressItem>,
@@ -188,6 +190,7 @@ impl Store {
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
             previewing: HashSet::new(),
+            auditioning: HashSet::new(),
             played: HashSet::new(),
             playlist_next: HashMap::new(),
             progress: HashMap::new(),
@@ -239,6 +242,7 @@ impl Store {
             .filter_map(|p| Some((p.list, p.cue?)))
             .collect();
         store.previewing = snapshot.previewing.into_iter().collect();
+        store.auditioning = snapshot.auditioning.into_iter().collect();
         store.played = snapshot.played.into_iter().collect();
         store.playlist_next = snapshot
             .playlist_next
@@ -491,6 +495,7 @@ impl Store {
         self.states.retain(|_, run| !is_active(run.state));
         self.started.clear();
         self.previewing.clear();
+        self.auditioning.clear();
         self.progress.clear();
         self.gauges.clear();
         self.waits.clear();
@@ -635,8 +640,7 @@ impl Store {
                 }
             }
             RuntimeChange::Played { cue, played } => set(&mut self.played, cue, played),
-            // Nothing auditions from this app yet (#692), so no row shows it.
-            RuntimeChange::Auditioning { .. } => {}
+            RuntimeChange::Auditioning { cue, active } => set(&mut self.auditioning, cue, active),
             RuntimeChange::PlaylistNext { group, cue } => match cue {
                 Some(cue) => {
                     self.playlist_next.insert(group, cue);
@@ -653,6 +657,12 @@ impl Store {
             }
             RuntimeChange::TimecodeInput(status) => self.timecode_input(status),
         }
+    }
+
+    /// The cue's own run is an audition: the engine gives a cue one state, its audition's only while
+    /// it does not play in the show. One that is previewed may be the show's.
+    pub fn runs_as_audition(&self, cue: CueId) -> bool {
+        self.auditioning.contains(&cue) && !self.previewing.contains(&cue)
     }
 
     fn timecode_input(&mut self, status: TimecodeInputStatus) {

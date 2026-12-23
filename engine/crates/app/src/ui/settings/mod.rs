@@ -8,6 +8,7 @@
 //! [`Do::Settings`]: super::window::Do::Settings
 
 mod audio;
+mod audition;
 mod general;
 mod inputs;
 mod keys;
@@ -67,11 +68,12 @@ pub enum Page {
     MidiOutputs,
     Network,
     Osc,
+    Audition,
 }
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
@@ -85,6 +87,7 @@ impl Page {
         Self::MidiOutputs,
         Self::Network,
         Self::Osc,
+        Self::Audition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -102,6 +105,7 @@ impl Page {
             Self::Osc => words::PAGE_OSC,
             Self::MidiControls => words::PAGE_MIDI_CONTROLS,
             Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
+            Self::Audition => words::PAGE_AUDITION,
         }
     }
 
@@ -115,6 +119,7 @@ impl Page {
             Self::Video | Self::VideoOutputs | Self::VideoDevices => Category::Video,
             Self::MidiOutputs => Category::Midi,
             Self::Network | Self::Osc => Category::Network,
+            Self::Audition => Category::Audition,
         }
     }
 }
@@ -130,10 +135,11 @@ pub enum Category {
     Video,
     Midi,
     Network,
+    Audition,
 }
 
 impl Category {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Controls,
         Self::Templates,
@@ -141,6 +147,7 @@ impl Category {
         Self::Video,
         Self::Midi,
         Self::Network,
+        Self::Audition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -152,6 +159,7 @@ impl Category {
             Self::Video => words::GROUP_VIDEO,
             Self::Midi => words::GROUP_MIDI,
             Self::Network => words::GROUP_NETWORK,
+            Self::Audition => words::GROUP_AUDITION,
         }
     }
 
@@ -738,6 +746,7 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::VideoDevices => video::devices(ui, view),
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
+        Page::Audition => audition::show(ui, view),
         // Show Mode locks MIDI controls and patches, as the Mac does.
         Page::MidiControls => {
             ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi_controls::show(ui, view));

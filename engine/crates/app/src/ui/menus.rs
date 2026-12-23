@@ -24,7 +24,17 @@ struct Items<'m, 'v> {
 
 impl Items<'_, '_> {
     fn item(&mut self, ui: &mut Ui, action: Action, title: &str, on: bool) {
-        let keys = actions::chord_text(action, &self.toolbox);
+        // The audition items' keys are the workspace's own.
+        let hotkeys = &self.view.doc.store.workspace().settings.hotkeys;
+        let own = match action {
+            Action::AuditionGo => hotkeys.audition_go.as_ref(),
+            Action::AuditionPreview => hotkeys.audition_preview.as_ref(),
+            _ => None,
+        };
+        let keys = own.map_or_else(
+            || actions::chord_text(action, &self.toolbox),
+            strings::hotkey,
+        );
         let button = egui::Button::new(title).shortcut_text(keys);
         if ui.add_enabled(on, button).clicked() {
             self.view.act(action);
@@ -213,6 +223,28 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         Action::LiveFadePreview,
         words::LIVE_FADE_PREVIEW,
         live,
+        bound,
+    );
+    ui.add(egui::Separator::default().spacing(9.0));
+    // In Show Mode too: the button, the footer and Warnings say when it is on.
+    items.item(
+        ui,
+        Action::AuditionGo,
+        strings::action(Action::AuditionGo),
+        bound,
+    );
+    items.item(
+        ui,
+        Action::AuditionPreview,
+        strings::action(Action::AuditionPreview),
+        bound && chosen,
+    );
+    let always = items.view.doc.store.document.always_audition;
+    items.ticked(
+        ui,
+        Action::AlwaysAudition,
+        words::ALWAYS_AUDITION,
+        always,
         bound,
     );
 }

@@ -36,7 +36,7 @@ final class AuditionTests: XCTestCase {
     private let storm = AuditionTests.id(212)
 
     override func setUp() async throws {
-        engine = try await TestEngine.start()
+        engine = try await TestEngine.start(osc: true)
         wire = WireTap()
         let url = engine.infoURL
         let session = EngineSession(transport: wire, infoProvider: { EngineConnectionInfo.load(from: url) })
@@ -579,6 +579,7 @@ final class AuditionTests: XCTestCase {
         await inTime { self.mark(self.radio) == nil }
         // MIDI GO.
         var midi = MidiControlsSpec(json: store.model?.settings["midi_controls"])
+        midi.musical = true
         midi.controls[.go] = MidiControlSpec(command: .noteOn, byte1: .value(60), byte2: .any)
         guard case .success = await store.send(command: .setMidiControls(midi)),
             case .success = await engine.request(.midiPlug(name: "Keys", output: false))
@@ -647,6 +648,10 @@ final class AuditionTests: XCTestCase {
         XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
         await soon {
             MidiControlsSpec(json: self.store.model?.settings["midi_controls"]).controls[.auditionGo] != nil
+        }
+        sc.midiControlsPane.musicalCheck.performClick(nil)
+        await soon("voice messages are listened to") {
+            MidiControlsSpec(json: self.store.model?.settings["midi_controls"]).musical
         }
         guard case .success = await engine.request(.midiPlug(name: "Keys", output: false)) else {
             return XCTFail("plug")

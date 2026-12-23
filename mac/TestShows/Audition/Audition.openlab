@@ -165,7 +165,20 @@
                     "mute": false
                   }
                 ],
-                "crosspoints": [],
+                "crosspoints": [
+                  {
+                    "input": 0,
+                    "output": 0,
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "input": 1,
+                    "output": 1,
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
                 "gangs": []
               },
               "preload": false
@@ -216,7 +229,20 @@
                     "mute": false
                   }
                 ],
-                "crosspoints": [],
+                "crosspoints": [
+                  {
+                    "input": 0,
+                    "output": 0,
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "input": 1,
+                    "output": 1,
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
                 "gangs": []
               },
               "preload": false
@@ -267,7 +293,20 @@
                     "mute": false
                   }
                 ],
-                "crosspoints": [],
+                "crosspoints": [
+                  {
+                    "input": 0,
+                    "output": 0,
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "input": 1,
+                    "output": 1,
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
                 "gangs": []
               },
               "preload": false
@@ -326,7 +365,20 @@
                     "mute": false
                   }
                 ],
-                "crosspoints": [],
+                "crosspoints": [
+                  {
+                    "input": 0,
+                    "output": 0,
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "input": 1,
+                    "output": 1,
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
                 "gangs": []
               },
               "preload": false
@@ -463,7 +515,20 @@
                     "mute": false
                   }
                 ],
-                "crosspoints": [],
+                "crosspoints": [
+                  {
+                    "input": 0,
+                    "output": 0,
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "input": 1,
+                    "output": 1,
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
                 "gangs": []
               },
               "preload": false
@@ -544,7 +609,20 @@
                           "mute": false
                         }
                       ],
-                      "crosspoints": [],
+                      "crosspoints": [
+                        {
+                          "input": 0,
+                          "output": 0,
+                          "db": 0.0,
+                          "mute": false
+                        },
+                        {
+                          "input": 1,
+                          "output": 1,
+                          "db": 0.0,
+                          "mute": false
+                        }
+                      ],
                       "gangs": []
                     },
                     "preload": false
@@ -595,7 +673,20 @@
                           "mute": false
                         }
                       ],
-                      "crosspoints": [],
+                      "crosspoints": [
+                        {
+                          "input": 0,
+                          "output": 0,
+                          "db": 0.0,
+                          "mute": false
+                        },
+                        {
+                          "input": 1,
+                          "output": 1,
+                          "db": 0.0,
+                          "mute": false
+                        }
+                      ],
                       "gangs": []
                     },
                     "preload": false
@@ -649,7 +740,20 @@
                     "mute": false
                   }
                 ],
-                "crosspoints": [],
+                "crosspoints": [
+                  {
+                    "input": 0,
+                    "output": 0,
+                    "db": 0.0,
+                    "mute": false
+                  },
+                  {
+                    "input": 1,
+                    "output": 1,
+                    "db": 0.0,
+                    "mute": false
+                  }
+                ],
                 "gangs": []
               },
               "preload": false

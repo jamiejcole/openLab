@@ -231,6 +231,19 @@ pub fn row(title: &str, state: WireCueState, playhead: bool, held_back: bool) ->
 
 pub const HELD_BACK: &str =
     "Its output is switched off in Output Overrides: it runs and sends nothing.";
+/// Ends what an auditioning cue's row is read out as.
+pub const ROW_AUDITIONING: &str = ", auditioning";
+pub const AUDITIONING: &str = "Auditioning";
+pub const AUDITIONING_PAUSED: &str = "Auditioning, paused";
+pub const GO_AUDITIONS: &str = "Always audition is on: this plays on the audition outputs, not in the show. Turn it off in the Tools menu.";
+pub const FOOTER_AUDITION_SHOW: &str = "show outputs";
+pub const FOOTER_AUDITION_NONE: &str = "no output";
+pub const FOOTER_AUDITION_TIP: &str = "GO and Preview in this window audition. Cue hotkeys, cart tiles, MIDI and OSC still play in the show.";
+
+pub fn footer_audition(place: &str) -> String {
+    format!("Always audition \u{b7} audio: {place}")
+}
+
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 pub const FOOTER_TIMECODE_INPUT_OVERRIDE: &str = "Timecode input override on";
@@ -363,6 +376,9 @@ pub fn action(action: Action) -> &'static str {
         Action::PanicSelected => "Panic Selected",
         Action::LoadSelected => "Load Selected",
         Action::PreviewSelected => "Preview Selected",
+        Action::AuditionGo => "Audition GO",
+        Action::AuditionPreview => "Audition Preview",
+        Action::AlwaysAudition => menu::ALWAYS_AUDITION,
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",

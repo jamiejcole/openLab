@@ -63,6 +63,11 @@ pub enum Action {
     PanicSelected,
     LoadSelected,
     PreviewSelected,
+    /// GO and Preview Selected on the audition outputs, always audition on or off.
+    AuditionGo,
+    AuditionPreview,
+    /// The app's own GO and Preview audition, until switched off again.
+    AlwaysAudition,
 
     LoadToTime,
     Renumber,

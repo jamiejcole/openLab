@@ -39,7 +39,23 @@ fn columns(width: f32) -> (f32, f32) {
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let hotkeys = view.doc.store.workspace().settings.hotkeys.clone();
     let slots = hotkeys.slots();
-    let (workspace, editing) = slots.split_at(7);
+    let is_editing = |name: &str| {
+        name.starts_with("edit_") || name.starts_with("cycle_") || name == "toggle_flag"
+    };
+    let (editing, others): (Vec<_>, Vec<_>) =
+        slots.into_iter().partition(|(name, _)| is_editing(name));
+    // Each audition action under the one it is like, as the Mac's.
+    let (auditions, mut workspace): (Vec<_>, Vec<_>) = (others.into_iter())
+        .partition(|(name, _)| matches!(*name, "audition_go" | "audition_preview"));
+    for slot in auditions {
+        let like = if slot.0 == "audition_go" {
+            "go"
+        } else {
+            "preview_selected"
+        };
+        let at = workspace.iter().position(|(name, _)| *name == like);
+        workspace.insert(at.map_or(workspace.len(), |i| i + 1), slot);
+    }
     let width = ui.available_width();
     let (column, room) = columns(width);
     let mut bottom = 0.0_f32;
@@ -64,13 +80,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         form.y += line + ROW_GAP;
         for (name, hotkey) in part {
             let Some(key) = key_of(name) else { continue };
-            // No row until this app acts on the audition keys (#692).
-            if matches!(
-                key,
-                TransportKey::AuditionGo | TransportKey::AuditionPreview
-            ) {
-                continue;
-            }
             let height = row(ui, view, &mut form, x, column, key, name, hotkey.as_ref());
             form.y += height + ROW_GAP;
         }

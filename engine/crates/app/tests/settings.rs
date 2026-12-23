@@ -1505,9 +1505,9 @@ fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
     assert_eq!(serde_json::to_value(keys.audition_go).unwrap(), go);
 }
 
-/// The audition actions cannot be carried out yet, so neither controls page offers a row for one.
+/// Both controls pages have a row for each audition action, beside the action it is like.
 #[test]
-fn the_controls_pages_have_no_audition_rows() {
+fn the_controls_pages_have_the_audition_rows() {
     for page in [words::PAGE_OSC_CONTROLS, words::PAGE_MIDI_CONTROLS] {
         let s = settings(page);
         assert!(s.shows(OscControlAction::PreviewSelected.words()), "{page}");
@@ -1515,7 +1515,7 @@ fn the_controls_pages_have_no_audition_rows() {
             OscControlAction::AuditionGo,
             OscControlAction::AuditionPreview,
         ] {
-            assert!(!s.shows(action.words()), "{page}");
+            assert!(s.shows(action.words()), "{page}");
         }
     }
 }

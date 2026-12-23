@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 use openlab_core::protocol::Request;
 use openlab_core::{
-    Command, CueKind, NetworkPatch, NetworkPatchProperty, OscControlAction, OscRights,
+    Command, CueKind, Hotkey, NetworkPatch, NetworkPatchProperty, OscControlAction, OscRights,
     OscRightsTarget, OutputPatch, OutputRoute, PatchProperty, RouteProperty, Stage, StageProperty,
     Workspace, WorkspaceSetting,
 };
@@ -22,8 +22,9 @@ use openlab_core::{DisplayChoice, PatchMapping};
 use serde_json::{Map, Value};
 
 use super::State;
-use crate::client::Doc;
+use crate::client::{Answer, Doc};
 use crate::strings::settings as words;
+use crate::ui::App;
 use crate::ui::controls::{self, Button};
 use crate::ui::files::Wanted;
 use crate::ui::window::{Do, View};
@@ -375,6 +376,44 @@ fn whole_key_map(value: &Value) -> Option<Value> {
         }
     }
     Some(Value::Object(map))
+}
+
+/// Takes from the key map `command` brings each action's default key that is a cue's hotkey in
+/// `workspace` and that the action does not have now: the cue keeps it, as when a show without
+/// that key is opened, where the engine would refuse the whole step. A key the map gives an
+/// action of its own choice is left for the engine to refuse. How many actions got none.
+fn beside_cues(workspace: &Workspace, command: &mut Command) -> usize {
+    let Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::Hotkeys { value },
+    } = command
+    else {
+        return 0;
+    };
+    let defaults = openlab_core::TransportHotkeys::default();
+    let names = |keys: &openlab_core::TransportHotkeys| serde_json::to_value(keys).ok();
+    let (Some(mut map), Some(defaults), Some(now)) = (
+        names(value),
+        names(&defaults),
+        names(&workspace.settings.hotkeys),
+    ) else {
+        return 0;
+    };
+    let mut left = 0;
+    for (name, key) in map.as_object_mut().into_iter().flatten() {
+        let held = |key: &Value| {
+            serde_json::from_value::<Hotkey>(key.clone()).is_ok_and(|key| {
+                (workspace.cues()).any(|cue| cue.triggers.hotkey.as_ref() == Some(&key))
+            })
+        };
+        if Some(&*key) == defaults.get(name) && Some(&*key) != now.get(name) && held(key) {
+            *key = Value::Null;
+            left += 1;
+        }
+    }
+    if let Ok(map) = serde_json::from_value(map) {
+        **value = map;
+    }
+    left
 }
 
 /// The workspace edits a `settings` entry makes, or `None` when it is of the wrong form.
@@ -943,10 +982,27 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     }
     if go && let Some(import) = view.win.settings.import.take() {
         let workspace = view.doc.store.workspace();
-        let (commands, after) = commands(workspace, &import.file, &import.ticked);
+        let (mut commands, after) = commands(workspace, &import.file, &import.ticked);
+        let left: usize = (commands.iter_mut())
+            .map(|command| beside_cues(workspace, command))
+            .sum();
         let commands = place_at_end(workspace, commands);
         if !commands.is_empty() {
-            super::set(view, Command::Transaction { commands });
+            let command = Command::Transaction { commands };
+            if left > 0 {
+                // Said once the edit is taken: the page is asked for anew first, which clears the line.
+                let then = Box::new(move |app: &mut App, key, answer: Answer| {
+                    if let Some(window) = app.window_mut(key) {
+                        window.settings.say(match answer {
+                            Ok(_) => words::keys_left(left),
+                            Err(why) => crate::strings::failure(&why),
+                        });
+                    }
+                });
+                view.out.push(Do::SettingsThen(command, None, then));
+            } else {
+                super::set(view, command);
+            }
         }
         for request in after {
             super::tell(view, request);

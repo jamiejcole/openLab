@@ -241,13 +241,17 @@ impl App {
                 }
             }
             Press::Act(action) => self.act(ctx, Some(key), action),
-            Press::GoKey => {
+            Press::GoKey | Press::AuditionGoKey => {
                 let wait = self
                     .doc(key)
                     .is_some_and(|d| d.store.workspace().settings.go_needs_key_up);
                 if !(wait && self.go_down) {
                     self.go_down = true;
-                    self.act(ctx, Some(key), Action::Go);
+                    let go = match press {
+                        Press::AuditionGoKey => Action::AuditionGo,
+                        _ => Action::Go,
+                    };
+                    self.act(ctx, Some(key), go);
                 }
             }
             Press::GoKeyUp => self.go_down = false,
@@ -1129,9 +1133,13 @@ impl App {
     fn in_window(&mut self, key: DocKey, action: Action) -> bool {
         let mut jump = None;
         let mut live = None;
+        let mut audition = None;
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
+                // Of the workspace, off when it is opened: the button and the footer follow the
+                // engine's word, and so does what GO sends.
+                Action::AlwaysAudition => audition = Some(!doc.store.document.always_audition),
                 // The points of a Fade's path while its canvas has the keys, else the cues.
                 Action::SelectAll if window.inspector.select_points() => {}
                 Action::SelectAll => {
@@ -1198,6 +1206,9 @@ impl App {
         }
         if let Some(on) = live {
             self.client.tell(key, Request::SetLiveFadePreview { on });
+        }
+        if let Some(on) = audition {
+            self.client.tell(key, Request::SetAlwaysAudition { on });
         }
         done.is_some() || matches!(action, Action::Edit(_) | Action::JumpToTargets)
     }

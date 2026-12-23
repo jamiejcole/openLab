@@ -133,7 +133,13 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     } else {
         strings::action(Action::Go)
     };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, title));
+    // Blue while it auditions: what it plays is not heard in the house.
+    let auditions = view.doc.store.document.always_audition;
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::Button, on, title);
+        info.current_text_value = auditions.then(|| strings::AUDITIONING.to_owned());
+        info
+    });
     let blocked = view.win.flash_until > view.now;
     let protected = view.doc.store.go_protected;
     let painter = ui.painter();
@@ -145,13 +151,16 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
         (look.dim, 3.0)
     } else if protected {
         (look.red, 4.0)
+    } else if auditions {
+        (look.go_audition_edge, 3.0)
     } else {
         (look.green, 3.0)
     };
+    let face = if auditions { look.go_audition } else { look.go };
     let fill = if response.is_pointer_button_down_on() {
-        look.go.gamma_multiply(0.7)
+        face.gamma_multiply(0.7)
     } else {
-        look.go
+        face
     };
     painter.rect(
         rect,
@@ -186,6 +195,9 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     } else if on && response.clicked() && !ui.input(|i| i.pointer.any_released()) {
         // A screen reader's press has no pointer.
         view.act(Action::Go);
+    }
+    if auditions {
+        response.on_hover_text(strings::GO_AUDITIONS);
     }
 }
 
