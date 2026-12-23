@@ -9,6 +9,7 @@ use crate::meter::{Meters, next_epoch};
 use crate::plan::{Plays, Slice, StreamLink, slice_loops};
 
 use super::inserts::Inserts;
+use super::outputs::Shut;
 use super::render::deinterleave;
 use super::{
     AdmittedEffects, EffectEvent, Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox,
@@ -418,8 +419,8 @@ pub(super) struct Voice {
     /// Whose it is ([`VoiceStart::show`]), and the send order of its start.
     pub(super) show: u64,
     pub(super) sent: u64,
-    /// The cue outputs (bit `o`) it is silent on in this segment ([`super::Patch::closed_to`]).
-    pub(super) closed: u128,
+    /// The cue outputs it is kept from in this segment ([`super::Patch::shut_to`]).
+    pub(super) shut: Shut,
     pub(super) underrunning: bool,
     /// Frames missed to underruns and not yet told (`Event::UnderrunEnded`).
     pub(super) missed: u64,
@@ -526,7 +527,7 @@ impl Voice {
             hushed: false,
             show: 0,
             sent: 0,
-            closed: 0,
+            shut: Shut::default(),
             underrunning: false,
             missed: 0,
             paused: None,

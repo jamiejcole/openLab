@@ -35,7 +35,7 @@ pub use inserts::{
     AdmittedEffects, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam, EffectsRefused,
     VoiceEffects,
 };
-use outputs::{Cut, OUTPUT_POOL, OutputFx};
+use outputs::{ChainRows, Closing, Cut, OUTPUT_POOL, OutputFx};
 pub use outputs::{MAX_OUTPUT_CHAINS, OutputCommand, OutputPlace, OutputSide};
 use voice::Voice;
 
@@ -408,10 +408,10 @@ pub enum CommandKind {
         patch: u16,
     },
     /// What the effects on the outputs of `patch` (none: of every patch) sound is silent at the end
-    /// of `fade`, or at once when that is 0, and nothing is left in them. A voice that starts
-    /// before then has them for itself after a moment.
+    /// of `fade`, or at once when that is 0, and nothing is left in them. A voice sent after this
+    /// that comes before then brings the silence forward: it has them for itself after a moment.
     ///
-    /// From that sample on they are closed to every voice of `show` ([`VoiceStart::show`]; none:
+    /// From the silence on they are closed to every voice of `show` ([`VoiceStart::show`]; none:
     /// of any) that was *sent* to start before this command was, whatever sample it starts, resumes
     /// or is stopped on: it is silent on the cue outputs that reach them. One sent after it plays
     /// through them from its first sample.
@@ -734,9 +734,9 @@ struct Patch {
     /// What its chains are closed to since they were last emptied.
     cut: Option<Cut>,
     /// The same for a silence that is fading, from the sample it ends on.
-    closing: Option<(SampleTime, Cut)>,
-    /// [`Patch::closed_to`] in this segment.
-    closed_rows: Option<u128>,
+    closing: Option<Closing>,
+    /// The cue outputs that reach its chains in this segment, once looked for.
+    chain_rows: Option<ChainRows>,
 }
 
 /// Fade cue curves one patch matrix keeps at once.
@@ -965,7 +965,7 @@ impl Mixer {
                     chains: Vec::with_capacity(OUTPUT_POOL),
                     cut: None,
                     closing: None,
-                    closed_rows: None,
+                    chain_rows: None,
                 })
                 .collect(),
             out_health: vec![Health::OK; outs],
