@@ -753,10 +753,13 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     }
     let problems = store.problems(cue);
     if !problems.is_empty() {
-        let kind = store.cue(cue).map_or("", |c| c.kind.type_name());
+        let label = super::warnings::labeler(store);
         let words: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, kind, &super::warnings::labeler(store)))
+            .map(|p| match store.cue(cue) {
+                Some(cue) => super::warnings::problem(store, cue, p, &label),
+                None => strings::problem(p, "", &label),
+            })
             .collect();
         return Some(words.join("\n"));
     }

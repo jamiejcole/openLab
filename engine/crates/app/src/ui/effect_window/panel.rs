@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The controls of the picture effect chosen on the Video FX tab, as the macOS app's: its name
-//! and Reset over a scrolling row for each setting. A colour's three numbers are one swatch. In a
-//! Fade each number has a tick of its own instead, the colour's too, and a choice is the
-//! target's, read only.
+//! The controls of the Video FX tabs, as the macOS app's: of the picture effect chosen on a cue,
+//! its name and Reset over a scrolling row for each setting, a colour's three numbers one swatch;
+//! of a Fade, every effect it can move under its name, each number with a tick of its own, the
+//! colour's too, and a choice the target's, read only.
 
 use eframe::egui::{self, Color32, Context, Rect, ScrollArea, Sense, Ui, ViewportId, pos2, vec2};
 use openlab_core::{
@@ -27,6 +27,12 @@ const BETWEEN: f32 = 6.0;
 const LEAST_SLIDER: f32 = 36.0;
 /// A row's shortest name, slider and box.
 const LEAST_ROW: f32 = 20.0 + LEAST_SLIDER + BOX_WIDTH + 2.0 * BETWEEN + 6.0;
+/// Over the first row and under the last in the outline.
+const INSET: f32 = 5.0;
+/// Between two effects of a Fade.
+const SECTION: f32 = 8.0;
+/// The widest a choice's menu is.
+const CHOICE: f32 = 180.0;
 const HEADER: f32 = 21.0;
 const SWATCH: &str = "colour";
 
@@ -61,74 +67,213 @@ fn pass_of(ctx: &Context) -> u64 {
 /// and what is typed there is taken.
 pub fn settle(ctx: &Context, view: &mut View<'_>) {
     let pass = pass_of(ctx);
-    let gone = (view.win.effect_windows.panel).take_if(|open| open.pass != pass);
-    if let Some(mut open) = gone {
+    let held = std::mem::take(&mut view.win.effect_windows.panel);
+    let (shown, gone) = held.into_iter().partition(|open| open.pass == pass);
+    view.win.effect_windows.panel = shown;
+    for mut open in gone {
         commit(view, &mut open);
     }
 }
 
-/// Draws the controls of `effect` of `cue` in `area`; `target` is the target's own in a Fade.
-pub fn show(
-    ui: &mut Ui,
-    view: &mut View<'_>,
-    area: Rect,
-    cue: CueId,
-    now: &effects::FadeEffect,
-    fade: Option<Option<&Effect>>,
-) {
-    let id = now.entry.id;
-    let held = view.win.effect_windows.panel.take();
-    let mut open = match held {
-        Some(open) if open.cue == cue && open.effect == id && open.kind == now.entry.kind() => open,
-        other => {
-            // What is typed is the effect's it was typed for.
-            if let Some(mut other) = other {
-                commit(view, &mut other);
-            }
+/// What the controls of the effect `now` of `cue` hold: a drag, a value being typed.
+fn held(ui: &Ui, view: &mut View<'_>, cue: CueId, now: &Effect, locked: bool) -> Open {
+    let (id, kind) = (now.id, now.kind());
+    let panel = &mut view.win.effect_windows.panel;
+    let at = (panel.iter()).position(|o| (o.cue, o.effect, o.kind) == (cue, id, kind));
+    let mut open = at.map_or_else(
+        || {
             let mut open = Open::new(cue, id, Medium::Picture, 0);
-            open.kind = now.entry.kind();
+            open.kind = kind;
             // A press that is still down began elsewhere.
             open.let_go = ui.input(|i| i.pointer.any_down());
             open
-        }
-    };
+        },
+        |i| panel.swap_remove(i),
+    );
     open.pass = pass_of(ui.ctx());
-    let locked = view.doc.show_mode();
     if locked {
         open.draft = None;
         open.drag = None;
     }
     let down = ui.input(|i| i.pointer.any_down());
     open.let_go = down && (locked || open.let_go);
+    open
+}
+
+/// The settings of the effect `now` of `cue`, a row each, in a column of `ui`. `fade`: it is a
+/// Fade's, beside the target's own where the target has it.
+fn rows(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    cue: CueId,
+    now: &effects::FadeEffect,
+    fade: Option<Option<&Effect>>,
+) {
+    let locked = view.doc.show_mode();
+    let mut open = held(ui, view, cue, &now.entry, locked);
+    if let Some(kind) = now.entry.kind() {
+        let specs = specs_of(view, cue, kind, Medium::Picture);
+        // Known by the effect's id, not by how many were drawn before it.
+        let known = ui.scope_id().with(("effect", now.entry.id.0));
+        let room = ui.available_rect_before_wrap();
+        let mut inner = ui.new_child(egui::UiBuilder::new().scope_id(known).max_rect(room));
+        Editor {
+            view,
+            open: &mut open,
+            kind,
+            effect: now.entry.clone(),
+            specs,
+            locked,
+        }
+        .settings(&mut inner, now, fade);
+        ui.advance_cursor_after_rect(inner.min_rect());
+    }
+    view.win.effect_windows.panel.push(open);
+}
+
+/// The outlined part of `area` whose rows scroll; `of`: whose they are, as each keeps its place.
+fn framed(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    area: Rect,
+    of: (CueId, Option<EffectId>),
+    add: impl FnOnce(&mut Ui, &mut View<'_>),
+) {
+    list::outline(ui, area, view.look.line);
+    let inside = area.shrink2(vec2(10.0, 1.0)).with_max_x(area.right() - 1.0);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+    child.set_clip_rect(area.shrink(1.0).intersect(ui.clip_rect()));
+    ScrollArea::vertical()
+        .id_salt(("effect-controls", of))
+        .auto_shrink(false)
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = ROW_GAP;
+            ui.add_space(INSET);
+            add(ui, view);
+            ui.add_space(INSET);
+        });
+}
+
+/// Draws the controls of the effect chosen on `cue` in `area`: its name and Reset over them.
+pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, cue: CueId, now: &effects::FadeEffect) {
     let Some(kind) = now.entry.kind() else {
+        rows(ui, view, cue, now, None);
         let look = view.look;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         let text = egui::RichText::new(words::NO_CONTROLS)
             .font(ctl::font(Size::Small))
             .color(look.label_dim);
         child.add(egui::Label::new(text).wrap());
-        view.win.effect_windows.panel = Some(open);
         return;
     };
     let specs = specs_of(view, cue, kind, Medium::Picture);
-    let ui = &mut ctl::keyed(ui, id.0);
-    header(ui, view, area, (cue, now, &specs), fade.is_some(), locked);
-    let mut editor = Editor {
-        view,
-        open: &mut open,
-        kind,
-        effect: now.entry.clone(),
-        specs,
-        locked,
-    };
+    header(ui, view, area, (cue, now, &specs));
     let below = area.with_min_y(area.top() + HEADER + BETWEEN);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(below));
-    child.set_clip_rect(below.intersect(ui.clip_rect()));
-    ScrollArea::vertical()
-        .id_salt("effect-controls")
-        .auto_shrink(false)
-        .show(&mut child, |ui| editor.settings(ui, now, fade));
-    view.win.effect_windows.panel = Some(open);
+    let of = (cue, Some(now.entry.id));
+    framed(ui, view, below, of, |ui, view| {
+        rows(ui, view, cue, now, None);
+    });
+}
+
+/// Draws every effect a Fade can move in `area`, one under the other in the target's order, so
+/// that all it changes is seen at once: each its name, what is wrong with it, and its settings.
+/// The effect to be taken off the Fade, one its target lacks.
+pub fn show_fade(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    area: Rect,
+    cue: CueId,
+    entries: &[effects::FadeEffect],
+    target: &[Effect],
+) -> Option<EffectId> {
+    if entries.is_empty() {
+        let said = ui.interact(area, ui.scope_id().with("no effects"), Sense::hover());
+        let look = view.look;
+        list::outline(ui, area, look.line);
+        list::say_empty(ui, area, &said, words::NO_PICTURES_TO_FADE, look.label_dim);
+        return None;
+    }
+    let mut taken = None;
+    framed(ui, view, area, (cue, None), |ui, view| {
+        for (i, now) in entries.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(SECTION);
+            }
+            if heading(ui, view, now) {
+                taken = Some(now.entry.id);
+            }
+            let of = (target.iter()).find(|t| t.id == now.entry.id && t.kind() == now.entry.kind());
+            rows(ui, view, cue, now, Some(of));
+        }
+    });
+    taken
+}
+
+/// What is wrong with an effect of a Fade; a number out of range is told under it.
+fn trouble(now: &effects::FadeEffect) -> Option<&'static str> {
+    if !now.on_target {
+        return Some(words::GONE);
+    }
+    if now.entry.kind().is_none() {
+        return Some(words::MISSING);
+    }
+    (!now.entry.on && now.entry.ticked().next().is_some()).then_some(words::SWITCHED_OFF)
+}
+
+/// The name of an effect of a Fade over its settings. True: it is to be taken off the Fade.
+fn heading(ui: &mut Ui, view: &View<'_>, now: &effects::FadeEffect) -> bool {
+    let look = view.look;
+    let (line, said) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
+    let title = effects::title(&now.entry);
+    said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, &title));
+    let side = 16.0;
+    let mut end = line.right() - 6.0;
+    let mut taken = false;
+    if !now.on_target {
+        let at = Rect::from_center_size(pos2(end - side / 2.0, line.center().y), vec2(side, side));
+        end = at.left() - 8.0;
+        taken = ctl::keyed(ui, now.entry.id.0)
+            .add_enabled_ui(!view.doc.show_mode(), |ui| {
+                let button = Button::icon("field-clear", words::REMOVE)
+                    .size(Size::Small)
+                    .bezel(ctl::Bezel::Borderless)
+                    .width(side)
+                    .height(side)
+                    .tint(look.label_dim);
+                let response = ui.put(at, |ui: &mut Ui| button.show(ui));
+                let enabled = ui.is_enabled();
+                response.widget_info(|| {
+                    let name = words::row_remove(&title);
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+                });
+                response.on_hover_text(words::REMOVE).clicked()
+            })
+            .inner;
+    }
+    let mut room = (end - line.left()).max(0.0);
+    let trouble = trouble(now).map(|t| ctl::truncated(ui, t, Size::Small, room, look.caution));
+    if let Some(words) = &trouble {
+        room = (room - words.size().x - 8.0).max(0.0);
+    }
+    let name = bold(ui, &title, room, look.label);
+    let top = |g: &egui::Galley| line.center().y - g.size().y / 2.0;
+    let (at, cut) = (pos2(line.left(), top(&name)).round(), name.elided);
+    let after = at.x + name.size().x + 8.0;
+    ctl::crisp(ui).galley(at, name, look.label);
+    if let Some(words) = trouble {
+        let at = pos2(after, top(&words)).round();
+        ctl::crisp(ui).galley(at, words, look.caution);
+    }
+    if cut {
+        said.on_hover_text(&title);
+    }
+    taken
+}
+
+fn bold(ui: &Ui, text: &str, room: f32, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), theme::bold(11.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+    ctl::crisp(ui).layout_job(job)
 }
 
 /// The effect's name and Reset.
@@ -137,9 +282,8 @@ fn header(
     view: &mut View<'_>,
     area: Rect,
     (cue, now, specs): (CueId, &effects::FadeEffect, &[ParamSpec]),
-    fade: bool,
-    locked: bool,
 ) {
+    let locked = view.doc.show_mode();
     let line = Rect::from_min_size(area.min, vec2(area.width(), HEADER));
     let mut right = ui.new_child(
         egui::UiBuilder::new()
@@ -159,19 +303,11 @@ fn header(
         .on_hover_text(words::RESET_TIP);
     let title = Rect::from_min_max(line.min, pos2(reset.rect.left() - 8.0, line.bottom()));
     let look = view.look;
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        effects::title(&now.entry),
-        theme::bold(11.0),
-        look.label,
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(title.width().max(0.0));
-    let galley = ctl::crisp(ui).layout_job(job);
+    let galley = bold(ui, &effects::title(&now.entry), title.width(), look.label);
     let at = pos2(title.left(), title.center().y - galley.size().y / 2.0).round();
     ctl::crisp(ui).galley(at, galley, look.label);
     if reset.clicked() {
-        // A Fade's choices are its target's, and its ticks stay.
         let values: Vec<_> = (specs.iter())
-            .filter(|s| !fade || matches!(s.range, ParamRange::Number { .. }))
             .map(|s| (s.key.to_string(), s.default_value()))
             .collect();
         change(view, (cue, now.entry.id, Medium::Picture), &values, None);
@@ -235,8 +371,10 @@ impl Editor<'_, '_> {
                     // A Fade leaves its target's choices alone.
                     let of = fade.flatten().unwrap_or(&self.effect);
                     let value = effects::number(of, &spec.key);
+                    let wide = columns.after_name() + CHOICE;
                     let at =
-                        Rect::from_min_max(pos2(columns.after_name(), row.top() + 1.0), row.max);
+                        Rect::from_min_max(pos2(columns.after_name(), row.top() + 1.0), row.max)
+                            .with_max_x(row.right().min(wide));
                     self.choice(ui, at, &spec.key, value, fade.is_none());
                 }
                 ParamRange::Switch { .. } => {
@@ -295,11 +433,11 @@ impl Editor<'_, '_> {
         self.name_from(ui, row, columns, indent, &title);
         let middle = row.center().y;
         let boxed = Rect::from_min_size(
-            pos2(columns.right - BOX_WIDTH, middle - BOX_HEIGHT / 2.0),
+            pos2(columns.after_name(), middle - BOX_HEIGHT / 2.0),
             vec2(BOX_WIDTH, BOX_HEIGHT),
         );
         let slider = Rect::from_x_y_ranges(
-            columns.after_name()..=(boxed.left() - BETWEEN),
+            (boxed.right() + BETWEEN)..=columns.right,
             (middle - SLIDER_HEIGHT / 2.0)..=(middle + SLIDER_HEIGHT / 2.0),
         );
         self.slider(ui, slider, &spec.key, label, limits, true);
@@ -307,7 +445,8 @@ impl Editor<'_, '_> {
             .then(|| effects::out_of_range(&self.effect, spec))
             .flatten())
         .map(|used| words::uses(&effects::text(used, limits.2)));
-        self.value(ui, boxed, &spec.key, label, true, flag.as_deref());
+        let ticked = fade && now.entry.ticked().any(|key| key == spec.key);
+        self.value(ui, boxed, &spec.key, label, true, ticked);
         if let Some(flag) = flag {
             let look = self.view.look;
             let text = egui::RichText::new(flag)

@@ -1344,7 +1344,6 @@ impl<'a> Run<'a> {
                     egui::Role::ComboBox,
                     |l| match id {
                         "video-fx-blend" => l == fx::BLEND,
-                        "fade-video-fx-mode" => l == strings::FADE_MODE,
                         _ => is_effect_param(l, key),
                     },
                     0,
@@ -1365,7 +1364,15 @@ impl<'a> Run<'a> {
                     .is_some()
             }
             ("scroll", "effect-controls-scroll") => {
-                match self.named_at(egui::Role::Slider, |l| l.ends_with(", slider"), 0) {
+                // One in view: those scrolled past the tab's edges are still named.
+                let tab = self.s.at("Video FX").bottom() + 20.0;
+                let foot = self.s.h.ctx.content_rect().height() - 80.0;
+                let seen = (0..40)
+                    .map_while(|n| {
+                        self.named_at(egui::Role::Slider, |l| l.ends_with(", slider"), n)
+                    })
+                    .find(|r| r.top() > tab && r.bottom() < foot);
+                match seen {
                     Some(row) => self.wheel(step, row.center()),
                     None => return self.skip(step, "no controls"),
                 }

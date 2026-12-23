@@ -41,6 +41,9 @@ pub(crate) fn is_font(bytes: &[u8]) -> bool {
     )
 }
 
+/// The box of a value a Fade is ticked to move stands out on this.
+pub const TICKED: egui::Color32 = egui::Color32::from_rgb(133, 130, 33);
+
 /// The family of large text (the GO area's names, big headings): the system font drawn as
 /// AppKit draws it from 20 points up. The Mac's variable system font has a display cut there,
 /// set tighter than its text cut; elsewhere it is the text family's fonts.

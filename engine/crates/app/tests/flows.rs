@@ -7068,7 +7068,7 @@ fn flow_11_a_show_saved_on_the_mac_opens_with_the_same_effects_order_and_values(
         .collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
     assert!(s.h.get_by_label(&rows[4]).accesskit_node().is_disabled());
-    assert!(s.drawn().iter().any(|(w, _)| w.contains("does nothing")));
+    assert!(s.drawn().iter().any(|(w, _)| w == "not in this openLab"));
     assert_eq!(number_of(&s, row, 0, "band_1.gain"), -7.5);
     s.click("Open Equaliser");
     s.settle();
@@ -9723,6 +9723,19 @@ fn wheel_down(s: &mut Screen, at: eframe::egui::Pos2, points: f32) {
     }
 }
 
+/// Turns the wheel over a Fade's effects until the setting `name` is in view.
+fn bring_up(s: &mut Screen, name: &str) {
+    let foot = s.h.ctx.content_rect().height() - 36.0 - 30.0;
+    for _ in 0..40 {
+        let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        if at.bottom() < foot {
+            return;
+        }
+        wheel_down(s, pos2(at.center().x, foot - 60.0), 40.0);
+    }
+    panic!("{name} is not reached");
+}
+
 fn pick(s: &mut Screen, popup: &str, item: &str) {
     let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect();
     s.click_at(at.center(), NONE);
@@ -9818,14 +9831,17 @@ fn video_flow_1_at_the_least_window_names_shorten_buttons_stay_and_the_controls_
             .rect();
     let slider = s.h.get_by_label("Brightness, slider").rect();
     assert!(
-        row.right() < slider.left() && slider.width() >= 36.0,
+        row.right() < value.left() && value.width() >= 60.0,
+        "{value:?}"
+    );
+    assert!(
+        value.right() < slider.left() && slider.width() >= 36.0,
         "{slider:?}"
     );
     assert!(
-        slider.right() < value.left() && value.width() >= 60.0,
-        "{value:?}"
+        slider.right() <= reset.right() + 1.0,
+        "{slider:?} {reset:?}"
     );
-    assert!(value.right() <= reset.right() + 1.0, "{value:?} {reset:?}");
 
     // The last setting is reached by the wheel.
     let was =
@@ -10019,7 +10035,7 @@ fn video_flow_9_a_fade_takes_its_targets_effects_moves_the_ticked_number_and_say
     assert_eq!(pictures_of(&s, GHOST), target, "the target's own stay");
 
     // A choice has no tick and is the target's, read only.
-    choose_effect(&mut s, "Tint");
+    bring_up(&mut s, "Amount");
     assert_eq!(shown_in(&s, "Tint with"), "Colour");
     let mode = s.h.get_by_role_and_label(Role::ComboBox, "Tint with");
     assert!(mode.accesskit_node().is_disabled());
@@ -10038,6 +10054,9 @@ fn video_flow_9_a_fade_takes_its_targets_effects_moves_the_ticked_number_and_say
         problem_of(s, FADE_OF_GHOST).contains("a picture effect its target no longer has")
     });
     video_fx(&mut s, FADE_OF_GHOST);
+    // After those the target has.
+    let over = s.h.get_by_role_and_label(Role::TextInput, "Amount").rect();
+    wheel_down(&mut s, over.center(), 600.0);
     assert!(shows_words(&s, "no longer on the target"));
     s.click("Take Colour off");
     s.settle();
@@ -10089,7 +10108,6 @@ fn video_flow_9_go_on_a_fade_of_one_ticked_number_runs_it_for_its_duration() {
 #[test]
 fn a_fade_flags_a_value_out_of_range_and_taking_from_the_target_switches_an_entry_on() {
     let mut s = pictures(ODD_FADE);
-    assert!(shows_words(&s, "a value is out of range"));
     assert!(shows_words(&s, "so the fade uses 0.00"));
     assert_eq!(box_shows(&s, "Contrast"), "-0.50", "the number held");
     assert!(shows_words(&s, "switched off, nothing moves"));
@@ -10108,7 +10126,7 @@ fn a_fade_flags_a_value_out_of_range_and_taking_from_the_target_switches_an_entr
 #[test]
 fn a_tick_on_an_entry_that_is_off_switches_it_on_in_one_step() {
     let mut s = pictures(ODD_FADE);
-    choose_effect(&mut s, "Tint");
+    bring_up(&mut s, "Red");
     let before = pictures_of(&s, ODD_FADE);
     click_tick(&mut s, "Fade Red");
     let now = &pictures_of(&s, ODD_FADE)[1];
@@ -10131,11 +10149,11 @@ fn a_relative_fade_adds_signed_amounts_and_a_mode_change_keeps_and_flags_them() 
     type_value(&mut s, "Brightness", "-9", Key::Enter);
     assert_eq!(picture_number(&s, RELATIVE_FADE, 0, "brightness"), -2.0);
     // An effect it holds nothing for yet starts at no change.
-    choose_effect(&mut s, "Tint");
     assert_eq!(box_shows(&s, "Amount"), "0.00");
 
+    tab(&mut s, "Geometry");
     pick(&mut s, strings::FADE_MODE, "Absolute");
-    choose_effect(&mut s, "Colour");
+    tab(&mut s, "Video FX");
     assert_eq!(
         picture_number(&s, RELATIVE_FADE, 0, "contrast"),
         -0.5,
@@ -10276,4 +10294,148 @@ fn the_tab_in_the_inspectors_window_is_drawn_at_every_size_of_it() {
     s.drag(corner, window.max);
     assert!(is_chosen(&s, "Tint"));
     assert_eq!(box_shows(&s, "Amount"), "0.80");
+}
+
+/// A name too long for its row is cut, what is wrong with the effect stays readable, and the
+/// button that takes it off is whole and works, whatever tabs were shown before.
+#[test]
+fn a_long_effect_name_is_cut_and_its_button_stays_whole_after_other_cues_were_shown() {
+    let mut s = pictures(FADE_OF_GHOST);
+    for row in [ODD_FADE, GHOST, FADE_OF_GHOST, GHOST] {
+        video_fx(&mut s, row);
+    }
+    let long = "A plug-in with a long name from another computer";
+    let row = s.h.get_by_role_and_label(Role::ListItem, long).rect();
+    let add = s.at("Add an Effect");
+    assert!(row.right() <= add.right() + 1.0, "{row:?} under {add:?}");
+    let remove = s.h.get_by_label(&format!("Take {long} off")).rect();
+    assert!(row.contains_rect(remove), "{remove:?} in {row:?}");
+    let cut = |(words, at): &(String, Rect)| {
+        words.starts_with("A plug") && words.ends_with('\u{2026}') && at.right() < remove.left()
+    };
+    assert!(s.drawn().iter().any(cut), "the name");
+    let whole =
+        |(words, at): &(String, Rect)| words == "not in this openLab" && row.contains_rect(*at);
+    assert!(s.drawn().iter().any(whole), "what is wrong");
+    // The whole name is the cut one's tooltip.
+    let before = s.h.query_all_by_label(long).count();
+    s.h.event(Event::PointerMoved(pos2(
+        remove.left() - 30.0,
+        remove.center().y,
+    )));
+    for _ in 0..90 {
+        s.frame();
+    }
+    assert!(s.h.query_all_by_label(long).count() > before, "its tooltip");
+
+    s.click(&format!("Take {long} off"));
+    s.settle();
+    assert_eq!(pictures_of(&s, GHOST).len(), 3);
+}
+
+/// An effect added at the foot of a list longer than its room comes wholly into view.
+#[test]
+fn an_effect_added_out_of_view_scrolls_its_row_into_view() {
+    let mut s = pictures(GHOST);
+    for kind in ["Exposure", "Gamma", "Invert", "Shutter"] {
+        s.click("Add an Effect");
+        s.settle();
+        s.click(kind);
+        s.settle();
+    }
+    for _ in 0..30 {
+        s.frame();
+    }
+    assert_eq!(pictures_of(&s, GHOST).len(), 8);
+    let last = s.h.get_by_role_and_label(Role::ListItem, "Shutter").rect();
+    let foot = s.h.ctx.content_rect().height() - 36.0 - 22.0;
+    assert!(last.bottom() <= foot, "{last:?} over {foot}");
+    let first = s.h.get_by_role_and_label(Role::ListItem, "Colour").rect();
+    assert!(
+        first.top() < s.at("Add an Effect").bottom(),
+        "{first:?} went up"
+    );
+}
+
+/// Every effect a Fade can move is there at once, in the target's order, each number's box before
+/// its slider; a ticked number's box stands out.
+#[test]
+fn a_fades_effects_stand_one_under_the_other_in_the_targets_order() {
+    let s = pictures(FADE_OF_GHOST);
+    let top = |role, name: &str| s.h.get_by_role_and_label(role, name).rect().top();
+    let places = [
+        top(Role::Heading, "Colour"),
+        top(Role::TextInput, "Saturation"),
+        top(Role::Heading, "Tint"),
+        top(Role::TextInput, "Amount"),
+        top(Role::Heading, "Green or Blue Key"),
+        top(Role::TextInput, "Spill removal"),
+        top(
+            Role::Heading,
+            "A plug-in with a long name from another computer",
+        ),
+    ];
+    assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+    let value =
+        s.h.get_by_role_and_label(Role::TextInput, "Brightness")
+            .rect();
+    let slider = s.h.get_by_label("Brightness, slider").rect();
+    let tick =
+        s.h.get_by_role_and_label(Role::CheckBox, "Fade Brightness")
+            .rect();
+    assert!(tick.right() < value.left() && value.right() < slider.left());
+    // The rate of a Video cue is on this tab too, and nothing here chooses an effect.
+    assert!(
+        s.h.query_by_role_and_label(Role::CheckBox, strings::FADE_RATE)
+            .is_some()
+    );
+    assert!(
+        s.h.query_by_role_and_label(Role::ListItem, "Tint")
+            .is_none()
+    );
+}
+
+/// Paste Properties, every box ticked: the picture's effects and blend mode of a Video cue go onto
+/// a Text cue, in one undo step; a Fade's onto a Fade.
+#[test]
+fn video_effects_and_the_blend_mode_are_pasted_from_one_cue_onto_another() {
+    let mut s = pictures(GHOST);
+    let paste = |s: &mut Screen, from: usize, to: usize| {
+        choose(s, from);
+        s.copy();
+        choose(s, to);
+        s.menu(
+            strings::menu::EDIT,
+            strings::action(openlab_app::ui::actions::Action::PasteProperties),
+        );
+        s.paste();
+        assert!(s.shows("Video effects"));
+    };
+    paste(&mut s, GHOST, TITLE);
+    assert!(s.shows("Blend mode"));
+    s.key(NONE, Key::A);
+    s.click(strings::PASTE_APPLY);
+    s.until("pasted", |s| pictures_of(s, TITLE) == pictures_of(s, GHOST));
+    assert_eq!(blend_of(&s, TITLE), openlab_core::BlendMode::Screen);
+    s.key(CTRL, Key::Z);
+    s.until("one undo", |s| pictures_of(s, TITLE).is_empty());
+    assert_eq!(blend_of(&s, TITLE), openlab_core::BlendMode::Normal);
+
+    paste(&mut s, ODD_FADE, FADE_OF_GHOST);
+    assert!(!s.shows("Blend mode"), "a Fade has none");
+    s.key(NONE, Key::A);
+    s.click(strings::PASTE_APPLY);
+    s.until("pasted", |s| {
+        pictures_of(s, FADE_OF_GHOST) == pictures_of(s, ODD_FADE)
+    });
+}
+
+/// A Fade of a silent picture with nothing ticked is told by the tabs it has.
+#[test]
+fn a_fade_of_a_silent_picture_that_moves_nothing_names_the_tabs_it_has() {
+    let mut s = pictures(FADE_OF_GHOST);
+    assert!(s.h.query_by_role_and_label(Role::Tab, "Levels").is_none());
+    let id = cue_at(&s, FADE_OF_GHOST);
+    let words = "Tick what it is to change on its Geometry, Audio FX or Video FX tab.";
+    assert!(tip_says(&mut s, id, words));
 }

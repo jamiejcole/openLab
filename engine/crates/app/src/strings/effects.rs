@@ -17,13 +17,12 @@ pub const RESET_TIP: &str = "Sets every value of this effect back to what a new 
 pub const TAKE_PICTURES_TIP: &str = "Sets every value here to what the target\u{2019}s has now, or in a relative fade to no change, and switches the effects on. The ticks stay as they are.";
 pub const CHOICE_IS_TARGETS: &str = "Set on the target; a fade cannot change it";
 pub const SWITCHED_OFF: &str = "switched off, nothing moves";
-pub const OUT_OF_RANGE: &str = "a value is out of range";
 pub const COLOUR: &str = "Colour";
 pub const BLEND: &str = "Blend:";
 pub const BLEND_TIP: &str = "How the picture combines with the cues below it on its stage";
 pub const OPEN: &str = "Open";
 pub const REMOVE: &str = "Take this effect off";
-pub const MISSING: &str = "not in this openLab, does nothing";
+pub const MISSING: &str = "not in this openLab";
 pub const GONE: &str = "no longer on the target";
 pub const TAKE: &str = "Take Settings from Target";
 pub const TAKE_TIP: &str =
@@ -38,6 +37,8 @@ pub const ROW_WIDTH: &str = "Sharpness (Q)";
 /// The state of a cue that has ended while its effects still sound.
 pub const RINGING: &str = "Ringing on";
 pub const PASTE_CATEGORY: &str = "Audio effects";
+pub const PASTE_VIDEO_CATEGORY: &str = "Video effects";
+pub const PASTE_BLEND: &str = "Blend mode";
 pub const PASTE_PROPERTY: &str = "Effects with their settings";
 
 pub fn full(most: usize) -> String {

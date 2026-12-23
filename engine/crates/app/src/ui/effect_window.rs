@@ -32,8 +32,10 @@ const STEP: f32 = 26.0;
 #[derive(Debug, Default)]
 pub struct State {
     open: Vec<Open>,
-    /// What the Video FX tab holds of the effect whose controls it shows.
-    panel: Option<Open>,
+    /// What the Video FX tab holds of each effect whose controls it shows.
+    panel: Vec<Open>,
+    /// The effect just added, until its row is brought into view.
+    pub added: Option<EffectId>,
     /// The picture's effect chosen on each cue, and its place, which another takes when it goes.
     chosen: HashMap<CueId, (EffectId, usize)>,
     /// Esc: the field being typed in lets go of the keys.
@@ -324,10 +326,11 @@ pub fn commit_now(view: &mut View<'_>) {
         commit(view, open);
     }
     view.win.effect_windows.open = windows;
-    if let Some(mut open) = view.win.effect_windows.panel.take() {
-        commit(view, &mut open);
-        view.win.effect_windows.panel = Some(open);
+    let mut held = std::mem::take(&mut view.win.effect_windows.panel);
+    for open in &mut held {
+        commit(view, open);
     }
+    view.win.effect_windows.panel = held;
 }
 
 /// The size of each kind's window, as the macOS app's, and the least it can be made.
@@ -650,7 +653,7 @@ impl Editor<'_, '_> {
                 dim,
             );
             self.slider(ui, slider, &spec.key, &label, (min, max, unit), live);
-            self.value(ui, boxed, &spec.key, &label, live, None);
+            self.value(ui, boxed, &spec.key, &label, live, false);
         }
     }
 
@@ -758,16 +761,8 @@ impl Editor<'_, '_> {
     }
 
     /// A value's box: typed in after a click, or dragged up and down.
-    /// `flag`: why the value is out of place.
-    fn value(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        key: &str,
-        label: &str,
-        live: bool,
-        flag: Option<&str>,
-    ) {
+    /// `ticked`: a Fade moves it, so its box is coloured.
+    fn value(&mut self, ui: &mut Ui, rect: Rect, key: &str, label: &str, live: bool, ticked: bool) {
         let Some((min, max, unit)) = self.range(key) else {
             return;
         };
@@ -781,6 +776,10 @@ impl Editor<'_, '_> {
         let id = ui.scope_id().with(("value", key));
         let focused = ui.memory(|m| m.has_focus(id));
         ctl::field_bezel(ui.painter(), rect, Size::Small, focused, &look);
+        if ticked {
+            ui.painter()
+                .rect_filled(rect.shrink(1.0), Size::Small.radius(), super::theme::TICKED);
+        }
         let row = ui.fonts_mut(|f| f.row_height(&ctl::font(Size::Small)));
         let inner = Rect::from_min_size(
             pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
@@ -792,9 +791,10 @@ impl Editor<'_, '_> {
             .id(id)
             .frame(egui::Frame::NONE)
             .font(ctl::font(Size::Small))
-            .text_color(match flag {
-                Some(_) => look.caution,
-                None => ctl::ink(&look, enabled && live),
+            .text_color(if ticked {
+                egui::Color32::WHITE
+            } else {
+                ctl::ink(&look, enabled && live)
             })
             .margin(egui::Vec2::ZERO)
             .desired_width(inner.width())
@@ -959,13 +959,13 @@ impl Editor<'_, '_> {
                 (row.center().y - SLIDER_HEIGHT / 2.0)..=(row.center().y + SLIDER_HEIGHT / 2.0),
             );
             self.slider(ui, slider, "output", &label, (min, max, unit), true);
-            self.value(ui, boxed, "output", &label, true, None);
+            self.value(ui, boxed, "output", &label, true, false);
         }
     }
 
     /// An equaliser column's box: faint while its filter is off, and still to be typed in.
     fn filter_value(&mut self, ui: &mut Ui, cell: Rect, key: &str, label: &str, on: bool) {
-        self.value(ui, cell, key, label, true, None);
+        self.value(ui, cell, key, label, true, false);
         if !on {
             let wash = self.view.look.window.gamma_multiply(0.55);
             ui.painter().rect_filled(cell.shrink(1.0), 4.0, wash);
