@@ -21,12 +21,13 @@ use super::pictures::{Frame, Source};
 /// Longer than the app waits for an answer (`first_frames::LIMIT` there).
 const LONGEST: Duration = Duration::from_secs(25);
 
-/// Writes the picture of the `kind` (`still` or `movie`) of file at `path`.
-pub fn write<S: Source>(kind: &str, path: &str) -> ExitCode {
+/// Writes the picture of the `kind` (`still` or `movie`) of file at `path`. `end_now` ends the
+/// process whatever its main thread is stuck in.
+pub fn write<S: Source>(kind: &str, path: &str, end_now: fn() -> !) -> ExitCode {
     // The app that would kill a hung one may have quit: none is left behind holding the file.
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         std::thread::sleep(LONGEST);
-        std::process::exit(1);
+        end_now()
     });
     let frame = match kind {
         "still" => S::still(path),

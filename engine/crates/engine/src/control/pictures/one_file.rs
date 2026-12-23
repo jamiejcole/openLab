@@ -107,8 +107,9 @@ impl DocCx<'_> {
             group,
         });
         if begun {
-            // The length told is the old file's: the cue must not end by it while it waits.
-            fx.feedback.push(Input::ActionLengthUnknown { cue, run });
+            // The length told is the old file's, by this very start perhaps: the cue must not end by
+            // it while it waits.
+            fx.picture_says(Input::ActionLengthUnknown { cue, run });
             self.hold_start(cue, run, fx);
         }
         true

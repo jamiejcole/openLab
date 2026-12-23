@@ -77,7 +77,9 @@ pub fn run(args: Vec<String>) -> ExitCode {
         [flag, path] if flag == "--probe" => {
             super::print_probe(&probe::probe(std::path::Path::new(path)))
         }
-        [flag, kind, path] if flag == "--frame" => first_frame::write::<media::Movie>(kind, path),
+        [flag, kind, path] if flag == "--frame" => {
+            first_frame::write::<media::Movie>(kind, path, end_now)
+        }
         #[cfg(feature = "test-support")]
         [flag, rest @ ..] if flag == "--make-test-media" => match testmedia::make(rest) {
             Ok(()) => ExitCode::SUCCESS,

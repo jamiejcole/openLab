@@ -35,8 +35,9 @@ extension WorkspaceSettingsWindowController {
     }
 
     /// Commits what is being typed in a stage or patch editor, as the settings window's own fields are,
-    /// and waits for the engine's answers to edits already sent. False: an edit was refused; that editor
-    /// is brought forward (not key) with the reason.
+    /// and waits for the engine's answers to edits already sent (whatever those are: they were made
+    /// before the close). False: what was being typed was refused; that editor is brought forward (not
+    /// key) with the reason.
     func commitEditors() async -> Bool {
         var taken = true
         for editor in stageEditors.values {
