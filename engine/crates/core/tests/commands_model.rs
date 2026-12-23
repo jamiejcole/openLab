@@ -1441,6 +1441,7 @@ fn crosspoints_and_device_outputs_can_be_edited_and_undone() {
             level_db: -10.0,
             mute: true,
             solo: false,
+            chain: Default::default(),
         }
     );
     // A solo is its own flag: the entry stays while only it differs from the default, clearing it
@@ -1493,6 +1494,7 @@ fn crosspoints_and_device_outputs_can_be_edited_and_undone() {
                     level_db: -6.0,
                     mute: true,
                     solo: false,
+                    chain: Default::default(),
                 }],
             },
         ),
@@ -1556,6 +1558,7 @@ fn bad_crosspoint_and_device_output_edits_are_refused() {
                         level_db: 0.0,
                         mute: true,
                         solo: false,
+                        chain: Default::default(),
                     };
                     2
                 ],
@@ -1570,6 +1573,7 @@ fn bad_crosspoint_and_device_output_edits_are_refused() {
                         level_db: 0.0,
                         mute: true,
                         solo: false,
+                        chain: Default::default(),
                     };
                     65
                 ],
@@ -1662,6 +1666,7 @@ fn narrowing_the_maximum_limits_crosspoints_and_device_outputs() {
         level_db: 9.0,
         mute: true,
         solo: false,
+        chain: Default::default(),
     }];
     let clamps = ws.limit_clamps(LevelLimits {
         max_db: 0.0,
@@ -1704,6 +1709,7 @@ fn raising_the_minimum_over_a_dense_matrix_is_one_command_per_list() {
             level_db: -50.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         })
         .collect();
     let before = ws.clone();
@@ -1743,12 +1749,14 @@ fn a_device_output_clamped_to_its_default_leaves_the_list() {
             level_db: 6.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         },
         DeviceOutputLevel {
             device_output: 1,
             level_db: -6.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         },
     ];
     let clamps = ws.limit_clamps(LevelLimits {

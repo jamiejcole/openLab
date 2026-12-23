@@ -416,7 +416,9 @@ final class ProtocolFixtureTests: XCTestCase {
     }
 
     func testDecodedValuesAreRight() throws {
-        guard case .welcome(let v, let snap) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(let v, let snap, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome")
         }
         XCTAssertEqual(v, protocolVersion)
@@ -454,6 +456,31 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertNil(preview.revision)
         XCTAssertEqual(p.matches.map(\.file), ["media/rain.wav"])
         XCTAssertTrue(p.capped)
+    }
+
+    /// AUD-16: the effect catalogue comes with the welcome, each parameter with its range, and `tailing`
+    /// with a cue's state (absent: false).
+    func testTheEffectCatalogueAndTailingDecodeFromTheEngineFixtures() throws {
+        guard
+            case .welcome(_, _, let sent) = try ServerMessage.decode(try Fixtures.text("server", "welcome")),
+            let effects = sent
+        else { return XCTFail("welcome effects") }
+        XCTAssertEqual(effects.maxPerCue, 8)
+        XCTAssertEqual(effects.maxPerOutput, 4)
+        XCTAssertEqual(effects.kinds.map(\.kind), ["eq", "compressor", "delay", "reverb"])
+        XCTAssertEqual(Set(effects.kinds.map(\.medium)), ["sound"])
+        let eq = try XCTUnwrap(effects.kinds.first).params
+        func range(_ key: String) -> EffectParam.Range? { eq.first { $0.key == key }?.range }
+        XCTAssertEqual(range("high_pass.on"), .toggle(initial: false))
+        XCTAssertEqual(range("band_1.freq"), .number(min: 20, max: 20000, initial: 200, unit: "hz"))
+        XCTAssertEqual(range("low_pass.slope"), .choice(values: [12, 24], initial: 12, unit: "db_per_octave"))
+        for (fixture, expected) in [("runtime_state_tailing", true), ("runtime_state_idle", false)] {
+            guard case .runtime(_, let changes) = try ServerMessage.decode(try Fixtures.text("server", fixture)),
+                case .cueState(_, let state, _, let tailing)? = changes.first
+            else { return XCTFail(fixture) }
+            XCTAssertEqual(state, .idle, fixture)
+            XCTAssertEqual(tailing, expected, fixture)
+        }
     }
 
     /// The workspace's live fade preview reaches the app from its own fixture; absent reads as false, and
@@ -550,7 +577,9 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(on.showMode)
         XCTAssertEqual(on.undoName, "rename_route")
         XCTAssertEqual(on.redoName, "add_region")
-        guard case .welcome(_, let snapshot) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(_, let snapshot, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome")
         }
         XCTAssertFalse(snapshot.document.showMode)

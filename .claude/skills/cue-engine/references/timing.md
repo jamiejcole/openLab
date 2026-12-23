@@ -98,7 +98,7 @@ Voice actions apply to armed Audio cues only. Group operations also reach descen
 | idle | pre-waiting (new run) | idle | idle | idle | loaded, `LoadVoice` | idle |
 | loaded | pre-waiting (same run, load offset) | idle, `UnloadVoice` | loaded | loaded | reload: `UnloadVoice`, `LoadVoice`, new run | idle, `UnloadVoice` |
 | pre-waiting | `TriggerIgnored` | idle (action and continue cancelled) | paused | pre-waiting | `LoadIgnored` | idle |
-| running | `TriggerIgnored` | idle, `StopVoice`; with fade: stopping (silent cues: idle) | paused, `PauseVoice` | running | `LoadIgnored` | idle, `StopVoice` |
+| running | `TriggerIgnored` | idle, `StopVoice` (its effects may ring: `effects.md`); with fade: stopping (silent cues: idle) | paused, `PauseVoice` | running | `LoadIgnored` | idle, `StopVoice` |
 | paused | resumes | idle, `StopVoice` (with fade: hard) | paused | `ResumeVoice` | `LoadIgnored` | idle, `StopVoice` |
 | post-waiting | `TriggerIgnored` | idle (next cue cancelled) | paused | post-waiting | `LoadIgnored` | idle |
 | stopping | `TriggerIgnored` | idle, hard `StopVoice` | stopping | stopping | `LoadIgnored` | idle, hard `StopVoice` |
@@ -129,7 +129,7 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 
 - `Nothing` (default): ignored (`TriggerIgnored`); a paused cue resumes.
 - `Panic`: the cue's own panic (fade over `panic_duration`, 0 = at once). Not a workspace panic: other cues and `panic_end()` untouched. Counts as fading out in a panic.
-- `Stop`, `HardStop`: stop it and everything in it at once. (QLab's two differ only for audio effect tails, which we lack.)
+- `Stop`, `HardStop`: stop it and everything in it at once. They differ only for what its effects still sound: `Stop` lets it ring, `HardStop` cuts it (`effects.md`).
 - `HardStopAndRestart`: hard-stop, then start afresh (new run and `RunId`, pre-wait from the top). At most once per sample: a run triggered on the trigger's own sample (also the run a restart just made) ignores it, so a continue chain back to the cue restarts it once, not until the chain limit.
 - Restart is charged to the chain budget (spent: nothing, not even the stop). A restarted playlist child stays current. Static problems: stopped, new run keeps timing without starting.
 - `Devamp`: as a Devamp cue on itself (mode `current_slice`, no start-next-cue or stop-when-slice-ends): playing audio gets `DevampVoice`; a looping playlist finishes its child and completes; a cue paused in its action (only via release) keeps it for the resume. Cannot devamp: `DevampIgnored`.
@@ -149,6 +149,7 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 - A press on a paused cue resumes it; the release follows the on-release option. Dispatch: skill `engine-control`.
 
 ## Feedback
+- `ActionEnded` and `ActionLength` tell the end of the cue's own sound, never of what its effects still sound after it; `TailBegan` and `TailEnded` tell of that (`effects.md`).
 - `ActionEnded`, `ActionFailed`, `StartFailed`, `ActionLength`, `DevampScheduled`, `DevampIgnored` are matched on cue and run. Feedback for an idle cue, unknown cue or old run (stopped, reset, resumed or restarted since) is ignored. Feedback naming a Group or a running Fade is ignored (no voice).
 - `StartFailed` is `ActionFailed` for a voice that produced no audio yet: stream could not open or prime (file gone, read error before the first block) or the mixer refused its first start (not a resume). The cue breaks the same way but was only skipped (rule 2). Any later failure is `ActionFailed`.
 - `ActionLength { cue, run, frames }`: the binary sends a finite show voice's action length in samples from the action's start (load offset included; a start held past its deadline adds the delay), so the engine owns the end as a deadline: follow, playlist step and group completion land on the end sample inside the lookahead window, not a block late.

@@ -115,10 +115,17 @@ pub enum Input {
     TriggerReleased {
         cue: CueId,
     },
-    /// Stop a cue. With a fade of non-zero length a playing audio cue fades out first.
+    /// Stop a cue. With a fade of non-zero length a playing audio cue fades out first; without,
+    /// it stops at once and its effects ring until they have died away (a cue that is fading out
+    /// already is cut).
     Stop {
         cue: CueId,
         fade_out: Option<FadeSpec>,
+    },
+    /// Stop a cue and everything in it at once, their effects with them: also what they still
+    /// sound of runs that have ended.
+    HardStop {
+        cue: CueId,
     },
     Pause {
         cue: CueId,
@@ -170,7 +177,24 @@ pub enum Input {
         number: String,
     },
     /// Feedback: the run's voice ended by itself (or its fade-out stop finished) at sample `at`.
+    /// Of a voice with effects this is the end of its own sound, not of what they still sound.
     ActionEnded {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+    },
+    /// Feedback, after `ActionEnded` or a `StopVoice` that lets it ring: the voice has nothing
+    /// more to play from sample `at` on, and its effects still sound. The cue shows it from now
+    /// on. Not sent for a paused voice. Nothing waits for it.
+    TailBegan {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+    },
+    /// Feedback: the effects of the ended run have died away, or its voice is gone for another
+    /// reason (also when no `TailBegan` was sent for it). Lost, the tail is cut after
+    /// [`TAIL_LIMIT_SECONDS`](super::TAIL_LIMIT_SECONDS).
+    TailEnded {
         cue: CueId,
         run: RunId,
         at: SampleTime,
@@ -291,7 +315,10 @@ pub enum Input {
     },
     /// Stop All: every cue of every list, at every depth, and every preview, stops at once (no
     /// fades, nothing pending fires). Unlike Panic it starts no fade and leaves no panic window.
+    /// The show cues' effects ring until they have died away.
     StopAll,
+    /// Stop All that silences the effects too, and what still rings.
+    HardStopAll,
     /// One cue's own panic, as its `panic` second trigger: the cue and everything in it fade out
     /// over `panic_duration` (0: stop at once). Other cues and the workspace panic are untouched.
     PanicCue {
@@ -416,6 +443,11 @@ pub enum CueProblem {
     },
     /// A Fade cue that sets no level to fade (QLab: "No parameters set to fade").
     NothingToFade,
+    /// A Fade cue has an effect ticked that its target does not have (any more): `effect` is the
+    /// first such one, by its id in the target and the Fade.
+    EffectMissing {
+        effect: crate::model::EffectId,
+    },
     /// A Fade cue in Path mode whose path has fewer than two points (VID-05).
     PathTooShort,
     /// An Audio or Video cue with no media file.
@@ -560,7 +592,16 @@ impl fmt::Display for CueProblem {
             Self::NewTargetUnnumbered { target } => {
                 write!(f, "new target {target} has no number")
             }
-            Self::NothingToFade => write!(f, "no levels, rate or picture values set to fade"),
+            Self::NothingToFade => {
+                write!(f, "no levels, rate, effects or picture values set to fade")
+            }
+            Self::EffectMissing { effect } => {
+                write!(
+                    f,
+                    "its target does not have effect {}, which it fades",
+                    effect.0
+                )
+            }
             Self::PathTooShort => write!(f, "its path needs at least two points"),
             Self::NoMedia => write!(f, "no media file"),
             Self::MissingFont { font } => write!(f, "missing font {font}"),
@@ -791,11 +832,16 @@ pub enum Action {
         offset: SampleTime,
     },
     /// Stop the run's voice on sample `at` (never before its start), optionally fading out.
+    /// `ring` (only without a fade): it plays nothing more of its own from `at`, and its effects
+    /// sound on until they have died away. Otherwise it is silent on `at` or at the fade's end,
+    /// effects included. Also sent for a run that has ended and whose effects may still sound
+    /// (`ring` false); the voice may be gone by then.
     StopVoice {
         cue: CueId,
         run: RunId,
         at: SampleTime,
         fade: Option<StopFade>,
+        ring: bool,
     },
     /// Pause the run's voice on sample `at`; it is then `offset` samples into the action.
     PauseVoice {
@@ -820,6 +866,13 @@ pub enum Action {
         state: CueState,
         at: SampleTime,
     },
+    /// The cue's effects began or ceased to sound after it ended (`CueEngine::is_tailing`). Not a
+    /// state: the cue is idle, or whatever it has been started to since.
+    TailChanged {
+        cue: CueId,
+        tailing: bool,
+        at: SampleTime,
+    },
     /// The list's standing-by cue (CL-06) changed; `None` = past the end or an empty list.
     PlayheadChanged {
         list: CueListId,
@@ -836,7 +889,8 @@ pub enum Action {
     /// Ramp one gain of the run's voice to `gain` (linear amplitude, as the mixer's `Ramp`) over
     /// `frames` samples from sample `at`, with `curve`. The mixer starts the ramp from the value
     /// the gain has on `at`, so an interrupted ramp continues smoothly. `frames` 0 sets the gain
-    /// (de-zippered, or at once on the voice's start sample).
+    /// (de-zippered, or at once on the voice's start sample). A value of an effect
+    /// (`LevelParam::Effect`) goes the same way in its own unit; a switch changes at once.
     Ramp {
         cue: CueId,
         run: RunId,
@@ -889,6 +943,26 @@ pub enum Action {
         gain: f32,
         frames: SampleTime,
         cap: f32,
+    },
+    /// The effects of the run's cue were edited while it plays: one was added, removed or moved.
+    /// Its sound goes through `effects` in that order from sample `at` (without a gap, those that
+    /// stay keeping what they sound if they can), at the values given there; `Ramp`s that follow
+    /// put those a Fade cue holds or moves where they are. An effect openLab does not have is
+    /// passed over.
+    SetEffects {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        effects: crate::effects::Effects,
+    },
+    /// Take effect `effect` of the run's voice in or out of its sound on sample `at` (its tick in
+    /// the cue was changed); its values stay.
+    SwitchEffect {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        effect: crate::model::EffectId,
+        on: bool,
     },
     /// Leave the run's voice's current loop at the end of the play under way when the command
     /// applies on sample `at` (the mixer's `Devamp`); `stop` ends the voice there. The audio side

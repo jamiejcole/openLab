@@ -9,6 +9,7 @@ use crate::fade_curve::RampCurve;
 use crate::model::CueId;
 
 use super::level::{self, Level, LevelParam};
+use super::operations::StopHow;
 use super::run::{FadeRamp, Slot, Voice};
 use super::types::Action;
 use super::{Ctx, CueEngine};
@@ -44,7 +45,7 @@ impl CueEngine {
             return;
         };
         if matches!(self.slots.get(&cue), Some(Slot::Active(_))) {
-            self.stop_tree(cue, None, cx);
+            self.stop_tree(cue, StopHow::Ring, cx);
         }
         let rate = self.config.sample_rate().get();
         let edit = level::edit_frames(rate);

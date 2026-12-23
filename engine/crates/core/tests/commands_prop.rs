@@ -229,6 +229,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             }
         }
         5 if p.d.is_multiple_of(2) => CueKind::Arm {
@@ -279,7 +280,11 @@ fn make_cue(ws: &Workspace, g: &mut Gen, p: &Pick) -> Cue {
 }
 
 fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
-    match variant % 20 {
+    match variant % 21 {
+        20 => CueProperty::EditEffects {
+            list: Medium::Sound,
+            edit: effect_edit(p),
+        },
         0 => CueProperty::Name {
             value: format!("name {}", p.b),
         },
@@ -570,6 +575,43 @@ fn patch_output_from(p: &Pick) -> PatchOutput {
         level_db: level(p.c),
         mute: p.d.is_multiple_of(2),
         polarity_inverted: p.b.is_multiple_of(2),
+        chain: Default::default(),
+    }
+}
+
+fn patch_place(p: &Pick) -> PatchPlace {
+    if p.a.is_multiple_of(2) {
+        PatchPlace::Output {
+            output: p.c as usize % 4,
+        }
+    } else {
+        PatchPlace::DeviceOutput {
+            device_output: [0, 1, 63, 64][p.c as usize % 4],
+        }
+    }
+}
+
+/// An edit of a small pool of effects: refusals (a repeat, a value or place out of range, one
+/// effect too many, none there) and changes.
+fn effect_edit(p: &Pick) -> EffectEdit {
+    let id = EffectId(uuid::Uuid::from_u128(u128::from(p.c % 6)));
+    let index = p.d as usize % 5;
+    match p.d % 7 {
+        0..=2 => EffectEdit::Add {
+            index,
+            effect: Effect::new(id, EffectKind::ALL[p.a as usize % 4]),
+        },
+        3 => EffectEdit::Remove { id },
+        4 => EffectEdit::Move { id, index },
+        5 => EffectEdit::SetOn {
+            id,
+            value: p.a.is_multiple_of(2),
+        },
+        _ => EffectEdit::SetParam {
+            id,
+            param: ["output", "mix", "band_1.gain", "ping_pong"][p.a as usize % 4].into(),
+            value: ParamValue::Number(f64::from(p.d % 130)),
+        },
     }
 }
 
@@ -578,7 +620,15 @@ fn patch_property(p: &Pick) -> PatchProperty {
     // Device outputs in range, at the edge and past it; cue outputs likewise.
     let device_output = [0, 1, 5, 63, 64, u32::MAX][p.a as usize % 6];
     let cue_output = [0, 1, 3, 127, 128][p.c as usize % 5];
-    match p.b % 13 {
+    match p.b % 15 {
+        13 => PatchProperty::EditEffects {
+            at: patch_place(p),
+            edit: effect_edit(p),
+        },
+        14 => PatchProperty::Channels {
+            at: patch_place(p),
+            value: (p.d % 4) as u8,
+        },
         8 => PatchProperty::Crosspoint {
             output: cue_output,
             device_output,
@@ -613,6 +663,7 @@ fn patch_property(p: &Pick) -> PatchProperty {
                     level_db: level(p.c.wrapping_add(i)),
                     mute: i.is_multiple_of(2),
                     solo: false,
+                    chain: Default::default(),
                 })
                 .collect(),
         },

@@ -13,7 +13,7 @@ use crate::cue_engine::{
     Action, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning, GoIgnoredReason,
     PreviewIgnoredReason, SampleTime,
 };
-use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
+use crate::model::{CueId, CueListId, EffectId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
 
 /// The most a reason, device name or font name in a cue's problem takes as JSON (escapes
@@ -205,6 +205,10 @@ pub enum WireProblem {
         target: CueId,
     },
     NothingToFade,
+    /// A Fade cue has an effect ticked that its target does not have: `effect` is its id.
+    EffectMissing {
+        effect: EffectId,
+    },
     PathTooShort,
     NoMedia,
     MediaMissing {
@@ -323,6 +327,7 @@ impl From<&CueProblem> for WireProblem {
                 Self::NewTargetUnnumbered { target: *target }
             }
             CueProblem::NothingToFade => Self::NothingToFade,
+            CueProblem::EffectMissing { effect } => Self::EffectMissing { effect: *effect },
             CueProblem::PathTooShort => Self::PathTooShort,
             CueProblem::NoMedia => Self::NoMedia,
             CueProblem::MediaMissing { media } => Self::MediaMissing {
@@ -652,6 +657,10 @@ pub enum RuntimeChange {
         state: WireCueState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<WireBrokenReason>,
+        /// The cue's effects still sound after it ended (a reverb dying away), whatever its state
+        /// is now. Absent: false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tailing: bool,
     },
     /// The cue's full list of static problems; empty when it has none.
     Problems {
@@ -827,7 +836,18 @@ impl RuntimeChange {
                 cue: *cue,
                 state: (*state).into(),
                 reason: engine.state_reason(*cue, *state).map(Into::into),
+                tailing: engine.is_tailing(*cue),
             },
+            // Sent with the state the cue has, which has not changed.
+            Action::TailChanged { cue, tailing, .. } => {
+                let state = engine.state(*cue);
+                Self::CueState {
+                    cue: *cue,
+                    state: state.into(),
+                    reason: engine.state_reason(*cue, state).map(Into::into),
+                    tailing: *tailing,
+                }
+            }
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,
                 cue: *cue,
@@ -874,6 +894,8 @@ impl RuntimeChange {
             | Action::Ramp { .. }
             | Action::PatchRamp { .. }
             | Action::Picture { .. }
+            | Action::SetEffects { .. }
+            | Action::SwitchEffect { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }

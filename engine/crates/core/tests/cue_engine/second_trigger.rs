@@ -86,7 +86,9 @@ fn voice_stops(actions: &[Action]) -> Vec<(CueId, RunId, SampleTime, Option<Stop
     actions
         .iter()
         .filter_map(|a| match a {
-            Action::StopVoice { cue, run, at, fade } => Some((*cue, *run, *at, *fade)),
+            Action::StopVoice {
+                cue, run, at, fade, ..
+            } => Some((*cue, *run, *at, *fade)),
             _ => None,
         })
         .collect()
@@ -1310,4 +1312,16 @@ fn play_next_moves_a_playlist_on_at_most_once_per_sample() {
         }]
     );
     assert_eq!(playing(&rig.start(101, 1)), vec![id(13)]);
+}
+
+#[test]
+fn only_a_hard_stop_second_trigger_cuts_what_the_effects_still_sound() {
+    use SecondTrigger::{HardStop, HardStopAndRestart, Stop};
+    for (option, ring) in [(Stop, true), (HardStop, false), (HardStopAndRestart, false)] {
+        let mut rig = Rig::new(vec![with(echoing(1), option)]);
+        rig.start(0, 1);
+        let run = rig.run(1);
+        let a = rig.start(500, 1);
+        assert_eq!(rings(&a), vec![(run, 500, None, ring)], "{option:?}");
+    }
 }

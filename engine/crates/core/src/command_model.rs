@@ -22,8 +22,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::cart::CartGrid;
-use crate::command::{Command, CommandError, Inverse, Position};
-use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
+use crate::command::{Command, CommandError, EffectEdit, Inverse, Position, edited_effects};
+use crate::cue::{CueKind, Hotkey, LevelLimits, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
+use crate::effects::{EffectIssue, Effects, OutputChain};
 use crate::mic::{InputDevice, InputPatch, MAX_INPUT_PATCHES, input_device_problem};
 use crate::midi::{MAX_MIDI_PATCHES, MidiPatch, midi_device_problem};
 use crate::model::{
@@ -34,7 +35,8 @@ use crate::model::{
 use crate::model::{InputPatchId, MidiPatchId, RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
 use crate::validate::{
-    host_problem, interface_problem, name_problem, patch_problems, settings_problems, visit,
+    IssueKind, ValidationIssue, host_problem, interface_problem, name_problem, patch_problems,
+    settings_problems, visit,
 };
 use crate::video::{
     MAX_REGIONS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGES, OutputRoute, Region, RegionProperty,
@@ -856,6 +858,78 @@ pub enum PatchProperty {
     DeviceOutputs {
         value: Vec<DeviceOutputLevel>,
     },
+    /// Every effect of one output, in order (AUD-16).
+    Effects {
+        at: PatchPlace,
+        value: Effects,
+    },
+    /// One change to an output's effects as the engine has them now.
+    EditEffects {
+        at: PatchPlace,
+        edit: EffectEdit,
+    },
+    /// 1, or 2 to put this output and the next through its effects together. Refused for the
+    /// last output there can be, and where it would overlap another pair.
+    Channels {
+        at: PatchPlace,
+        value: u8,
+    },
+}
+
+/// Which output of a patch effects are on (0-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PatchPlace {
+    /// A cue output: what every cue sends to it.
+    Output { output: usize },
+    /// A device output, below 64: what the whole patch sends to it.
+    DeviceOutput { device_output: u32 },
+}
+
+impl PatchPlace {
+    /// The effects and channel count there; a device output not listed has none. `Err` for an
+    /// output the patch lacks.
+    fn chain(self, patch: &OutputPatch) -> Result<OutputChain, CommandError> {
+        match self {
+            Self::Output { output } => match patch.outputs.get(output) {
+                Some(o) => Ok(o.chain.clone()),
+                None => Err(CommandError::PatchOutputOutOfRange {
+                    patch: patch.id,
+                    output,
+                }),
+            },
+            Self::DeviceOutput { device_output } => {
+                check_routing_indices(0, device_output)?;
+                Ok(patch.device_output(device_output).chain)
+            }
+        }
+    }
+
+    /// Tells every place from every other.
+    fn slot(self) -> (usize, u32) {
+        match self {
+            Self::Output { output } => (output, 0),
+            Self::DeviceOutput { device_output } => (usize::MAX, device_output),
+        }
+    }
+
+    fn change(
+        self,
+        patch: &mut OutputPatch,
+        change: impl FnOnce(&mut OutputChain),
+    ) -> Result<(), CommandError> {
+        let id = patch.id;
+        match self {
+            Self::Output { output } => match patch.outputs.get_mut(output) {
+                Some(o) => change(&mut o.chain),
+                None => return Err(CommandError::PatchOutputOutOfRange { patch: id, output }),
+            },
+            Self::DeviceOutput { device_output } => {
+                device_output_mut(patch, device_output, |d| change(&mut d.chain))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PatchProperty {
@@ -909,10 +983,31 @@ impl PatchProperty {
             Self::Crosspoints { .. } => Self::Crosspoints {
                 value: patch.crosspoints.clone(),
             },
-            // Both are undone by the whole list: setting the default takes the entry out.
+            Self::Effects {
+                at: at @ PatchPlace::Output { .. },
+                ..
+            }
+            | Self::EditEffects {
+                at: at @ PatchPlace::Output { .. },
+                ..
+            } => Self::Effects {
+                at: *at,
+                value: at.chain(patch)?.effects,
+            },
+            Self::Channels {
+                at: at @ PatchPlace::Output { .. },
+                ..
+            } => Self::Channels {
+                at: *at,
+                value: at.chain(patch)?.channels,
+            },
+            // All are undone by the whole list: setting the default takes the entry out.
             Self::DeviceOutputLevel { .. }
             | Self::DeviceOutputMute { .. }
             | Self::DeviceOutputSolo { .. }
+            | Self::Effects { .. }
+            | Self::EditEffects { .. }
+            | Self::Channels { .. }
             | Self::DeviceOutputs { .. } => Self::DeviceOutputs {
                 value: patch.device_outputs.clone(),
             },
@@ -944,6 +1039,10 @@ impl PatchProperty {
                     return Err(CommandError::InvalidValue("a patch has 1 to 128 outputs"));
                 }
                 patch.outputs.resize(*value, default_output());
+                // The new last output has none after it to pair with.
+                if let Some(last) = patch.outputs.last_mut() {
+                    last.chain.channels = 1;
+                }
             }
             Self::Outputs { value } => patch.outputs.clone_from(value),
             Self::Crosspoint {
@@ -999,6 +1098,12 @@ impl PatchProperty {
                 }
                 patch.device_outputs.clone_from(value);
             }
+            Self::Effects { at, value } => at.change(patch, |c| c.effects.clone_from(value))?,
+            Self::EditEffects { at, edit } => {
+                let effects = edited_effects(&at.chain(patch)?.effects, edit)?;
+                at.change(patch, |c| c.effects = effects)?;
+            }
+            Self::Channels { at, value } => at.change(patch, |c| c.channels = *value)?,
         }
         Ok(())
     }
@@ -1017,6 +1122,9 @@ impl PatchProperty {
             Self::DeviceOutputLevel { device_output, .. }
             | Self::DeviceOutputMute { device_output, .. }
             | Self::DeviceOutputSolo { device_output, .. } => Some((0, *device_output)),
+            Self::Effects { at, .. } | Self::EditEffects { at, .. } | Self::Channels { at, .. } => {
+                Some(at.slot())
+            }
             _ => None,
         };
         std::mem::discriminant(self) == std::mem::discriminant(other)
@@ -1057,6 +1165,7 @@ fn device_output_mut(
                     level_db: 0.0,
                     mute: false,
                     solo: false,
+                    chain: OutputChain::default(),
                 },
             );
             i
@@ -1078,7 +1187,34 @@ fn default_output() -> PatchOutput {
         level_db: 0.0,
         mute: false,
         polarity_inverted: false,
+        chain: OutputChain::default(),
     }
+}
+
+/// The issues that refuse `new` in place of `old` (`None`: an added patch): not what is only
+/// reported, nor effects a loaded file has that are too long, unless the edit makes them longer.
+fn patch_refusals(
+    new: &OutputPatch,
+    old: Option<&OutputPatch>,
+    limits: LevelLimits,
+    restoring: bool,
+) -> Vec<ValidationIssue> {
+    let oversize = |patch: &OutputPatch| {
+        let outputs = patch.outputs.iter().map(|o| &o.chain);
+        let devices = patch.device_outputs.iter().map(|d| &d.chain);
+        outputs
+            .chain(devices)
+            .fold(0usize, |sum, c| sum.saturating_add(c.effects.oversize()))
+    };
+    let mut issues = patch_problems(new, limits);
+    issues.retain(|issue| match &issue.kind {
+        IssueKind::Effect {
+            issue: EffectIssue::TooLarge { .. },
+            ..
+        } => !restoring && oversize(new) > old.map_or(0, oversize),
+        kind => !kind.is_kept_state(),
+    });
+    issues
 }
 
 fn add_patch(
@@ -1101,7 +1237,7 @@ fn add_patch(
     if !restoring {
         patch.limit_levels(limits);
     }
-    let issues = patch_problems(&patch, limits);
+    let issues = patch_refusals(&patch, None, limits, restoring);
     if !issues.is_empty() {
         return Err(CommandError::InvalidModel(issues));
     }
@@ -1171,7 +1307,7 @@ fn set_patch_property(
     if !restoring {
         candidate.limit_levels(limits);
     }
-    let issues = patch_problems(&candidate, limits);
+    let issues = patch_refusals(&candidate, Some(patch), limits, restoring);
     if !issues.is_empty() {
         return Err(CommandError::InvalidModel(issues));
     }
@@ -2516,9 +2652,14 @@ impl Command {
             h.finish()
         };
         Some(match self {
-            Self::SetCueProperty { id, property } => {
-                (0, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
-            }
+            Self::SetCueProperty { id, property } => (
+                0,
+                id.0,
+                hash(&|h| {
+                    std::mem::discriminant(property).hash(h);
+                    property.effect_list().hash(h);
+                }),
+            ),
             Self::SetWorkspaceSetting { setting } => (
                 1,
                 uuid::Uuid::nil(),
@@ -2537,8 +2678,11 @@ impl Command {
                     PatchProperty::OutputLevel { output, .. }
                     | PatchProperty::OutputMute { output, .. }
                     | PatchProperty::OutputPolarity { output, .. }
-                    | PatchProperty::OutputName { output, .. } => *output,
-                    _ => usize::MAX,
+                    | PatchProperty::OutputName { output, .. } => (*output, 0),
+                    PatchProperty::Effects { at, .. } | PatchProperty::Channels { at, .. } => {
+                        at.slot()
+                    }
+                    _ => (usize::MAX, 0),
                 };
                 (
                     2,

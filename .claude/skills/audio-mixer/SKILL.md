@@ -1,6 +1,6 @@
 ---
 name: audio-mixer
-description: "Load when changing or reviewing the real-time mixer in engine/crates/audio (mixer/, controller.rs, gain.rs, meter.rs, offline.rs): commands, horizon, voices, pause/resume, fault stages, fade curves, routing, ganging, queues, meters, the offline driver, or anything that sends commands to the mixer."
+description: "Load when changing or reviewing the mixer in engine/crates/audio (mixer/, controller.rs, gain.rs, meter.rs, offline.rs) or its effects (effects/): commands, horizon, voices, pause/resume, fault stages, fade curves, routing, ganging, queues, meters, offline driver, or anything sending it commands."
 ---
 
 # Real-time mixer (`openlab-audio`)
@@ -14,6 +14,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - A queued Stop or Panic is never overtaken by a start that was already queued: the engine schedules starts no later than one block ahead, and held or pending commands cannot be withdrawn.
 - A stop of the whole show is not held up behind ramps: a batch of only stops overtakes batches of only ramps.
 - Output is independent of block size and of how commands were batched. Equal-`at` commands apply in send order.
+- A voice without effects takes the path it always took, bit for bit. No tail rings for ever, and no tail keeps a new voice or new effects out.
 - A command is never lost: when a queue or the pending set is full it waits or applies late.
 - Gains reach the output only through the de-zipper or an explicit ramp: no gain step may click, and with a standard curve a falling ramp is the time-reverse of the rising one (a Fade cue's shaped ramp may have different rising and falling sides).
 - Meter peaks are never reported under another voice's id.
@@ -29,8 +30,9 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | Queue | Direction | Capacity | Contents |
 |---|---|---|---|
 | commands | control to audio | `COMMAND_CAPACITY` 1024 | `Command { at, kind }` |
+| effect events | audio to control | 1024 | `EffectEvent` (`poll_effect_event`), kept apart from `Event` so that only who gives voices effects has to know them |
 | events | audio to control | 1024 | small `Copy` `Event` with exact sample `at`; when full, dropped and counted. Not sorted by `at` within a block |
-| returns | audio to control | commands + `PENDING_CAPACITY` + voices + 1 | `Box<VoiceStart>` and `RampSet` lists the mixer is finished with |
+| returns | audio to control | commands + `PENDING_CAPACITY` + 4 x voices + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
 
 ## `MixerConfig` limits (validated in `Mixer::new`)
 | Field | Default | Limit |
@@ -51,6 +53,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | Stage | On a fault | At the limit |
 |---|---|---|
 | a voice's render (pool index) | nothing more; the window resets when the slot plays another voice | finished with `FinishReason::Faulted` (start goes back, meters flush, `faulted_voices` counts it) |
+| a voice's effect chain (a panic caught around the chain alone, or a sample that is not a number) | the chain is taken out for good, the voice plays on dry (one that only rang is over), no block is lost: `EffectEvent::Faulted`, `faulted_effects` | none |
 | applying a command to a voice | the command is gone; the voice, in whatever state, is finished `Faulted` at once | none |
 | a patch matrix (mixing its bus, `SetPatchRouting`, `RampPatch`, `SnapPatch`) | every gain 0, bus cleared; `StageFaulted { Patch(k) }` | disabled: not mixed (its voices play on unheard), routing commands ignored |
 | a device output (master applied, meter peak) | nothing to reset; `StageFaulted { Output(o) }` | disabled: silent |
@@ -75,7 +78,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - The mixer holds only near-term commands, so a far-future schedule cannot delay a stop.
 - `send_batch` (and `ramp_gang`) publishes with one queue write (single commit): the mixer sees all or none. A batch larger than the queue is refused with `BatchTooLarge`.
 - Every command is stamped with its send order; the mixer uses it to break `at` ties, whether sent alone, in a batch or held first.
-- **Stop overtakes ramps.** A batch of only `StopVoice` goes ahead of batches of only ramps, never ahead of a start, a move or a mixed batch. A ramp neither starts, resumes nor ends a voice, so overtaken ramps apply later to a voice that is fading out or gone (ignored). Without it, a Panic sent after more ramps than the queue holds would wait for them.
+- **Stop overtakes ramps.** A batch of only `StopVoice` (or a `Release`) goes ahead of batches of only ramps (changes to effects count as ramps), never ahead of a start, a move or a mixed batch. A ramp neither starts, resumes nor ends a voice, so overtaken ramps apply later to a voice that is fading out or gone (ignored). Without it, a Panic sent after more ramps than the queue holds would wait for them.
 - The control thread sends stops that accompany nothing but ramps (Panic, Stop All holding a running Fade cue's levels) as a batch of their own, first (`stops_apart` in `engine/crates/engine/src/control/mod.rs`). Stops sent with anything else go with it and do not overtake.
 - **A run of ramps is one command.** `ramps_together` (same file) turns each run of `Ramp`s of one voice with the same `at` and fade into one `RampSet` (level edit on a playing cue, volume-limit narrowing, Fade cue start, grown patch). A longer run is split at `MAX_RAMP_SET`, with parts on the same date, so one command's cost on the audio thread is bounded.
 - A `RampSet` takes one queue slot and every gain starts on one sample: no block renders part of it. If the queue has no slot it waits whole on the control thread; if the pending set is full it applies late, all of it. A lone ramp stays a `Ramp`.
@@ -158,6 +161,38 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
   - A devamp answered before the pause is not announced again by the resume (its `at` is stale); the cue engine re-sends the pending devamp for the fresh id after the resume and that repeat gets the corrected `at`.
 - **Ignored, no event:** pausing an unknown or already-paused voice; resuming a voice that is unknown, not paused, or stopped in its tail (no re-key either).
 - **Dating.** A `ResumeVoice` dated earlier than its `PauseVoice` applies first, to a voice not paused yet, and is ignored; the voice then stays paused, silent, under its old id until another resume.
+
+## Voices with effects (`mixer/inserts.rs`)
+A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` from "Effects on voices", `tests/pause.rs` (echoes), `mixer/faults.rs`, `tests/cpu_budget.rs`.
+- **Place:** source, integrated fades, hand-over crossfade, declicks, release fade → chain → input levels, crosspoints, outputs, master, duck, stop fade, trim. So a file's own fade-out leaves the tail alone, and a Fade cue, a level edit or a Panic moves the tail with the voice.
+- **Hand-over:** `VoiceEffects::new` (allocates megabytes: not on the control loop) → `MixerController::admit_effects` (the cost gate) → `VoiceStart::effects` or `EffectCommand::Replace`. The box comes back on the return queue; dropping it gives its cost back. A chain for other channels or another mixer is refused by the mixer as `Faulted`, and the voice plays dry.
+- **`EffectCommand`** (`send_effects`, ordered with every other command): `Release`, `Replace`, `Set` (values together, 50 ms each: a Fade sends steps at most 50 ms apart), `SetOn` (bypass).
+  - `Replace` crossfades over the de-zipper; one during a crossfade waits for it (latest wins), and values go to the latest chain sent.
+  - A voice started with `effects_within` and no chain plays on in silence for so many frames at most, until the first `Replace` (`Voice::waits`): the mixer keeps the bound, whatever the control thread does. It comes in over the de-zipper, into the chain, on its own position; a pause stops the count.
+  - `VoiceEffects::follow` names the chain it goes on from (`ChainState`, atomics that chain writes after every segment). The compressors take their reduction from there as the chain comes in, so on the sample when both are in one mixer, a block old at most when not.
+  - A new chain starts empty, so a reorder loses the old chain's tail; coming in on a sounding voice its delay lines record from silence up (`Chain::begin_softly`), or their first echo would play back an edge.
+- **Endings.** `VoiceFinished` comes where the voice's *sound* ends: its own end, its out point, a devamp stop, or the end of a `Release` fade. Its `VoiceStart` goes back then, and it **rings** (`Voice::ringing`) under its old id: it takes ramps, moves, `Set`, `StopVoice`, and has meters. `EffectEvent::TailEnded` is the end of that; `ringing_voices` / `is_ringing` say who rings, also after a lost event.
+  - `StopVoice` is the hard stop (Hard Stop, Panic): its fade is on what is heard and nothing rings after it, on a playing voice (only `VoiceFinished`) as on a ringing one (only `TailEnded`).
+  - An end by itself costs at least 50 ms of ringing, also for an EQ: the chain has to be found quiet.
+- **How long:** until `Chain::is_quiet`, asked on the chain's own ticks only. A tail still sounding 59 s after the input's end fades out over 0.5 s.
+- **Pause:** the declicked sound goes into the chain, then silence: echoes die away at the frozen gains, after which the voice costs nothing (`Inserts::idle`) and a resume resets the chain. A resume before that plays on over them. A stop while echoes sound finishes the voice at once and fades them (the declick at least).
+- **Room:** a start leaves `FREE_SLOTS` (8, or a quarter of a small pool) free by fading the oldest tails over the de-zipper. Only a burst of more starts than that cuts a tail short on the sample. `PoolFull` means that every slot plays.
+- **Cost gate:** `EFFECTS_BUDGET` is 30 % of one core per mixer, in millionths of a core, priced per effect by `frame_cost` (measured with every value moving on a 2.1 GHz Xeon; bypassed effects count).
+  - At 48 kHz on stereo voices: 48 reverbs, 56 EQs, 21 of EQ + compressor + reverb.
+  - Below 48 frames a block the budget shrinks in proportion (two thirds at 32, a third at 16), or as many voices starting on one sample over a full budget of tails make that block late. It follows the longer of the last two callbacks, so a device opened again with another block size has its budget at once (`effects_budget`).
+  - Above it `admit_effects` answers `EffectsRefused::Budget`: the cue plays dry and the control thread says so. Admit when the voice starts, not when a cue is primed: an admitted chain holds its share, played or not.
+  - Tails do not count: the mixer fades the oldest ones when new effects need their share, so for 5 ms it runs up to twice the budget. `cpu_budget.rs` gates the worst block of both.
+
+## Effects (`effects/`)
+`Chain` runs up to 8 effects (EQ, compressor with limiter, delay, reverb) in place on a voice's planar channels, with no added delay. `EffectKind::params` lists every parameter's name, range and default. `Chain::new` allocates everything (delay lines up to `MAX_LINE_BYTES`) and reports missing memory; the rest is for the audio thread. Tests: `tests/effects.rs`.
+- Parameters step every `TICK_FRAMES` (64) frames of the voice and what is computed from them moves frame by frame between, so output never depends on the block size: per-tick work (coefficients, flushing filter states) never hangs on a block boundary.
+- A new delay time, pre-delay or room size moves the read position at a steady speed: the pitch bends, nothing clicks. Emptying a delay line resets its count of written frames; its memory is never cleared on the audio thread.
+- A delay line that begins empty in the middle of a sound (an effect switched on, a chain put on a playing voice) rises to its full recording level over 5 ms (`Rise`); at a voice's start it records at once, or the attack's echo would be dulled.
+- Work outside the tick covers only the frames asked for: a block cut up by commands runs many short parts.
+- A sample that is not finite is silenced in the input, and resets the effect it comes from; `faults` counts both. Output is held to ±16.
+- An EQ bell's gain scales what goes into its filter, never what comes out: a filter holds sound, and scaling that on a change of Q or gain is a loud burst. Cut-off frequencies also move no faster than their period allows. Any new filter setting goes through `eq_changes_never_burst`.
+- `is_quiet` adds up the delays of the effects in use, and counts afresh when that sum falls (an effect went out, a delay got shorter): a later effect may still hold sound. At its 60 s limit the tail may still sound: the mixer fades it before that.
+- The reverb runs one network per pair of channels, so a channel is never heard in another pair.
 
 ## Reference files
 - `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `RampPatch`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.

@@ -12,7 +12,7 @@ use crate::cue::{
 };
 use crate::fade_curve::RampCurve;
 use crate::fade_path::PathRamp;
-use crate::model::{CueId, Workspace};
+use crate::model::{CueId, EffectId, Workspace};
 use crate::video_geometry::{Orientation, PictureParam, Turn};
 
 use super::types::Action;
@@ -42,6 +42,13 @@ pub enum LevelParam {
     /// How fast an Audio or Video cue's file plays (AUD-13). Not a gain: a rate, carried out on
     /// the voice's disk stream and the picture's plan.
     Rate,
+    /// Parameter `param` of the cue's effect `effect` (AUD-16), by its key in the catalogue. Not
+    /// a gain: its own unit, a switch 0 or 1; a change of 0 frames is taken up over the effect's
+    /// own short glide.
+    Effect {
+        effect: EffectId,
+        param: &'static str,
+    },
 }
 
 impl LevelParam {
@@ -56,7 +63,7 @@ impl LevelParam {
     /// Whether it is a gain of the mixer's: within the volume limits, and never changed in one
     /// step.
     pub(super) fn is_gain(self) -> bool {
-        !matches!(self, Self::Picture(_) | Self::Rate)
+        !matches!(self, Self::Picture(_) | Self::Rate | Self::Effect { .. })
     }
 
     /// What a voice plays it at when its levels do not list it: an input level or a trim at
@@ -443,6 +450,7 @@ pub(super) fn model_gain(levels: &CueLevels, param: LevelParam, outputs: usize) 
         }),
         // Not a Fade cue's to move.
         LevelParam::Trim | LevelParam::OutputTrim(_) | LevelParam::Rate => None,
+        LevelParam::Effect { .. } => None,
         LevelParam::Picture(_) => None,
     }
 }

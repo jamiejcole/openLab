@@ -410,6 +410,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut rig = rig(vec![sounding_on(1, Some(patch_id(1))), fade]);
@@ -462,6 +463,7 @@ fn picture_fade(
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }

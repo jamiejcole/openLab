@@ -180,6 +180,7 @@ fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, fade, 1.0),

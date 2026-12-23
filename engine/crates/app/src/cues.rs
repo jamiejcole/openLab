@@ -226,6 +226,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             preload: false,
             rate: 1.0,
             preserve_pitch: false,
+            effects: Default::default(),
         },
         // The first input and output patches, one input from the first, until stopped (QLab 5
         // manual pp. 186-187), its input to cue output 1; with either patch missing it shows
@@ -237,6 +238,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             patch: patch.map(|p| p.id),
             duration: 0.0,
             levels: Box::new(levels_from(outputs, 1)),
+            effects: Default::default(),
         },
         "video" => CueKind::Video {
             media: None,
@@ -249,6 +251,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
                 levels: levels(outputs),
                 audio_track: 0,
                 clock: Default::default(),
+                effects: Default::default(),
             }),
         },
         "text" => CueKind::Text {
@@ -288,6 +291,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             target_patch: None,
             patch_levels: Default::default(),
             rate: Default::default(),
+            effects: Default::default(),
         },
         "start" => CueKind::Start { target },
         "stop" => CueKind::Stop { target },

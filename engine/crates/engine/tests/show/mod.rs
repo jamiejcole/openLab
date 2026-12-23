@@ -126,6 +126,7 @@ pub fn audio(n: u128, path: &Path, out: u32) -> Cue {
             preload: false,
             rate: 1.0,
             preserve_pitch: false,
+            effects: Default::default(),
         },
     )
 }
@@ -151,6 +152,100 @@ pub fn with_counts(mut c: Cue, markers: &[(f64, PlayCount)], last: PlayCount) ->
         *last_slice_play_count = last;
     }
     c
+}
+
+/// An effect as a show file has it: its id in the cue, its kind and the parameters that differ
+/// from their defaults (nested as in the file).
+pub fn effect(n: u128, kind: &str, params: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "id": Uuid::from_u128(n), "kind": kind, "params": params })
+}
+
+/// A delay that adds one echo as loud as the sound, `frames` later (at [`RATE`]); `feedback` in
+/// per cent for more of them.
+pub fn echo(n: u128, frames: u64, feedback: f64) -> serde_json::Value {
+    let time = secs(frames) * 1000.0;
+    let params = serde_json::json!({
+        "time": time, "feedback": feedback, "high_cut": 20_000.0, "mix": 50.0
+    });
+    effect(n, "delay", params)
+}
+
+/// An equaliser that only changes the level, by `db`.
+pub fn trim(n: u128, db: f64) -> serde_json::Value {
+    effect(n, "eq", serde_json::json!({ "output": db }))
+}
+
+/// `c` with these effects ([`effect`]).
+pub fn with_effects(mut c: Cue, list: &[serde_json::Value]) -> Cue {
+    let list = serde_json::from_value(serde_json::json!(list)).unwrap();
+    match &mut c.kind {
+        CueKind::Audio { effects, .. } | CueKind::Mic { effects, .. } => *effects = list,
+        CueKind::Fade { effects, .. } => **effects = list,
+        other => panic!("no effects: {other:?}"),
+    }
+    c
+}
+
+/// Edits the effects of cue `n` as a client does (`edit_effects`); the edit must be accepted.
+pub fn edit_effects(s: &mut OfflineShow, n: u128, edit: serde_json::Value) {
+    let command = serde_json::json!({
+        "type": "set_cue_property", "id": id(n),
+        "property": { "type": "edit_effects", "edit": edit },
+    });
+    let message = ClientMessage::Command {
+        id: s.request_id(),
+        command: Box::new(serde_json::from_value(command).unwrap()),
+        coalesce: None,
+    };
+    let replies = s.send(message);
+    let ok = |m: &ServerMessage| {
+        let outcome = |o: &Outcome| matches!(o, Outcome::Ok(_));
+        matches!(m, ServerMessage::Result { outcome: o, .. } if outcome(o))
+    };
+    assert!(replies.iter().any(ok), "{replies:?}");
+}
+
+/// Whether `cue`'s row shows that its effects still sound, each time that changed.
+pub fn tail_marks(msgs: &[ServerMessage], cue: CueId) -> Vec<bool> {
+    let mut marks: Vec<bool> = changes(msgs)
+        .into_iter()
+        .filter_map(|c| match c {
+            RuntimeChange::CueState {
+                cue: c, tailing, ..
+            } if c == cue => Some(tailing),
+            _ => None,
+        })
+        .collect();
+    marks.dedup();
+    marks
+}
+
+/// The codes of the notices about `cue`.
+pub fn notices(msgs: &[ServerMessage], cue: CueId) -> Vec<String> {
+    (warnings(msgs).into_iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, cue: c, .. } if c == Some(cue) => Some(code),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The largest step from one sample to the next.
+pub fn largest_step(x: &[f32]) -> f32 {
+    let next = x.iter().skip(1);
+    x.iter()
+        .zip(next)
+        .fold(0.0, |most, (a, b)| most.max((b - a).abs()))
+}
+
+/// Every sample of `x` is `want`, give or take `by`.
+#[track_caller]
+pub fn assert_level(x: &[f32], want: f32, by: f32, what: &str) {
+    assert!(!x.is_empty(), "{what}: nothing");
+    let off = x.iter().enumerate().find(|(_, v)| (*v - want).abs() > by);
+    if let Some((k, got)) = off {
+        panic!("{what}: {got} at {k} of {}, not {want}", x.len());
+    }
 }
 
 pub fn workspace(cues: Vec<Cue>) -> Workspace {
@@ -207,6 +302,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
                     level_db: 0.0,
                     mute: false,
                     polarity_inverted: false,
+                    chain: Default::default(),
                 };
                 2
             ],
@@ -494,6 +590,7 @@ pub fn states(msgs: &[ServerMessage], cue: CueId) -> Vec<(WireCueState, Option<W
                 cue: c,
                 state,
                 reason,
+                ..
             } if c == cue => Some((state, reason)),
             _ => None,
         })

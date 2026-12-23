@@ -49,7 +49,8 @@ enum WireBrokenReason: String, Hashable, Sendable, Codable, CaseIterable {
 }
 
 enum RuntimeChange: Sendable, Decodable {
-    case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?)
+    /// `tailing`: the cue's effects still sound after it ended (absent: false).
+    case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     case playhead(list: ModelID, cue: ModelID?)
@@ -74,7 +75,8 @@ enum RuntimeChange: Sendable, Decodable {
         case "cue_state":
             self = .cueState(
                 cue: try c.decode(ModelID.self, forKey: "cue"), state: try c.decode(WireCueState.self, forKey: "state"),
-                reason: try c.decodeIfPresent(WireBrokenReason.self, forKey: "reason"))
+                reason: try c.decodeIfPresent(WireBrokenReason.self, forKey: "reason"),
+                tailing: try c.decodeIfPresent(Bool.self, forKey: "tailing") ?? false)
         case "problems":
             self = .problems(
                 cue: try c.decode(ModelID.self, forKey: "cue"),
@@ -152,6 +154,66 @@ struct CueStateEntry: Sendable, Decodable {
     let cue: ModelID
     let state: WireCueState
     let reason: WireBrokenReason?
+    /// As in the `cue_state` runtime change (absent: nil, false).
+    let tailing: Bool?
+}
+
+/// The audio effects this engine has (AUD-16; core's `EffectCatalogue`), sent in `welcome`: the only
+/// source of their parameters, ranges, units and defaults. Keys, never words to show.
+struct EffectCatalogue: Hashable, Sendable, Decodable {
+    let maxPerCue: Int
+    let maxPerOutput: Int
+    let kinds: [EffectSpec]
+    enum CodingKeys: String, CodingKey {
+        case kinds
+        case maxPerCue = "max_per_cue"
+        case maxPerOutput = "max_per_output"
+    }
+}
+
+/// One kind of effect (`eq`, `compressor`, `delay`, `reverb`) with its parameters, in order.
+struct EffectSpec: Hashable, Sendable, Decodable {
+    let kind: String
+    /// What it works on: `sound`.
+    let medium: String
+    let params: [EffectParam]
+}
+
+/// One parameter of an effect. A dot in `key` is a nested object in the stored `params`:
+/// `band_1.freq` is `params.band_1.freq`.
+struct EffectParam: Hashable, Sendable, Decodable {
+    enum Range: Hashable, Sendable {
+        case toggle(initial: Bool)
+        /// Any number from `min` to `max`.
+        case number(min: Double, max: Double, initial: Double, unit: String)
+        /// One of `values`, ascending.
+        case choice(values: [Double], initial: Double, unit: String)
+        /// A type this app does not know: the parameter is not offered.
+        case unknown(String)
+    }
+
+    let key: String
+    let range: Range
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        func number(_ name: Key) throws -> Double { try c.decode(Double.self, forKey: name) }
+        func unit() throws -> String { try c.decode(String.self, forKey: "unit") }
+        key = try c.decode(String.self, forKey: "key")
+        switch try c.decode(String.self, forKey: "type") {
+        case "switch":
+            range = .toggle(initial: try c.decode(Bool.self, forKey: "default"))
+        case "number":
+            range = .number(
+                min: try number("min"), max: try number("max"), initial: try number("default"), unit: try unit())
+        case "choice":
+            range = .choice(
+                values: try c.decode([Double].self, forKey: "values"), initial: try number("default"),
+                unit: try unit())
+        case let other:
+            range = .unknown(other)
+        }
+    }
 }
 
 struct CueProblems: Sendable, Decodable {
@@ -1282,7 +1344,8 @@ enum Outcome: Sendable {
 }
 
 enum ServerMessage: Sendable, Decodable {
-    case welcome(protocolVersion: UInt32, snapshot: Snapshot)
+    /// `effects`: the audio effects this engine has (nil from an engine without any).
+    case welcome(protocolVersion: UInt32, snapshot: Snapshot, effects: EffectCatalogue?)
     case snapshot(Snapshot)
     case modelChanged(revision: UInt64, upserts: [Upsert], deletes: [Delete])
     case document(DocumentState)
@@ -1331,7 +1394,9 @@ enum ServerMessage: Sendable, Decodable {
         switch type {
         case "welcome":
             if c.contains("snapshot") {
-                self = .welcome(protocolVersion: try d("protocol_version"), snapshot: try d("snapshot"))
+                self = .welcome(
+                    protocolVersion: try d("protocol_version"), snapshot: try d("snapshot"),
+                    effects: try c.decodeIfPresent(EffectCatalogue.self, forKey: "effects"))
             } else {
                 self = .appWelcome(protocolVersion: try d("protocol_version"), workspaces: try d("workspaces"))
             }

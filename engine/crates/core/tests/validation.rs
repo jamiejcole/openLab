@@ -860,6 +860,7 @@ fn patch_crosspoints_and_device_outputs_are_repaired_on_load() {
         level_db,
         mute: false,
         solo: false,
+        chain: Default::default(),
     };
     let p = &mut ws.patches[0];
     p.crosspoints = vec![
@@ -1048,6 +1049,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     ws.patches = vec![patch(1, 128)];
@@ -1175,6 +1177,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     let repeated = |n, field, count| warning(n, IssueKind::DuplicateEntries { field, count });

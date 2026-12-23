@@ -338,6 +338,7 @@ fn rate_fade(n: u128, to: f64, seconds: f64, stop: bool) -> Cue {
         rate: Box::new(openlab_core::FadeRate { on: true, to }),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     cue(n, kind)
 }
@@ -597,5 +598,71 @@ fn a_devamp_that_stops_the_cue_ends_it_with_the_pass_at_a_rate_and_while_it_fade
         let last = frame(ch[over - 40]);
         assert!(last > 7800.0 && last < 8000.0, "gliding {gliding}: {last}");
         assert_eq!(state(&s, 1), CueState::Idle, "gliding {gliding}");
+    }
+}
+
+/// A delay's time is the clock's, whatever the rate of its cue; while a Fade moves that rate, one
+/// voice takes over from another and the echoes go on: a steady sound stays steady, and the
+/// cue's stop at the end lets them ring.
+#[test]
+fn effects_go_on_at_any_rate_and_while_it_fades() {
+    let click: Vec<f32> = (0..8000)
+        .map(|i| if i < 1600 { 0.5 } else { 0.0 })
+        .collect();
+    for keep in [false, true] {
+        let c = rated(audio(1, &wav(&click), 0), 2.0, keep);
+        let mut s = show(workspace(vec![with_effects(c, &[echo(1, 1600, 0.0)])]));
+        let t0 = go(&mut s) as usize;
+        s.run(3000);
+        let ch = s.channel(0);
+        assert!(
+            ch[t0 + 300..t0 + 500].iter().all(|v| *v > 0.3),
+            "keep {keep}"
+        );
+        assert!(
+            ch[t0 + 1900..t0 + 2100].iter().all(|v| *v > 0.3),
+            "keep {keep}: its echo"
+        );
+        assert!(
+            ch[t0 + 1100..t0 + 1500].iter().all(|v| v.abs() < 0.05),
+            "keep {keep}"
+        );
+    }
+    let c = audio(1, &wav(&dc(80_000, 0.25)), 0);
+    let c = with_effects(c, &[echo(1, 1600, 0.0)]);
+    let mut s = show(workspace(vec![c, rate_fade(2, 1.5, 1.0, true)]));
+    start(&mut s, 1);
+    s.run(4000);
+    let from = s.now() as usize;
+    start(&mut s, 2);
+    s.run(SEC + 1600);
+    let ch = s.channel(0);
+    let end = from + SEC as usize;
+    assert_level(&ch[from..end], 0.5, 0.01, "while the rate moves");
+    assert_level(&ch[end + 100..end + 1400], 0.25, 0.01, "ringing");
+    s.run(4000);
+    assert!(s.control().is_idle());
+}
+
+/// A compressor holds a steady sound as far down through every voice a rate fade hands it to.
+#[test]
+fn a_compressor_goes_on_while_the_rate_fades() {
+    for values in [
+        serde_json::json!({}),
+        serde_json::json!({ "threshold": -30.0, "ratio": 8.0 }),
+    ] {
+        let c = audio(1, &wav(&dc(80_000, 0.5)), 0);
+        let c = with_effects(c, &[effect(1, "compressor", values.clone())]);
+        let mut s = show(workspace(vec![c, rate_fade(2, 1.5, 1.0, false)]));
+        start(&mut s, 1);
+        s.run(8000);
+        let from = s.now() as usize;
+        start(&mut s, 2);
+        s.run(SEC + 1600);
+        let x = s.channel(0);
+        let level = x[from - 1];
+        assert!(level < 0.4, "held down: {level}");
+        // Two thirds of a decibel: what its release lets go within the crossfade.
+        assert_level(&x[from..], level, level * 0.08, &values.to_string());
     }
 }

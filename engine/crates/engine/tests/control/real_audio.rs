@@ -105,6 +105,7 @@ fn fade(n: u128, target: u128, secs: f64, curve: FadeCurve, master_db: f64, stop
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -3385,4 +3386,115 @@ fn a_count_edit_undone_before_it_takes_over_leaves_the_plan_as_it_was() {
         "the plan as it was, cut at the new end",
     );
     assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// Six seconds of something to put effects on, stereo at 48 kHz: a drum pattern (its hits short,
+/// so echoes and reverb show between them) under a plucked figure, silent for the last second.
+fn phrase() -> Vec<f32> {
+    let rate = f64::from(R48);
+    let mut out = vec![0.0f64; R48 as usize * 6 * 2];
+    let mut noise = 1u32;
+    let mut add = |at: f64, secs: f64, pan: f64, f: &mut dyn FnMut(f64, f64) -> f64| {
+        let from = (at * rate) as usize;
+        for i in 0..(secs * rate) as usize {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = f64::from(noise >> 8) / f64::from(1 << 23) - 1.0;
+            let x = f(i as f64 / rate, hiss);
+            for (ch, gain) in [(0, 1.0 - pan), (1, pan)] {
+                if let Some(o) = out.get_mut((from + i) * 2 + ch) {
+                    *o += x * gain * 2.0;
+                }
+            }
+        }
+    };
+    let tau = std::f64::consts::TAU;
+    for beat in 0..10 {
+        let at = f64::from(beat) * 0.5;
+        if beat % 2 == 0 {
+            // A kick: a sine that falls from 150 Hz.
+            add(at, 0.3, 0.5, &mut |t, _| {
+                let phase = tau * (50.0 * t + 100.0 / 30.0 * (1.0 - (-30.0 * t).exp()));
+                0.3 * phase.sin() * (-12.0 * t).exp()
+            });
+        } else {
+            add(at, 0.2, 0.45, &mut |t, hiss| {
+                0.12 * hiss * (-25.0 * t).exp()
+            });
+        }
+        for off in [0.0, 0.25] {
+            add(at + off, 0.05, 0.6, &mut |t, hiss| {
+                0.03 * hiss * (-90.0 * t).exp()
+            });
+        }
+    }
+    let notes = [220.0, 261.63, 329.63, 440.0, 392.0, 329.63, 293.66, 246.94];
+    for (k, note) in notes.iter().chain(&notes[..5]).enumerate() {
+        let pan = if k % 2 == 0 { 0.3 } else { 0.7 };
+        add(k as f64 * 0.375, 0.6, pan, &mut |t, _| {
+            // Its overtones die away sooner.
+            let partial = |n: f64| (tau * note * n * t).sin() / n * (-(3.0 + 2.0 * n) * t).exp();
+            0.12 * (1..=8).map(|n| partial(f64::from(n))).sum::<f64>() * (t * 400.0).min(1.0)
+        });
+    }
+    out.into_iter().map(|x| x as f32).collect()
+}
+
+/// Not a test of anything but the ear: the same phrase played by the real engine through each
+/// effect, and stopped after 2.7 s with a reverb (by Stop, by Hard Stop), as WAV files in the folder `OPENLAB_CLIPS`
+/// names.
+/// `OPENLAB_CLIPS=/some/folder cargo test -p openlab-engine --test control -- --ignored clips`
+#[test]
+#[ignore = "writes clips to listen to into the folder OPENLAB_CLIPS names"]
+fn effect_clips_to_listen_to() {
+    use serde_json::json;
+    let folder = std::env::var_os("OPENLAB_CLIPS").expect("OPENLAB_CLIPS names no folder");
+    let folder = PathBuf::from(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = media::wav(&phrase(), 2, R48, Pcm::F32);
+    let source = media::temp_file("phrase.wav", &source);
+    let telephone = json!({
+        "high_pass": { "on": true, "freq": 400.0, "slope": 24.0 },
+        "band_2": { "on": true, "freq": 1500.0, "gain": 9.0, "q": 1.0 },
+        "low_pass": { "on": true, "freq": 3000.0, "slope": 24.0 },
+    });
+    let squashed = json!({
+        "threshold": -36.0, "ratio": 10.0, "attack": 2.0, "release": 150.0, "makeup": 14.0,
+        "limiter_on": true, "ceiling": -1.0,
+    });
+    let echoes = json!({ "time": 375.0, "feedback": 45.0, "ping_pong": true, "mix": 40.0 });
+    let hall = json!({ "size": 80.0, "decay": 3.5, "pre_delay": 30.0, "mix": 45.0 });
+    let one = |kind, params: &serde_json::Value| vec![effect(1, kind, params.clone())];
+    let (hall, echoes) = (one("reverb", &hall), one("delay", &echoes));
+    let stop = || TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    };
+    let clips = [
+        ("1-dry", vec![], None),
+        ("2-eq", one("eq", &telephone), None),
+        ("3-compressor", one("compressor", &squashed), None),
+        ("4-delay", echoes, None),
+        ("5-reverb", hall.clone(), None),
+        ("6-reverb-stop", hall.clone(), Some(stop())),
+        (
+            "7-reverb-hard-stop",
+            hall,
+            Some(TransportAction::HardStop { cue: id(1) }),
+        ),
+    ];
+    for (name, effects, ending) in clips {
+        let cue = with_effects(stereo(1, &source), &effects);
+        let mut s = show_at(workspace(vec![cue]), R48, B);
+        start(&mut s, 1);
+        if let Some(ending) = ending {
+            s.run(u64::from(R48) * 27 / 10);
+            s.transport(ending);
+        }
+        s.run_until(u64::from(R48) * 9);
+        assert!(s.audio().iter().all(|x| x.abs() < 1.0), "{name} is clipped");
+        let clip = media::wav(s.audio(), 2, R48, Pcm::I24);
+        let path = folder.join(format!("{name}.wav"));
+        std::fs::write(&path, clip).unwrap();
+        println!("{}", path.display());
+    }
 }

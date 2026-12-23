@@ -51,6 +51,7 @@ fn fade_on_idle(n: u128, target: u128, seconds: f64) -> openlab_core::Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }

@@ -4,7 +4,7 @@
 //! over the cue's duration, as `Ramp` actions the mixer carries out: absolute for an audio cue,
 //! relative for the audio cues in a group (QLab check F2). A Video target's ticked picture values
 //! (opacity, position, scale, rotation) are faded by the same ramps, which the binary sends to
-//! the stage host instead of the mixer.
+//! the stage host instead of the mixer. So are the ticked effects of its target (AUD-16).
 
 use std::collections::BTreeSet;
 
@@ -14,8 +14,10 @@ use crate::fade_path::{FadePath, PathAxis, PathRamp};
 use crate::model::{CueId, Workspace};
 use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, VideoGeometry};
 
+use super::effects::effect_moves;
 use super::group;
 use super::level::{self, Level, LevelParam, LevelRamp};
+use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
@@ -38,6 +40,7 @@ impl CueEngine {
             geometry: picture,
             path,
             rate,
+            effects,
             ..
         }) = ws.find_cue(cue).map(|c| &c.kind)
         else {
@@ -290,6 +293,45 @@ impl CueEngine {
                     frames,
                 });
             }
+            // The target's effects, in either mode to the Fade's values; a Group has none.
+            if c.id == target {
+                for m in effect_moves(run, effects, start) {
+                    let frames = if m.glides { frames } else { 0 };
+                    moved |= m.glides;
+                    cx.out.push(Action::Ramp {
+                        cue: c.id,
+                        run: run.run,
+                        at: start,
+                        param: m.param,
+                        gain: m.to,
+                        frames,
+                        curve: picture_curve.clone(),
+                    });
+                    run.levels.insert(
+                        m.param,
+                        Level {
+                            owner: Some((cue, seq)),
+                            cause: Some((cue, seq)),
+                            from: m.from,
+                            to: m.to,
+                            start,
+                            frames,
+                            curve: picture_curve.clone(),
+                            turn: None,
+                            path: None,
+                        },
+                    );
+                    fade.ramps.push(FadeRamp {
+                        cue: c.id,
+                        seq: run.seq,
+                        param: m.param,
+                        gain: m.to,
+                        from: m.from,
+                        lead: start.saturating_sub(at).saturating_add(offset),
+                        frames,
+                    });
+                }
+            }
             // A picture's values: only of a Video cue the Fade names itself (a group's Fade moves
             // levels only).
             let moves = match &c.kind {
@@ -380,7 +422,7 @@ impl CueEngine {
         };
         let seq = run.seq;
         if let Some(target) = fade.stop_target {
-            self.as_of(at, cx, |e, cx| e.stop_tree(target, None, cx));
+            self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
         }
         if fade.retimed {
             // Shortened while it ran (QLab 5 keeps the rate): a level still on its way stays

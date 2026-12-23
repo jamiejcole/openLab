@@ -584,7 +584,9 @@ impl Store {
 
     fn change(&mut self, change: RuntimeChange) {
         match change {
-            RuntimeChange::CueState { cue, state, reason } => {
+            RuntimeChange::CueState {
+                cue, state, reason, ..
+            } => {
                 if !is_active(state) {
                     self.started.remove(&cue);
                 } else if !is_active(self.state(cue).state) {

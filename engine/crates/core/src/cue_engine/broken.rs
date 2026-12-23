@@ -29,7 +29,8 @@ use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
 use crate::mic::InputResolution;
 use crate::midi::MidiPatch;
 use crate::model::{
-    CueId, InputPatchId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace,
+    CueId, EffectId, InputPatchId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId,
+    Workspace,
 };
 use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
@@ -69,6 +70,8 @@ struct Facts {
     patch_target: Option<PatchTargetFacts>,
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
+    /// Fade cues: the first ticked effect its target, which could have it, does not have.
+    effect_missing: Option<EffectId>,
     /// Fade cues in Path mode whose path has fewer than two points.
     path_too_short: bool,
 }
@@ -1135,7 +1138,7 @@ impl CueEngine {
                 && matches!(self.slots.get(&cue), Some(Slot::Loaded(_)))
                 && let Some(slot) = self.slots.remove(&cue)
             {
-                super::release(cue, &slot, cx);
+                super::release(cue, &slot, false, cx);
             }
             self.report(cue, before, cx.now, cx);
         }
@@ -1170,6 +1173,9 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     let mut found: Vec<CueProblem> = f.target.iter().chain(&f.new_target).cloned().collect();
     if f.nothing_to_fade {
         found.push(CueProblem::NothingToFade);
+    }
+    if let Some(effect) = f.effect_missing {
+        found.push(CueProblem::EffectMissing { effect });
     }
     if f.path_too_short {
         found.push(CueProblem::PathTooShort);
@@ -1750,6 +1756,25 @@ fn facts_of<'w>(
         (target.and_then(&cue_of))
             .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
     };
+    // The ticked effects, but for a target that can have none (a Group, a Text cue), whose Fade
+    // passes over them as it does over picture values. One openLab does not have moves nothing.
+    let ticked = || {
+        let holder =
+            |t: &Cue| t.kind.effects().is_some() && !matches!(t.kind, CueKind::Fade { .. });
+        let own = match &cue.kind {
+            CueKind::Fade { target, .. }
+                if !aimed_at_patch && target.and_then(&cue_of).is_none_or(holder) =>
+            {
+                cue.kind.effects()
+            }
+            _ => None,
+        };
+        own.into_iter().flat_map(|e| e.iter()).filter(|e| e.on)
+    };
+    let effect_missing = (cue.kind.target().and_then(&cue_of))
+        .and_then(|t| t.kind.effects())
+        .and_then(|held| ticked().find(|e| held.get(e.id).is_none_or(|h| h.kind() != e.kind())))
+        .map(|e| e.id);
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
         _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
@@ -1758,7 +1783,9 @@ fn facts_of<'w>(
             && levels.crosspoints.is_empty()
             && !(levels.input_db.iter().any(Option::is_some) && inputs_moved(target))
             && !((geometry.any() || path.on) && pictured(target))
-            && !(rate.on && has_rate(target))),
+            && !(rate.on && has_rate(target))
+            && effect_missing.is_none()
+            && ticked().all(|e| e.kind().is_none())),
     };
     let path_too_short = !aimed_at_patch
         && matches!(&cue.kind, CueKind::Fade { path, target, .. }
@@ -1774,6 +1801,7 @@ fn facts_of<'w>(
         || mic.is_some()
         || patch_target.is_some()
         || nothing_to_fade
+        || effect_missing.is_some()
         || path_too_short)
         .then_some(Facts {
             target,
@@ -1787,6 +1815,7 @@ fn facts_of<'w>(
             mic,
             patch_target,
             nothing_to_fade,
+            effect_missing,
             path_too_short,
         })
 }

@@ -47,8 +47,20 @@ fn example_older() -> Workspace {
             }
         }
     }
+    // Effects are an optional key only the current example has (its patches' go below).
+    fn without_effects(cues: &mut [Cue]) {
+        for cue in cues {
+            match &mut cue.kind {
+                CueKind::Audio { effects, .. } => *effects = Default::default(),
+                CueKind::Fade { effects, .. } => **effects = Default::default(),
+                CueKind::Group { children, .. } => without_effects(children),
+                _ => {}
+            }
+        }
+    }
     for list in &mut ws.cue_lists {
         plain_network(&mut list.cues);
+        without_effects(&mut list.cues);
         // Timecode settings and triggers are keys only the current example has.
         list.timecode = TimecodeSync::default();
         for cue in list.cues.iter_mut() {
@@ -112,6 +124,7 @@ fn example_older() -> Workspace {
     }
     for output in ws.patches.iter_mut().flat_map(|p| p.outputs.iter_mut()) {
         output.name.clear();
+        output.chain = Default::default();
     }
     for patch in &mut ws.patches {
         patch.crosspoints.clear();
@@ -1397,6 +1410,7 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
                     preload,
                     rate: if preload { 1.5 } else { 1.0 },
                     preserve_pitch: preload,
+                    effects: Default::default(),
                 }
             },
         )
@@ -1451,6 +1465,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
                     }),
                     target_patch: None,
                     target_type: Default::default(),
+                    effects: Default::default(),
                 }
             },
         )
@@ -1900,6 +1915,7 @@ fn any_patch() -> impl Strategy<Value = AnyPatch> {
             level_db,
             mute,
             polarity_inverted,
+            chain: Default::default(),
         },
     );
     let crosspoint =
@@ -1914,6 +1930,7 @@ fn any_patch() -> impl Strategy<Value = AnyPatch> {
             level_db,
             mute,
             solo,
+            chain: Default::default(),
         },
     );
     (

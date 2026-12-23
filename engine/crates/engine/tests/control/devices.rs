@@ -856,6 +856,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         );
         let mut s = device_show(workspace(vec![
@@ -966,6 +967,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     fade.continue_mode = ContinueMode::DoNotContinue;
@@ -4786,6 +4788,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut s = two_device_show(vec![audio(1, &a, 0), fade]);
@@ -7325,6 +7328,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
             }),
             target_patch: Some(patch_id()),
             target_type: openlab_core::TargetType::Patch,
+            effects: Default::default(),
         },
     );
     let mut s = device_show(workspace(vec![
@@ -7674,4 +7678,109 @@ fn a_device_whose_formats_are_not_read_yet_is_not_warned_about_after_a_start_wit
     s.wait_wall(Duration::from_secs(1), 2);
     assert!(!s.control().device_down(), "the device was not opened");
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+/// #786, flow 12: the device goes while a tail rings on it: the row's mark goes with it, and when
+/// it is back nothing sounds until a GO, which plays the cue with its effects.
+#[test]
+fn a_tail_on_a_lost_device_is_gone_and_does_not_come_back_with_it() {
+    for second in [false, true] {
+        let path = wav(&dc(400, 0.5));
+        let c = if second {
+            audio_b(1, &path, 0)
+        } else {
+            audio(1, &path, 0)
+        };
+        let mut s = two_device_show(vec![with_effects(c, &[echo(1, 1600, 90.0)])]);
+        let (dev, name) = match second {
+            true => (DEV2, DEV2_NAME),
+            false => (DEV, DEV_NAME),
+        };
+        start(&mut s, 1);
+        s.run(2000);
+        assert!(s.control().engine().is_tailing(id(1)), "second {second}");
+        unplug(&mut s, dev);
+        assert!(!s.control().engine().is_tailing(id(1)), "second {second}");
+        assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+        s.play(BLOCK * 20);
+        s.fake.plug(listed(dev, name, 2));
+        s.wait_wall(Duration::from_secs(1), 2);
+        s.wait_output(name);
+        let from = s.device_channel(dev, 0).len();
+        s.run(4000);
+        let after = s.device_channel(dev, 0);
+        assert_level(&after[from..], 0.0, 1e-7, "back, silent");
+        assert!(s.control().is_idle(), "second {second}");
+        start(&mut s, 1);
+        s.run(2200);
+        let heard = s.device_channel(dev, 0);
+        let loud = heard[from + 4000..].iter().filter(|x| **x > 0.4).count();
+        assert!(
+            loud > 700,
+            "second {second}: the sound and its echo: {loud}"
+        );
+    }
+}
+
+/// A device opened again with a buffer so short that the effects that play would no longer fit in
+/// it: the cues that started last go on dry, and say so; the others keep their effects, and
+/// what starts later is counted at the new size.
+#[test]
+fn effects_that_no_longer_fit_a_shorter_buffer_go_and_say_so() {
+    let path = wav(&dc(120_000, 0.02));
+    // A halving, and seven reverbs that only cost. At 8 kHz twelve such cues fit blocks of 16
+    // frames, 36 those of 64.
+    let heavy = |n: u128| {
+        let mut list = vec![trim(1, -6.02)];
+        list.extend((2..=8).map(|k| effect(k, "reverb", serde_json::json!({ "mix": 0.0 }))));
+        with_effects(audio(n, &path, 0), &list)
+    };
+    let mut s = device_show(workspace((1..=20).map(heavy).collect()));
+    for n in 1..=19 {
+        start(&mut s, n);
+    }
+    s.run(2000);
+    let level = |s: &DeviceShow| *s.channel(0).last().unwrap();
+    assert!((level(&s) - 0.19).abs() < 0.002, "{}", level(&s));
+    assert!(warnings(&s.take_outbound()).is_empty());
+    s.fake.set_block(16);
+    assert_eq!(set_buffer(&mut s, DEV_NAME, 16), Ok(()));
+    s.settle_devices();
+    s.run(2000);
+    let msgs = s.take_outbound();
+    let dry: Vec<u128> = (1..=20)
+        .filter(|&n| crate::show::notices(&msgs, id(n)) == ["effects_over_budget"])
+        .collect();
+    assert!(!dry.is_empty() && dry.len() < 12, "{dry:?}");
+    let first = 20 - dry.len() as u128;
+    assert_eq!(dry, (first..=19).collect::<Vec<_>>(), "the latest");
+    let want = 0.19 + 0.01 * dry.len() as f32;
+    assert!((level(&s) - want).abs() < 0.002, "{} {want}", level(&s));
+    let mixer = s.control().mixer();
+    assert!(mixer.effects_cost() <= mixer.effects_budget());
+    start(&mut s, 20);
+    s.run(800);
+    let msgs = s.take_outbound();
+    assert_eq!(crate::show::notices(&msgs, id(20)), ["effects_over_budget"]);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+}
+
+/// A cue moved to another device while it plays: its echoes go on where it was, and its hard stop
+/// reaches both.
+#[test]
+fn echoes_of_a_cue_moved_to_another_device_ring_on_where_it_was() {
+    let c = audio(1, &wav(&dc(60_000, 0.25)), 0);
+    let mut s = two_device_show(vec![with_effects(c, &[echo(1, 3200, 0.0)])]);
+    start(&mut s, 1);
+    s.run(6000);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(1600);
+    let last = |s: &DeviceShow, dev| *s.device_channel(dev, 0).last().unwrap();
+    assert!((last(&s, DEV) - 0.25).abs() < 0.01, "{}", last(&s, DEV));
+    assert!((last(&s, DEV2) - 0.25).abs() < 0.01, "{}", last(&s, DEV2));
+    s.transport(TransportAction::HardStop { cue: id(1) });
+    s.run(BLOCK * 6);
+    assert_eq!((last(&s, DEV), last(&s, DEV2)), (0.0, 0.0));
+    s.run(BLOCK * 10);
+    assert!(s.control().is_idle());
 }

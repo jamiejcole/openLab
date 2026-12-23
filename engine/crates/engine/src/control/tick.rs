@@ -31,10 +31,12 @@ impl Control {
         }
         self.open_outputs();
         self.route_mixer_events();
+        self.route_effect_events();
         self.watch_tick();
         self.begin_meter_round();
         let moved_before = self.moves_taken_up();
         self.eng.read_local_time();
+        self.fit_effects();
         self.each_doc(|cx| cx.tick());
         self.sync_osc_listeners();
         self.clear_left_autosaves();
@@ -277,6 +279,7 @@ impl Control {
         let sum = |f: fn(&openlab_audio::MixerController) -> u64| -> u64 {
             eng.outputs.iter().map(|(_, o)| f(&o.mixer)).sum()
         };
+        let effects = sum(openlab_audio::MixerController::faulted_effects);
         let (dropped, faults, faulted, stages) = (
             sum(openlab_audio::MixerController::dropped_events),
             sum(openlab_audio::MixerController::faults),
@@ -295,6 +298,13 @@ impl Control {
             eng.log(
                 LogLevel::Error,
                 format!("audio engine fault: {faults} block(s) replaced with silence"),
+            );
+        }
+        if effects > eng.seen.faulted_effects {
+            eng.seen.faulted_effects = effects;
+            eng.log(
+                LogLevel::Error,
+                format!("audio engine fault: {effects} cue(s) lost their effects and played on"),
             );
         }
         if faulted > eng.seen.faulted_voices {
@@ -395,6 +405,12 @@ impl DocCx<'_> {
             self.doc.voices.event(e, &held, &mut fx);
         }
         self.doc.events = events;
+        {
+            let model = &self.doc.model;
+            let held = |cue, run| model.holds_run(cue, run);
+            let rendered = self.eng.rendered();
+            (self.doc.voices).settle_rings(&self.eng.ringing, rendered, &held, &mut fx);
+        }
         // A cue broken meanwhile (its picture failed) was told why: its sound's end adds no
         // notice.
         let engine = self.doc.model.engine();
@@ -410,6 +426,7 @@ impl DocCx<'_> {
         self.start_waiting_pictures(now, &mut fx);
         self.follow_late_hand_overs(now, &mut fx);
         self.start_seeks(now, &mut fx);
+        self.step_effects(now, &mut fx);
         let outputs = &self.eng.outputs;
         self.doc.voices.note_drifts(|v| outputs.drift(v));
         self.follow_paces(now, &mut fx);
@@ -431,6 +448,7 @@ impl DocCx<'_> {
         self.doc.net.tick(now);
         self.note_lookup_limit();
         self.deliver_deferred(now);
+        self.tails(now);
         self.wall_clock_triggers(now);
         self.timecode_inputs(now);
         if self.doc.model.engine().is_due(now) {

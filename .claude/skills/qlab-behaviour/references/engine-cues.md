@@ -189,6 +189,16 @@ Q1356 | While a rate fades, the sound's change starts about a tenth of a second 
 Q1357 | A devamp or end edit that lands within about an eighth of a second of a loop pass's end while the rate fades leaves at the end of the next pass, not this one | assumed 2026-12-17 for #892 (pp. 182, 214; searched: devamp rate)
 Q1358 | Preserve pitch keeps the note with a time stretcher; at rate 1 the stretcher is not used and the sound is the file as before, sample for sample | assumed 2026-12-17 for #892 (p. 179)
 
+## Effects (AUD-16)
+
+Q1640 | After a stop or the file's own end a cue's effects sound on: its time has stopped, it does not count as running, its row has a mark of its own while they do, and a start plays it afresh beside them. Continues go by the file's end | measured in QLab 5.6.5, 2026-12-23 (#786); continues chosen by the user there (flow 5)
+Q1641 | A panic leaves no tail: what plays fades out and nothing rings after, and what only rings fades out over the same time; a second panic cuts it | measured in QLab 5.6.5, 2026-12-23 (#786) that none is left; the fade of a lone tail assumed (searched: panic, effects, tail)
+Q1642 | Stop, Stop All, a Stop cue, a Fade that stops its target and a playlist stepped by hand let effects ring; Hard Stop, Hard Stop All, Reset, Reset All, a restart, a deleted cue and a lost device cut them. A second stop on a cue fading out cuts | stop and hard stop chosen by the user 2026-12-23 (#786); the rest assumed (searched: stop cue, reset, fade, effects)
+Q1643 | A cue faded to silence and then stopped leaves no tail, as its levels come after its effects; a stop with a fade ends in silence | assumed 2026-12-23 from the design in #786 (searched: stop, fade, tail)
+Q1644 | A Fade of effects is broken until one is ticked, and says so when the target no longer has a ticked one, whatever else it fades | measured in QLab 5.6.5, 2026-12-23 (#786); the reason chosen by the user there (flow 8)
+Q1645 | A Fade's effect values are where its target's end in either mode, numbers gliding evenly in their own unit on its curve; a switch or a value of a few is set as it starts; the target's own tick is never changed | assumed 2026-12-23 (searched: fade, effects, relative, bypass)
+Q1646 | An edit of an effect value a running Fade moves ends that Fade at once, as an edit of a level does; a tick, a new order or a removal ends none, the Fade going on with what is left | assumed 2026-12-23 from the level rule (searched: fade, effects, live edit)
+
 ## Timecode input (TRG-04, CUE-09)
 
 Q1609 | A list locks on LTC after 5 frames in a row, each one frame after the last and a frame's time apart, and on MTC after 2 frame readings (each quarter-frame set gives two); it counts as lost after 3 frames with no reading that agrees with its clock | assumed 2026-12-20 for #995 (searched: timecode lock frames, chase)

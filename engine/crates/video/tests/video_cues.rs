@@ -9761,6 +9761,7 @@ fn a_fade_cue_fades_a_video_cues_sound() {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         )
     };
@@ -12284,6 +12285,7 @@ fn picture_fade(
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }

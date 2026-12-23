@@ -218,6 +218,7 @@ fn run_states_problems_and_refusals_show_as_they_are() {
                 cue: c,
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             },
         ],
     );

@@ -1686,6 +1686,7 @@ fn a_mic_cue_imports_with_its_input_patch_channels_and_levels() {
         patch,
         duration,
         levels,
+        ..
     } = &by_number(ws, "1").kind
     else {
         panic!("{:?}", by_number(ws, "1").kind)

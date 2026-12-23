@@ -223,6 +223,7 @@ impl Voices {
         };
         self.release(run);
         let id = env.ids.next(env.doc);
+        let rack = self.spares.remove(&cue);
         self.insert(
             id,
             VoiceRec {
@@ -235,6 +236,7 @@ impl Voices {
                 offset: 0,
                 shown: 0,
                 media: cue_media(env.ws, cue),
+                rack,
                 ..rec(cue, run, false)
             },
         );
@@ -249,13 +251,14 @@ impl Voices {
     pub fn prime(&mut self, wanted: &[CueId], max: usize, burst: usize, env: &mut Env<'_>) -> bool {
         let wanted: Vec<CueId> = wanted.iter().copied().take(max).collect();
         let mut made = 0;
+        let mut cut = false;
         self.primes.retain(|cue, p| {
             wanted.contains(cue)
                 && sig_of(env, *cue).as_ref() == Some(&p.sig)
                 && p.ready.scale.local_rate() == rate_for(env, *cue)
                 && (p.ready.stream.handle.is_primed() || !movie_changing(env, *cue))
         });
-        for cue in wanted {
+        for &cue in &wanted {
             if self.primes.contains_key(&cue)
                 || self.by_run.values().any(|id| {
                     self.recs
@@ -272,7 +275,8 @@ impl Voices {
                 continue;
             }
             if made >= burst {
-                return true;
+                cut = true;
+                break;
             }
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
@@ -283,7 +287,7 @@ impl Voices {
                 self.primes.insert(cue, Prime { ready, sig });
             }
         }
-        false
+        cut
     }
 
     /// Checks the streams of live voices for failures: each failed run is reported once, a

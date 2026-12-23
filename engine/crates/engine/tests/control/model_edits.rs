@@ -18,9 +18,9 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, ServerMessage, TransportAction, WireProblem,
 };
 use openlab_core::{
-    Command, CueKind, CueProperty, NetworkPatch, NetworkPatchProperty, NetworkProtocol,
-    OutputPatch, PatchId, PatchMapping, PatchOutput, PatchProperty, SILENCE_DB, TransportKey,
-    Workspace, WorkspaceSetting,
+    Command, CueKind, CueProperty, Effect, EffectEdit, EffectKind, Medium, NetworkPatch,
+    NetworkPatchProperty, NetworkProtocol, OutputPatch, ParamValue, PatchId, PatchMapping,
+    PatchOutput, PatchPlace, PatchProperty, SILENCE_DB, TransportKey, Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
 
@@ -126,6 +126,7 @@ fn patch(n: u128) -> OutputPatch {
                 level_db: 0.0,
                 mute: false,
                 polarity_inverted: false,
+                chain: Default::default(),
             };
             2
         ],
@@ -742,6 +743,7 @@ fn fade_of_steady(
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -1162,6 +1164,73 @@ fn a_fader_drag_with_one_key_is_one_undo_step_but_every_value_reaches_clients() 
     mirror.catch_up(&mut s);
     assert_eq!(s.control().workspace().settings.output_min_db, -60.0);
     assert!(!s.control().snapshot().document.can_undo);
+}
+
+/// Effects are added to a playing cue and to the patch it plays through, and one is dragged:
+/// each value reaches clients, the drag is one undo step, a value out of range is refused, and
+/// the cue plays on without a gap or a click, its sound following the drag and its undo.
+#[test]
+fn effects_edited_while_a_cue_plays_reach_clients_and_are_heard() {
+    let mut s = steady_show(|_| {});
+    let mut mirror = Mirror::new(&s);
+    let from = s.channel(0).len();
+    let effect = openlab_core::EffectId(uuid::Uuid::from_u128(1));
+    let on_cue = |edit| Command::SetCueProperty {
+        id: id(1),
+        property: CueProperty::EditEffects {
+            list: Medium::Sound,
+            edit,
+        },
+    };
+    let add = EffectEdit::Add {
+        index: 0,
+        effect: Effect::new(effect, EffectKind::Eq),
+    };
+    let before = s.control().workspace().clone();
+    command(&mut s, on_cue(add.clone()));
+    let added = s.control().workspace().clone();
+    let gain = |db| EffectEdit::SetParam {
+        id: effect,
+        param: "output".into(),
+        value: ParamValue::Number(db),
+    };
+    mirror.catch_up(&mut s);
+    for step in 1..=12 {
+        let replies = send(&mut s, on_cue(gain(-f64::from(step))), Some("fx:1"));
+        assert!(refusal(&replies).is_none());
+        s.run(BLOCK);
+        assert_eq!(mirror.catch_up(&mut s), 1, "each value is shown at once");
+    }
+    let message = refusal(&send(&mut s, on_cue(gain(-25.0)), Some("fx:1")));
+    assert!(message.unwrap().contains("“output” of its eq effect"));
+    command(
+        &mut s,
+        Command::SetPatchProperty {
+            id: patch_id(),
+            property: PatchProperty::EditEffects {
+                at: PatchPlace::Output { output: 0 },
+                edit: add,
+            },
+        },
+    );
+    s.run(BLOCK * 8);
+    assert_level(
+        &s.channel(0)[s.rendered() as usize - 64..],
+        0.2 * 0.2512,
+        0.001,
+        "12 dB down",
+    );
+    undo(&mut s);
+    undo(&mut s);
+    assert_eq!(s.control().workspace(), &added, "the drag is one step");
+    undo(&mut s);
+    assert_eq!(s.control().workspace(), &before);
+    s.run(BLOCK * 8);
+    assert_eq!(mirror.catch_up(&mut s), 4);
+    let one = &s.channel(0)[from..];
+    assert_level(&one[one.len() - 64..], 0.2, 0.001, "as it was");
+    assert!(one.iter().all(|x| *x > 0.049) && largest_step(one) < 0.005);
+    assert_eq!(mirror.warnings, 0);
 }
 
 #[test]

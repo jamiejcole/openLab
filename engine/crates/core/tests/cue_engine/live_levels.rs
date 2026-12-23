@@ -37,6 +37,7 @@ fn fade_master(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -237,6 +238,7 @@ fn two_level_fade(stop: bool) -> Vec<Cue> {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     vec![
@@ -355,6 +357,7 @@ fn an_edit_during_a_group_fade_out_and_stop_stops_no_child() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut rig = Rig::new(vec![group, fade]);
@@ -543,6 +546,7 @@ fn fade_output0(n: u128, target: u128, db: f64) -> Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -797,4 +801,94 @@ fn preview_on_a_video_fade_edit_moves_the_playing_picture_at_once() {
         _ => None,
     });
     assert_eq!(opacity, Some((0.25, 100)), "{out:?}");
+}
+
+/// Flows 2 and 3: an edit of a playing cue's effects is heard at once, a value as a short ramp, a
+/// tick as a switch, the order and what is in it as the new list. The cue plays on.
+#[test]
+fn an_edit_of_a_playing_cues_effects_reaches_its_voice() {
+    let time = LevelParam::Effect {
+        effect: effect_id(1),
+        param: "time",
+    };
+    let mut rig = Rig::new(vec![echoing(1), sound(2)]);
+    rig.start(0, 1);
+    let run = rig.run(1);
+    let set = |rig: &mut Rig, now, n, list: serde_json::Value| {
+        set_effects(&mut rig.find_mut(n).kind, effects(list));
+        rig.tick(now)
+    };
+    let a = set(&mut rig, 100, 1, serde_json::json!([delay(1, 200.0)]));
+    let sent = R {
+        cue: id(1),
+        at: 100,
+        param: time,
+        gain: 200.0,
+        frames: EDIT,
+    };
+    assert_eq!((a.len(), ramps(&a)), (1, vec![sent]));
+    let mut off = delay(1, 200.0);
+    off["on"] = false.into();
+    let a = set(&mut rig, 200, 1, serde_json::json!([off]));
+    let effect = effect_id(1);
+    assert_eq!(
+        a,
+        vec![Action::SwitchEffect {
+            cue: id(1),
+            run,
+            at: 200,
+            effect,
+            on: false,
+        }]
+    );
+    let list = serde_json::json!([delay(2, 90.0), delay(1, 200.0)]);
+    let a = set(&mut rig, 300, 1, list.clone());
+    assert_eq!(
+        a,
+        vec![Action::SetEffects {
+            cue: id(1),
+            run,
+            at: 300,
+            effects: effects(list),
+        }]
+    );
+    assert_eq!(rig.state(1), CueState::Running);
+    // The last one taken away just as the file ends: what it still sounds is not forgotten.
+    set(&mut rig, 400, 1, serde_json::json!([]));
+    rig.ended(400, 1, 399);
+    assert!(rig.engine.lets_ring(run));
+    // A cue that plays without any is given one; one that does not play is only edited.
+    rig.start(500, 2);
+    let a = set(&mut rig, 600, 2, serde_json::json!([delay(1, 90.0)]));
+    assert!(matches!(a[..], [Action::SetEffects { at: 600, .. }]));
+    assert!(set(&mut rig, 700, 1, serde_json::json!([delay(1, 90.0)])).is_empty());
+    let second = rig.run(2);
+    rig.ended(800, 2, 800);
+    assert!(rig.engine.lets_ring(second));
+}
+
+#[test]
+fn an_edit_of_an_effect_a_fade_moves_takes_it_over_and_ends_the_fade() {
+    let time = LevelParam::Effect {
+        effect: effect_id(1),
+        param: "time",
+    };
+    let mut fade = fade_master(2, 1, 1.0, -20.0);
+    set_effects(
+        &mut fade.kind,
+        effects(serde_json::json!([delay(1, 1350.0)])),
+    );
+    let mut rig = Rig::new(vec![echoing(1), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    set_effects(
+        &mut rig.find_mut(1).kind,
+        effects(serde_json::json!([delay(1, 200.0)])),
+    );
+    let a = rig.tick(500);
+    let sent: Vec<_> = ramps(&a).iter().map(|r| (r.param, r.frames)).collect();
+    // The edited value goes to the cue's own; the level the Fade also moved stays where it was.
+    assert_eq!(sent, vec![(time, EDIT), (M, 0)]);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.level(1, time, 600), None);
 }

@@ -1054,6 +1054,7 @@ async fn disconnect_frees_the_session() {
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1156,6 +1157,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(2),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1183,6 +1185,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(2),
                 state: WireCueState::Idle,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1205,6 +1208,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1593,6 +1597,7 @@ async fn updates_to_a_subscriber_are_not_held_to_the_byte_budget_of_a_stranger()
                         WireCueState::Running
                     },
                     reason: None,
+                    tailing: false,
                 }],
             })
             .await
@@ -2572,6 +2577,7 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, CueKind::Wait { duration: 2.0 }),
@@ -4502,6 +4508,7 @@ async fn an_osc_client_sets_and_reads_a_paths_smoothing() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let network = CueKind::Network {
         destination: openlab_core::NetworkPatchId(uuid::Uuid::from_u128(9)),

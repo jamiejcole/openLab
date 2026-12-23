@@ -36,7 +36,7 @@ use openlab_core::{Action, CueId, RunId, SampleTime};
 use openlab_core::protocol::LogLevel;
 use openlab_core::{StageId, seconds_to_samples};
 
-use super::super::voices::{Effects, Env};
+use super::super::voices::{ChainCommand, Effects, Env};
 use super::{DocCx, DocId, ToStage, Wait, cue_stage};
 
 /// The most a stop is held for the sequence that replaces it (seconds).
@@ -72,6 +72,8 @@ enum HeldStop {
     Picture(ToStage),
     /// A sound's mixer stop, and its date.
     Sound(SampleTime, CommandKind),
+    /// The same of a sound whose effects ring on.
+    Ringing(SampleTime, ChainCommand),
 }
 
 impl Sequences {
@@ -140,12 +142,18 @@ impl DocCx<'_> {
             .into_iter()
             .partition(|(_, c)| matches!(c, CommandKind::StopVoice { .. }));
         fx.commands = rest;
-        let held = (stops.into_iter()).map(|(at, c)| Held {
+        let (rings, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut fx.chains)
+            .into_iter()
+            .partition(|(_, c)| matches!(c, ChainCommand::Release { .. }));
+        fx.chains = rest;
+        let stops = stops.into_iter().map(|(at, c)| HeldStop::Sound(at, c));
+        let rings = rings.into_iter().map(|(at, c)| HeldStop::Ringing(at, c));
+        let held = stops.chain(rings).map(|stop| Held {
             doc,
             group,
             since,
             shifts,
-            stop: HeldStop::Sound(at, c),
+            stop,
         });
         self.eng.pictures.sequence.stops.extend(held);
         if shifts {
@@ -281,6 +289,9 @@ impl DocCx<'_> {
                     fx.commands
                         .push((at.saturating_add(shift).max(now), command));
                 }
+                HeldStop::Ringing(at, command) => {
+                    fx.chains.push((at.saturating_add(shift).max(now), command));
+                }
             }
         }
     }
@@ -337,7 +348,7 @@ impl DocCx<'_> {
         let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
         let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|h| take(h));
         self.eng.pictures.sequence.stops = rest;
-        let mut commands = Vec::new();
+        let mut fx = Effects::default();
         for h in mine {
             match h.stop {
                 HeldStop::Picture(ToStage::Stop {
@@ -363,12 +374,13 @@ impl DocCx<'_> {
                     self.eng.send_held_stop(stop);
                 }
                 HeldStop::Picture(other) => self.eng.picture(other),
-                HeldStop::Sound(..) if panic_end.is_some() => {}
-                HeldStop::Sound(at, command) => commands.push((at.max(now), command)),
+                HeldStop::Sound(..) | HeldStop::Ringing(..) if panic_end.is_some() => {}
+                HeldStop::Sound(at, command) => fx.commands.push((at.max(now), command)),
+                HeldStop::Ringing(at, command) => fx.chains.push((at.max(now), command)),
             }
         }
-        if !commands.is_empty() {
-            self.send_commands(commands);
+        if !(fx.commands.is_empty() && fx.chains.is_empty()) {
+            self.follow(fx, now);
         }
     }
 

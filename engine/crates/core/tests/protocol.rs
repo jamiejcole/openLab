@@ -104,6 +104,7 @@ fn snapshot() -> Snapshot {
             cue: cue_id(10),
             state: WireCueState::Running,
             reason: None,
+            tailing: false,
         }],
         problems: vec![CueProblems {
             cue: cue_id(11),
@@ -1290,6 +1291,58 @@ fn fixtures() -> Vec<(String, Sample)> {
             }),
         );
     }
+    // A cue's effects: the whole list, and one edit of every kind.
+    let effect_properties = std::iter::once((
+        "effects".to_owned(),
+        CueProperty::Effects {
+            list: Medium::Sound,
+            value: sample_effects(),
+        },
+    ))
+    .chain(
+        [
+            EffectEdit::Add {
+                index: 1,
+                effect: Effect::new(effect_id(3), EffectKind::Reverb),
+            },
+            EffectEdit::Remove { id: effect_id(1) },
+            EffectEdit::Move {
+                id: effect_id(1),
+                index: 1,
+            },
+            EffectEdit::SetOn {
+                id: effect_id(1),
+                value: false,
+            },
+            EffectEdit::SetParam {
+                id: effect_id(1),
+                param: "band_1.freq".into(),
+                value: ParamValue::Number(440.0),
+            },
+        ]
+        .map(|edit| {
+            (
+                format!("edit_effects_{}", tag(&edit)),
+                CueProperty::EditEffects {
+                    list: Medium::Sound,
+                    edit,
+                },
+            )
+        }),
+    );
+    for (name, property) in effect_properties {
+        add(
+            &format!("command_set_cue_{name}"),
+            client(ClientMessage::Command {
+                id: rid(3),
+                command: Box::new(Command::SetCueProperty {
+                    id: cue_id(10),
+                    property,
+                }),
+                coalesce: None,
+            }),
+        );
+    }
     for (name, command) in model_commands() {
         add(
             &format!("command_{name}"),
@@ -1373,6 +1426,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             doc: Some(DocId(3)),
             snapshot: Some(Box::new(snapshot())),
             workspaces: None,
+            effects: Some(Box::default()),
         }),
     );
     add(
@@ -1382,6 +1436,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             doc: None,
             snapshot: None,
             workspaces: Some(workspace_list()),
+            effects: None,
         }),
     );
     add(
@@ -1733,6 +1788,18 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "runtime_state_tailing",
+        server(ServerMessage::Runtime {
+            seq: 43,
+            changes: vec![RuntimeChange::CueState {
+                cue: cue_id(10),
+                state: WireCueState::Idle,
+                reason: None,
+                tailing: true,
+            }],
+        }),
+    );
+    add(
         "runtime",
         server(ServerMessage::Runtime {
             seq: 43,
@@ -1741,11 +1808,13 @@ fn fixtures() -> Vec<(String, Sample)> {
                     cue: cue_id(10),
                     state: WireCueState::Broken,
                     reason: Some(WireBrokenReason::DeviceLost),
+                    tailing: false,
                 },
                 RuntimeChange::CueState {
                     cue: cue_id(11),
                     state: WireCueState::PreWaiting,
                     reason: None,
+                    tailing: false,
                 },
                 RuntimeChange::Problems {
                     cue: cue_id(10),
@@ -3957,7 +4026,8 @@ fn engine_actions_map_to_runtime_changes() {
         Some(RuntimeChange::CueState {
             cue: c,
             state: WireCueState::PostWaiting,
-            reason: None
+            reason: None,
+            tailing: false,
         })
     );
     assert_eq!(
@@ -3999,6 +4069,20 @@ fn engine_actions_map_to_runtime_changes() {
         Some(RuntimeChange::PlaylistNext {
             group: c,
             cue: None
+        })
+    );
+    // The state goes with it, as the clients keep one entry a cue.
+    assert_eq!(
+        map(Action::TailChanged {
+            cue: c,
+            tailing: true,
+            at: 0
+        }),
+        Some(RuntimeChange::CueState {
+            cue: c,
+            state: engine.state(c).into(),
+            reason: None,
+            tailing: true,
         })
     );
     assert_eq!(
@@ -4169,7 +4253,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 36;
+const ENGINE_PROBLEM_COUNT: usize = 37;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -4208,6 +4292,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InputPatchMissing { .. } => 33,
         CueProblem::InputUnavailable { .. } => 34,
         CueProblem::InputChannelsMissing { .. } => 35,
+        CueProblem::EffectMissing { .. } => 36,
     }
 }
 
@@ -4249,6 +4334,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InputPatchMissing { .. } => 33,
         WireProblem::InputUnavailable { .. } => 34,
         WireProblem::InputChannelsMissing { .. } => 35,
+        WireProblem::EffectMissing { .. } => 36,
     }
 }
 
@@ -4524,6 +4610,7 @@ fn resolution_table() -> Vec<(PatchResolution, WireResolution)> {
 
 fn problem_table() -> Vec<(CueProblem, WireProblem)> {
     let (_, t, _) = ids();
+    let effect = EffectId(uuid::Uuid::from_u128(7));
     let media = || MediaRef::new("audio/storm.wav");
     let resolution = PatchResolution::OutputCountMismatch {
         mapped: 2,
@@ -4541,6 +4628,10 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             WireProblem::TargetWrongKind { target: t },
         ),
         (CueProblem::NothingToFade, WireProblem::NothingToFade),
+        (
+            CueProblem::EffectMissing { effect },
+            WireProblem::EffectMissing { effect },
+        ),
         (CueProblem::PathTooShort, WireProblem::PathTooShort),
         (
             CueProblem::MissingFont {
@@ -5120,6 +5211,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
                 cue: c,
                 state,
                 reason: None,
+                tailing: false,
             }]),
         );
     }
@@ -5129,6 +5221,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             cue: c,
             state: WireCueState::Broken,
             reason: Some(reason),
+            tailing: false,
         };
         add(&name, runtime(vec![change]));
     }
@@ -5139,6 +5232,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             cue: c,
             state: WireCueState::Paused,
             reason: Some(WireBrokenReason::DeviceLost),
+            tailing: false,
         }]),
     );
     for code in all_error_codes() {
@@ -5391,6 +5485,23 @@ fn model_commands() -> Vec<(String, Command)> {
     .collect()
 }
 
+fn effect_id(n: u128) -> EffectId {
+    EffectId(uuid::Uuid::from_u128(n))
+}
+
+/// One of openLab's own and a plug-in, which it does not have.
+fn sample_effects() -> Effects {
+    let plugin = serde_json::json!({
+        "id": effect_id(2), "on": false, "kind": "plugin",
+        "params": {
+            "format": "vst3", "identifier": "ABCDEF", "name": "Room", "state": "c3RhdGU=",
+        },
+    });
+    let mut effects = vec![Effect::new(effect_id(1), EffectKind::Eq)];
+    effects.push(serde_json::from_value(plugin).unwrap());
+    effects.into()
+}
+
 /// One sample of every tagged variant of the setting and property enums, named by its tag.
 fn property_commands() -> Vec<(String, Command)> {
     let settings = [
@@ -5523,7 +5634,20 @@ fn property_commands() -> Vec<(String, Command)> {
                 level_db: -3.0,
                 mute: true,
                 solo: true,
+                chain: Default::default(),
             }],
+        },
+        PatchProperty::Effects {
+            at: PatchPlace::Output { output: 1 },
+            value: sample_effects(),
+        },
+        PatchProperty::EditEffects {
+            at: PatchPlace::DeviceOutput { device_output: 3 },
+            edit: EffectEdit::Remove { id: effect_id(1) },
+        },
+        PatchProperty::Channels {
+            at: PatchPlace::Output { output: 0 },
+            value: 2,
         },
     ];
     let network = [
@@ -6094,6 +6218,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                 cue: c,
                 state,
                 reason: Some(wire),
+                tailing: false,
             }),
             "{changes:?}"
         );
@@ -6112,6 +6237,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                     cue: c,
                     state: WireCueState::Paused,
                     reason: None,
+                    tailing: false,
                 }),
                 "{changes:?}"
             );
@@ -6140,7 +6266,8 @@ fn a_broken_state_change_carries_the_engines_reason() {
         vec![RuntimeChange::CueState {
             cue: c,
             state: WireCueState::Broken,
-            reason: None
+            reason: None,
+            tailing: false,
         }]
     );
     // A reason is only ever attached to a broken state.
@@ -6154,7 +6281,8 @@ fn a_broken_state_change_carries_the_engines_reason() {
         Some(RuntimeChange::CueState {
             cue: c,
             state: WireCueState::Running,
-            reason: None
+            reason: None,
+            tailing: false,
         })
     );
 }
@@ -6687,6 +6815,12 @@ fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
                 CueProblem::PathTooShort,
             ],
             vec![
+                CueProblem::EffectMissing {
+                    effect: EffectId(uuid::Uuid::from_u128(u128::MAX)),
+                },
+                CueProblem::PathTooShort,
+            ],
+            vec![
                 channels_missing(patch),
                 CueProblem::NothingToFade,
                 CueProblem::PathTooShort,
@@ -6882,6 +7016,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
                 cue,
                 state: WireCueState::PostWaiting,
                 reason: Some(WireBrokenReason::VoiceRejected),
+                tailing: true,
             })
             .collect(),
         problems: cues

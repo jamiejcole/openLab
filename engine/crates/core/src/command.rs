@@ -17,6 +17,7 @@
 //! - Applying the inverse of a command restores the workspace exactly, ids and order included.
 
 mod cart;
+mod effects;
 mod numbers;
 mod properties;
 mod structure;
@@ -35,15 +36,18 @@ use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, DuckOthers, FadeAndStopOthers, GroupMode, MediaRef,
     OscArg, SecondTrigger, Triggers,
 };
+use crate::effects::{Effects, Medium};
 use crate::model::{
-    CueId, CueListId, NetworkPatch, NetworkPatchId, OutputPatch, PatchId, RegionId, RouteId,
-    StageId, Workspace,
+    CueId, CueListId, EffectId, NetworkPatch, NetworkPatchId, OutputPatch, PatchId, RegionId,
+    RouteId, StageId, Workspace,
 };
 use crate::network::MessageIssue;
 use crate::osc_access::OscRights;
 use crate::tree::{find_path, height, walk_mut};
 use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
+pub use effects::EffectEdit;
+pub(crate) use effects::edited as edited_effects;
 pub use numbers::next_auto_number;
 pub use properties::{PARTIAL_KIND_FIELDS, omitted_kind_field};
 
@@ -158,6 +162,22 @@ pub enum CueProperty {
     /// the workspace is accepted, as a missing patch is: the cue shows broken (`stage_missing`).
     Stage {
         value: Option<StageId>,
+    },
+    /// Only for Audio, Mic, Video and Fade cues: every effect, in order (AUD-16). Ids need only
+    /// differ within the list, so several cues may be given the same one.
+    Effects {
+        /// Which of the cue's lists. Left out: the sound's.
+        #[serde(default, skip_serializing_if = "Medium::is_sound")]
+        list: Medium,
+        value: Effects,
+    },
+    /// One change to the cue's effects as the engine has them now. Judged as the whole new list
+    /// is; the inverse is an [`Self::Effects`].
+    EditEffects {
+        /// Which of the cue's lists. Left out: the sound's.
+        #[serde(default, skip_serializing_if = "Medium::is_sound")]
+        list: Medium,
+        edit: EffectEdit,
     },
     /// Only for Network cues. A new value must name an existing network patch.
     Destination {
@@ -606,6 +626,8 @@ pub enum CommandError {
     GroupInCart(CueId),
     #[error("a cue in a cart does not continue (cue {0})")]
     ContinueInCart(CueId),
+    #[error("effect {0} does not exist")]
+    EffectNotFound(EffectId),
     #[error("patch {patch} has no output {output}")]
     PatchOutputOutOfRange { patch: PatchId, output: usize },
     #[error("{0}")]
@@ -994,12 +1016,12 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
 // ---------------------------------------------------------------------------------------------
 // Checks shared by the commands above
 
-/// Turns issues a command would introduce into a refusal. `UnpatchedOutputs` is allowed: the
-/// model keeps routing beyond a patch's outputs on purpose.
+/// Turns issues a command would introduce into a refusal, but for those that only report
+/// ([`IssueKind::is_kept_state`]).
 fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
     let issues: Vec<ValidationIssue> = issues
         .into_iter()
-        .filter(|issue| !matches!(issue.kind, IssueKind::UnpatchedOutputs { .. }))
+        .filter(|issue| !issue.kind.is_kept_state())
         .collect();
     if issues.is_empty() {
         Ok(())
@@ -1033,6 +1055,8 @@ fn refuse(issues: Vec<ValidationIssue>) -> Result<(), CommandError> {
 /// - An Audio cue's patch, a Mic cue's patches or a Network cue's destination missing from
 ///   `workspace` becomes the workspace's first one, if it has any. A Network cue with no patch
 ///   (the nil id) keeps none, as a Mic or Video cue with none does.
+/// - Effects keep their ids, which are each cue's own: a Fade cue names its target's effects by
+///   them, so it finds them in the original and in a copy of it alike.
 ///
 /// Fails only if the clipboard is nested deeper than [`MAX_GROUP_DEPTH`].
 pub fn prepare_paste(

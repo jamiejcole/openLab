@@ -20,6 +20,7 @@ Audio levels, and a Video cue's picture values (below, "Picture values"). A Vide
 - Pause of the Fade holds its ramps on the pause sample `P` (`Ramp { at: max(P, ramp start), gain: current, frames: 0 }`); resume at `R` ramps each held level from there to the Fade's value, ending on the shifted end `E + R - P`, with the same curve over the remaining frames (a fresh curve from the held value). Stop, Reset or deleting it holds the ramps where they are and never stops the target. A held level whose ramp had already ended sends nothing.
 - State: the Fade cue is `running`. Each audio cue it moves is `fading` while in its action and a running, unpaused Fade with a non-zero ramp on it exists; back to `running` when that Fade completes, pauses or stops. Paused, stopping, broken take precedence. A group target reports its own state; its faded children report `fading`.
 - Not playing: if nothing targeted is playing at `A`, `TargetNotRunning` and nothing happens, but it still runs its duration (timing and continue apply; stop-target-when-done then stops the target on `E` if it is running by then). Other kind: `TargetWrongKind`; none or missing: `NoTarget`/`TargetMissing`.
+- What a target stopped when done still sounds rings, unless the Fade took it to silence (`effects.md`).
 - A Fade that sets no level has static problem `nothing_to_fade` (input levels count unless the target is a Group, read from the target's kind as picture values are): broken like any cue with problems (GO/Start skip it, stop-target-when-done does not fire; timing and continue run). The target need not be set for it to show (`no_target` is listed first). Setting any one level fixes it.
 - Feedback never breaks a Fade cue (no voice). Control and Fade cues read target and settings when their action starts.
 
@@ -47,6 +48,9 @@ QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset
   - It starts from `Given::rate`, the rate the run plays at (from `CueKind::playback_rate`, set when the run starts and moved by each Rate ramp), and goes to `rate.to` in either mode (a rate is never relative, Q1354).
   - Ownership, takeover, pause, stop and stop-target-when-done are the levels' own code. No de-zipper: the binary glides it along the stream, a Video cue's picture with its sound (skill `video`, Q1355). A Group's Fade moves no rate.
 - `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio or a Video cue (one with no sound too: its picture has a rate) or missing.
+
+### Effects (AUD-16)
+The ticked effects of the Fade's own target are levels of its run too (`LevelParam::Effect`): `effects.md`.
 
 ### Picture values (VID-05)
 - A Fade whose own target is a Video cue also moves the picture values its `geometry` ticks (opacity, position x and y, scale x and y; `FadeGeometry::targets`; and its turn, `FadeGeometry::turn_target`), as levels of the run: `LevelParam::Picture(PictureParam)`, one `Level` each in `Run::levels`, one `Ramp` action each (`gain` is the value).

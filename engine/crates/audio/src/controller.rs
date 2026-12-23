@@ -22,7 +22,8 @@ use rtrb::{Consumer, Producer};
 use crate::gain::{Fade, MAX_GAIN_DB, SILENCE_DB, db_to_linear};
 use crate::meter::MeterReader;
 use crate::mixer::{
-    COMMAND_CAPACITY, Command, CommandKind, Event, GainTarget, Returned, SampleTime, Shared,
+    AdmittedEffects, AnyCommand, COMMAND_CAPACITY, Command, CommandKind, EffectCommand,
+    EffectEvent, EffectsRefused, Event, GainTarget, Returned, SampleTime, Shared, VoiceEffects,
     VoiceId,
 };
 
@@ -41,6 +42,7 @@ impl std::error::Error for BatchTooLarge {}
 pub struct MixerController {
     commands: Producer<Command>,
     events: Consumer<Event>,
+    effect_events: Consumer<EffectEvent>,
     returns: Consumer<Returned>,
     shared: Arc<Shared>,
     cue_outputs: usize,
@@ -60,6 +62,7 @@ impl MixerController {
     pub(crate) fn new(
         commands: Producer<Command>,
         events: Consumer<Event>,
+        effect_events: Consumer<EffectEvent>,
         returns: Consumer<Returned>,
         shared: Arc<Shared>,
         cue_outputs: usize,
@@ -70,6 +73,7 @@ impl MixerController {
         MixerController {
             commands,
             events,
+            effect_events,
             returns,
             meters: MeterReader::new(Arc::clone(&shared)),
             shared,
@@ -103,8 +107,70 @@ impl MixerController {
     /// Schedules a command for sample `at`. Never drops it: if it is beyond the lookahead or the
     /// queue is full, it waits on the control thread until a later [`MixerController::pump`].
     pub fn send(&mut self, at: SampleTime, kind: CommandKind) {
-        self.hold(vec![(at, kind)]);
+        self.hold(vec![(at, AnyCommand::Mixer(kind))]);
         self.pump();
+    }
+
+    /// Lets a voice play through `effects`, if the budget ([`Self::effects_budget`]) has room: ask for
+    /// it when the voice is to start or its effects change, not when a cue is only loaded, for what
+    /// this returns holds its share until it is dropped, played or not. Refused: play the voice
+    /// without, and say so. Voices that only ring do not count, they make way.
+    ///
+    /// The result goes into [`crate::VoiceStart::effects`] or [`EffectCommand::Replace`], for a
+    /// voice of this mixer. `replaces` is the cost of the chain it takes the place of (0 for none),
+    /// which does not count either.
+    pub fn admit_effects(
+        &mut self,
+        effects: VoiceEffects,
+        replaces: u64,
+    ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
+        self.collect_returns();
+        AdmittedEffects::admit(effects, replaces, self.sample_rate, &self.shared)
+    }
+
+    /// What the effects of this mixer may cost together at its device's present block size:
+    /// [`EFFECTS_BUDGET`] from 48 frames up, in proportion less below.
+    ///
+    /// [`EFFECTS_BUDGET`]: crate::EFFECTS_BUDGET
+    pub fn effects_budget(&self) -> u64 {
+        self.shared.effects.budget()
+    }
+
+    /// What every chain admitted and not yet freed takes of the budget together, tails included.
+    pub fn effects_cost(&self) -> u64 {
+        self.shared.effects.held()
+    }
+
+    /// Schedules a command to a voice's effects for sample `at`, as [`Self::send`] does: among equal
+    /// `at` the two apply in the order they were sent.
+    pub fn send_effects(&mut self, at: SampleTime, cmd: EffectCommand) {
+        self.hold(vec![(at, AnyCommand::Effects(cmd))]);
+        self.pump();
+    }
+
+    /// What happened to effects. Take [`Self::poll_event`]'s events first: a tail's end comes after
+    /// its voice's [`Event::VoiceFinished`].
+    pub fn poll_effect_event(&mut self) -> Option<EffectEvent> {
+        self.effect_events.pop().ok()
+    }
+
+    /// The voices that are finished ([`Event::VoiceFinished`] sent) and only ring. They still take
+    /// ramps, moves, [`EffectCommand::Set`] and a [`CommandKind::StopVoice`], and have meters. Also
+    /// right when an event was lost to a full queue. Effects without a tail take a moment (about 50
+    /// ms) to be found quiet, and count until then.
+    pub fn ringing_voices(&self) -> impl Iterator<Item = VoiceId> + '_ {
+        self.shared.effects.ringing()
+    }
+
+    /// Whether `voice` is finished and only rings ([`Self::ringing_voices`]).
+    pub fn is_ringing(&self, voice: VoiceId) -> bool {
+        self.ringing_voices().any(|v| v == voice)
+    }
+
+    /// Effect chains taken out of their voices because they faulted (each one also an
+    /// [`EffectEvent::Faulted`]).
+    pub fn faulted_effects(&self) -> u64 {
+        self.shared.faulted_effects.load(Ordering::Relaxed)
     }
 
     /// Schedules commands that must reach the mixer together: they are released in one queue
@@ -118,7 +184,11 @@ impl MixerController {
             return Err(BatchTooLarge);
         }
         if !cmds.is_empty() {
-            self.hold(cmds);
+            self.hold(
+                cmds.into_iter()
+                    .map(|(at, kind)| (at, AnyCommand::Mixer(kind)))
+                    .collect(),
+            );
             self.pump();
         }
         Ok(())
@@ -158,7 +228,7 @@ impl MixerController {
     }
 
     /// Stamps each command with its send order and holds the batch, keyed by its earliest `at`.
-    fn hold(&mut self, cmds: Vec<(SampleTime, CommandKind)>) {
+    fn hold(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) {
         let first = self.seq + 1;
         let cmds: Vec<Command> = cmds
             .into_iter()
@@ -212,19 +282,9 @@ impl MixerController {
     fn overtaking_stops(&self, horizon: SampleTime) -> Vec<(SampleTime, u64)> {
         let mut stops = Vec::new();
         for (&key, cmds) in self.held.range(..=(horizon, u64::MAX)) {
-            if cmds
-                .iter()
-                .all(|c| matches!(c.kind, CommandKind::StopVoice { .. }))
-            {
+            if cmds.iter().all(|c| c.kind.is_stop()) {
                 stops.push(key);
-            } else if !cmds.iter().all(|c| {
-                matches!(
-                    c.kind,
-                    CommandKind::Ramp { .. }
-                        | CommandKind::RampSet { .. }
-                        | CommandKind::ShapedRamp(_)
-                )
-            }) {
+            } else if !cmds.iter().all(|c| c.kind.is_ramp()) {
                 break;
             }
         }
@@ -250,7 +310,7 @@ impl MixerController {
         self.events.pop().ok()
     }
 
-    /// Frees voice starts (and their sources) and ramp lists the mixer has finished with. Returns
+    /// Frees voice starts (and their sources), effects and lists the mixer has finished with. Returns
     /// how many.
     pub fn collect_returns(&mut self) -> usize {
         let mut n = 0;

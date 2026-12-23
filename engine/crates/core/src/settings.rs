@@ -782,6 +782,7 @@ mod tests {
                     level_db: 0.0,
                     mute: false,
                     polarity_inverted: false,
+                    chain: Default::default(),
                 };
                 outputs
             ],

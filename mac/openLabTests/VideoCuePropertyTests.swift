@@ -184,7 +184,7 @@ final class VideoCuePropertyTests: XCTestCase {
     func testDecodeFailedIsABrokenReason() throws {
         let text = try Fixtures.text("server", "runtime_state_broken_decode_failed")
         guard case .runtime(_, let changes) = try ServerMessage.decode(text),
-            case .cueState(_, .broken, let reason)? = changes.first
+            case .cueState(_, .broken, let reason, _)? = changes.first
         else { return XCTFail("not a broken cue state") }
         XCTAssertEqual(reason, .decodeFailed)
     }

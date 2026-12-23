@@ -894,7 +894,8 @@ fn stop_with_fade_ends_when_the_fade_does() {
                 fade: Some(StopFade {
                     frames: 500,
                     curve: FadeCurve::EqualPower
-                })
+                }),
+                ring: false,
             },
             Action::StateChanged {
                 cue: id(1),
@@ -960,7 +961,8 @@ fn stop_never_lands_before_the_voice_start() {
         cue: id(1),
         run,
         at: 1000,
-        fade: None
+        fade: None,
+        ring: false
     }));
 }
 
@@ -1341,7 +1343,8 @@ fn deleting_a_running_cue_stops_it() {
         cue: id(1),
         run,
         at: 100,
-        fade: None
+        fade: None,
+        ring: false
     }));
     assert!(
         warnings(&tick).is_empty(),
@@ -2032,7 +2035,8 @@ fn failed_running_voice_is_stopped_and_stop_reset_stay_safe() {
         cue: id(1),
         run,
         at: 100,
-        fade: None
+        fade: None,
+        ring: false
     }));
     // The voice is gone; Stop and Reset have nothing left to silence and do not panic.
     assert!(
@@ -2069,7 +2073,8 @@ fn failed_paused_voice_is_stopped() {
         cue: id(1),
         run,
         at: 110,
-        fade: None
+        fade: None,
+        ring: false
     }));
     assert_eq!(rig.state(1), CueState::Broken);
 }

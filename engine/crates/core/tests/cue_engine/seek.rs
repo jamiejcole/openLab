@@ -1070,3 +1070,42 @@ fn a_group_child_moved_to_another_device_leaves_its_siblings_alone() {
     assert_eq!(rig.run(2), sibling);
     assert_eq!(rig.state(10), CueState::Running);
 }
+
+/// A voice moved in its file starts with the cue's own effects: it is given what a Fade has made of
+/// them, and the rest of the Fade.
+#[test]
+fn a_seek_gives_the_moved_voice_the_faded_effects() {
+    let time = LevelParam::Effect {
+        effect: effect_id(1),
+        param: "time",
+    };
+    let mut c = cue(2, fade(1));
+    if let CueKind::Fade { levels, .. } = &mut c.kind {
+        levels.master_db = None;
+    }
+    set_effects(&mut c.kind, effects(serde_json::json!([delay(1, 1350.0)])));
+    let mut rig = Rig::new(vec![echoing(1), c]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let a = rig.at(
+        2500,
+        Input::Seek {
+            cue: id(1),
+            position: 1.0,
+        },
+    );
+    let sent: Vec<_> = (a.iter())
+        .filter_map(|a| match a {
+            Action::Ramp {
+                run,
+                param,
+                gain,
+                frames,
+                ..
+            } => Some((*run, *param, *gain, *frames)),
+            _ => None,
+        })
+        .collect();
+    let run = rig.run(1);
+    assert_eq!(sent, vec![(run, time, 850.0, 0), (run, time, 1350.0, 2500)]);
+}
