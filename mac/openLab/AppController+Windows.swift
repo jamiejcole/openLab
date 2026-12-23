@@ -173,13 +173,13 @@ extension AppController {
         return controllers.values.first { $0.ownsKeys(of: key) }
     }
 
-    /// The workspace whose window or settings window (or a stage or route editor of it) is key:
+    /// The workspace whose window, effect window or settings window (or a stage or route editor of it) is key:
     /// Edit > Undo and Redo act on its edits, so a change made in the settings window is undone
     /// from there.
     var undoController: WorkspaceWindowController? {
         guard let key = keyWindow() else { return nil }
         return controllers.values.first {
-            $0.ownsKeys(of: key) || $0.existingSettingsWindow?.owns(key) == true
+            $0.ownsKeys(of: key) || $0.ownsEffectWindow(key) || $0.existingSettingsWindow?.owns(key) == true
         }
     }
 }

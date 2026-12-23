@@ -41,6 +41,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var patchMappingRevision = 0
     @Published private(set) var document: DocumentState?
     @Published private(set) var cueStates: [ModelID: CueRunState] = [:]
+    /// The cues that have ended and still sound: their effects ring on (AUD-16). None of them runs.
+    @Published private(set) var tailing: Set<ModelID> = []
+    /// Where each of those stood when it ended, for the Duration cell that keeps the time while it rings.
+    private(set) var tailStands: [ModelID: ProgressItem] = [:]
+    /// The audio effects this engine has; nil from an engine without any.
+    @Published private(set) var effects: EffectCatalogue?
     @Published private(set) var problems: [ModelID: [WireProblem]] = [:]
     @Published private(set) var groupWarnings: Set<ModelID> = []
     @Published private(set) var playheads: [ModelID: ModelID] = [:]
@@ -245,8 +251,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// next snapshot replaces them; they claim nothing is playing).
     func clearRuntime() {
         meters.reset()
-        let live = Set(cueStates.filter { $0.value.state.isActive }.keys).union(previewing)
+        let live = Set(cueStates.filter { $0.value.state.isActive }.keys).union(previewing).union(tailing)
         let ticking = Set(progress.keys).union(previews.keys)
+        tailing = []
+        tailStands = [:]
         let waiting = Set(waits.keys)
         cueStates = cueStates.filter { !$0.value.state.isActive }
         previewing = []
@@ -610,7 +618,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @discardableResult
     func receive(_ message: ServerMessage) -> ApplyOutcome {
         switch message {
-        case .welcome(_, let snapshot, _):
+        case .welcome(_, let snapshot, let catalogue):
+            effects = catalogue
             // A new connection may be a new engine run, whose records count from 1 again; a same-run
             // resync (`snapshot`) keeps the number, or the first entry after it could not show a gap.
             logSeq = 0
@@ -717,6 +726,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         runtimeSeq = s.runtimeSeq
         cueStates = Dictionary(
             s.cueStates.map { ($0.cue, CueRunState(state: $0.state, reason: $0.reason)) }, uniquingKeysWith: { $1 })
+        // Where a cue already ringing stood is not in a snapshot: its row shows its duration, tinted.
+        tailing = Set(s.cueStates.filter { $0.tailing == true }.map(\.cue))
+        tailStands = tailStands.filter { tailing.contains($0.key) }
         problems = Dictionary(s.problems.map { ($0.cue, $0.problems) }, uniquingKeysWith: { $1 })
         groupWarnings = Set(s.groupWarnings)
         // The engine reports them again after a snapshot.
@@ -887,9 +899,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var noticed = false
         for change in changes {
             switch change {
-            case .cueState(let cue, let state, let reason, _):
+            case .cueState(let cue, let state, let reason, let rings):
                 cueStates[cue] = CueRunState(state: state, reason: reason)
                 cues.insert(cue)
+                if rings == true {
+                    tailing.insert(cue)
+                    if let stood = progress[cue] ?? tailStands[cue] { tailStands[cue] = stood }
+                } else if tailing.remove(cue) != nil {
+                    tailStands[cue] = nil
+                }
                 // A paused or stopping cue keeps its (frozen or elapsed) progress: the engine still
                 // reports it, and dropping it here would only have the next `progress` put it back.
                 if state != .loaded, loadedAt[cue] != nil {

@@ -180,9 +180,9 @@ extension VideoCueTests {
 
         // The tabs, and the Levels tab as an Audio cue's.
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim"])
+        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim", "audioFx"])
         XCTAssertEqual(
-            InspectorTabs.ids(forKind: "audio").suffix(2), ["levels", "trim"], "where an Audio cue has them")
+            InspectorTabs.ids(forKind: "audio").suffix(3), ["levels", "trim", "audioFx"], "where an Audio cue has them")
         let panel = inspector.audioLevels
         XCTAssertEqual(panel.matrix.inputs, 2, "one row per file channel")
         XCTAssertEqual(panel.matrix.outputCount, 2, "one column per cue output of Main PA")
@@ -283,7 +283,7 @@ extension VideoCueTests {
         let id = try XCTUnwrap(wc.cueList.roots.last?.id)
         await soon("its sound was probed") { self.store.mediaDurations[id]?.hasSound == true }
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs().suffix(2), ["levels", "trim"])
+        XCTAssertEqual(tabs().suffix(3), ["levels", "trim", "audioFx"])
         let panel = inspector.audioLevels
         XCTAssertTrue(panel.matrix.showsInputs)
         XCTAssertEqual(panel.matrix.inputs, 2)

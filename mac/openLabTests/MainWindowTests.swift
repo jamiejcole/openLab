@@ -296,7 +296,7 @@ final class MainWindowTests: XCTestCase {
     func testEachApprovedConceptDrawsItsOwnImageSetAndNoSymbolRemains() throws {
         let approved: [Icon: String] = [
             .stateRunning: "state-running", .statePaused: "state-paused", .stateLoaded: "state-loaded",
-            .stateBroken: "state-broken", .stateStopping: "state-stopping",
+            .stateBroken: "state-broken", .stateStopping: "state-stopping", .stateTailing: "state-tailing",
             .flagged: "flagged", .flaggedInside: "flagged-inside", .warningMarker: "warning-marker",
             .outputOverridden: "output-overridden", .preview: "preview", .continueAuto: "continue-auto",
             .continueFollow: "continue-follow", .transportReset: "transport-reset", .transportPause: "transport-pause",

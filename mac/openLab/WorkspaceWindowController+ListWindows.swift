@@ -34,6 +34,10 @@ extension WorkspaceWindowController {
     /// popped-out inspector (whose waveform takes its own keys there).
     func ownsKeys(of window: NSWindow?) -> Bool { showsCueList(window) || isInspectorWindow(window) }
 
+    /// Whether `window` is the window of an effect opened from this workspace's inspector: Undo acts from
+    /// there, and none of the workspace's other keys.
+    func ownsEffectWindow(_ window: NSWindow?) -> Bool { inspector.effectWindows.owns(window) }
+
     /// Opens `id` in a window of its own (the sidebar's button and list menu), or brings the window that
     /// already shows it forward. Nil for a list the workspace does not have.
     @discardableResult

@@ -2,11 +2,11 @@
 
 import AppKit
 
-/// A Fade cue's Audio FX tab (QLab 5 manual p. 203; UI map `inspector.fade-audio-target.audio-fx`):
-/// the left column holds the box that fades the target's playback rate with the rate to fade to
-/// (only while the target is an Audio or a Video cue, the cues that play at a rate) and, at its foot,
-/// the stop flag and Preview, which the inspector places; the rest says there are no effects to
-/// fade, as openLab has no audio effects.
+/// A Fade cue's effects tab (QLab 5 manual p. 203; UI map `inspector.fade-audio-target.audio-fx`): the left
+/// column holds the button that takes the values of the target's effects, the box that fades the target's
+/// playback rate with the rate to fade to (only while the target is an Audio or a Video cue, the cues that
+/// play at a rate) and, at its foot, the stop flag and Preview, which the inspector places; the rest lists the
+/// target's effects, a tick on each the Fade moves, or says there are none.
 @MainActor
 final class FadeRatePanel: NSObject, NSTextFieldDelegate {
     let view = NSStackView()
@@ -15,7 +15,12 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
     let rateCheck = NSButton(checkboxWithTitle: loc("fade.rate"), target: nil, action: nil)
     let rateField = NSTextField()
     private let rateRow: NSStackView
-    let note = NSTextField(labelWithString: loc("inspector.audioFx.none"))
+    let list = EffectListView()
+    var note: NSTextField { list.note }
+    let takeButton = NSButton(title: loc("fade.effects.take"), target: nil, action: nil)
+    var onTake: (() -> Void)?
+    /// The target has effects whose values can be taken.
+    private var canTake = false
     /// The box ticked or not (`on`), or the rate typed (`to`, held in range).
     var onChange: ((_ on: Bool?, _ to: Double?) -> Void)?
     /// A typed rate was refused (its `Localizable.strings` key); the field shows the cue's again.
@@ -31,6 +36,13 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
         rateCheck.setAX("fade-rate")
         rateField.setAX("fade-rate-to", label: loc("fade.rate.label"))
         note.setAX("fade-audio-fx-note")
+        list.canReorder = false
+        takeButton.setAX("fade-effects-take")
+        takeButton.controlSize = .small
+        takeButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        takeButton.toolTip = loc("fade.effects.take.tip")
+        takeButton.target = self
+        takeButton.action = #selector(takeClicked)
         rateCheck.controlSize = .small
         rateCheck.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         rateCheck.target = self
@@ -42,32 +54,19 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
         rateRow.spacing = 6
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        for v in [rateRow, spacer] { side.addArrangedSubview(v) }
+        for v in [takeButton, rateRow, spacer] as [NSView] { side.addArrangedSubview(v) }
         side.orientation = .vertical
         side.distribution = .fill
         side.alignment = .leading
         side.spacing = 10
         side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth).isActive = true
+        takeButton.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
 
-        // The area where effects would be, saying there are none.
-        let area = OutlinedArea()
-        note.textColor = .secondaryLabelColor
-        note.translatesAutoresizingMaskIntoConstraints = false
-        note.lineBreakMode = .byTruncatingTail
-        note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        area.addSubview(note)
-        NSLayoutConstraint.activate([
-            note.centerXAnchor.constraint(equalTo: area.centerXAnchor),
-            note.centerYAnchor.constraint(equalTo: area.centerYAnchor),
-            note.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 8),
-            note.trailingAnchor.constraint(lessThanOrEqualTo: area.trailingAnchor, constant: -8),
-        ])
-        area.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         view.orientation = .horizontal
         view.alignment = .top
         view.spacing = 12
         view.distribution = .fill
-        for v in [side, area] as [NSView] {
+        for v in [side, list] as [NSView] {
             view.addArrangedSubview(v)
             v.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
         }
@@ -96,7 +95,28 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
     private func applyLock() {
         rateCheck.isEnabled = !isLocked
         rateField.isEnabled = !isLocked
+        takeButton.isEnabled = !isLocked && canTake
+        list.isLocked = isLocked
     }
+
+    /// Shows the effects of the Fade's target, as the Fade has them.
+    func show(effects: [FadeEffect], catalogue: EffectCatalogue?) {
+        canTake = effects.contains { $0.isOnTarget && catalogue?.spec($0.entry.kind) != nil }
+        list.show(
+            effects.map { effect in
+                let known = catalogue?.spec(effect.entry.kind) != nil
+                return EffectListView.Row(
+                    // One the target lost can only be unticked or taken off the Fade.
+                    id: effect.entry.id, title: effect.entry.title, isOn: effect.entry.isOn,
+                    canEdit: known && effect.isOnTarget, canTick: known || effect.entry.isOn,
+                    canRemove: !effect.isOnTarget,
+                    trouble: !effect.isOnTarget
+                        ? loc("fade.effects.gone") : known ? nil : loc("effect.missing"))
+            }, empty: loc("inspector.audioFx.none"))
+        applyLock()
+    }
+
+    @objc private func takeClicked() { if !isLocked { onTake?() } }
 
     /// The box keeps the state clicked until the engine's answer redraws the tab (a refusal draws the
     /// stored one back), as the stop box does.
@@ -127,6 +147,25 @@ extension InspectorViewController {
         let p = fadeRate
         p.onChange = { [weak self] on, to in self?.sendFade(.rate(on: on, to: to)) }
         p.onInvalid = { [weak self] key in self?.showRefusal(loc(key)) }
+        p.onTake = { [weak self] in
+            guard let self, !isLocked, let cue, cue.kindType == "fade" else { return }
+            let taken = FadeEffect.fromTarget(
+                fade: effectEdits.effects(of: cue.id), target: effectEdits.targetEffects(of: cue.id),
+                catalogue: store.effects)
+            guard taken != effectEdits.effects(of: cue.id) else { return }
+            effectEdits.send([.replace(taken)], to: cue.id)
+        }
+        p.list.onTick = { [weak self] id, on in
+            guard let self, let cue,
+                let shown = effectEdits.fadeEffects(of: cue.id).first(where: { $0.entry.id == id })
+            else { return }
+            effectEdits.setOn(shown, on, of: cue.id)
+        }
+        p.list.onRemove = { [weak self] id in
+            guard let self, let cue else { return }
+            effectEdits.send([.remove(id)], to: cue.id)
+        }
+        p.list.onEdit = { [weak self] id in self?.openEffect(id) }
         fadeFxPreviewButton.setAX("fade-fx-preview")
         fadeFxPreviewButton.controlSize = .small
         fadeFxPreviewButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -156,17 +195,11 @@ extension InspectorViewController {
         let target = cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
         fadeRate.show(kind: cue.raw["kind"] ?? .null, applies: FadeRatePanel.fadesRate(of: target))
         fadeRate.isLocked = isLocked
+        renderFadeEffects(cue)
     }
-}
 
-/// A plain area with a thin rounded outline in the separator colour, drawn each time so it follows the
-/// window's appearance (an `NSBox` lays extra views of its own over its content).
-final class OutlinedArea: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        NSBezierPath(rect: bounds).setClip()
-        NSColor.separatorColor.setStroke()
-        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
-        outline.lineWidth = 1
-        outline.stroke()
+    func renderFadeEffects(_ cue: Cue) {
+        guard cue.kindType == "fade" else { return }
+        fadeRate.show(effects: effectEdits.fadeEffects(of: cue.id), catalogue: store.effects)
     }
 }

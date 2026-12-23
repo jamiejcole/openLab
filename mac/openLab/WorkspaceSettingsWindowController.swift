@@ -377,6 +377,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// committed now, never by the next opening. A refusal brings the window back (`answered`).
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
+        templatesPane.inspector.effectWindows.closeAll()
         endRouteEditor()
         endOscCapture()
         midiControlsPane.endCapture()
@@ -633,6 +634,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         if oscPortField.isHeld, showElsewhere() { oscPortField.dropTyped() }
         if oscTextPortField.isHeld, showElsewhere() { oscTextPortField.dropTyped() }
         endTyping()
+        templatesPane.inspector.effectWindows.commitTyping()
         await edits.answered()
         for pane in panes { await pane.pending?.value }
         let paneRefusal = pane?.messageLabel.stringValue ?? ""

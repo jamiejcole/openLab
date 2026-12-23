@@ -3,7 +3,7 @@
 Engine side (inputs, resolution, loss): skill `devices`. Wire messages: skill `wire-protocol`.
 
 - Mic cues (CT-02, AUD-20; UI map `inspector.mic.*`): the Mic button (Audio's toolbar group) and Cues > Mic (Cmd-2) add one on the first input and output patches (`kindJSON(inputPatch:)`, one channel routed to output 1).
-- Tabs: Basics, Triggers, I/O, Levels, Trim (QLab's Objects and Audio FX are left out, as for an Audio cue).
+- Tabs: Basics, Triggers, I/O, Levels, Trim, effects (references/effects.md); QLab's Objects is left out, as for an Audio cue.
 - It sounds as an Audio cue does (`Cue.sounds`, `LevelSet(kind:)`): its Levels rows are its `channels` (`inputRows`), its meters `.cue(id)`.
 - Its Duration is typed (`durationKinds`); 0 has no end (`restingDuration` nil, counted up as a still). A Fade may target it; Paste Cue Properties takes levels, output patch and duration, never rate.
 - The I/O tab (`InspectorMicIO.swift`, `MicIOControls`, rows in the I/O grid above the rule):

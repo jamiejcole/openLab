@@ -274,7 +274,7 @@ final class VideoCuePropertyTests: XCTestCase {
                 ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"])
         }
         let heard = [v: sounding(v, tracks: [stereo])]
-        XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim"])
+        XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim", "audioFx"])
         XCTAssertEqual(
             InspectorTabs.ids(for: fade, model: model, media: heard),
             ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"])
