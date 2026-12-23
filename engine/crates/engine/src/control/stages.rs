@@ -954,8 +954,8 @@ impl Control {
                 missing,
             } => self.mask_status(stage, problem, missing),
             StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
-            StageEvent::PictureOpened { picture } => {
-                if self.eng.picture_opened(picture) {
+            StageEvent::PictureOpened { picture, file } => {
+                if self.eng.picture_opened(picture, file) {
                     self.reprime();
                 }
             }

@@ -31,7 +31,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 24;
+pub const LINK_VERSION: u32 = 25;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -602,6 +602,10 @@ pub enum FromStage {
     /// send a load again to a stage host that started after one died with it still opening.
     PictureOpened {
         picture: u64,
+        /// Which file a movie's open found at its path (none: a still or a text, or a volume
+        /// that does not tell its files apart).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<FileId>,
     },
     /// The answer to `check_fonts`: of the names asked, the ones this machine does not have.
     Fonts {
@@ -688,6 +692,39 @@ pub enum FromStage {
         frame: Option<u16>,
         colours: Vec<[u8; 4]>,
     },
+}
+
+/// Which file an open found, to tell whether two opens of one path (the engine's for a movie's
+/// sound, the stage host's for its picture) found one file: its volume and number there. Windows
+/// gives no number without a call of its own: its times and length tell files apart there, so
+/// one written to in between counts as another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileId(pub u64, pub u64, pub u64);
+
+impl FileId {
+    /// The file `about` was read from; `None` where the system does not tell.
+    pub fn of(about: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            (about.ino() != 0).then(|| Self(about.dev(), about.ino(), 0))
+        };
+        #[cfg(windows)]
+        let id = {
+            use std::os::windows::fs::MetadataExt;
+            Some(Self(
+                about.creation_time(),
+                about.last_write_time(),
+                about.file_size(),
+            ))
+        };
+        #[cfg(not(any(unix, windows)))]
+        let id = {
+            let _ = about;
+            None
+        };
+        id
+    }
 }
 
 /// The least time between two `monitor_layout` reports of a window being moved or resized, so a
@@ -1646,7 +1683,14 @@ mod tests {
             },
             FromStage::Pong { seq: 7 },
             FromStage::StoodBack { seq: 3 },
-            FromStage::PictureOpened { picture: 3 },
+            FromStage::PictureOpened {
+                picture: 3,
+                file: None,
+            },
+            FromStage::PictureOpened {
+                picture: 4,
+                file: Some(FileId(1, u64::MAX, 0)),
+            },
             FromStage::Fonts {
                 checked: vec!["Helvetica-Bold".into(), "Zapfino".into()],
                 missing: vec!["Zapfino".into()],

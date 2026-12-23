@@ -5537,6 +5537,183 @@ fn a_movie_exported_again_while_its_cue_stands_by_go_plays_the_new_one() {
     }
 }
 
+/// A show of `cues`, the picture of the first (its `movie`) open ahead and its sound's open held
+/// back by a slow disk, and `new` put in the movie's place since.
+fn exported_between_opens(cues: Vec<Cue>, movie: &Path, new: &Path) -> OfflineShow {
+    gate(movie);
+    let set = |c: &mut ControlConfig| c.streamer.before_open = gated_open;
+    let count = cues.len();
+    let mut s = video_show_config(workspace(cues), &[], |_| {}, set);
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (count, count)),
+        "{}",
+        seen(&s)
+    );
+    let sounds = s.control().prepared_streams();
+    assert!(sounds.len() == 1 && sounds.iter().all(|h| !h.is_primed()));
+    export_over(new, movie, false);
+    s
+}
+
+/// The disk answers: the sound finds the new movie, and its cue's picture is let go and opened
+/// again with it (`left` pictures of other cues stay up).
+fn opened_again(s: &mut OfflineShow, movie: &Path, left: usize) {
+    release(movie);
+    assert!(s.wait_for(|c| c.pictures_live() == left), "{}", seen(s));
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0 && c.pictures_opened() == left + 1),
+        "{}",
+        seen(s)
+    );
+}
+
+/// Flow: a Video cue is being made ready, its picture open ahead and its sound still to be opened
+/// (a slow disk) → its movie is exported again under the same name → GO before the media watch
+/// has looked, while the sound is still being opened or once it is: GO waits for no disk, the old
+/// picture is never up with the new sound, and the new movie plays whole, picture and sound.
+#[test]
+fn a_movie_exported_again_between_its_pictures_open_and_its_sounds_plays_as_one_movie() {
+    let dir = tempfile::tempdir().unwrap();
+    // The new sound is of the old one's kind, or of another (its rate).
+    for (go_meanwhile, sound) in [
+        (true, "pcm:2:48000"),
+        (true, "pcm:2:44100"),
+        (false, "pcm:2:48000"),
+    ] {
+        let what = format!("GO meanwhile {go_meanwhile}, new sound {sound}");
+        let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+        let new = sound_movie!(dir.path(), "new.mov", (100, 50), sound);
+        let mut s = exported_between_opens(vec![sounding_cue(1, &movie)], &movie, &new);
+        let at = if go_meanwhile {
+            let at = go(&mut s);
+            s.run_unsettled(samples(0.05));
+            assert!(shown(&mut s).is_some(), "{what}: the picture is up at GO");
+            opened_again(&mut s, &movie, 0);
+            assert!(silent(&s, at, s.rendered()), "{what}: with no sound");
+            s.now()
+        } else {
+            release(&movie);
+            stands_by(&mut s);
+            s.settle_media();
+            stands_by(&mut s);
+            go(&mut s)
+        };
+        plays_the_new_movie(&mut s, at, &what);
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// The same with the cue paused, or stopped with a fade, while its sound is still being opened:
+/// paused, it holds and its resume plays the new movie on from there, both together; stopped, it
+/// goes, never heard.
+#[test]
+fn a_cue_paused_or_stopped_before_its_sound_finds_another_movie_keeps_to_that() {
+    let dir = tempfile::tempdir().unwrap();
+    for stopped in [false, true] {
+        let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+        let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+        let mut s = exported_between_opens(vec![sounding_cue(1, &movie)], &movie, &new);
+        let at = go(&mut s);
+        s.run_unsettled(samples(0.5));
+        if stopped {
+            s.transport(TransportAction::Stop {
+                cue: id(1),
+                fade_out: Some(openlab_core::FadeSpec {
+                    duration: 0.5,
+                    curve: openlab_core::FadeCurve::Linear,
+                }),
+            });
+            s.run_unsettled(samples(0.1));
+            release(&movie);
+            s.run(samples(0.6));
+            expect_state(&s, 1, CueState::Idle, "stopped");
+            assert_eq!(shown(&mut s), None, "stopped");
+            assert!(silent(&s, at, s.rendered()), "never heard");
+            assert_eq!(problems(&s, 1), vec![], "nor broken");
+            continue;
+        }
+        s.transport(TransportAction::Pause { cue: id(1) });
+        s.run_unsettled(samples(0.1));
+        release(&movie);
+        assert!(s.wait_for(|c| c.pictures_live() == 0), "{}", seen(&s));
+        assert!(s.wait_for(|c| c.pictures_opened() == 1), "{}", seen(&s));
+        s.run(samples(0.1));
+        expect_state(&s, 1, CueState::Paused, "still");
+        assert!(silent(&s, at, s.rendered()), "nothing heard yet");
+        s.wait_for_pictures(true);
+        s.transport(TransportAction::Resume { cue: id(1) });
+        s.run(samples(0.5));
+        let sound = in_step(&mut s, RATE, 50.0, "resumed");
+        assert!((0.9..1.1).contains(&sound), "the sound is at {sound} s");
+        s.run(samples(1.2));
+        expect_state(&s, 1, CueState::Idle, "ends with the new movie");
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
+/// Flow: the same the other way round, the sound open ahead and the picture still opening: the
+/// new picture is never shown with the old sound.
+#[test]
+fn a_movie_exported_again_between_its_sounds_open_and_its_pictures_plays_as_one_movie() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = sound_movie!(dir.path(), "good.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let movie = slow_to_open(dir.path(), &good);
+    let ws = workspace(vec![sounding_cue(1, &movie)]);
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |_| {});
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(
+            |c| c.pictures_primed() == (1, 0) && c.prepared_streams().iter().all(|h| h.is_primed())
+        ),
+        "{}",
+        seen(&s)
+    );
+    export_over(&new, &movie, false);
+    let at = go(&mut s);
+    s.run(samples(0.05));
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.settle_media();
+    // The new movie's own open is slow too.
+    if s.control().pictures_waiting() == 1 {
+        s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+        assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    }
+    let started = s.now();
+    assert!(silent(&s, at, s.rendered()), "nothing of the old sound");
+    plays_the_new_movie(&mut s, started, "the sound open first");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// One GO starts two Video cues, the movie of the first exported again between its picture's open
+/// and its sound's: the other plays on untouched while the first is opened again.
+#[test]
+fn a_movie_exported_again_between_its_opens_leaves_the_cue_started_with_it_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = sound_movie!(dir.path(), "a.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let b = movie!(dir.path(), "b.mov", (75, 25));
+    let mut first = sounding_cue(1, &a);
+    first.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let mut s = exported_between_opens(vec![first, movie_on(2, &b, stage_id())], &a, &new);
+    let at = go(&mut s);
+    s.run_unsettled(samples(0.05));
+    opened_again(&mut s, &a, 1);
+    assert!(silent(&s, at, s.rendered()), "nothing heard before");
+    let started = s.now();
+    run_to(&mut s, started + samples(1.0));
+    let sound = sound_at(&s, started + samples(0.9)).unwrap();
+    assert!((sound - 0.9).abs() < 0.03, "the sound is at {sound} s");
+    run_to(&mut s, started + samples(2.1));
+    expect_state(&s, 1, CueState::Idle, "ends with the new movie");
+    expect_state(&s, 2, CueState::Running, "started at the GO");
+    run_to(&mut s, at + samples(3.1));
+    expect_state(&s, 2, CueState::Idle, "as long as ever");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// Flow: a Video cue is loaded by a Load → its movie is exported again under the same name → a
 /// start shows the new movie, with its sound, to the new movie's end.
 #[test]
