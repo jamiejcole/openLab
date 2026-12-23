@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 94,
+  "request": {
+    "type": "set_always_audition",
+    "on": true
+  }
+}

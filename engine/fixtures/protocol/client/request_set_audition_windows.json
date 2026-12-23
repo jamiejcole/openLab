@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 95,
+  "request": {
+    "type": "set_audition_windows",
+    "open": true
+  }
+}

@@ -711,6 +711,13 @@ pub enum RuntimeChange {
     /// window, QLab 5 manual p. 167): sent when it starts or stops following, as its state or
     /// problem changes, and at each new frame it reads while the code runs.
     TimecodeInput(TimecodeInputStatus),
+    /// The cue started or stopped running or previewing on the audition outputs (PB-09). Its
+    /// state and preview come as `cue_state` and `preview` as for any cue; this says it is not
+    /// in the show.
+    Auditioning {
+        cue: CueId,
+        active: bool,
+    },
 }
 
 /// A cue list's incoming timecode, as the apps show it.
