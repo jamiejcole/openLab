@@ -120,6 +120,10 @@ final class EngineClient: ObservableObject {
     private var endWaiters: [CheckedContinuation<Void, Never>] = []
     private typealias Completion = @MainActor (Result<OkBody, EngineError>) -> Void
     private var pending: [UInt64: Completion] = [:]
+    /// The starts sent on this connection that the engine has not answered, by request. One whose deadline
+    /// passed stays: the engine may still have to read it.
+    private var starts: [UInt64: SentStart] = [:]
+    var unansweredStarts: [SentStart] { Array(starts.values) }
     /// The last thing the operator fired on this connection (a transport action, a hotkey, the panic).
     private var lastPress: UInt64?
     /// The engine has not answered it yet, so it may still have to read it.
@@ -277,6 +281,7 @@ final class EngineClient: ObservableObject {
         case .transport, .hotkey, .panic: lastPress = id
         default: break
         }
+        if let start = SentStart(message) { starts[id] = start }
         if answersWithSnapshot { snapshotRequest = id }
         if message.hasDeadline {
             deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
@@ -310,6 +315,8 @@ final class EngineClient: ObservableObject {
         pending = [:]
         partials = [:]
         snapshotRequest = nil
+        for start in starts.values { start.isAnswered = true }
+        starts = [:]
         for (_, timer) in deadlines { timer.cancel() }
         deadlines = [:]
         for (_, completion) in all { completion(.failure(error)) }
@@ -438,6 +445,7 @@ final class EngineClient: ObservableObject {
         guard let stub = try? JSONDecoder().decode(ResultStub.self, from: Data(text.utf8)), stub.type == "result"
         else { return }
         if snapshotRequest == stub.id { snapshotRequest = nil }
+        starts.removeValue(forKey: stub.id)?.isAnswered = true
         deadlines.removeValue(forKey: stub.id)?.cancel()
         partials[stub.id] = nil
         pending.removeValue(forKey: stub.id)?(.failure(.encoding("undecodable result")))
@@ -448,6 +456,7 @@ final class EngineClient: ObservableObject {
     private func handle(_ message: ServerMessage) {
         switch message {
         case .result(let id, let outcome):
+            starts.removeValue(forKey: id)?.isAnswered = true
             if snapshotRequest == id { snapshotRequest = nil }
             timeoutsInARow = 0
             deadlines.removeValue(forKey: id)?.cancel()
@@ -481,6 +490,23 @@ final class EngineClient: ObservableObject {
             _ = delegate?.engineClient(self, didReceive: message)
         default:
             if delegate?.engineClient(self, didReceive: message) == .gap { requestSnapshot() }
+        }
+    }
+}
+
+/// A message that can set cues going (a GO, a start, a cue hotkey), from its sending to the engine's answer or
+/// the end of its connection.
+@MainActor
+final class SentStart {
+    /// A hotkey: it starts cues in every workspace, whichever connection it went on.
+    let isInEveryWorkspace: Bool
+    fileprivate(set) var isAnswered = false
+
+    fileprivate init?(_ message: ClientMessage) {
+        switch message {
+        case .transport(_, let action) where action.starts: isInEveryWorkspace = false
+        case .hotkey(_, _, _, up: false): isInEveryWorkspace = true
+        default: return nil
         }
     }
 }

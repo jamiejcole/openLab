@@ -11,6 +11,8 @@ import Foundation
 ///
 /// What stops everything (Esc, Stop All, Reset All) never waits. It calls off what was pressed before it and
 /// is not sent yet: sent after the stop, a GO would play in a stopped show. Playhead moves are still made.
+/// What is pressed after an Esc waits until the engine has answered it (`hold`): the panic goes on a connection
+/// of its own, and a GO read before it would be stopped by it.
 @MainActor
 final class PressLine {
     private final class Press {
@@ -33,6 +35,8 @@ final class PressLine {
     }
 
     private var waiting: [Press] = []
+    /// How many panics are out and not answered.
+    private var holds = 0
 
     /// Puts a press at the end of the line. `end(true)` sends it, called once those before it are sent;
     /// `end(false)`: it was called off, or `text` (what it needs taken by the engine first) was refused.
@@ -50,8 +54,20 @@ final class PressLine {
                 press.end(false)
             }
             press.isDue = true
-            while let first = waiting.first, first.isDue { send(first) }
+            sendDue()
         }
+    }
+
+    /// A panic was sent: what is pressed from now on waits for as many `letGo`.
+    func hold() { holds += 1 }
+
+    func letGo() {
+        holds -= 1
+        sendDue()
+    }
+
+    private func sendDue() {
+        while holds == 0, let first = waiting.first, first.isDue { send(first) }
     }
 
     /// Everything in `store` (nil: in every workspace) is about to be stopped by a message sent as this
@@ -71,8 +87,8 @@ final class PressLine {
         }
     }
 
-    /// Sends what waits only for its turn. For a key let go while an alert holds the main queue: no turn
-    /// would come until the alert is answered.
+    /// Sends what waits only for its turn or a panic's answer. For a key let go while an alert holds the main
+    /// queue: neither would come until the alert is answered.
     func sendWaiting() {
         while let first = waiting.first, first.isDue || !first.waitsForText { send(first) }
     }

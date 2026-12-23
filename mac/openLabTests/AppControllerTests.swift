@@ -751,7 +751,8 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(store.cueStates[intro]?.state, .running)
         app.windows[second]?.sidebar.transportButtons[AX.transportPanic]?.performClick(nil)
         await assertEventually { panics().count == 1 }
-        XCTAssertEqual(panics(), [second], "on the connection the next GO there goes on")
+        XCTAssertEqual(panics(), [nil], "on the app's own connection")
+        XCTAssertTrue(transports(.panic).isEmpty)
         try await real.advance(seconds: 1)
         await assertEventually("the other workspace stops too") {
             store.cueStates[self.intro]?.state ?? .idle == .idle
@@ -6003,6 +6004,50 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(seen.panics, 1, "the panic was sent by the press, with the alert still up")
         try await real.advance(seconds: 1)  // past the show's 0.5 s panic time
         await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
+    }
+
+    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on.
+    func testEscStopsTheUnansweredGosOfTwoWorkspaces() async throws {
+        let (first, window) = try keyWindow { $0.cueList.outlineView }
+        let doc = try await addWorkspace()
+        let other = try XCTUnwrap(app.windows[doc])
+        let long = CueProperty.preWait(30)
+        guard case .success = await first.store.transport(.hardStopAll),
+            case .success = await first.store.transport(.setPlayhead(list: list, cue: intro)),
+            case .success = await first.store.setProperty(intro, long)
+        else { return XCTFail("setup") }
+        _ = await other.editor.add(.memo)
+        let memo = try XCTUnwrap(other.cueList.roots.first?.id)
+        guard case .success = await other.store.setProperty(memo, long) else { return XCTFail("setup") }
+        await assertEventually { other.store.playheads.values.contains(memo) }
+        try await advance()
+        engine.forgetSent()
+        var left = 0
+        // The front one is the first to read its GO: the other's comes long after every panic.
+        for (wc, cue, count) in [(first, intro, 100), (other, memo, 600)] {
+            left += count
+            for n in 0..<count {
+                wc.store.client.sendNow(
+                    { .command(id: $0, .setProperty(cue, .notes("\(n)")), coalesce: "flood") },
+                    completion: { _ in left -= 1 })
+            }
+            app.perform(.go, on: wc)
+        }
+        await assertEventually { self.gos().count == 2 }
+        XCTAssertTrue(first.store.client.awaitsPress && other.store.client.awaitsPress, "neither is answered")
+        try pressEsc(in: window)
+        await assertEventually { left == 0 }
+        for wc in [first, other] { _ = await wc.store.client.send { .request(id: $0, .listPatchMappings) } }
+        try await advance(1.5)
+        await settle()
+        for (wc, cue) in [(first, intro), (other, memo)] {
+            await assertEventually { wc.store.played.contains(cue) }
+            await assertEventually("the GO's cue does not play on") {
+                wc.store.cueStates[cue]?.state.isActive != true
+            }
+        }
+        XCTAssertEqual(panics(), [nil])
+        XCTAssertEqual(transports(.panic).count, 2, "one behind each GO")
     }
 
     func testDoubleEscStopsAtOnceWithoutABeep() async throws {

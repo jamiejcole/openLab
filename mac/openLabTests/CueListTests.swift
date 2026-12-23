@@ -1954,6 +1954,7 @@ final class PlayheadFlowTests: XCTestCase {
             case .command: return "edit"
             case .transport(_, .go): return "go"
             case .transport(_, .stopAll): return "stop all"
+            case .transport(_, .panic): return "panic behind"
             case .transport(_, .setPlayhead(_, let cue)):
                 return "head " + (cue.flatMap { cues.firstIndex(of: $0) }.map { "\($0 + 1)" } ?? "none")
             default: return nil
@@ -1985,6 +1986,126 @@ final class PlayheadFlowTests: XCTestCase {
         app.perform(.stopAll)
         try await assertNothingPlays("a GO pressed before Stop All does not play after it")
         XCTAssertEqual(fired(), ["stop all"])
+    }
+
+    /// Sends `count` edits as a drag does, none waited for. The engine reads no more of a connection with 64
+    /// messages unanswered, so what is sent on this one next is read long after.
+    @discardableResult
+    private func flood(_ count: Int = 400) -> Answers {
+        let answers = Answers()
+        for n in 0..<count {
+            store.client.sendNow(
+                { .command(id: $0, .setProperty(self.cues[2], .notes("note \(n)")), coalesce: "flood") },
+                completion: { _ in answers.count += 1 })
+        }
+        return answers
+    }
+    private final class Answers { var count = 0 }
+
+    /// Esc as a fader is dragged faster than the engine takes the edits: the panic waits for none of them.
+    func testAPanicIsHandledBeforeFourHundredEditsSentAheadOfIt() async throws {
+        try await readyToFire()
+        try await space()
+        await assertEventually { self.running(self.cues[0]) }
+        wire.forgetSent()
+        let edits = flood()
+        await app.perform(.panic).value
+        XCTAssertLessThan(edits.count, 400, "the panic is answered before the edits are done")
+        XCTAssertEqual(wire.sentOn.last?.doc, nil, "on the app's own connection")
+        await assertEventually { edits.count == 400 }
+        try await play(1.5)
+        await assertEventually { !self.running(self.cues[0]) }
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["panic"], "once")
+    }
+
+    /// GO, sent and not read by the engine yet, then Esc: the panic is read first and the GO's cue is stopped
+    /// by one more, on the GO's connection.
+    func testAPanicReadBeforeTheGoAheadOfItStillStopsIt() async throws {
+        try await readyToFire()
+        let edits = flood()
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 1 }
+        XCTAssertTrue(store.client.awaitsPress)
+        try press("\u{1B}", code: 53)
+        await assertEventually { edits.count == 400 }
+        await sync()
+        try await play(1.5)
+        await assertEventually { self.store.played.contains(self.cues[0]) }
+        await assertEventually("the GO's cue does not play on") {
+            self.store.cueStates[self.cues[0]]?.state.isActive != true
+        }
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["go", "panic", "panic behind"])
+    }
+
+    /// The same for a hotkey, which starts cues in every workspace: so does the panic behind it.
+    func testAPanicReadBeforeTheHotkeyAheadOfItStillStopsIt() async throws {
+        try await readyToFire()
+        let edits = flood()
+        try press("j", code: 38)
+        await assertEventually { self.fired().contains("hotkey") }
+        try press("\u{1B}", code: 53)
+        await assertEventually { edits.count == 400 }
+        await sync()
+        try await play(1.5)
+        await assertEventually { self.store.played.contains(self.cues[1]) }
+        await assertEventually("the hotkey's cue does not play on") {
+            self.store.cueStates[self.cues[1]]?.state.isActive != true
+        }
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["hotkey", "panic", "panic"])
+        XCTAssertEqual(wire.sentOn.last?.doc, doc, "the second behind the hotkey, on its connection")
+    }
+
+    /// With an alert up no answer is seen until it is closed: the panic behind the GO goes out in the press.
+    func testEscWithAnAlertUpSendsThePanicBehindAnUnansweredGoAtOnce() async throws {
+        try await readyToFire()
+        let edits = flood()
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 1 }
+        app.isModalUp = { true }
+        try press("\u{1B}", code: 53)
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["go", "panic", "panic behind"])
+        app.isModalUp = { false }
+        await assertEventually { edits.count == 400 }
+        await sync()
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["go", "panic", "panic behind"], "once each")
+    }
+
+    /// An answered GO, then a playhead move and edits unanswered at the Esc: one panic, and the cue fades. (A
+    /// second one during the fade would stop it hard.)
+    func testAnOrdinaryPanicIsSentOnceAndFades() async throws {
+        try await readyToFire()
+        try await space()
+        await assertEventually { self.running(self.cues[0]) }
+        wire.forgetSent()
+        let edits = flood()
+        try press(String(UnicodeScalar(NSDownArrowFunctionKey)!), code: 125)
+        await assertEventually { self.fired().contains("head 3") }
+        XCTAssertTrue(store.client.awaitsPress)
+        try press("\u{1B}", code: 53)
+        await assertEventually { edits.count == 400 }
+        await sync()
+        try await play(0.1)
+        await assertEventually("fading") { self.store.cueStates[self.cues[0]]?.state == .stopping }
+        try await play(1.5)
+        await assertEventually { self.store.cueStates[self.cues[0]]?.state.isActive != true }
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["head 3", "panic"])
+    }
+
+    /// What is pressed after an Esc is sent once the engine has answered it: read first, it would be stopped.
+    func testAGoAfterEscWaitsForThePanicsAnswer() async throws {
+        try await readyToFire()
+        wire.holdResults = true
+        try press("\u{1B}", code: 53)
+        try press(" ", code: 49)
+        await assertEventually { self.wire.heldCount > 0 }
+        await settle()
+        XCTAssertEqual(fired(), ["panic"])
+        wire.holdResults = false
+        wire.releaseResults()
+        await assertEventually { self.goes() == 1 }
+        await sync()
+        try await play(0.1)
+        await assertEventually { self.running(self.cues[0]) }
     }
 
     func testEscThenSpaceAtOncePlaysTheCue() async throws {
@@ -2066,18 +2187,19 @@ final class PlayheadFlowTests: XCTestCase {
         await assertEventually { self.running(self.cues[0]) }
     }
 
-    /// The connection a panic went on ends before the engine answers: the panic is sent again on the app's.
+    /// The app's connection ends before the engine answers the panic: it is sent again on the workspace's.
     func testAPanicCutOffWithItsConnectionIsSentAgain() async throws {
         try await readyToFire()
         try await space()
         await assertEventually { self.running(self.cues[0]) }
         wire.forgetSent()
         try press("\u{1B}", code: 53)
-        XCTAssertEqual(wire.sentOn.map(\.doc), [doc], "the panic went on the workspace's connection")
-        store.client.stop()
-        await assertEventually {
-            self.wire.sentOn.contains { if case .panic = $0.message { return $0.doc == nil } else { return false } }
-        }
+        XCTAssertEqual(wire.sentOn.map(\.doc), [nil], "the panic went on the app's connection")
+        app.session.appClient.stop()
+        XCTAssertEqual(wire.sentOn.map(\.doc), [nil, doc])
+        XCTAssertEqual(fired(), ["panic", "panic"])
+        try press("\u{1B}", code: 53)
+        XCTAssertEqual(wire.sentOn.map(\.doc), [nil, doc, doc], "with the app's down, at once on the workspace's")
     }
 
     // MARK: #879: the sidebar's cue tree draws the list's selection and chooses as a click in the list does

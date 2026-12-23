@@ -201,35 +201,74 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         return result.map { _ in () }
     }
 
-    /// The connection a press meant for every workspace goes on. The engine reads each connection on its own,
-    /// so a panic could be read before the GO sent ahead of it on another: it goes on the one whose last press
-    /// the engine has not answered, else the front workspace's, where the next GO goes too. The app's own
-    /// takes it with no workspace connected; one of a show on another computer never does (a panic there
-    /// stops that show alone).
-    private var pressClient: EngineClient {
-        let bound = orderedStores.filter { entry in
+    /// The connections of the workspaces open here. One of a show on another computer is left out: a panic on
+    /// it stops that show alone, and no other panic or hotkey reaches that show.
+    private var ownClients: [EngineClient] {
+        orderedStores.filter { entry in
             entry.store.client.state == .connected && workspaces.first { $0.doc == entry.doc }?.host == nil
         }.map(\.store.client)
-        let unanswered = bound.filter(\.awaitsPress)
-        let candidates = unanswered.isEmpty ? bound : unanswered
+    }
+
+    /// The connection a cue hotkey goes on. The engine reads each connection on its own, so a hotkey could be
+    /// read before the GO sent ahead of it on another: it goes on the one whose last press the engine has not
+    /// answered, else the front workspace's, where the next GO goes too. The app's own takes it with no
+    /// workspace connected.
+    private var pressClient: EngineClient {
+        let own = ownClients
+        let unanswered = own.filter(\.awaitsPress)
+        let candidates = unanswered.isEmpty ? own : unanswered
         let front = frontStore()?.client
         return candidates.first { $0 === front } ?? candidates.first ?? appClient
     }
 
     /// App-scope panic (Esc): every open workspace, sent before this returns. Starts pressed before it and
     /// not sent yet are called off.
-    func panicAll(answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
+    ///
+    /// It goes on the app's own connection: the engine stops reading one with many messages unanswered, so on
+    /// a workspace's it would wait behind the edits of a drag. There it can overtake a start sent before it,
+    /// which would then play on: each workspace with such a start gets a panic of its own behind it. That is
+    /// decided once the engine has answered this one, as a second panic during the fade stops everything hard;
+    /// `now` (an alert holds the main queue, where no answer is seen before it is closed): at once.
+    func panicAll(now: Bool = false, answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
         line.stop(in: nil)
-        let client = pressClient
-        client.sendNow({ .panic(id: $0) }) { [appClient] result in
-            // The workspace's connection ended under it, or its window closed: whether the engine read it is not
-            // known. A second panic only cuts the fade short; a lost one leaves the show playing.
-            switch result {
-            case .failure(.disconnected), .failure(.notConnected):
-                guard client !== appClient else { return answered(result) }
-                appClient.sendNow({ .panic(id: $0) }, completion: answered)
-            default: answered(result)
-            }
+        let started = ownClients.map { (client: $0, starts: $0.unansweredStarts) }.filter { !$0.starts.isEmpty }
+        line.hold()
+        sendPanic { [line] result in
+            if !now { Self.stopOvertaken(started) }
+            line.letGo()
+            answered(result)
+        }
+        if now { Self.stopOvertaken(started) }
+    }
+
+    /// Sends the panic on the app's connection; if that is down, or ends before the answer, on a workspace's.
+    /// A second panic only cuts the fade short; a lost one leaves the show playing.
+    private func sendPanic(answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
+        appClient.sendNow(
+            { .panic(id: $0) },
+            completion: { [weak self] result in
+                switch result {
+                case .failure(.disconnected), .failure(.notConnected):
+                    guard let client = self?.pressClient, client !== self?.appClient else { return answered(result) }
+                    client.sendNow({ .panic(id: $0) }, completion: answered)
+                default: answered(result)
+                }
+            })
+    }
+
+    /// A panic on each connection that still has one of these starts unanswered, behind it: for its workspace,
+    /// or for every one if a hotkey is among them.
+    private static func stopOvertaken(_ started: [(client: EngineClient, starts: [SentStart])]) {
+        for (client, starts) in started {
+            let left = starts.filter { !$0.isAnswered }
+            guard !left.isEmpty else { continue }
+            let everywhere = left.contains(where: \.isInEveryWorkspace)
+            client.sendNow(
+                { everywhere ? .panic(id: $0) : .transport(id: $0, .panic) },
+                completion: { result in
+                    guard case .failure(let error) = result else { return }
+                    engineLog.error("panic behind an unanswered start failed: \("\(error)", privacy: .public)")
+                })
         }
     }
 

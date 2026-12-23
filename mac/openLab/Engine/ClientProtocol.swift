@@ -86,6 +86,20 @@ enum TransportAction: Hashable, Sendable, Codable {
         }
     }
 
+    /// Can set a cue going that nothing had going before: read by the engine after a stop of everything, it
+    /// would play on. (A resume, a seek or a key let go finds nothing left to act on.)
+    var starts: Bool {
+        switch self {
+        case .go, .goFrom, .start, .startList, .preview: return true
+        case .batch(let actions): return actions.contains(where: \.starts)
+        case .panic, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber, .playheadNext,
+            .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop, .pause, .resume,
+            .load, .seek, .reset, .revertFade, .triggerReleased, .listTriggerReleased, .stopPreview, .stopAll,
+            .hardStopAll, .panicCue:
+            return false
+        }
+    }
+
     private var wire: (String, Fields) {
         /// `audition` is sent only when set, as the engine writes it.
         func auditioned(_ fields: Fields, _ audition: Bool) -> Fields {

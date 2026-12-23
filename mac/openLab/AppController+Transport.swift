@@ -251,7 +251,7 @@ extension AppController {
     func panicNow() -> Task<Result<OkBody, EngineError>, Never> {
         backstop.dismiss()
         let (answers, answer) = AsyncStream.makeStream(of: Result<OkBody, EngineError>.self)
-        session.panicAll { [weak self] result in
+        session.panicAll(now: isModalUp()) { [weak self] result in
             if case .failure(let e) = result, let self {
                 beep()
                 for (_, store) in session.orderedStores { log(e, on: store) }
