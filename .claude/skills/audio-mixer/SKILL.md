@@ -1,6 +1,6 @@
 ---
 name: audio-mixer
-description: "Load when changing or reviewing the real-time mixer in engine/crates/audio (mixer/, controller.rs, gain.rs, meter.rs, offline.rs): commands, horizon, voices, pause/resume, fault stages, fade curves, routing, ganging, queues, meters, the offline driver, or anything that sends commands to the mixer."
+description: "Load when changing or reviewing the mixer in engine/crates/audio (mixer/, controller.rs, gain.rs, meter.rs, offline.rs) or its effects (effects/): commands, horizon, voices, pause/resume, fault stages, fade curves, routing, ganging, queues, meters, offline driver, or anything sending it commands."
 ---
 
 # Real-time mixer (`openlab-audio`)
@@ -158,6 +158,14 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
   - A devamp answered before the pause is not announced again by the resume (its `at` is stale); the cue engine re-sends the pending devamp for the fresh id after the resume and that repeat gets the corrected `at`.
 - **Ignored, no event:** pausing an unknown or already-paused voice; resuming a voice that is unknown, not paused, or stopped in its tail (no re-key either).
 - **Dating.** A `ResumeVoice` dated earlier than its `PauseVoice` applies first, to a voice not paused yet, and is ignored; the voice then stays paused, silent, under its old id until another resume.
+
+## Effects (`effects/`, not yet joined to the mixer)
+`Chain` runs up to 8 effects (EQ, compressor with limiter, delay, reverb) in place on a voice's planar channels, with no added delay. `EffectKind::params` lists every parameter's name, range and default. `Chain::new` allocates everything and reports missing memory; the rest is for the audio thread. Tests: `tests/effects.rs`.
+- Parameters step every `TICK_FRAMES` (64) frames of the voice and what is computed from them moves frame by frame between, so output never depends on the block size: per-tick work (coefficients, flushing filter states) never hangs on a block boundary.
+- A new delay time, pre-delay or room size moves the read position at a steady speed: the pitch bends, nothing clicks. Emptying a delay line resets its count of written frames; its memory is never cleared on the audio thread.
+- A sample that is not finite is silenced in the input, and resets the effect it comes from; `faults` counts both. Output is held to ±16.
+- `is_quiet` adds up the delays of the effects in use. At its 60 s limit the tail may still sound: the caller fades it.
+- The reverb runs one network per pair of channels, so a channel is never heard in another pair.
 
 ## Reference files
 - `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `RampPatch`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.
