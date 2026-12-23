@@ -404,7 +404,6 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
             let key = media.as_str();
             match env.media.get(key) {
                 None | Some(Probe::Pending) => return Err(PrepError::Pending),
-                // A file probed as a picture (a Video cue uses it too) has no audio plan here.
                 Some(Probe::Failed | Probe::Picture(_)) => return Err(PrepError::Failed),
                 Some(Probe::Ready(_)) => {}
             }
@@ -417,7 +416,7 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
             ..
         } => {
             let key = media.as_str();
-            match env.media.get(key) {
+            match env.media.picture_state(key) {
                 None | Some(Probe::Pending) => return Err(PrepError::Pending),
                 Some(Probe::Failed | Probe::Ready(_)) => return Err(PrepError::Failed),
                 Some(Probe::Picture(_)) => {}

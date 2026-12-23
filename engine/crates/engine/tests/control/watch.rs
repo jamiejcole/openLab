@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 //! The media watch through the control loop (QLab checks R3/R4): a file sent to the Trash breaks its cues within the tick that hears of it, a file
 //! put back un-breaks them after two passes and a probe, a replaced file is probed again, an
@@ -310,6 +315,121 @@ fn video(n: u128, path: &Path) -> openlab_core::Cue {
     cue(n, kind)
 }
 
+/// A stand-in for the stage host's probe: a file named `*.txt` is no picture, any other is.
+fn any_picture(path: &Path) -> Result<openlab_core::video_probe::ProbeReport, MediaError> {
+    if path.extension().is_some_and(|e| e == "txt") {
+        return Err(MediaError::Unsupported("no picture".into()));
+    }
+    Ok(openlab_core::video_probe::ProbeReport::Still {
+        format: openlab_core::video_probe::StillFormat::Png,
+        width: 4,
+        height: 4,
+    })
+}
+
+/// Whether cue `n` is told its file cannot be played.
+fn unsupported(s: &OfflineShow, n: u128) -> bool {
+    (s.control().engine().problems(id(n)).iter())
+        .any(|p| matches!(p, CueProblem::MediaUnsupported { .. }))
+}
+
+/// An Audio and a Video cue naming one file (the app offers no such pairing; a show file, an
+/// edit or another client can make one) are each judged by a probe of their own kind, whichever
+/// comes first: the Audio cue sounds if the file has sound, else says why not, and the Video
+/// cue likewise. Both follow the file.
+#[test]
+fn an_audio_and_a_video_cue_of_one_file_are_each_told_what_it_is_to_them() {
+    let sound = std::fs::read(wav(&dc(400, 0.5))).unwrap();
+    for video_first in [false, true] {
+        for (ext, bytes, sounds, shows) in [
+            ("wav", &sound[..], true, true),
+            ("png", &b"a picture"[..], false, true),
+            ("txt", &sound[..], true, false),
+        ] {
+            let what = format!("video first {video_first}, {ext}");
+            let path = file(ext, bytes);
+            let mut cues = vec![audio(1, &path, 0), video(2, &path)];
+            if video_first {
+                cues.reverse();
+            }
+            let ws = workspace(cues);
+            let mut c = config(&ws);
+            c.watch.mode = WatchMode::Manual;
+            c.picture_probe = Some(any_picture);
+            let mut s = show_with(ws, c);
+            assert_eq!(unsupported(&s, 1), !sounds, "{what}");
+            assert_eq!(unsupported(&s, 2), !shows, "{what}");
+            assert_eq!(s.control().watched_files(), 1, "{what}");
+            let at = start(&mut s, 1) as usize;
+            s.run(800);
+            let out = &s.channel(0)[at..];
+            assert_eq!(last_nonzero(out), sounds.then_some(399), "{what}");
+
+            // Replaced by a file with sound: both probe it again.
+            put_over(&path, 800, 0.25);
+            assert!(!s.watch_pass());
+            assert!(s.watch_pass(), "{what}");
+            assert_eq!(s.control().probes_pending(), 2, "{what}");
+            s.settle_media();
+            assert!(!unsupported(&s, 1), "{what}");
+            assert_eq!(unsupported(&s, 2), !shows, "{what}");
+            let at = start(&mut s, 1) as usize;
+            s.run(1600);
+            assert_eq!(last_nonzero(&s.channel(0)[at..]), Some(799), "{what}");
+
+            // Gone: both miss it.
+            std::fs::remove_file(&path).unwrap();
+            assert!(s.watch_pass());
+            for n in [1, 2] {
+                let problems = s.control().engine().problems(id(n));
+                assert!(
+                    (problems.iter()).any(|p| matches!(p, CueProblem::MediaMissing { .. })),
+                    "{what}: {problems:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A cue of the other kind added to a file already known: judged by its own probe from the
+/// start, not by what the first kind was told; the first keeps its own answer.
+#[test]
+fn a_cue_of_the_other_kind_added_later_gets_a_probe_of_its_own() {
+    let path = file("txt", &std::fs::read(wav(&dc(400, 0.5))).unwrap());
+    let ws = workspace(vec![video(2, &path)]);
+    let mut c = config(&ws);
+    c.watch.mode = WatchMode::Manual;
+    c.picture_probe = Some(any_picture);
+    c.probe = gated_probe;
+    let mut s = show_with(ws, c);
+    assert!(unsupported(&s, 2));
+    gate(&path);
+    let request = s.request_id();
+    s.send(ClientMessage::Command {
+        id: request,
+        command: Box::new(openlab_core::Command::AddCue {
+            at: openlab_core::Position {
+                list: list_id(),
+                parent: None,
+                index: 1,
+            },
+            cue: audio(1, &path, 0),
+            auto_number: false,
+        }),
+        coalesce: None,
+    });
+    s.tick();
+    assert!(!unsupported(&s, 1), "not judged by the other kind's probe");
+    assert!(unsupported(&s, 2));
+    release(&path);
+    s.settle_media();
+    assert!(!unsupported(&s, 1));
+    assert!(unsupported(&s, 2));
+    let at = start(&mut s, 1) as usize;
+    s.run(800);
+    assert_eq!(last_nonzero(&s.channel(0)[at..]), Some(399));
+}
+
 /// A picture still being written when it was probed: its Video cue un-breaks likewise.
 #[test]
 fn a_picture_finished_after_its_probe_failed_unbreaks_its_cue() {
@@ -330,16 +450,12 @@ fn a_picture_finished_after_its_probe_failed_unbreaks_its_cue() {
     c.watch.mode = WatchMode::Manual;
     c.picture_probe = Some(still);
     let mut s = show_with(ws, c);
-    let unsupported = |s: &OfflineShow| {
-        (s.control().engine().problems(id(1)).iter())
-            .any(|p| matches!(p, CueProblem::MediaUnsupported { .. }))
-    };
-    assert!(unsupported(&s));
+    assert!(unsupported(&s, 1));
     std::fs::write(&path, b"whole").unwrap();
     assert!(!s.watch_pass());
     assert!(s.watch_pass());
     s.settle_media();
-    assert!(!unsupported(&s));
+    assert!(!unsupported(&s, 1));
     assert!(!s.watch_pass());
 }
 

@@ -627,6 +627,10 @@ fn media_status(n: u8) -> MediaStatus {
         2 => MediaStatus::Unsupported {
             reason: "codec".into(),
         },
+        3 => MediaStatus::ByKind {
+            audio: Box::new(media_status(n / 8 % 3)),
+            video: Box::new(media_status(n / 24 % 3)),
+        },
         _ => MediaStatus::Available,
     }
 }

@@ -23,9 +23,12 @@ Hold limits for a GO on an unanswered probe (`PROBE_HOLD_LIMIT`) and on a stream
 ## Video cues' files
 A Video cue's file goes through the same catalog, workers, watch and relink as an Audio cue's, but its probe is a throwaway stage host process (`stage_probe::probe_file`, skill `video`), never a decode in the engine, and it is never preloaded. A probe process that does not answer within 20 s is killed and the file is reported unsupported with that reason. Its answer is its first line, read without waiting for its output to end.
 
+**A file Audio and Video cues both name** (the app offers no such pairing; a show file or another client can make one) has an entry of each kind (`Entries`), each with its own probe, tickets and answer: what one kind can play the other may not, and no cue is silent without a problem saying why.
+  It is one file to the watch (one key, one watch id): an event reaches both entries. Jobs of the two kinds never stand for each other in the queues (`JobKind`). The cue engine gets one report for the file, `MediaStatus::ByKind` when the two differ; a kind that starts to use a file the other had already is reported `Unknown` until its own answer.
+
 ## Probe order and stuck workers
 - Probes go out in workspace order on a low-priority queue. Every priming pass (playhead move, edit, probe answer) puts the files of the cues it wants primed on the high-priority queue, which workers always empty first. After a restart mid-show the cue at the playhead is not behind a hundred others.
-- A copy of a job a worker already took (the urgent copy priming sends) is dropped, keyed by (doc, probe or preload, file), so a probe and a preload of one file never shadow each other.
+- A copy of a job a worker already took (the urgent copy priming sends) is dropped, keyed by (doc, kind of job, file), so probes of the two kinds and a preload of one file never shadow each other.
 - A worker busy on one file longer than `PROBE_TIMEOUT` (wall clock; the only wall-clock rule in the loop) is abandoned and replaced, at most `MAX_ABANDONED_WORKERS` times. At the limit one `error` is logged and further stuck probes just wait; their starts fail after the hold limit.
 - A replacement that cannot start (out of threads) is logged once as an error and retried every tick until the pool is whole again (then `info`).
 - Each give-up is one `error` log per replaced worker, saying whether a probe or a preload stuck and on which file (last 200 characters), plus the workspace's name while several are open.

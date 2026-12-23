@@ -319,8 +319,8 @@ pub enum Input {
     /// their cycles and each list's playhead goes back to its first cue: the workspace as it
     /// was just opened. Arm/Disarm changes and edits are kept (they are the model's).
     ResetAll,
-    /// Availability of a media file, from the binary's probe (M3). Every Audio cue whose `media`
-    /// is this reference uses it. Damaged-but-playable media is `Available` (its warnings are
+    /// Availability of a media file, from the binary's probe (M3). Every Audio and Video cue whose
+    /// `media` is this reference uses it. Damaged-but-playable media is `Available` (its warnings are
     /// the binary's to show).
     MediaStatus {
         media: MediaRef,
@@ -381,6 +381,30 @@ pub enum MediaStatus {
     Missing,
     /// Found but cannot be played; `reason` is the probe's message.
     Unsupported { reason: String },
+    /// A file Audio and Video cues both play, when the two differ: each kind is probed as such,
+    /// and what one can play the other may not. Never nested.
+    ByKind {
+        audio: Box<MediaStatus>,
+        video: Box<MediaStatus>,
+    },
+}
+
+impl MediaStatus {
+    /// What the file is to an Audio cue.
+    pub fn for_audio(&self) -> &Self {
+        match self {
+            Self::ByKind { audio, .. } => audio,
+            other => other,
+        }
+    }
+
+    /// What the file is to a Video cue.
+    pub fn for_video(&self) -> &Self {
+        match self {
+            Self::ByKind { video, .. } => video,
+            other => other,
+        }
+    }
 }
 
 /// Why a cue cannot run, found without running it (CUE-06, NFR-07). A cue may have several.

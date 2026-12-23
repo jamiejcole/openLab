@@ -1177,7 +1177,7 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if let Some(a) = &f.audio {
         match &a.media {
             None => found.push(CueProblem::NoMedia),
-            Some(file) => match media.get(file.as_str()) {
+            Some(file) => match media.get(file.as_str()).map(MediaStatus::for_audio) {
                 Some(MediaStatus::Missing) => {
                     found.push(CueProblem::MediaMissing {
                         media: file.clone(),
@@ -1191,7 +1191,11 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
                 }
                 // Slices are planned against the file's probe: a file that is missing or
                 // cannot be played has no slices to judge.
-                Some(MediaStatus::Available | MediaStatus::Unknown) | None => {
+                // `for_audio` never gives a status by kind.
+                Some(
+                    MediaStatus::Available | MediaStatus::Unknown | MediaStatus::ByKind { .. },
+                )
+                | None => {
                     if let Some((problem, key)) = p.slices.get(&cue)
                         && *key == a.plan
                     {
@@ -1335,7 +1339,7 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     found
 }
 
-/// What the binary's report on a cue's media file makes of it: no file, missing or unplayable.
+/// What the binary's report on a Video cue's media file makes of it: no file, missing or unplayable.
 fn media_problem(
     file: Option<&MediaRef>,
     media: &BTreeMap<String, MediaStatus>,
@@ -1343,7 +1347,7 @@ fn media_problem(
     let Some(file) = file else {
         return Some(CueProblem::NoMedia);
     };
-    match media.get(file.as_str()) {
+    match media.get(file.as_str()).map(MediaStatus::for_video) {
         Some(MediaStatus::Missing) => Some(CueProblem::MediaMissing {
             media: file.clone(),
         }),
@@ -1351,7 +1355,9 @@ fn media_problem(
             media: file.clone(),
             reason: reason.clone(),
         }),
-        Some(MediaStatus::Available | MediaStatus::Unknown) | None => None,
+        Some(MediaStatus::Available | MediaStatus::Unknown | MediaStatus::ByKind { .. }) | None => {
+            None
+        }
     }
 }
 

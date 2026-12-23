@@ -101,7 +101,7 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
     let answered = |cat: &mut MediaCatalog, file| {
         let answer = ProbeAnswer::Pictured {
             key: key.to_owned(),
-            ticket: cat.entries[key].ticket,
+            ticket: cat.entries.pictures[key].ticket,
             result: Ok((
                 PathBuf::from(key),
                 ProbeReport::Still {
@@ -117,7 +117,7 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
         Arc::clone(cat.picture(key).expect("plays"))
     };
     cat.request_as(key.to_owned(), true);
-    let watch = cat.entries[key].watch;
+    let watch = cat.entries.pictures[key].watch;
     let first = answered(&mut cat, print(1));
     assert!(!cat.picture_changing(key));
 
@@ -146,7 +146,7 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
     assert!(!unknown.same_file(&unknown_too), "neither could tell");
 
     assert!(cat.recheck(key, watch, None));
-    let ticket = cat.entries[key].ticket;
+    let ticket = cat.entries.pictures[key].ticket;
     cat.give_up(key, ticket, &mut Vec::new());
     assert!(!cat.picture_changing(key), "given up on");
     let after = Arc::clone(cat.picture(key).expect("the last answer stands"));
@@ -193,10 +193,10 @@ fn only_a_touched_movie_is_not_taken_for_changed_while_it_is_read_again() {
         let mut cat =
             MediaCatalog::with_own_pool(tx, None, 0, fake, limit, ProbeClock::system()).unwrap();
         cat.request_as(key.to_owned(), true);
-        let watch = cat.entries[key].watch;
+        let watch = cat.entries.pictures[key].watch;
         let answer = ProbeAnswer::Pictured {
             key: key.to_owned(),
-            ticket: cat.entries[key].ticket,
+            ticket: cat.entries.pictures[key].ticket,
             result: Ok((PathBuf::from(key), report)),
             file: Some(print(ino, 5)),
             sound: Vec::new(),
@@ -328,7 +328,7 @@ fn catalog(budget: u64) -> (MediaCatalog, Receiver<Inbox>) {
 /// worker dropped for its newer copy is not among them: only the newest ticket of a key is.
 fn owed_tickets(cat: &MediaCatalog) -> BTreeSet<u64> {
     let mut owed = BTreeSet::new();
-    for e in cat.entries.values() {
+    for e in cat.entries.all() {
         if e.asking && !e.timed_out {
             owed.insert(e.ticket);
         }
@@ -378,7 +378,7 @@ fn settle_does_not_wait_for_a_job_a_worker_dropped_for_its_newer_copy() {
     let (mut cat, rx) = catalog(0);
     // The newer ticket was taken first, as two workers may: the older job is dropped.
     let older = cat.next_ticket + 1;
-    crate::lock(&cat.pool.gate).claim_for_test(cat.pool.doc, true, key.clone(), older);
+    crate::lock(&cat.pool.gate).claim_for_test(cat.pool.doc, JobKind::Audio, key.clone(), older);
     cat.request(key.clone());
     cat.request(key.clone());
     settle(&mut cat, &rx);
@@ -410,9 +410,8 @@ fn follow_keys(cat: &mut MediaCatalog, watched: &mut BTreeMap<String, u64>) {
             }
         }
     }
-    let expected: BTreeMap<String, u64> = cat
-        .entries
-        .iter()
+    let expected: BTreeMap<String, u64> = (cat.entries.audio.iter())
+        .chain(&cat.entries.pictures)
         .map(|(k, e)| (k.clone(), e.watch))
         .collect();
     assert_eq!(*watched, expected);
@@ -549,6 +548,7 @@ fn a_doc_opening_counts_each_files_cues_and_a_later_sync_follows_them() {
     drop(opened.sync_indexed(index_workspace(&ws, None)));
     let counts = |cat: &MediaCatalog, key: &str| {
         cat.entries
+            .audio
             .get(key)
             .map(|e| (e.users, e.preloaders, e.wants_preload))
     };
@@ -615,10 +615,11 @@ fn a_prepared_index_gives_the_catalog_a_sync_gives() {
     let state = |cat: &MediaCatalog| {
         let mut probes: Vec<_> = cat
             .entries
+            .audio
             .iter()
             .map(|(k, e)| {
                 let failed = matches!(e.probe, Probe::Failed);
-                (k.clone(), e.asking, failed, e.watch, e.picture)
+                (k.clone(), e.asking, failed, e.watch)
             })
             .collect();
         probes.sort();
@@ -688,10 +689,11 @@ fn a_reset_from_a_prepared_index_gives_the_catalog_a_reset_gives() {
     let state = |cat: &MediaCatalog| {
         let mut probes: Vec<_> = cat
             .entries
+            .audio
             .iter()
             .map(|(k, e)| {
                 let failed = matches!(e.probe, Probe::Failed);
-                (k.clone(), e.asking, failed, e.watch, e.picture)
+                (k.clone(), e.asking, failed, e.watch)
             })
             .collect();
         probes.sort();
@@ -825,12 +827,12 @@ type View = (
 );
 
 fn view(cat: &MediaCatalog) -> View {
-    let entries = cat
-        .entries
-        .iter()
+    let pictures = cat.entries.pictures.iter();
+    let entries = (cat.entries.audio.iter().map(|(k, e)| (k.clone(), e)))
+        .chain(pictures.map(|(k, e)| (format!("picture {k}"), e)))
         .map(|(k, e)| {
             (
-                k.clone(),
+                k,
                 (
                     e.users,
                     e.preloaders,
@@ -931,6 +933,7 @@ fn random_command(
         };
         if !group {
             set_media(&mut c, &files[rng.below(files.len())], rng.below(2) == 0);
+            c.kind = maybe_video(c.kind, rng);
         }
         c
     };
@@ -983,9 +986,26 @@ fn random_command(
             );
             Command::SetCueProperty {
                 id: pick(rng).0,
-                property: CueProperty::Kind { value: probe.kind },
+                property: CueProperty::Kind {
+                    value: maybe_video(probe.kind, rng),
+                },
             }
         }
+    }
+}
+
+/// Now and then a Video cue on the file of an Audio cue's `kind` instead.
+fn maybe_video(kind: CueKind, rng: &mut Rng) -> CueKind {
+    match kind {
+        CueKind::Audio { media, .. } if rng.below(5) == 0 => CueKind::Video {
+            media,
+            stage: None,
+            duration: None,
+            geometry: Default::default(),
+            timing: Default::default(),
+            sound: Default::default(),
+        },
+        other => other,
     }
 }
 
@@ -1018,7 +1038,7 @@ fn following_footprints_equals_a_full_sync_after_any_edits() {
         .map(|n| write_wav(dir.path(), &format!("f{n}.wav")))
         .collect();
     let (base, template) = template();
-    let (mut preloaded, mut over, mut released, mut cleared) = (0, 0, 0, 0);
+    let (mut preloaded, mut over, mut released, mut cleared, mut both) = (0, 0, 0, 0, 0);
     for seed in 1..=sweep_seeds(30) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         // Room for two of the five files (400 bytes each): the rest are over budget.
@@ -1060,6 +1080,9 @@ fn following_footprints_equals_a_full_sync_after_any_edits() {
             // What the walk is meant to reach.
             preloaded += after.1.values().filter(|e| e.5).count();
             over += after.1.values().filter(|e| e.3).count();
+            both += (inc.entries.audio.keys())
+                .filter(|k| inc.entries.pictures.contains_key(*k))
+                .count();
             released += usize::from(before.0 > after.0);
             cleared += before
                 .1
@@ -1071,6 +1094,7 @@ fn following_footprints_equals_a_full_sync_after_any_edits() {
     }
     assert!(preloaded > 100, "preloads reached: {preloaded}");
     assert!(over > 20, "over-budget files reached: {over}");
+    assert!(both > 100, "files of both kinds reached: {both}");
     assert!(released > 20, "budget given back: {released}");
     assert!(
         cleared > 5,
