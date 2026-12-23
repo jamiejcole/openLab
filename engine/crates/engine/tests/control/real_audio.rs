@@ -3417,10 +3417,14 @@ fn phrase() -> Vec<f32> {
                 0.3 * phase.sin() * (-12.0 * t).exp()
             });
         } else {
-            add(at, 0.2, 0.45, &mut |t, hiss| 0.12 * hiss * (-25.0 * t).exp());
+            add(at, 0.2, 0.45, &mut |t, hiss| {
+                0.12 * hiss * (-25.0 * t).exp()
+            });
         }
         for off in [0.0, 0.25] {
-            add(at + off, 0.05, 0.6, &mut |t, hiss| 0.03 * hiss * (-90.0 * t).exp());
+            add(at + off, 0.05, 0.6, &mut |t, hiss| {
+                0.03 * hiss * (-90.0 * t).exp()
+            });
         }
     }
     let notes = [220.0, 261.63, 329.63, 440.0, 392.0, 329.63, 293.66, 246.94];

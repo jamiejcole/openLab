@@ -927,3 +927,95 @@ fn a_cue_whose_effects_fault_plays_on_dry_and_says_so() {
     let half = 0.5 * openlab_core::db_to_gain(-5.0);
     assert_level(&s.channel(0)[again + 5..], half, 0.001, "again");
 }
+
+/// #786, flow 9: a Video cue's picture ends on its own time and the cue with it, while the sound's
+/// effects ring; stopped, they ring too, hard stopped not. While a picture holds its last frame
+/// the cue goes on, whatever its sound's effects do. (No stage host here: the pictures play
+/// unseen, on the same clock.)
+#[test]
+fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
+    use openlab_core::video_probe::{ProbeReport, VideoCodec};
+    fn half_a_second(_: &std::path::Path) -> Result<ProbeReport, openlab_audio::MediaError> {
+        Ok(ProbeReport::Video {
+            codec: VideoCodec::H264,
+            width: 640,
+            height: 360,
+            fps: 25.0,
+            duration: 0.5,
+        })
+    }
+    // Half a second of tones, as a movie's sound.
+    let movie = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../audio/tests/fixtures/tone.m4a"
+    );
+    let play = |hold: bool| {
+        let CueKind::Audio { levels, .. } = audio(1, std::path::Path::new(movie), 0).kind else {
+            unreachable!()
+        };
+        let stage = openlab_core::StageId(uuid::Uuid::from_u128(5));
+        let kind = CueKind::Video {
+            media: Some(openlab_core::MediaRef::new(movie)),
+            stage: Some(stage),
+            duration: None,
+            geometry: Default::default(),
+            timing: Default::default(),
+            sound: Default::default(),
+        };
+        let mut c = cue(1, kind);
+        if let CueKind::Video { sound, timing, .. } = &mut c.kind {
+            sound.patch = Some(patch_id());
+            sound.levels = *levels;
+            sound.effects =
+                serde_json::from_value(serde_json::json!([echo(1, 4800, 0.0)])).unwrap();
+            timing.hold_at_end = hold;
+        }
+        let mut ws = workspace(vec![c]);
+        ws.stages = vec![openlab_core::Stage::new(stage, "Stage 1", 1920, 1080)];
+        let mut config = config(&ws);
+        config.picture_probe = Some(half_a_second);
+        let mut s = show_with(ws, config);
+        let t0 = start(&mut s, 1) as usize;
+        (s, t0)
+    };
+    let loud = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+
+    let (mut s, t0) = play(false);
+    s.run(3000);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    s.run(2200);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert!(s.control().engine().is_tailing(id(1)));
+    run_until_quiet(&mut s, 20_000);
+    let one = s.channel(0);
+    assert!(loud(&one[t0 + 500..t0 + 3500]) > 0.3, "its sound");
+    assert!(loud(&one[t0 + 4300..t0 + 4700]) < 0.01, "between");
+    assert!(loud(&one[t0 + 5300..t0 + 8300]) > 0.3, "its echo");
+
+    for hard in [false, true] {
+        let (mut s, t0) = play(false);
+        s.run(2000);
+        let t = s.now() as usize;
+        s.transport(match hard {
+            true => TransportAction::HardStop { cue: id(1) },
+            false => TransportAction::StopAll,
+        });
+        run_until_quiet(&mut s, 20_000);
+        s.run(8000);
+        let one = s.channel(0);
+        let rang = loud(&one[t.max(t0 + 5300)..t0 + 6500]);
+        assert_eq!(rang > 0.3, !hard, "hard {hard}: {rang}");
+        assert_eq!(loud(&one[t0 + 7500..]) > 0.01, false, "hard {hard}");
+    }
+
+    let (mut s, _) = play(true);
+    s.run(16_000);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running, "held");
+    assert!(!s.control().engine().is_tailing(id(1)));
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    run_until_quiet(&mut s, 1000);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}

@@ -897,11 +897,15 @@ impl Voices {
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
-        let cue = r.cue;
+        let (cue, retired) = (r.cue, r.retired);
         let Some(rack) = r.rack.as_mut() else { return };
         rack.playing = None;
         rack.next = Next::None;
         rack.dry = true;
+        // The voice that took over from it has effects of its own.
+        if retired {
+            return;
+        }
         let text = "the cue's effects failed while it played: it plays on without them";
         fx.notices.push((EFFECT_FAULT, text.to_owned(), Some(cue)));
     }
