@@ -799,7 +799,8 @@ pub struct Voices {
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
-    /// Voices let go for one that took over their run, which their effects ring on for.
+    /// Voices let go for one that took over their run (or was to), which they sound on for: their
+    /// effects, or a stop's fade.
     trails: HashMap<VoiceId, RunId>,
     /// Voices that are over and whose effects ring on.
     rings: HashMap<VoiceId, chains::Ring>,

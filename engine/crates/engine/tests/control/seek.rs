@@ -1165,3 +1165,42 @@ fn a_click_waits_for_its_effects_and_a_compressor_goes_on() {
     assert!(level < 0.03, "held down: {level}");
     assert_level(&x[from..], level, level * 0.1, "through the click");
 }
+
+/// Panicked while a click still waits for its new voice, the cue fades out; a hard stop of all in
+/// that fade cuts it as it cuts any other.
+#[test]
+fn a_hard_stop_cuts_the_fade_of_a_cue_panicked_during_a_click() {
+    for (wet, preview) in [(false, false), (true, false), (false, true), (true, true)] {
+        let c = audio(1, &wav(&dc(60_000, 0.5)), 0);
+        let c = with_effects(c, &[trim(1, 0.0)]);
+        let mut s = show(workspace(vec![c]));
+        s.run(BLOCK * 2);
+        // The new voice's chain, and where it is to play dry the first one's, is not built.
+        s.control_mut().hold_chains(true);
+        if !wet {
+            let more = serde_json::json!({ "type": "add", "index": 0, "effect": trim(2, 0.0) });
+            crate::show::edit_effects(&mut s, 1, more);
+        }
+        s.transport(match preview {
+            true => TransportAction::Preview { cue: id(1) },
+            false => TransportAction::Start { cue: id(1) },
+        });
+        s.run(1024);
+        seek(&mut s, 1, 4.0);
+        s.run(BLOCK);
+        s.transport(TransportAction::Panic);
+        s.run(320);
+        let t = s.now() as usize;
+        s.transport(TransportAction::HardStopAll);
+        s.run(1000);
+        let x = s.channel(0);
+        assert!((0.1..0.4).contains(&x[t - 1]), "in the fade: {}", x[t - 1]);
+        crate::show::assert_level(
+            &x[t..],
+            0.0,
+            1e-7,
+            &format!("cut, wet {wet}, preview {preview}"),
+        );
+        assert!(s.control().is_idle());
+    }
+}

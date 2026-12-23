@@ -1233,7 +1233,7 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
         for _ in 0..12 {
             let n = u128::from(next(4)) + 1;
             let c = id(n);
-            let what = next(16);
+            let what = next(18);
             done.push((what, n));
             let action = match what {
                 0..=3 => TransportAction::Start { cue: c },
@@ -1264,6 +1264,11 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
                     edit_effects(&mut s, n.min(3), edit);
                     continue;
                 }
+                16 | 17 => {
+                    // The chains asked for from here on are late, or come at last.
+                    s.control_mut().hold_chains(what == 16);
+                    continue;
+                }
                 _ => {
                     let edit = json!({"type": "set_on", "id": uuid(1), "value": next(2) == 0});
                     edit_effects(&mut s, n.min(3), edit);
@@ -1275,6 +1280,8 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
         }
         let t = s.now() as usize;
         s.transport(TransportAction::HardStopAll);
+        s.run(BLOCK * 2);
+        s.control_mut().hold_chains(false);
         s.run(1000);
         let case = format!("round {round}: {done:?}");
         assert_level(&s.channel(0)[t + 1..], 0.0, 1e-7, &case);

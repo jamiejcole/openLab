@@ -44,7 +44,7 @@ const STEP: f64 = 0.02;
 const SHOWN_AFTER: f64 = 0.1;
 /// How long a voice is held silent at most for a chain that is not there yet, besides one block (a
 /// chain just built reaches the mixer with the next). Building all that the budget of a mixer has
-/// room for takes about 20 ms; past 50 ms a cue would be heard to start late.
+/// room for takes up to 25 ms (measured); past 50 ms a cue would be heard to start late.
 pub(super) const WAIT: f64 = 0.05;
 /// Memory the chains built ahead may take together, in bytes. The first of them, the next cue to
 /// start, has its chain whatever that takes.

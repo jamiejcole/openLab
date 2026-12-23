@@ -1444,6 +1444,8 @@ impl Voices {
         if ring {
             return self.let_go(old, run, (at, fade), fx);
         }
+        // Until it is silent it is the run's: a hard stop in its fade reaches it.
+        self.trails.insert(old, run);
         fx.commands
             .push((at, CommandKind::StopVoice { voice: old, fade }));
     }
