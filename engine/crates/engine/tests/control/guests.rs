@@ -1448,7 +1448,10 @@ fn a_panic_shares_no_queue_with_anything() {
     assert!(matches!(g.answer_to(panic), Some(Outcome::Ok(_))));
     assert!(g.send(transport(TransportAction::HardStopAll), now));
     assert!(g.send(transport(start_cue(2)), now));
-    r.s.tick();
+    // After every stop sent before it: a wake carries out a thousand.
+    for _ in 0..17 {
+        r.s.tick();
+    }
     assert!(r.active(2));
 }
 
@@ -1540,6 +1543,116 @@ fn what_a_guests_message_costs_is_bounded_on_every_path() {
         .filter(|c| c.flagged)
         .count();
     assert!((700..1000).contains(&flagged), "{flagged}");
+}
+
+/// Letting go of a trigger that starts its cue again is a start, and waits as one: however many
+/// come, from a guest that may only watch too, few wait, and what it sends next has its turn.
+#[test]
+fn releases_that_start_a_cue_again_pile_up_nowhere() {
+    let mut again = long(1);
+    again.second_trigger = SecondTrigger::HardStopAndRestart;
+    again.second_trigger_on_release = true;
+    let mut r = rig(vec![again, long(2)]);
+    let mut g = r.join(1, openlab_core::NEW_GUEST_RIGHTS);
+    g.outputs();
+    let release = |id| ClientMessage::Transport {
+        id,
+        action: released(1),
+    };
+    let now = Some(r.door.clock().now_ms());
+    for _ in 0..3 {
+        for _ in 0..5000 {
+            g.send(release, now);
+        }
+        for _ in 0..10 {
+            r.s.tick();
+            r.wait(5);
+        }
+    }
+    let flag = set(2, CueProperty::Flagged { value: true });
+    assert!(g.send(|id| edit(id, flag), None));
+    for _ in 0..50 {
+        r.s.tick();
+        r.wait(5);
+    }
+    assert!(r.cue(2).flagged, "it waits behind thousands of releases");
+    assert!(!r.active(1));
+}
+
+/// A wake does one dear thing for guests, however what they sent hangs together: not the starts a
+/// stop waits for one after another, nor a read on top of them.
+#[test]
+fn a_wake_does_one_dear_piece_of_guests_work() {
+    let mut r = rig((1..=6).map(long).collect());
+    let mut g = r.join(1, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    start(&mut r.s, 6);
+    g.outputs();
+    let list = list_id();
+    let now = Some(r.door.clock().now_ms());
+    let ask = |id| ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    assert!(g.send(ask, None));
+    assert!(g.send(transport(start_cue(3)), now) && g.send(transport(start_cue(4)), now));
+    let go = TransportAction::Go {
+        list,
+        audition: false,
+    };
+    assert!(g.send(transport(go), now));
+    assert!(g.send(transport(TransportAction::HardStop { cue: id(6) }), now));
+    // Whatever is done takes 3 ms.
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    r.s.tick();
+    assert_eq!(g.results().len(), 1);
+    r.s.tick();
+    assert_eq!(g.results().len(), 1);
+    step.store(0, Ordering::Release);
+    for _ in 0..5 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert_eq!(g.results(), [Ok(()); 3]);
+    assert!(r.active(3) && r.active(4) && !r.active(6));
+}
+
+/// One guest's stops without end, each dear, keep neither another's edits and GOs waiting nor a
+/// start of its own from coming after the stop it was sent after.
+#[test]
+fn stops_without_end_keep_nobody_elses_work_waiting() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    let many = |n| {
+        let actions = (0..n).map(|n| TransportAction::HardStop { cue: id(100 + n) });
+        let actions = actions.collect();
+        transport(TransportAction::Batch { actions })
+    };
+    start(&mut r.s, 1);
+    // All the stops of a wake are used up when the turn comes to the other's.
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(many(1000), now));
+    assert!(b.send(stop(1), now) && b.send(transport(start_cue(1)), now));
+    r.s.tick();
+    r.s.tick();
+    assert!(r.sounds_on(1), "started again after the stop");
+
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    let now = Some(r.door.clock().now_ms());
+    assert!(b.send(|id| edit(id, rename(2, "b")), now) && b.send(transport(start_cue(3)), now));
+    for _ in 0..40 {
+        for _ in 0..3 {
+            a.send(stop(4), None);
+        }
+        r.s.tick();
+    }
+    assert_eq!(r.cue(2).name, "b");
+    assert!(r.active(3));
 }
 
 /// Even a guest that may only watch writes notes, in Show Mode too: long ones to many cues at
