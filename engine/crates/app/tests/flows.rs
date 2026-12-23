@@ -7408,6 +7408,7 @@ fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
     s.settle();
     assert!(s.shows(follow), "the continue menu is open");
     for front in [false, true] {
+        s.h.input_mut().focused = front;
         s.h.event(Event::WindowFocused(front));
         s.settle();
         assert!(!s.shows(follow), "the menu is gone");
@@ -7432,6 +7433,7 @@ fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
         },
         Event::WindowFocused(false),
     ]);
+    s.h.input_mut().focused = false;
     s.settle();
     assert!(!s.shows(follow));
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
