@@ -116,8 +116,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// An Audio, Mic or Video cue's effects tab, the edits of effects and the windows opened from here.
     let cueEffects = CueEffectsPanel()
     /// The Video FX tab of a Video or Text cue, and a Fade's.
-    let videoFx = VideoFxPanel(isFade: false)
-    let fadeVideoFx = VideoFxPanel(isFade: true)
+    let videoFx = VideoFxPanel()
+    let fadeVideoFx = FadeVideoFxPanel()
     let effectEdits: EffectEdits
     let effectWindows: EffectWindows
     var effectSubs: Set<AnyCancellable> = []
@@ -399,10 +399,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
         fadeLevels.endGesture()
         cueEffects.list.letGo()
-        for p in [videoFx, fadeVideoFx] {
-            p.list.letGo()
-            p.controls.letGo()
-        }
+        videoFx.list.letGo()
+        videoFx.controls.letGo()
+        fadeVideoFx.list.letGo()
         gestureHold(false)
     }
 
@@ -1584,7 +1583,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let failuresBefore = sendFailures
         effectWindows.commitTyping()
         videoFx.controls.commitTyping()
-        fadeVideoFx.controls.commitTyping()
+        fadeVideoFx.list.commitTyping()
         ok = await effectEdits.settle() && ok
         for task in Array(inFlight.values) { await task.value }
         return ok && sendFailures == failuresBefore

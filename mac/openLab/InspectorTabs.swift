@@ -27,6 +27,14 @@ enum InspectorTabs {
         }
     }
 
+    /// The tabs of the Fade `cue` that have something to tick, by name.
+    static func ticking(_ cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
+        let titles = [
+            "fadeLevels": "levels", "fadeGeometry": "geometry", "fadeAudioFx": "audioFx", "fadeVideoFx": "videoFx",
+        ]
+        return ids(for: cue, model: model, media: media).compactMap { titles[$0] }.map { loc("inspector.tab.\($0)") }
+    }
+
     /// The tabs of `cue` as it is now. A Video cue has Levels, Trim and effects tabs, where an Audio cue has
     /// them, only while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
     /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242).

@@ -16,95 +16,81 @@ enum BlendModes {
     static func title(_ mode: String) -> String { loc("blend.\(mode)") }
 }
 
-/// The Video FX tab of a Video or Text cue and of a Fade (VID-10), built as the Audio FX tab is: a column at the
-/// left, then the list of effects, and the chosen effect's controls beside it (a picture's few settings need no
-/// window of their own). A cue's column has its blend mode and the menu that adds an effect; a Fade's has the
-/// button that takes the target's values and at its foot what the inspector puts there (the stop flag, how the
-/// values are read, Preview).
+/// What the Video FX tabs share (VID-10): a narrow column, a sixth of the tab, and beside it the controls.
 @MainActor
-final class VideoFxPanel: NSObject {
-    let isFade: Bool
+class PictureEffectsPanel: NSObject {
     let view = NSStackView()
     let side = NSStackView()
-    let blendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let add = EffectAddMenu(.picture, id: "video-effect-add")
-    let help = NSTextField(wrappingLabelWithString: loc("effect.help.picture"))
-    let takeButton = NSButton(title: loc("fade.effects.take"), target: nil, action: nil)
-    let list = EffectListView(chooses: true)
-    let controls: EffectControlsView
-    var onBlend: ((String) -> Void)?
-    var onTake: (() -> Void)?
-    private var canTake = false
-    /// The effect chosen on each cue shown, with its place, which another takes when it goes.
-    private var chosen: [ModelID: (id: String, place: Int)] = [:]
     /// The cue whose effects are held here: the last one the tab showed, also once the tab is gone.
-    private(set) var cue: ModelID?
-    private var effects: [FadeEffect] = []
+    fileprivate(set) var cue: ModelID?
+    fileprivate(set) var effects: [FadeEffect] = []
     /// The drag of a control under way, whose edits are one undo step.
     var gesture: String?
+
+    /// The effect `id` as it is now.
+    func effect(_ id: String) -> FadeEffect? { effects.first { $0.entry.id == id } }
+
+    fileprivate func lay(_ rows: [NSView], beside controls: NSView) {
+        side.orientation = .vertical
+        side.distribution = .fill
+        side.alignment = .leading
+        side.spacing = 10
+        for v in rows { side.addArrangedSubview(v) }
+        view.orientation = .horizontal
+        view.alignment = .top
+        view.spacing = 12
+        view.distribution = .fill
+        for v in [side, controls] as [NSView] {
+            view.addArrangedSubview(v)
+            v.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
+        }
+        let share = side.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 1 / 6)
+        share.priority = NSLayoutConstraint.Priority(700)
+        NSLayoutConstraint.activate([
+            side.widthAnchor.constraint(greaterThanOrEqualToConstant: LevelsPanel.sideWidth), share,
+        ])
+    }
+
+    fileprivate static func spacer() -> NSView {
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        return spacer
+    }
+}
+
+/// The Video FX tab of a Video or Text cue: in the column its blend mode, the menu that adds an effect and under it
+/// the effects; the controls are the chosen one's (a picture's few settings need no window of their own).
+@MainActor
+final class VideoFxPanel: PictureEffectsPanel {
+    let blendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let add = EffectAddMenu(.picture, id: "video-effect-add")
+    let list = EffectListView(chooses: true)
+    let controls = EffectControlsView()
+    var onBlend: ((String) -> Void)?
+    /// The effect chosen on each cue shown, with its place, which another takes when it goes.
+    private var chosen: [ModelID: (id: String, place: Int)] = [:]
 
     var isLocked = false {
         didSet {
             list.isLocked = isLocked
             add.isLocked = isLocked
             controls.isLocked = isLocked
-            applyLock()
+            blendPopup.isEnabled = !isLocked
         }
     }
 
     /// The effect whose controls are shown, as it is now.
-    var current: FadeEffect? { cue.flatMap { chosen[$0] }.flatMap { at in effects.first { $0.entry.id == at.id } } }
+    var current: FadeEffect? { cue.flatMap { chosen[$0] }.flatMap { effect($0.id) } }
 
-    init(isFade: Bool) {
-        self.isFade = isFade
-        controls = EffectControlsView(inFade: isFade)
+    override init() {
         super.init()
         list.setAX("video-effect-list", label: loc("inspector.tab.videoFx"))
-        list.canReorder = !isFade
         list.onChoose = { [weak self] id in
             // What is typed is the effect's it was typed for.
             self?.controls.commitTyping()
             self?.choose(id)
         }
-        side.orientation = .vertical
-        side.distribution = .fill
-        side.alignment = .leading
-        side.spacing = 10
-        side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth).isActive = true
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        var rows: [NSView] = isFade ? [takeButton] : cueColumn()
-        rows.append(spacer)
-        for v in rows {
-            side.addArrangedSubview(v)
-            v.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
-        }
-        takeButton.setAX("fade-video-fx-take")
-        takeButton.toolTip = loc("fade.videoFx.take.tip")
-        takeButton.controlSize = .small
-        takeButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        takeButton.target = self
-        takeButton.action = #selector(takeClicked)
-
-        view.orientation = .horizontal
-        view.alignment = .top
-        view.spacing = 12
-        view.distribution = .fill
-        for v in [side, list, controls] as [NSView] {
-            view.addArrangedSubview(v)
-            v.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
-        }
-        let least = [
-            list.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
-            controls.widthAnchor.constraint(greaterThanOrEqualToConstant: 150),
-        ]
-        least.forEach { $0.priority = NSLayoutConstraint.Priority(999) }
-        let share = list.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: 0.6)
-        share.priority = NSLayoutConstraint.Priority(400)
-        NSLayoutConstraint.activate(least + [share])
-    }
-
-    private func cueColumn() -> [NSView] {
+        add.tip = loc("effect.help.picture")
         blendPopup.setAX("video-fx-blend", label: loc("blend.label"))
         blendPopup.controlSize = .small
         blendPopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -126,58 +112,30 @@ final class VideoFxPanel: NSObject {
         let blend = NSStackView(views: [label, blendPopup])
         blend.spacing = 6
         blend.distribution = .fill
-        help.textColor = .secondaryLabelColor
-        help.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        help.isSelectable = false
-        // In a short inspector the words are cut, never the controls.
-        help.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        return [blend, add.popup, help]
+        // The list has the height the two over it leave.
+        list.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        lay([blend, add.popup, list], beside: controls)
+        for v in [blend, add.popup, list] as [NSView] {
+            v.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
+        }
     }
 
-    /// Shows the effects of `cue`: a cue's own, or for a Fade its target's as the Fade has them. `targets` are
-    /// the target's own, `relative` whether the Fade adds to them.
-    func show(
-        cue: ModelID, _ effects: [FadeEffect], catalogue: EffectCatalogue?, blend: String? = nil,
-        targets: [CueEffect] = [], relative: Bool = false
-    ) {
+    /// Shows the effects of `cue`.
+    func show(cue: ModelID, _ own: [CueEffect], catalogue: EffectCatalogue?, blend: String?) {
         self.cue = cue
-        self.effects = effects
-        if !isFade {
-            let index = blendPopup.itemArray.firstIndex { $0.representedObject as? String == blend ?? "normal" }
-            blendPopup.selectItem(at: index ?? -1)
-        }
-        add.show(count: effects.count, catalogue: catalogue)
-        canTake = effects.contains { $0.isOnTarget && catalogue?.spec($0.entry.kind) != nil }
+        effects = own.map { FadeEffect(entry: $0, isStored: true, isOnTarget: true) }
+        let index = blendPopup.itemArray.firstIndex { $0.representedObject as? String == blend ?? "normal" }
+        blendPopup.selectItem(at: index ?? -1)
+        add.show(count: own.count, catalogue: catalogue)
         keepChoice()
-        let spec: (String) -> EffectSpec? = { kind in
-            catalogue?.spec(kind).map { relative ? $0.asAmounts : $0 }
-        }
-        list.show(
-            effects.map { effect in
-                guard isFade else { return EffectListView.Row(effect.entry, catalogue: catalogue) }
-                return EffectListView.Row(
-                    id: effect.entry.id, title: effect.entry.title, isOn: effect.entry.isOn,
-                    canEdit: catalogue?.spec(effect.entry.kind) != nil, hasTick: false,
-                    canRemove: !effect.isOnTarget, trouble: trouble(effect, spec(effect.entry.kind)))
-            }, empty: loc(isFade ? "inspector.videoFx.none" : "effect.none"))
+        list.show(own.map { EffectListView.Row($0, catalogue: catalogue) }, empty: loc("effect.none"))
         let now = current?.entry
         list.chosen = now?.id
-        var shown: EffectControlsView.Shown?
-        if let now, let spec = spec(now.kind) {
-            shown = EffectControlsView.Shown(
-                key: "\(cue.raw) \(now.id)", effect: now, spec: spec,
-                target: targets.first { $0.id == now.id && $0.kind == now.kind })
+        var shown: EffectSettingsView.Shown?
+        if let now, let spec = catalogue?.spec(now.kind) {
+            shown = EffectSettingsView.Shown(key: "\(cue.raw) \(now.id)", effect: now, spec: spec)
         }
         controls.show(shown, words: now == nil ? "" : loc("effect.noControls"))
-        applyLock()
-    }
-
-    /// What is wrong with an effect of a Fade.
-    private func trouble(_ effect: FadeEffect, _ spec: EffectSpec?) -> String? {
-        if !effect.isOnTarget { return loc("fade.effects.gone") }
-        guard let spec else { return loc("effect.missing") }
-        if !effect.entry.isOn, !effect.entry.ticks.isEmpty { return loc("fade.videoFx.off") }
-        return spec.params.contains { effect.entry.outOfRange($0) != nil } ? loc("fade.videoFx.outOfRange") : nil
     }
 
     /// The effect chosen stays chosen where it is moved to; when it goes the one in its place is.
@@ -199,18 +157,76 @@ final class VideoFxPanel: NSObject {
     /// Another effect was chosen: the tab is to be shown again.
     var onChosen: (() -> Void)?
 
-    private func applyLock() {
-        blendPopup.isEnabled = !isLocked
+    @objc private func blendPicked() {
+        if !isLocked, let mode = blendPopup.selectedItem?.representedObject as? String { onBlend?(mode) }
+    }
+}
+
+/// The Video FX tab of a Fade: in the column the button that takes the target's values, the rate it fades and at
+/// its foot what the inspector puts there (the stop flag, Preview); beside it every effect it can move.
+@MainActor
+final class FadeVideoFxPanel: PictureEffectsPanel {
+    let takeButton = NSButton(title: loc("fade.effects.take"), target: nil, action: nil)
+    let rate = FadeRateRow(id: "fade-video-fx-rate")
+    let list = FadeEffectsView()
+    var onTake: (() -> Void)?
+    private var canTake = false
+
+    var isLocked = false {
+        didSet {
+            list.isLocked = isLocked
+            rate.isLocked = isLocked
+            takeButton.isEnabled = !isLocked && canTake
+        }
+    }
+
+    override init() {
+        super.init()
+        takeButton.setAX("fade-video-fx-take")
+        takeButton.toolTip = loc("fade.videoFx.take.tip")
+        takeButton.controlSize = .small
+        takeButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        takeButton.target = self
+        takeButton.action = #selector(takeClicked)
+        lay([takeButton, rate.view, Self.spacer()], beside: list)
+        takeButton.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
+    }
+
+    /// Shows the effects of the target of the Fade `cue` as the Fade has them. `targets` are the target's own,
+    /// `relative` whether the Fade adds to them.
+    func show(
+        cue: ModelID, _ effects: [FadeEffect], catalogue: EffectCatalogue?, targets: [CueEffect], relative: Bool
+    ) {
+        self.cue = cue
+        self.effects = effects
+        canTake = effects.contains { $0.isOnTarget && catalogue?.spec($0.entry.kind) != nil }
         takeButton.isEnabled = !isLocked && canTake
+        list.show(
+            cue: cue.raw,
+            effects.map { effect in
+                let now = effect.entry
+                let own = catalogue?.spec(now.kind)
+                return FadeEffectSection.Shown(
+                    id: now.id, title: now.title, trouble: trouble(effect, isKnown: own != nil),
+                    canRemove: !effect.isOnTarget,
+                    settings: own.map { spec in
+                        EffectSettingsView.Shown(
+                            key: "\(cue.raw) \(now.id)", effect: now, spec: relative ? spec.asAmounts : spec,
+                            target: targets.first { $0.id == now.id && $0.kind == now.kind })
+                    })
+            })
+    }
+
+    /// What is wrong with an effect; a number out of range is told under it.
+    private func trouble(_ effect: FadeEffect, isKnown: Bool) -> String? {
+        if !effect.isOnTarget { return loc("fade.effects.gone") }
+        if !isKnown { return loc("effect.missing") }
+        return !effect.entry.isOn && !effect.entry.ticks.isEmpty ? loc("fade.videoFx.off") : nil
     }
 
     @objc private func takeClicked() {
-        controls.commitTyping()
+        list.commitTyping()
         if !isLocked { onTake?() }
-    }
-
-    @objc private func blendPicked() {
-        if !isLocked, let mode = blendPopup.selectedItem?.representedObject as? String { onBlend?(mode) }
     }
 }
 
@@ -234,7 +250,33 @@ extension InspectorViewController {
             effectEdits.send([.move(id, to: place)], to: cue.id, in: .picture)
         }
         p.list.onHold = { [weak self] in self?.gestureHold($0) }
-        wire(p)
+        p.list.onRemove = { [weak self] id in
+            guard let self, let cue else { return }
+            effectEdits.send([.remove(id)], to: cue.id, in: .picture)
+        }
+        p.onChosen = { [weak self] in
+            if let self, let shown = cueForKindEdit ?? cue { renderVideoFx(shown) }
+        }
+        p.controls.settings.onEdit = { [weak self, weak p] values, phase in
+            if let self, let p { editVideoFx(p, p.current, values, phase) }
+        }
+        p.controls.settings.onColour = { [weak self, weak p] values in
+            // The colour panel stays open over a change of cue: only the cue the swatch is of takes its colour.
+            guard let self, !isLocked, let cue, let p, cue.id == p.cue, let shown = p.current else { return }
+            // As a Text cue's colours: the steps of the colour panel are one undo step.
+            effectEdits.set(
+                values, of: shown, in: .picture, cue: cue.id,
+                gesture: "effect.colour:\(cue.raw):\(shown.entry.id):\(Self.launchToken)")
+        }
+        p.controls.settings.onInvalid = { [weak self] in self?.showRefusal($0) }
+        p.controls.onReset = { [weak self, weak p] in
+            guard let self, !isLocked, let cue, let shown = p?.current,
+                let spec = store.effects?.spec(shown.entry.kind)
+            else { return }
+            messageLabel.stringValue = ""
+            let values = spec.params.compactMap { param in param.initial.map { (key: param.key, value: $0) } }
+            effectEdits.set(values, of: shown, in: .picture, cue: cue.id, gesture: nil)
+        }
         let item = NSTabViewItem(identifier: "videoFx")
         item.label = loc("inspector.tab.videoFx")
         item.view = Self.padded(p.view)
@@ -252,76 +294,49 @@ extension InspectorViewController {
                 relative: effectEdits.isRelative(cue.id))
             if taken != own { effectEdits.send([.replace(taken)], to: cue.id, in: .picture) }
         }
-        p.controls.onFade = { [weak self] key, on in
-            guard let self, !isLocked, let cue, let shown = fadeVideoFx.current else { return }
-            messageLabel.stringValue = ""
-            effectEdits.setTick(shown, key, on, of: cue.id)
+        p.rate.onChange = { [weak self] on, to in self?.sendFade(.rate(on: on, to: to)) }
+        p.rate.onInvalid = { [weak self] key in self?.showRefusal(loc(key)) }
+        p.list.onMade = { [weak self, weak p] section, id in
+            section.settings.onEdit = { [weak self, weak p] values, phase in
+                if let self, let p { editVideoFx(p, p.effect(id), values, phase) }
+            }
+            section.settings.onFade = { [weak self, weak p] key, on in
+                guard let self, !isLocked, let cue, let shown = p?.effect(id) else { return }
+                messageLabel.stringValue = ""
+                effectEdits.setTick(shown, key, on, of: cue.id)
+            }
+            section.settings.onInvalid = { [weak self] in self?.showRefusal($0) }
+            section.onRemove = { [weak self] in
+                guard let self, let cue else { return }
+                effectEdits.send([.remove(id)], to: cue.id, in: .picture)
+            }
         }
-        wire(p)
         fadeVideoFxPreviewButton.setAX("fade-video-fx-preview")
         fadeVideoFxPreviewButton.controlSize = .small
         fadeVideoFxPreviewButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         fadeVideoFxPreviewButton.target = self
         fadeVideoFxPreviewButton.action = #selector(previewClicked)
-        let foot = NSStackView(views: [fadeSettings.videoFxModePopup, fadeVideoFxPreviewButton])
-        foot.spacing = 6
-        foot.distribution = .fillEqually
         p.side.addArrangedSubview(fadeSettings.videoFxStopCheck)
-        p.side.addArrangedSubview(foot)
-        foot.widthAnchor.constraint(equalTo: p.side.widthAnchor).isActive = true
+        p.side.addArrangedSubview(fadeVideoFxPreviewButton)
+        fadeVideoFxPreviewButton.widthAnchor.constraint(equalTo: p.side.widthAnchor).isActive = true
         let item = NSTabViewItem(identifier: "fadeVideoFx")
         item.label = loc("inspector.tab.videoFx")
         item.view = Self.padded(p.view)
         return item
     }
 
-    /// What the two tabs do alike.
-    private func wire(_ p: VideoFxPanel) {
-        p.onChosen = { [weak self] in
-            if let self, let shown = cueForKindEdit ?? cue { renderVideoFx(shown) }
-        }
-        p.list.onRemove = { [weak self] id in
-            guard let self, let cue else { return }
-            effectEdits.send([.remove(id)], to: cue.id, in: .picture)
-        }
-        p.controls.onEdit = { [weak self, weak p] values, phase in
-            if let self, let p { editVideoFx(p, values, phase) }
-        }
-        p.controls.onColour = { [weak self, weak p] values in
-            // The colour panel stays open over a change of cue: only the cue the swatch is of takes its colour.
-            guard let self, !isLocked, let cue, let p, cue.id == p.cue, let shown = p.current else { return }
-            // As a Text cue's colours: the steps of the colour panel are one undo step.
-            effectEdits.set(
-                values, of: shown, in: .picture, cue: cue.id,
-                gesture: "effect.colour:\(cue.raw):\(shown.entry.id):\(Self.launchToken)")
-        }
-        p.controls.onInvalid = { [weak self] in self?.showRefusal($0) }
-        p.controls.onReset = { [weak self, weak p] in
-            guard let self, !isLocked, let cue, let p, let shown = p.current,
-                let own = store.effects?.spec(shown.entry.kind)
-            else { return }
-            messageLabel.stringValue = ""
-            // A Fade's choices are its target's, and its ticks stay.
-            let spec = p.isFade && effectEdits.isRelative(cue.id) ? own.asAmounts : own
-            let values = spec.params.filter { !p.isFade || $0.isNumber }.compactMap { param in
-                param.initial.map { (key: param.key, value: $0) }
-            }
-            effectEdits.set(values, of: shown, in: .picture, cue: cue.id, gesture: nil)
-        }
-    }
-
     /// One change of the controls: each step of a drag is sent as it is made, the last one too, and what it
     /// sets from its press to its release is one undo step of the cue it began on.
     private func editVideoFx(
-        _ p: VideoFxPanel, _ values: [(key: String, value: JSONValue)], _ phase: EffectDrag
+        _ p: PictureEffectsPanel, _ shown: FadeEffect?, _ values: [(key: String, value: JSONValue)], _ phase: EffectDrag
     ) {
         switch phase {
         case .began:
-            guard let cue, let shown = p.current else { return }
+            guard let cue, let shown else { return }
             gestureHold(true)
             p.gesture = EffectEdits.gesture(cue.id, shown.entry.id)
         case .moved, .once:
-            guard !isLocked, let cue = cueForKindEdit, let shown = p.current else { return }
+            guard !isLocked, let cue = cueForKindEdit, let shown else { return }
             let gesture = phase == .moved ? p.gesture : nil
             if effectEdits.set(values, of: shown, in: .picture, cue: cue.id, gesture: gesture) {
                 messageLabel.stringValue = ""
@@ -344,16 +359,15 @@ extension InspectorViewController {
         let count = effectEdits.effects(of: cue.id, .picture).count
         effectEdits.send([.add(effect, at: count)], to: cue.id, in: .picture)
         videoFx.choose(effect.id)
+        videoFx.list.reveal(effect.id)
     }
 
     func renderVideoFx(_ cue: Cue) {
         if cue.hasPicture {
             videoFx.isLocked = isLocked
             videoFx.show(
-                cue: cue.id,
-                effectEdits.effects(of: cue.id, .picture).map {
-                    FadeEffect(entry: $0, isStored: true, isOnTarget: true)
-                }, catalogue: store.effects, blend: cue.raw["kind"]?["blend_mode"]?.stringValue)
+                cue: cue.id, effectEdits.effects(of: cue.id, .picture), catalogue: store.effects,
+                blend: cue.raw["kind"]?["blend_mode"]?.stringValue)
         } else if cue.kindType == "fade" {
             fadeVideoFx.isLocked = isLocked
             fadeVideoFx.show(

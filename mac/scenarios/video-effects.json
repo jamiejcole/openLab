@@ -57,6 +57,12 @@
     {"select": "5"},
     {"tab": "videoFx"},
     {"shot": "text-cue"},
+    {"select": "3"},
+    {"tab": "fadeVideoFx"},
+    {"select": "2"},
+    {"select": "3"},
+    {"select": "2"},
+    {"shot": "long-name-after-fades"},
     {"select": ["1", "2"]},
     {"shot": "several-no-tab"}
   ]

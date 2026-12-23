@@ -101,9 +101,12 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         fades?.isEnabled = enabled
     }
 
-    /// Draws the value as one the Fade does not reach, `words` saying what it does; nil: as any other.
-    func flag(_ words: String?) {
-        field.textColor = words == nil ? .controlTextColor : MarkColour.caution
+    /// Draws the value as one a Fade moves (`moves`) in a box that stands out; `words` say what it does with one
+    /// out of range.
+    func mark(moves: Bool, _ words: String?) {
+        field.drawsBackground = true
+        field.backgroundColor = moves ? FadeGeometryPanel.tickedFill : .textBackgroundColor
+        field.textColor = moves ? .white : .controlTextColor
         field.toolTip = words ?? loc("effect.value.tip")
     }
 

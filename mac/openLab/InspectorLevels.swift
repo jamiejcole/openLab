@@ -51,11 +51,7 @@ extension InspectorViewController {
         fadeLevels.onHold = { [weak self] in self?.gestureHold($0) }
         fadeLevels.onGestureEnd = { [weak self] in self?.render() }
         fadeLevels.onSetFromTarget = { [weak self] in self?.setFadeLevelsFromTarget() }
-        fadeSettings.onChange = { [weak self] change in
-            // An amount or a value typed on the Video FX tab is one of the mode it was typed in.
-            if case .mode = change { self?.fadeVideoFx.controls.commitTyping() }
-            self?.sendFade(change)
-        }
+        fadeSettings.onChange = { [weak self] change in self?.sendFade(change) }
         fadeSettings.onInvalid = { [weak self] message in self?.showRefusal(message) }
         fadeSettings.onGestureEnd = { [weak self] in self?.render() }
         fadeSettings.onHold = { [weak self] in self?.gestureHold($0) }

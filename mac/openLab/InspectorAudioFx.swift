@@ -51,6 +51,8 @@ final class CueEffectsPanel: NSObject {
 @MainActor
 final class EffectAddMenu: NSObject {
     let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// What the button says while it is pointed at, but for a cue that is full.
+    var tip: String?
     /// The kind chosen.
     var onAdd: ((String) -> Void)?
     var isLocked = false { didSet { applyLock() } }
@@ -79,7 +81,7 @@ final class EffectAddMenu: NSObject {
         }
         isFull = count >= catalogue?.maxPerCue ?? 0
         popup.toolTip =
-            catalogue != nil && isFull ? String(format: loc("effect.add.full"), catalogue?.maxPerCue ?? 0) : nil
+            catalogue != nil && isFull ? String(format: loc("effect.add.full"), catalogue?.maxPerCue ?? 0) : tip
         applyLock()
     }
 
@@ -154,6 +156,7 @@ extension InspectorViewController {
         messageLabel.stringValue = ""
         let effect = CueEffect(new: spec)
         effectEdits.send([.add(effect, at: effectEdits.effects(of: cue.id).count)], to: cue.id)
+        cueEffects.list.reveal(effect.id)
         openEffect(effect.id)
     }
 

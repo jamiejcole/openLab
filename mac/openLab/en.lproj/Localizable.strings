@@ -1108,7 +1108,9 @@
 "problem.target_missing" = "Its target no longer exists. Choose a new target on the Basics tab.";
 "problem.target_self" = "A cue cannot target itself. Choose another cue on the Basics tab.";
 "problem.target_wrong_kind" = "{target} is a kind of cue this cue cannot act on. Choose another target on the Basics tab.";
-"problem.nothing_to_fade" = "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.";
+"problem.nothing_to_fade" = "Nothing is ticked to fade.";
+"problem.nothing_to_fade.where" = "Tick what it is to change on its %@ tab.";
+"problem.nothing_to_fade.or" = "%1$@ or %2$@";
 "problem.effect_missing" = "It fades an effect its target no longer has. Untick it on the Audio FX tab.";
 "problem.effect_missing.picture" = "It fades a picture effect its target no longer has. Untick it on the Video FX tab.";
 "problem.path_too_short" = "Its path has fewer than two points. Draw at least two on the Geometry tab, or a Network cue's Settings tab.";
@@ -2300,6 +2302,9 @@
 "cue.state.tailing" = "Ringing on";
 "paste.category.audioEffects" = "Audio effects";
 "paste.property.audioEffects" = "Effects with their settings";
+"paste.category.videoEffects" = "Video effects";
+"paste.property.blendMode" = "Blend mode";
+"paste.property.videoEffects" = "Effects with their settings";
 "effect.add" = "Add an Effect";
 "effect.add.full" = "This cue has the most effects a cue can hold (%d).";
 "effect.help" = "The sound goes through the effects from the top down, before the cue’s levels. Drag a row to change the order.";
@@ -2313,7 +2318,7 @@
 "effect.row.on" = "%@ on";
 "effect.row.edit" = "Open %@";
 "effect.row.remove" = "Take %@ off";
-"effect.missing" = "not in this openLab, does nothing";
+"effect.missing" = "not in this openLab";
 "effect.window.title" = "%1$@ – %2$@";
 "effect.window.on" = "On";
 "effect.window.fades" = "Fade to these settings";
@@ -2477,7 +2482,6 @@
 "fade.videoFx.take.tip" = "Sets every value here to what the target’s has now, or in a relative fade to no change, and switches the effects on. The ticks stay as they are.";
 "fade.videoFx.choice" = "Set on the target; a fade cannot change it";
 "fade.videoFx.off" = "switched off, nothing moves";
-"fade.videoFx.outOfRange" = "a value is out of range";
 "fade.videoFx.uses" = "Out of range, so the fade uses %@.";
 "fade.effects.take" = "Take Settings from Target";
 "fade.effects.take.tip" = "Sets every effect here to what the target’s has now. The ticks stay as they are.";

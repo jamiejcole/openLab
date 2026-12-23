@@ -3779,7 +3779,7 @@ final class AudioEffectsTests: XCTestCase {
         }
         XCTAssertTrue(vc.effectWindows.open.isEmpty)
         let gone = try XCTUnwrap(fadeRows.last)
-        XCTAssertTrue(gone.name.stringValue.contains(loc("fade.effects.gone")))
+        XCTAssertTrue(gone.trouble.stringValue == loc("fade.effects.gone"))
         XCTAssertFalse(gone.remove.isHidden, "it can be taken off the Fade")
         gone.remove.performClick(nil)
         await assertEventually { !self.effects(Self.fade).contains { $0.id == target[0].id } }

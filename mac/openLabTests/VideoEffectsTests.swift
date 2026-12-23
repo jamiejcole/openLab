@@ -21,7 +21,11 @@ extension VideoCueTests {
     private static let relativeFade = fxCue(7)
 
     private var fx: VideoFxPanel { wc.inspector.videoFx }
-    private var fadeFx: VideoFxPanel { wc.inspector.fadeVideoFx }
+    private var fadeFx: FadeVideoFxPanel { wc.inspector.fadeVideoFx }
+    /// The settings of the effect `n` of the Fade shown.
+    private func fadeSettings(_ n: Int) throws -> EffectSettingsView {
+        try XCTUnwrap(fadeFx.list.sections.indices.contains(n) ? fadeFx.list.sections[n] : nil).settings
+    }
     private var fxRows: [EffectRowView] { fx.list.rowViews }
     private var fxNames: [String] { fxRows.map(\.name.stringValue) }
 
@@ -87,6 +91,11 @@ extension VideoCueTests {
         XCTAssertEqual(fx.controls.controls["saturation"]?.field.stringValue, "1.00")
         XCTAssertGreaterThan(
             fx.controls.convert(.zero, to: nil).x, fx.list.convert(NSPoint(x: fx.list.bounds.maxX, y: 0), to: nil).x)
+        let brightness = try XCTUnwrap(fx.controls.controls["brightness"])
+        XCTAssertGreaterThan(brightness.slider.frame.minX, brightness.field.frame.maxX, "the box before the slider")
+        XCTAssertLessThan(
+            fx.list.convert(NSPoint(x: 0, y: fx.list.bounds.maxY), to: nil).y,
+            fx.add.popup.convert(.zero, to: nil).y, "the list is under the menu")
 
         // The least window: a long name is cut, the buttons and boxes are whole, more settings than fit scroll.
         let window = try XCTUnwrap(wc.window)
@@ -297,11 +306,22 @@ extension VideoCueTests {
         try await openVideoShow("VideoEffects")
         try await showFx(Self.fadeOfGhost)
         let target = pictures(Self.ghost)
-        XCTAssertEqual(fadeFx.list.rowViews.map(\.row.id), target.map(\.id), "the target's, in its order")
-        for row in fadeFx.list.rowViews {
-            XCTAssertTrue(row.check.isHidden && row.remove.isHidden && row.edit.isHidden, "only a name")
-        }
-        XCTAssertNotNil(brokenTip(Self.fadeOfGhost), "nothing to fade yet")
+        // All of them at once, one under the other.
+        let sections = fadeFx.list.sections
+        XCTAssertEqual(sections.map(\.title.stringValue), target.map(\.title), "the target's, in its order")
+        XCTAssertTrue(sections.allSatisfy(\.remove.isHidden))
+        let tops = sections.map(\.frame.minY)
+        XCTAssertTrue(tops == tops.sorted() || tops == tops.sorted(by: >), "\(tops)")
+        XCTAssertEqual(Set(tops).count, target.count)
+        XCTAssertFalse(fadeFx.rate.view.isHiddenOrHasHiddenAncestor, "a Video cue's rate")
+        // It names the tabs it has: the clip is silent, so there is no Levels tab.
+        XCTAssertFalse(tabs().contains("fadeLevels"))
+        let ticks = InspectorTabs.ticking(
+            try XCTUnwrap(store.model?.cue(Self.fadeOfGhost)), model: try XCTUnwrap(store.model),
+            media: store.mediaDurations)
+        XCTAssertEqual(ticks, ["geometry", "audioFx", "videoFx"].map { loc("inspector.tab.\($0)") })
+        for tab in ticks { XCTAssertTrue(brokenTip(Self.fadeOfGhost)?.contains(tab) == true, tab) }
+        XCTAssertFalse(brokenTip(Self.fadeOfGhost)?.contains(loc("inspector.tab.levels")) == true)
 
         fire(fadeFx.takeButton)
         await soon("the target's values, switched on, nothing ticked") {
@@ -309,17 +329,18 @@ extension VideoCueTests {
             return held.map(\.id) == target.prefix(3).map(\.id) && held.allSatisfy { $0.isOn && $0.ticks.isEmpty }
         }
         XCTAssertEqual(value(Self.fadeOfGhost, 0, "brightness"), 0.25)
-        let brightness = try XCTUnwrap(fadeFx.controls.controls["brightness"])
+        let brightness = try XCTUnwrap(try fadeSettings(0).controls["brightness"])
+        XCTAssertNotEqual(brightness.field.backgroundColor, FadeGeometryPanel.tickedFill)
         try XCTUnwrap(brightness.fades).performClick(nil)
         await soon("ticked") { self.pictures(Self.fadeOfGhost).first?.ticks == ["brightness"] }
         try typeInto(brightness.field, "-0.4")
         await soon("changed") { self.value(Self.fadeOfGhost, 0, "brightness") == -0.4 }
+        XCTAssertEqual(brightness.field.backgroundColor, FadeGeometryPanel.tickedFill, "its box stands out")
         await soon("something to fade") { self.brokenTip(Self.fadeOfGhost) == nil }
         XCTAssertEqual(pictures(Self.ghost), target, "the target's own are untouched")
 
         // Choices have no tick and are the target's, read only.
-        try clickRow(fadeFx.list.rowViews[1])
-        let mode = try XCTUnwrap(fadeFx.controls.controls["mode"])
+        let mode = try XCTUnwrap(try fadeSettings(1).controls["mode"])
         XCTAssertNil(mode.fades)
         XCTAssertFalse(mode.popup.isEnabled)
         XCTAssertEqual(mode.popup.titleOfSelectedItem, loc("effect.choice.tint.mode.1"))
@@ -333,8 +354,8 @@ extension VideoCueTests {
         await soon("the Fade is done") { self.status(Self.fadeOfGhost) == nil }
 
         try await showFx(Self.fadeOfBackdrop)
-        XCTAssertEqual(fadeFx.list.note.stringValue, loc("inspector.videoFx.none"))
-        XCTAssertFalse(fadeFx.list.note.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(fadeFx.list.board.note.stringValue, loc("inspector.videoFx.none"))
+        XCTAssertFalse(fadeFx.list.board.note.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(fadeFx.takeButton.isEnabled)
 
         try await showFx(Self.ghost)
@@ -343,8 +364,8 @@ extension VideoCueTests {
             self.brokenTip(Self.fadeOfGhost)?.contains(loc("problem.effect_missing.picture")) == true
         }
         try await showFx(Self.fadeOfGhost)
-        let gone = try XCTUnwrap(fadeFx.list.rowViews.last)
-        XCTAssertTrue(gone.name.stringValue.contains(loc("fade.effects.gone")))
+        let gone = try XCTUnwrap(fadeFx.list.sections.last)
+        XCTAssertEqual(gone.trouble.stringValue, loc("fade.effects.gone"))
         gone.remove.performClick(nil)
         await soon("taken off the Fade") { !self.pictures(Self.fadeOfGhost).contains { $0.id == target[0].id } }
     }
@@ -354,13 +375,13 @@ extension VideoCueTests {
     func testTickingANumberOfAFadeThatHoldsNothingYetAddsItsEntryInOneStep() async throws {
         try await openVideoShow("VideoEffects")
         try await showFx(Self.fadeOfGhost)
-        try XCTUnwrap(fadeFx.controls.controls["contrast"]?.fades).performClick(nil)
+        try XCTUnwrap(try fadeSettings(0).controls["contrast"]?.fades).performClick(nil)
         await soon("its entry") { self.pictures(Self.fadeOfGhost).map(\.ticks) == [["contrast"]] }
         XCTAssertEqual(pictures(Self.fadeOfGhost).first?.isOn, true)
         XCTAssertEqual(value(Self.fadeOfGhost, 0, "contrast"), 1, "at the default")
         _ = await store.undo()
         await soon("undone") { self.pictures(Self.fadeOfGhost).isEmpty }
-        XCTAssertEqual(fadeFx.controls.controls["contrast"]?.fades?.state, .off)
+        XCTAssertEqual(try fadeSettings(0).controls["contrast"]?.fades?.state, .off)
     }
 
     /// Entries from elsewhere: a ticked number out of an absolute Fade's range is flagged with what the Fade uses
@@ -368,15 +389,15 @@ extension VideoCueTests {
     func testAFadeFlagsAValueOutOfRangeAndTakingFromTheTargetSwitchesAnEntryOn() async throws {
         try await openVideoShow("VideoEffects")
         try await showFx(Self.oddFade)
-        let rows = fadeFx.list.rowViews
-        XCTAssertTrue(rows[0].name.stringValue.contains(loc("fade.videoFx.outOfRange")))
-        let flag = try XCTUnwrap(fadeFx.controls.flags["contrast"])
+        let sections = fadeFx.list.sections
+        let colour = try fadeSettings(0)
+        let flag = try XCTUnwrap(colour.flags["contrast"])
         XCTAssertFalse(flag.isHidden)
         XCTAssertEqual(flag.stringValue, String(format: loc("fade.videoFx.uses"), "0.00"))
-        XCTAssertEqual(fadeFx.controls.controls["contrast"]?.field.stringValue, "-0.50", "the number held is shown")
-        XCTAssertEqual(fadeFx.controls.flags["brightness"]?.isHidden, true, "in range")
-        XCTAssertTrue(rows[1].name.stringValue.contains(loc("fade.videoFx.off")))
-        XCTAssertTrue(try XCTUnwrap(rows.last).name.stringValue.contains(loc("fade.effects.gone")))
+        XCTAssertEqual(colour.controls["contrast"]?.field.stringValue, "-0.50", "the number held is shown")
+        XCTAssertEqual(colour.flags["brightness"]?.isHidden, true, "in range")
+        XCTAssertEqual(sections[1].trouble.stringValue, loc("fade.videoFx.off"))
+        XCTAssertEqual(sections.last?.trouble.stringValue, loc("fade.effects.gone"))
 
         fire(fadeFx.takeButton)
         await soon("on, with its tick") {
@@ -384,34 +405,36 @@ extension VideoCueTests {
             return held.count == 3 && held[1].isOn && held[1].ticks == ["amount"]
         }
         XCTAssertEqual(value(Self.oddFade, 0, "contrast"), 1.5, "the target's")
-        XCTAssertEqual(fadeFx.controls.flags["contrast"]?.isHidden, true)
+        XCTAssertEqual(try fadeSettings(0).flags["contrast"]?.isHidden, true)
         await soon("the lost one went, and the Fade is mended") { self.brokenTip(Self.oddFade) == nil }
     }
 
     /// A relative Fade holds signed amounts: a slider goes both ways about no change. The same number in an
-    /// absolute one, chosen on the tab, is kept and flagged where the range does not hold it.
+    /// absolute one, chosen on the Geometry tab, is kept and flagged where the range does not hold it.
     func testARelativeFadeAddsSignedAmountsAndAModeChangeKeepsAndFlagsThem() async throws {
         try await openVideoShow("VideoEffects")
         try await showFx(Self.relativeFade)
-        let settings = wc.inspector.fadeSettings
-        XCTAssertEqual(settings.videoFxModePopup.titleOfSelectedItem, loc("fade.mode.relative"))
-        let brightness = try XCTUnwrap(fadeFx.controls.controls["brightness"])
+        let colour = try fadeSettings(0)
+        let brightness = try XCTUnwrap(colour.controls["brightness"])
         XCTAssertEqual(brightness.param.limits, -2...2)
         XCTAssertEqual(brightness.field.stringValue, "-0.25")
-        let contrast = try XCTUnwrap(fadeFx.controls.controls["contrast"])
+        let contrast = try XCTUnwrap(colour.controls["contrast"])
         XCTAssertEqual(contrast.slider.position, 0.5, accuracy: 0.001, "no change is in the middle")
         try XCTUnwrap(contrast.fades).performClick(nil)
         try typeInto(contrast.field, "-0.5")
         await soon("an amount below nothing") { self.value(Self.relativeFade, 0, "contrast") == -0.5 }
-        XCTAssertEqual(fadeFx.controls.flags["contrast"]?.isHidden, true)
+        XCTAssertEqual(colour.flags["contrast"]?.isHidden, true)
         await soon("a relative Fade of it is sound") { self.brokenTip(Self.relativeFade) == nil }
 
-        choose(settings.videoFxModePopup, loc("fade.mode.absolute"))
+        _ = try await show(Self.relativeFade, tab: "fadeGeometry")
+        choose(wc.inspector.fadeGeometry.modePopup, loc("fade.mode.absolute"))
         await soon("absolute") { self.kind(Self.relativeFade)?["mode"] == .string("absolute") }
         XCTAssertEqual(value(Self.relativeFade, 0, "contrast"), -0.5, "kept")
-        XCTAssertEqual(
-            fadeFx.controls.flags["contrast"]?.stringValue, String(format: loc("fade.videoFx.uses"), "0.00"))
-        XCTAssertEqual(settings.modePopup.titleOfSelectedItem, loc("fade.mode.absolute"), "the Levels tab's too")
+        try await showFx(Self.relativeFade)
+        await soon("flagged") {
+            (try? self.fadeSettings(0))?.flags["contrast"]?.stringValue
+                == String(format: loc("fade.videoFx.uses"), "0.00")
+        }
     }
 
     // MARK: Flow 10
@@ -461,7 +484,7 @@ extension VideoCueTests {
         XCTAssertEqual(fx.controls.well?.isEnabled, false)
         try await showFx(Self.oddFade)
         XCTAssertFalse(fadeFx.takeButton.isEnabled)
-        XCTAssertEqual(fadeFx.controls.controls["contrast"]?.fades?.isEnabled, false)
+        XCTAssertEqual(try fadeSettings(0).controls["contrast"]?.fades?.isEnabled, false)
     }
 
     // MARK: Flow 14
@@ -477,7 +500,7 @@ extension VideoCueTests {
         try await showFx(Self.ghost)
         let before = try XCTUnwrap(pictures(Self.ghost).last)
         XCTAssertTrue(try XCTUnwrap(fxRows.last).name.stringValue.hasPrefix(name))
-        XCTAssertTrue(try XCTUnwrap(fxRows.last).name.stringValue.contains(loc("effect.missing")))
+        XCTAssertEqual(fxRows.last?.trouble.stringValue, loc("effect.missing"))
         fxRows[2].check.performClick(nil)
         await soon("an edit beside it") { self.pictures(Self.ghost)[2].isOn }
         XCTAssertEqual(pictures(Self.ghost).last, before)
@@ -500,6 +523,67 @@ extension VideoCueTests {
         try clickRow(fxRows[1])
         await soon("the colour effect has it") { self.value(Self.ghost, 0, "contrast") == 2.5 }
         XCTAssertEqual(pictures(Self.ghost)[1], tint)
+    }
+
+    /// Fades shown, then the cue with a long name again and again → its row is as wide as the list, the name cut
+    /// with its whole in the tooltip, what is wrong readable, and the button whole: it takes the effect off.
+    func testALongNamesRowKeepsItsButtonAfterFadesWereShown() async throws {
+        try await openVideoShow("VideoEffects")
+        for id in [Self.fadeOfGhost, Self.oddFade, Self.ghost, Self.fadeOfGhost, Self.ghost] { try await showFx(id) }
+        let row = try XCTUnwrap(fxRows.last)
+        row.layoutSubtreeIfNeeded()
+        XCTAssertTrue(isInside(row, fx.list), "\(row.frame) in \(fx.list.bounds)")
+        XCTAssertTrue(isInside(row.remove, row))
+        XCTAssertLessThan(row.name.frame.maxX, row.remove.frame.minX)
+        XCTAssertEqual(row.name.toolTip, row.row.title)
+        XCTAssertGreaterThanOrEqual(row.trouble.frame.width, row.trouble.intrinsicContentSize.width)
+        row.remove.performClick(nil)
+        await soon("taken off") { self.pictures(Self.ghost).count == 3 }
+    }
+
+    /// An effect added below what the list shows comes wholly into view.
+    func testAnEffectAddedOutOfViewScrollsItsRowIntoView() async throws {
+        try await openVideoShow("VideoEffects")
+        try await showFx(Self.ghost)
+        for kind in ["exposure", "gamma", "invert", "shutter"] {
+            addFx(kind)
+            await soon(kind) { self.pictures(Self.ghost).last?.kind == kind }
+        }
+        await soon("the last row whole") {
+            self.wc.window?.contentView?.layoutSubtreeIfNeeded()
+            guard let last = self.fxRows.last else { return false }
+            return last.row.id == self.pictures(Self.ghost).last?.id && self.isInside(last, self.fx.list)
+        }
+        XCTAssertFalse(isInside(try XCTUnwrap(fxRows.first), fx.list), "the first went up")
+    }
+
+    /// Paste Cue Properties: a picture's effects and blend mode go from a Video cue to a Text cue, a Fade's effects
+    /// to a Fade, and "every box" takes them along.
+    func testVideoEffectsAndTheBlendModeArePastedFromOneCueToAnother() async throws {
+        try await openVideoShow("VideoEffects")
+        func paste(_ from: ModelID, _ to: ModelID) async throws -> [PasteProperty] {
+            let (source, cue) = (try XCTUnwrap(store.model?.cue(from)), try XCTUnwrap(store.model?.cue(to)))
+            let offered = PasteProperty.offered(
+                from: source, to: [cue], media: store.mediaDurations, model: store.model)
+            let last = try XCTUnwrap(offered.last)
+            XCTAssertEqual(last.category, .videoEffects)
+            let command = try XCTUnwrap(
+                Command.transaction(
+                    PasteProperty.commands(
+                        Set(last.properties), from: source, to: [cue], media: store.mediaDurations,
+                        model: store.model)))
+            await send(command, "pasted")
+            return last.properties
+        }
+        let picture = try await paste(Self.ghost, Self.title)
+        XCTAssertEqual(picture, [.blendMode, .videoEffects])
+        await soon("on the Text cue") { self.pictures(Self.title) == self.pictures(Self.ghost) }
+        XCTAssertEqual(kind(Self.title)?["blend_mode"], .string("screen"))
+        _ = await store.undo()
+        await soon("one undo") { self.pictures(Self.title).isEmpty }
+        let fade = try await paste(Self.oddFade, Self.fadeOfGhost)
+        XCTAssertEqual(fade, [.videoEffects], "a Fade has no blend mode")
+        await soon("on the Fade") { self.pictures(Self.fadeOfGhost) == self.pictures(Self.oddFade) }
     }
 
     /// A temperature is typed with or without its K; the letter still means thousands after a small number.

@@ -2,13 +2,13 @@
 
 import AppKit
 
-/// The controls of the effect chosen in the list beside them (a picture's: VID-10): its name with a button that
-/// puts every setting back, and under it, scrolling, a row for each setting the engine's catalogue lists. A
-/// colour's three numbers are one swatch. In a Fade (`inFade`) each number has a tick of its own instead, the
-/// colour's too (what a relative Fade adds is no colour), and a choice is the target's, read only.
+/// The settings of one picture effect (VID-10), a row for each the engine's catalogue lists: its name, the number's
+/// box and its slider; a choice's menu stands where the boxes do. A colour's three numbers are one swatch. In a
+/// Fade (`inFade`) each number has a tick of its own instead, the colour's too (what a relative Fade adds is no
+/// colour), and a choice is the target's, read only.
 @MainActor
-final class EffectControlsView: NSView {
-    /// What the controls show.
+final class EffectSettingsView: NSView {
+    /// What the rows show.
     struct Shown {
         /// The cue and the effect: another one drops what is typed and ends a drag.
         var key: String
@@ -20,11 +20,6 @@ final class EffectControlsView: NSView {
     }
 
     let inFade: Bool
-    let title = NSTextField(labelWithString: "")
-    let reset = NSButton(title: loc("effect.reset"), target: nil, action: nil)
-    /// Says why there are no controls.
-    let note = NSTextField(wrappingLabelWithString: "")
-    let scroll = NSScrollView()
     private(set) var controls: [String: EffectParamControl] = [:]
     /// The swatch of an effect with a colour.
     private(set) var well: NSColorWell?
@@ -41,7 +36,6 @@ final class EffectControlsView: NSView {
     var onColour: (([(key: String, value: JSONValue)]) -> Void)?
     /// A number's tick in a Fade.
     var onFade: ((String, Bool) -> Void)?
-    var onReset: (() -> Void)?
     var onInvalid: ((String) -> Void)?
 
     var isLocked = false {
@@ -55,97 +49,43 @@ final class EffectControlsView: NSView {
     init(inFade: Bool) {
         self.inFade = inFade
         super.init(frame: .zero)
-        title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
-        title.lineBreakMode = .byTruncatingTail
-        title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        title.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        reset.setAX("effect-reset")
-        reset.toolTip = loc("effect.reset.tip")
-        reset.controlSize = .small
-        reset.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        reset.target = self
-        reset.action = #selector(resetClicked)
-        reset.setContentCompressionResistancePriority(.required, for: .horizontal)
-        reset.setContentHuggingPriority(.required, for: .horizontal)
-        note.textColor = .secondaryLabelColor
-        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        note.isSelectable = false
-        note.setAX("effect-controls-note")
-
-        let header = NSStackView(views: [title, reset])
-        header.spacing = 8
-        header.distribution = .fill
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 6
-        let board = GeometryFieldsView()
-        scroll.setAX("effect-controls-scroll")
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.documentView = board
-        for v in [board, column] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false }
-        board.addSubview(column)
-        for v in [header, scroll, note] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(v)
-        }
-        let clip = scroll.contentView
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            note.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            note.leadingAnchor.constraint(equalTo: leadingAnchor),
-            note.trailingAnchor.constraint(equalTo: trailingAnchor),
-            board.topAnchor.constraint(equalTo: clip.topAnchor),
-            board.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
-            board.widthAnchor.constraint(equalTo: clip.widthAnchor),
-            column.topAnchor.constraint(equalTo: board.topAnchor, constant: 2),
-            column.bottomAnchor.constraint(equalTo: board.bottomAnchor, constant: -4),
-            column.leadingAnchor.constraint(equalTo: board.leadingAnchor, constant: 2),
-            column.trailingAnchor.constraint(equalTo: board.trailingAnchor, constant: -6),
+            column.topAnchor.constraint(equalTo: topAnchor), column.bottomAnchor.constraint(equalTo: bottomAnchor),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Shows the settings of `shown`, or only `words` for no effect or one this openLab has no controls for.
-    func show(_ shown: Shown?, words: String) {
+    /// Shows the settings of `shown`; nil: none.
+    func show(_ shown: Shown?) {
         if key != shown?.key {
             letGo()
             controls.values.forEach { $0.dropTyped() }
             well?.deactivate()
             key = shown?.key
         }
-        note.stringValue = words
-        note.isHidden = shown != nil
-        for v in [title, reset, scroll] as [NSView] { v.isHidden = shown == nil }
         guard let shown else { return }
         if spec != shown.spec { build(shown.spec) }
-        title.stringValue = shown.effect.title
-        title.toolTip = shown.effect.title
-        setAccessibilityLabel(shown.effect.title)
         for (key, control) in controls {
             let choice = inFade && control.param.isChoice
             control.show(choice ? shown.target ?? shown.effect : shown.effect)
             // A Fade leaves its target's choices alone.
             control.isOff = choice
-            control.fades?.state = shown.effect.ticks.contains(key) ? .on : .off
-            let out = inFade ? shown.effect.outOfRange(control.param) : nil
-            let words = out.map {
+            guard inFade else { continue }
+            let moves = shown.effect.ticks.contains(key)
+            control.fades?.state = moves ? .on : .off
+            let words = shown.effect.outOfRange(control.param).map {
                 String(format: loc("fade.videoFx.uses"), EffectText.number($0, unit: control.param.unit))
             }
-            control.flag(words)
+            control.mark(moves: moves, words)
             flags[key]?.stringValue = words ?? ""
             flags[key]?.isHidden = words == nil
         }
@@ -174,7 +114,6 @@ final class EffectControlsView: NSView {
 
     private func applyLock() {
         controls.values.forEach { $0.isLocked = isLocked }
-        reset.isEnabled = !isLocked
         guard let well else { return }
         well.isEnabled = !isLocked && usesColour
         if !well.isEnabled { well.deactivate() }
@@ -200,11 +139,6 @@ final class EffectControlsView: NSView {
         if controls.values.contains(where: { $0.field.currentEditor() != nil }) { window?.makeFirstResponder(nil) }
     }
 
-    @objc private func resetClicked() {
-        commitTyping()
-        if !isLocked { onReset?() }
-    }
-
     @objc private func colourChosen(_ sender: NSColorWell) {
         guard !isLocked, sender.isEnabled else { return }
         onColour?(zip(colourKeys, Self.channels(sender.color)).map { (key: $0, value: .double($1)) })
@@ -214,6 +148,8 @@ final class EffectControlsView: NSView {
 
     /// The width a setting's name has where there is room; all shrink together where there is not.
     private static let nameWidth: CGFloat = 110
+    /// The widest a choice's menu is.
+    private static let choiceWidth: CGFloat = 180
 
     private func build(_ new: EffectSpec) {
         letGo()
@@ -243,7 +179,9 @@ final class EffectControlsView: NSView {
         for param in new.params {
             if !inFade, param.group == "colour" {
                 colourKeys.append(param.key)
-                if colourKeys.count == 1 { add(Self.label(loc("effect.param.\(new.kind).colour")), swatch()) }
+                if colourKeys.count == 1 {
+                    add(Self.label(loc("effect.param.\(new.kind).colour")), [swatch(), Self.filler()])
+                }
                 continue
             }
             if case .unknown = param.range { continue }
@@ -260,12 +198,15 @@ final class EffectControlsView: NSView {
                 control.slider.widthAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
                 var head: NSView = Self.label(name)
                 if let fades = control.fades { head = fades }
-                add(head, [control.slider, control.field])
+                add(head, [control.field, control.slider])
                 if inFade { addFlag(param.key) }
             case .choice:
                 control.popup.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+                let width = control.popup.widthAnchor.constraint(equalToConstant: Self.choiceWidth)
+                width.priority = NSLayoutConstraint.Priority(500)
+                width.isActive = true
                 if inFade { control.popup.toolTip = loc("fade.videoFx.choice") }
-                add(Self.label(name), [control.popup])
+                add(Self.label(name), [control.popup, Self.filler()])
             case .toggle: add(control.tick, [])
             case .unknown: break
             }
@@ -273,7 +214,7 @@ final class EffectControlsView: NSView {
         applyLock()
     }
 
-    private func swatch() -> [NSView] {
+    private func swatch() -> NSView {
         let made = NSColorWell()
         made.setAX("effect-colour", label: loc("effect.param.tint.colour"))
         made.target = self
@@ -281,9 +222,14 @@ final class EffectControlsView: NSView {
         made.widthAnchor.constraint(equalToConstant: 44).isActive = true
         made.heightAnchor.constraint(equalToConstant: 20).isActive = true
         well = made
+        return made
+    }
+
+    /// Takes the room a row leaves.
+    private static func filler() -> NSView {
         let rest = NSView()
         rest.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        return [made, rest]
+        return rest
     }
 
     private func addFlag(_ key: String) {
@@ -306,6 +252,319 @@ final class EffectControlsView: NSView {
         label.toolTip = text
         return label
     }
+}
+
+/// An outlined area whose column of rows scrolls when it is higher than the area.
+@MainActor
+final class EffectBoard: NSView {
+    let scroll = NSScrollView()
+    let column = NSStackView()
+    /// The middle of the area says this while there is nothing in it.
+    let note = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 6
+        let rows = GeometryFieldsView()
+        scroll.setAX("effect-controls-scroll")
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = rows
+        note.textColor = .secondaryLabelColor
+        note.lineBreakMode = .byTruncatingTail
+        note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        note.isHidden = true
+        for v in [rows, column, scroll, note] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false }
+        rows.addSubview(column)
+        addSubview(scroll)
+        addSubview(note)
+        let clip = scroll.contentView
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            rows.topAnchor.constraint(equalTo: clip.topAnchor),
+            rows.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            rows.widthAnchor.constraint(equalTo: clip.widthAnchor),
+            column.topAnchor.constraint(equalTo: rows.topAnchor, constant: 7),
+            column.bottomAnchor.constraint(equalTo: rows.bottomAnchor, constant: -7),
+            column.leadingAnchor.constraint(equalTo: rows.leadingAnchor, constant: 9),
+            column.trailingAnchor.constraint(equalTo: rows.trailingAnchor, constant: -9),
+            note.centerXAnchor.constraint(equalTo: centerXAnchor),
+            note.centerYAnchor.constraint(equalTo: centerYAnchor),
+            note.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
+            note.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ dirtyRect: NSRect) { EffectListView.drawOutline(of: self) }
+
+    /// Puts `view` under what the column holds, across it.
+    func add(_ view: NSView) {
+        column.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+    }
+
+    /// Says `words` in the middle in place of the rows; nil: shows the rows.
+    func say(_ words: String?) {
+        note.stringValue = words ?? ""
+        note.isHidden = words == nil
+        scroll.isHidden = words != nil
+    }
+
+    func scrollToTop() {
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+}
+
+/// The controls of the effect chosen in the list beside them: its name with a button that puts every setting back,
+/// over its settings.
+@MainActor
+final class EffectControlsView: NSView {
+    let title = NSTextField(labelWithString: "")
+    let reset = NSButton(title: loc("effect.reset"), target: nil, action: nil)
+    /// Says why there are no controls.
+    let note = NSTextField(wrappingLabelWithString: "")
+    let board = EffectBoard()
+    let settings = EffectSettingsView(inFade: false)
+    var scroll: NSScrollView { board.scroll }
+    var controls: [String: EffectParamControl] { settings.controls }
+    var well: NSColorWell? { settings.well }
+    var onReset: (() -> Void)?
+
+    var isLocked = false {
+        didSet {
+            settings.isLocked = isLocked
+            reset.isEnabled = !isLocked
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        title.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        reset.setAX("effect-reset")
+        reset.toolTip = loc("effect.reset.tip")
+        reset.controlSize = .small
+        reset.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        reset.target = self
+        reset.action = #selector(resetClicked)
+        reset.setContentCompressionResistancePriority(.required, for: .horizontal)
+        reset.setContentHuggingPriority(.required, for: .horizontal)
+        note.textColor = .secondaryLabelColor
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.isSelectable = false
+        note.setAX("effect-controls-note")
+        board.add(settings)
+
+        let header = NSStackView(views: [title, reset])
+        header.spacing = 8
+        header.distribution = .fill
+        for v in [header, board, note] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor),
+            board.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            board.leadingAnchor.constraint(equalTo: leadingAnchor),
+            board.trailingAnchor.constraint(equalTo: trailingAnchor),
+            board.bottomAnchor.constraint(equalTo: bottomAnchor),
+            note.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            note.leadingAnchor.constraint(equalTo: leadingAnchor),
+            note.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private var key: String?
+
+    /// Shows the settings of `shown`, or only `words` for no effect or one this openLab has no controls for.
+    func show(_ shown: EffectSettingsView.Shown?, words: String) {
+        if key != shown?.key { board.scrollToTop() }
+        key = shown?.key
+        note.stringValue = words
+        note.isHidden = shown != nil
+        for v in [title, reset, board] as [NSView] { v.isHidden = shown == nil }
+        settings.show(shown)
+        guard let shown else { return }
+        title.stringValue = shown.effect.title
+        title.toolTip = shown.effect.title
+        setAccessibilityLabel(shown.effect.title)
+    }
+
+    func letGo() { settings.letGo() }
+    func commitTyping() { settings.commitTyping() }
+
+    @objc private func resetClicked() {
+        commitTyping()
+        if !isLocked { onReset?() }
+    }
+}
+
+/// One effect of a Fade: its name, what is wrong with it, for one its target lacks a button that takes it off the
+/// Fade, and its settings.
+@MainActor
+final class FadeEffectSection: NSView {
+    struct Shown {
+        var id: String
+        var title: String
+        var trouble: String?
+        var canRemove: Bool
+        /// Nil: this openLab has no settings for it.
+        var settings: EffectSettingsView.Shown?
+    }
+
+    let title = NSTextField(labelWithString: "")
+    let trouble = NSTextField(labelWithString: "")
+    let remove = NSButton(title: "", target: nil, action: nil)
+    let settings = EffectSettingsView(inFade: true)
+    private var noSettings: NSLayoutConstraint?
+    var onRemove: (() -> Void)?
+    var isLocked = false {
+        didSet {
+            settings.isLocked = isLocked
+            remove.isEnabled = !isLocked
+        }
+    }
+
+    /// `place`: its place on the tab, from 1.
+    init(place: Int) {
+        super.init(frame: .zero)
+        setAX("effect-section-\(place)")
+        title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+        trouble.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        trouble.textColor = MarkColour.caution
+        for label in [title, trouble] { label.lineBreakMode = .byTruncatingTail }
+        // The name is cut before what is wrong is, and the button never.
+        title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        trouble.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+        remove.setAX("effect-section-remove-\(place)")
+        remove.target = self
+        remove.action = #selector(removeClicked)
+        remove.isBordered = false
+        remove.imagePosition = .imageOnly
+        remove.image = Icon.fieldClear.image(loc("effect.remove"))
+        remove.contentTintColor = .secondaryLabelColor
+        remove.toolTip = loc("effect.remove")
+        remove.setContentCompressionResistancePriority(.required, for: .horizontal)
+        remove.setContentHuggingPriority(.required, for: .horizontal)
+        let filler = NSView()
+        filler.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let header = NSStackView(views: [title, trouble, filler, remove])
+        header.spacing = 8
+        header.distribution = .fill
+        for v in [header, settings] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor),
+            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            settings.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            settings.leadingAnchor.constraint(equalTo: leadingAnchor),
+            settings.trailingAnchor.constraint(equalTo: trailingAnchor),
+            settings.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        noSettings = settings.heightAnchor.constraint(equalToConstant: 0)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func show(_ shown: Shown) {
+        title.stringValue = shown.title
+        title.toolTip = shown.title
+        trouble.stringValue = shown.trouble ?? ""
+        trouble.isHidden = shown.trouble == nil
+        remove.isHidden = !shown.canRemove
+        remove.setAccessibilityLabel(String(format: loc("effect.row.remove"), shown.title))
+        setAccessibilityLabel(shown.title)
+        settings.isHidden = shown.settings == nil
+        noSettings?.isActive = shown.settings == nil
+        settings.show(shown.settings)
+    }
+
+    @objc private func removeClicked() { if !isLocked { onRemove?() } }
+}
+
+/// Every effect a Fade can move, one under the other, so that all it changes is seen at once.
+@MainActor
+final class FadeEffectsView: NSView {
+    let board = EffectBoard()
+    private(set) var sections: [FadeEffectSection] = []
+    /// The effect each section is of, in order, and the cue they are the Fade's of.
+    private var shown: [String] = []
+    private var cue: String?
+    /// Gives a section just made what its controls do for the effect of that id.
+    var onMade: ((FadeEffectSection, String) -> Void)?
+    var isLocked = false { didSet { sections.forEach { $0.isLocked = isLocked } } }
+
+    init() {
+        super.init(frame: .zero)
+        board.column.spacing = 14
+        board.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(board)
+        NSLayoutConstraint.activate([
+            board.topAnchor.constraint(equalTo: topAnchor), board.bottomAnchor.constraint(equalTo: bottomAnchor),
+            board.leadingAnchor.constraint(equalTo: leadingAnchor),
+            board.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        setAX("fade-video-fx-effects", label: loc("inspector.tab.videoFx"))
+        setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Shows `new`, the effects of the Fade `cue`. A section keeps its controls while the same effects are shown,
+    /// so a drag or typing under way is not lost to a change elsewhere in the show.
+    func show(cue: String, _ new: [FadeEffectSection.Shown]) {
+        if self.cue != cue { board.scrollToTop() }
+        self.cue = cue
+        if shown != new.map(\.id) {
+            let old = sections
+            (shown, sections) = (new.map(\.id), [])
+            for section in old {
+                section.settings.show(nil)
+                section.removeFromSuperview()
+            }
+            sections = new.enumerated().map { n, effect in
+                let section = FadeEffectSection(place: n + 1)
+                section.isLocked = isLocked
+                onMade?(section, effect.id)
+                board.add(section)
+                return section
+            }
+        }
+        for (section, effect) in zip(sections, new) { section.show(effect) }
+        board.say(new.isEmpty ? loc("inspector.videoFx.none") : nil)
+    }
+
+    func letGo() { sections.forEach { $0.settings.letGo() } }
+    func commitTyping() { sections.forEach { $0.settings.commitTyping() } }
 }
 
 extension CueEffect {
