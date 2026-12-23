@@ -15,6 +15,7 @@ mod feedback;
 mod go;
 mod group;
 mod level;
+mod list_start;
 mod live_levels;
 mod operations;
 mod others;
@@ -43,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
+pub use list_start::MAX_CART_LOADS;
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use time::*;
@@ -97,6 +99,8 @@ pub struct CueEngine {
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
+    /// Those of cue lists started by a trigger, over the other lists (`list_start.rs`).
+    list_ducks: BTreeMap<CueListId, others::Duck>,
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
     /// set or a duck is in force, and costs nothing otherwise.
     duck_live: bool,
@@ -215,6 +219,7 @@ impl CueEngine {
             playlist_marks: BTreeMap::new(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
+            list_ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
             duck_owed: Vec::new(),
@@ -689,6 +694,8 @@ impl CueEngine {
                     self.trigger_released(cue, cx);
                 }
             }
+            Input::StartList { list } => self.start_list(list, cx),
+            Input::ListTriggerReleased { list } => self.list_trigger_released(list, cx),
             Input::Stop { cue, fade_out } => {
                 if self.known(cue, cx) {
                     self.stop_tree(cue, fade_out, cx);

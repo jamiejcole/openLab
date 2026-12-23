@@ -48,12 +48,24 @@ impl DocCx<'_> {
         let scope = orphan_scope(&action);
         let panic = matches!(action, TransportAction::Panic);
         self.observe_transport(&action);
+        let cart = match &action {
+            TransportAction::StartList { list } => Some(*list),
+            _ => None,
+        };
+        self.doc.list_triggered = matches!(
+            action,
+            TransportAction::StartList { .. } | TransportAction::ListTriggerReleased { .. }
+        );
         if let Some(input) = transport_input(action) {
             let input = match input {
                 Input::PanicCue { cue } if later_panic => Input::PanicCueInBatch { cue },
                 input => input,
             };
             self.feed(input, now);
+        }
+        self.doc.list_triggered = false;
+        if let Some(cart) = cart {
+            self.observe_cart_load(cart);
         }
         // While no device plays a panic fade could only play once one is back, so it stops
         // everything at once: a second Panic within the fade is a hard stop (unless this one
@@ -141,12 +153,17 @@ impl Control {
     }
 
     /// App-scope hotkey (QLab 5 fires a hotkey in every open workspace, in
-    /// front or not): every cue of every doc with this hotkey starts, as the app's `start`
+    /// front or not): every cue, cue list and cart of every doc with this hotkey starts, as the app's `start`
     /// for each would. A doc whose transport keys use it starts nothing (the workspace action
     /// wins); that action is the front window's, not the engine's.
     pub fn hotkey(&mut self, hotkey: &openlab_core::Hotkey) {
         self.each_doc(|cx| {
             let now = cx.now();
+            // Lists first: what a second trigger does to a list is judged before a cue of it on
+            // the same key starts.
+            for list in cx.doc.model.ws().lists_with_hotkey(hotkey) {
+                cx.transport(TransportAction::StartList { list }, now);
+            }
             for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
                 cx.transport(TransportAction::Start { cue }, now);
             }
@@ -154,11 +171,14 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// App-scope hotkey release: the release (`trigger_released`) of every cue of every doc
+    /// App-scope hotkey release: the release (`trigger_released`) of every cue and list of every doc
     /// with this hotkey (a cue whose second trigger is not on release ignores it).
     pub fn hotkey_released(&mut self, hotkey: &openlab_core::Hotkey) {
         self.each_doc(|cx| {
             let now = cx.now();
+            for list in cx.doc.model.ws().lists_with_hotkey(hotkey) {
+                cx.transport(TransportAction::ListTriggerReleased { list }, now);
+            }
             for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
                 cx.transport(TransportAction::TriggerReleased { cue }, now);
             }
@@ -205,6 +225,8 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Reset { cue } => Input::Reset { cue },
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
         TransportAction::TriggerReleased { cue } => Input::TriggerReleased { cue },
+        TransportAction::StartList { list } => Input::StartList { list },
+        TransportAction::ListTriggerReleased { list } => Input::ListTriggerReleased { list },
         TransportAction::Preview { cue } => Input::Preview { cue },
         TransportAction::StopPreview { cue } => Input::StopPreview { cue },
     })

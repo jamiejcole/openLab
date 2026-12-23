@@ -611,6 +611,7 @@ fn midi_go_and_msc_go_with_a_cart_first_fire_the_main_list() {
                 cues: vec![tile],
                 timecode: Default::default(),
                 cart: Some(openlab_core::CartGrid::default()),
+                settings: Default::default(),
             },
         );
         ws.cue_lists.push(CueList {
@@ -620,6 +621,7 @@ fn midi_go_and_msc_go_with_a_cart_first_fire_the_main_list() {
             cues: vec![wait(20)],
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         });
         ws.settings.midi_controls.msc = true;
         ws.settings.midi_controls.musical = true;
@@ -760,6 +762,7 @@ fn msc_with_a_cue_list_finds_the_cue_there_and_an_unknown_number_warns() {
             cues: vec![b],
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         });
     });
     // Cue "5" is in the first list only: not found in list "2".
@@ -1109,6 +1112,53 @@ fn a_system_midi_source_plugged_in_after_start_is_listed_and_one_that_returns_fi
     source.end();
 }
 
+/// A list's MIDI trigger starts it, its release stops it when the second trigger is on release,
+/// and a MIDI GO after it still acts on the main list; so does one after another list is put
+/// first, before any playhead has moved.
+#[test]
+fn a_lists_note_starts_it_and_midi_go_stays_on_the_main_list() {
+    let midi = devices();
+    let second = CueListId(Uuid::from_u128(901));
+    let mut s = midi_show(vec![wait(1), wait(2)], &midi, |ws| {
+        let mut list = CueList {
+            id: second,
+            name: "Second".into(),
+            number: None,
+            cues: vec![wait(20), wait(21)],
+            timecode: Default::default(),
+            cart: None,
+            settings: Default::default(),
+        };
+        let mut keyed = wait(99);
+        keyed.triggers.midi.enabled = true;
+        keyed.triggers.midi.command = MidiCommand::NoteOn;
+        keyed.triggers.midi.byte1 = ByteMatch::Is(72);
+        list.settings.triggers = keyed.triggers;
+        list.settings.second_trigger = openlab_core::SecondTrigger::HardStop;
+        list.settings.second_trigger_on_release = true;
+        ws.cue_lists.push(list);
+        ws.settings.midi_controls.musical = true;
+        ws.settings.midi_controls.controls =
+            vec![control(OscControlAction::Go, MidiCommand::NoteOn, 60)];
+    });
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::MoveCueList {
+            id: second,
+            index: 0,
+        }),
+        coalesce: None,
+    });
+    play(&mut s, &midi, &[0x90, 72, 100]);
+    assert_eq!(state(&s, 20), CueState::Running);
+    play(&mut s, &midi, &[0x80, 72, 0]);
+    assert_eq!(state(&s, 20), CueState::Idle);
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(state(&s, 1), CueState::Running);
+    assert_eq!(state(&s, 21), CueState::Idle);
+}
+
 /// A show opened with several lists, and a list added to it, leave a MIDI GO on the main list:
 /// the first word of where a list's playhead stands is not a move of it.
 #[test]
@@ -1122,6 +1172,7 @@ fn midi_go_fires_the_main_list_after_opening_a_show_with_two_and_adding_a_third(
             cues: vec![wait(20)],
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         });
         ws.settings.midi_controls.musical = true;
         ws.settings.midi_controls.controls =

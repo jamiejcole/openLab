@@ -3142,6 +3142,7 @@ fn removing_a_cue_list_with_cues_takes_them_along_and_undo_restores_both() {
         cues: vec![cue(3, CueKind::Memo)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let after = round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
     assert_eq!(after.cue_lists.len(), 1);
@@ -3224,6 +3225,129 @@ fn bad_cue_list_edits_are_refused() {
         name: "Main".into(),
     };
     assert!(!history.execute(&mut work, same).unwrap());
+}
+
+fn list_set(property: CueProperty) -> Command {
+    Command::SetCueListProperty {
+        id: list_id(1),
+        property,
+    }
+}
+
+/// Triggers with F6 as the hotkey and a time of day.
+fn list_triggers() -> Triggers {
+    let mut triggers = ListSettings::default().triggers;
+    triggers.hotkey = Some(plain("f6"));
+    triggers.hotkey_enabled = true;
+    triggers.wall_clock.enabled = true;
+    triggers.wall_clock.hours = 19;
+    triggers
+}
+
+#[test]
+fn a_lists_own_settings_are_set_undone_and_come_back_with_a_removed_list() {
+    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
+    ws.cue_lists.push(CueList {
+        id: list_id(2),
+        name: "B".into(),
+        number: None,
+        cues: vec![],
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    });
+    for property in [
+        CueProperty::Notes {
+            value: "Fly cues".into(),
+            runs: Vec::new(),
+        },
+        CueProperty::Color {
+            value: CueColor::Green,
+        },
+        CueProperty::Flagged { value: true },
+        CueProperty::Armed { value: false },
+        CueProperty::AutoLoad { value: true },
+        CueProperty::Triggers {
+            value: list_triggers(),
+        },
+        CueProperty::SecondTrigger {
+            value: SecondTrigger::Stop,
+        },
+        CueProperty::SecondTriggerOnRelease { value: true },
+        CueProperty::FadeAndStopOthers {
+            value: FadeAndStopOthers {
+                enabled: true,
+                ..Default::default()
+            },
+        },
+        CueProperty::DuckOthers {
+            value: DuckOthers {
+                enabled: true,
+                ..Default::default()
+            },
+        },
+    ] {
+        let after = round_trip(&ws, list_set(property));
+        assert_ne!(after.cue_lists[0].settings, ws.cue_lists[0].settings);
+        ws = after;
+    }
+    assert!(ws.cue_lists[1].settings.is_default());
+    assert_eq!(load_show(&save_show(&ws).unwrap()).unwrap().workspace, ws);
+    // The inverse of the removal carries every one of them (`round_trip` undoes it).
+    round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
+    let again = list_set(CueProperty::Armed { value: false });
+    assert!(!History::new().execute(&mut ws, again).unwrap());
+}
+
+#[test]
+fn a_list_refuses_what_a_cue_refuses_and_what_a_list_has_not() {
+    let ws = workspace(vec![]);
+    let mut late = list_triggers();
+    late.wall_clock.hours = 24;
+    refused(&ws, list_set(CueProperty::Triggers { value: late }));
+    let long = "x".repeat(MAX_CUE_NOTES_BYTES + 1);
+    refused(
+        &ws,
+        list_set(CueProperty::Notes {
+            value: long,
+            runs: Vec::new(),
+        }),
+    );
+    for property in [
+        CueProperty::PreWait { value: 1.0 },
+        CueProperty::Name { value: "x".into() },
+        CueProperty::Kind {
+            value: CueKind::Memo,
+        },
+    ] {
+        assert!(matches!(
+            refused(&ws, list_set(property)),
+            CommandError::InvalidValue(_)
+        ));
+    }
+    let gone = Command::SetCueListProperty {
+        id: list_id(9),
+        property: CueProperty::Armed { value: false },
+    };
+    assert!(matches!(
+        refused(&ws, gone),
+        CommandError::CueListNotFound(_)
+    ));
+}
+
+#[test]
+fn a_lists_hotkey_is_refused_as_a_workspace_key_naming_the_list() {
+    let mut ws = workspace(vec![]);
+    ws.cue_lists[0].settings.triggers = list_triggers();
+    let (_, reason, message) = refusal(&ws, set_key(TransportKey::Go, Some(plain("f6"))));
+    assert_eq!(
+        reason,
+        HotkeyClash::CueList {
+            list: list_id(1),
+            name: "Main".into()
+        }
+    );
+    assert!(message.contains("Main"), "{message}");
 }
 
 // ---- Transactions mixing everything ----
@@ -3682,6 +3806,7 @@ fn model_changed_for_model_edits_names_just_what_changed() {
                 index: 0,
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
             vec![]
         )
@@ -3914,6 +4039,7 @@ fn a_merged_step_touching_several_lists_keeps_a_client_in_order() {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let (mut mirror, mut history) = (ws.clone(), History::new());
     let steps = [

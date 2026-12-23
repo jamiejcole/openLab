@@ -1058,3 +1058,30 @@ fn an_audio_cue_started_by_timecode_lines_up_with_the_code() {
         "{apart} samples apart, the code {want}"
     );
 }
+
+/// A list's own timecode trigger is a GO on it when its code reaches the frame, once.
+#[test]
+fn a_lists_own_timecode_trigger_is_a_go_on_it() {
+    let long = |n| cue(n, CueKind::Wait { duration: 60.0 });
+    let code = ltc(TimecodeRate::Fps25, "0:59:58:00", 4.0);
+    let mut r = ltc_rig(
+        vec![long(1), long(2)],
+        ltc_sync(TimecodeFormat::Fps25),
+        code,
+    );
+    let mut triggers = r.s.control().workspace().cue_lists[0]
+        .settings
+        .triggers
+        .clone();
+    triggers.timecode = trigger("1:00:00:00");
+    let set = Command::SetCueListProperty {
+        id: list_id(),
+        property: CueProperty::Triggers { value: triggers },
+    };
+    assert!(!refused(&command(&mut r, set)));
+    run_secs(&mut r, 1.5);
+    assert_eq!(r.state(1), CueState::Idle);
+    run_secs(&mut r, 2.0);
+    assert_eq!(r.state(1), CueState::Running);
+    assert_eq!(r.state(2), CueState::Idle);
+}

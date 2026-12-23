@@ -18,13 +18,16 @@ impl CueEngine {
         if !cx.ws.cue_lists.iter().any(|l| l.id == list) {
             return ignored(GoIgnoredReason::UnknownList, cx);
         }
-        if self.double_go(cx) {
+        if self.double_go(list, cx) {
             return ignored(GoIgnoredReason::DoubleGo, cx);
         }
         if let Err(reason) = self.go_on(list, cx.now, cx) {
             return ignored(reason, cx);
         }
         self.last_go = Some(cx.now);
+        if let Some(playhead) = self.playheads.get_mut(&list) {
+            playhead.last_go = Some(cx.now);
+        }
         self.begin_go_protection(cx);
     }
 
@@ -50,12 +53,14 @@ impl CueEngine {
         }
     }
 
-    /// Whether a GO now is within `min_go_interval` of the last one. A clock that went backwards
+    /// Whether a GO on `list` now is within `min_go_interval` of the last one, on any list, or of
+    /// the list's last start by its own trigger. A clock that went backwards
     /// (device restart) never blocks GO.
-    fn double_go(&self, cx: &Ctx) -> bool {
+    fn double_go(&self, list: CueListId, cx: &Ctx) -> bool {
         let interval = cx.secs(cx.ws.settings.min_go_interval, &self.config);
         self.last_go
             .is_some_and(|last| cx.now >= last && cx.now - last < interval)
+            || self.list_double_go(list, cx)
     }
 
     /// GO from `cue`: only if the playhead can rest there.
@@ -73,7 +78,7 @@ impl CueEngine {
             return cx.warn(EngineWarning::NotInList { list, cue });
         }
         // A GO that double-GO protection would refuse leaves the playhead where it was.
-        if self.double_go(cx) {
+        if self.double_go(list, cx) {
             return cx.out.push(Action::GoIgnored {
                 list,
                 reason: GoIgnoredReason::DoubleGo,

@@ -778,6 +778,11 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
             id: some_list(),
             index: p.b as usize % (ws.cue_lists.len() + 1),
         },
+        // One of a list's own settings, or a cue's that a list has not (refused).
+        23 if p.a.is_multiple_of(2) => Command::SetCueListProperty {
+            id: some_list(),
+            property: property(ws, (p.c % 32) as u8, p),
+        },
         23 => Command::RenameCueList {
             id: some_list(),
             name: name_pool(p.d),
@@ -1359,6 +1364,7 @@ fn base() -> Workspace {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     // A cart, so cues enter, leave and move between tiles, and its grid changes.
     ws.cue_lists.push(CueList {
@@ -1376,6 +1382,7 @@ fn base() -> Workspace {
             rows: 3,
             columns: 3,
         }),
+        settings: Default::default(),
     });
     ws.settings.auto_number_increment = 1.0;
     // Two stages, so stage edits find one to change.

@@ -788,8 +788,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 } else {
                     m.cueLists[li].cues.insert(cue, at: min(max(index, 0), m.cueLists[li].cues.count))
                 }
-            case .cueList(let id, let name, let number, let index, let timecode, let cart):
-                var list = CueList(id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart)
+            case .cueList(let id, let name, let number, let index, let timecode, let cart, let settings):
+                var list = CueList(
+                    id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart, settings: settings)
                 if let old = m.cueLists.firstIndex(where: { $0.id == id }) {
                     list.cues = m.cueLists.remove(at: old).cues
                 }

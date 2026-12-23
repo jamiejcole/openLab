@@ -695,6 +695,9 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// The lists whose playhead has been reported: another report is a move.
     playhead_lists: std::collections::BTreeSet<openlab_core::CueListId>,
+    /// A cue list is being started by its trigger: the playhead moves it makes do not make it the
+    /// active list, so a console's GO stays on the list the operator is on.
+    list_triggered: bool,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
     /// The cue lists following incoming timecode (TRG-04): runtime only.
@@ -1442,6 +1445,7 @@ impl Doc {
             midi_capture_serial: 0,
             active_list: main_list,
             playhead_lists: std::collections::BTreeSet::new(),
+            list_triggered: false,
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
         }
@@ -1988,6 +1992,7 @@ mod tests {
                 }],
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }

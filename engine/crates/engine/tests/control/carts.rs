@@ -13,7 +13,8 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, ServerMessage, TransportAction, Upsert, WireWarning,
+    ClientMessage, ErrorCode, Outcome, RuntimeChange, ServerMessage, TransportAction, Upsert,
+    WireWarning,
 };
 use openlab_core::{
     CartGrid, CartPosition, Command, ContinueMode, Cue, CueId, CueKind, CueList, CueListId,
@@ -46,6 +47,7 @@ fn with_cart(list_cues: Vec<Cue>, cart_cues: Vec<Cue>) -> Workspace {
         cues: cart_cues,
         timecode: Default::default(),
         cart: Some(CartGrid::default()),
+        settings: Default::default(),
     });
     ws
 }
@@ -674,4 +676,126 @@ fn a_carts_cues_are_kept_primed_so_a_tile_plays_from_the_prime() {
         hits + 1,
         "the tile played from its prime"
     );
+}
+
+fn second() -> CueListId {
+    CueListId(Uuid::from_u128(951))
+}
+
+/// A main list of Wait cues 1 and 2 and a second list of 11 and 12, its own hotkey F5.
+fn with_keyed_list() -> Workspace {
+    let long = |n| cue(n, CueKind::Wait { duration: 60.0 });
+    let mut ws = workspace(vec![long(1), long(2)]);
+    let mut list = CueList {
+        id: second(),
+        name: "Effects".into(),
+        number: None,
+        cues: vec![long(11), long(12)],
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    };
+    list.settings.triggers.hotkey = Some(key("f5"));
+    list.settings.triggers.hotkey_enabled = true;
+    ws.cue_lists.push(list);
+    ws
+}
+
+/// A list's hotkey is a GO on it, in Edit Mode and in Show Mode; clients are told the playhead
+/// moved by a trigger; the MIDI and OSC GO stay on the list they acted on.
+#[test]
+fn a_lists_hotkey_is_a_go_on_it_and_the_active_list_stays() {
+    let mut s = show(with_keyed_list());
+    s.take_outbound();
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 1), CueState::Idle);
+    let moved = s.take_outbound().iter().any(|m| match m {
+        ServerMessage::Runtime { changes, .. } => changes.iter().any(|c| {
+            matches!(c, RuntimeChange::Playhead { list, cue, by_trigger: true }
+                if *list == second() && *cue == Some(id(12)))
+        }),
+        _ => false,
+    });
+    assert!(moved, "the move is told as a trigger's");
+    let rid = s.request_id();
+    s.send(ClientMessage::Request {
+        id: rid,
+        request: openlab_core::protocol::Request::SetShowMode { on: true },
+    });
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 12), CueState::Running);
+}
+
+/// One key on a list and on a cue of it: the list is judged first, so a second trigger that stops
+/// the list does not stop the cue the same press starts.
+#[test]
+fn one_key_on_a_list_and_on_its_cue_starts_each_once() {
+    let mut ws = with_keyed_list();
+    ws.cue_lists[1].settings.second_trigger = SecondTrigger::Stop;
+    let cue = &mut ws.cue_lists[1].cues[0];
+    cue.triggers.hotkey = Some(key("f5"));
+    cue.triggers.hotkey_enabled = true;
+    let mut s = show(ws);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 12), CueState::Idle);
+    s.run(BLOCK);
+    s.hotkey(&key("f5"));
+    assert_eq!(
+        state(&s, 11),
+        CueState::Running,
+        "stopped, then started by its own key"
+    );
+}
+
+/// A deleted list's key starts nothing; undone, it starts the list again.
+#[test]
+fn a_deleted_lists_hotkey_starts_nothing_until_an_undo_brings_it_back() {
+    let mut s = show(with_keyed_list());
+    ok(&mut s, Command::RemoveCueList { id: second() });
+    s.hotkey(&key("f5"));
+    assert!(s.control().is_idle());
+    undo(&mut s);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+}
+
+/// A cart's hotkey loads its cues (QLab 5 manual p. 137); a disarmed cart's does nothing and the
+/// show log says why.
+#[test]
+fn a_carts_hotkey_loads_its_cues_and_a_disarmed_ones_is_logged() {
+    let long = |n| cue(n, CueKind::Wait { duration: 60.0 });
+    let mut ws = with_cart(vec![long(1)], vec![on(long(11), 1, 1), on(long(12), 1, 2)]);
+    let mut set = ws.cue_lists[1].settings.triggers.clone();
+    set.hotkey = Some(key("f5"));
+    set.hotkey_enabled = true;
+    ws.cue_lists[1].settings.armed = false;
+    let mut s = show(ws);
+    let property = CueProperty::Triggers { value: set };
+    ok(
+        &mut s,
+        Command::SetCueListProperty {
+            id: cart(),
+            property,
+        },
+    );
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Idle);
+    let log = s.control().show_log().tail(5);
+    assert!(
+        log.iter().any(|e| e.message.contains("is disarmed")),
+        "{log:?}"
+    );
+    let property = CueProperty::Armed { value: true };
+    ok(
+        &mut s,
+        Command::SetCueListProperty {
+            id: cart(),
+            property,
+        },
+    );
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Loaded);
+    assert_eq!(state(&s, 12), CueState::Loaded);
 }

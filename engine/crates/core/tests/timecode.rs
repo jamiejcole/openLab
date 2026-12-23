@@ -1596,3 +1596,38 @@ fn ltc_from_rest_do_not_start_starts_the_cue_on_its_first_word() {
         }]
     );
 }
+
+/// A list's own timecode trigger starts it as the code runs over its frame, once a pass and again
+/// after a locate back; code that begins past it does not, whatever the on-start choice.
+#[test]
+fn a_lists_own_frame_starts_the_list_as_the_code_runs_over_it() {
+    let mut list = three();
+    list.cues.clear();
+    list.settings.triggers.timecode = tc_trigger(1, 0, 10, 0);
+    let start = FollowAction::StartList { list: list.id };
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let origin = f30("1:00:09:00");
+    let got = run(&mut fol, &list, &cues, origin, origin, f30("1:00:12:00"));
+    assert_eq!(got, vec![(f30("1:00:10:00"), start)]);
+    // Back to a second before it, on the audio clock's next samples.
+    let mut again = Vec::new();
+    for k in 0..60 {
+        let at = ((f64::from(f30("1:00:12:00") - origin) + f64::from(k)) * SPF) as SampleTime;
+        let r = TimecodeReading {
+            frame: origin + k,
+            at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: false,
+            ahead: 0,
+        };
+        again.extend(fol.step(&list, &[r], at, at, SR, &cues));
+    }
+    assert_eq!(again, vec![start]);
+    list.timecode.on_start = TimecodeStart::AllEarlier;
+    let mut late = TimecodeFollower::new(false);
+    let origin = f30("1:00:11:00");
+    let got = run(&mut late, &list, &cues, origin, origin, f30("1:00:12:00"));
+    assert_eq!(got, vec![]);
+}

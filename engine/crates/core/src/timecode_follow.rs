@@ -39,7 +39,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    CueId, CueList, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop, TimecodeSync,
+    CueId, CueList, CueListId, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop,
+    TimecodeSync,
 };
 
 /// Consecutive LTC frames that lock the clock.
@@ -99,6 +100,10 @@ pub enum FollowAction {
         cue: CueId,
         offset: f64,
     },
+    /// Start the list itself: its own trigger's frame has come.
+    StartList {
+        list: CueListId,
+    },
     Pause {
         cue: CueId,
     },
@@ -156,6 +161,11 @@ struct Pass {
     freewheel: Option<SampleTime>,
     /// Frames a day.
     day: f64,
+    /// The list's own trigger, while it is on: its frame and the list. It fires as the code runs
+    /// over the frame, and only then: the on-start choice says from where a cue whose time has
+    /// gone would be playing, which a GO has no such thing as.
+    list: Option<(f64, CueListId)>,
+    list_fired: bool,
 }
 
 impl Pass {
@@ -173,6 +183,7 @@ impl Pass {
         reach(self, u, fps, members, cues, out);
         if u >= self.day {
             self.fired.clear();
+            self.list_fired = false;
             self.reached = 0.0;
             let p = (u - self.day).min(self.day - 1.0);
             reach(self, p, fps, members, cues, out);
@@ -304,6 +315,7 @@ impl TimecodeFollower {
                 // Back: the cues from the new time on may start again; none is stopped.
                 pass.fired
                     .retain(|cue| (pass.triggers.iter()).any(|&(f, c)| c == *cue && f < landing));
+                pass.list_fired &= pass.list.is_some_and(|(f, _)| f < landing);
             } else {
                 on_start(pass, sync, landing, p, fps, &mut members, cues, &mut out);
             }
@@ -469,6 +481,9 @@ impl TimecodeFollower {
             triggers: (frames.iter())
                 .map(|&(f, cue)| (f64::from(f), cue))
                 .collect(),
+            list: Some(&list.settings.triggers.timecode)
+                .filter(|t| t.enabled)
+                .map(|t| (f64::from(t.frame(format)), list.id)),
             ..Pass::default()
         };
         let mut stopped = BTreeSet::new();
@@ -629,6 +644,14 @@ fn reach(
     cues: &impl FollowCues,
     out: &mut Vec<FollowAction>,
 ) {
+    if let Some((f, list)) = pass.list
+        && !pass.list_fired
+        && f <= p
+        && f > pass.reached - 1e-9
+    {
+        pass.list_fired = true;
+        out.push(FollowAction::StartList { list });
+    }
     let due: Vec<(f64, CueId)> = (pass.triggers.iter().copied())
         .take_while(|&(f, _)| f <= p)
         .filter(|&(f, cue)| f > pass.reached - 1e-9 && !pass.fired.contains(&cue))

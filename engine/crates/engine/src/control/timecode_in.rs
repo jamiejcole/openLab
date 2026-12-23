@@ -508,6 +508,17 @@ impl DocCx<'_> {
                 }
                 self.transport(TransportAction::Start { cue }, now);
             }
+            FollowAction::StartList { list } => {
+                let message = format!("timecode {at}: {}", self.list_label(list));
+                self.record(
+                    LogKind::Trigger,
+                    LogLevel::Info,
+                    message,
+                    None,
+                    Some(SOURCE.to_owned()),
+                );
+                self.transport(TransportAction::StartList { list }, now);
+            }
             FollowAction::Pause { cue } => self.transport(TransportAction::Pause { cue }, now),
             FollowAction::Resume { cue } => self.transport(TransportAction::Resume { cue }, now),
             FollowAction::Stop { cue } => self.transport(

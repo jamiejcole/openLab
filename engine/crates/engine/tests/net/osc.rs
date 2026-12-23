@@ -1116,6 +1116,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                by_trigger: false,
             }],
         })
         .await
@@ -1135,6 +1136,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                by_trigger: false,
             }],
         })
         .await
@@ -1145,6 +1147,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: None,
+                by_trigger: false,
             }],
         })
         .await
@@ -1243,6 +1246,7 @@ async fn updates_go_to_the_ip_on_the_reply_port_whatever_port_the_subscriber_sen
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                by_trigger: false,
             }],
         })
         .await
@@ -1264,6 +1268,7 @@ async fn updates_over_tcp_arrive_on_that_connection_only() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                by_trigger: false,
             }],
         })
         .await
@@ -3625,6 +3630,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         cues: vec![c],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let f = fixture(ws).await;
     let go_list = |f: &Fix| -> Option<openlab_core::CueListId> {
@@ -3643,6 +3649,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             changes: vec![RuntimeChange::Playhead {
                 list: second,
                 cue: Some(id(20)),
+                by_trigger: false,
             }],
         })
         .await
@@ -3749,6 +3756,7 @@ async fn updates_follow_the_reply_port() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                by_trigger: false,
             }],
         })
         .await
@@ -5358,6 +5366,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
             rows: 4,
             columns: 6,
         }),
+        settings: Default::default(),
     });
     let text = openlab_core::save_show(&ws).unwrap();
     let ws = openlab_core::load_show(&text).unwrap().workspace;
@@ -5461,6 +5470,7 @@ async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_lis
             cues: vec![tile],
             timecode: Default::default(),
             cart: Some(openlab_core::CartGrid::default()),
+            settings: Default::default(),
         },
     );
     let real = RealLoop::start(ws).await;

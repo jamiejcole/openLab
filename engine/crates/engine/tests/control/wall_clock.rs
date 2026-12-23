@@ -565,3 +565,19 @@ fn an_unknown_local_time_with_no_trigger_on_is_quiet() {
     assert!(notices(&mut s, "wall_clock_unknown").is_empty());
     assert!(wall_clock_log(&s).is_empty());
 }
+
+/// A list's own time of day is a GO on it, with a trigger record naming the list.
+#[test]
+fn a_lists_own_time_is_a_go_on_it() {
+    let mut ws = workspace(vec![cue(1, CueKind::Wait { duration: 60.0 })]);
+    ws.cue_lists[0].settings.triggers.wall_clock = clocked(9, 0, 0);
+    let now = hms(MONDAY, 8, 59, 59);
+    let (mut s, clock) = zone_show(ws, now, LocalZone::fixed(ZONE), ZONE);
+    at(&mut s, &clock, now + 1, 0);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    let log = wall_clock_log(&s);
+    assert!(
+        log.iter().any(|e| e.message.contains("cue list")),
+        "{log:?}"
+    );
+}

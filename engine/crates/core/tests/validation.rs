@@ -70,6 +70,7 @@ fn duplicate_cue_id_across_lists_is_refused() {
         cues: vec![cue(1, CueKind::Memo)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     assert_eq!(
         refused(&ws),
@@ -125,6 +126,7 @@ fn duplicate_cue_number_clears_the_later_cue_in_tree_order() {
         cues: vec![numbered(5, "3", CueKind::Memo)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let loaded = load_show(&show_text(&ws)).unwrap();
     assert_eq!(
@@ -1640,6 +1642,7 @@ fn find_cue_searches_every_list_and_depth() {
         cues: vec![cue(4, CueKind::Memo)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     for n in 1..=4 {
         assert_eq!(ws.find_cue(cue_id(n)).unwrap().id, cue_id(n));
@@ -2802,4 +2805,40 @@ fn a_damaged_warp_in_a_file_is_dropped_with_a_warning_and_the_show_opens() {
     let again = load_show(&save_show(w).unwrap()).unwrap();
     assert!(again.warnings.is_empty(), "{:?}", again.warnings);
     assert_eq!(&again.workspace, w);
+}
+
+/// A list's own settings out of range are put right as a cue's are, said of the list, and its
+/// hotkey on a workspace key warns. A list without them is a new list's.
+#[test]
+fn a_lists_own_settings_are_repaired_on_load_and_absent_ones_are_a_new_lists() {
+    let mut ws = workspace(vec![]);
+    assert!(!show_text(&ws).contains("\"auto_load\""));
+    assert!(load_show(&show_text(&ws)).unwrap().warnings.is_empty());
+    let settings = &mut ws.cue_lists[0].settings;
+    settings.triggers.wall_clock.enabled = true;
+    settings.triggers.wall_clock.hours = 99;
+    settings.triggers.hotkey = Some(Hotkey {
+        key: "space".into(),
+        modifiers: Modifiers::default(),
+    });
+    settings.duck_others.duration = -4.0;
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    let kept = &loaded.workspace.cue_lists[0].settings;
+    assert!(!kept.triggers.wall_clock.enabled);
+    assert_eq!(kept.triggers.wall_clock.hours, 23);
+    assert_eq!(kept.duck_others.duration, 0.0);
+    let words: Vec<String> = loaded.warnings.iter().map(|w| w.to_string()).collect();
+    assert_eq!(words.len(), 3, "{words:?}");
+    for want in [
+        "a cue list's time-of-day trigger",
+        "a cue list's time to duck",
+        "a cue list's hotkey is also the workspace's GO key",
+    ] {
+        assert!(
+            words.iter().any(|w| w.starts_with(want)),
+            "{want}: {words:?}"
+        );
+    }
+    let reopened = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
+    assert_eq!(reopened.workspace, loaded.workspace);
 }

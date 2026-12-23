@@ -345,7 +345,7 @@ impl DocCx<'_> {
     }
 
     /// A voice message: a capture wait takes it; otherwise the workspace's MIDI controls and
-    /// every cue whose MIDI trigger it matches act on it.
+    /// every cue and list whose MIDI trigger it matches act on it.
     fn midi_voice(
         &mut self,
         message: &VoiceMessage,
@@ -367,7 +367,15 @@ impl DocCx<'_> {
         let actions = controls.actions_for(message);
         let mut starts = Vec::new();
         let mut releases = Vec::new();
+        let mut list_starts = Vec::new();
+        let mut list_releases = Vec::new();
         for list in &self.doc.model.ws().cue_lists {
+            let trigger = &list.settings.triggers.midi;
+            if trigger.fires(message, channel) {
+                list_starts.push(list.id);
+            } else if trigger.released_by(message, channel) {
+                list_releases.push(list.id);
+            }
             each_cue(&list.cues, &mut |cue| {
                 let trigger = &cue.triggers.midi;
                 if trigger.fires(message, channel) {
@@ -377,13 +385,25 @@ impl DocCx<'_> {
                 }
             });
         }
-        if actions.is_empty() && starts.is_empty() && releases.is_empty() {
+        if actions.is_empty()
+            && starts.is_empty()
+            && releases.is_empty()
+            && list_starts.is_empty()
+            && list_releases.is_empty()
+        {
             return;
         }
         self.eng.observe_trigger(source, message.to_string());
         let now = self.now();
         for action in actions {
             self.midi_control(action, now);
+        }
+        // Lists before cues, as for a hotkey.
+        for list in list_starts {
+            self.transport(TransportAction::StartList { list }, now);
+        }
+        for list in list_releases {
+            self.transport(TransportAction::ListTriggerReleased { list }, now);
         }
         for cue in starts {
             self.transport(TransportAction::Start { cue }, now);

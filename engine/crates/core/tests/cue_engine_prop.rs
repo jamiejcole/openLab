@@ -2777,7 +2777,12 @@ impl Run {
             0 => Input::Tick,
             1 => {
                 kind = Kind::Operator { trigger: true };
-                Input::Go { list }
+                // The list started by its own trigger is a GO on it.
+                if s.b % 4 == 3 {
+                    Input::StartList { list }
+                } else {
+                    Input::Go { list }
+                }
             }
             2 => {
                 kind = Kind::Operator { trigger: true };

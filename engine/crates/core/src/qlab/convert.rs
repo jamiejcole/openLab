@@ -798,6 +798,7 @@ impl Converter<'_, '_> {
                 cues,
                 timecode: Default::default(),
                 cart,
+                settings: Default::default(),
             });
         }
         if !lists.is_empty() {

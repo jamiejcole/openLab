@@ -17,6 +17,7 @@
 //! - Applying the inverse of a command restores the workspace exactly, ids and order included.
 
 mod cart;
+mod lists;
 mod numbers;
 mod properties;
 mod structure;
@@ -47,7 +48,9 @@ use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, St
 pub use numbers::next_auto_number;
 pub use properties::{PARTIAL_KIND_FIELDS, omitted_kind_field};
 
+pub(crate) use lists::{list_settings_commands, set_list_property};
 use numbers::{next_number_between, renumber, set_numbers};
+pub(crate) use properties::blank_cue;
 use properties::{batch_set, set_property};
 use structure::{Run, Taken, insert, position_of, relocate, remove};
 use templates::{set_template, set_template_property};
@@ -441,6 +444,14 @@ pub enum Command {
     SetCueListTimecode {
         id: CueListId,
         timecode: crate::TimecodeSync,
+    },
+    /// Sets one of a cue list's or cart's own settings (CL-01, CL-04): its notes, colour, flag,
+    /// armed state, auto-load, triggers and the options beside them, each a `CueProperty` judged
+    /// as on a cue. Any other property is refused. Undoable; two of one list and property
+    /// coalesce.
+    SetCueListProperty {
+        id: CueListId,
+        property: CueProperty,
     },
     /// Adds an empty cart (CL-04) at `index` among the lists (0 to the current count): a cue list
     /// whose cues sit on the tiles of a `grid`, rows and columns 1 to 15, and are started

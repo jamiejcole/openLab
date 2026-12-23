@@ -282,6 +282,9 @@ struct CueList: Hashable, Sendable, Decodable {
     var timecode: JSONValue? = nil
     /// CL-04: the grid of a cart; nil: a cue list.
     var cart: CartGrid? = nil
+    /// The list's or cart's own settings (notes, colour, flag, armed, auto-load, triggers and the options
+    /// beside them), the show-file `settings` object as sent; nil: a new list's.
+    var settings: JSONValue? = nil
 
     var isCart: Bool { cart != nil }
 }
@@ -434,7 +437,8 @@ struct FadeSpec: Hashable, Sendable, Codable {
 enum Upsert: Sendable, Decodable {
     case cue(list: ModelID, parent: ModelID?, index: Int, cue: Cue)
     case cueList(
-        id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil, cart: CartGrid? = nil)
+        id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil, cart: CartGrid? = nil,
+        settings: JSONValue? = nil)
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
     case midiPatch(index: Int, patch: ModelObject)
@@ -459,7 +463,8 @@ enum Upsert: Sendable, Decodable {
                 number: try c.decodeIfPresent(String.self, forKey: "number"),
                 index: try c.decode(Int.self, forKey: "index"),
                 timecode: try c.decodeIfPresent(JSONValue.self, forKey: "timecode"),
-                cart: try c.decodeIfPresent(CartGrid.self, forKey: "cart"))
+                cart: try c.decodeIfPresent(CartGrid.self, forKey: "cart"),
+                settings: try c.decodeIfPresent(JSONValue.self, forKey: "settings"))
         case "patch":
             self = .patch(
                 index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))

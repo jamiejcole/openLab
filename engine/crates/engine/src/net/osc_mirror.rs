@@ -330,9 +330,14 @@ impl Mirror {
                     }
                 },
                 // Only a move is news: the insert says what was there.
-                RuntimeChange::Playhead { list, cue } if self.playheads.get(list) != Some(cue) => {
+                RuntimeChange::Playhead {
+                    list,
+                    cue,
+                    by_trigger,
+                } if self.playheads.get(list) != Some(cue) => {
                     // The first word of a new list's playhead is not a move of it.
-                    if self.playheads.insert(*list, *cue).is_some() {
+                    let moved = self.playheads.insert(*list, *cue).is_some();
+                    if moved && !by_trigger {
                         self.active = Some(*list);
                     }
                     playheads.push(Update::Playhead {
@@ -1021,6 +1026,7 @@ mod tests {
                 cues: (1..=cues).map(cue).collect(),
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         };
         Mirror::from_snapshot(Snapshot {
@@ -1216,6 +1222,7 @@ mod tests {
         let head = |cue| RuntimeChange::Playhead {
             list: list_id(),
             cue,
+            by_trigger: false,
         };
         let moved = |cue| {
             Applied::Updates(vec![
@@ -1284,6 +1291,7 @@ mod tests {
         let head = RuntimeChange::Playhead {
             list: list_id(),
             cue: Some(cue_id(2)),
+            by_trigger: false,
         };
         assert_eq!(
             m.runtime(
@@ -1374,6 +1382,7 @@ mod tests {
             cues: vec![cue(20)],
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         });
         m.playheads.insert(CueListId(Uuid::from_u128(901)), None);
         m
@@ -1389,6 +1398,7 @@ mod tests {
             &[RuntimeChange::Playhead {
                 list: second,
                 cue: Some(cue_id(20)),
+                by_trigger: false,
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
@@ -1404,10 +1414,11 @@ mod tests {
     }
 
     /// `/go` stays on the main list when another list is put first or a new one's playhead is first
-    /// heard of.
+    /// heard of, and when a trigger of another list moves that list's playhead.
     #[test]
-    fn go_stays_on_its_list_when_lists_are_reordered_or_added() {
+    fn go_stays_on_its_list_when_lists_are_reordered_added_or_triggered() {
         let mut m = two_lists();
+        let second = CueListId(Uuid::from_u128(901));
         let new = CueListId(Uuid::from_u128(902));
         let mut ws = m.workspace.clone();
         let add = openlab_core::Command::AddCueList {
@@ -1418,11 +1429,13 @@ mod tests {
         ws.apply(add.clone()).unwrap();
         let (upserts, deletes) = openlab_core::model_changes(&ws, &add.footprint());
         m.model_changed(1, &upserts, &deletes);
-        let head = RuntimeChange::Playhead {
-            list: new,
-            cue: None,
+        let head = |list, cue, by_trigger| RuntimeChange::Playhead {
+            list,
+            cue,
+            by_trigger,
         };
-        m.runtime(1, &[head]);
+        m.runtime(1, &[head(new, None, false)]);
+        m.runtime(2, &[head(second, Some(cue_id(20)), true)]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }
 
@@ -1442,6 +1455,7 @@ mod tests {
                 cues: vec![],
                 timecode: Default::default(),
                 cart: Some(openlab_core::CartGrid::default()),
+                settings: Default::default(),
             },
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));

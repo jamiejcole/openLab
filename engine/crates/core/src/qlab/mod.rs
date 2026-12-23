@@ -189,6 +189,7 @@ pub fn apply_qlab_choices(
                 cues: Vec::new(),
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             },
         );
     }

@@ -530,6 +530,7 @@ fn a_cart_file_with_bad_sizes_tiles_and_modes_loads_repaired_with_warnings() {
         ],
         timecode: Default::default(),
         cart: Some(grid(0, 99)),
+        settings: Default::default(),
     });
     let loaded = load_show(&show_text(&ws)).unwrap();
     let fields: Vec<_> = loaded
@@ -585,6 +586,7 @@ fn a_cart_too_small_for_its_cues_grows_rows_first() {
         cues: (2..20).map(memo).collect(),
         timecode: Default::default(),
         cart: Some(grid(1, 1)),
+        settings: Default::default(),
     });
     let got = load_show(&show_text(&ws)).unwrap().workspace;
     assert_eq!(got.cue_lists[1].cart, Some(grid(15, 2)));
@@ -606,6 +608,7 @@ fn a_cart_holding_a_group_or_too_many_cues_opens_as_a_cue_list() {
             cues,
             timecode: Default::default(),
             cart: Some(grid(15, 15)),
+            settings: Default::default(),
         });
         let loaded = load_show(&show_text(&ws)).unwrap();
         assert!(
@@ -655,6 +658,7 @@ fn cart_rig(cues: Vec<Cue>) -> Rig {
         cues,
         timecode: Default::default(),
         cart: Some(grid(4, 4)),
+        settings: Default::default(),
     });
     Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap())
 }

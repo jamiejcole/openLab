@@ -142,6 +142,32 @@ fn snapshot() -> Snapshot {
     }
 }
 
+/// A list's own settings, each other than a new list's.
+fn sample_list_settings() -> ListSettings {
+    let mut settings = ListSettings {
+        notes: "Fly cues".into(),
+        color: CueColor::Green,
+        flagged: true,
+        armed: false,
+        auto_load: true,
+        second_trigger: SecondTrigger::Panic,
+        second_trigger_on_release: true,
+        ..ListSettings::default()
+    };
+    settings.triggers.hotkey = Some(Hotkey {
+        key: "f5".into(),
+        modifiers: Modifiers::default(),
+    });
+    settings.triggers.hotkey_enabled = true;
+    settings.triggers.wall_clock.enabled = true;
+    settings.triggers.wall_clock.hours = 19;
+    settings.triggers.midi.enabled = true;
+    settings.triggers.timecode.enabled = true;
+    settings.fade_and_stop_others.enabled = true;
+    settings.duck_others.enabled = true;
+    settings
+}
+
 fn all_actions() -> Vec<(&'static str, TransportAction)> {
     let c = cue_id(10);
     vec![
@@ -235,6 +261,11 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
         (
             "playhead_previous_sequence",
             TransportAction::PlayheadPreviousSequence { list: list() },
+        ),
+        ("start_list", TransportAction::StartList { list: list() }),
+        (
+            "list_trigger_released",
+            TransportAction::ListTriggerReleased { list: list() },
         ),
     ]
 }
@@ -1549,6 +1580,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     index: 0,
                     timecode: Default::default(),
                     cart: None,
+                    settings: Default::default(),
                 },
                 Upsert::CueList {
                     id: list_id(2),
@@ -1560,6 +1592,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         rows: 4,
                         columns: 6,
                     }),
+                    settings: Box::new(sample_list_settings()),
                 },
                 Upsert::Patch {
                     index: 0,
@@ -1771,6 +1804,12 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Playhead {
                     list: list(),
                     cue: None,
+                    by_trigger: false,
+                },
+                RuntimeChange::Playhead {
+                    list: list_id(2),
+                    cue: Some(cue_id(10)),
+                    by_trigger: true,
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
@@ -3073,13 +3112,15 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Seek { .. }
             | TransportAction::Reset { .. }
             | TransportAction::TriggerReleased { .. }
+            | TransportAction::StartList { .. }
+            | TransportAction::ListTriggerReleased { .. }
             | TransportAction::RevertFade { .. }
             | TransportAction::Preview { .. }
             | TransportAction::StopPreview { .. }
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 28);
+    assert_eq!(all_actions().len(), 30);
     assert_eq!(all_requests().len(), 54);
 }
 
@@ -3967,7 +4008,8 @@ fn engine_actions_map_to_runtime_changes() {
         }),
         Some(RuntimeChange::Playhead {
             list: list(),
-            cue: None
+            cue: None,
+            by_trigger: false
         })
     );
     assert_eq!(
@@ -5384,6 +5426,15 @@ fn model_commands() -> Vec<(String, Command)> {
                 rights: OscRights::NONE,
             },
         ),
+        (
+            "set_cue_list_property",
+            Command::SetCueListProperty {
+                id: list_id(5),
+                property: CueProperty::Triggers {
+                    value: sample_list_settings().triggers,
+                },
+            },
+        ),
     ]
     .into_iter()
     .map(|(name, command)| (name.to_owned(), command))
@@ -5799,7 +5850,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 42;
+const MODEL_COMMAND_COUNT: usize = 43;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5859,6 +5910,7 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::SetCueListTimecode { .. } => 39,
         Command::AddCart { .. } => 40,
         Command::SetCartGrid { .. } => 41,
+        Command::SetCueListProperty { .. } => 42,
     })
 }
 
@@ -6203,6 +6255,8 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         arb_list().prop_map(|list| TransportAction::PlayheadNextSequence { list }),
         arb_list().prop_map(|list| TransportAction::PlayheadPreviousSequence { list }),
         arb_list().prop_map(|list| TransportAction::PlayheadPrevious { list }),
+        arb_list().prop_map(|list| TransportAction::StartList { list }),
+        arb_list().prop_map(|list| TransportAction::ListTriggerReleased { list }),
         arb_cue().prop_map(|cue| TransportAction::Start { cue }),
         (arb_cue(), proptest::option::of(arb_time())).prop_map(|(cue, d)| TransportAction::Stop {
             cue,

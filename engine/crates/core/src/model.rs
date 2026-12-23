@@ -203,6 +203,7 @@ impl Workspace {
                 cues: Vec::new(),
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }
@@ -276,6 +277,10 @@ pub struct CueList {
     /// cue list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cart: Option<crate::cart::CartGrid>,
+    /// Its colour, flag, notes, armed state, auto-load and triggers. Left out when they are a new
+    /// list's; absent: those.
+    #[serde(default, skip_serializing_if = "crate::ListSettings::is_default")]
+    pub settings: Box<crate::ListSettings>,
 }
 
 impl CueList {

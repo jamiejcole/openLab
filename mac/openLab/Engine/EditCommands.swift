@@ -342,6 +342,18 @@ extension Command {
             .object(["type": .string("set_cue_list_timecode"), "id": .string(id.raw), "timecode": timecode]))
     }
 
+    /// `SetCueListProperty { id, property }`: one of a list's or cart's own settings, a cue's property judged
+    /// as on a cue; the engine refuses one a list has not (a wait, a target).
+    static func setCueListProperty(_ id: ModelID, _ property: CueProperty) -> Command {
+        Command(
+            .object(["type": .string("set_cue_list_property"), "id": .string(id.raw), "property": property.json]))
+    }
+
+    /// `MoveCueList { id, index }`: a list or cart to `index` among them, counted without the moved one.
+    static func moveCueList(id: ModelID, index: Int) -> Command {
+        Command(.object(["type": .string("move_cue_list"), "id": .string(id.raw), "index": .int(Int64(index))]))
+    }
+
     /// `AddCart { index, id, name, grid }`: a new empty cart (CL-04), 1 to 15 rows and columns. The client
     /// makes the id.
     static func addCart(id: ModelID, name: String, index: Int, grid: CartGrid) -> Command {

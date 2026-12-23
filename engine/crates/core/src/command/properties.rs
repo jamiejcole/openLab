@@ -257,7 +257,7 @@ fn sized(cue: &[Cue; 1], field: &str) -> usize {
     }
 }
 
-fn blank_cue(id: CueId) -> Cue {
+pub(crate) fn blank_cue(id: CueId) -> Cue {
     Cue {
         id,
         number: None,

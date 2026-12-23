@@ -614,7 +614,7 @@ impl Store {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
             }
-            RuntimeChange::Playhead { list, cue } => match cue {
+            RuntimeChange::Playhead { list, cue, .. } => match cue {
                 Some(cue) => {
                     self.playheads.insert(list, cue);
                 }

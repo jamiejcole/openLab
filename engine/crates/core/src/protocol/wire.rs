@@ -668,6 +668,10 @@ pub enum RuntimeChange {
     Playhead {
         list: CueListId,
         cue: Option<CueId>,
+        /// A trigger of the list moved it, not the operator: the active list stays the one it
+        /// was. Absent: `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_trigger: bool,
     },
     /// The cue started or stopped being previewed.
     Preview {
@@ -831,6 +835,7 @@ impl RuntimeChange {
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,
                 cue: *cue,
+                by_trigger: false,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {

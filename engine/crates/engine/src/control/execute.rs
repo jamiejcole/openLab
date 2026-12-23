@@ -204,7 +204,12 @@ impl DocCx<'_> {
                 floor,
             };
             for ((action, picture), held) in actions.iter().zip(&pictures).zip(&hold) {
-                if let Some(change) = RuntimeChange::from_action(action, self.doc.model.engine()) {
+                if let Some(mut change) =
+                    RuntimeChange::from_action(action, self.doc.model.engine())
+                {
+                    if let RuntimeChange::Playhead { by_trigger, .. } = &mut change {
+                        *by_trigger = self.doc.list_triggered;
+                    }
                     changes.push(change);
                 }
                 if matches!(action, Action::PlayheadChanged { .. }) {
@@ -259,7 +264,9 @@ impl DocCx<'_> {
                 } => self.send_midi(*cue, *patch, bytes.clone()),
                 // The first report of a list (the show opened, the list added) says where its
                 // playhead stands: nobody moved it.
-                Action::PlayheadChanged { list, .. } if !self.doc.playhead_lists.insert(*list) => {
+                Action::PlayheadChanged { list, .. }
+                    if !self.doc.playhead_lists.insert(*list) && !self.doc.list_triggered =>
+                {
                     self.doc.active_list = Some(*list);
                 }
                 _ => {}

@@ -124,6 +124,12 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 - `PauseVoice`/`ResumeVoice` carry `offset`, the position reached in the action counted from the voice's real start sample, so a binary can pause in the mixer or stop and restart from the offset.
 - Stop with fade ends the cue when the fade ends, without waiting for feedback (events can be lost on queue overflow). A second stop is hard. An operation on an id not in the workspace warns `UnknownCue`.
 
+## A list or cart started itself (`list_start.rs`)
+- `Input::StartList { list }` (its hotkey, MIDI, wall-clock or timecode trigger, OSC `start` naming it): `go_on` for a list, a load of each idle, armed, unbroken cue for a cart (`MAX_CART_LOADS` standing loaded in the workspace at most: each holds a stream a GO may need). `Input::Go` is not a start of the list: none of the list's settings but `auto_load` touch it.
+- Order: the second trigger, if not `Nothing` and a cue of the list is active and not paused (then only `HardStopAndRestart` goes on); a disarmed list stops here; double-GO (`list_double_go`: GOs on and starts of this list only, `Playhead::last_go`); fade and stop others (the other lists; skipped when the start would start nothing); the GO or load; duck others (`list_ducks`, every other list, until no cue of the list is active, looked at at the end of each call).
+- `Input::ListTriggerReleased`: the option on the list's active cues, paused ones too, when `second_trigger_on_release` is on.
+- The binary sends lists before cues for one key, note or second: the other way round a list's second trigger would stop the cue the same press started.
+
 ## Second trigger
 Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file-format.md`). The option applies to every trigger that would start an active cue: Start, GO, Start cue, any continue, Devamp's start-next-cue, a group starting its children, and any binary start (hotkey, OSC, protocol). Double-GO protection filters GOs first.
 
