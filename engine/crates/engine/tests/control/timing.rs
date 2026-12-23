@@ -315,6 +315,7 @@ fn a_fade_cue_ramps_a_running_voice() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(800),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),

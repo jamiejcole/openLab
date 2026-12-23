@@ -52,7 +52,14 @@ fn example_older() -> Workspace {
         for cue in cues {
             match &mut cue.kind {
                 CueKind::Audio { effects, .. } => *effects = Default::default(),
-                CueKind::Fade { effects, .. } => **effects = Default::default(),
+                CueKind::Fade {
+                    effects,
+                    picture_effects,
+                    ..
+                } => {
+                    **effects = Default::default();
+                    **picture_effects = Default::default();
+                }
                 CueKind::Group { children, .. } => without_effects(children),
                 _ => {}
             }
@@ -1446,6 +1453,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
         .prop_map(
             |(target, duration, curve, levels, stop_target_when_done, relative, geometry)| {
                 CueKind::Fade {
+                    picture_effects: Default::default(),
                     target,
                     duration,
                     curve,

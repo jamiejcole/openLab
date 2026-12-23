@@ -510,6 +510,7 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
     let nothing = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),

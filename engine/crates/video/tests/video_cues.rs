@@ -686,6 +686,7 @@ fn video_cue(n: u128, media: Option<&Path>) -> Cue {
     cue(
         n,
         CueKind::Video {
+            picture: Default::default(),
             media: media.map(|p| MediaRef::new(p.to_str().unwrap())),
             stage: Some(stage_id()),
             duration: None,
@@ -928,6 +929,7 @@ fn still_cue(n: u128, file: &Path, duration: Option<f64>) -> Cue {
     cue(
         n,
         CueKind::Video {
+            picture: Default::default(),
             media: Some(MediaRef::new(file.to_str().unwrap())),
             stage: Some(stage_id()),
             duration,
@@ -9422,6 +9424,7 @@ fn a_fade_cue_fades_a_video_cues_sound() {
         cue(
             n,
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: Some(id(1)),
                 duration: 0.5,
                 curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -11942,6 +11945,7 @@ fn picture_fade(
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: openlab_core::FadeCueCurve::like(curve),
@@ -14637,6 +14641,7 @@ fn text_cue(n: u128, text: &str) -> Cue {
     cue(
         n,
         CueKind::Text {
+            picture: Default::default(),
             stage: Some(stage_id()),
             geometry: VideoGeometry {
                 fill_stage: false,

@@ -725,6 +725,7 @@ fn fade_of_steady(
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: seconds,
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),

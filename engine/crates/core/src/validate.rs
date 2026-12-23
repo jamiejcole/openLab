@@ -23,7 +23,7 @@ use crate::cue::{
     MAX_SLICE_MARKERS, MAX_TIME, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscArg, PlayCount,
     SILENCE_DB, SliceMarker,
 };
-use crate::effects::{EffectIssue, Effects, EffectsOf, repair_pairs};
+use crate::effects::{EffectIssue, Effects, EffectsOf, Medium, repair_pairs};
 use crate::limits::{fade_holds_levels, group_ids};
 use crate::model::{
     CueId, CueList, CueListId, NetworkPatchId, OutputPatch, PatchCrosspoint, PatchId, PatchOutput,
@@ -33,6 +33,7 @@ use crate::network::MAX_HOST_BYTES;
 use crate::osc_access::{
     MAX_OSC_PASSCODE_BYTES, MAX_OSC_PASSCODES, OscAccess, is_valid_new_passcode,
 };
+use crate::picture::BlendMode;
 use crate::tree::walk_mut;
 use crate::video::{
     MAX_REGIONS, MAX_ROUTE_PIXELS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGE_PIXELS, MAX_STAGES,
@@ -1712,7 +1713,8 @@ impl Checker {
         let outputs = patch.outputs.iter_mut().map(|o| &mut o.chain);
         let devices = patch.device_outputs.iter_mut().map(|d| &mut d.chain);
         for chain in outputs.chain(devices) {
-            self.effects(None, Some(id), EffectsOf::Output, &mut chain.effects);
+            let of = (EffectsOf::Output, Medium::Sound);
+            self.effects(None, Some(id), of, &mut chain.effects);
         }
         for field in bad {
             self.warn(None, IssueKind::InvalidPatchValue { patch: id, field });
@@ -1954,10 +1956,10 @@ impl Checker {
         &mut self,
         id: Option<CueId>,
         patch: Option<PatchId>,
-        of: EffectsOf,
+        (of, medium): (EffectsOf, Medium),
         effects: &mut Effects,
     ) {
-        for issue in effects.repair(of) {
+        for issue in effects.repair(of, medium) {
             self.warn(id, IssueKind::Effect { patch, issue });
         }
     }
@@ -1968,7 +1970,21 @@ impl Checker {
             _ => EffectsOf::Cue,
         };
         if let Some(effects) = kind.effects_mut() {
-            self.effects(id, None, of, effects);
+            self.effects(id, None, (of, Medium::Sound), effects);
+        }
+        if let Some(effects) = kind.picture_effects_mut() {
+            self.effects(id, None, (of, Medium::Picture), effects);
+        }
+        if let CueKind::Video { picture, .. } | CueKind::Text { picture, .. } = kind
+            && picture.blend_mode == BlendMode::Invalid
+        {
+            picture.blend_mode = BlendMode::Normal;
+            self.warn(
+                id,
+                IssueKind::InvalidValue {
+                    field: "blend_mode",
+                },
+            );
         }
         match kind {
             CueKind::Audio {

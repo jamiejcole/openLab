@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::effects::Effects;
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
+use crate::picture::PictureLook;
 use crate::playback_rate::FadeRate;
 use crate::timecode::TimecodeRate;
 use crate::video_geometry::VideoGeometry;
@@ -1033,6 +1034,10 @@ pub enum CueKind {
         /// cue's kind stays small.
         #[serde(default, skip_serializing_if = "<[crate::Effect]>::is_empty")]
         effects: Box<Effects>,
+        /// As `effects`, for the effects of a Video or Text target's picture (VID-10): each
+        /// entry names the numbers it moves. Absent in a file: nothing.
+        #[serde(default, skip_serializing_if = "<[crate::Effect]>::is_empty")]
+        picture_effects: Box<Effects>,
     },
     Group {
         mode: GroupMode,
@@ -1121,6 +1126,9 @@ pub enum CueKind {
         /// Its sound's patch, levels and audio track (VID-06), stored as fields of the kind.
         #[serde(flatten)]
         sound: Box<VideoSound>,
+        /// Its blend mode and effects (VID-10), stored as fields of the kind.
+        #[serde(flatten)]
+        picture: Box<PictureLook>,
     },
     /// Draws styled text on a stage (CT-05; QLab 5 manual p. 222) as a picture made from the
     /// text: it sits on the stage as a Video cue's still does and stays until it is stopped.
@@ -1133,6 +1141,9 @@ pub enum CueKind {
         /// Its text and style, stored as fields of the kind.
         #[serde(flatten)]
         style: Box<TextStyle>,
+        /// Its blend mode and effects, as a Video cue's (VID-10).
+        #[serde(flatten)]
+        picture: Box<PictureLook>,
     },
     /// Sends linear timecode (LTC) as sound on one output of an audio patch (CT-33; QLab 5
     /// manual pp. 378-379), from `start_frame` until `end_frame` or until it is stopped. It has
@@ -1263,6 +1274,41 @@ impl CueKind {
             Self::Audio { effects, .. } | Self::Mic { effects, .. } => Some(effects),
             Self::Fade { effects, .. } => Some(effects),
             Self::Video { sound, .. } => Some(&mut sound.effects),
+            _ => None,
+        }
+    }
+
+    /// The effects a kind holds for a picture: its own (Video and Text cues), or its target's
+    /// (a Fade cue).
+    pub fn picture_effects(&self) -> Option<&Effects> {
+        match self {
+            Self::Video { picture, .. } | Self::Text { picture, .. } => {
+                Some(&picture.picture_effects)
+            }
+            Self::Fade {
+                picture_effects, ..
+            } => Some(picture_effects),
+            _ => None,
+        }
+    }
+
+    /// [`Self::picture_effects`], to change.
+    pub(crate) fn picture_effects_mut(&mut self) -> Option<&mut Effects> {
+        match self {
+            Self::Video { picture, .. } | Self::Text { picture, .. } => {
+                Some(&mut picture.picture_effects)
+            }
+            Self::Fade {
+                picture_effects, ..
+            } => Some(picture_effects),
+            _ => None,
+        }
+    }
+
+    /// How a Video or Text cue's picture blends and what it goes through.
+    pub fn picture_look(&self) -> Option<&PictureLook> {
+        match self {
+            Self::Video { picture, .. } | Self::Text { picture, .. } => Some(picture),
             _ => None,
         }
     }

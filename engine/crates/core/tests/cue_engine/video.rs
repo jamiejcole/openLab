@@ -25,6 +25,7 @@ fn video_on(n: u128, stage: Option<StageId>) -> Cue {
     cue(
         n,
         CueKind::Video {
+            picture: Default::default(),
             media: Some(MediaRef::new("media/v.mov")),
             stage,
             duration: None,
@@ -392,6 +393,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -445,6 +447,7 @@ fn picture_fade(
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(curve),
@@ -1615,6 +1618,7 @@ fn text_on(n: u128, stage: Option<StageId>) -> Cue {
     cue(
         n,
         CueKind::Text {
+            picture: Default::default(),
             stage,
             geometry: Default::default(),
             style: Default::default(),

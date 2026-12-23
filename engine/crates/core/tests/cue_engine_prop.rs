@@ -362,6 +362,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 new_target: Some(cue_id(u128::from(s.second) % (specs.len() as u128 + 2) + 1)),
             },
             13 | 25 | 26 => CueKind::Fade {
+                picture_effects: Default::default(),
                 target,
                 duration: f64::from(s.post) * 0.6,
                 curve: FadeCueCurve::like(FadeCurve::SCurve),
@@ -414,6 +415,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     devamp_mode: DevampMode::CurrentSlice,
                 },
                 28 | 39 => CueKind::Fade {
+                    picture_effects: Default::default(),
                     target: Some(cue_id(sound)),
                     duration: f64::from(s.post) * 0.3,
                     curve: FadeCueCurve::like(FadeCurve::EqualPower),
@@ -4077,6 +4079,7 @@ proptest! {
                 target: Some(cue_id(2)), target_patch: None, target_type: Default::default(),
             },
             _ => CueKind::Fade {
+picture_effects: Default::default(),
                 target: Some(cue_id(2)),
                 duration: action,
                 curve: FadeCueCurve::like(FadeCurve::Linear),

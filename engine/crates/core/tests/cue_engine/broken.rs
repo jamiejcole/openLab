@@ -1206,6 +1206,7 @@ fn fade_with(n: u128, levels: FadeLevels, stop: bool) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),

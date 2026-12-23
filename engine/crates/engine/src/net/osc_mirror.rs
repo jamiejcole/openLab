@@ -1740,6 +1740,7 @@ mod tests {
     #[test]
     fn a_video_cues_duration_follows_its_media_durations() {
         let video = CueKind::Video {
+            picture: Default::default(),
             media: Some(openlab_core::MediaRef::new("a.mov")),
             stage: None,
             duration: None,
