@@ -39,6 +39,7 @@ pub use seat::{
     GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, HostClock, JoinAnswer, JoinRequest,
 };
 
+use super::halts::Halt;
 use super::inbox::{ReplyTx, reply, reply_channel};
 use super::{Control, Doc, DocCx, DocId, Engine, Flow, ProbeClock, fail, failed, ok};
 use crate::net::collab::Bye;
@@ -206,8 +207,8 @@ pub(super) struct Guests {
     rest_until: Option<Instant>,
     /// Who may join, or is joined, changed since the docs' clients were told.
     changed: bool,
-    /// Docs a guest stopped everything in since the loop last looked (`runner`).
-    pub(super) stopped: Vec<DocId>,
+    /// What guests stopped or paused in this tick, for the OSC line (`runner`).
+    pub(super) stopped: Vec<(DocId, Halt)>,
 }
 
 impl Guests {
@@ -372,6 +373,8 @@ impl Control {
         else {
             return;
         };
+        // The offline driver has no OSC line to tell.
+        self.eng.guests.stopped.clear();
         self.review_guests();
         let mut wake = Wake::new(&clock);
         // Before it leaves: a guest's last word may be a panic.

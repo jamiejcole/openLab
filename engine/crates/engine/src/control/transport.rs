@@ -10,6 +10,7 @@ use openlab_core::protocol::{ClientMessage, TransportAction};
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
+use super::halts::Halt;
 use super::voices::Effects;
 use super::{Control, DocCx, DocId, Inbox, voices};
 
@@ -25,11 +26,18 @@ enum Press {
 }
 
 impl DocCx<'_> {
-    /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
-    pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
+    /// A transport action on this doc (from its client, or an app-scope panic or hotkey). `false`:
+    /// not carried out, as something was stopped or paused while it waited (`halts`).
+    pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) -> bool {
         // Refused before it comes here; whatever else asks starts nothing either.
         if self.audition_refusal(&action).is_some() {
-            return;
+            return false;
+        }
+        if !self.doc.halted.is_empty() {
+            let halts = std::mem::take(&mut self.doc.halted);
+            let done = self.transport_behind(action, &halts, now);
+            self.doc.halted = halts;
+            return done;
         }
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
@@ -50,9 +58,10 @@ impl DocCx<'_> {
                     self.transport_one(item, now, Press::Operator);
                 }
             }
-            return;
+            return true;
         }
         self.transport_one(action, now, Press::Operator);
+        true
     }
 
     /// The stops of a batch that follow each other, in one call of the cue engine.
@@ -201,7 +210,7 @@ impl DocCx<'_> {
     }
 }
 
-/// What a message stops everything in.
+/// Where a message stops or pauses something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stopped {
     /// Every open doc (Esc).
@@ -215,49 +224,23 @@ impl Stopped {
     }
 }
 
-/// Whether an action stops everything in its doc.
-pub(super) fn stops_all(action: &TransportAction) -> bool {
-    matches!(
-        action,
-        TransportAction::Panic
-            | TransportAction::StopAll
-            | TransportAction::HardStopAll
-            | TransportAction::ResetAll
-    )
-}
-
-/// Whether a transport action that waited in a line of its own (OSC, MIDI) as everything was
-/// stopped is still carried out after: only one that does no more than move a playhead. Any
-/// other was sent before the stop, and would play, or act on, a show that is stopped.
-pub(super) fn outlives_a_stop(action: &TransportAction) -> bool {
-    matches!(
-        action,
-        TransportAction::SetPlayhead { .. }
-            | TransportAction::SetPlayheadByNumber { .. }
-            | TransportAction::PlayheadNext { .. }
-            | TransportAction::PlayheadPrevious { .. }
-            | TransportAction::PlayheadNextSequence { .. }
-            | TransportAction::PlayheadPreviousSequence { .. }
-    )
-}
-
 impl Control {
-    /// What `msg` stops everything in, if it does (a panic, Stop All, Reset All).
-    pub(super) fn stops(&self, msg: &Inbox) -> Option<Stopped> {
+    /// What `msg` stops or pauses, and where, if it does.
+    pub(super) fn stops(&self, msg: &Inbox) -> Option<(Stopped, Halt)> {
         let (doc, message) = match msg {
             Inbox::Osc(msg) => return self.stops(msg),
             Inbox::BesideRemote {
                 message: ClientMessage::Panic { .. },
                 ..
-            } => return Some(Stopped::All),
+            } => return Some((Stopped::All, Halt::Everything)),
             Inbox::Conn { doc, message, .. } => (*doc, message),
             Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
             _ => return None,
         };
         match message {
-            ClientMessage::Panic { .. } => Some(Stopped::All),
-            ClientMessage::Transport { action, .. } if stops_all(action) => {
-                Some(doc.map_or(Stopped::All, Stopped::Doc))
+            ClientMessage::Panic { .. } => Some((Stopped::All, Halt::Everything)),
+            ClientMessage::Transport { action, .. } => {
+                Some((doc.map_or(Stopped::All, Stopped::Doc), Halt::of(action)?))
             }
             _ => None,
         }

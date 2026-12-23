@@ -8,7 +8,7 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, RequestId, ResultData, RuntimeChange,
     ServerMessage, TransportAction,
 };
-use openlab_core::{Command, CueKind, CueProperty, Position};
+use openlab_core::{Command, CueKind, CueProperty, CueState, Position};
 use openlab_engine::control::{
     Control, Inbox, OUTBOUND_CAPACITY, REPORT_HZ, outbound_channel, reply_channel, runner,
 };
@@ -520,9 +520,10 @@ fn an_osc_flood_holds_back_neither_the_ticks_nor_the_apps_go() {
 
 /// Panic pressed twice while a console's thousand starts wait: the starts sent before it are
 /// void, whichever had their turn, and nothing plays after it. What only moves the playhead
-/// still does; every message is answered; and a start sent after the panic starts its cue.
+/// still does; every message is answered; and a start sent after the panic starts its cue. A
+/// Stop All and a Pause All do the same.
 #[test]
-fn an_app_panic_or_stop_all_voids_the_osc_starts_waiting_before_it() {
+fn an_app_panic_stop_all_or_pause_all_voids_the_osc_starts_waiting_before_it() {
     const STARTS: u64 = 1000;
     const APP: u64 = 5000;
     let transport = |action| move |id| ClientMessage::Transport { id, action };
@@ -548,6 +549,11 @@ fn an_app_panic_or_stop_all_voids_the_osc_starts_waiting_before_it() {
             "stop all",
             true,
             vec![Box::new(transport(TransportAction::StopAll))],
+        ),
+        (
+            "pause all",
+            true,
+            vec![Box::new(transport(TransportAction::PauseAll))],
         ),
     ];
     for (what, bound, press) in presses {
@@ -605,7 +611,10 @@ fn an_app_panic_or_stop_all_voids_the_osc_starts_waiting_before_it() {
                 }
             }
             let playing: Vec<u64> = (1..=last)
-                .filter(|&n| c.engine().state(id(n.into())).is_active())
+                .filter(|&n| {
+                    let state = c.engine().state(id(n.into()));
+                    state.is_active() && state != CueState::Paused
+                })
                 .collect();
             if ticks == 2 {
                 assert!(
@@ -642,6 +651,107 @@ fn an_app_panic_or_stop_all_voids_the_osc_starts_waiting_before_it() {
         let want: Vec<u64> = (1..=last).chain([2000]).collect();
         assert_eq!(mine, want, "{what}: each answered once");
     }
+}
+
+/// Stop and Stop Selected from the app while a console's starts wait: a start of a stopped cue sent
+/// before the stop is void, by its name or as a GO's chain reaches it; the other cues start, the
+/// console's own stop still stops its cue, and a start sent after the stop starts its cue again.
+#[test]
+fn an_app_stop_of_a_cue_voids_its_osc_starts_waiting_before_it() {
+    const FLOOD: u64 = 300;
+    // The cues the case is about, after the flood's.
+    let [named, head, chained, consoles, again]: [u64; 5] = [301, 302, 303, 304, 305];
+    const APP: u64 = 5000;
+    let mut cues: Vec<_> = (1..=u128::from(again))
+        .map(|n| cue(n, CueKind::Wait { duration: 60.0 }))
+        .collect();
+    cues[head as usize - 1].continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let ws = workspace(cues);
+    let config = config(&ws);
+    let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+    let (inbox_tx, inbox) = crossbeam_channel::unbounded();
+    let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+    let offline = openlab_engine::control::Backend::Offline;
+    let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
+    let doc = control.doc_ids()[0];
+    let (reply, mut replies) = reply_channel();
+    let message = |n: u64, action: TransportAction| Inbox::Conn {
+        doc: Some(doc),
+        message: ClientMessage::Transport {
+            id: RequestId(n),
+            action,
+        },
+        reply: reply.clone(),
+    };
+    let osc = |n: u64, action| {
+        inbox_tx
+            .send(Inbox::Osc(Box::new(message(n, action))))
+            .unwrap();
+    };
+    let start = |n: u64| TransportAction::Start {
+        cue: id(n.into()),
+        audition: false,
+    };
+    let stop = |n: u64| TransportAction::Stop {
+        cue: id(n.into()),
+        fade_out: None,
+    };
+    for n in 1..=FLOOD {
+        osc(n, start(n));
+    }
+    osc(named, start(named));
+    osc(
+        head,
+        TransportAction::GoFrom {
+            list: list_id(),
+            cue: id(head.into()),
+            audition: false,
+        },
+    );
+    osc(consoles, start(consoles));
+    osc(1000, stop(consoles));
+    osc(1001, start(again));
+    let mut ms = 0;
+    let clock = || {
+        ms += 1;
+        std::time::Duration::from_millis(ms)
+    };
+    let (mut ticks, mut answers) = (0, std::collections::BTreeMap::new());
+    runner::run_clocked(control, &inbox, clock, |c, _| {
+        ticks += 1;
+        while let Ok(m) = replies.try_recv() {
+            if let ServerMessage::Result { id, outcome } = m {
+                let refused = matches!(outcome, Outcome::Error(_));
+                assert_eq!(answers.insert(id.0, refused), None, "answered once");
+            }
+        }
+        let state = |n: u64| c.engine().state(id(n.into()));
+        if ticks == 2 {
+            assert_eq!(state(FLOOD), CueState::Idle, "under way");
+            inbox_tx.send(message(APP, stop(named))).unwrap();
+            let actions = vec![stop(chained), stop(again)];
+            let selected = TransportAction::Batch { actions };
+            inbox_tx.send(message(APP + 1, selected)).unwrap();
+            // Sent after the stops: carried out.
+            osc(1002, start(again));
+        }
+        if answers.contains_key(&1002) || ticks > 2000 {
+            for n in 1..=FLOOD {
+                assert_eq!(state(n), CueState::Running, "{n}");
+            }
+            assert_eq!(state(named), CueState::Idle);
+            assert_eq!(state(head), CueState::Running);
+            assert_eq!(state(chained), CueState::Idle);
+            assert_eq!(state(consoles), CueState::Idle);
+            assert_eq!(state(again), CueState::Running);
+            inbox_tx.send(Inbox::Shutdown).unwrap();
+        }
+    });
+    let refused: Vec<u64> = (answers.iter())
+        .filter_map(|(n, refused)| refused.then_some(*n))
+        .collect();
+    assert_eq!(refused, [named, 1001]);
+    assert_eq!(answers.len() as u64, FLOOD + 8);
 }
 
 #[test]

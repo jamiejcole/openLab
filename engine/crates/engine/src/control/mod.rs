@@ -34,6 +34,7 @@ mod faults;
 mod fire;
 mod fonts;
 pub mod guests;
+mod halts;
 pub mod hosts;
 mod inbox;
 pub mod inputs;
@@ -708,10 +709,11 @@ struct Doc {
     /// Feedback dated on a sample the loop has not passed yet.
     deferred: Vec<(SampleTime, Input)>,
     carries: Carries,
-    /// Received MIDI packets before this one were waiting as everything here was stopped, and
-    /// whether the one being handled is of those.
-    midi_void_before: u64,
-    midi_void: bool,
+    /// The stops and pauses made while OSC messages and received MIDI packets waited, and those
+    /// that came after the message being handled.
+    osc_halts: halts::Halts,
+    midi_halts: halts::Halts,
+    halted: halts::Halts,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -1530,8 +1532,9 @@ impl Doc {
             runtime_seq: 0,
             deferred: Vec::new(),
             carries: Carries::default(),
-            midi_void_before: 0,
-            midi_void: false,
+            osc_halts: halts::Halts::default(),
+            midi_halts: halts::Halts::default(),
+            halted: halts::Halts::default(),
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,

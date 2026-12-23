@@ -84,7 +84,7 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - `Inbox::Shutdown` or `goodbye { shutdown: true }` ends the loop, which hard-stops the show (two Panics).
 - `Inbox::Trigger { source, detail }` precedes each client/OSC transport action; the loop logs at most 5 per source per 10 s and summarises the rest.
 - `Inbox::Midi(MidiNews)` is the MIDI thread's: device lists, failed sends, and one `Input` wake while received packets wait in their own bounded queue (512). A turn (that wake, then each tick while any wait) acts on at most 64 received messages, so a flood never holds back the tick.
-  - A panic, Stop All or Reset All voids what the packets waiting then would start or stop (`Control::void_midi`; playhead moves and timecode in them still count).
+  - Stops and pauses void the starts among the packets waiting then (`Control::halt_midi`, "Stops against waiting starts"); timecode in them still counts.
   - `Action::SendMidi` goes to it with `try_send`. Skill `midi`.
 
 ## Model changes
@@ -103,8 +103,12 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - `tick` runs `Input::Tick` only when `engine.is_due(now)`. `runner::run` waits until a message, the next deadline enters the window, a deferred report is due, or `MAX_WAIT`, then ticks. A message ends any wait at once, so GO is never delayed.
   - What has arrived is handled before the tick, for at most `MAX_WAIT` (5 ms, real time), so a flood never holds back a deadline of any doc; the rest waits for the next wake, which comes at once.
   - The OSC listeners' messages (`Inbox::Osc`) wait in a line of their own behind all the others, so the app's GO and panic never wait behind a console's flood; each line keeps its order, and a wake handles at least one OSC message if any waits.
-  - A panic, Stop All or Reset All that is not OSC voids the OSC transport actions waiting in that line for the docs it stops (`OscLine::void`): they were sent before it. Each is answered `command_refused`, with one log line for all; playhead moves (`outlives_a_stop`), edits and requests stay, in order, and what comes after the stop works.
-  - A collaboration guest's Panic, Stop All or Reset All voids both as well (`guests/work.rs`; `OscLine::after_tick` reads which docs it stopped).
+  - **Stops against waiting starts** (`control/halts.rs`): a start that arrived by OSC or MIDI before a stop or pause from an app or a collaboration guest, and still waits for its turn, does not sound after it; one that arrives later does. Messages are numbered as they join a queue, and a stop notes the next number in the doc (`Halts`).
+    - Panic, Stop All, Reset All: every waiting transport action is void but playhead moves (`outlives_a_stop`).
+    - Pause All: what can start or resume a cue is void (`may_start`); a waiting stop is still carried out, a key release too if all it does is stop.
+    - Stop, Hard Stop, Pause, Reset or panic of single cues, a batch's too: a start, resume, preview or release that names one of them, or a cue in one, is void at its turn. Any other start (a GO, a list, a cue whose chain or a group that holds one) is carried out, as it moves the playhead and starts other cues, and the stopped cues it started are hard stopped at the same sample (`transport_behind`).
+    - A void OSC message is answered `command_refused`; those a whole-show stop or Pause All voids leave the line at once, with one log line for all (`OscLine::halt`). Edits, requests and playhead moves stay, in order.
+    - A guest's stops are told to the OSC line after the tick that carries them out (`OscLine::after_tick`).
   - The runner takes only OSC messages out of the inbox ahead of their turn (a stepped virtual device reads the inbox itself while it waits for a worker's answer).
   - Wake jitter never shifts audio: every transition is computed from sample time.
 - **No spin on a stalled clock.** A device can stall without an error; a deadline just outside the window would then give a tiny hint over and over (a full tick per wake). When the last tick saw the master clock unchanged, the hint is at least `MIN_STALL_WAIT` (or a quarter block if shorter). The first wake after progress is not floored; while no device plays the hint is `MAX_WAIT`.

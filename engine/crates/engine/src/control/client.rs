@@ -33,6 +33,7 @@ fn osc_result(
         }),
     }
 }
+use super::halts::STOPPED_FIRST;
 use super::inbox::reply;
 use super::transport::NO_AUDITION;
 use super::watch::WatchAnswer;
@@ -52,9 +53,9 @@ impl Control {
             return Flow::Continue;
         };
         if !matches!(msg, Inbox::Osc(_))
-            && let Some(stopped) = self.stops(&msg)
+            && let Some((stopped, halt)) = self.stops(&msg)
         {
-            self.void_midi(stopped);
+            self.halt_midi(stopped, &halt);
         }
         match msg {
             Inbox::Client { message, reply: to } => {
@@ -839,7 +840,10 @@ impl DocCx<'_> {
                     fail(to, id, ErrorCode::Unsupported, why);
                     return Flow::Continue;
                 }
-                self.transport(action, now);
+                if !self.transport(action, now) {
+                    fail(to, id, ErrorCode::CommandRefused, STOPPED_FIRST);
+                    return Flow::Continue;
+                }
                 reply(
                     to,
                     ServerMessage::Result {

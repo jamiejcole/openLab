@@ -12,8 +12,8 @@
 //! waits for the next wake, which comes at once. What the OSC listeners send
 //! ([`Inbox::Osc`]) waits in a line of its own behind everything else, so a GO or a panic from
 //! the app never waits behind a console's flood; each line keeps its order. A message that
-//! stops everything voids the transport actions that wait in the OSC line as its turn comes:
-//! they were sent before it, and must not start a stopped show again.
+//! stops or pauses voids the starts it is for that wait in the OSC line: they were sent
+//! before it, and must not start again what it stopped (`halts`).
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -24,7 +24,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError};
 
 use openlab_core::protocol::{ClientMessage, ErrorCode, LogLevel};
 
-use super::transport::{Stopped, outlives_a_stop};
+use super::halts::{Halt, STOPPED_FIRST};
+use super::transport::Stopped;
 use super::{Control, Flow, Inbox, MAX_WAIT, fail};
 
 /// One wake of the loop, as [`run_observed`] reports it.
@@ -71,7 +72,7 @@ pub fn run_clocked(
         // Messages left from the last wake: no sleep.
         let wanted = if early.is_some() {
             Duration::ZERO
-        } else if osc.0.is_empty() {
+        } else if osc.waiting.is_empty() {
             control.wait_hint()
         } else {
             Duration::ZERO
@@ -79,7 +80,7 @@ pub fn run_clocked(
         let began = Instant::now();
         let first = if early.is_some() {
             early.take()
-        } else if osc.0.is_empty() {
+        } else if osc.waiting.is_empty() {
             match inbox.recv_timeout(wanted) {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -88,7 +89,7 @@ pub fn run_clocked(
         } else {
             None
         };
-        let timed_out = first.is_none() && osc.0.is_empty();
+        let timed_out = first.is_none() && osc.waiting.is_empty();
         if osc.handle(first, &mut control, inbox, &mut clock) == Flow::Shutdown {
             break;
         }
@@ -106,8 +107,12 @@ pub fn run_clocked(
 
 /// The OSC listeners' messages ([`Inbox::Osc`]) taken from the inbox and not handled yet. Only
 /// theirs are ever held here: a handler that waits for a worker's answer reads the inbox itself.
+/// Each with its number in the order they came.
 #[derive(Default)]
-struct OscLine(VecDeque<Inbox>);
+struct OscLine {
+    waiting: VecDeque<(u64, Inbox)>,
+    next: u64,
+}
 
 impl OscLine {
     /// Handles `first` and what arrives meanwhile, the OSC messages last, until nothing is left
@@ -126,30 +131,30 @@ impl OscLine {
         loop {
             let other = next.take().or_else(|| self.next_other(inbox));
             had_a_turn |= other.is_none();
-            if let Some(stopped) = other.as_ref().and_then(|msg| control.stops(msg)) {
-                self.void(stopped, control);
+            if let Some((stopped, halt)) = other.as_ref().and_then(|msg| control.stops(msg)) {
+                self.halt(stopped, &halt, control);
             }
-            let Some(msg) = other.or_else(|| self.0.pop_front()) else {
-                return Flow::Continue;
+            let flow = match other {
+                Some(msg) => control.handle(msg),
+                None => match self.waiting.pop_front() {
+                    Some((number, msg)) => control.handle_waited(number, msg),
+                    None => return Flow::Continue,
+                },
             };
-            if control.handle(msg) == Flow::Shutdown {
+            if flow == Flow::Shutdown {
                 return Flow::Shutdown;
             }
             if clock().saturating_sub(began) >= MAX_WAIT {
                 break;
             }
         }
-        match self.0.pop_front() {
-            Some(msg) if !had_a_turn => control.handle(msg),
-            Some(msg) => {
-                self.0.push_front(msg);
-                Flow::Continue
-            }
-            None => Flow::Continue,
+        if !had_a_turn && let Some((number, msg)) = self.waiting.pop_front() {
+            return control.handle_waited(number, msg);
         }
+        Flow::Continue
     }
 
-    /// Guests stop the whole show in a tick: that voids what the OSC listeners sent before it as any
+    /// Guests' stops are carried out in a tick: they void what the OSC listeners sent before as any
     /// other stop does. Gives back a message that is not theirs, if one was met on the way to those
     /// still in the inbox, to be handled first.
     fn after_tick(&mut self, control: &mut Control, inbox: &Receiver<Inbox>) -> Option<Inbox> {
@@ -158,18 +163,26 @@ impl OscLine {
             return None;
         }
         let other = self.next_other(inbox);
-        for doc in stopped {
-            self.void(Stopped::Doc(doc), control);
+        for (doc, halt) in stopped {
+            self.halt(Stopped::Doc(doc), &halt, control);
         }
         other
     }
 
-    /// Takes the transport actions for the docs `stopped` out of the line, each with the trigger
-    /// record sent ahead of it, and answers them as refused. The rest keeps its order.
-    fn void(&mut self, stopped: Stopped, control: &mut Control) {
-        let mut kept = VecDeque::with_capacity(self.0.len());
+    /// What waits is judged against `halt` in the docs `stopped` as its turn comes. What is void
+    /// whatever cue it is for goes out of the line now, each with the trigger record sent ahead of
+    /// it, and is answered as refused. The rest keeps its order.
+    fn halt(&mut self, stopped: Stopped, halt: &Halt, control: &mut Control) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        control.halt_osc(stopped, halt, self.next);
+        if matches!(halt, Halt::Cues(_)) {
+            return;
+        }
+        let mut kept = VecDeque::with_capacity(self.waiting.len());
         let mut voided = 0u64;
-        for msg in std::mem::take(&mut self.0) {
+        for (number, msg) in std::mem::take(&mut self.waiting) {
             if let Inbox::Osc(osc) = &msg
                 && let Inbox::Conn {
                     doc: Some(doc),
@@ -177,23 +190,22 @@ impl OscLine {
                     reply,
                 } = &**osc
                 && stopped.covers(*doc)
-                && !outlives_a_stop(action)
+                && halt.voids(action)
             {
-                let why = "everything was stopped before its turn";
-                fail(reply, *id, ErrorCode::CommandRefused, why);
+                fail(reply, *id, ErrorCode::CommandRefused, STOPPED_FIRST);
                 kept.pop_back_if(
-                    |last| matches!(last, Inbox::Osc(m) if matches!(**m, Inbox::Trigger { .. })),
+                    |(_, last)| matches!(last, Inbox::Osc(m) if matches!(**m, Inbox::Trigger { .. })),
                 );
                 voided += 1;
             } else {
-                kept.push_back(msg);
+                kept.push_back((number, msg));
             }
         }
-        self.0 = kept;
+        self.waiting = kept;
         if voided > 0 {
             let text = format!(
                 "{voided} OSC message(s) waiting for their turn not carried out: everything was \
-                 stopped"
+                 stopped or paused"
             );
             control.eng.log(LogLevel::Warn, text);
         }
@@ -214,7 +226,8 @@ impl OscLine {
     /// `msg` back if it is not OSC; an OSC one joins the line.
     fn or_hold(&mut self, msg: Inbox) -> Option<Inbox> {
         if matches!(msg, Inbox::Osc(_)) {
-            self.0.push_back(msg);
+            self.waiting.push_back((self.next, msg));
+            self.next += 1;
             return None;
         }
         Some(msg)
