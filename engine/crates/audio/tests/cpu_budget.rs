@@ -509,19 +509,23 @@ fn report_dense(name: &str, voices: usize, d: &Dense) {
     );
 }
 
+/// Shares of the time a block may take.
 struct EffectsLoad {
     voices: usize,
-    /// Mean share of the time a block may take, while voices play and after they made room.
+    /// The middle block and the worst one while the voices play.
     playing: f64,
-    /// The worst block, as a share of its time: playing, and in the burst.
     worst: f64,
+    /// The same while new voices start over their tails: the de-zipper's length.
     burst: f64,
+    worst_burst: f64,
+    /// The middle block of those that commands cut into parts of two frames.
+    cut: f64,
 }
 
 /// Voices of `channels` channels playing through `kinds` until the effects budget is full, every
 /// value moving all the time; then they all end, and while they ring as many new ones start, so for
 /// the de-zipper's length the mixer runs twice the budget.
-fn effects_load(kinds: &[EffectKind], channels: u16) -> Result<EffectsLoad, String> {
+fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<EffectsLoad, String> {
     let (mut ctl, mut r) = setup(MixerConfig {
         sample_rate: RATE,
         max_block_frames: DENSE_BLOCK,
@@ -531,31 +535,32 @@ fn effects_load(kinds: &[EffectKind], channels: u16) -> Result<EffectsLoad, Stri
         ..config(2)
     });
     let specs: Vec<EffectSpec> = kinds.iter().map(|k| EffectSpec::new(*k)).collect();
-    const BLOCKS: usize = 200;
-    let len = (BLOCKS * DENSE_BLOCK) as u64;
-    let mut out = vec![0.0f32; DENSE_BLOCK * 2];
-    let block_s = DENSE_BLOCK as f64 / f64::from(RATE);
-    let mut load = EffectsLoad {
-        voices: 0,
-        playing: 0.0,
-        worst: 0.0,
-        burst: 0.0,
-    };
+    // The same 1.7 s whatever the block; the control thread's part comes every 512 frames.
+    let blocks = 160 * 512 / block;
+    let len = (blocks * block) as u64;
+    let mut out = vec![0.0f32; block * 2];
+    let block_s = block as f64 / f64::from(RATE);
+    let mut voices = 0;
+    let (mut playing, mut burst) = (Vec::with_capacity(blocks), Vec::with_capacity(blocks));
+    let mut cut = Vec::new();
     let noise = noise_like(len as usize * usize::from(channels));
+    // The budget goes by the block size the mixer has seen.
+    r.render_into(&mut out, &[block]);
+    let start = ctl.samples_rendered();
     for round in 0..2u64 {
         let first = round * 1000;
         let mut id = first;
         while let Ok(fx) = admit(&mut ctl, channels, &specs) {
             let mut v = voice(&ctl, id, source(&noise), channels);
             v.effects = Some(fx);
-            send_start(&mut ctl, round * len, v);
+            send_start(&mut ctl, start + round * len, v);
             id += 1;
         }
-        load.voices = (id - first) as usize;
-        for b in 0..BLOCKS {
+        voices = (id - first) as usize;
+        for b in 0..blocks {
             // Every value of every effect sets out again before it arrives.
-            if b % 4 == 0 {
-                let at = if b % 8 == 0 { 0.3 } else { 0.6 };
+            if b * block % 2048 == 0 {
+                let at = if b * block % 4096 == 0 { 0.3 } else { 0.6 };
                 for v in first..id {
                     let values = kinds.iter().enumerate().flat_map(|(e, k)| {
                         let to = move |p: &openlab_audio::effects::ParamSpec| {
@@ -574,21 +579,37 @@ fn effects_load(kinds: &[EffectKind], channels: u16) -> Result<EffectsLoad, Stri
                     ctl.send_effects(now, EffectCommand::Set { voice, values });
                 }
             }
-            ctl.pump();
+            let cuts = round == 0 && block == WHOLE_BLOCK && b + 8 >= blocks;
+            if cuts {
+                let now = ctl.samples_rendered();
+                for at in (now..now + block as u64).step_by(2) {
+                    let ramp = CommandKind::Ramp {
+                        voice: VoiceId(first),
+                        target: GainTarget::Master,
+                        gain: 0.5,
+                        fade: Fade::NONE,
+                    };
+                    ctl.send(at, ramp);
+                }
+            }
+            if b * block % 512 == 0 {
+                ctl.pump();
+            }
             let t = Instant::now();
-            r.render_into(&mut out, &[DENSE_BLOCK]);
+            r.render_into(&mut out, &[block]);
             let share = t.elapsed().as_secs_f64() / block_s;
-            if round == 0 {
-                load.playing += share / BLOCKS as f64;
-                load.worst = load.worst.max(share);
-            } else if b < 8 {
-                load.burst = load.burst.max(share);
+            if cuts {
+                cut.push(share);
+            } else if round == 0 {
+                playing.push(share);
+            } else if (b * block) as u64 <= openlab_audio::dezip_frames(RATE) {
+                burst.push(share);
             }
         }
         if round == 0 {
             // They end with this sample, and only ring from it on.
             r.render_into(&mut out[..2], &[1]);
-            if ctl.ringing_voices().count() != load.voices {
+            if ctl.ringing_voices().count() != voices {
                 return Err("not every voice rings".into());
             }
         }
@@ -598,7 +619,21 @@ fn effects_load(kinds: &[EffectKind], channels: u16) -> Result<EffectsLoad, Stri
     if rejected || ctl.faults() != 0 || ctl.faulted_effects() != 0 || ctl.underrun_frames() != 0 {
         return Err("a voice was rejected, faulted or starved".into());
     }
-    Ok(load)
+    let middle_and_worst = |mut shares: Vec<f64>| {
+        shares.sort_by(f64::total_cmp);
+        let worst = shares.last().copied().unwrap_or(0.0);
+        (shares.get(shares.len() / 2).copied().unwrap_or(0.0), worst)
+    };
+    let ((playing, worst), (burst, worst_burst)) =
+        (middle_and_worst(playing), middle_and_worst(burst));
+    Ok(EffectsLoad {
+        voices,
+        playing,
+        worst,
+        burst,
+        worst_burst,
+        cut: middle_and_worst(cut).0,
+    })
 }
 
 /// White noise at a low level, the same every time.
@@ -614,21 +649,39 @@ fn noise_like(samples: usize) -> Vec<f32> {
     .collect()
 }
 
-/// A full effects budget's worst block, the burst's included, best of [`GATE_RUNS`], as a share of
-/// the block's time.
-fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16) -> f64 {
+/// The block length at which a late block can be told from a processor taken away: at the shortest
+/// ones, that alone is more than a block.
+const WHOLE_BLOCK: usize = 512;
+
+/// A full effects budget against the block's time, new voices over their tails included, best of
+/// [`GATE_RUNS`]: the worst block at [`WHOLE_BLOCK`], the middle one at shorter blocks.
+fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16, block: usize) -> f64 {
     let mut best = f64::MAX;
     for attempt in 1..=GATE_RUNS {
-        let l = effects_load(kinds, channels).expect("the effects workload must run cleanly");
+        let l =
+            effects_load(kinds, channels, block).expect("the effects workload must run cleanly");
         println!(
-            "effects {name} x{channels}ch #{attempt}: {} voices fill the budget ({:.0} %), mean {:.0} %, worst block {:.0} %, burst {:.0} %",
+            "effects {name} x{channels}ch block={block} #{attempt}: {} voices fill the budget ({:.0} %): blocks take {:.0} %, worst {:.0} %; over tails {:.0} %, worst {:.0} %; cut up {:.0} %",
             l.voices,
             EFFECTS_BUDGET as f64 / 10_000.0,
             l.playing * 100.0,
             l.worst * 100.0,
-            l.burst * 100.0
+            l.burst * 100.0,
+            l.worst_burst * 100.0,
+            l.cut * 100.0
         );
-        best = best.min(l.worst.max(l.burst));
+        best = best.min(if block >= WHOLE_BLOCK {
+            // More voices than the workload above cost that much in parts of two frames without any
+            // effects.
+            let cut = if l.voices as u64 <= VOICES {
+                l.cut
+            } else {
+                0.0
+            };
+            l.worst.max(l.worst_burst).max(cut)
+        } else {
+            l.playing.max(l.burst)
+        });
         if best <= 1.0 {
             break;
         }
@@ -706,16 +759,19 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
     );
     // The effects budget, full, in the kinds of chain it is made of and in the widest voice.
     let strip = [EffectKind::Eq, EffectKind::Compressor, EffectKind::Reverb];
-    let effects = [
-        gate_effects("eq", &[EffectKind::Eq], 2),
-        gate_effects("compressor", &[EffectKind::Compressor], 1),
-        gate_effects("delay", &[EffectKind::Delay], 2),
-        gate_effects("reverb", &[EffectKind::Reverb], 2),
-        gate_effects("eq+compressor+reverb", &strip, 2),
-        gate_effects("eq+compressor+reverb", &strip, 24),
-    ]
-    .into_iter()
-    .fold(0.0, f64::max);
+    let mut effects: f64 = 0.0;
+    for block in [WHOLE_BLOCK, 16] {
+        for (name, kinds, channels) in [
+            ("eq", &strip[..1], 2),
+            ("compressor", &strip[1..2], 1),
+            ("delay", &[EffectKind::Delay][..], 2),
+            ("reverb", &strip[2..], 2),
+            ("strip", &strip[..], 2),
+            ("strip", &strip[..], 24),
+        ] {
+            effects = effects.max(gate_effects(name, kinds, channels, block));
+        }
+    }
     match dense(10, fade, 1) {
         Ok(d) => report_dense("dense fade", 10, &d),
         Err(e) => println!("dense fade 10 voices: not measured: {e}"),
