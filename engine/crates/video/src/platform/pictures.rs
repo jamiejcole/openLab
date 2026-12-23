@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use openlab_core::stage_link::MAX_PICTURES;
+use openlab_core::stage_link::{GUEST_PICTURES, MAX_PICTURES};
 use openlab_core::video_probe::{MAX_PICTURE_PIXELS, picture_size_plays};
 
 use super::paint::{Colour, Graphics, TextureFormat, hap_texture};
@@ -119,7 +119,7 @@ const DECODING_FIRST: &str = "decoding its first frame";
 
 /// Decode threads alive at once, stuck ones included: past this a new picture is refused
 /// instead of starting another thread.
-const MAX_DECODERS: usize = 2 * MAX_PICTURES;
+const MAX_DECODERS: usize = 2 * (MAX_PICTURES + GUEST_PICTURES);
 
 /// Decode threads alive now.
 static DECODERS: AtomicUsize = AtomicUsize::new(0);

@@ -9,9 +9,9 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, EffectsState, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout,
-    PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState, StageOutput, TextPicture, ToStage,
-    decode_to_stage, encode, read_line,
+    Display, EffectsState, FromStage, GUEST_PICTURES, GridShade, LINK_VERSION, Line, LinkLevel,
+    MAX_PICTURES, MonitorLayout, PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState, StageOutput,
+    TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
 use std::sync::Arc;
 
@@ -1351,7 +1351,7 @@ impl<P: Platform> Host<P> {
                         picture,
                         reason: "its stage is not there".into(),
                     });
-                } else if self.pics.len() >= openlab_core::stage_link::MAX_PICTURES {
+                } else if self.pics.len() >= MAX_PICTURES + GUEST_PICTURES {
                     out.push(FromStage::PictureFailed {
                         picture,
                         reason: "too many pictures at once".into(),

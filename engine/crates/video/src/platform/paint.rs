@@ -658,7 +658,8 @@ pub struct Painter<G: Graphics> {
 }
 
 /// Most pictures kept as told unblended: more than a stage host holds at once.
-const MAX_UNBLENDED: usize = openlab_core::stage_link::MAX_PICTURES;
+const MAX_UNBLENDED: usize =
+    openlab_core::stage_link::MAX_PICTURES + openlab_core::stage_link::GUEST_PICTURES;
 
 impl<G: Graphics> Painter<G> {
     pub fn new(device: G) -> Result<Self, String> {

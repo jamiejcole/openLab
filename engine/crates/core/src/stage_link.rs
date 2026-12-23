@@ -57,8 +57,11 @@ pub const MAX_LINK_WARPED_REGIONS: usize = MAX_WARPED_REGIONS * 8;
 pub const MAX_PROBE_POINTS: usize = 64;
 /// Longest media file path a `load` carries, in bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
-/// Most pictures (Video cues' runs) the stage host holds at once: far more than any show plays.
+/// Most pictures (Video cues' runs) of the show the stage host holds at once: far more than any
+/// show plays.
 pub const MAX_PICTURES: usize = 256;
+/// Pictures of auditions (PB-09) it holds beside them, so none takes the place of one of the show.
+pub const GUEST_PICTURES: usize = 16;
 /// Most font names one `check_fonts` carries.
 pub const MAX_CHECK_FONTS: usize = 256;
 /// Highest sample rate a `clock` may name (the engine's own limit).
