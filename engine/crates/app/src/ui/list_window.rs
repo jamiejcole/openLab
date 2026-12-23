@@ -272,6 +272,10 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             let before = view.out.len();
             // A type carried here from the workspace window.
             let handed = carry::handed(ui, view.win);
+            // Let go over list windows that lie on each other, one takes it: one cue is made.
+            if handed.is_some_and(|(_, foreign)| foreign.released) {
+                view.win.carried = None;
+            }
             lw.trade(view.win);
             view.win.in_list_window = true;
             if let Some((kind, foreign)) = handed {

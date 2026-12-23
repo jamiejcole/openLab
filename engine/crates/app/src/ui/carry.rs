@@ -88,9 +88,10 @@ pub fn handed(ui: &Ui, win: &Window) -> Option<(&'static str, Foreign)> {
         // Drawn inside the workspace window: the layers say which is on top.
         ctx.layer_id_at(at) == Some(ui.layer_id())
     } else {
-        !carried.home.is_some_and(|home| home.contains(carried.at))
+        // A minimised window has no place on the screen and takes nothing.
+        screen_rect(ctx).is_some_and(|own| own.contains(carried.at))
+            && !carried.home.is_some_and(|home| home.contains(carried.at))
             && !win.float.is_some_and(|float| float.contains(carried.at))
-            && ctx.content_rect().contains(at)
     };
     let foreign = Foreign {
         at,
