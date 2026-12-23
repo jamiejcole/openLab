@@ -60,7 +60,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         }
         cueList.onSetContinue = { [weak self] id, mode in Task { await self?.editor.setContinue(of: id, to: mode) } }
         cueList.onKindDrop = { [weak self] kind, parent, index in
-            Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, at: (parent, index), in: list) }
         }
         refresh()
     }

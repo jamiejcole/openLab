@@ -93,18 +93,24 @@ extension CueEditor {
 
     /// One cue per file, in drop order, at child `index` of `parent`; one undo step. A sound file
     /// makes an Audio cue, a movie or still a Video cue on the workspace's first stage.
+    /// They land in the list they were dropped on (`asked`; nil: the one shown now), whichever is shown by
+    /// the time they are added: only in the one shown are they selected and the playhead moved.
     @discardableResult
-    func addFiles(_ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil) async
-        -> [ModelID]
-    {
-        // The inspector commit below can take a while and the list can change meanwhile: remember the cue
-        // the drop landed before and find its place again afterwards.
-        let anchor = children(of: parent).dropFirst(max(0, index)).first?.id
+    func addFiles(
+        _ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil,
+        in asked: ModelID? = nil
+    ) async -> [ModelID] {
+        // The look at the disk and the inspector's commit below can take seconds, and the list can change
+        // meanwhile: remember the list and the cue the drop landed before, and find the place again afterwards.
+        guard let list = asked ?? cueList?.listID else { return [] }
+        let anchor = children(of: parent, in: list)?.dropFirst(max(0, index)).first
         let files = Self.mediaFiles(urls) == nil ? [] : await withoutFolders(urls)
-        guard let list = await beginInList() else { return [] }
-        let siblings = children(of: parent)
-        if let parent, cueList?.node(parent) == nil { return [] }
-        let index = anchor.flatMap { a in siblings.firstIndex { $0.id == a } } ?? siblings.count
+        guard await begin() else { return [] }
+        guard let siblings = children(of: parent, in: list) else {
+            notify(loc("edit.error.dropPlaceGone"))
+            return []
+        }
+        let index = anchor.flatMap { siblings.firstIndex(of: $0) } ?? siblings.count
         guard !files.isEmpty else {
             notify(loc("edit.error.dropNotMedia"))
             return []
@@ -142,8 +148,18 @@ extension CueEditor {
         return ids
     }
 
-    private func children(of parent: ModelID?) -> [CueNode] {
-        parent.flatMap { cueList?.node($0) }?.children ?? cueList?.roots ?? []
+    /// The cues directly in `parent` (nil: at the top) of `list`, shown or not; nil when either is gone.
+    private func children(of parent: ModelID?, in list: ModelID) -> [ModelID]? {
+        guard let top = store.model?.cueLists.first(where: { $0.id == list })?.cues else { return nil }
+        guard let parent else { return top.map(\.id) }
+        func find(_ cues: [Cue]) -> Cue? {
+            for cue in cues {
+                if cue.id == parent { return cue }
+                if let hit = find(cue.children) { return hit }
+            }
+            return nil
+        }
+        return find(top)?.children.map(\.id)
     }
 
     /// A file dropped on (or chosen for) an Audio or Video cue replaces its file; a running cue is
@@ -152,11 +168,14 @@ extension CueEditor {
         let isFile = await withoutFolders([url]) == [url]
         guard await begin() else { return }
         guard isFile, let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
-        guard let node = cueList?.node(id), node.cue.takesFile else { return }
-        guard made.wireType == node.cue.kindType else {
+        guard cueList != nil else { return }  // its window is gone
+        // Read from the show, not the list shown: another one can be up since the drop.
+        guard let cue = store.model?.cue(id) else { return notify(loc("cuelist.edit.cueGone")) }
+        guard cue.takesFile else { return }
+        guard made.wireType == cue.kindType else {
             return notify(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))
         }
-        if isBusy(node) { return notify(loc("edit.error.replaceBusy")) }
+        if isBusy(cue) { return notify(loc("edit.error.replaceBusy")) }
         // The file alone: the cue's other settings are the engine's, not this copy of them.
         _ = report(await store.send(command: .setProperty(id, .media(Self.mediaPath(url)))))
     }
@@ -166,6 +185,7 @@ extension CueEditor {
     /// Puts `cues` (nil: the selection), with their children, on the pasteboard.
     @discardableResult
     func copySelection(of cues: [ModelID]? = nil) async -> Bool {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return false }
         return writePasteboard(Self.topLevel(selectedNodes(of: cues)))
     }
@@ -200,6 +220,7 @@ extension CueEditor {
 
     /// Copy, then delete (a running cue stops, as for Delete).
     func cutSelection(of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         guard writePasteboard(nodes) else { return }
@@ -208,8 +229,10 @@ extension CueEditor {
 
     /// Pastes after `cues` (nil: the selection; see `insertion`) as one undo step, with fresh ids and
     /// automatic numbers.
-    func paste(after cues: [ModelID]? = nil) async {
-        guard let list = await beginInList() else { return }
+    func paste(after cues: [ModelID]? = nil, in asked: ModelID? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
+        let tile = cueList?.cartGrid.chosenEmpty
+        guard let list = await beginInList(asked) else { return }
         guard let text = pasteboard.string(forType: Self.pasteType), var clipboard = Self.decodeClipboard(text) else {
             return NSSound.beep()
         }
@@ -218,7 +241,7 @@ extension CueEditor {
             // A cart pastes at its end, the first cue on the empty tile chosen (else its own tile if free,
             // else the first free one, as the engine places it); the others on the first free tiles.
             place = (nil, cueList?.roots.count ?? 0)
-            clipboard = Self.cartPaste(clipboard, onto: cueList?.cartGrid.chosenEmpty)
+            clipboard = Self.cartPaste(clipboard, onto: tile)
         } else {
             place = Self.insertion(selected: selectedNodes(of: cues), roots: cueList?.roots ?? [])
         }
@@ -231,7 +254,7 @@ extension CueEditor {
         // The engine made the ids; the cues it added are the ones now at the place pasted to (its
         // `model_changed` arrives before the result).
         selectAnswered(in: list) {
-            children(of: place.parent).dropFirst(place.index).prefix(clipboard.count).map(\.id)
+            Array((children(of: place.parent, in: list) ?? []).dropFirst(place.index).prefix(clipboard.count))
         }
     }
 
@@ -281,6 +304,7 @@ extension CueEditor {
 
     /// Clears the number of every selected cue (QLab: Tools > Delete Numbers of Selected Cues, Cmd-D).
     func deleteNumbers(of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let ids = selectedNodes(of: cues).filter { $0.cue.number != nil }.map(\.id)
         guard !ids.isEmpty else { return }

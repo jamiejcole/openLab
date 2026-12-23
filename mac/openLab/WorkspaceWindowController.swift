@@ -327,11 +327,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             inspector.beginField(field, of: ids)
         }
         cueList.onFileDrop = { [weak self] drop, skipped in
+            let list = self?.cueList.listID
             Task {
                 switch drop {
                 case .replace(let id, let url): await self?.editor.replaceFile(of: id, with: url)
                 case .insert(let urls, let parent, let index):
-                    await self?.editor.addFiles(urls, parent: parent, index: index, skipped: skipped)
+                    await self?.editor.addFiles(urls, parent: parent, index: index, skipped: skipped, in: list)
                 }
             }
         }
@@ -350,11 +351,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onOpenInputSettings = { [weak self] in _ = self?.showSettings(page: .audioInputs) }
         cueList.onChooseFile = chooseFile
         cueList.onKindDrop = { [weak self] kind, parent, index in
-            Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, at: (parent, index), in: list) }
         }
         cueToolbar.onAdd = { [weak self] kind in
-            let cues = self?.cueList.selectedIDs()
-            Task { await self?.editor.add(kind, after: cues) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, in: list) }
         }
         // A row of the Toolbox adds as the toolbar's button does; its order is a setting of the show.
         toolbox.onAdd = cueToolbar.onAdd

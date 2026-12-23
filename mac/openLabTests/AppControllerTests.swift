@@ -624,17 +624,17 @@ final class AppControllerTests: XCTestCase {
     func testGoAndPauseAllAddressTheKeyWindowsWorkspace() async throws {
         let second = try await addWorkspace()
         keyDoc = second
-        await app.perform(.go)
-        await app.perform(.pauseAll)
+        await app.perform(.go).value
+        await app.perform(.pauseAll).value
         XCTAssertEqual(gos(), [second])
         XCTAssertEqual(transports(.pauseAll), [second])
 
         keyDoc = "1"
-        await app.perform(.go)
+        await app.perform(.go).value
         XCTAssertEqual(gos(), [second, "1"])
 
         keyDoc = nil  // no workspace window is key: nothing is sent
-        await app.perform(.go)
+        await app.perform(.go).value
         XCTAssertEqual(gos().count, 2)
     }
 
@@ -664,17 +664,17 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { wc.isShowMode }
         XCTAssertTrue(app.canPerform(.panicSelected))
         wc.cueList.select([roots[0]])
-        await app.perform(.panicSelected)
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.panicCue(cue: roots[0])), ["1", "1"])
         XCTAssertTrue(transports(.panicCue(cue: roots[1])).isEmpty, "an unselected cue is left alone")
         // A held key fires once.
-        await app.perform(.panicSelected, isRepeat: true)
+        await app.perform(.panicSelected, isRepeat: true).value
         XCTAssertEqual(transports(.panicCue(cue: roots[0])).count, 2)
         // Several selected cues: one batch, so they fade from the same sample.
         wc.cueList.select(roots)
         let order = wc.cueList.selectedIDs()
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.batch(actions: order.map { .panicCue(cue: $0) })), ["1"])
     }
 
@@ -708,19 +708,19 @@ final class AppControllerTests: XCTestCase {
 
         // Group + child: only the group.
         wc.cueList.select([ModelID(gOuter), ModelID(child)])
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.panicCue(cue: ModelID(gOuter))), ["1"])
         XCTAssertTrue(transports(.panicCue(cue: ModelID(child))).isEmpty)
         // Group + grandchild, and a top-level sibling: one panic each for group and sibling.
         wc.cueList.select([ModelID(gOuter), ModelID(grandchild), sibling])
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(
             transports(.panicCue(cue: ModelID(gOuter))).count, 1, "the second press went out inside the batch")
         XCTAssertTrue(transports(.panicCue(cue: ModelID(grandchild))).isEmpty)
         XCTAssertEqual(transports(.batch(actions: [.panicCue(cue: ModelID(gOuter)), .panicCue(cue: sibling)])), ["1"])
         // A child alone, with no selected ancestor, is still panicked.
         wc.cueList.select([ModelID(child)])
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.panicCue(cue: ModelID(child))), ["1"])
     }
 
@@ -740,16 +740,22 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(transports(.resetAll), [second])
         XCTAssertTrue(app.canPerform(.resetAll))
         XCTAssertNil(app.frontKeys.chord(for: .resetAll), "QLab has no Reset All key")
-        await app.perform(.resetAll)
+        await app.perform(.resetAll).value
         XCTAssertEqual(transports(.resetAll), [second, "1"])
     }
 
     func testPanicButtonIsAppScope() async throws {
-        _ = try await addWorkspace()
-        app.windows["1"]?.sidebar.transportButtons[AX.transportPanic]?.performClick(nil)
+        let second = try await addWorkspace()
+        keyDoc = second
+        let store = try XCTUnwrap(app.session.stores["1"])
+        XCTAssertEqual(store.cueStates[intro]?.state, .running)
+        app.windows[second]?.sidebar.transportButtons[AX.transportPanic]?.performClick(nil)
         await assertEventually { panics().count == 1 }
-        // Sent on the unbound app connection, not a workspace's.
-        XCTAssertEqual(panics().map { $0 == nil }, [true])
+        XCTAssertEqual(panics(), [second], "on the connection the next GO there goes on")
+        try await real.advance(seconds: 1)
+        await assertEventually("the other workspace stops too") {
+            store.cueStates[self.intro]?.state ?? .idle == .idle
+        }
     }
 
     private func escEvent(flags: NSEvent.ModifierFlags = [], keyCode: UInt16 = 53) throws -> NSEvent {
@@ -779,7 +785,7 @@ final class AppControllerTests: XCTestCase {
         _ = app.handleKeyDown(try escEvent())
         await assertEventually { panics().count == 2 }
         window.close()
-        XCTAssertEqual(panics().map { $0 == nil }, [true, true])
+        XCTAssertEqual(panics().count, 2)
         XCTAssertTrue(transports(.panic).isEmpty, "the app-scope panic message, not transport: panic")
     }
 
@@ -860,11 +866,11 @@ final class AppControllerTests: XCTestCase {
         for (command, action) in [
             (TransportCommand.go, TransportAction.go(list: list)), (.pauseAll, .pauseAll), (.resumeAll, .resumeAll),
         ] {
-            await app.perform(command)
+            await app.perform(command).value
             XCTAssertEqual(transports(action), [second], "\(command)")
         }
         keyDoc = "1"
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         XCTAssertEqual(transports(.pauseAll), [second, "1"])
     }
 
@@ -880,15 +886,15 @@ final class AppControllerTests: XCTestCase {
         keyDoc = nil
         XCTAssertTrue(app.canPerform(.panic))
         XCTAssertFalse(app.canPerform(.go))
-        await app.perform(.panic)
-        XCTAssertEqual(panics().map { $0 == nil }, [true])
+        await app.perform(.panic).value
+        XCTAssertEqual(panics().count, 1)
     }
 
     func testStopAllSendsStopAllToTheKeyWindowsWorkspaceOnly() async throws {
         let second = try await addWorkspace()
         keyDoc = second
         XCTAssertTrue(app.canPerform(.stopAll))
-        await app.perform(.stopAll)
+        await app.perform(.stopAll).value
         XCTAssertEqual(transports(.stopAll), [second])
         XCTAssertTrue(transports(.hardStop(cue: "00000000-0000-0000-0000-00000000000a")).isEmpty, "no per-cue loop")
     }
@@ -1080,7 +1086,7 @@ final class AppControllerTests: XCTestCase {
         app.beep = { beeps += 1 }
         let store = try XCTUnwrap(app.session.stores["1"])
         engine.dropConnections()
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         XCTAssertEqual(beeps, 1)
         let errors = store.logEntries.filter { $0.level == .error }.map(\.message)
         XCTAssertEqual(errors.count, 1, "\(errors)")
@@ -1091,7 +1097,7 @@ final class AppControllerTests: XCTestCase {
         keyDoc = "1"
         var beeps = 0
         app.beep = { beeps += 1 }
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         XCTAssertEqual(beeps, 0)
     }
 
@@ -1175,9 +1181,9 @@ final class AppControllerTests: XCTestCase {
         let running: ModelID = "00000000-0000-0000-0000-00000000000a"
         clicked.cueList.select([running])
         keyDoc = second  // the other window is in front, with nothing selected
-        await app.perform(.loadSelected)
+        await app.perform(.loadSelected).value
         XCTAssertEqual(transports(.load(cue: running, at: 0)), [], "the front window has no selection")
-        await app.perform(.loadSelected, on: clicked)
+        await app.perform(.loadSelected, on: clicked).value
         XCTAssertEqual(transports(.load(cue: running, at: 0)), ["1"])
     }
 
@@ -1187,18 +1193,18 @@ final class AppControllerTests: XCTestCase {
         let running: ModelID = "00000000-0000-0000-0000-00000000000a"
         wc.cueList.select([running])
         XCTAssertEqual(wc.cueList.selectedIDs(), [running])
-        await app.perform(.pauseResumeSelected)  // running -> pause
-        await app.perform(.startSelected)
-        await app.perform(.stopSelected)
-        await app.perform(.resetSelected)
-        await app.perform(.loadSelected)
+        await app.perform(.pauseResumeSelected).value  // running -> pause
+        await app.perform(.startSelected).value
+        await app.perform(.stopSelected).value
+        await app.perform(.resetSelected).value
+        await app.perform(.loadSelected).value
         XCTAssertEqual(transports(.pause(cue: running)), ["1"])
         XCTAssertEqual(transports(.start(cue: running)), ["1"])
         XCTAssertEqual(transports(.hardStop(cue: running)), ["1"])
         XCTAssertEqual(transports(.reset(cue: running)), ["1"])
         XCTAssertEqual(transports(.load(cue: running, at: 0)), ["1"])
         wc.cueList.select([])  // nothing selected: nothing sent
-        await app.perform(.startSelected)
+        await app.perform(.startSelected).value
         XCTAssertEqual(transports(.start(cue: running)).count, 1)
     }
 
@@ -1213,9 +1219,9 @@ final class AppControllerTests: XCTestCase {
         var beeps = 0
         app.beep = { beeps += 1 }
         let before = engine.sent.count
-        await app.perform(.startSelected)
-        await app.perform(.stopSelected)
-        await app.perform(.resetSelected)
+        await app.perform(.startSelected).value
+        await app.perform(.stopSelected).value
+        await app.perform(.resetSelected).value
         let sent = engine.sent[before...].compactMap { m -> TransportAction? in
             if case .transport(_, let a) = m { return a } else { return nil }
         }
@@ -1245,7 +1251,7 @@ final class AppControllerTests: XCTestCase {
         wc.cueList.reveal(b)
         wc.cueList.select([b, a])
         let order = wc.cueList.selectedIDs()
-        await app.perform(.pauseResumeSelected)
+        await app.perform(.pauseResumeSelected).value
         let toggles = order.map { $0 == a ? TransportAction.pause(cue: a) : .resume(cue: b) }
         XCTAssertEqual(transports(.batch(actions: toggles)), ["1"])
         try await advance()
@@ -1266,7 +1272,7 @@ final class AppControllerTests: XCTestCase {
         guard case .success = await real.request(.loseDevice()) else { return XCTFail("lose_device") }
         await assertEventually { store.cueStates[cue]?.state == .broken }
         wc.cueList.select([cue])
-        await app.perform(.pauseResumeSelected)
+        await app.perform(.pauseResumeSelected).value
         XCTAssertEqual(transports(.resume(cue: cue)), ["1"])
     }
 
@@ -1328,7 +1334,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(app.frontKeys.chord(for: .previewSelected), KeyChord("v"))
         wc.cueList.select([audio])
         keyDoc = nil  // no workspace window is key: nothing is sent
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         XCTAssertTrue(transports(.preview(cue: audio)).isEmpty)
         keyDoc = "1"
         XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
@@ -1343,7 +1349,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(transports(.preview(cue: audio)), ["1"], "the second press sent nothing")
         XCTAssertTrue(store.previewing.contains(audio), "it plays on")
         wc.cueList.select([fade])
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         XCTAssertTrue(transports(.preview(cue: fade)).isEmpty, "only audio, group and Network cues")
     }
 
@@ -1461,7 +1467,7 @@ final class AppControllerTests: XCTestCase {
         try await advance()
         await assertEventually("V restarts D") { store.previewing.contains(d) }
         wc.cueList.select([g, d])
-        await app.perform(.stopSelected)
+        await app.perform(.stopSelected).value
         await assertEventually("Stop Selected ends D too") { !store.previewing.contains(d) }
     }
 
@@ -1535,11 +1541,11 @@ final class AppControllerTests: XCTestCase {
         await assertEventually("and its marks") { self.previewMark(g) == nil && self.previewMark(child) == nil }
 
         try await preview(g)
-        await app.perform(.stopSelected)
+        await app.perform(.stopSelected).value
         await assertEventually("Stop Selected ends it") { store.previewing.isEmpty }
 
         try await preview(g)
-        await app.perform(.panicSelected)  // the row menu's Panic runs this command
+        await app.perform(.panicSelected).value  // the row menu's Panic runs this command
         await assertEventually("the row's Panic ends it") { store.previewing.isEmpty }
 
         // A cue both playing in the show and previewing: the batch cannot name it twice, so the stop is apart.
@@ -1881,7 +1887,7 @@ final class AppControllerTests: XCTestCase {
 
     func testAHeldKeyFiresOnce() async throws {
         keyDoc = "1"
-        await app.perform(.go, isRepeat: true)
+        await app.perform(.go, isRepeat: true).value
         XCTAssertTrue(transports(.go(list: "00000000-0000-0000-0000-000000000001")).isEmpty)
     }
 
@@ -4751,7 +4757,7 @@ final class AppControllerTests: XCTestCase {
         let wc = try XCTUnwrap(app.windows["1"])
         wc.sidebar.listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         XCTAssertEqual(wc.cueList.listID, second)
-        await app.perform(.go)
+        await app.perform(.go).value
         XCTAssertEqual(transports(.go(list: second)), ["1"])
         XCTAssertTrue(transports(.go(list: "00000000-0000-0000-0000-000000000001")).isEmpty)
         wc.masthead.goButton.performClick(nil)  // the GO button follows the same list

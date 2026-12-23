@@ -120,6 +120,10 @@ final class EngineClient: ObservableObject {
     private var endWaiters: [CheckedContinuation<Void, Never>] = []
     private typealias Completion = @MainActor (Result<OkBody, EngineError>) -> Void
     private var pending: [UInt64: Completion] = [:]
+    /// The last thing the operator fired on this connection (a transport action, a hotkey, the panic).
+    private var lastPress: UInt64?
+    /// The engine has not answered it yet, so it may still have to read it.
+    var awaitsPress: Bool { lastPress.map { pending[$0] != nil } ?? false }
     /// Requests that take the start of their answer while it is made (`waveform_partial`).
     private var partials: [UInt64: @MainActor (WaveformPartial) -> Void] = [:]
     /// The one snapshot-answering request in flight, if any.
@@ -191,20 +195,22 @@ final class EngineClient: ObservableObject {
 
     /// Sends every message, in order, before waiting for any `result` (cues the operator acts on
     /// together must not start a round trip apart). One result per message, in the same order.
-    func sendAll(_ makes: [(UInt64) -> ClientMessage]) async -> [Result<OkBody, EngineError>] {
-        guard !makes.isEmpty else { return [] }
-        let batch = Batch(count: makes.count)
-        return await withCheckedContinuation { cont in
-            batch.cont = cont
-            for (i, make) in makes.enumerated() { submit(make, completion: { batch.set(i, $0) }) }
-        }
+    /// Sent before this returns; `completion` gets the results.
+    func sendAllNow(
+        _ makes: [(UInt64) -> ClientMessage],
+        completion: @escaping @MainActor ([Result<OkBody, EngineError>]) -> Void
+    ) {
+        guard !makes.isEmpty else { return completion([]) }
+        let batch = Batch(count: makes.count, completion: completion)
+        for (i, make) in makes.enumerated() { submit(make, completion: { batch.set(i, $0) }) }
     }
 
     @MainActor private final class Batch {
-        var cont: CheckedContinuation<[Result<OkBody, EngineError>], Never>?
+        private let completion: @MainActor ([Result<OkBody, EngineError>]) -> Void
         private var results: [Result<OkBody, EngineError>?]
         private var left: Int
-        init(count: Int) {
+        init(count: Int, completion: @escaping @MainActor ([Result<OkBody, EngineError>]) -> Void) {
+            self.completion = completion
             results = Array(repeating: nil, count: count)
             left = count
         }
@@ -212,10 +218,7 @@ final class EngineClient: ObservableObject {
             guard results.indices.contains(i), results[i] == nil else { return }
             results[i] = r
             left -= 1
-            if left == 0 {
-                cont?.resume(returning: results.map { $0 ?? .failure(.disconnected) })
-                cont = nil
-            }
+            if left == 0 { completion(results.map { $0 ?? .failure(.disconnected) }) }
         }
     }
 
@@ -270,6 +273,10 @@ final class EngineClient: ObservableObject {
         do { text = try message.text() } catch { return completion(.failure(.encoding("\(error)"))) }
         pending[id] = completion
         partials[id] = partial
+        switch message {
+        case .transport, .hotkey, .panic: lastPress = id
+        default: break
+        }
         if answersWithSnapshot { snapshotRequest = id }
         if message.hasDeadline {
             deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
@@ -351,6 +358,7 @@ final class EngineClient: ObservableObject {
         }
         connection = conn
         nextRequestID = 1
+        lastPress = nil
         timeoutsInARow = 0
         handshakeTimedOut = false
         workspaceClosed = false

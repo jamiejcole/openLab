@@ -89,12 +89,13 @@ extension WorkspaceWindowController {
         editor.notify = { [weak self] message in self?.showNotice(message) }
         editor.refuseTarget = { [weak self] message in self?.showNotice(message) }
         editor.notesNotSaved = { [weak self] notice in self?.showNotesNotice(notice) }
-        list.onFileDrop = { [weak editor] drop, skipped in
+        list.onFileDrop = { [weak editor, weak list] drop, skipped in
+            let shown = list?.listID
             Task {
                 switch drop {
                 case .replace(let id, let url): await editor?.replaceFile(of: id, with: url)
                 case .insert(let urls, let parent, let index):
-                    await editor?.addFiles(urls, parent: parent, index: index, skipped: skipped)
+                    await editor?.addFiles(urls, parent: parent, index: index, skipped: skipped, in: shown)
                 }
             }
         }

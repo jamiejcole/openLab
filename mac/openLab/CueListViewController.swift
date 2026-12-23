@@ -1269,10 +1269,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         store.showPlayheadAhead(list: list, cue: id)
         // The store, not this controller, is held while the engine answers: a window closed meanwhile
         // is not kept alive by its answer.
+        let answer = store.press(.setPlayhead(list: list, cue: id))
         Task { [weak self, store] in
-            let result = await store.transport(.setPlayhead(list: list, cue: id))
             var seq: UInt64?
-            if case .success(let ok) = result {
+            if case .success(let ok)? = await answer.value {
                 // An answer without a seq (none is expected) settles at once.
                 if case .transport(let s)? = ok.data { seq = s } else { seq = store.runtimeSeq }
             }

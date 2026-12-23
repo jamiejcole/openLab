@@ -42,6 +42,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     let events = PassthroughSubject<SessionEvent, Never>()
 
     let appClient: EngineClient
+    /// What the operator fires, in every workspace and in all of them at once, in the order pressed.
+    private let line = PressLine()
+    /// The workspace of the key window, if one is.
+    var frontStore: () -> WorkspaceStore? = { nil }
     private let transport: EngineTransport
     private let infoProvider: @MainActor () -> Result<EngineConnectionInfo, EngineConnectionInfo.LoadError>
     private let scheduler: Scheduler
@@ -197,9 +201,36 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         return result.map { _ in () }
     }
 
-    /// App-scope panic (Esc): every open workspace, sent before this returns.
+    /// The connection a press meant for every workspace goes on. The engine reads each connection on its own,
+    /// so a panic could be read before the GO sent ahead of it on another: it goes on the one whose last press
+    /// the engine has not answered, else the front workspace's, where the next GO goes too. The app's own
+    /// takes it with no workspace connected; one of a show on another computer never does (a panic there
+    /// stops that show alone).
+    private var pressClient: EngineClient {
+        let bound = orderedStores.filter { entry in
+            entry.store.client.state == .connected && workspaces.first { $0.doc == entry.doc }?.host == nil
+        }.map(\.store.client)
+        let unanswered = bound.filter(\.awaitsPress)
+        let candidates = unanswered.isEmpty ? bound : unanswered
+        let front = frontStore()?.client
+        return candidates.first { $0 === front } ?? candidates.first ?? appClient
+    }
+
+    /// App-scope panic (Esc): every open workspace, sent before this returns. Starts pressed before it and
+    /// not sent yet are called off.
     func panicAll(answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
-        appClient.sendNow({ .panic(id: $0) }, completion: answered)
+        line.stop(in: nil)
+        let client = pressClient
+        client.sendNow({ .panic(id: $0) }) { [appClient] result in
+            // The workspace's connection ended under it, or its window closed: whether the engine read it is not
+            // known. A second panic only cuts the fade short; a lost one leaves the show playing.
+            switch result {
+            case .failure(.disconnected), .failure(.notConnected):
+                guard client !== appClient else { return answered(result) }
+                appClient.sendNow({ .panic(id: $0) }, completion: answered)
+            default: answered(result)
+            }
+        }
     }
 
     /// Engine-wide: with `networkDisabled`, Network cues run but send nothing (PB-10); `midi` the MIDI
@@ -219,12 +250,18 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         await appClient.send { .request(id: $0, .setTimecodeInputOverride(disabled: disabled)) }
     }
 
-    /// App-scope cue hotkey: the engine matches it in every open workspace. Sent before this returns.
+    /// App-scope cue hotkey: the engine matches it in every open workspace. Sent in the order pressed;
+    /// `now`: before this returns, with all that waits only for its turn.
     func hotkey(
-        key: String, modifiers: HotkeyModifiers, up: Bool,
+        key: String, modifiers: HotkeyModifiers, up: Bool, now: Bool = false,
         answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void
     ) {
-        appClient.sendNow({ .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }, completion: answered)
+        line.add(in: nil) { [weak self] goes in
+            guard goes else { return }
+            self?.pressClient.sendNow(
+                { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }, completion: answered)
+        }
+        if now { line.sendWaiting() }
     }
 
     /// Set once `shutdown` began: the engine's end that follows is not a crash.
@@ -346,7 +383,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         let client = EngineClient(
             transport: transport, infoProvider: infoProvider, scheduler: scheduler, clientName: clientName,
             workspace: doc, runToken: runToken)
-        let store = WorkspaceStore(client: client)
+        let store = WorkspaceStore(client: client, line: line)
         if let cover = pendingCovers.removeValue(forKey: doc) { store.autosaveCover.merge(cover) }
         attach(store, as: doc)
         client.start()

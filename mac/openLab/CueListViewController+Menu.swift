@@ -274,7 +274,9 @@ extension CueListViewController: NSMenuDelegate {
     // The editor's own methods, as the Edit menu calls them, but never the text field in focus.
     @objc func rowCut(_ sender: Any?) { Task { [rowMenuCues] in await editor?.cutSelection(of: rowMenuCues) } }
     @objc func rowCopy(_ sender: Any?) { Task { [rowMenuCues] in await editor?.copySelection(of: rowMenuCues) } }
-    @objc func rowPaste(_ sender: Any?) { Task { [rowMenuCues] in await editor?.paste(after: rowMenuCues) } }
+    @objc func rowPaste(_ sender: Any?) {
+        Task { [rowMenuCues, listID] in await editor?.paste(after: rowMenuCues, in: listID) }
+    }
     @objc func rowPasteProperties(_ sender: Any?) { onPasteProperties?(rowMenuCues ?? selectedIDs()) }
     @objc func rowDelete(_ sender: Any?) { Task { [rowMenuCues] in await editor?.deleteSelection(of: rowMenuCues) } }
 
@@ -337,7 +339,7 @@ extension CueListViewController: NSMenuDelegate {
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {
         guard let list = listID else { return }
-        Task { await store.transport(.setPlayhead(list: list, cue: id)) }
+        store.press(.setPlayhead(list: list, cue: id))
     }
 
     /// Move Playhead to Next / Previous Cue: the visible row `delta` from the playhead's. A

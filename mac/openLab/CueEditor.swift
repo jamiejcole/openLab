@@ -146,13 +146,13 @@ final class CueEditor {
 
     /// Cues are busy when running, fading, waiting, paused or stopping, or being previewed; replacing
     /// the file of one would change a sound the audience may be hearing.
-    func isBusy(_ node: CueNode) -> Bool {
-        if store.previewing.contains(node.id) { return true }
-        switch store.cueStates[node.id]?.state ?? .idle {
+    func isBusy(_ cue: Cue) -> Bool {
+        if store.previewing.contains(cue.id) { return true }
+        switch store.cueStates[cue.id]?.state ?? .idle {
         case .idle, .loaded, .broken: break
         default: return true
         }
-        return node.children.contains { isBusy($0) }
+        return cue.children.contains { isBusy($0) }
     }
 
     // MARK: Actions
@@ -168,9 +168,9 @@ final class CueEditor {
 
     /// `begin` for an edit of the list shown, whose places and selected cues are that list's: the list, or nil
     /// too when another one came up while what was typed was being saved (a Delete would take the cues
-    /// selected there).
-    func beginInList() async -> ModelID? {
-        let list = cueList?.listID
+    /// selected there). `asked`: the list shown when the edit was asked for, when that was before this call.
+    func beginInList(_ asked: ModelID? = nil) async -> ModelID? {
+        let list = asked ?? cueList?.listID
         guard await begin(), let list else { return nil }
         guard cueList?.listID == list else {
             NSSound.beep()
@@ -189,7 +189,9 @@ final class CueEditor {
         if !ids.isEmpty { cueList.selectAsUser(ids) }
     }
 
-    /// `cues` (nil: the selection) that are still in the list.
+    /// `cues` (nil: the selection) that are still in the list. An edit of the selection reads it before it
+    /// waits for anything (`beginInList`, a disk), and passes it here: the operator can choose another cue
+    /// meanwhile, and the edit is for what was selected when it was asked for.
     func selectedNodes(of cues: [ModelID]? = nil) -> [CueNode] {
         (cues ?? cueList?.selectedIDs() ?? []).compactMap { cueList?.node($0) }
     }
@@ -205,11 +207,13 @@ final class CueEditor {
     @discardableResult
     func add(
         _ kind: NewCueKind, after cues: [ModelID]? = nil, at place: (parent: ModelID?, index: Int)? = nil,
-        tile: CartPosition? = nil
+        tile: CartPosition? = nil, in asked: ModelID? = nil
     )
         async -> ModelID?
     {
-        guard let list = await beginInList() else { return nil }
+        let cues = cues ?? cueList?.selectedIDs()
+        let tile = tile ?? cueList?.cartGrid.chosenEmpty
+        guard let list = await beginInList(asked) else { return nil }
         // A cart holds no Group cue (QLab 5, manual p. 136); the engine refuses one too.
         let cart = cueList?.showsCart == true
         if cart, kind == .group {
@@ -245,7 +249,7 @@ final class CueEditor {
         let command: Command
         if cart {
             // On the tile asked for, else the empty tile chosen, else the engine's first free tile.
-            if let tile = tile ?? cueList?.cartGrid.chosenEmpty { cue.set("cart_position", tile.json) }
+            if let tile { cue.set("cart_position", tile.json) }
             command = Command.addCue(cue, list: list, parent: nil, index: roots.count)
         } else if let place {
             command = Command.addCue(cue, list: list, parent: place.parent, index: place.index)
@@ -266,6 +270,7 @@ final class CueEditor {
 
     /// Deletes `cues` (nil: the selection). The selection moves on only if it was on them.
     func deleteSelection(of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard let list = await beginInList() else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         guard !nodes.isEmpty else { return }
@@ -293,6 +298,7 @@ final class CueEditor {
     func renumberSelection(
         of cues: [ModelID]? = nil, start: Double, increment: Double, prefix: String = "", suffix: String = ""
     ) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let ids = selectedNodes(of: cues).map(\.id)
         guard !ids.isEmpty else { return }
@@ -308,6 +314,7 @@ final class CueEditor {
     /// Moves the selected cues one place up (`by` -1) or down (+1) among their siblings. A cue
     /// already at the end of its group stays; the others of the selection still move.
     func moveSelection(by step: Int, of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         var commands: [Command] = []

@@ -260,6 +260,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var onGestureHold: ((Bool) -> Void)?
     /// Sends a transport action (set by the window controller).
     var onTransport: ((TransportAction) -> Void)?
+    /// A Send button was pressed: the action goes once the text typed has been taken (the closure; false: it
+    /// was refused, and nothing is sent).
+    var onSend: ((TransportAction, @escaping @MainActor () async -> Bool) -> Void)?
     private var connectionSub: AnyCancellable?
     private var liveFadeSub: AnyCancellable?
 

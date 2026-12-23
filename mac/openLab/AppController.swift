@@ -277,6 +277,7 @@ final class AppController {
                 self?.goKeysDown.removeAll()
             }
         }
+        session.frontStore = { [weak self] in self?.frontController?.store }
         launcher.onNew = { [weak self] in Task { await self?.newWorkspace() } }
         launcher.onOpen = { [weak self] in Task { await self?.openWorkspace() } }
         launcher.onOpenRecent = { [weak self] url in
@@ -331,7 +332,7 @@ final class AppController {
             if command == .go, frontController?.store.isOn(.goNeedsKeyUp) == true {
                 if isRepeat || !goKeysDown.insert(event.keyCode).inserted { return nil }
             }
-            performNow(command, isRepeat: isRepeat)
+            perform(command, isRepeat: isRepeat)
             return nil
         }
         // The list's own keys (edit a cell, flag, continue mode, `=`/`-`) only while a window showing the
@@ -435,10 +436,11 @@ final class AppController {
             alt: m?["alt"] == .bool(true), command: m?["command"] == .bool(true))
     }
 
-    /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all). Sent
-    /// before this returns: the key let go with an alert up ends its cue then, not when the alert closes.
+    /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all). The key
+    /// let go with an alert up is sent before this returns: an alert opened from a task holds the main queue,
+    /// and the cue would play on until it is closed.
     private func sendHotkey(key: String, modifiers: HotkeyModifiers, up: Bool) {
-        session.hotkey(key: key, modifiers: modifiers, up: up) { [weak self] result in
+        session.hotkey(key: key, modifiers: modifiers, up: up, now: up && isModalUp()) { [weak self] result in
             guard case .failure(let e) = result, let self else { return }
             beep()
             for (_, store) in session.orderedStores { log(e, on: store) }

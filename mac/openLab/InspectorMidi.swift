@@ -735,10 +735,7 @@ extension InspectorViewController {
         guard let cue, cue.kindType == "midi" else { return }
         let id = cue.id
         view.window?.makeFirstResponder(nil)
-        Task { @MainActor [weak self] in
-            guard let self, await commitPendingEdits() else { return }
-            onTransport?(.preview(cue: id))
-        }
+        onSend?(.preview(cue: id)) { [weak self] in await self?.commitPendingEdits() ?? false }
     }
 
     /// Makes a patch on `device` (named after it) and chooses it for the shown cue, in one undo step.

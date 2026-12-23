@@ -94,14 +94,13 @@ extension WorkspaceWindowController {
     func revertFade() {
         let fades = selectedFades
         guard !fades.isEmpty else { return NSSound.beep() }
+        let answers = store.press(fades.map { .revertFade(cue: $0) })
         Task {
-            for fade in fades {
+            for case .failure(let e) in await answers.value ?? [] {
                 // Refused or undelivered: a beep and a show-log line, as for any transport action.
-                if case .failure(let e) = await store.transport(.revertFade(cue: fade)) {
-                    NSSound.beep()
-                    _ = store.receive(
-                        .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
-                }
+                NSSound.beep()
+                _ = store.receive(
+                    .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
             }
         }
     }

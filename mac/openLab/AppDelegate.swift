@@ -187,8 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor private func onSelection(_ edit: @escaping @MainActor @Sendable (CueEditor, [ModelID]) async -> Void) {
         guard let front = appController.frontController else { return }
         let editor = front.keyEditor
-        let cues = front.keyList.selectedIDs()
-        Task { await edit(editor, cues) }
+        let (cues, list) = (front.keyList.selectedIDs(), front.keyList.listID)
+        Task {
+            // Another list came up first: its place and its cues are not what the command was for.
+            guard editor.cueList?.listID == list else { return NSSound.beep() }
+            await edit(editor, cues)
+        }
     }
 
     /// Text being edited (a field editor) keeps its own Undo and Cmd-Delete.
@@ -309,7 +313,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @MainActor @objc func shuffleGroupOrder(_ sender: Any?) {
         guard let front = appController.frontController, let group = front.keyList.selectedPlaylist else { return }
-        Task { await front.editor.shuffleChildren(of: group.id) }
+        let editor = front.keyEditor
+        Task { await editor.shuffleChildren(of: group.id) }
     }
 
     @MainActor @objc func openTargetFileExternally(_ sender: Any?) {

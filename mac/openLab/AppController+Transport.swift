@@ -91,57 +91,45 @@ extension AppController {
         return true
     }
 
-    /// `perform` for a key or menu item, with the front window and its selection as of now: the
-    /// selection can move with the playhead before the Task runs, and the command is for what the
-    /// operator saw.
-    func performNow(_ command: TransportCommand, isRepeat: Bool) {
-        if command == .panic {
-            if !isRepeat { panicNow() }
-            return
-        }
-        let front = frontController
-        let cues = front?.keyList.selectedIDs()
-        Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues) }
-    }
-
-    /// Runs `command` on `target`, else the key window's workspace (Panic: every workspace). A held key is ignored
-    /// after its first press: a repeating GO would fire cue after cue.
+    /// Runs `command` on `target`, else the key window's workspace (Panic: every workspace), sent in the order
+    /// pressed (`PressLine`) and for what the operator saw at the press: the list, its selection and the cues'
+    /// states as of now. A held key is ignored after its first press: a repeating GO would fire cue after cue.
+    /// The task ends with the answers.
+    @discardableResult
     func perform(
         _ command: TransportCommand, isRepeat: Bool = false, on target: WorkspaceWindowController? = nil,
         cues: [ModelID]? = nil, list shown: CueListViewController? = nil
-    )
-        async
-    {
-        guard !isRepeat else { return }
+    ) -> Task<Void, Never> {
+        guard !isRepeat else { return Task {} }
         if command == .panic {
-            _ = await panicAll()
-            return
+            let answer = panicNow()
+            return Task { _ = await answer.value }
         }
-        guard let wc = target ?? frontController else { return }
+        guard let wc = target ?? frontController else { return Task {} }
         let store = wc.store
         // The list the keys or the menu were used in: a list window's own when that one is key.
         let cueList = shown ?? wc.keyList
         let selected = cues ?? cueList.selectedIDs()
         switch command {
-        case .go: _ = await go(store, list: cueList)
-        case .pauseAll: await run(.pauseAll, on: store)
-        case .resumeAll: await run(.resumeAll, on: store)
+        case .go: return go(store, list: cueList)
+        case .pauseAll: return runAll([.pauseAll], on: store)
+        case .resumeAll: return runAll([.resumeAll], on: store)
         // QLab's sidebar reset: no confirmation, as for the other workspace transport buttons.
-        case .resetAll: await run(.resetAll, on: store)
-        case .stopAll: await run(.stopAll, on: store)  // atomic in the engine: every cue and preview
-        case .panic: break
-        case .loadSelected: if let id = selected.last { await run(.load(cue: id, at: 0), on: store) }
-        case .startSelected: await runAll(selected.map { .start(cue: $0) }, on: store)
+        case .resetAll: return runAll([.resetAll], on: store)
+        case .stopAll: return runAll([.stopAll], on: store)  // atomic in the engine: every cue and preview
+        case .panic: return Task {}
+        case .loadSelected: return runAll(selected.last.map { [.load(cue: $0, at: 0)] } ?? [], on: store)
+        case .startSelected: return runAll(selected.map { .start(cue: $0) }, on: store)
         case .stopSelected:
-            await runAll(selected.map { .hardStop(cue: $0) }, alongside: previewStops(of: selected, in: wc), on: store)
-        case .resetSelected: await runAll(selected.map { .reset(cue: $0) }, on: store)
+            return runAll(selected.map { .hardStop(cue: $0) }, alongside: previewStops(of: selected, in: wc), on: store)
+        case .resetSelected: return runAll(selected.map { .reset(cue: $0) }, on: store)
         // A second press on cues still fading from the first stops them at once: the engine
         // decides that per cue (QLab: S twice is a hard stop of the selection).
         // A group's panic already fades its whole subtree, so a selected descendant of a selected
         // cue is left out: its own panic_cue would read as a second press and hard-cut it.
         case .panicSelected:
             let roots = CueEditor.topLevel(selected.compactMap { cueList.node($0) })
-            await runAll(roots.map { .panicCue(cue: $0.id) }, alongside: previewStops(of: selected, in: wc), on: store)
+            return runAll(roots.map { .panicCue(cue: $0.id) }, alongside: previewStops(of: selected, in: wc), on: store)
         case .previewSelected:
             // QLab starts a preview of every selected audio cue and group; a press on one already being
             // previewed does nothing (checks V1, V3), so it is left out rather than sent for the engine to
@@ -158,7 +146,7 @@ extension AppController {
                 default: return false
                 }
             }
-            await runAll(
+            return runAll(
                 previewable.map { $0.cue.kindType == "fade" ? .start(cue: $0.id) : .preview(cue: $0.id) }, on: store)
         case .pauseResumeSelected:
             let actions: [TransportAction] = selected.compactMap { id in
@@ -171,7 +159,7 @@ extension AppController {
                 default: return nil
                 }
             }
-            await runAll(actions, on: store)
+            return runAll(actions, on: store)
         }
     }
 
@@ -209,7 +197,7 @@ extension AppController {
     /// `alongside` actions go as messages of their own, ahead of the batches but in the same send.
     private func runAll(
         _ actions: [TransportAction], alongside separate: [TransportAction] = [], on store: WorkspaceStore
-    ) async {
+    ) -> Task<Void, Never> {
         var seen = Set<TransportAction>()
         let actions = actions.filter { seen.insert($0).inserted }
         let separate = separate.filter { seen.insert($0).inserted }
@@ -219,16 +207,16 @@ extension AppController {
                 .batch(actions: Array(actions[$0..<min($0 + TransportAction.maxBatch, actions.count)]))
             } : actions
         let messages = separate + batches
-        guard messages.count > 1 else {
-            if let only = messages.first { await run(only, on: store) }
-            return
+        guard !messages.isEmpty else { return Task {} }
+        let answers = store.press(messages)
+        return Task {
+            let failures = (await answers.value ?? []).compactMap { r -> EngineError? in
+                if case .failure(let e) = r { return e } else { return nil }
+            }
+            guard !failures.isEmpty else { return }
+            beep()
+            for e in failures { log(e, on: store) }
         }
-        let failures = await store.transport(messages).compactMap { r -> EngineError? in
-            if case .failure(let e) = r { return e } else { return nil }
-        }
-        guard !failures.isEmpty else { return }
-        beep()
-        for e in failures { log(e, on: store) }
     }
 
     /// Takes the guides off every route of `store` that shows them, and the test grids off every
@@ -281,18 +269,22 @@ extension AppController {
         }
     }
 
-    /// Sends a transport action. A refused or undeliverable one (not connected, timeout, refusal)
-    /// beeps and goes to the show log: an operator pressing GO must never be left guessing.
+    /// Sends one press's transport action, in the order pressed. A refused or undeliverable one (not
+    /// connected, timeout, refusal) beeps and goes to the show log: an operator pressing GO must never be left
+    /// guessing. `text`: typing the engine must have taken first. The task gives nil when a stop called it off.
     @discardableResult
-    func run(_ action: TransportAction, on store: WorkspaceStore) async -> Result<OkBody, EngineError> {
-        let result = await store.transport(action)
-        if case .failure(let e) = result { report(e, on: store) }
-        return result
-    }
-
-    private func report(_ error: EngineError, on store: WorkspaceStore) {
-        beep()
-        log(error, on: store)
+    func run(
+        _ action: TransportAction, on store: WorkspaceStore, after text: (@MainActor () async -> Bool)? = nil
+    ) -> Task<Result<OkBody, EngineError>?, Never> {
+        let answers = store.press([action], after: text)
+        return Task {
+            let result = await answers.value?.first
+            if case .failure(let e)? = result {
+                beep()
+                log(e, on: store)
+            }
+            return result
+        }
     }
 
     func log(_ error: EngineError, on store: WorkspaceStore) {
@@ -311,17 +303,14 @@ extension AppController {
         if opening { await tool.chooseFolderAndSearch() }
     }
 
+    /// GO in the list shown in `shown` (nil: in the key window's); the task ends with the answer.
     @discardableResult
-    func go(_ store: WorkspaceStore, list shown: CueListViewController? = nil) async -> Result<OkBody, EngineError>? {
+    func go(_ store: WorkspaceStore, list shown: CueListViewController? = nil) -> Task<Void, Never> {
         guard let cueList = shown ?? controllers[ObjectIdentifier(store)]?.keyList, let list = cueList.listID else {
-            return nil
+            return Task {}
         }
         // A cart has no playhead: its GO (the Preview button, Space) starts the selected tiles, and moves
         // nothing (QLab 5, manual p. 136).
-        if cueList.showsCart {
-            await runAll(cueList.selectedIDs().map { .start(cue: $0) }, on: store)
-            return nil
-        }
-        return await run(.go(list: list), on: store)
+        return runAll(cueList.showsCart ? cueList.selectedIDs().map { .start(cue: $0) } : [.go(list: list)], on: store)
     }
 }

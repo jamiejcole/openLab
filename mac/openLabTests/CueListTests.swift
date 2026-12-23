@@ -1918,6 +1918,168 @@ final class PlayheadFlowTests: XCTestCase {
         try await assertAllOn(nil)
     }
 
+    // MARK: What the operator fires leaves the app in the order pressed
+
+    /// `threeCues` with the list focused and cue 2 on the hotkey J.
+    private func readyToFire() async throws {
+        try await threeCues()
+        let j = KeyChord("j").hotkeyJSON
+        guard case .success = await store.send(command: .setProperty(cues[1], .triggers(hotkey: j, enabled: true)))
+        else { return XCTFail("hotkey") }
+        await assertEventually { self.store.model?.cue(self.cues[1])?.raw["triggers"]?["hotkey"] == j }
+        try await focusList(on: cues[0])
+        await sync()
+        wire.forgetSent()
+    }
+
+    /// Past the fade of a panic: nothing of the show sounds, and nothing started since `forgetSent`.
+    private func assertNothingPlays(_ message: String, line: UInt = #line) async throws {
+        await settle()
+        try await play(1.5)
+        await settle()
+        for id in cues {
+            XCTAssertFalse(running(id), message, line: line)
+            XCTAssertNotEqual(store.cueStates[id]?.state.isActive, true, message, line: line)
+            XCTAssertFalse(store.played.contains(id), "never started: \(message)", line: line)
+        }
+    }
+
+    /// What was fired, as sent: "go", "panic", "hotkey", "up" (a hotkey let go), "head 2" (the playhead moved
+    /// to cue 2), "edit".
+    private func fired() -> [String] {
+        wire.sent.compactMap { message in
+            switch message {
+            case .panic: return "panic"
+            case .hotkey(_, _, _, let up): return up ? "up" : "hotkey"
+            case .command: return "edit"
+            case .transport(_, .go): return "go"
+            case .transport(_, .stopAll): return "stop all"
+            case .transport(_, .setPlayhead(_, let cue)):
+                return "head " + (cue.flatMap { cues.firstIndex(of: $0) }.map { "\($0 + 1)" } ?? "none")
+            default: return nil
+            }
+        }
+    }
+
+    /// Space, then Esc before the app has done anything else (its main thread was busy): the show is stopped.
+    func testSpaceThenEscAtOncePlaysNothing() async throws {
+        try await readyToFire()
+        try press(" ", code: 49)
+        try press("\u{1B}", code: 53)
+        try await assertNothingPlays("a GO pressed before Esc does not play after it")
+        XCTAssertEqual(fired(), ["panic"])
+    }
+
+    func testAHotkeyThenEscAtOncePlaysNothing() async throws {
+        try await readyToFire()
+        try press("j", code: 38)
+        try press("\u{1B}", code: 53)
+        try await assertNothingPlays("a cue hotkey pressed before Esc does not play after it")
+        XCTAssertEqual(fired(), ["panic"])
+    }
+
+    /// The GO button and Stop All, and the button's GO called off by the workspace's own stop.
+    func testTheGoButtonThenStopAllAtOncePlaysNothing() async throws {
+        try await readyToFire()
+        wc.masthead.goButton.performClick(nil)
+        app.perform(.stopAll)
+        try await assertNothingPlays("a GO pressed before Stop All does not play after it")
+        XCTAssertEqual(fired(), ["stop all"])
+    }
+
+    func testEscThenSpaceAtOncePlaysTheCue() async throws {
+        try await readyToFire()
+        try press("\u{1B}", code: 53)
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 1 }
+        await sync()
+        try await play(0.1)
+        await assertEventually("the GO after the panic plays") { self.running(self.cues[0]) }
+        XCTAssertEqual(fired(), ["panic", "go"])
+    }
+
+    /// Space, Down, Down, Space in one go: cue 1, then the cue the arrows went to; never cue 2.
+    func testSpaceDownSpaceAtOnceKeepsItsOrder() async throws {
+        try await readyToFire()
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        try press(" ", code: 49)
+        try press(down, code: 125)
+        try press(down, code: 125)
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 2 }
+        await sync()
+        try await play(0.1)
+        await assertEventually { self.running(self.cues[0]) && self.running(self.cues[2]) }
+        XCTAssertFalse(running(cues[1]))
+        XCTAssertEqual(fired(), ["go", "head 2", "head 3", "go"])
+    }
+
+    /// A hotkey between two GOs keeps its place, though it is for every workspace and they for one.
+    func testAHotkeyBetweenTwoGosKeepsItsPlace() async throws {
+        try await readyToFire()
+        try press(" ", code: 49)
+        try press("j", code: 38)
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 2 }
+        XCTAssertEqual(fired(), ["go", "hotkey", "go"])
+        XCTAssertEqual(
+            Set(wire.sentOn.map(\.doc)), [doc], "all on one connection: the engine reads each on its own")
+    }
+
+    /// A hotkey let go with an alert up is sent by the release itself, with the press still waiting before it:
+    /// an alert opened from a task gives the main queue no turn until it is answered.
+    func testAHotkeyLetGoWithAnAlertUpIsSentAtOnceAfterItsPress() async throws {
+        try await readyToFire()
+        try press("j", code: 38)
+        app.isModalUp = { true }
+        let up = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
+        app.handleKeyUp(up)
+        XCTAssertEqual(fired(), ["hotkey", "up"])
+        await settle()
+        XCTAssertEqual(fired(), ["hotkey", "up"], "once each")
+    }
+
+    /// Text typed in a cell, Return and Space: the GO goes after the edit. With Esc behind it the edit is
+    /// kept and nothing plays.
+    func testAGoAfterTypedTextWaitsForItAndEscCallsItOff() async throws {
+        try await readyToFire()
+        try press("q", code: 12)
+        try type("first")
+        try pressReturn()
+        try press(" ", code: 49)
+        try press("\u{1B}", code: 53)
+        try await assertNothingPlays("a GO waiting for typed text is called off")
+        XCTAssertEqual(store.model?.cue(cues[0])?.name, "first", "the text is kept")
+        XCTAssertEqual(goes(), 0)
+        wire.forgetSent()
+        try press("q", code: 12)
+        try type("second")
+        try pressReturn()
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 1 }
+        XCTAssertEqual(fired(), ["edit", "go"])
+        await sync()
+        try await play(0.1)
+        await assertEventually { self.running(self.cues[0]) }
+    }
+
+    /// The connection a panic went on ends before the engine answers: the panic is sent again on the app's.
+    func testAPanicCutOffWithItsConnectionIsSentAgain() async throws {
+        try await readyToFire()
+        try await space()
+        await assertEventually { self.running(self.cues[0]) }
+        wire.forgetSent()
+        try press("\u{1B}", code: 53)
+        XCTAssertEqual(wire.sentOn.map(\.doc), [doc], "the panic went on the workspace's connection")
+        store.client.stop()
+        await assertEventually {
+            self.wire.sentOn.contains { if case .panic = $0.message { return $0.doc == nil } else { return false } }
+        }
+    }
+
     // MARK: #879: the sidebar's cue tree draws the list's selection and chooses as a click in the list does
 
     /// The sidebar shown on its Cue Lists tab with the workspace's list opened by its triangle.
@@ -3885,7 +4047,7 @@ final class PlayheadFlowTests: XCTestCase {
     func testMainMenuTransportAfterThePlayheadMoves() async throws {
         try await threeCues()
         try await chooseFromOpenMenu(afterPlayheadMovesTo: cues[2]) { [self] in
-            app.performNow(.loadSelected, isRepeat: false)
+            app.perform(.loadSelected)
         }
         await assertEventually("Load Selected") { self.status(self.cues[0], 1) == loc("cue.state.loaded") }
         XCTAssertNil(status(cues[2], 1))
@@ -3893,7 +4055,7 @@ final class PlayheadFlowTests: XCTestCase {
         await assertEventually { running(cues[2]) }
         wire.forgetSent()
         try await chooseFromOpenMenu(afterPlayheadMovesTo: cues[1]) { [self] in
-            app.performNow(.panicSelected, isRepeat: false)
+            app.perform(.panicSelected)
         }
         await assertEventually("Panic Selected") { !self.panicked().isEmpty }
         XCTAssertEqual(panicked(), [cues[0]])
