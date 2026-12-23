@@ -68,6 +68,7 @@ use crate::host::{
     Platform, Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
+use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
@@ -102,6 +103,9 @@ pub fn run(args: Vec<String>) -> ExitCode {
         [] => windowed(),
         [flag, path] if flag == "--probe" => {
             super::print_probe(&probe::probe(std::path::Path::new(path)))
+        }
+        [flag, kind, path] if flag == "--frame" => {
+            first_frame::write::<media::Movie>(kind, path, end_now)
         }
         #[cfg(feature = "test-support")]
         [flag, rest @ ..] if flag == "--make-test-media" => match testmedia::make(rest) {
@@ -1157,7 +1161,13 @@ mod tests {
         assert_eq!(frame(&mut win, 2, 0.0), Some(0));
         let mut opened = win.take_picture_events();
         opened.sort_by_key(|e| format!("{e:?}"));
-        assert_eq!(opened, [PictureEvent::Opened(1), PictureEvent::Opened(2)]);
+        assert!(
+            matches!(
+                opened.as_slice(),
+                [PictureEvent::Opened(1, Some(_)), PictureEvent::Opened(2, _)]
+            ),
+            "{opened:?}"
+        );
 
         win.pretend_lost = true;
         assert_eq!(frame(&mut win, 1, 1.05), Some(26));

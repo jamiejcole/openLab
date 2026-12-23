@@ -125,6 +125,9 @@ fn bool_or_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 }
 
 impl Workspace {
+    /// The name of a new workspace.
+    pub const UNTITLED: &str = "Untitled";
+
     /// A new, empty workspace (WS-02): one empty cue list, one stereo patch and one network patch
     /// that sends OSC to this computer over UDP (QLab 5 manual p. 111: a new workspace starts with
     /// a network patch set up to send to itself), the defaults of docs/file-format.md section 4.
@@ -145,7 +148,7 @@ impl Workspace {
         };
         Self {
             id,
-            name: "Untitled".to_owned(),
+            name: Self::UNTITLED.to_owned(),
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
@@ -181,6 +184,7 @@ impl Workspace {
                 midi_controls: crate::midi::MidiControls::default(),
                 log_midi_in: false,
                 log_midi_out: false,
+                audition: crate::AuditionOutputs::default(),
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -210,6 +214,7 @@ impl Workspace {
                 cues: Vec::new(),
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }
@@ -283,6 +288,10 @@ pub struct CueList {
     /// cue list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cart: Option<crate::cart::CartGrid>,
+    /// Its colour, flag, notes, armed state, auto-load and triggers. Left out when they are a new
+    /// list's; absent: those.
+    #[serde(default, skip_serializing_if = "crate::ListSettings::is_default")]
+    pub settings: Box<crate::ListSettings>,
 }
 
 impl CueList {
@@ -575,6 +584,11 @@ pub struct WorkspaceSettings {
     /// Logs, MIDI output). Absent in a file: off.
     #[serde(default)]
     pub log_midi_out: bool,
+    /// Where auditioned cues go (PB-09; QLab 5, Workspace Settings, Audition). A patch or stage it
+    /// names is in the workspace. Absent in a file: [`AuditionOutputs`](crate::AuditionOutputs)'
+    /// defaults.
+    #[serde(default, skip_serializing_if = "crate::AuditionOutputs::is_default")]
+    pub audition: crate::AuditionOutputs,
 }
 
 /// The display size of a cue list's rows or a cart's tiles: small shows the most cues, large
@@ -658,6 +672,33 @@ pub struct TransportHotkeys {
     /// (one saved before it existed) gets Option-T.
     #[serde(default = "cycle_target_type_key")]
     pub cycle_target_type: Option<Hotkey>,
+    /// Audition GO (PB-09; QLab: Option-Space). A file without it gets that key, unless a cue or
+    /// another key of its map has it (`load_show`).
+    #[serde(default = "audition_go_key")]
+    pub audition_go: Option<Hotkey>,
+    /// Audition Preview of the selected cue (QLab: Option-V); a file without it as `audition_go`.
+    #[serde(default = "audition_preview_key")]
+    pub audition_preview: Option<Hotkey>,
+}
+
+fn option_key(key: &str) -> Option<Hotkey> {
+    Some(Hotkey {
+        key: key.into(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    })
+}
+
+/// Option-Space, the default Audition GO key.
+fn audition_go_key() -> Option<Hotkey> {
+    option_key("space")
+}
+
+/// Option-V, the default Audition Preview key.
+fn audition_preview_key() -> Option<Hotkey> {
+    option_key("v")
 }
 
 /// Option-T, the default key that steps a Fade or Reset cue's target type.
@@ -673,7 +714,7 @@ fn cycle_target_type_key() -> Option<Hotkey> {
 
 impl TransportHotkeys {
     /// Every key with its field name (`"go"`, `"pause_all"`, ...), in declaration order.
-    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 17] {
+    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 19] {
         [
             ("go", &self.go),
             ("pause_all", &self.pause_all),
@@ -692,6 +733,8 @@ impl TransportHotkeys {
             ("cycle_continue", &self.cycle_continue),
             ("toggle_flag", &self.toggle_flag),
             ("cycle_target_type", &self.cycle_target_type),
+            ("audition_go", &self.audition_go),
+            ("audition_preview", &self.audition_preview),
         ]
     }
 
@@ -725,6 +768,8 @@ pub(crate) fn hotkey_field(name: &str) -> &'static str {
         "cycle_continue" => "settings.hotkeys.cycle_continue",
         "toggle_flag" => "settings.hotkeys.toggle_flag",
         "cycle_target_type" => "settings.hotkeys.cycle_target_type",
+        "audition_go" => "settings.hotkeys.audition_go",
+        "audition_preview" => "settings.hotkeys.audition_preview",
         _ => "settings.hotkeys",
     }
 }
@@ -762,6 +807,8 @@ impl Default for TransportHotkeys {
             cycle_continue: key("c"),
             toggle_flag: key("f"),
             cycle_target_type: cycle_target_type_key(),
+            audition_go: audition_go_key(),
+            audition_preview: audition_preview_key(),
         }
     }
 }

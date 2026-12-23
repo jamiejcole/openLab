@@ -126,7 +126,8 @@ struct Failures {
     last: Duration,
 }
 
-/// Wrong-passcode tracking: failures per remote IP and in all, shared by every open doc. A
+/// Wrong-passcode tracking: failures per remote IP and in all, shared by every open doc
+/// (collaboration keeps one of its own for wrong join codes). A
 /// guesser must not get a fresh budget per doc (eight docs would be eight times the guesses),
 /// and the address is the same whichever doc it tries.
 #[derive(Debug, Default)]
@@ -144,19 +145,19 @@ impl Lockouts {
         });
     }
 
-    fn global_locked(&self, now: Duration) -> bool {
+    pub(crate) fn global_locked(&self, now: Duration) -> bool {
         self.global_count >= GLOBAL_MAX_FAILURES
             && now.saturating_sub(self.global_start) < GLOBAL_WINDOW
     }
 
-    fn own_locked(&self, ip: IpAddr, now: Duration) -> bool {
+    pub(crate) fn own_locked(&self, ip: IpAddr, now: Duration) -> bool {
         self.failures
             .get(&ip)
             .and_then(|f| f.locked_until)
             .is_some_and(|until| now < until)
     }
 
-    fn record_failure(&mut self, ip: IpAddr, now: Duration) {
+    pub(crate) fn record_failure(&mut self, ip: IpAddr, now: Duration) {
         if self.global_count == 0 || now.saturating_sub(self.global_start) >= GLOBAL_WINDOW {
             self.global_start = now;
             self.global_count = 0;

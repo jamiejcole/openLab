@@ -9,6 +9,7 @@ use eframe::egui::{self, Event, Key, Modifiers};
 use openlab_core::{Hotkey, Modifiers as HotkeyModifiers};
 
 use super::actions::{self, Action};
+use super::controls;
 use crate::client::Doc;
 use crate::cues::Field;
 
@@ -151,6 +152,13 @@ pub struct Place {
 /// Takes the key events that are the app's out of the input, and says what they ask for.
 pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> {
     let mut out = Vec::new();
+    // An open menu has the keys: no press is the app's, only what is let go. Under any other
+    // pop-up the list has none.
+    let menu = controls::menu_open(ctx);
+    let place = Place {
+        list: place.list && !egui::Popup::is_any_open(ctx),
+        ..place
+    };
     ctx.input_mut(|input| {
         let events = std::mem::take(&mut input.events);
         // The text a taken key would type goes with it.
@@ -165,7 +173,9 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
                     repeat,
                     modifiers,
                 } => {
-                    let found = if *pressed {
+                    let found = if *pressed && menu {
+                        None
+                    } else if *pressed {
                         press(doc, place, *key, *physical_key, *modifiers, *repeat)
                     } else {
                         release(doc, *key, *modifiers)

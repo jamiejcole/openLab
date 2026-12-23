@@ -62,6 +62,17 @@ final class MidiSpecTests: XCTestCase {
         XCTAssertEqual(read.json, value)
     }
 
+    /// An edit sends the controls whole, so a row the page does not show must be read and sent back.
+    func testTheAuditionControlsSurviveAnEditOfAnotherRow() {
+        var spec = MidiControlsSpec()
+        spec.controls[.auditionGo] = MidiControlSpec(command: .noteOn, byte1: .value(61), byte2: .any)
+        spec.controls[.auditionPreview] = MidiControlSpec(command: .noteOn, byte1: .value(62), byte2: .any)
+        var edited = MidiControlsSpec(json: spec.json)
+        edited.controls[.go] = MidiControlSpec(command: .noteOn, byte1: .value(60), byte2: .any)
+        XCTAssertEqual(edited.json["controls"]?.arrayValue?.count, 3)
+        XCTAssertEqual(MidiControlsSpec(json: edited.json).controls[.auditionGo], spec.controls[.auditionGo])
+    }
+
     func testAMidiCueReadsItsKindWithCoreDefaults() throws {
         let spec = try XCTUnwrap(MidiCueSpec(kind: JSONValue.parse(#"{"type":"midi","patch":null}"#)))
         XCTAssertEqual(spec.command, .noteOn)
@@ -209,6 +220,8 @@ final class MidiTests: XCTestCase {
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         editor.keyDown(with: enter)
+        // In the workspace window Return gives the keys back, so Space is GO again.
+        if window === wc.window { XCTAssertFalse(window.firstResponder is NSText, "Return gave the keys back") }
         window.makeFirstResponder(nil)
     }
 
@@ -712,7 +725,7 @@ final class MidiTests: XCTestCase {
         window.layoutIfNeeded()
         let pane = sc.midiControlsPane
         let page = pane.view.convert(pane.view.bounds, to: nil)
-        for action in OscControlAction.allCases {
+        for action in OscControlAction.listed {
             let views: [NSView] = [
                 pane.commandPopups[action], pane.byte1Fields[action], pane.byte2Fields[action],
                 pane.captureButtons[action],
@@ -1067,5 +1080,82 @@ final class MidiTests: XCTestCase {
             again.midiPane.devicePopups.first?.titleOfSelectedItem,
             String(format: loc("settings.midi.notConnected"), "Synth"))
         XCTAssertEqual(again.midiPane.missingMarks.first?.isHidden, false)
+    }
+}
+
+extension MidiTests {
+    /// A key in `window` as the app's key monitor gets it, then the window; true: the app took it (Space: GO).
+    @discardableResult
+    private func monitored(
+        _ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow
+    ) throws -> Bool {
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+        guard let passed = app.handleKeyDown(event) else { return true }
+        window.sendEvent(passed)
+        return false
+    }
+
+    private func put(_ text: String, in field: NSTextField, _ window: NSWindow) throws {
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+    }
+
+    /// Settings > MIDI Controls: Esc drops a typed GO note, and leaving the box afterwards stores nothing.
+    func testEscInAMidiControlsBoxKeepsTheStoredNote() async throws {
+        try await newWorkspace()
+        let sc = await settings(.midiControls)
+        let window = try XCTUnwrap(sc.window)
+        let pane = sc.midiControlsPane
+        pane.musicalCheck.performClick(nil)
+        await soon("on") { pane.controls.musical }
+        choose(try XCTUnwrap(pane.commandPopups[.go]), loc("midi.command.note_on"))
+        await soon("row on") { pane.byte1Fields[.go]?.isEnabled == true }
+        let field = try XCTUnwrap(pane.byte1Fields[.go])
+        try type("60", in: field, window: window)
+        await soon("60") { pane.controls.controls[.go]?.byte1.text == "60" }
+        try put("99", in: field, window)
+        app.keyWindow = { window }
+        try monitored("\u{1B}", 53, in: window)
+        window.makeFirstResponder(nil)
+        try await play(0)
+        XCTAssertEqual(pane.controls.controls[.go]?.byte1.text, "60")
+        XCTAssertEqual(field.stringValue, "60")
+    }
+
+    /// Shift-Return and Option-Return in the SysEx box make a new line there and Space types; plain Return ends
+    /// the typing, so the next Space is one GO.
+    func testShiftAndOptionReturnKeepTheCaretInTheSysexBox() async throws {
+        try await newWorkspace()
+        let window = try XCTUnwrap(wc.window)
+        app.isTextEditing = { (window.firstResponder as? NSText)?.isEditable == true }
+        await plug("Desk")
+        let id = try await add(.midi)
+        _ = try await add(.memo)
+        await show(id, tab: "midi")
+        choose(panel.typePopup, loc("inspector.midi.type.sysex"))
+        await soon("sysex shown") { !self.panel.sysexField.isHiddenOrHasHiddenAncestor }
+        let list = try XCTUnwrap(wc.cueList.listID)
+        await soon("playhead") { self.store.engineHeads[list] == id }
+        for (name, flags) in [("Shift", NSEvent.ModifierFlags.shift), ("Option", .option)] {
+            try put("43 10", in: panel.sysexField, window)
+            (window.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+            try monitored("\r", 36, flags, in: window)
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "\(name)-Return keeps the caret")
+            XCTAssertEqual(editor.string, "43 10\n", "\(name)-Return makes a new line")
+            XCTAssertFalse(try monitored(" ", 49, in: window), "\(name)-Return: Space types, no GO")
+            window.makeFirstResponder(nil)
+        }
+        XCTAssertEqual(store.engineHeads[list], id, "no GO so far")
+        try put("43 10", in: panel.sysexField, window)
+        try monitored("\r", 36, in: window)
+        XCTAssertFalse(window.firstResponder is NSText, "Return gave the keys back")
+        await soon("stored") { self.store.model?.cue(id)?.raw["kind"]?["sysex"] == .string("43 10") }
+        XCTAssertTrue(try monitored(" ", 49, in: window), "Space is GO")
+        await soon("one GO") { self.store.engineHeads[list] != id }
     }
 }

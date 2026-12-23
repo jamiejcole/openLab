@@ -535,8 +535,9 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
         TransportKey::EditPostWait,
         TransportKey::CycleContinue,
         TransportKey::ToggleFlag,
-    ][p.c as usize % 16];
-    match p.b % 7 {
+        TransportKey::AuditionGo,
+    ][p.c as usize % 17];
+    match p.b % 8 {
         0 => WorkspaceSetting::MinGoInterval {
             value: time(p.c) / 10.0,
         },
@@ -567,7 +568,17 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
                     modifiers: Modifiers::default(),
                 }),
         },
-        _ => WorkspaceSetting::AutoNumberIncrement { value: time(p.c) },
+        6 => WorkspaceSetting::AutoNumberIncrement { value: time(p.c) },
+        _ => {
+            let id = common::patch_id(1 + u128::from(p.c % 5));
+            let value = [AuditionOutput::None, AuditionOutput::Patch(id)][p.d as usize % 2];
+            WorkspaceSetting::Audition {
+                row: match p.d % 3 {
+                    0 => AuditionRow::Timecode { value },
+                    _ => AuditionRow::Audio { value },
+                },
+            }
+        }
     }
 }
 
@@ -844,6 +855,11 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         22 => Command::MoveCueList {
             id: some_list(),
             index: p.b as usize % (ws.cue_lists.len() + 1),
+        },
+        // One of a list's own settings, or a cue's that a list has not (refused).
+        23 if p.a.is_multiple_of(2) => Command::SetCueListProperty {
+            id: some_list(),
+            property: property(ws, (p.c % 32) as u8, p),
         },
         23 => Command::RenameCueList {
             id: some_list(),
@@ -1426,6 +1442,7 @@ fn base() -> Workspace {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     // A cart, so cues enter, leave and move between tiles, and its grid changes.
     ws.cue_lists.push(CueList {
@@ -1443,6 +1460,7 @@ fn base() -> Workspace {
             rows: 3,
             columns: 3,
         }),
+        settings: Default::default(),
     });
     ws.settings.auto_number_increment = 1.0;
     // Two stages, so stage edits find one to change.
@@ -2247,7 +2265,11 @@ fn status_input(ws: &Workspace, p: &Pick) -> Input {
                     reason: "no".into(),
                 },
                 MediaStatus::Unknown,
-            ][p.d as usize % 4]
+                MediaStatus::ByKind {
+                    audio: Box::new(MediaStatus::Missing),
+                    video: Box::new(MediaStatus::Available),
+                },
+            ][p.d as usize % 5]
                 .clone(),
         },
         6 => Input::PatchStatus {

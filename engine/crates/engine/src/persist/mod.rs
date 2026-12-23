@@ -10,12 +10,14 @@
 mod atomic;
 mod backup;
 mod files;
+mod held;
 mod media_copy;
 mod recovery;
 mod recovery_scan;
 mod relink;
 mod save;
 mod settings;
+mod templates;
 mod threads;
 mod writer;
 
@@ -30,6 +32,7 @@ pub use backup::{backup_existing, backup_workspace, backups_dir};
 pub use files::{modified_ms, read_text, unique_sibling};
 pub(crate) use files::{path_key, remove_if_present};
 pub(crate) use files::{read_bytes, regular_file_or_absent};
+pub use held::{Holder, Holdings, Key};
 pub use media_copy::{
     COPY_CHUNK, COPY_PAUSE, Copied, CopyError, CopyFailure, CopyHooks, CopyPacing, CopyProgress,
     CopyWork, FolderIndexes, MAX_INDEX_ENTRIES, copy_into,
@@ -48,9 +51,13 @@ pub use save::{SaveReport, save_workspace, save_workspace_with};
 pub use settings::{
     SettingsWriter, load_machine_settings, load_machine_settings_checked, save_machine_settings,
 };
+pub use templates::{
+    Template, find_template, list_templates, rename_template, template_path, write_template,
+};
+pub(crate) use threads::BoundedThreads;
 pub use writer::{
-    Autosaved, BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS,
-    MAX_WRITERS, SaveWriter,
+    Autosaved, BeforeWrite, DROP_WAIT, DocRevision, JobKind, MAX_FORCED_TARGETS,
+    MAX_PENDING_TARGETS, MAX_WRITERS, SaveWriter,
 };
 
 /// `<app-support>/openLab`, and where the logs and crash reports go.
@@ -61,6 +68,8 @@ pub struct AppDirs {
     logs: PathBuf,
     /// `<root>/Crashes`, or `~/Library/Logs/openLab/Crashes` on macOS.
     crashes: PathBuf,
+    /// `<root>`, or `%LOCALAPPDATA%\\openLab` on Windows ([`AppDirs::system`]).
+    keys: PathBuf,
 }
 
 impl AppDirs {
@@ -71,20 +80,38 @@ impl AppDirs {
         Self {
             logs: root.join("Logs"),
             crashes: root.join("Crashes"),
+            keys: root.clone(),
             root,
         }
     }
 
     /// `~/Library/Application Support` on macOS, `%APPDATA%` on Windows. `None` if the
     /// platform does not say. On macOS the logs and crash reports go to
-    /// `~/Library/Logs/openLab`, where Console.app and people look for them.
+    /// `~/Library/Logs/openLab`, where Console.app and people look for them. On Windows this
+    /// computer's key goes to `%LOCALAPPDATA%`: `%APPDATA%` follows the user to other computers
+    /// and is copied to a server on the way. (Elsewhere the two are one folder.)
     pub fn system() -> Option<Self> {
-        dirs::data_dir().map(|data| Self::layout(data, dirs::home_dir(), cfg!(target_os = "macos")))
+        dirs::data_dir().map(|data| {
+            Self::layout(
+                data,
+                dirs::data_local_dir(),
+                dirs::home_dir(),
+                cfg!(target_os = "macos"),
+            )
+        })
     }
 
     /// [`AppDirs::system`]'s layout for a platform, from its folders.
-    fn layout(app_support: PathBuf, home: Option<PathBuf>, macos: bool) -> Self {
+    fn layout(
+        app_support: PathBuf,
+        local: Option<PathBuf>,
+        home: Option<PathBuf>,
+        macos: bool,
+    ) -> Self {
         let mut dirs = Self::new(app_support);
+        if let Some(local) = local {
+            dirs.keys = local.join("openLab");
+        }
         if macos && let Some(home) = home {
             let logs = home.join("Library").join("Logs").join("openLab");
             dirs.crashes = logs.join("Crashes");
@@ -101,6 +128,11 @@ impl AppDirs {
     /// The single-instance lock a running engine holds (`host::instance_lock`).
     pub fn engine_lock_path(&self) -> PathBuf {
         self.root.join("engine.lock")
+    }
+
+    /// This computer's key pair for collaboration (`net::collab`), its user's alone.
+    pub fn collab_key_path(&self) -> PathBuf {
+        self.keys.join("collab.key")
     }
 
     pub fn settings_path(&self) -> PathBuf {
@@ -122,6 +154,11 @@ impl AppDirs {
     /// run ended without a clean shutdown.
     pub fn run_markers_dir(&self) -> PathBuf {
         self.root.join("Running")
+    }
+
+    /// The workspace templates, `<name>.openlab`.
+    pub fn templates_dir(&self) -> PathBuf {
+        self.root.join("Templates")
     }
 
     pub fn recovery_dir(&self) -> PathBuf {
@@ -216,7 +253,12 @@ mod tests {
     fn macos_keeps_logs_and_crash_reports_under_library_logs() {
         let support = PathBuf::from("/Users/a/Library/Application Support");
         let home = PathBuf::from("/Users/a");
-        let mac = AppDirs::layout(support.clone(), Some(home.clone()), true);
+        let mac = AppDirs::layout(
+            support.clone(),
+            Some(support.clone()),
+            Some(home.clone()),
+            true,
+        );
         assert_eq!(
             mac.logs_dir(),
             home.join("Library").join("Logs").join("openLab")
@@ -240,14 +282,34 @@ mod tests {
         let support = PathBuf::from("/data");
         let root = support.join("openLab");
         for dirs in [
-            AppDirs::layout(support.clone(), Some(PathBuf::from("/home/a")), false),
+            AppDirs::layout(support.clone(), None, Some(PathBuf::from("/home/a")), false),
             // macOS without a home folder: the app-support layout, not a relative path.
-            AppDirs::layout(support.clone(), None, true),
+            AppDirs::layout(support.clone(), None, None, true),
             AppDirs::new(&support),
         ] {
             assert_eq!(dirs.logs_dir(), root.join("Logs"));
             assert_eq!(dirs.crash_dir(), root.join("Crashes"));
             assert_eq!(dirs.run_markers_dir(), root.join("Running"));
+            assert_eq!(dirs.collab_key_path(), root.join("collab.key"));
+        }
+    }
+
+    /// Windows: the key alone stays out of the folder that follows the user to other computers.
+    #[test]
+    fn the_collaboration_key_never_roams() {
+        let (roaming, local) = (PathBuf::from("/a/Roaming"), PathBuf::from("/a/Local"));
+        let dirs = AppDirs::layout(roaming.clone(), Some(local.clone()), None, false);
+        assert_eq!(
+            dirs.collab_key_path(),
+            local.join("openLab").join("collab.key")
+        );
+        assert_eq!(
+            dirs.settings_path(),
+            roaming.join("openLab").join("settings.json")
+        );
+        // The folder in use, whatever the platform.
+        if let (Some(system), Some(local)) = (AppDirs::system(), dirs::data_local_dir()) {
+            assert!(system.collab_key_path().starts_with(local));
         }
     }
 }

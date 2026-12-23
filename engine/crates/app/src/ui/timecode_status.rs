@@ -53,6 +53,8 @@ pub struct Shared {
     pub float: bool,
     /// What the window's level was last set to.
     floated: bool,
+    /// Where the window floats on the screen, in pixels: what is under it takes no drop.
+    pub float_rect: Option<Rect>,
     /// The monitor, while it is open, and the section it shows.
     pub monitor: Option<Section>,
     frames: Frames,
@@ -175,6 +177,7 @@ pub(super) fn window(
         let mut open = true;
         let mut float = shared.float;
         let mut show = None;
+        let mut floats = None;
         let shown = tool_window::show_in(
             ctx,
             &mut shared.frames,
@@ -186,6 +189,8 @@ pub(super) fn window(
             &mut open,
             |ui| {
                 take_keys(ui, keys_for, &mut taken, &mut has_keys);
+                floats = super::carry::screen_rect(ui.ctx())
+                    .filter(|_| float && !ui.ctx().embed_viewports());
                 let whole = super::settings::inside(ui);
                 show = contents(ui, view, whole, rows, &mut float);
                 // The level is the system's: asked for again when the box changes.
@@ -208,10 +213,11 @@ pub(super) fn window(
             shared.monitor = Some(section);
             super::settings::to_front(ctx, OWNER, Which::of(Tool::TimecodeMonitor));
         }
-        if shown.escape {
+        for _ in 0..shown.escapes {
             view.out.push(Do::Act(super::actions::Action::Panic));
         }
         shared.open = open;
+        shared.float_rect = floats.filter(|_| open);
         if std::mem::take(&mut shared.front) {
             super::settings::to_front(ctx, OWNER, which);
         }
@@ -235,7 +241,7 @@ pub(super) fn window(
                 monitor(ui, whole, &title, &code);
             },
         );
-        if shown.escape {
+        for _ in 0..shown.escapes {
             view.out.push(Do::Act(super::actions::Action::Panic));
         }
         if !open {

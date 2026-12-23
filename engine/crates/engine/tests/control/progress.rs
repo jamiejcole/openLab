@@ -217,7 +217,13 @@ fn a_docs_timers_go_to_that_doc_only() {
     let doc = s.open_doc(DocSource::Workspace(Box::new(other))).unwrap();
     s.settle_media();
     s.take_outbound_tagged();
-    s.transport_doc(doc, TransportAction::Start { cue: id(1) });
+    s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
     s.run(SEC / 2);
     let tagged = s.take_outbound_tagged();
     let docs: Vec<Option<DocId>> = tagged
@@ -407,7 +413,10 @@ fn a_previewed_cue_reports_its_progress_and_the_report_stops_with_it() {
     let path = wav(&ramp(1600));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
     s.take_outbound();
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(800);
     let msgs = s.take_outbound();
     let items: Vec<ProgressItem> = reports(&msgs)
@@ -468,7 +477,10 @@ fn a_loaded_cue_previewed_reports_the_preview_then_its_loaded_point_again() {
     });
     s.run(400);
     s.take_outbound();
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(1200);
     let during = reports(&s.take_outbound());
     assert!(!during.is_empty());

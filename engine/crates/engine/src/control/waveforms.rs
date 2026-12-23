@@ -69,6 +69,26 @@ pub(super) struct Waveforms {
 }
 
 impl Waveforms {
+    /// Requests waiting whose answers go to one of those `to` holds for.
+    pub(super) fn waiting_for(&self, to: impl Fn(&ReplyTx) -> bool) -> usize {
+        self.reading
+            .iter()
+            .flat_map(|r| &r.waiters)
+            .filter(|w| to(&w.to))
+            .count()
+    }
+
+    /// Nobody reads `to` any more: its requests go, and a read only it waited for is called off.
+    pub(super) fn let_go(&mut self, to: &ReplyTx) {
+        self.reading.retain_mut(|r| {
+            r.waiters.retain(|w| !w.to.same_channel(to));
+            if r.waiters.is_empty() {
+                r.cancel.store(true, Ordering::Relaxed);
+            }
+            !r.waiters.is_empty()
+        });
+    }
+
     fn waiting(&self) -> usize {
         self.reading.iter().map(|r| r.waiters.len()).sum()
     }

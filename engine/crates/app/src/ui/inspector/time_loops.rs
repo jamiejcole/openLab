@@ -23,6 +23,7 @@ use crate::ui::theme::Look;
 use crate::ui::waveform::{self, Event, Marks, Wave};
 use crate::ui::window::{Do, View};
 use crate::{cues, strings, times};
+use openlab_core::{MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE};
 
 /// The left column, as the macOS app's: its labels, fields and radio buttons, and the gap to
 /// the timeline.
@@ -496,6 +497,20 @@ fn set_rate(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'s
     commit(store, cue, Ok(Change::Rate(rate)))
 }
 
+/// What the rate changes by for each point the pointer goes up, as the macOS app's.
+const RATE_STEP: f64 = 0.01;
+
+/// The cue as it was at the press, its rate dragged `up` points.
+fn rate_dragged(began: &CueKind, up: f64) -> CueKind {
+    let mut kind = began.clone();
+    if let Some(at) = slices::seen(began) {
+        let to = ((at.rate + up * RATE_STEP) * 1000.0).round() / 1000.0;
+        let to = to.clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE);
+        slices::apply(&Change::Rate(to), &mut kind);
+    }
+    kind
+}
+
 /// The rate the file plays at and whether it keeps its pitch there.
 fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let store = &view.doc.store;
@@ -509,19 +524,25 @@ fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             look.faint
         };
         ctl::label(ui, strings::RATE, ctl::font(Size::Small), colour, None);
-        entry(
+        // A drag under way shows what it made, not the answers to its earlier moves.
+        let held = view.win.inspector.scrubbed(ui, chosen.first().id);
+        let field = entry(
             ui,
             view,
             chosen,
             strings::PLAYBACK_RATE,
-            |c| {
-                seen(c)
+            move |c| {
+                seen(held.as_ref().filter(|h| h.id == c.id).unwrap_or(c))
                     .map(|s| slices::rate_text(s.rate))
                     .unwrap_or_default()
             },
             set_rate,
             Entry::new(COUNT_FIELD).centred(),
         );
+        // Dragged up and down too (QLab 5, manual p. 179), for one cue; a still's is off.
+        if chosen.all().len() == 1 {
+            super::scrub::number(ui, view, chosen, &field, rate_dragged);
+        }
         ui.add_space(6.0 - 4.0);
         let keeps = |c: &Cue| seen(c).is_some_and(|s| s.keep_pitch);
         if let Some(on) = tick_sized(ui, chosen, strings::KEEP_PITCH, Size::Regular, keeps) {
@@ -793,7 +814,10 @@ fn buttons(
                 let action = if previewing {
                     TransportAction::StopPreview { cue: Some(cue.id) }
                 } else {
-                    TransportAction::Preview { cue: cue.id }
+                    TransportAction::Preview {
+                        cue: cue.id,
+                        audition: false,
+                    }
                 };
                 view.out.push(Do::Transport(vec![action]));
             }

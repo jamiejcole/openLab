@@ -50,6 +50,7 @@
     "log_seq": 42,
     "network_output_disabled": true,
     "timecode_output_disabled": false,
+    "timecode_input_disabled": false,
     "midi_overrides": {
       "voice_input_disabled": false,
       "msc_input_disabled": false,

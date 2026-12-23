@@ -47,8 +47,13 @@ fn a_workspace_is_made_edited_played_saved_and_closed() {
     let wait = rig.store(doc).cue(cue_id(1)).unwrap().clone();
     assert_eq!(wait.number.as_deref(), Some("1"));
 
-    rig.client
-        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    rig.client.transport(
+        doc,
+        TransportAction::Start {
+            cue: cue_id(1),
+            audition: false,
+        },
+    );
     rig.advance(1.0);
     rig.until("the cue runs", |r| {
         r.store(doc).state(cue_id(1)).state == WireCueState::Running
@@ -100,8 +105,13 @@ fn a_killed_engine_is_replaced_and_its_workspaces_taken_up_again() {
     );
     rig.worked(&call).unwrap();
     rig.client.tell(doc, Request::SetShowMode { on: true });
-    rig.client
-        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    rig.client.transport(
+        doc,
+        TransportAction::Start {
+            cue: cue_id(1),
+            audition: false,
+        },
+    );
     rig.until("it plays in Show Mode", |r| {
         r.store(doc).is_playing() && r.client.doc(doc).unwrap().show_mode()
     });
@@ -154,9 +164,13 @@ fn a_second_app_never_ends_an_engine_that_closes_its_connections() {
     let doc = first.new_workspace();
     let command = add(&first, doc, 1, CueKind::Wait { duration: 600.0 });
     first.client.edit(doc, command, None);
-    first
-        .client
-        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    first.client.transport(
+        doc,
+        TransportAction::Start {
+            cue: cue_id(1),
+            audition: false,
+        },
+    );
     first.advance(1.0);
     first.until("the cue runs", |r| {
         r.store(doc).state(cue_id(1)).state == WireCueState::Running

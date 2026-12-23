@@ -860,6 +860,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             thumbnail.setAX(
                 "\(Self.id)-region-thumbnail-\(n)", label: String(format: loc("stageEditor.thumbnail.ax"), letter))
             let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.cell = MiddleCutPopUpCell(textCell: "", pullsDown: false)
             small(popup)
             let menu = NSMenu()
             let none = NSMenuItem(title: loc("stageEditor.noRoute"), action: nil, keyEquivalent: "")
@@ -876,6 +877,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             }
             popup.menu = menu
             popup.select(chosen)
+            // The closed pop-up may cut the title (`MiddleCutPopUpCell`): the tip has it whole.
+            popup.toolTip = chosen.title
             popup.tag = i
             popup.identifier = NSUserInterfaceItemIdentifier(r.id.raw)
             popup.target = self
@@ -1605,6 +1608,28 @@ final class RegionRowView: NSStackView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .row }
     override func isAccessibilitySelected() -> Bool { isSelected }
+}
+
+/// A pop-up whose closed title is cut in the middle. At the stage editor's least width the route
+/// column holds a few letters, and a title's end names its display, so the routes still read apart.
+/// (The pop-up cell truncates at the tail whatever `lineBreakMode` says, so the cut is made here.)
+final class MiddleCutPopUpCell: NSPopUpButtonCell {
+    /// The title as it was last drawn.
+    private(set) var drawnTitle = ""
+
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        drawnTitle = title.string
+        // With room to spare the frame is only as wide as the title: a title that fits is drawn as it is.
+        guard title.length > 0, title.size().width > frame.width + 1 else {
+            return super.drawTitle(title, withFrame: frame, in: controlView)
+        }
+        let attributes = title.attributes(at: 0, effectiveRange: nil)
+        // The text is inset a little inside its frame: without the margin AppKit cuts it again.
+        drawnTitle = LevelMatrixView.middleCut(
+            title.string, width: frame.width - 4, font: attributes[.font] as? NSFont ?? font ?? .systemFont(ofSize: 11))
+        return super.drawTitle(
+            NSAttributedString(string: drawnTitle, attributes: attributes), withFrame: frame, in: controlView)
+    }
 }
 
 /// A small picture of the stage with one region lit in its colour (the region table's thumbnail).

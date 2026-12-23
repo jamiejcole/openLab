@@ -208,6 +208,19 @@ final class KeyMapPageTests: XCTestCase {
         }
     }
 
+    /// The short action names are one line each in the least window.
+    func testTheShortActionNamesFitOneLineInTheLeastWindow() throws {
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        for action in [WorkspaceKey.loadSelected, .editPostWait, .toggleFlag] {
+            let words = try XCTUnwrap(sc.keyReasons[action]?.superview as? NSStackView)
+            let name = try XCTUnwrap(words.arrangedSubviews.first as? NSTextField)
+            let oneLine = try XCTUnwrap(name.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 1000, height: 100))
+            XCTAssertLessThanOrEqual(name.frame.height, oneLine.height + 1, "\(name.stringValue) wraps")
+        }
+    }
+
     /// Capture: pressing an action's Capture button makes its field wait for a key (a plain Tab is a key
     /// too); the key pressed is the action's key and the field stops waiting.
     func testCaptureThenAKeySetsThatActionsKey() async throws {
@@ -261,12 +274,14 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
-    /// the edit keys, the target-type key and the rest: all of the engine's 17) has a row that can be
-    /// given a key.
+    /// the edit keys, the target-type key and the rest: all of the engine's 19 but the two
+    /// audition keys) has a row that can be given a key.
     func testEveryActionHasARowThatTakesAKey() async throws {
         let free = Array("1234567890abghijk")
-        XCTAssertEqual(free.count, WorkspaceKey.allCases.count)
-        for (action, ch) in zip(WorkspaceKey.allCases, free) {
+        XCTAssertEqual(free.count, WorkspaceKey.listed.count)
+        XCTAssertEqual(
+            Set(WorkspaceKey.allCases).subtracting(WorkspaceKey.listed), [.auditionGo, .auditionPreview])
+        for (action, ch) in zip(WorkspaceKey.listed, free) {
             let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
             XCTAssertNotNil(sc.keyClearButtons[action])
             capture.performClick(nil)
@@ -291,7 +306,7 @@ final class KeyMapPageTests: XCTestCase {
         ] {
             XCTAssertFalse(words.contains(loc(removed)), "\(removed) has no row")
         }
-        XCTAssertEqual(sc.keyFields.count, WorkspaceKey.allCases.count)
+        XCTAssertEqual(sc.keyFields.count, WorkspaceKey.listed.count)
         for line in [
             ("settings.keys.escOnce", "settings.keys.panicAll"), ("settings.keys.escTwice", "settings.keys.stopAll"),
         ] {

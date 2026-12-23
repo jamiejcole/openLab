@@ -64,6 +64,7 @@ use crate::host::{
     Platform, Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
+use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
@@ -75,6 +76,9 @@ pub fn run(args: Vec<String>) -> ExitCode {
         [] => windowed(),
         [flag, path] if flag == "--probe" => {
             super::print_probe(&probe::probe(std::path::Path::new(path)))
+        }
+        [flag, kind, path] if flag == "--frame" => {
+            first_frame::write::<media::Movie>(kind, path, end_now)
         }
         #[cfg(feature = "test-support")]
         [flag, rest @ ..] if flag == "--make-test-media" => match testmedia::make(rest) {

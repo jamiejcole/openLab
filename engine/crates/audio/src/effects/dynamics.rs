@@ -80,6 +80,13 @@ fn curve(over: f64, slope: f64, half_knee: f64) -> f64 {
     }
 }
 
+/// How far a compressor and its limiter hold the sound down: [`Dynamics`]' peak detector, the
+/// reduction applied (dB) and the limiter's gain.
+pub(super) type Held = [f64; 3];
+
+/// Not at all.
+pub(super) const LET_GO: Held = [0.0, 0.0, 1.0];
+
 impl Dynamics {
     pub(super) fn new(rate: f64, params: &Params) -> Self {
         Dynamics {
@@ -97,9 +104,15 @@ impl Dynamics {
     }
 
     pub(super) fn clear(&mut self) {
-        self.held = 0.0;
-        self.reduction = 0.0;
-        self.limit = 1.0;
+        self.hold(LET_GO);
+    }
+
+    pub(super) fn held(&self) -> Held {
+        [self.held, self.reduction, self.limit]
+    }
+
+    pub(super) fn hold(&mut self, held: Held) {
+        [self.held, self.reduction, self.limit] = held;
     }
 
     pub(super) fn process(&mut self, block: &mut [Channel], frames: usize) {

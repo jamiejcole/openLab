@@ -122,7 +122,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 }
 
 /// The notes field here: apart from the inspector's, which may be open on the same cue.
-const NOTES_FIELD: &str = "Notes of the cue standing by";
+pub(super) const NOTES_FIELD: &str = "Notes of the cue standing by";
 
 fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool) {
     let look = view.look;

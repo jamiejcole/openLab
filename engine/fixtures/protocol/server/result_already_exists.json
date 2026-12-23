@@ -1,0 +1,8 @@
+{
+  "type": "result",
+  "id": 51,
+  "error": {
+    "code": "already_exists",
+    "message": "there is a template called Panto already"
+  }
+}

@@ -142,6 +142,7 @@ enum AX {
     static let overrideNetwork = "override-network"
     static let overrideNote = "override-note"
     static let overrideTimecode = "override-timecode"
+    static let overrideTimecodeInput = "override-timecode-input"
     static let preferencesLogLevel = "preferences-log-level"
     static let preferencesDuplicateField = "preferences-duplicate-field"
     static let footerOverride = "footer-override"

@@ -528,3 +528,24 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn a_lists_own_time_starts_it_once_and_a_time_slept_through_is_missed() {
+    let mut ws = workspace(vec![clocked(memo(1), 10, 31, 0)]);
+    let mut own = clocked(memo(9), 10, 31, 0).triggers;
+    ws.cue_lists[0].settings.triggers = own.clone();
+    let mut w = WallClockWatch::new();
+    let t = at(MONDAY, 10, 30, 59);
+    w.advance(&ws, wt(t));
+    let step = w.advance(&ws, wt(t + 1));
+    assert_eq!(
+        (step.start_lists, step.start),
+        (vec![list_id(1)], vec![id(1)])
+    );
+    assert!(w.advance(&ws, wt(t + 2)).start_lists.is_empty());
+    own.wall_clock.hours = 11;
+    ws.cue_lists[0].settings.triggers = own;
+    let step = w.advance(&ws, wt(t + 2 * 3600));
+    assert_eq!(step.missed_lists, vec![list_id(1)]);
+    assert!(step.start_lists.is_empty());
+}

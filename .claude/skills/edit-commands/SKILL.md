@@ -11,7 +11,11 @@ Every change to a workspace is a `Command` (`openlab-core`: `command.rs` with `c
 let inverse = workspace.apply(command)?;   // Result<Inverse, CommandError>
 ```
 
-`Inverse` is a `Command`: applying it undoes the original, applying that result redoes it. `History` holds the undo and redo stacks of inverses and is the **only** thing that changes a workspace in the engine (`execute`, `execute_coalescing`, `undo`, `redo`). Undo is unlimited. Call `History::clear` when the workspace changes behind its back. `execute` returns `Ok(true)` if it recorded a change and `Ok(false)` if it changed nothing.
+`Inverse` is a `Command`: applying it undoes the original, applying that result redoes it. `History` holds the undo and redo stacks of inverses and is the **only** thing that changes a workspace in the engine (`execute`, `execute_coalescing`, `undo`, `redo`). Undo is unlimited. Call `History::clear` when the workspace changes behind its back.
+
+A doc holds `Histories` (`histories.rs`): one `History` for the show computer and one per collaboration guest.
+
+`execute` returns `Ok(true)` if it recorded a change and `Ok(false)` if it changed nothing.
 
 Each step also carries its name (`step_name.rs`, `StepName`: stage, route, region and cue edits (add, remove, move, paste, renumber, rename, other property), named from the command and the workspace before it; a transaction of one command takes its name, one of several properties of one route is `EditRoute`, a transaction of several cue edits with one name keeps it, others none).
 Undo and redo move the name with the step, a coalesced gesture keeps its first edit's; `undo_name` / `redo_name` reach clients in `document` (docs/protocol.md).
@@ -24,6 +28,9 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 - **An undo or redo is never refused because a cue is playing**, and is never refused for a value problem (`apply_restoring`).
 - **A no-op is not an edit**: no undo step, no revision, no `model_changed`, document stays clean.
 - **A hostile client cannot overflow the stack or fill memory through one command**: depth is checked before recursing; memory bounds are refused.
+- **Each person undoes their own edits only, and nobody's step is dropped or blocked for what somebody else did** (`Histories`). `step_within` applies a step as far as it fits: values somebody else set since stay (`Changed` remembers who set each last; of a cue's kind each field by itself), what is about a missing cue is skipped, and a cue it brings back always comes back. `Stepped` says what was left out.
+  While another person can edit (`EditBy::shared`), adding, removing and moving cues or lists is not recorded. A guest's history is bounded in steps and bytes, the show computer's is not. There is one way for the show computer and guests, joined or not: no path of its own for either.
+  A new `Command` that adds, removes or moves a cue or list goes in `is_structural`, one a guest can send that sets a value in `each_slot`, a property that sets one field of the kind in `field_of`, and each gets its cost in `edit_cost.rs`.
 - **No edit makes a workspace too large to send.** The engine applies commands, undo and redo through `History::execute_within` / `step_within` with the doc's `Weight`: one that would take the workspace past `MAX_WORKSPACE_WEIGHT` is refused (`WorkspaceTooLarge`) and rolled back, history untouched (`references/limits.md`).
 - **A volume limit can never be exceeded by any command**, fader or peer (see `references/settings-hotkeys-volume.md`).
 
@@ -39,7 +46,7 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 
 ## Network cue properties
 `destination`, `address` and `args` of `CueProperty` apply to Network cues only (`PropertyNotApplicable` otherwise). They undo, redo, coalesce (one gesture key, one slot per property) and batch like other properties.
-- `Duration` applies to a Network cue too (`send.duration`). The fade fields (`fade_type`, `fps`, `number_type`, `fade_from`, `fade_to`, `fade_from_y`, `fade_to_y`, `fade_curve`) are `KindFields`, flattened into the kind; a value `NetworkSend::repair` would change on load (fps outside 1 to 120, a value beyond 1e9, a curve not linear or custom) is refused through `subtree_issues` with the field's words, as on every path that makes the cue.
+- `Duration` applies to a Network cue too (`send.duration`). The fade fields (`fade_type`, `fps`, `number_type`, `fade_from`, `fade_to`, `fade_curve`, `path`) are `KindFields`, flattened into the kind; a value `NetworkSend::repair` would change on load (fps outside 1 to 120, a value beyond 1e9, a curve not linear or custom, a path value past its limits) is refused through `subtree_issues` with the field's words, as on every path that makes the cue.
 - As in QLab 5, the editor **accepts a malformed message and a destination naming no network patch**: the cue shows broken (`network_message_invalid` / `network_patch_missing`) and never sends.
 - Only memory bounds are refused (`InvalidMessage(reason)`, nothing changes): see `references/limits.md`.
 - Every path that creates or replaces a Network cue applies the same bounds: `AddCue`, `Paste`, `PasteClipboard` (each new cue at any depth in a pasted group) and `SetCueProperty { Kind }`, from `subtree_issues`, refused as `InvalidCue` (`TooLarge`). Every refusal reaches the client as `command_refused`. Load keeps an over-limit message and warns.
@@ -126,6 +133,8 @@ A run of `AddCue`/`Paste` in a `Transaction` is checked against one index of the
   - `SetCueListNumber` sets a list's number or none (`null`): not empty, a name's limits, refused when another list has it; undoable, coalescing like a rename.
   - `SetCueListTimecode` sets a list's `TimecodeSync` whole (TRG-04): refused with `InvalidValue` when `TimecodeSync::repair` would change it (a channel, lookback or freewheel out of range, a MIDI device name that cannot be stored), except as an inverse; the same value is no change; undoable, coalescing per list. `RemoveCueList`'s inverse restores non-default settings with it.
     - A cue's `triggers.timecode` rides in the `Triggers` property and is judged by `TimecodeTrigger::repair` through `subtree_issues` (a field out of range refused).
+  - `SetCueListProperty { id, property }` (`command/lists.rs`) sets one of a list's or cart's own settings (`ListSettings`: notes, colour, flag, armed, auto-load, triggers and the options beside them) by the cue's own `set_property` on a stand-in cue, so a list refuses what a cue refuses; any other property is `InvalidValue`.
+    - Coalesces per list and property. `RemoveCueList`'s inverse carries each setting that is not a new list's (`list_settings_commands`: a new setting goes there too). The key map refuses a list's hotkey (`HotkeyClash::CueList`).
 - Carts (CL-04; `cart.rs`, `command/cart.rs`): a cue list with `cart: Some(CartGrid)`, its top-level cues each on a tile (`cart_position`, from 1). `AddCart { index, id, name, grid }` (grid absent: 4 x 4) and `SetCartGrid { id, grid }` refuse a size out of 1 to 15 (`InvalidValue`);
   - `SetCartGrid` refuses a list that is no cart (`NotACart`) and a grid that leaves a cue's tile off it (`CartTooSmall`, naming the cue by its number and name, never its id, in a whole sentence), coalesces per cart, the same grid is no change. `RemoveCueList` removes a cart as a list; its inverse starts with `AddCart`; `LastCueList` guards the last list that is not a cart.
   - `MoveCartCue { id, to }` refuses a tile off the grid (`InvalidValue`), one another cue holds (`CartTileTaken` naming that cue) and a cue not on a cart's top level (`NotInCart`); `SwapCartCues { a, b }` swaps two cues of one cart and is its own inverse.

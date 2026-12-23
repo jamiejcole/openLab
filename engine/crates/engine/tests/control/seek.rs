@@ -399,7 +399,10 @@ fn a_group_child_moved_while_its_group_runs_leaves_its_sibling_alone() {
 fn previewing_cue_click_jumps_the_preview_and_does_not_end_it() {
     let path = wav(&ramp(8000));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(800);
     seek(&mut s, 1, 0.5);
     s.run(800);
@@ -1108,4 +1111,107 @@ fn a_paused_relinked_cue_whose_file_was_deleted_breaks_once_when_moved_to_a_time
     s.transport(TransportAction::Reset { cue: id(1) });
     s.run(BLOCK);
     next_start_plays_the_new_file(&mut s);
+}
+
+/// A click in the waveform of a cue with a delay: the echoes of what played before it go on under
+/// the new place, so a steady sound stays steady; a stop then lets all of it ring, a hard stop
+/// none, however soon after the click.
+#[test]
+fn echoes_go_on_through_a_click_and_belong_to_the_cue_that_was_clicked() {
+    for (wait, hard) in [(3000, false), (3000, true), (0, true), (BLOCK, true)] {
+        let c = audio(1, &wav(&dc(60_000, 0.25)), 0);
+        let c = with_effects(c, &[echo(1, 1600, 0.0)]);
+        let mut s = show(workspace(vec![c]));
+        start(&mut s, 1);
+        s.run(6000);
+        let from = s.now() as usize;
+        seek(&mut s, 1, 4.0);
+        s.run(wait.min(800));
+        if wait == 3000 {
+            s.run(wait - 800);
+            let x = s.channel(0);
+            crate::show::assert_level(&x[from - 100..], 0.5, 0.005, "through the click");
+        }
+        let t = s.now() as usize;
+        s.transport(match hard {
+            true => TransportAction::HardStop { cue: id(1) },
+            false => TransportAction::StopAll,
+        });
+        s.run(4000);
+        let x = s.channel(0);
+        let case = format!("stopped {wait} after, hard {hard}");
+        if hard {
+            crate::show::assert_level(&x[t..], 0.0, 1e-7, &case);
+        } else {
+            crate::show::assert_level(&x[t + 60..t + 1500], 0.25, 0.005, &case);
+        }
+        assert!(s.control().is_idle(), "{case}");
+    }
+}
+
+/// A click whose new voice has no chain yet waits for it, the sound playing on: neither a gap nor a
+/// moment without effects. And a compressor goes on under the new place as far down as it was.
+#[test]
+fn a_click_waits_for_its_effects_and_a_compressor_goes_on() {
+    let squash = serde_json::json!({ "threshold": -40.0, "ratio": 10.0 });
+    let squash = effect(1, "compressor", squash);
+    let c = with_effects(audio(1, &wav(&dc(60_000, 0.5)), 0), &[squash]);
+    let mut s = show(workspace(vec![c]));
+    start(&mut s, 1);
+    s.run(8000);
+    let from = s.now() as usize;
+    s.control_mut().hold_chains(true);
+    seek(&mut s, 1, 4.0);
+    s.run(1200);
+    s.control_mut().hold_chains(false);
+    s.run(2000);
+    let x = s.channel(0);
+    let level = x[from - 1];
+    assert!(level < 0.03, "held down: {level}");
+    assert_level(&x[from..], level, level * 0.1, "through the click");
+}
+
+/// Panicked while a click still waits for its new voice, the cue fades out; a hard stop of all in
+/// that fade cuts it as it cuts any other.
+#[test]
+fn a_hard_stop_cuts_the_fade_of_a_cue_panicked_during_a_click() {
+    for (wet, preview) in [(false, false), (true, false), (false, true), (true, true)] {
+        let c = audio(1, &wav(&dc(60_000, 0.5)), 0);
+        let c = with_effects(c, &[trim(1, 0.0)]);
+        let mut s = show(workspace(vec![c]));
+        s.run(BLOCK * 2);
+        // The new voice's chain, and where it is to play dry the first one's, is not built.
+        s.control_mut().hold_chains(true);
+        if !wet {
+            let more = serde_json::json!({ "type": "add", "index": 0, "effect": trim(2, 0.0) });
+            crate::show::edit_effects(&mut s, 1, more);
+        }
+        s.transport(match preview {
+            true => TransportAction::Preview {
+                cue: id(1),
+                audition: false,
+            },
+            false => TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            },
+        });
+        s.run(1024);
+        seek(&mut s, 1, 4.0);
+        s.run(BLOCK);
+        s.transport(TransportAction::Panic);
+        s.run(320);
+        let t = s.now() as usize;
+        s.transport(TransportAction::HardStopAll);
+        s.run(1000);
+        let x = s.channel(0);
+        assert!((0.1..0.4).contains(&x[t - 1]), "in the fade: {}", x[t - 1]);
+        crate::show::assert_level(
+            &x[t..],
+            0.0,
+            1e-7,
+            &format!("cut, wet {wet}, preview {preview}"),
+        );
+        assert!(s.control().is_idle());
+    }
 }

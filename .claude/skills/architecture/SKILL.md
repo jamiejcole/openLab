@@ -34,12 +34,13 @@ engine process
 
 ## Crates
 - `crates/core` (`openlab-core`): model, commands/undo, cue state machine, scheduler, show-file (de)serialisation and migrations, protocol types. No I/O, threads, clocks. `#![forbid(unsafe_code)]`.
+- `crates/adapters` (`openlab-adapters`): the Windows adapter list, the choice of the one a destination names (pure), and the socket option that sends by it. Used by the engine and the Windows app; no thread of its own.
 - `crates/audio`: device layer, decode/resample, disk streaming, real-time mixer, offline render driver.
 - `crates/engine` (binary): control thread, wiring core to audio, WebSocket server, OSC, persistence I/O, logging, lifecycle.
 - Other dirs: `fuzz/` (fuzz targets), `engine/fixtures/` (golden JSON), `mac/` (app, XcodeGen), `mac/TestShows/`.
 - `crates/video` (`openlab-video`): the stage host binary `openlab-stage`, the only one that draws the show's pictures or links a video decoder. The engine does not depend on it; core holds the link's message types (`stage_link`) and the stage model.
-- `crates/app` (`openlab-app`): the Windows app, a thin client over the same WebSocket as the macOS app. It depends on core only; nothing depends on it. Skill `windows-app`.
-- Keep the crate count at five (the fourth, `crates/video`, and the stage host process: user decision 2026-11-13; the fifth is the Windows app). Add a module before a crate.
+- `crates/app` (`openlab-app`): the Windows app, a thin client over the same WebSocket as the macOS app. It depends on core and adapters only; nothing depends on it. Skill `windows-app`.
+- Keep the crate count at six (the fourth, `crates/video`, and the stage host process: user decision 2026-11-13; the fifth is the Windows app; the sixth is `crates/adapters`, as the engine and the app both read the adapter list and core allows no `unsafe`). Add a module before a crate.
 - OS-specific code lives in a `platform` module per crate behind `cfg` (paths, sleep prevention, relaunch, RT priority).
 - Show-file paths are relative with forward slashes or absolute; compare them case-insensitively on Windows (NFR-31/32). The protocol is UI-agnostic, so the Windows app does not touch the engine.
 - **The engine stays windowless** (user decision 2026-11-13, replacing "the engine will own output windows"): output windows live in the stage host, a child process the engine spawns and supervises, so the stages come down while no app is connected (and return when it reconnects; the app's own black after an engine crash stays until Esc) and a stage host crash or hang never stops sound. Skill `video`.
@@ -53,6 +54,8 @@ engine process
 | Stage link (`openlab-stage-link`), its writer and readers | the stage host child: spawn, hello, ping watchdog, relaunch, quit; validates every line it reads | Yes |
 | Disk pool, disk-open pool | decoders, resamplers; opening files so a hung open never holds a worker | Yes |
 | Network (tokio) | WebSocket sessions, OSC sockets | Async; forwards to the control inbox |
+| Collaboration (`openlab-collab`, a tokio runtime of its own) | the socket other computers join through, their encrypted links (skill `engine-ws-server`) | Async; disk and key derivation on its helper threads |
+| Shows joined on other computers (`openlab-join`, 2 threads, another runtime, started by the first join) | a task for each: its link, the copy of the show, what was asked of it (same skill). Nothing of it reaches the control thread | As above |
 | Writer | log file, atomic saves | Yes |
 | Helpers: media probe pool, media watch (`openlab-watch`), device open/list threads, document worker, net send (one per Network-cue destination), net look-up | blocking work of one kind | Yes |
 | MIDI (`openlab-midi`, running CoreMIDI's run loop on macOS) and the system's MIDI input callbacks | MIDI device lists, open inputs and outputs, sends; callbacks only parse and queue (skill `midi`) | Yes |

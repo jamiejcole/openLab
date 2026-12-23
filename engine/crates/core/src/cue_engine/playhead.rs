@@ -26,6 +26,8 @@ pub(super) struct Playhead {
     /// this set now that was not before, whether the playhead moved or the list was edited
     /// around it (see `CueEngine::forget_continues`).
     pub around: Vec<CueId>,
+    /// The last GO accepted on the list, or start of the list (`list_start.rs`).
+    pub last_go: Option<super::time::SampleTime>,
 }
 
 /// What an edit did around a playhead whose positions the cue index holds, read from the index
@@ -52,6 +54,7 @@ impl Playhead {
             order: Some(order),
             followed: None,
             around: Vec::new(),
+            last_go: None,
         }
     }
 
@@ -459,6 +462,7 @@ mod follow_tests {
             order: Some(order.to_vec()),
             followed: None,
             around: Vec::new(),
+            last_go: None,
         }
     }
 

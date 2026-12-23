@@ -211,6 +211,14 @@ impl Control {
             && let Some(mut cx) = self.cx_of(doc)
         {
             cx.patch_faulted(slot, patch, disabled, tell);
+        } else if disabled {
+            // The silent slot: no patch's, and any doc's auditions may play through it.
+            self.each_doc(|cx| {
+                let now = cx.now();
+                let mut fx = Effects::default();
+                cx.doc.auditions.fail_slot(slot, now, &mut fx);
+                cx.follow_auditions(fx, now);
+            });
         }
     }
 
@@ -290,6 +298,7 @@ impl DocCx<'_> {
         let mut fx = Effects::default();
         let message = if disabled {
             self.doc.voices.fail_slot(slot, now, &mut fx);
+            self.doc.auditions.fail_slot(slot, now, &mut fx);
             format!(
                 "patch \"{name}\" kept failing in the audio engine: the cues playing on it were \
                  stopped, and it plays on another mixer slot from here if one is free"

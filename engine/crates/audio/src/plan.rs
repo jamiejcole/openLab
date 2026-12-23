@@ -206,6 +206,14 @@ pub fn plan_at_rate(
     Ok(slices)
 }
 
+/// Whether entry `k` of `table` is of a slice that loops, whichever of its passes is under way: one
+/// played more than once, or in several entries (a start part way in splits it).
+pub fn slice_loops(table: &[Slice], k: usize) -> bool {
+    let Some(s) = table.get(k) else { return false };
+    let same = |i: usize| table.get(i).is_some_and(|n| n.index == s.index);
+    s.plays != Plays::Times(1) || same(k + 1) || k.checked_sub(1).is_some_and(same)
+}
+
 /// Total frames a table plays; `None` if any entry loops forever.
 pub fn total_frames(slices: &[Slice]) -> Option<u64> {
     slices.iter().try_fold(0u64, |acc, s| match s.plays {

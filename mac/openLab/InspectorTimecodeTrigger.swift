@@ -117,7 +117,9 @@ final class TimecodeTriggerRow: NSObject, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else {
+            return control.endTyping(by: selector)
+        }
         field.stringValue = spec.display(format)
         control.window?.makeFirstResponder(nil)
         return true

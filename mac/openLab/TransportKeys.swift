@@ -114,9 +114,11 @@ extension WorkspaceKey {
     }
 
     /// A new workspace's key, QLab 5's defaults (manual pp. 69-70); the target type steps on
-    /// Option-T (p. 121).
+    /// Option-T (p. 121); Audition GO and Audition Preview are Option-Space and Option-V.
     var defaultChord: KeyChord? {
         if self == .cycleTargetType { return KeyChord("t", [.option]) }
+        if self == .auditionGo { return KeyChord(" ", [.option]) }
+        if self == .auditionPreview { return KeyChord("v", [.option]) }
         let keys: [WorkspaceKey: String] = [
             .go: " ", .pauseAll: "[", .resumeAll: "]", .loadSelected: "l", .pauseResumeSelected: "p",
             .previewSelected: "v", .panicSelected: "s", .editNumber: "n", .editName: "q", .editNotes: "o",
@@ -131,6 +133,8 @@ extension WorkspaceKey {
     /// The key-map page's columns: the workspace actions, then the cue-editing actions.
     static let workspaceActions = allCases.filter { $0.command != nil }
     static let editingActions = allCases.filter { $0.editKey != nil }
+    /// The actions with a row on the page. The audition keys have none until the app acts on them (#692).
+    static let listed = workspaceActions + editingActions
 }
 
 /// The key map of one workspace, read from its `settings.hotkeys` (QLab keeps it per workspace).

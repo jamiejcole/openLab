@@ -108,8 +108,14 @@ impl DocCx<'_> {
             self.doc.model.engine(),
             self.doc.media.index(),
             self.eng.config.prime_cues,
-            sounds,
+            |kind| sounds(kind) || has_effects(kind),
         );
+        let ws = self.doc.model.ws();
+        let kind = |c: &CueId| self.doc.media.index().locate(ws, *c).map(|c| &c.kind);
+        let with_effects: Vec<CueId> = (wanted.iter().copied())
+            .filter(|c| kind(c).is_some_and(has_effects))
+            .collect();
+        wanted.retain(|c| kind(c).is_some_and(sounds));
         // A Video cue whose file is known to have no sound (a still, a silent movie) has
         // nothing to prime: it takes no share of the pool from the cues that do.
         wanted.retain(|c| !self.known_silent(*c));
@@ -160,6 +166,8 @@ impl DocCx<'_> {
             floor,
         };
         let cut = self.doc.voices.prime(&wanted, cap, burst, &mut env);
+        let most = self.eng.config.max_primes;
+        (self.doc.voices).chains_ahead(&with_effects, most, &env);
         let held = self.doc.voices.primed().count();
         let entry = self.eng.primes.entry(id).or_default();
         entry.held = held;
@@ -273,6 +281,15 @@ fn sounds(kind: &CueKind) -> bool {
         CueKind::Video { media, sound, .. } => media.is_some() && sound.patch.is_some(),
         _ => false,
     }
+}
+
+/// Cues whose sound goes through effects, for which a chain is built ahead.
+fn has_effects(kind: &CueKind) -> bool {
+    let sounds = matches!(
+        kind,
+        CueKind::Audio { .. } | CueKind::Mic { .. } | CueKind::Video { .. }
+    );
+    sounds && kind.effects().is_some_and(|l| !l.is_empty())
 }
 
 /// Cues whose picture is opened ahead: Video cues with a file and a stage, and Text cues with

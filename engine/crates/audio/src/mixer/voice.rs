@@ -6,7 +6,7 @@
 use crate::fade_shape::FadeShape;
 use crate::gain::{Curve, CurveRamp, DbParam, Fade, MAX_GAIN, Param, ramp_value, sanitize_gain};
 use crate::meter::{Meters, next_epoch};
-use crate::plan::{Plays, Slice, StreamLink};
+use crate::plan::{Plays, Slice, StreamLink, slice_loops};
 
 use super::inserts::Inserts;
 use super::render::deinterleave;
@@ -371,6 +371,11 @@ pub(super) struct Voice {
     /// See [`super::EffectCommand::Release`]: like `stop`, but on what goes into the effects.
     pub(super) release: Param,
     pub(super) release_end: Option<SampleTime>,
+    /// Frames it still waits for its effects without a sound ([`VoiceStart::effects_within`]):
+    /// `declick` is 0 meanwhile.
+    pub(super) waits: u64,
+    /// Its effects came in after such a wait, and nothing went through them yet.
+    pub(super) fresh_fx: bool,
     pub(super) fx: Inserts,
     /// Its sound is over and it was reported finished (`start` is gone): only its effects
     /// ring, since this sample.
@@ -407,11 +412,16 @@ pub(super) struct Voice {
     pub(super) slip_gap: u64,
     /// Not yet rendered: gain sets apply without de-zipper.
     pub(super) fresh: bool,
+    /// Resumed from silence (its tails and effects over) and not rendered since: nothing is heard, so
+    /// a gain set with no fade of its own is there at once, as on its start sample.
+    pub(super) hushed: bool,
     pub(super) underrunning: bool,
     /// Frames missed to underruns and not yet told (`Event::UnderrunEnded`).
     pub(super) missed: u64,
     /// `Some` while paused; then nothing is read and no gain advances.
     pub(super) paused: Option<Paused>,
+    /// Its end was moved behind where it is paused: over on the resume unless it moves on again.
+    over: bool,
     /// Declick gain: ramps up from silence on resume, 1.0 otherwise.
     pub(super) declick: Param,
     /// See [`Move`].
@@ -491,6 +501,8 @@ impl Voice {
             stop_end: None,
             release: Param::new(1.0),
             release_end: None,
+            waits: 0,
+            fresh_fx: false,
             fx: Inserts::new(),
             ringing: None,
             ring_cost: 0,
@@ -506,9 +518,11 @@ impl Voice {
             slip: 0,
             slip_gap: 0,
             fresh: false,
+            hushed: false,
             underrunning: false,
             missed: 0,
             paused: None,
+            over: false,
             declick: Param::new(1.0),
             moving: None,
             next_patch: None,
@@ -595,6 +609,17 @@ impl Voice {
         self.tail = tail;
     }
 
+    /// Nothing more of it plays: the current play is its last, no entry follows, and it is
+    /// over. Truncating keeps the table's memory: nothing is freed on the audio thread.
+    fn end_here(&mut self) {
+        self.over = false;
+        self.left = 0;
+        self.plays_left = Some(0);
+        if let Some(s) = self.start.as_mut() {
+            s.slices.truncate(self.entry.saturating_add(1));
+        }
+    }
+
     /// Its cue's end moved while it plays ([`CommandKind::EndAt`]): entry `k` becomes the
     /// table's last, `frames` long, and the voice ends where it reaches that (on its next frame
     /// if it is there already, so a paused voice ends when it resumes); `frames` 0 ends it on
@@ -627,6 +652,12 @@ impl Voice {
         };
         let played_in = cur.frames.saturating_sub(self.left);
         let past = frames == 0 || self.entry > k || (self.entry == k && played_in >= frames);
+        // Paused, the end may move on again before the resume: the voice keeps its place (and
+        // the fades of its tail) and is over only if the end is still behind it then.
+        self.over = past && self.paused.is_some() && frames > 0 && self.entry == k;
+        if self.over {
+            return;
+        }
         let keep = if past { self.entry } else { k };
         if let Some(s) = self.start.as_mut() {
             // Truncating keeps the table's memory: nothing is freed on the audio thread.
@@ -636,9 +667,7 @@ impl Voice {
             }
         }
         if past {
-            // Nothing more of it plays: the current play is its last, and it is over.
-            self.left = 0;
-            self.plays_left = Some(0);
+            self.end_here();
             self.devamp = None;
         } else if self.entry == k {
             self.left = frames - played_in;
@@ -831,10 +860,18 @@ impl Voice {
         self.used = width.max(trims);
         meters.widen(self.slot, width);
         self.fresh = true;
+        self.hushed = false;
         self.underrunning = false;
         self.missed = 0;
         self.paused = None;
-        self.declick.set(1.0);
+        self.over = false;
+        self.waits = if s.effects.is_none() {
+            s.effects_within
+        } else {
+            0
+        };
+        self.fresh_fx = false;
+        self.declick.set(if self.waits > 0 { 0.0 } else { 1.0 });
         (self.xdone, self.xlen) = (0, 0);
         self.moving = None;
         self.next_patch = None;
@@ -987,7 +1024,7 @@ impl Voice {
     }
 
     /// Arms a devamp at the end of the current play (CT-16), also while an earlier devamp's
-    /// loop exit is still playing. Ignored without a slice table, while a different devamp is
+    /// loop exit is still playing. Ignored without a slice table, in a slice that does not loop, while a different devamp is
     /// pending, or when continuing out of a loop has no link.
     pub(super) fn request_devamp(&mut self, stop: bool, t: SampleTime, outbox: &mut Outbox) {
         let ignored = Event::DevampIgnored {
@@ -1006,6 +1043,14 @@ impl Voice {
             } else {
                 outbox.emit(ignored);
             }
+            return;
+        }
+        // Only a slice that loops is left, in any of its passes (QLab: a devamp of anything
+        // else does nothing).
+        let rest_of_loop = self.entry == 0 && self.start.as_ref().is_some_and(|s| s.in_loop);
+        let table = self.start.as_ref().map_or(&[][..], |s| &s.slices);
+        if !rest_of_loop && !slice_loops(table, self.entry) {
+            outbox.emit(ignored);
             return;
         }
         let more_plays = self.plays_left != Some(0)
@@ -1220,9 +1265,11 @@ impl Voice {
         scratch: &mut [f32],
         outbox: &mut Outbox,
     ) {
+        let silent = self.silent();
         let Some(p) = self.end_pause(t) else {
             return;
         };
+        self.hushed |= silent;
         self.fx.resume(dezip);
         // Nothing heard yet, or resumed on the pause sample before any of the tail played: the
         // voice simply carries on. Otherwise fade in, crossfading with what is left of the tail.
@@ -1231,7 +1278,9 @@ impl Voice {
                 self.keep_tail(p, block, scratch);
             }
             self.declick.set(0.0);
-            self.declick.ramp_to(1.0, dezip, Curve::Linear);
+            if self.waits == 0 {
+                self.declick.ramp_to(1.0, dezip, Curve::Linear);
+            }
         }
         if id != self.id {
             // Peaks so far belong to the old id; from here on they are the new id's.
@@ -1244,6 +1293,11 @@ impl Voice {
         self.id = id;
         if let Some(s) = self.start.as_mut() {
             s.voice = id;
+        }
+        // A devamp asked for while paused is still answered: it leaves here, where it ends.
+        if self.over {
+            self.end_here();
+            self.retail();
         }
         // Answers requests made while paused. A devamp answered before the pause is not
         // announced again: the cue engine re-sends it for the resumed id and gets its answer.
@@ -1320,7 +1374,17 @@ impl Voice {
         dezip: u64,
         outbox: &mut Outbox,
     ) {
-        let silent = self.fresh || self.silent();
+        let waited = self.waits > 0;
+        let silent = self.fresh || waited || self.silent();
+        if waited {
+            self.waits = 0;
+            if self.fresh {
+                self.declick.set(1.0);
+            } else {
+                self.declick.ramp_to(1.0, dezip, Curve::Linear);
+                self.fresh_fx = true;
+            }
+        }
         if self.paused.is_some() && silent {
             // New effects hold nothing until it resumes.
             self.fx.idle = true;
@@ -1501,8 +1565,10 @@ impl Voice {
             return Step::End;
         };
         let voice = self.id;
-        // Voices without a slice table report only VoiceFinished.
-        let events = self.has_slices();
+        // Voices without a slice table report only VoiceFinished, and a guest's no slices and
+        // loops: a short loop's would crowd the others' events out of the queue.
+        let guest = self.start.as_ref().is_some_and(|s| s.guest);
+        let events = self.has_slices() && !guest;
         let mut emit = |e: Event| {
             if events {
                 outbox.emit(e);

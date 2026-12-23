@@ -79,7 +79,7 @@ impl Voices {
         };
         let (ready, source) = match reads.own.as_deref().and_then(Source::open) {
             Some(found) => found,
-            None => cue_file(c, env)?,
+            None => cue_file(c, reads.outlet, env)?,
         };
         let mut spec = match &reads.kept {
             Some(p) => p.spec(),
@@ -120,7 +120,7 @@ impl Voices {
         if slices.is_empty() {
             return Err(PrepError::Empty);
         }
-        let rate = rate_for(env, cue);
+        let rate = rate_for(env, cue, reads.outlet);
         // The table the voice plays, at its device's rate; the core's length is that table's.
         let slices =
             openlab_audio::rescale(&slices, planned_at, rate, info.frames_at_speed(rate, speed));
@@ -139,13 +139,14 @@ impl Voices {
             speed,
             slices,
         };
-        let stream = match &reads.line {
-            None => env.streamer.prepare_at(req, rate),
-            Some(line) => {
-                let gliding = gliding(line, reads.fades.as_ref(), &table, scale);
-                env.streamer.prepare_gliding(req, gliding, rate)
-            }
+        let gliding =
+            (reads.line.as_ref()).map(|line| gliding(line, reads.fades.as_ref(), &table, scale));
+        let holder = if self.auditions {
+            StreamFor::Guest
+        } else {
+            StreamFor::Show
         };
+        let stream = env.streamer.prepare_for(holder, req, gliding, rate);
         match stream {
             Ok(stream) => Ok(Made {
                 ready: Box::new(Ready {
@@ -181,7 +182,7 @@ impl Voices {
         let usable = offset == 0
             && self.primes.get(&cue).is_some_and(|p| {
                 sig_of(env, cue).as_ref() == Some(&p.sig)
-                    && p.ready.scale.local_rate() == rate_for(env, cue)
+                    && p.ready.scale.local_rate() == rate_for(env, cue, AuditionOutput::Unchanged)
             });
         let prime = self.primes.remove(&cue)?;
         if usable {
@@ -195,8 +196,17 @@ impl Voices {
         self.primes.get(&cue).is_some_and(|p| {
             p.ready.stream.handle.is_primed()
                 && sig_of(env, cue).as_ref() == Some(&p.sig)
-                && p.ready.scale.local_rate() == rate_for(env, cue)
+                && p.ready.scale.local_rate() == rate_for(env, cue, AuditionOutput::Unchanged)
         })
+    }
+
+    /// Which file `cue`'s primed stream has open, if it is known and [`Self::take_prime`] would
+    /// take it.
+    pub fn primed_file(&self, cue: CueId, env: &Env<'_>) -> Option<FileId> {
+        let p = self.primes.get(&cue)?;
+        let usable = sig_of(env, cue).as_ref() == Some(&p.sig)
+            && p.ready.scale.local_rate() == rate_for(env, cue, AuditionOutput::Unchanged);
+        usable.then(|| p.ready.file_open())?
     }
 
     /// Lets go of `cue`'s primed stream.
@@ -214,6 +224,7 @@ impl Voices {
         };
         self.release(run);
         let id = env.ids.next(env.doc);
+        let rack = self.spares.remove(&cue);
         self.insert(
             id,
             VoiceRec {
@@ -226,6 +237,7 @@ impl Voices {
                 offset: 0,
                 shown: 0,
                 media: cue_media(env.ws, cue),
+                rack,
                 ..rec(cue, run, false)
             },
         );
@@ -240,13 +252,14 @@ impl Voices {
     pub fn prime(&mut self, wanted: &[CueId], max: usize, burst: usize, env: &mut Env<'_>) -> bool {
         let wanted: Vec<CueId> = wanted.iter().copied().take(max).collect();
         let mut made = 0;
+        let mut cut = false;
         self.primes.retain(|cue, p| {
             wanted.contains(cue)
                 && sig_of(env, *cue).as_ref() == Some(&p.sig)
-                && p.ready.scale.local_rate() == rate_for(env, *cue)
+                && p.ready.scale.local_rate() == rate_for(env, *cue, AuditionOutput::Unchanged)
                 && (p.ready.stream.handle.is_primed() || !movie_changing(env, *cue))
         });
-        for cue in wanted {
+        for &cue in &wanted {
             if self.primes.contains_key(&cue)
                 || self.by_run.values().any(|id| {
                     self.recs
@@ -263,7 +276,8 @@ impl Voices {
                 continue;
             }
             if made >= burst {
-                return true;
+                cut = true;
+                break;
             }
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
@@ -274,7 +288,7 @@ impl Voices {
                 self.primes.insert(cue, Prime { ready, sig });
             }
         }
-        false
+        cut
     }
 
     /// Checks the streams of live voices for failures: each failed run is reported once, a
@@ -386,8 +400,13 @@ fn gliding(line: &RateLine, fades: Option<&Fades>, table: &[Slice], scale: Scale
 /// stopped, its plan looping).
 const LIVE_FRAMES: u64 = 1 << 40;
 
-/// The file `c` names now, to make its voice's stream from: its probe and what to read.
-pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Media), PrepError> {
+/// The file `c` names now, to make the stream of its voice on `outlet` from: its probe and what
+/// to read.
+pub(super) fn cue_file(
+    c: &Cue,
+    outlet: AuditionOutput<PatchId>,
+    env: &Env<'_>,
+) -> Result<(Arc<media::Ready>, Media), PrepError> {
     match &c.kind {
         CueKind::Audio {
             media: Some(media), ..
@@ -395,7 +414,6 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
             let key = media.as_str();
             match env.media.get(key) {
                 None | Some(Probe::Pending) => return Err(PrepError::Pending),
-                // A file probed as a picture (a Video cue uses it too) has no audio plan here.
                 Some(Probe::Failed | Probe::Picture(_)) => return Err(PrepError::Failed),
                 Some(Probe::Ready(_)) => {}
             }
@@ -408,7 +426,7 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
             ..
         } => {
             let key = media.as_str();
-            match env.media.get(key) {
+            match env.media.picture_state(key) {
                 None | Some(Probe::Pending) => return Err(PrepError::Pending),
                 Some(Probe::Failed | Probe::Ready(_)) => return Err(PrepError::Failed),
                 Some(Probe::Picture(_)) => {}
@@ -426,7 +444,7 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
                 rate: *rate,
                 start_frame: *start_frame,
                 end_frame: *end_frame,
-                sample_rate: super::rate_for(env, c.id),
+                sample_rate: super::rate_for(env, c.id, outlet),
             };
             let probed = openlab_audio::Probed {
                 info: spec.info(),
@@ -457,7 +475,7 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
                 .ok_or(PrepError::Failed)?;
             // Its tap resamples the input to its output device's rate (QLab 5 manual p. 187:
             // input and output devices may differ).
-            let rate = super::rate_for(env, c.id);
+            let rate = super::rate_for(env, c.id, outlet);
             let highest = u32::from(first_channel.saturating_sub(1)) + u32::from(*channels);
             if *channels == 0 || highest > u32::from(open.channels) {
                 return Err(PrepError::Failed);

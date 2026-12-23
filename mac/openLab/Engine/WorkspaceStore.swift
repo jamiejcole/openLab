@@ -706,6 +706,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
+        case .collaboration, .remoteShow:
+            // NET-06: no engine sends these yet, and the app shows none of it.
+            break
         }
         return .applied
     }
@@ -788,8 +791,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 } else {
                     m.cueLists[li].cues.insert(cue, at: min(max(index, 0), m.cueLists[li].cues.count))
                 }
-            case .cueList(let id, let name, let number, let index, let timecode, let cart):
-                var list = CueList(id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart)
+            case .cueList(let id, let name, let number, let index, let timecode, let cart, let settings):
+                var list = CueList(
+                    id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart, settings: settings)
                 if let old = m.cueLists.firstIndex(where: { $0.id == id }) {
                     list.cues = m.cueLists.remove(at: old).cues
                 }
@@ -936,6 +940,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 cues.insert(group)
             case .goProtection(let active):
                 goProtected = active
+            // Nothing auditions from this app yet (#692), so no row shows it.
+            case .auditioning: continue
             case .warning(let w):
                 // A GO inside the protection time is the protection working, not a fault: the GO
                 // button flashes instead of a warning being listed.

@@ -6,12 +6,12 @@
 mod common;
 
 use common::*;
-use openlab_audio::effects::{EffectKind, EffectSpec};
+use openlab_audio::effects::{EffectKind, EffectSpec, MAX_EFFECTS};
 use openlab_audio::{
-    CommandKind, Curve, EffectCommand, EffectParam, Event, Fade, FadeEnvelope, FadeShape,
-    FinishReason, GainTarget, MAX_RAMP_SET, MixerConfig, MixerController, OfflineRenderer,
-    PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice,
-    VoiceId, VoiceStart,
+    CommandKind, Curve, EVENT_CAPACITY, EffectCommand, EffectParam, Event, Fade, FadeEnvelope,
+    FadeShape, FinishReason, GainTarget, MAX_RAMP_SET, MixerConfig, MixerController,
+    OfflineRenderer, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind, ShapeSide,
+    ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -458,9 +458,9 @@ fn full_event_queue_drops_and_counts_without_allocating() {
             "the playing voice is unaffected"
         );
     }
-    // 2000 rejections, 1024 fit in the event queue.
-    assert_eq!(ctl.dropped_events(), 2000 - 1024);
-    assert_eq!(events(&mut ctl).len(), 1024);
+    // 2000 rejections, as many as fit in the event queue kept.
+    assert_eq!(ctl.dropped_events(), 2000 - EVENT_CAPACITY as u64);
+    assert_eq!(events(&mut ctl).len(), EVENT_CAPACITY);
     assert_eq!(ctl.leaked_returns(), 0);
 }
 
@@ -481,19 +481,24 @@ fn an_underruns_end_met_by_a_full_event_queue_is_told_once_there_is_room() {
         events(&mut ctl).as_slice(),
         [Event::Underrun { at: 100, .. }]
     ));
-    // The disk catches up in the block whose rejected starts fill the queue.
-    tx.push_entire_slice(&[1.0; 500]).unwrap();
-    for i in 0..1100 {
+    let mut out = vec![0.0; 64];
+    // Rejected starts, more than one block's commands: some a block before, still starved.
+    for i in 0..500 {
         start(&mut ctl, 300, 2 + i, source(&[1.0; 4]), 1);
     }
-    let mut out = vec![0.0; 64];
+    no_alloc(|| r.render_into(&mut out, &[64]));
+    // The disk catches up in the block whose rejected starts fill the queue.
+    tx.push_entire_slice(&[1.0; 500]).unwrap();
+    for i in 0..1000 {
+        start(&mut ctl, 364, 1000 + i, source(&[1.0; 4]), 1);
+    }
     no_alloc(|| r.render_into(&mut out, &[64]));
     assert!(out.iter().all(|s| *s == 1.0), "the voice plays on");
-    // The rejections fill the queue's 1024 places: the underrun's end found no room.
+    // The rejections fill the queue: the underrun's end found no room.
     let dropped = ctl.dropped_events();
     assert!(dropped > 0);
     let first = events(&mut ctl);
-    assert_eq!(first.len(), 1024);
+    assert_eq!(first.len(), EVENT_CAPACITY);
     assert!(
         first
             .iter()
@@ -504,8 +509,8 @@ fn an_underruns_end_met_by_a_full_event_queue_is_told_once_there_is_room() {
         events(&mut ctl),
         [Event::UnderrunEnded {
             voice: VoiceId(1),
-            at: 364,
-            frames: 200
+            at: 428,
+            frames: 264
         }]
     );
     // Told once, and the retry was not counted as another drop.
@@ -1091,7 +1096,8 @@ fn no_allocation_on_the_live_input_path() {
 }
 
 /// Every way effects come, change, ring, are paused, moved, pushed out and go, on many voices at
-/// once: nothing is allocated or freed in the callback, and every box goes back.
+/// once, each chain going on from the one before: nothing is allocated or freed in the callback, and
+/// every box goes back.
 #[test]
 fn no_allocation_on_any_path_of_the_effects() {
     let (mut ctl, mut r) = setup(MixerConfig {
@@ -1101,6 +1107,7 @@ fn no_allocation_on_any_path_of_the_effects() {
     let all = EffectKind::ALL.map(EffectSpec::new);
     let sound = vec![0.2; 2 * 4000];
     let mut sent = 0;
+    let mut follows = None;
     let mut out = vec![0.0; 2 * 500];
     let (mut back, mut most) = (0, 0);
     let mut render = |ctl: &mut MixerController, r: &mut OfflineRenderer| {
@@ -1120,6 +1127,9 @@ fn no_allocation_on_any_path_of_the_effects() {
         if id % 4 != 0 {
             v.effects = Some(admit(&mut ctl, 2, &all[..id as usize % 4]).unwrap());
             sent += 1;
+        } else if id % 8 == 0 {
+            // Waited for: they come in time, below.
+            v.effects_within = 1000;
         }
         send_start(&mut ctl, at, v);
         let values = vec![
@@ -1133,7 +1143,15 @@ fn no_allocation_on_any_path_of_the_effects() {
         .into();
         ctl.send_effects(at + 200, EffectCommand::Set { voice, values });
         for k in 0..3 {
-            let effects = (k != 1).then(|| admit(&mut ctl, 2, &all[1..3]).unwrap());
+            let effects = (k != 1).then(|| {
+                let mut fx = VoiceEffects::new(ctl.sample_rate(), 2, &all[1..3]).unwrap();
+                if let Some(before) = follows.take() {
+                    fx.follow(before, [Some(0); MAX_EFFECTS]);
+                }
+                let fx = ctl.admit_effects(fx, 0).unwrap();
+                follows = Some(fx.state());
+                fx
+            });
             sent += usize::from(effects.is_some());
             ctl.send_effects(at + 300 + 50 * k, EffectCommand::Replace { voice, effects });
         }

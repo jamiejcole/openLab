@@ -200,14 +200,17 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The output-patch pop-up ends with an item for a patch the shown cue names and the
     /// workspace no longer has.
     var outputPatchGone = false
-    let networkMessageField = NSTextField()
+    let networkMessageField = LinesField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
     /// The Network cue's fade (none or resend, 1D, 2D), its send rate and its duration, in the patch
     /// row as QLab's. `networkRateItems[i]` is the rate item i stands for.
     let networkFadePopup = NSPopUpButton()
     let networkRatePopup = NSPopUpButton()
     let networkDurationField = NSTextField()
-    /// Under the message: says where a 1D or 2D fade puts its values while the message has no place for them.
+    /// Its fade's controls, and the tab's layout for each kind of fade.
+    let networkFade = NetworkFadePanel()
+    /// Under the message: what to type, and where a fade's values go; in the caution colour while the
+    /// message cannot be sent as it is.
     let networkTokenHint = NSTextField(wrappingLabelWithString: "")
     var networkRateItems: [Int] = []
     var networkPatchIDs: [ModelID?] = []
@@ -376,6 +379,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         geometry.thumbnail.endDrag()
         geometry.endScrubbing()
         fadeGeometry.endScrubbing()
+        fadeGeometry.path.canvas.endDrag()
+        fadeSettings.endDrag()
+        networkFade.endDrag()
         audioLevels.endGesture()
         trimLevels.endGesture()
 
@@ -399,6 +405,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         case .duckTime: return duckTimeField
         case .wallClock: return wallClockField
         case .networkDuration: return networkDurationField
+        case .networkFrom: return networkFade.fromField
+        case .networkTo: return networkFade.toField
         case .notes: return nil
         }
     }
@@ -419,6 +427,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             (fadeOthersTimeField, "inspector-fade-others-time"),
             (duckDbField, "inspector-duck-others-db"), (duckTimeField, "inspector-duck-others-time"),
             (wallClockField, AX.inspectorWallClockTime), (networkDurationField, "inspector-network-duration"),
+            (networkFade.fromField, "inspector-network-from"), (networkFade.toField, "inspector-network-to"),
         ] {
             f.setAX(id)
             f.delegate = self
@@ -1391,6 +1400,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // A template is no cue to play.
         let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         for button in fadePreviewButtons { button.isEnabled = cue?.kindType == "fade" && on }
+        networkFade.previewButton.isEnabled = editCues.contains { $0.kindType == "network" } && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
     }
 
@@ -1405,17 +1415,20 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         [fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton]
     }
 
-    /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
+    /// A Fade's Preview buttons, and a Network cue's 2D fade's, stand for the workspace's live fade preview (QLab 5 manual pp. 199,
     /// 246): off they show a red outline and a cross, on they are plain.
     func showLiveFadePreview(_ on: Bool) {
-        for button in fadePreviewButtons {
+        for button in fadePreviewButtons + [networkFade.previewButton] {
             button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
             button.imagePosition = on ? .noImage : .imageLeading
             button.wantsLayer = true
             button.layer?.borderColor = NSColor.systemRed.cgColor
             button.layer?.borderWidth = on ? 0 : 1.5
             button.layer?.cornerRadius = 5
-            button.toolTip = loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
+            button.toolTip =
+                button === networkFade.previewButton
+                ? loc(on ? "inspector.network.preview.tip.on" : "inspector.network.preview.tip.off")
+                : loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
             button.setAccessibilityValue(on ? "1" : "0")
         }
     }
@@ -1464,6 +1477,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
+        networkFade.isLocked = isLocked
         fadeRate.isLocked = isLocked
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
@@ -1537,6 +1551,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         audioLevels.commitTyping()
         trimLevels.commitTyping()
         fadeLevels.commitTyping()
+        for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         let failuresBefore = sendFailures
         for task in Array(inFlight.values) { await task.value }
@@ -1680,23 +1695,29 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let type = property["type"]?.stringValue
         if type == "kind" { return property["value"] }
         if type == "kind_fields", let fields = property["value"]?.objectValue,
-            let edited = cueForEdit, edited.id == cue, var kind = edited.raw["kind"]
+            let edited = cueForEdit, edited.id == cue, let kind = edited.raw["kind"]
         {
-            for (field, value) in fields {
-                // A Video cue's pair or crop, or a Fade's picture values, may carry only their changed
-                // parts, a pair's parts too (the engine merges them).
-                if VideoGeometry.partialFields.contains(field), case .object = value, case .object? = kind[field] {
-                    kind.set(field, Self.merged(kind[field] ?? .null, value))
-                } else {
-                    kind.set(field, value)
-                }
-            }
-            return kind
+            return Self.kind(kind, with: fields)
         }
         guard let type, type == "duration" || type == "load_to_time", let value = property["value"],
             let edited = cueForEdit, edited.id == cue, var kind = edited.raw["kind"]
         else { return nil }
         kind.set(type, value)
+        return kind
+    }
+
+    /// `kind` once the kind fields `fields` land in it.
+    static func kind(_ kind: JSONValue, with fields: [String: JSONValue]) -> JSONValue {
+        var kind = kind
+        for (field, value) in fields {
+            // A Video cue's pair or crop, or a Fade's picture values, may carry only their changed
+            // parts, a pair's parts too (the engine merges them).
+            if VideoGeometry.partialFields.contains(field), case .object = value, case .object? = kind[field] {
+                kind.set(field, merged(kind[field] ?? .null, value))
+            } else {
+                kind.set(field, value)
+            }
+        }
         return kind
     }
 
@@ -1857,6 +1878,44 @@ extension NSTextView {
     }
 }
 
+extension NSEvent {
+    /// Return or Enter with Shift alone. Only the modifiers count: Caps Lock and the keypad's flag say
+    /// nothing about what was meant.
+    var isShiftReturn: Bool {
+        (keyCode == 36 || keyCode == 76)
+            && modifierFlags.intersection([.shift, .option, .control, .command]) == .shift
+    }
+}
+
+/// A box of several lines: Shift-Return makes a new line there, as Option-Return does, and keeps the
+/// caret; plain Return is the box's delegate's. AppKit gives Shift-Return the same command as Return, so
+/// the box's own editor takes the key.
+final class LinesField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { LinesCell.self }
+        set {}
+    }
+    fileprivate lazy var editor: NSTextView = {
+        let view = LinesEditor()
+        view.isFieldEditor = true
+        return view
+    }()
+}
+
+private final class LinesCell: NSTextFieldCell {
+    override func fieldEditor(for controlView: NSView) -> NSTextView? { (controlView as? LinesField)?.editor }
+}
+
+private final class LinesEditor: NSTextView {
+    override func keyDown(with event: NSEvent) {
+        if isEditable, event.isShiftReturn {
+            insertNewlineIgnoringFieldEditor(nil)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+}
+
 /// A cue's notes, wherever they are shown: only Shift-Return types a new line (the user's answer, in
 /// QLab 5). AppKit gives it no selector of its own, so it is taken here from the key.
 final class NotesTextView: NSTextView {
@@ -1936,9 +1995,7 @@ final class NotesTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let isReturn = event.keyCode == 36 || event.keyCode == 76
-        // Only the modifiers: Caps Lock and the keypad's flag say nothing about what was meant.
-        if isReturn, isEditable, event.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift {
+        if isEditable, event.isShiftReturn {
             insertText("\n", replacementRange: selectedRange())
         } else {
             super.keyDown(with: event)

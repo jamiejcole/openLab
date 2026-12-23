@@ -556,7 +556,10 @@ fn an_edit_before_the_start_is_not_lost() {
                 rig.s.transport(load);
             }
             "preview" => {
-                rig.s.transport(TransportAction::Preview { cue: id(1) });
+                rig.s.transport(TransportAction::Preview {
+                    cue: id(1),
+                    audition: false,
+                });
                 rig.s.run(BLOCK);
             }
             _ => {}
@@ -727,6 +730,49 @@ fn a_sounds_effect_with_the_same_id_never_moves_the_picture() {
         "{after:?}"
     );
     near(rig.picture().saturation(1, at + 4000), 0.5);
+}
+
+/// A Video cue's sound and picture each have an effect, of one id, and one Fade moves a value of
+/// both: the sound is heard to fall while the picture's value goes to the stage host. An edit of
+/// either then reaches its own alone.
+#[test]
+fn one_fade_moves_the_effects_of_a_video_cues_sound_and_picture() {
+    let quieter = |db: f64| json!([trim(1, db)]);
+    let mut both = fade(2, 0.0, 0.1);
+    let CueKind::Fade { effects: own, .. } = &mut both.kind else {
+        panic!("another kind")
+    };
+    **own = effects(quieter(-24.0));
+    let target = video_cue(1, &movie(), quieter(0.0));
+    let mut rig = Rig::new(vec![target, both], true);
+    rig.s.settle_media();
+    let t0 = start(&mut rig.s, 1) as usize;
+    rig.s.run(1000);
+    let at = start(&mut rig.s, 2);
+    rig.s.run(1400);
+    let loud = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let one = rig.s.channel(0);
+    let from = at as usize;
+    let (before, after) = (
+        loud(&one[t0 + 500..from]),
+        loud(&one[from + 1000..from + 1300]),
+    );
+    assert!(before > 0.3, "{before}");
+    assert!(after > 0.01 && after < before / 10.0, "{before} {after}");
+    near(rig.picture().saturation(1, at + 400), 0.5);
+    near(rig.picture().saturation(1, at + 800), 0.0);
+
+    let sent = rig.sent().len();
+    let (list, value) = (Medium::Picture, effects(json!([colour(1, 0.3, 0.0)])));
+    rig.edit(1, CueProperty::Effects { list, value });
+    rig.s.run(400);
+    assert!(rig.sent().len() > sent, "the picture has the edit");
+    let end = rig.s.now() as usize;
+    let still = loud(&rig.s.channel(0)[end - 200..]);
+    assert!(
+        still > 0.01 && still < before / 10.0,
+        "the sound's effect stays where it was: {still}"
+    );
 }
 
 /// What the stage host says of effects it cannot draw reaches the operator once a run, naming the
@@ -933,7 +979,10 @@ fn a_device_move_leaves_an_effect_where_the_fade_has_it() {
     s.wait_until(|c| c.stage_host_pid().is_some());
     let mut start = |n| {
         let at = s.now();
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
         s.run(4 * BLOCK);
         at
     };

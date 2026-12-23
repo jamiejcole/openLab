@@ -1,6 +1,6 @@
 {
   "type": "welcome",
-  "protocol_version": 5,
+  "protocol_version": 6,
   "workspaces": [
     {
       "doc": 0,
@@ -17,6 +17,15 @@
       "path": null,
       "dirty": false,
       "path_hash": null
+    },
+    {
+      "doc": 5,
+      "workspace_id": "00000000-0000-0000-0000-000000000009",
+      "name": "Lear",
+      "path": null,
+      "dirty": false,
+      "path_hash": null,
+      "host": "Booth"
     }
   ]
 }

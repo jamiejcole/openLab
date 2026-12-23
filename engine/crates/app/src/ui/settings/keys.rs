@@ -64,6 +64,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         form.y += line + ROW_GAP;
         for (name, hotkey) in part {
             let Some(key) = key_of(name) else { continue };
+            // No row until this app acts on the audition keys (#692).
+            if matches!(
+                key,
+                TransportKey::AuditionGo | TransportKey::AuditionPreview
+            ) {
+                continue;
+            }
             let height = row(ui, view, &mut form, x, column, key, name, hotkey.as_ref());
             form.y += height + ROW_GAP;
         }

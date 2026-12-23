@@ -321,6 +321,7 @@ impl Screen {
         let h = builder.build_eframe(move |cc| {
             assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
             cc.egui_ctx.set_theme(look.theme);
+            ui::first_frames::set_host(&cc.egui_ctx, &engine_program());
             App::new(Setup {
                 client: Client::new(session),
                 prefs,

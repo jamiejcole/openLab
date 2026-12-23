@@ -1169,9 +1169,9 @@ fn a_fader_drag_with_one_key_is_one_undo_step_but_every_value_reaches_clients() 
 
 /// Effects are added to a playing cue and to the patch it plays through, and one is dragged:
 /// each value reaches clients, the drag is one undo step, a value out of range is refused, and
-/// the cue plays on, dry, without a gap (nothing plays effects yet).
+/// the cue plays on without a gap or a click, its sound following the drag and its undo.
 #[test]
-fn effects_edited_while_a_cue_plays_reach_clients_and_leave_its_sound_alone() {
+fn effects_edited_while_a_cue_plays_reach_clients_and_are_heard() {
     let mut s = steady_show(|_| {});
     let mut mirror = Mirror::new(&s);
     let from = s.channel(0).len();
@@ -1215,6 +1215,12 @@ fn effects_edited_while_a_cue_plays_reach_clients_and_leave_its_sound_alone() {
         },
     );
     s.run(BLOCK * 8);
+    assert_level(
+        &s.channel(0)[s.rendered() as usize - 64..],
+        0.2 * 0.2512,
+        0.001,
+        "12 dB down",
+    );
     undo(&mut s);
     undo(&mut s);
     assert_eq!(s.control().workspace(), &added, "the drag is one step");
@@ -1222,7 +1228,9 @@ fn effects_edited_while_a_cue_plays_reach_clients_and_leave_its_sound_alone() {
     assert_eq!(s.control().workspace(), &before);
     s.run(BLOCK * 8);
     assert_eq!(mirror.catch_up(&mut s), 4);
-    assert!(s.channel(0)[from..].iter().all(|x| near(*x, 0.2)));
+    let one = &s.channel(0)[from..];
+    assert_level(&one[one.len() - 64..], 0.2, 0.001, "as it was");
+    assert!(one.iter().all(|x| *x > 0.049) && largest_step(one) < 0.005);
     assert_eq!(mirror.warnings, 0);
 }
 
@@ -1270,7 +1278,10 @@ fn a_new_cue_list_can_be_played_and_removed() {
     );
     assert_eq!(mirror.catch_up(&mut s), 1);
     // Its playhead exists: GO on an empty list does not error or disturb the other list.
-    let replies = s.transport(TransportAction::Go { list: new });
+    let replies = s.transport(TransportAction::Go {
+        list: new,
+        audition: false,
+    });
     assert!(replies.iter().all(|m| !matches!(
         m,
         ServerMessage::Result {

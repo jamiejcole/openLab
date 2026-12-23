@@ -6,7 +6,9 @@ import Foundation
 /// Controls, OSC): core's `OscControlAction`, in the page's order.
 enum OscControlAction: String, CaseIterable, Sendable {
     case go
+    case auditionGo = "audition_go"
     case previewSelected = "preview_selected"
+    case auditionPreview = "audition_preview"
     case loadSelected = "load_selected"
     case panicSelected = "panic_selected"
     case pauseResumeSelected = "pause_resume_selected"
@@ -18,6 +20,10 @@ enum OscControlAction: String, CaseIterable, Sendable {
     case pauseAll = "pause_all"
     case resumeAll = "resume_all"
     case resetAll = "reset_all"
+
+    /// The actions with a row on the OSC and MIDI pages. The audition ones have none until the engine
+    /// can audition (#692); an address or message set for one is kept.
+    static let listed = allCases.filter { $0 != .auditionGo && $0 != .auditionPreview }
 
     var titleKey: String { "settings.oscControls.action.\(rawValue)" }
 

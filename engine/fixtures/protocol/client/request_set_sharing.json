@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 102,
+  "request": {
+    "type": "set_sharing",
+    "on": true
+  }
+}

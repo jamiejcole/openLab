@@ -135,6 +135,8 @@ enum WorkspaceKey: String, CaseIterable, Hashable, Sendable {
     case cycleContinue = "cycle_continue"
     case toggleFlag = "toggle_flag"
     case cycleTargetType = "cycle_target_type"
+    case auditionGo = "audition_go"
+    case auditionPreview = "audition_preview"
 }
 
 /// The on/off switches of the workspace settings that are the engine's to store (`WorkspaceSetting`
@@ -275,6 +277,14 @@ extension Command {
         return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
     }
 
+    /// `SetWorkspaceSetting { audition { row } }`: where one kind of auditioned output goes (PB-09).
+    /// The engine refuses a patch or stage the workspace does not have.
+    static func setAudition(_ row: AuditionRow, _ value: AuditionValue) -> Command {
+        let choice = JSONValue.object(["type": .string(row.rawValue), "value": value.json])
+        let setting = JSONValue.object(["type": .string("audition"), "row": choice])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+
     /// `SetPatchProperty` of one property of a patch, as the engine takes it.
     static func setPatchProperty(_ patch: ModelID, _ property: [String: JSONValue]) -> Command {
         Command(
@@ -343,6 +353,18 @@ extension Command {
     static func setCueListTimecode(id: ModelID, timecode: JSONValue) -> Command {
         Command(
             .object(["type": .string("set_cue_list_timecode"), "id": .string(id.raw), "timecode": timecode]))
+    }
+
+    /// `SetCueListProperty { id, property }`: one of a list's or cart's own settings, a cue's property judged
+    /// as on a cue; the engine refuses one a list has not (a wait, a target).
+    static func setCueListProperty(_ id: ModelID, _ property: CueProperty) -> Command {
+        Command(
+            .object(["type": .string("set_cue_list_property"), "id": .string(id.raw), "property": property.json]))
+    }
+
+    /// `MoveCueList { id, index }`: a list or cart to `index` among them, counted without the moved one.
+    static func moveCueList(id: ModelID, index: Int) -> Command {
+        Command(.object(["type": .string("move_cue_list"), "id": .string(id.raw), "index": .int(Int64(index))]))
     }
 
     /// `AddCart { index, id, name, grid }`: a new empty cart (CL-04), 1 to 15 rows and columns. The client

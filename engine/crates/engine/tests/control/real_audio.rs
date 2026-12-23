@@ -2507,6 +2507,301 @@ fn paused_cue_end_time_moved() {
     }
 }
 
+/// Undoes the last edit, as the app's Undo does.
+fn undo_edit(s: &mut OfflineShow) {
+    let json = format!(r#"{{"type":"undo","id":{}}}"#, s.request_id().0);
+    app(s, &json);
+}
+
+/// Cue 10's fields `fields` change, as the Time & Loops tab sends them.
+fn set_times(s: &mut OfflineShow, fields: &serde_json::Value) {
+    command(
+        s,
+        &format!(
+            r#"{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{fields}}}}}"#,
+            uuid(10)
+        ),
+    );
+}
+
+/// Plays cue 10 of `c` (auto-following into cue 11) for `played` frames, pauses it, does
+/// `meanwhile`, resumes it and lets it end. Returns its sound and the next cue's from the
+/// resume on.
+fn resumed_after(
+    c: &Cue,
+    played: usize,
+    meanwhile: &dyn Fn(&mut OfflineShow),
+) -> (Vec<f32>, Vec<f32>) {
+    let mut c = c.clone();
+    c.continue_mode = ContinueMode::AutoFollow;
+    let mut s = app_show(&[c, audio(11, &dc_wav(4_800), 1)], R48);
+    go_app(&mut s);
+    s.run(played as u64);
+    s.transport(TransportAction::Pause { cue: id(10) });
+    s.run(B);
+    meanwhile(&mut s);
+    assert_eq!(state(&s, 10), CueState::Paused);
+    s.run(Q as u64);
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(6 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    assert_eq!(s.stalls(), 0);
+    let out = |ch: usize| s.channel(ch)[resumed..].to_vec();
+    (out(0), out(1))
+}
+
+/// Flow: paused cue, its times edited behind where it paused and put back (undone or dragged
+/// back), once or several times → the resume plays on from where it paused, as if nothing had
+/// been edited, and the next cue follows at the old end. The end, the start, the slices with
+/// it, the loop counts, at rate 1 and others, and with the playhead moved in between.
+#[test]
+fn a_paused_cue_whose_times_are_edited_and_put_back_resumes_where_it_was() {
+    use serde_json::json;
+    let plain = audio(10, &index_wav(2 * R48 as usize), 0);
+    let sliced = three_slices(10, [ONCE, PlayCount::from_stored(2), ONCE], false);
+    let rated = |rate: f64, keep: bool| {
+        let mut c = plain.clone();
+        if let CueKind::Audio {
+            rate: r,
+            preserve_pitch,
+            ..
+        } = &mut c.kind
+        {
+            (*r, *preserve_pitch) = (rate, keep);
+        }
+        c
+    };
+    let seek = |s: &mut OfflineShow, position: f64| {
+        s.transport(TransportAction::Seek {
+            cue: id(10),
+            position,
+        });
+        s.run(B);
+    };
+    let end = json!({ "end_time": 0.1 });
+    let cut = json!({ "end_time": 0.1, "slices": [] });
+    let start = json!({ "start_time": 1.5 });
+    let counts = json!({
+        "slices": [{ "time": 0.5, "play_count": 1 }, { "time": 1.0, "play_count": 0 }],
+    });
+    // (what, the cue, frames played before the pause, the edits, a seek before and after them)
+    type Case<'a> = (
+        &'a str,
+        Cue,
+        usize,
+        Vec<&'a serde_json::Value>,
+        [Option<f64>; 2],
+    );
+    let none = [None, None];
+    let cases: Vec<Case> = vec![
+        ("end", plain.clone(), 48_128, vec![&end], none),
+        ("end, thrice", plain.clone(), 48_128, vec![&end; 3], none),
+        ("start", plain.clone(), 48_128, vec![&start], none),
+        (
+            "start and end",
+            plain.clone(),
+            48_128,
+            vec![&start, &end],
+            none,
+        ),
+        (
+            "in the last slice",
+            sliced.clone(),
+            80_128,
+            vec![&cut],
+            none,
+        ),
+        (
+            "in the first slice",
+            sliced.clone(),
+            12_032,
+            vec![&cut],
+            none,
+        ),
+        ("in the loop", sliced.clone(), 54_016, vec![&cut; 2], none),
+        ("counts", sliced.clone(), 54_016, vec![&counts], none),
+        (
+            "counts and end",
+            sliced.clone(),
+            54_016,
+            vec![&counts, &cut],
+            none,
+        ),
+        ("rate 2", rated(2.0, false), 24_064, vec![&end; 2], none),
+        (
+            "rate 1.5, pitch kept",
+            rated(1.5, true),
+            24_064,
+            vec![&end],
+            none,
+        ),
+        (
+            "seek, end",
+            plain.clone(),
+            24_064,
+            vec![&end],
+            [Some(1.0), None],
+        ),
+        (
+            "end, seek",
+            plain.clone(),
+            24_064,
+            vec![&end],
+            [None, Some(1.0)],
+        ),
+        (
+            "seek in slices",
+            sliced,
+            12_032,
+            vec![&cut],
+            [Some(1.25), None],
+        ),
+        (
+            "seek at rate 2",
+            rated(2.0, false),
+            9_984,
+            vec![&end],
+            [Some(0.6), None],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, c, played, edits, [before, after]) in cases {
+        let seeks = |s: &mut OfflineShow, at: Option<f64>| {
+            if let Some(at) = at {
+                seek(s, at);
+            }
+        };
+        let want = resumed_after(&c, played, &|s| {
+            seeks(s, before);
+            seeks(s, after);
+        });
+        let got = resumed_after(&c, played, &|s| {
+            seeks(s, before);
+            for e in &edits {
+                set_times(s, e);
+                s.run(B);
+                undo_edit(s);
+                s.run(B);
+            }
+            seeks(s, after);
+        });
+        // Past the resume's declick: a voice replaced meanwhile fades in another way.
+        let differs = (480..want.0.len()).find(|&i| want.0[i] != got.0[i]);
+        let next = (first_nonzero(&want.1), last_nonzero(&want.1));
+        let followed = (first_nonzero(&got.1), last_nonzero(&got.1));
+        assert!(next.0.is_some(), "{what}: the next cue is heard");
+        if differs.is_some() || next != followed {
+            wrong.push(format!(
+                "{what}: differs at {differs:?}, next cue {followed:?} want {next:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Flow: paused cue, a Devamp cue fired at it, its end moved behind it (its later slices go)
+/// and the edit undone → the resume plays on as it does with the devamp alone.
+#[test]
+fn a_devamp_and_an_undone_end_edit_while_paused_resume_as_the_devamp_alone() {
+    let cut = serde_json::json!({ "end_time": 0.1, "slices": [] });
+    let twice = PlayCount::from_stored(2);
+    // Paused in a slice played once, and in the first pass of one played twice.
+    for (counts, played) in [([ONCE; 3], 12_032), ([ONCE, twice, ONCE], 30_016)] {
+        for stop in [false, true] {
+            let run = |edited: bool| {
+                resumed_after(&three_slices(10, counts, false), played, &|s| {
+                    let devamp = cue(
+                        12,
+                        CueKind::Devamp {
+                            target: Some(id(10)),
+                            start_next_cue: false,
+                            stop_target_when_slice_ends: stop,
+                            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+                        },
+                    );
+                    add(s, &devamp, 2);
+                    crate::show::start(s, 12);
+                    s.run(B);
+                    if edited {
+                        set_times(s, &cut);
+                        s.run(B);
+                        undo_edit(s);
+                    }
+                    s.run(B);
+                })
+            };
+            let (want, got) = (run(false), run(true));
+            let what = format!("{counts:?} stop {stop}");
+            let span = |x: &[f32]| (first_nonzero(x), last_nonzero(x));
+            assert_eq!(span(&got.1), span(&want.1), "{what}: the next cue");
+            assert!(span(&want.0).1 > Some(5_000), "{what}: it plays on");
+            // Past the resume's declick.
+            let differs = (480..want.0.len()).find(|&i| want.0[i] != got.0[i]);
+            assert_eq!(differs, None, "{what}");
+        }
+    }
+}
+
+/// Flow: paused cue, its end moved behind it, back and behind it again → it ends on the
+/// resume, once, and its auto-follow starts the next cue there. Playing, an end moved behind
+/// it ends it there and then: moved back, it is over all the same.
+#[test]
+fn an_end_left_behind_a_paused_cue_ends_it_on_the_resume_and_a_playing_one_at_once() {
+    let plain = audio(10, &index_wav(2 * R48 as usize), 0);
+    let end = serde_json::json!({ "end_time": 0.5 });
+    let (sound, next) = resumed_after(&plain, 48_128, &|s| {
+        set_times(s, &end);
+        s.run(B);
+        undo_edit(s);
+        s.run(B);
+        set_times(s, &end);
+    });
+    assert_eq!(first_nonzero(&sound), None);
+    assert_eq!(first_nonzero(&next), Some(0));
+    assert_eq!(last_nonzero(&next), Some(4_799));
+
+    // With slices after the one it is paused in, in a loop, in the last, and after other edits
+    // of its times in the same pause.
+    let sliced = three_slices(10, [ONCE, PlayCount::from_stored(2), ONCE], false);
+    let cut = serde_json::json!({ "end_time": 0.1, "slices": [] });
+    let start = serde_json::json!({ "start_time": 0.05 });
+    let counts = serde_json::json!({
+        "slices": [{ "time": 0.5, "play_count": 1 }, { "time": 1.0, "play_count": 3 }],
+    });
+    let mut wrong = Vec::new();
+    for played in [12_032, 54_016, 80_128] {
+        for edits in [vec![&cut], vec![&start, &cut], vec![&counts, &cut]] {
+            let (sound, next) = resumed_after(&sliced, played, &|s| {
+                for e in &edits {
+                    set_times(s, e);
+                    s.run(B);
+                }
+            });
+            let heard = (first_nonzero(&sound), last_nonzero(&sound));
+            let followed = (first_nonzero(&next), last_nonzero(&next));
+            if heard != (None, None) || followed != (Some(0), Some(4_799)) {
+                wrong.push(format!(
+                    "paused at {played}, {edits:?}: heard {heard:?}, next cue {followed:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    let mut s = end_show(None, ONCE);
+    let at = go_app(&mut s);
+    s.run(u64::from(R48));
+    let edit = s.now() as usize;
+    set_end(&mut s, 10, Some(0.5));
+    s.run(B);
+    undo_edit(&mut s);
+    s.run(3 * u64::from(R48));
+    assert_plays(&s, at, std::slice::from_ref(&(0..edit - at)), "playing");
+    assert_eq!(state(&s, 10), CueState::Idle);
+    followed_once_at(&s, edit, "playing");
+}
+
 /// Decision: an end time moved while the last slice loops is heard from the next start. The
 /// loop's passes are written ahead, so the loop under way keeps its length; the cue keeps
 /// looping and the next start loops the new range.
@@ -2611,6 +2906,43 @@ fn a_devamp_after_an_end_moved_during_a_loop_plays_on_to_the_new_end() {
     );
     assert_eq!(state(&s, 10), CueState::Idle);
     followed_once_at(&s, at + 96_000, "after the devamp");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// The end moved earlier while a counted loop plays (its stream has the whole cue written
+/// ahead by then), a devamp out of the loop, then the end moved later: the last slice plays on
+/// to the later end with no frame missed or played twice, and the cue follows on once there.
+#[test]
+fn an_end_moved_later_after_a_devamp_plays_on_without_a_jump() {
+    // 0.5–1 s twice, 1–2 s once.
+    let mut vamp = three_slices(10, [SKIP, PlayCount::from_stored(2), ONCE], false);
+    vamp.continue_mode = ContinueMode::AutoFollow;
+    let devamp = cue(
+        12,
+        CueKind::Devamp {
+            target: Some(id(10)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = app_show(&[vamp, audio(11, &dc_wav(4_800), 1), devamp], R48);
+    let at = crate::show::start(&mut s, 10) as usize;
+    s.run(4_800);
+    set_end(&mut s, 10, Some(1.5));
+    s.run(4_800);
+    crate::show::start(&mut s, 12);
+    s.run(24_000);
+    set_end(&mut s, 10, Some(1.75));
+    s.run(2 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        &[24_000..48_000, 48_000..84_000],
+        "one pass, then on to the later end",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
+    followed_once_at(&s, at + 60_000, "after the later end");
     assert_eq!(s.stalls(), 0);
 }
 
@@ -3387,4 +3719,115 @@ fn a_count_edit_undone_before_it_takes_over_leaves_the_plan_as_it_was() {
         "the plan as it was, cut at the new end",
     );
     assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// Six seconds of something to put effects on, stereo at 48 kHz: a drum pattern (its hits short,
+/// so echoes and reverb show between them) under a plucked figure, silent for the last second.
+fn phrase() -> Vec<f32> {
+    let rate = f64::from(R48);
+    let mut out = vec![0.0f64; R48 as usize * 6 * 2];
+    let mut noise = 1u32;
+    let mut add = |at: f64, secs: f64, pan: f64, f: &mut dyn FnMut(f64, f64) -> f64| {
+        let from = (at * rate) as usize;
+        for i in 0..(secs * rate) as usize {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = f64::from(noise >> 8) / f64::from(1 << 23) - 1.0;
+            let x = f(i as f64 / rate, hiss);
+            for (ch, gain) in [(0, 1.0 - pan), (1, pan)] {
+                if let Some(o) = out.get_mut((from + i) * 2 + ch) {
+                    *o += x * gain * 2.0;
+                }
+            }
+        }
+    };
+    let tau = std::f64::consts::TAU;
+    for beat in 0..10 {
+        let at = f64::from(beat) * 0.5;
+        if beat % 2 == 0 {
+            // A kick: a sine that falls from 150 Hz.
+            add(at, 0.3, 0.5, &mut |t, _| {
+                let phase = tau * (50.0 * t + 100.0 / 30.0 * (1.0 - (-30.0 * t).exp()));
+                0.3 * phase.sin() * (-12.0 * t).exp()
+            });
+        } else {
+            add(at, 0.2, 0.45, &mut |t, hiss| {
+                0.12 * hiss * (-25.0 * t).exp()
+            });
+        }
+        for off in [0.0, 0.25] {
+            add(at + off, 0.05, 0.6, &mut |t, hiss| {
+                0.03 * hiss * (-90.0 * t).exp()
+            });
+        }
+    }
+    let notes = [220.0, 261.63, 329.63, 440.0, 392.0, 329.63, 293.66, 246.94];
+    for (k, note) in notes.iter().chain(&notes[..5]).enumerate() {
+        let pan = if k % 2 == 0 { 0.3 } else { 0.7 };
+        add(k as f64 * 0.375, 0.6, pan, &mut |t, _| {
+            // Its overtones die away sooner.
+            let partial = |n: f64| (tau * note * n * t).sin() / n * (-(3.0 + 2.0 * n) * t).exp();
+            0.12 * (1..=8).map(|n| partial(f64::from(n))).sum::<f64>() * (t * 400.0).min(1.0)
+        });
+    }
+    out.into_iter().map(|x| x as f32).collect()
+}
+
+/// Not a test of anything but the ear: the same phrase played by the real engine through each
+/// effect, and stopped after 2.7 s with a reverb (by Stop, by Hard Stop), as WAV files in the folder `OPENLAB_CLIPS`
+/// names.
+/// `OPENLAB_CLIPS=/some/folder cargo test -p openlab-engine --test control -- --ignored clips`
+#[test]
+#[ignore = "writes clips to listen to into the folder OPENLAB_CLIPS names"]
+fn effect_clips_to_listen_to() {
+    use serde_json::json;
+    let folder = std::env::var_os("OPENLAB_CLIPS").expect("OPENLAB_CLIPS names no folder");
+    let folder = PathBuf::from(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = media::wav(&phrase(), 2, R48, Pcm::F32);
+    let source = media::temp_file("phrase.wav", &source);
+    let telephone = json!({
+        "high_pass": { "on": true, "freq": 400.0, "slope": 24.0 },
+        "band_2": { "on": true, "freq": 1500.0, "gain": 9.0, "q": 1.0 },
+        "low_pass": { "on": true, "freq": 3000.0, "slope": 24.0 },
+    });
+    let squashed = json!({
+        "threshold": -36.0, "ratio": 10.0, "attack": 2.0, "release": 150.0, "makeup": 14.0,
+        "limiter_on": true, "ceiling": -1.0,
+    });
+    let echoes = json!({ "time": 375.0, "feedback": 45.0, "ping_pong": true, "mix": 40.0 });
+    let hall = json!({ "size": 80.0, "decay": 3.5, "pre_delay": 30.0, "mix": 45.0 });
+    let one = |kind, params: &serde_json::Value| vec![effect(1, kind, params.clone())];
+    let (hall, echoes) = (one("reverb", &hall), one("delay", &echoes));
+    let stop = || TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    };
+    let clips = [
+        ("1-dry", vec![], None),
+        ("2-eq", one("eq", &telephone), None),
+        ("3-compressor", one("compressor", &squashed), None),
+        ("4-delay", echoes, None),
+        ("5-reverb", hall.clone(), None),
+        ("6-reverb-stop", hall.clone(), Some(stop())),
+        (
+            "7-reverb-hard-stop",
+            hall,
+            Some(TransportAction::HardStop { cue: id(1) }),
+        ),
+    ];
+    for (name, effects, ending) in clips {
+        let cue = with_effects(stereo(1, &source), &effects);
+        let mut s = show_at(workspace(vec![cue]), R48, B);
+        start(&mut s, 1);
+        if let Some(ending) = ending {
+            s.run(u64::from(R48) * 27 / 10);
+            s.transport(ending);
+        }
+        s.run_until(u64::from(R48) * 9);
+        assert!(s.audio().iter().all(|x| x.abs() < 1.0), "{name} is clipped");
+        let clip = media::wav(s.audio(), 2, R48, Pcm::I24);
+        let path = folder.join(format!("{name}.wav"));
+        std::fs::write(&path, clip).unwrap();
+        println!("{}", path.display());
+    }
 }

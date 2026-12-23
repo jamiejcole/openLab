@@ -21,6 +21,8 @@ pub struct SaveReport {
     pub backup: Option<PathBuf>,
     /// Backups rotated out.
     pub backups_deleted: usize,
+    /// [`super::file_key`] of the file written, read on the writer thread.
+    pub key: Option<String>,
     /// Things that went wrong without losing the save: a failed backup, a leftover recovery
     /// file that could not be removed.
     pub warnings: Vec<String>,
@@ -95,6 +97,8 @@ pub(crate) fn save_workspace_inner(
         }
         return Err(e);
     }
+
+    report.key = Some(super::file_key(path));
 
     // Best effort, and only after the new file is in place: a leftover is clutter, not data.
     remove_stale_tmp(path);

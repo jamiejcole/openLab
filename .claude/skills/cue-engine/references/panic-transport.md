@@ -49,7 +49,7 @@
 - Failures and ends while paused: SKILL.md "Paused show starts nothing".
 
 ## Preview (CUE-05, PB-09)
-`Input::Preview { cue }` plays an audio or Video cue, or the audio and Video cues of a group, to listen to or watch outside the show; `Input::StopPreview { cue }` ends it (`None`: every preview). The audition output does not exist yet: the binary plays previews on the cue's own patch.
+`Input::Preview { cue }` plays an audio or Video cue, or the audio and Video cues of a group, to listen to or watch outside the show; `Input::StopPreview { cue }` ends it (`None`: every preview). It plays on the cue's own patch; `Input::AuditionPreview` is the same among the auditions (`audition.md`). A cue is previewed once at a time, on either.
 - What plays: the cue's audio from the start of its action, now (`PreviewStart { cue, run, at: now }`): no pre-wait, post-wait, continue or load-to-time; own loops, slices, levels and fade-in. An infinite loop plays until stopped. Unknown cue: `UnknownCue`; static problems: `CueBroken`, nothing plays.
 - Groups: a preview starts at once a preview of every armed audio cue inside (any depth, any mode; children of a disarmed group inside it left out), each with its own `PreviewStart`/`PreviewChanged`, then `PreviewChanged { cue: group, active: true }`. A broken audio cue inside is skipped (`CueBroken`); one already previewed on its own stays its own. All play together whatever the mode (QLab unmeasured, assumed).
 - A preview is named by its cue id, so with duplicate ids (invalid workspace, loading refuses it) an audio cue whose id names another cue first is skipped. None to play: `PreviewIgnored { reason: nothing_to_preview }`.

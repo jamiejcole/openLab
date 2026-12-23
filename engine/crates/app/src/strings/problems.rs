@@ -72,7 +72,7 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             }
         },
         WireProblem::PathTooShort => {
-            "Its path has fewer than two points. Draw at least two on the Geometry tab.".into()
+            "Its path has fewer than two points. Draw at least two on the Geometry tab, or on the Settings tab of a Network cue.".into()
         }
         WireProblem::NoMedia => "No file is chosen yet. Choose one on the Basics tab.".into(),
         WireProblem::MediaMissing { media } => format!(

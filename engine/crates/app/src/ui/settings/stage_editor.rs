@@ -70,7 +70,7 @@ pub struct Editor {
     /// Draw mode; not decided until the stage is first shown.
     pub(super) drawing: Option<bool>,
     /// Why something was refused, and what it said when this frame began.
-    message: String,
+    pub(super) message: String,
     message_before: String,
     /// The width and height typed keep the region's shape.
     pub(super) locked: bool,
@@ -438,7 +438,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
         let whole = super::inside(ui);
         let least = Tool::StageEditor.spec().least;
         let whole = Rect::from_min_size(whole.min, whole.size().max(least));
-        if closing {
+        if closing || view.win.settings.end_asked == Some(true) {
             let field = ui.ctx().memory(|m| m.focused());
             if let Some(field) = field {
                 ui.ctx().memory_mut(|m| m.surrender_focus(field));
@@ -862,9 +862,8 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     let w = button.fitting(ui).x;
     let mut cell = part(ui, Rect::from_min_size(row.min, vec2(w, row.height())), row);
     let response = button.show(&mut cell);
-    egui::Popup::from_toggle_button_response(&response)
+    controls::popover(&response)
         .align(egui::RectAlign::TOP_START)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| grid_settings(ui, view, editor, scene));
 
     let mut x = row.left() + w + 12.0;

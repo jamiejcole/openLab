@@ -5,13 +5,14 @@
 
 use std::path::PathBuf;
 
-use openlab_core::Command;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome, PatchMappingEntry,
     Request, ResultData, ServerMessage, TransportAction, WireResolution,
 };
+use openlab_core::{Editor, Footprint};
 
 use super::docs::DocSource;
+use crate::osc::OverrideSwitch;
 
 /// The `osc` answer.
 fn osc_result(
@@ -33,8 +34,12 @@ fn osc_result(
     }
 }
 use super::inbox::reply;
+use super::transport::NO_AUDITION;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
+
+/// The answer to a collaboration request this engine has nothing behind.
+const NO_SHARING: &str = "this engine cannot share a show with other computers yet";
 
 impl Control {
     /// Handles one inbox message. A connection's message goes to the doc it is bound to, or is
@@ -46,10 +51,24 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
+        if !matches!(msg, Inbox::Osc(_))
+            && let Some(stopped) = self.stops(&msg)
+        {
+            self.void_midi(stopped);
+        }
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
                 return self.client(Addr::Doc(first), message, &to);
+            }
+            Inbox::Override {
+                id,
+                switch,
+                enabled,
+                reply: to,
+            } => {
+                self.set_override(switch, enabled);
+                reply(&to, ok(id, None));
             }
             Inbox::Conn {
                 doc: Some(doc),
@@ -91,8 +110,15 @@ impl Control {
                     d.waveforms.partial(ticket, &partial);
                 }
             }
+            Inbox::Chain { doc, ticket, chain } => {
+                self.eng.chains.answered();
+                if let Some(mut cx) = self.cx_of(doc) {
+                    cx.chain_built(ticket, chain);
+                }
+            }
             Inbox::Doc(answer) => self.doc_answer(answer),
             Inbox::Copy(answer) => self.copy_answer(answer),
+            Inbox::Template(answer) => self.template_answer(answer),
             Inbox::Watch(WatchAnswer::Batch(batch)) => self.eng.watch_batches.push(batch),
             Inbox::Watch(WatchAnswer::BucketAnswered { bucket, healthy }) => {
                 self.eng.watch.watch_mut().answered(&bucket, healthy);
@@ -133,6 +159,12 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
+            Inbox::Guest(mail) => self.eng.guests.mail(mail),
+            Inbox::Hosts(mail) => self.host_mail(mail),
+            Inbox::BesideRemote { message, reply: to } => {
+                return self.beside_a_remote_show(message, &to);
+            }
+            Inbox::Osc(msg) => return self.handle(*msg),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue
@@ -179,6 +211,14 @@ impl Control {
                     id,
                     request: request @ (Request::Save | Request::SaveAs { .. }),
                 } if self.cx_of(doc).is_some() => self.save(doc, id, request, to),
+                // Templates are the engine's: the workspace is only copied.
+                ClientMessage::Request {
+                    id,
+                    request: Request::SaveTemplate { name, replace },
+                } if self.cx_of(doc).is_some() => {
+                    self.save_template(doc, &name, replace, id, to);
+                    Flow::Continue
+                }
                 // The folder walk is the document worker's, not the doc's.
                 ClientMessage::Request {
                     id,
@@ -337,14 +377,14 @@ impl Control {
                     ..
                 } if self.cx_of(doc).is_some() => {
                     let flow = match self.cx_of(doc) {
-                        Some(mut cx) => cx.client(message, to),
+                        Some(mut cx) => cx.client(None, message, to),
                         None => no_doc(message, to),
                     };
                     self.push_doc_video_outputs(doc);
                     flow
                 }
                 message => match self.cx_of(doc) {
-                    Some(mut cx) => cx.client(message, to),
+                    Some(mut cx) => cx.client(None, message, to),
                     None => no_doc(message, to),
                 },
             },
@@ -398,9 +438,31 @@ impl Control {
                     self.set_network_disabled(network_disabled);
                     self.eng.set_timecode_disabled(timecode_disabled);
                     self.eng.set_midi_overrides(midi);
+                    self.publish_overrides();
+                    reply(to, ok(id, None));
+                }
+                Request::SetTimecodeInputOverride { disabled } => {
+                    self.set_timecode_input_disabled(disabled);
+                    self.publish_overrides();
                     reply(to, ok(id, None));
                 }
                 Request::New {} => self.open_doc(DocSource::New, id, to),
+                Request::NewFromTemplate { name } => match name {
+                    Some(name) => {
+                        if let Some(name) = Self::template_name(&name, id, to) {
+                            self.open_doc(DocSource::Template(Some(name)), id, to);
+                        }
+                    }
+                    None => self.open_doc(DocSource::Template(None), id, to),
+                },
+                Request::ListTemplates => self.list_template_request(id, to),
+                Request::RenameTemplate { name, new_name } => {
+                    self.rename_template_request(&name, &new_name, id, to);
+                }
+                Request::DeleteTemplate { name } => self.delete_template(&name, id, to),
+                Request::SetDefaultTemplate { name } => {
+                    self.set_default_template(name.as_deref(), id, to);
+                }
                 Request::Open { path, recovery } => self.open_doc(
                     DocSource::Open {
                         path: PathBuf::from(path),
@@ -558,6 +620,28 @@ impl Control {
                         },
                     );
                 }
+                // An engine that takes no guests, or joins no shows, has nothing behind these.
+                request @ (Request::Collaboration
+                | Request::SetSharing { .. }
+                | Request::SetGuestRights { .. }
+                | Request::ForgetGuest { .. }) => {
+                    let doc = match from {
+                        Addr::Doc(doc) => doc,
+                        Addr::App => None,
+                    };
+                    if let Some(flow) = self.collaboration_request(doc, id, &request, to) {
+                        return Ok(flow);
+                    }
+                    fail(to, id, ErrorCode::Unsupported, NO_SHARING);
+                }
+                // The network layer takes `join_show` if this engine joins shows.
+                request @ (Request::JoinShow { .. }
+                | Request::ListHosts
+                | Request::ForgetHost { .. }) => {
+                    if !self.hosts_request(id, &request, to) {
+                        fail(to, id, ErrorCode::Unsupported, NO_SHARING);
+                    }
+                }
                 #[cfg(feature = "test-support")]
                 Request::Advance { frames } => return Ok(self.advance(id, frames, to)),
                 #[cfg(feature = "test-support")]
@@ -656,6 +740,15 @@ impl Control {
         Ok(Flow::Continue)
     }
 
+    /// [`Self::app_scope`] for a sender that has no doc.
+    pub(super) fn app_scope_alone(
+        &mut self,
+        message: ClientMessage,
+        to: &ReplyTx,
+    ) -> Result<Flow, ClientMessage> {
+        self.app_scope(Addr::App, message, to)
+    }
+
     /// The OSC and plain-text state of the workspace in `doc`, for `osc_state`. `None`: OSC is
     /// not running.
     pub(super) fn workspace_osc_state(
@@ -710,17 +803,11 @@ enum Addr {
 /// The answer to a workspace message with no doc to act on (none open, the one it names is
 /// closed, or an app connection sent it): `no_workspace`; a shutdown still shuts down.
 fn no_doc(message: ClientMessage, to: &ReplyTx) -> Flow {
-    let id = match message {
-        ClientMessage::Goodbye { shutdown: true } => return Flow::Shutdown,
-        ClientMessage::Hello { .. } | ClientMessage::Goodbye { .. } => return Flow::Continue,
-        ClientMessage::Transport { id, .. }
-        | ClientMessage::Command { id, .. }
-        | ClientMessage::Undo { id }
-        | ClientMessage::Redo { id }
-        | ClientMessage::Request { id, .. }
-        | ClientMessage::Close { id, .. }
-        | ClientMessage::Panic { id }
-        | ClientMessage::Hotkey { id, .. } => id,
+    if let ClientMessage::Goodbye { shutdown: true } = message {
+        return Flow::Shutdown;
+    }
+    let Some(id) = message.request_id() else {
+        return Flow::Continue;
     };
     fail(to, id, ErrorCode::NoWorkspace, "no workspace is open");
     Flow::Continue
@@ -740,10 +827,18 @@ impl DocCx<'_> {
             .send(Some(self.doc.id), ServerMessage::OscCaptured { address });
     }
 
-    fn client(&mut self, message: ClientMessage, to: &ReplyTx) -> Flow {
+    /// A message for this doc from `who`: a client of this computer's, or a guest whose message
+    /// was admitted (`guests`).
+    pub(super) fn client(&mut self, who: Editor, message: ClientMessage, to: &ReplyTx) -> Flow {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
+                if let Some(why) = self.audition_refusal(&action) {
+                    // An OSC device has no one to read the answer.
+                    self.eng.observe_refused_audition(why.to_owned());
+                    fail(to, id, ErrorCode::Unsupported, why);
+                    return Flow::Continue;
+                }
                 self.transport(action, now);
                 reply(
                     to,
@@ -789,8 +884,10 @@ impl DocCx<'_> {
                 }
                 let footprint = command.footprint();
                 let sets_media = openlab_core::media_set_by(self.doc.model.ws(), &command);
+                let by = self.edit_by(who, &command);
                 let mut edit = self.doc.model.edit();
                 let result = self.doc.history.execute_within(
+                    by,
                     &mut edit,
                     command,
                     coalesce.as_deref(),
@@ -804,7 +901,10 @@ impl DocCx<'_> {
                         // `model_changed`, not dirty.
                         if changed {
                             self.edited(now, &footprint);
-                            self.copy_on_add(sets_media);
+                            // A guest's files are in the show folder already.
+                            if who.is_none() {
+                                self.copy_on_add(sets_media);
+                            }
                         }
                         reply(to, ok(id, Some(self.doc.revision)));
                     }
@@ -817,34 +917,36 @@ impl DocCx<'_> {
             ClientMessage::Undo { id } | ClientMessage::Redo { id } => {
                 let undo = matches!(message, ClientMessage::Undo { .. });
                 // The step about to be applied says what it changes.
-                let step = if undo {
-                    self.doc.history.peek_undo()
-                } else {
-                    self.doc.history.peek_redo()
-                };
+                let step = self.doc.history.peek(who, undo);
                 // A step that removes a stage in use is refused as the command would be; it
                 // stays on the stack for once the cue is done.
                 if let Some(e) = step.and_then(|c| self.stage_removal_refused(c)) {
                     reply(to, refused(id, &e));
                     return Flow::Continue;
                 }
-                let footprint = step.map(Command::footprint).unwrap_or_default();
                 // A step that removes an active cue (an undo of its add, a redo of its delete)
                 // is performed, as QLab 5 does; the engine stops the cue as it stops a deleted
                 // one when it follows the edit.
                 let mut edit = self.doc.model.edit();
-                let result = self
-                    .doc
-                    .history
-                    .step_within(&mut edit, undo, &mut self.doc.weight);
-                edit.ended(&footprint, &result);
+                let result =
+                    self.doc
+                        .history
+                        .step_within(who, &mut edit, undo, &mut self.doc.weight);
                 match result {
-                    Ok(true) => {
-                        self.edited(now, &footprint);
-                        reply(to, ok(id, Some(self.doc.revision)));
+                    Ok(done) => {
+                        edit.ended(&done.footprint, &Ok(done.changed));
+                        if done.changed {
+                            self.edited(now, &done.footprint);
+                        } else if done.stepped {
+                            // Nothing of the step fitted: it is done with all the same.
+                            self.document();
+                        }
+                        self.tell_left_out(undo, &done);
+                        let revision = done.changed.then_some(self.doc.revision);
+                        reply(to, ok(id, revision));
                     }
-                    Ok(false) => reply(to, ok(id, None)),
                     Err(e) => {
+                        edit.ended(&Footprint::default(), &Err(e.clone()));
                         self.partly_changed(now, &e);
                         reply(to, refused(id, &e));
                     }
@@ -885,6 +987,17 @@ impl DocCx<'_> {
                         self.document();
                     }
                     reply(to, ok(id, None));
+                }
+                Request::SetAlwaysAudition { on } => {
+                    if self.doc.always_audition != on {
+                        self.doc.always_audition = on;
+                        self.doc.warnings_dirty = true;
+                        self.document();
+                    }
+                    reply(to, ok(id, None));
+                }
+                Request::SetAuditionWindows { .. } => {
+                    fail(to, id, ErrorCode::Unsupported, NO_AUDITION);
                 }
                 Request::SetMidiCapture { on: true } if self.doc.show_mode => {
                     // A wait in a running show would swallow the next GO a desk sends.
@@ -981,7 +1094,7 @@ impl DocCx<'_> {
                     buckets,
                 } => self.waveform(id, cue, (start, end, buckets), to),
                 // Saves come through [`Control::save`], which knows the other docs.
-                request => self.doc_request(id, request, to, Vec::new()),
+                request => self.doc_request(id, request, to, Default::default()),
             },
             ClientMessage::Goodbye { shutdown: true } => return Flow::Shutdown,
             // The network layer handles the handshake and closing.
@@ -997,5 +1110,48 @@ impl DocCx<'_> {
             ),
         }
         Flow::Continue
+    }
+}
+
+impl Control {
+    /// Sets one Override Controls switch, the others left as they are.
+    fn set_override(&mut self, switch: OverrideSwitch, enabled: bool) {
+        let off = !enabled;
+        let mut midi = self.eng.midi.overrides;
+        match switch {
+            OverrideSwitch::NetworkOutput => self.set_network_disabled(off),
+            OverrideSwitch::TimecodeInput => self.set_timecode_input_disabled(off),
+            OverrideSwitch::TimecodeOutput => self.eng.set_timecode_disabled(off),
+            OverrideSwitch::MidiInput => midi.voice_input_disabled = off,
+            OverrideSwitch::MidiOutput => midi.voice_output_disabled = off,
+            OverrideSwitch::MscInput => midi.msc_input_disabled = off,
+            OverrideSwitch::MscOutput => midi.msc_output_disabled = off,
+            OverrideSwitch::SysexInput => midi.sysex_input_disabled = off,
+            OverrideSwitch::SysexOutput => midi.sysex_output_disabled = off,
+        }
+        self.eng.set_midi_overrides(midi);
+        self.publish_overrides();
+    }
+
+    /// Tells the OSC listeners which switches are off.
+    fn publish_overrides(&self) {
+        let Some(osc) = &self.eng.config.osc else {
+            return;
+        };
+        let midi = self.eng.midi.overrides;
+        let off = (OverrideSwitch::ALL.into_iter())
+            .filter(|switch| match switch {
+                OverrideSwitch::NetworkOutput => self.eng.network_disabled(),
+                OverrideSwitch::TimecodeInput => self.eng.timecode_input_disabled,
+                OverrideSwitch::TimecodeOutput => self.eng.timecode_disabled(),
+                OverrideSwitch::MidiInput => midi.voice_input_disabled,
+                OverrideSwitch::MidiOutput => midi.voice_output_disabled,
+                OverrideSwitch::MscInput => midi.msc_input_disabled,
+                OverrideSwitch::MscOutput => midi.msc_output_disabled,
+                OverrideSwitch::SysexInput => midi.sysex_input_disabled,
+                OverrideSwitch::SysexOutput => midi.sysex_output_disabled,
+            })
+            .fold(0, |bits, switch| bits | switch.bit());
+        osc.publish_overrides(off);
     }
 }

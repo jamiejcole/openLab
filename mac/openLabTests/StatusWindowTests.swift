@@ -154,4 +154,32 @@ final class StatusWindowTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
         XCTAssertTrue(wc.window?.isVisible == true)
     }
+
+    /// The Logs page opens on the newest record, not the oldest, when there are more than fit: from
+    /// the menu's page and from a click on its tab, scrolled up before or not.
+    func testTheLogsPageOpensAtTheNewestRecord() async throws {
+        let (rig, wc) = try await open()
+        // The window is made first, so it hears the records; they are numbered above the engine's own.
+        let status = wc.statusWindow
+        let base = rig.store.logSeq + 1000
+        for i in 1...120 {
+            let json =
+                #"{"type":"log_entry","seq":\#(base + UInt64(i)),"entry":{"time_ms":1,"level":"info","kind":"cue_fail","message":"record \#(i)"}}"#
+            _ = rig.store.engineClient(rig.store.client, didReceive: try ServerMessage.decode(json))
+        }
+        await wc.showWorkspaceStatus().value
+        let logs = status.logs
+        func showsNewest() -> Bool {
+            status.window?.layoutIfNeeded()
+            let rows = logs.table.rows(in: logs.table.visibleRect)
+            return !logs.visible.isEmpty && NSLocationInRange(logs.visible.count - 1, rows)
+        }
+        await status.present(.logs).value
+        XCTAssertGreaterThan(logs.visible.count, 60)
+        XCTAssertTrue(showsNewest(), "shows \(logs.table.rows(in: logs.table.visibleRect)) of \(logs.visible.count)")
+        logs.table.scrollRowToVisible(0)
+        status.tabs.selectTabViewItem(withIdentifier: StatusWindowController.Page.warnings.rawValue)
+        status.tabs.selectTabViewItem(withIdentifier: StatusWindowController.Page.logs.rawValue)
+        XCTAssertTrue(showsNewest(), "a click on the tab")
+    }
 }

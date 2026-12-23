@@ -301,7 +301,7 @@ fn effects_oversize([cue]: &[Cue; 1]) -> usize {
 }
 
 /// A cue with every field valid, to check one new value on its own.
-fn blank_cue(id: CueId) -> Cue {
+pub(crate) fn blank_cue(id: CueId) -> Cue {
     Cue {
         id,
         number: None,
@@ -433,17 +433,26 @@ fn merge_kind_fields(
     {
         merged.remove("runs");
     }
-    let mut kind = serde_json::from_value(serde_json::Value::Object(merged))
+    let mut merged_kind = serde_json::from_value(serde_json::Value::Object(merged))
         .map_err(|_| CommandError::InvalidValue("a kind field has a value of the wrong type"))?;
     if fields.contains_key("rate") {
-        match &mut kind {
+        match &mut merged_kind {
             CueKind::Audio { rate, .. } => hold_rate(rate),
             CueKind::Video { timing, .. } => hold_rate(&mut timing.rate),
             CueKind::Fade { rate, .. } => hold_rate(&mut rate.to),
             _ => {}
         }
     }
-    Ok(kind)
+    // A Network cue's curve is drawn in the values its fade runs between: a new one of them
+    // without a curve of its own leaves a line with no points (QLab 5, seen 2026-12-23).
+    if let (CueKind::Network { send: was, .. }, CueKind::Network { send, .. }) =
+        (kind, &mut merged_kind)
+        && !fields.contains_key("fade_curve")
+        && (send.fade_from, send.fade_to) != (was.fade_from, was.fade_to)
+    {
+        send.fade_curve.points.clear();
+    }
+    Ok(merged_kind)
 }
 
 /// Sets each of `parts` in `now`, an object part by its own parts; a part `now` lacks is refused.

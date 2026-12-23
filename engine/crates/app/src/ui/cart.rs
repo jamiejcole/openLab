@@ -16,6 +16,7 @@ use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
 
 use super::actions::Action;
+use super::carry;
 use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
@@ -201,10 +202,12 @@ fn draw_tile(
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
-    let dragged_here = view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
+    let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
+        || view.win.new_drag.is_some())
         && cue.is_none()
         && editable
-        && response.contains_pointer();
+        && carry::drag_at(ui, view.win)
+            .is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
     let files_here = cue.is_none()
         && editable
         && response.contains_pointer()
@@ -371,7 +374,10 @@ fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: 
         look.window,
         Stroke::NONE,
     ));
-    let start = TransportAction::Start { cue: cue.id };
+    let start = TransportAction::Start {
+        cue: cue.id,
+        audition: false,
+    };
     if down && ui.input(|i| i.pointer.primary_pressed()) {
         view.out.push(Do::Transport(vec![start]));
         view.win.tile_held = Some(cue.id);
@@ -425,7 +431,9 @@ fn tile_press(
     if response.drag_started_by(PointerButton::Primary) && editable && !on_button {
         view.win.drag = Some(vec![cue.id]);
     }
-    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
+        response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    }
 }
 
 /// A press on an empty tile chooses it as where a paste or a new cue goes, and the cues are no
@@ -449,11 +457,24 @@ fn empty_press(
         }
         view.win.chosen_tile = Some(tile);
     }
+    if view.win.new_drag.is_some() {
+        return;
+    }
     response.context_menu(|ui| {
         let paste = egui::Button::new(strings::action(Action::Paste));
         if ui.add_enabled(editable && view.copied, paste).clicked() {
             view.win.chosen_tile = Some(tile);
             view.act(Action::Paste);
+            ui.close();
+        }
+        super::controls::menu_separator(ui);
+        if ui.button(strings::HELP_ITEM).clicked() {
+            let kind = super::questions::Kind::Problem {
+                title: strings::HELP_ITEM,
+                text: strings::NO_HELP.to_owned(),
+            };
+            let question = super::questions::Question::new(kind);
+            view.out.push(Do::Question(question));
             ui.close();
         }
     });
@@ -462,14 +483,23 @@ fn empty_press(
 /// A tile carried over the grid: let go on an empty tile, its cue moves there (the engine
 /// refuses a tile another cue holds); anywhere else nothing moves.
 fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
+    if let Some((kind, released)) = super::toolbar::carried(ui, view, onto.is_some()) {
+        if released && onto.is_some() {
+            view.out.push(Do::AddAt {
+                kind,
+                at: None,
+                tile: onto,
+            });
+        }
+        return;
+    }
     let Some(dragged) = view.win.drag.clone() else {
         return;
     };
     let (released, cancelled) = ui.input(|i| {
-        (
-            i.pointer.any_released(),
-            !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released(),
-        )
+        let released = i.pointer.button_released(PointerButton::Primary);
+        let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
+        (released, lost || i.key_pressed(egui::Key::Escape))
     });
     if cancelled || view.doc.show_mode() {
         view.win.drag = None;
