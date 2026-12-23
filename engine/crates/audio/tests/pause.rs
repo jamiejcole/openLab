@@ -1441,3 +1441,100 @@ fn endless_echoes_end_in_a_long_pause_and_stay_gone() {
     assert_eq!(events(&mut ctl), [end]);
     assert_eq!(first_nonzero(&out), None, "the rest of the file is silence");
 }
+
+/// Effects hear a streamed voice exactly as it sounds without them: through its loops, a slip and a
+/// pause, and they ring on from where it is let go.
+#[test]
+fn effects_on_a_streamed_voice_hear_what_it_plays() {
+    let samples: Vec<f32> = (0..3000).map(|i| (i as f32 * 0.03).sin() * 0.3).collect();
+    let (path, info) = file("effects.wav", &samples, SR);
+    let voice = VoiceId(1);
+    let fade = Fade::new(500, Curve::Linear);
+    let play = |wet: bool| {
+        let mut d = streamer(2000);
+        let (mut ctl, mut r) = setup(config(1));
+        let plays = [Plays::Times(1), Plays::Times(4), Plays::Times(1)];
+        let p = d
+            .prepare(StreamRequest {
+                media: Media::Path(path.clone()),
+                info,
+                seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
+                slices: plan(0..3000, &[500, 2500], &plays, 0).unwrap(),
+            })
+            .unwrap();
+        assert!(p.handle.wait_written(9000, FAILSAFE).unwrap());
+        let (mut v, _h) = p.into_voice(voice, 1);
+        v.set_crosspoint(0, 0, 1.0);
+        if wet {
+            v.effects = Some(admit(&mut ctl, 1, &[echo()]).unwrap());
+        }
+        send_start(&mut ctl, 0, v);
+        ctl.send(700, CommandKind::SlipVoice { voice, frames: 3 });
+        ctl.send(4000, pause(1));
+        ctl.send(5500, resume(1, 1));
+        if wet {
+            ctl.send_effects(8000, EffectCommand::Release { voice, fade });
+        } else {
+            ctl.send(8000, stop(1, fade));
+        }
+        let out = render(&mut r, 14_000, &[256, 100]);
+        assert_eq!(ctl.underrun_frames(), 0);
+        (out, events(&mut ctl))
+    };
+    let ((dry, dry_events), (wet, wet_events)) = (play(false), play(true));
+    assert_eq!(wet_events, dry_events);
+    assert!(dry_events.contains(&finished(1, 8500, FinishReason::Stopped)));
+    assert_through_echo(&wet, dry);
+}
+
+/// The same for a live voice, whose input goes on during the pause.
+#[test]
+fn effects_on_a_live_voice_hear_what_it_plays() {
+    let voice = VoiceId(1);
+    let fade = Fade::new(500, Curve::Linear);
+    let play = |wet: bool| {
+        let (mut host, taps) = openlab_audio::InputHost::new(1);
+        let (mut ctl, mut r) = setup(config(1));
+        taps.set_block(256);
+        let mut v = common::voice(&ctl, 1, taps.tap(0, 1, 1.0).unwrap(), 1);
+        v.live = true;
+        if wet {
+            v.effects = Some(admit(&mut ctl, 1, &[echo()]).unwrap());
+        }
+        send_start(&mut ctl, 0, v);
+        ctl.send(3000, pause(1));
+        ctl.send(5000, resume(1, 1));
+        if wet {
+            ctl.send_effects(8000, EffectCommand::Release { voice, fade });
+        } else {
+            ctl.send(8000, stop(1, fade));
+        }
+        let mut out = Vec::new();
+        for block in 0..50 {
+            let at = |i: usize| ((block * 256 + i) as f32 * 0.03).sin() * 0.3;
+            let input: Vec<f32> = (0..256).map(at).collect();
+            no_alloc(|| host.write(&input));
+            out.extend(render(&mut r, 256, &[256]));
+        }
+        assert_eq!(taps.input_monitor().leaked_taps(), 0);
+        let mut ended = events(&mut ctl);
+        ended.retain(|e| matches!(e, Event::VoiceFinished { .. }));
+        assert_eq!(ended, [finished(1, 8500, FinishReason::Stopped)]);
+        out
+    };
+    let (dry, wet) = (play(false), play(true));
+    assert!(dry[5500..7500].iter().any(|x| x.abs() > 0.2));
+    assert_through_echo(&wet, dry);
+}
+
+/// `wet` is what [`echo`] alone makes of `dry`.
+fn assert_through_echo(wet: &[f32], mut dry: Vec<f32>) {
+    let n = dry.len();
+    let mut chain = openlab_audio::effects::Chain::new(SR, 1, &[echo()]).unwrap();
+    chain.process(&mut dry, n, n);
+    assert!(wet[9000..10_000].iter().any(|x| x.abs() > 0.05), "it rings");
+    for (i, (a, b)) in wet.iter().zip(&dry).enumerate() {
+        assert!((a - b).abs() < 1e-5, "frame {i}: {a}, wanted {b}");
+    }
+}
