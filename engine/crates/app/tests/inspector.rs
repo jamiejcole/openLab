@@ -1074,6 +1074,60 @@ fn a_point_put_on_a_built_in_fade_is_chosen_and_delete_removes_it() {
     assert_eq!(timing(&s), before);
 }
 
+/// Opens a menu of the menu bar and closes it with Escape.
+fn open_and_close_menu(s: &mut Screen) {
+    let at = widget(s, Role::Button, strings::menu::VIEW).center();
+    s.click_at(at, PLAIN);
+    s.settle();
+    s.key(PLAIN, Key::Escape);
+    s.settle();
+}
+
+#[test]
+fn a_chosen_point_of_a_fades_curve_keeps_delete_over_a_menu() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, "Curve shape", "Custom");
+    let graph = widget(&s, Role::Image, "Curve of a level going up");
+    s.click_at(graph.lerp_inside(egui::vec2(0.25, 0.5)), PLAIN);
+    s.settle();
+    let at = widget(&s, Role::ComboBox, "Curve shape").center();
+    s.click_at(at, PLAIN);
+    s.settle();
+    s.key(PLAIN, Key::Escape);
+    s.settle();
+    let rows = s.row_names().len();
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    assert!(fade_curve(&s).rising.points.is_empty());
+}
+
+#[test]
+fn a_chosen_point_of_a_built_in_fade_keeps_delete_over_a_menu() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    press(&mut s, Role::CheckBox, strings::BUILT_IN_FADES);
+    let wave = widget(&s, Role::Image, "Waveform");
+    let (top, bottom) = (wave.top() + 18.0 + 3.0, wave.bottom() - 3.0);
+    let on_line = egui::pos2(wave.left() + 0.125 * wave.width(), (top + bottom) / 2.0);
+    s.drag(on_line, on_line + egui::vec2(0.0, -10.0));
+    let points = |s: &Screen| {
+        timing(s)
+            .shape
+            .flatten()
+            .map_or(0, |shape| shape.rising.points.len())
+    };
+    assert_eq!(points(&s), 1);
+    open_and_close_menu(&mut s);
+    let rows = s.row_names().len();
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    assert_eq!(points(&s), 0);
+}
+
 fn picture(s: &Screen) -> openlab_core::VideoGeometry {
     openlab_app::geometry::geometry(&cue(s).kind)
         .cloned()

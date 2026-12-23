@@ -133,6 +133,46 @@ pub struct Graph<'a> {
     pub readout: Option<&'a dyn Fn(f64, f64) -> String>,
 }
 
+fn home() -> egui::Id {
+    egui::Id::unique("where a press keeps a choice")
+}
+
+/// The inspector is here: a press in it leaves the keys with what has something chosen.
+pub fn set_home(ui: &Ui) {
+    let rect = ui.max_rect();
+    ui.data_mut(|d| d.insert_temp(home(), rect));
+}
+
+/// Whether `id`, which draws a point as chosen, still has the keys that Delete goes to, taking them
+/// back where nothing else has them (a menu, a button, a finished field): as the Mac's, whose first
+/// responder those do not move. False once they went elsewhere (a press outside the inspector,
+/// another widget), so that nothing is drawn as chosen which Delete would not remove.
+pub fn keeps_keys(ui: &Ui, id: egui::Id) -> bool {
+    let ctx = ui.ctx();
+    let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+    if let Some(Some(at)) = press {
+        let kept: Option<Rect> = ctx.data(|d| d.get_temp(home()));
+        let menu = at.y < super::window::MENU_BAR
+            || ctx
+                .layer_id_at(at)
+                .is_some_and(|l| l.order >= egui::Order::Foreground);
+        if !menu && !kept.is_some_and(|r| r.contains(at)) {
+            return false;
+        }
+    }
+    // A field typed in has Delete for its text.
+    if ctx.text_edit_focused() {
+        return true;
+    }
+    match ctx.memory(|m| m.focused()) {
+        Some(focused) => focused == id,
+        None => {
+            ctx.memory_mut(|m| m.request_focus(id));
+            true
+        }
+    }
+}
+
 impl Graph<'_> {
     /// Draws it in `rect`; the points as an edit makes them, and how far the edit has got.
     pub fn show(&self, ui: &mut Ui, rect: Rect) -> Option<(Vec<CurvePoint>, Phase)> {
@@ -155,6 +195,9 @@ impl Graph<'_> {
                 d.remove::<f64>(chosen_id);
             }
         });
+        if ui.data(|d| d.get_temp::<f64>(chosen_id)).is_some() && !keeps_keys(ui, self.id) {
+            ui.data_mut(|d| d.remove::<f64>(chosen_id));
+        }
         if !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             ui.data_mut(|d| d.remove::<Held>(held_id));
         }
@@ -278,7 +321,7 @@ impl Graph<'_> {
             let y = (rect.top() + rect.height() * r as f32 / rows as f32).round() + 0.5;
             painter.hline(rect.x_range(), y, stroke);
         }
-        if rect.width() / columns as f32 >= 28.0 {
+        if self.duration > 0.0 && rect.width() / columns as f32 >= 28.0 {
             for c in 0..columns {
                 let seconds = self.duration * f64::from(c) / f64::from(columns);
                 let x = rect.left() + rect.width() * c as f32 / columns as f32 + 3.0;

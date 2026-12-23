@@ -142,6 +142,12 @@ impl Wave<'_> {
         if self.editable {
             self.input(ui, &response, waves, &x, &t_at, &mut drag, &mut events);
         }
+        if self.chosen_point().is_some() && !super::curve::keeps_keys(ui, response.id) {
+            events.push(Event::Marks(Marks {
+                point: None,
+                ..self.marks
+            }));
+        }
         self.zoom_and_pan(ui, &response, &t_at, &mut events);
         match &drag {
             Some(d) => {

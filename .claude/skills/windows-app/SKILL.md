@@ -133,6 +133,8 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - A Fade's Preview button (Curve, Levels, Geometry, Audio FX) is the workspace's live fade preview switch, as Tools > Live Fade Preview (Ctrl+Shift+P): a red outline and a cross while off. It runs nothing, and works in Show Mode.
 - A Network cue's Settings tab (`inspector/network.rs`, `network_fade.rs`) is the Mac's: destination, fade, rate and number type over the message, the 1D fade's curve or the 2D fade's path, From and To, and Preview.
   - The 2D path is the Fade's canvas and fields (`fade_path.rs` converts the cue's path), with no merge; its ticks stand over the foot, the reset at the left and the zoom at the right.
+  - What is drawn as chosen (a curve's point, a path's points, a built-in fade's point) keeps the keys Delete takes over a menu, a button or a finished field (`curve::keeps_keys`); a press outside the inspector or another widget's takes both, so Delete never removes the cue while a point is drawn chosen.
+  - A path's canvas opens showing the box and every point, keeps its zoom and pan while the same cue is edited, and zooms by a pinch, Ctrl and the wheel or Alt and the wheel. The pointer's place is written clear of the X and Y boxes. A curve graph with no one duration has no times.
   - The curve and the path have undo steps of their own. A drag ends when its graph is no longer drawn (another cue, tab, Show Mode) or the button is up, and never writes into another cue.
   - Send and the number type follow the Mac: Send is off for several cues, and nothing is sent when a typed value is refused.
   - A typed value the app refuses stops Close, Quit, Save and Show Mode, on every inspector field, and says why.

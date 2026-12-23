@@ -16,7 +16,9 @@ use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::icons::{self, Icon};
 
-use crate::ui::path_canvas::{Canvas as Drawing, Made, TOOLS_W, Tool};
+use crate::ui::path_canvas::{
+    Canvas as Drawing, FIELD_H, FIELD_W, Made, TOOLS_W, Tool, fields_room,
+};
 use crate::ui::theme::{self, Look};
 use crate::ui::window::{Do, View};
 
@@ -35,7 +37,6 @@ const HELP: f32 = 24.0;
 const TOOL_ON: egui::Color32 = egui::Color32::from_rgb(22, 124, 226);
 const TOOL_OFF: egui::Color32 = egui::Color32::from_rgb(51, 51, 51);
 /// A field's height.
-const FIELD_H: f32 = 22.0;
 /// Each step of the zoom buttons.
 const ZOOM: f64 = 1.25;
 
@@ -509,7 +510,6 @@ fn path_now(view: &View<'_>, id: CueId) -> FadePath {
 
 /// The chosen points' values, at the canvas's foot: typing sets them all.
 fn point_fields(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect, locked: bool) {
-    const WIDE: f32 = 64.0;
     let cues = shown(view, &ids(chosen));
     let cues: Vec<&Cue> = cues.iter().collect();
     let Some(chosen) = Chosen::new(&cues) else {
@@ -520,8 +520,7 @@ fn point_fields(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect
     if points.is_empty() {
         return;
     }
-    let size = vec2(2.0 * WIDE + 8.0, FIELD_H);
-    let room = Rect::from_min_size(rect.right_bottom() - vec2(8.0, 8.0) - size, size);
+    let room = fields_room(rect);
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
@@ -538,7 +537,7 @@ fn point_fields(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect
                         name,
                         move |c| point_text(c, &shown, is_x),
                         move |_, cue, text| point_typed(cue, &set, text, is_x),
-                        Entry::new(WIDE).small().right().high(FIELD_H),
+                        Entry::new(FIELD_W).small().right().high(FIELD_H),
                     );
                 }
             });

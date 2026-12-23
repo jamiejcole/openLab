@@ -6918,3 +6918,211 @@ fn the_network_fade_tab_fits_the_least_window() {
         }
     }
 }
+
+/// Where the path box's corner is written, which shows how far the canvas is zoomed and panned.
+fn corner(s: &Screen) -> egui::Pos2 {
+    let drawn = s.drawn();
+    let found = drawn.iter().find(|(w, _)| w == "(50.0, 50.0)");
+    found
+        .unwrap_or_else(|| panic!("no corner: {:?}", s.drawn_words()))
+        .1
+        .min
+}
+
+fn path_canvas(s: &Screen) -> Rect {
+    s.h.get_by_role_and_label(Role::Image, strings::PATH_CANVAS)
+        .rect()
+}
+
+/// Draws a path of two points on a new 2D fade cue and leaves the draw tool.
+fn draw_two(s: &mut Screen) {
+    make_fade(s, "/x #x# #y#", "2D fade", "1");
+    s.click(strings::PATH_DRAW);
+    let canvas = path_canvas(s);
+    s.click_at(canvas.min + canvas.size() * egui::vec2(0.45, 0.5), NONE);
+    s.settle();
+    s.double_click_at(canvas.min + canvas.size() * egui::vec2(0.55, 0.5));
+    s.settle();
+    s.click(strings::PATH_SELECT);
+}
+
+fn choose_all_points(s: &mut Screen) {
+    s.click_at(path_canvas(s).center(), NONE);
+    s.settle();
+    // The harness's typing leaves its Ctrl+A down, so the first here may only let it go.
+    s.key(CTRL, Key::A);
+    s.key(CTRL, Key::A);
+    s.settle();
+}
+
+/// Chooses the first cue again, which GO left.
+fn reselect(s: &mut Screen) {
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), NONE);
+    s.settle();
+    tab(s, "Settings");
+}
+
+/// Return in a path's box keeps the number and gives the keys back: Space is GO.
+#[test]
+fn return_in_a_path_box_keeps_the_number_and_gives_the_keys_back() {
+    let (mut s, socket) = network_cue();
+    draw_two(&mut s);
+    for name in [strings::PATH_WIDTH, strings::PATH_HEIGHT] {
+        type_in(&mut s, name, "250");
+        received(&socket);
+        s.key(NONE, Key::Space);
+        s.advance(0.3);
+        assert!(!received(&socket).is_empty(), "{name}: GO fired");
+        s.advance(2.0);
+        reselect(&mut s);
+        assert_eq!(field_text(&s, name), "250", "{name}");
+    }
+    choose_all_points(&mut s);
+    for name in [strings::PATH_POINT_X, strings::PATH_POINT_Y] {
+        choose_all_points(&mut s);
+        type_in(&mut s, name, "7");
+        received(&socket);
+        s.key(NONE, Key::Space);
+        s.advance(0.3);
+        assert!(!received(&socket).is_empty(), "{name}: GO fired");
+        s.advance(2.0);
+        reselect(&mut s);
+    }
+}
+
+/// A pinch and Ctrl with the wheel zoom the canvas; the zoom stays for the cue and is not carried
+/// to another, which opens showing its whole path.
+#[test]
+fn a_path_canvas_zooms_by_pinch_and_opens_showing_its_own_whole_path() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #x# #y#", "2D fade", "1");
+    let fitted = corner(&s);
+    let at = path_canvas(&s).center();
+    s.h.hover_at(at);
+    s.frame();
+    s.h.event(Event::Zoom(1.5));
+    s.frame();
+    s.settle();
+    let pinched = corner(&s);
+    assert!(pinched.x > fitted.x + 5.0, "{pinched:?} {fitted:?}");
+    s.h.event_modifiers(
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: CTRL,
+        },
+        CTRL,
+    );
+    for _ in 0..30 {
+        s.frame();
+    }
+    let wheeled = corner(&s);
+    assert!(wheeled.x < pinched.x - 1.0, "{wheeled:?} {pinched:?}");
+    tab(&mut s, "Basics");
+    tab(&mut s, "Settings");
+    assert_eq!(corner(&s), wheeled, "the same cue keeps its view");
+
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    draw_two(&mut s);
+    assert!((corner(&s).x - fitted.x).abs() < 1.0, "not carried over");
+    // A point far outside the box.
+    let canvas = path_canvas(&s);
+    s.click_at(canvas.min + canvas.size() * egui::vec2(0.55, 0.5), NONE);
+    s.settle();
+    type_in(&mut s, strings::PATH_POINT_X, "600");
+    let rows = s.row_names();
+    for title in [&rows[0], &rows[1]] {
+        s.click_at(s.row(title).center(), NONE);
+        s.settle();
+    }
+    let middle = path_canvas(&s).center().x;
+    assert!(
+        corner(&s).x - middle < (fitted.x - middle) / 2.0,
+        "zoomed out to show the far point"
+    );
+}
+
+/// The pointer's coordinates stand clear of the chosen points' X and Y boxes.
+#[test]
+fn the_pointers_coordinates_never_cover_the_point_boxes() {
+    let (mut s, _socket) = network_cue();
+    draw_two(&mut s);
+    choose_all_points(&mut s);
+    let boxes = [strings::PATH_POINT_X, strings::PATH_POINT_Y]
+        .map(|n| s.h.get_by_role_and_label(Role::TextInput, n).rect());
+    let over = boxes[0].union(boxes[1]);
+    for at in [over.center(), over.left_top() + egui::vec2(-10.0, 4.0)] {
+        s.h.hover_at(at);
+        s.frame();
+        s.frame();
+        let mut told = 0;
+        for (words, label) in s.drawn() {
+            if words.starts_with('(') && words.contains(", ") {
+                told += 1;
+                assert!(!label.intersects(over), "{words} {label:?} {over:?}");
+            }
+        }
+        assert!(told > 0);
+    }
+}
+
+/// The 1D graph's ruler gives no times without a duration, or when the cues' durations differ.
+#[test]
+fn a_network_curves_ruler_has_no_times_without_one_duration() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "10");
+    assert!(says(&s, "5.0"), "{:?}", s.drawn_words());
+    type_in(&mut s, strings::DURATION, "0");
+    assert!(!says(&s, "0.0"), "{:?}", s.drawn_words());
+    type_in(&mut s, strings::DURATION, "10");
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    make_fade(&mut s, "/x #v#", "1D fade", "4");
+    let first = s.row_names()[0].clone();
+    let at = s.row(&first).center();
+    s.click_at(at, CTRL);
+    s.settle();
+    tab(&mut s, "Settings");
+    assert!(
+        s.h.query_by_role_and_label(Role::Image, strings::NET_GRAPH)
+            .is_some()
+    );
+    assert!(!says(&s, "0.0"), "{:?}", s.drawn_words());
+}
+
+/// Opens the pop-up named `name` and closes it with Escape.
+fn open_and_close(s: &mut Screen, name: &str) {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, name).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Escape);
+    s.settle();
+}
+
+/// A point of a Network fade's curve or path keeps the keys over a menu opened and closed:
+/// Delete takes the point, not the cue. A press in the list takes the choice away with the keys.
+#[test]
+fn a_chosen_point_keeps_delete_over_a_menu_on_a_network_fade() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "10");
+    choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+    s.click_at(graph_at(&s, 0.5, 0.8), NONE);
+    s.settle();
+    let rows = s.row_names().len();
+    open_and_close(&mut s, strings::NET_SHAPE);
+    s.key(NONE, Key::Delete);
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    assert!(network(&s).fade_curve.points.is_empty());
+
+    make_fade(&mut s, "/x #x# #y#", "2D fade", "1");
+    draw_two(&mut s);
+    choose_all_points(&mut s);
+    open_and_close(&mut s, strings::NET_RATE);
+    s.key(NONE, Key::Delete);
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    assert!(network(&s).path.points.is_empty());
+}

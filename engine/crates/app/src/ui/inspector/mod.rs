@@ -1023,6 +1023,7 @@ const TAB_MARGIN: Margin = Margin {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     view.win.inspector.keys.clear();
+    crate::ui::curve::set_home(ui);
     let look = view.look;
     let doc = view.doc;
     let all = selected(doc, &view.win.selection);
