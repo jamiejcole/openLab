@@ -436,7 +436,7 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
             "video_effects_off",
             "are off because the video output failed",
         ),
-        ("video_effects_failed", "could not be drawn"),
+        ("video_effects_failed", "are not all drawn"),
     ];
     let mut changes: Vec<_> = own.iter().map(|(c, _)| notice(c, Some(first))).collect();
     changes.extend([
