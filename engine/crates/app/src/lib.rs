@@ -19,6 +19,7 @@ pub mod addresses;
 pub mod applog;
 pub mod client;
 pub mod cues;
+pub mod effects;
 pub mod fade_path;
 pub mod geometry;
 pub mod instance;
@@ -27,6 +28,7 @@ pub mod levels;
 #[path = "../../engine/src/platform/local_time.rs"]
 pub mod local_time;
 pub mod message;
+pub mod notes_keeper;
 pub mod paste;
 pub mod prefs;
 pub mod processes;

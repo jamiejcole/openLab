@@ -83,7 +83,8 @@ pub fn show(
                     pos2(origin.x, origin.y + i as f32 * ROW),
                     vec2(inside.width(), ROW),
                 );
-                row(ui, view, editor, scene, i, region, at);
+                let mut keyed = controls::keyed(ui, region.id.0);
+                row(&mut keyed, view, editor, scene, i, region, at);
                 // A region newly chosen is scrolled to: one drawn past the rows that show.
                 if editor.region == Some(region.id) && editor.scrolled_to != Some(region.id) {
                     editor.scrolled_to = Some(region.id);

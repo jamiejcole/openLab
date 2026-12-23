@@ -312,7 +312,7 @@ fn destination_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, row: Re
 fn message_box(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, room: Rect) {
     within(ui, room, |ui| {
         ui.set_clip_rect(room.expand(4.0).intersect(ui.clip_rect()));
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .id_salt("network message")
             .max_height(room.height())
             .show(ui, |ui| {
@@ -347,8 +347,9 @@ fn message_box(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, room: Rect)
                             .desired_rows(1);
                         notes_keys(ui, id, edit, |ui, edit| ui.add(edit))
                     },
-                );
+                )
             });
+        crate::ui::typing::own_scroll(ui, shown.inner.id, shown.inner_rect);
     });
 }
 

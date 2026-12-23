@@ -158,6 +158,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
             for (at, ((patch, rect), problem)) in
                 patches.iter().zip(&rows).zip(problems).enumerate()
             {
+                let ui = &mut controls::keyed(ui, patch.id.0);
                 let grip_rect = Rect::from_min_size(rect.min, vec2(GRIP, row_h));
                 let id = ui.make_persistent_id(("audio grip", patch.id.0));
                 let grip = super::grip(ui, grip_rect, id, words::GRIP);

@@ -8,7 +8,7 @@
 
 use crate::ui::theme::semibold;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Role, Sense, Stroke,
+    self, Align2, Color32, CornerRadius, FontId, Id, Key, Rect, Response, Role, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::{LevelLimits, SILENCE_DB};
@@ -192,6 +192,7 @@ impl Board<'_> {
         let (rect, _) = ui.allocate_exact_size(self.size(height), Sense::hover());
         let look = Look::from(ui);
         let origin = pos2(rect.left(), rect.bottom() - self.matrix_height());
+        self.keys(ui, origin, &mut events);
         let mut columns = vec![Slot::Main];
         columns.extend((0..self.outputs).map(Slot::Output));
         let fader_bottom = origin.y - GAP;
@@ -249,6 +250,102 @@ impl Board<'_> {
             self.level_box(ui, &look, slot, at, &mut events);
         }
         events
+    }
+
+    /// What has the keys while the board does: the inspector keeps them from the cue list then.
+    pub fn keys_id(&self) -> Id {
+        self.id.with("keys")
+    }
+
+    /// A press on a box gives the board the keys until one elsewhere takes them: the arrows choose
+    /// a box and Return types in it, as the Mac's (LevelMatrixView.swift:413). Delete does nothing
+    /// here. A field typed in gives them back to the cue list as it ends.
+    fn keys(&self, ui: &mut Ui, origin: egui::Pos2, events: &mut Vec<Event>) {
+        let id = self.keys_id();
+        let last = id.with("held in pass");
+        let pass = ui.ctx().cumulative_pass_nr();
+        let boxes = Rect::from_min_size(
+            origin,
+            vec2(HEAD_W + self.outputs as f32 * CELL_W, self.matrix_height()),
+        );
+        ui.interact(boxes, id, Sense::focusable_noninteractive());
+        let pressed = ui.input(|i| i.pointer.primary_pressed());
+        // Held in the last pass too: a board drawn anew (another tab, another kind of cue) has none.
+        let held = ui
+            .data(|d| d.get_temp::<u64>(last))
+            .is_some_and(|p| p + 1 >= pass);
+        let has = self.enabled
+            && self.typing.is_none()
+            && held
+            && (super::controls::asking(ui.ctx()) || !ui.ctx().text_edit_focused())
+            && super::curve::keeps_keys(ui, id);
+        if !has {
+            ui.data_mut(|d| d.remove::<u64>(last));
+            return;
+        }
+        ui.data_mut(|d| d.insert_temp(last, pass));
+        super::curve::holds_keys(ui, id, false, false);
+        if pressed || super::controls::keys_elsewhere(ui.ctx()) {
+            return;
+        }
+        let keys: Vec<Key> = ui.input(|i| {
+            let keys = i.events.iter().filter_map(|e| match e {
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => Some(*key),
+                _ => None,
+            });
+            keys.collect()
+        });
+        let mut now = self.selected;
+        for key in keys {
+            let (across, down) = match key {
+                Key::ArrowLeft => (-1, 0),
+                Key::ArrowRight => (1, 0),
+                Key::ArrowUp => (0, -1),
+                Key::ArrowDown => (0, 1),
+                Key::Enter => {
+                    events.push(Event::Type(now));
+                    return;
+                }
+                _ => continue,
+            };
+            now = self.beside(now, across, down);
+            events.push(Event::Select(now));
+            // It can be out of view: 128 outputs are far wider than the tab.
+            ui.scroll_to_rect(self.cell(origin, now), None);
+        }
+    }
+
+    /// The board takes the keys: a box of it was pressed.
+    fn take_keys(&self, ui: &Ui) {
+        let id = self.keys_id();
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(id.with("held in pass"), pass));
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+
+    /// The box `across` columns and `down` rows from `slot`, held on the board. Column -1 is the
+    /// main level's and the inputs'; row 0 the outputs', each row below a file channel's.
+    fn beside(&self, slot: Slot, across: i64, down: i64) -> Slot {
+        let (row, column) = match slot {
+            Slot::Main => (0, -1),
+            Slot::Output(o) => (0, i64::from(o)),
+            Slot::Cross(i, o) => (i64::from(i) + 1, i64::from(o)),
+            Slot::Input(i) => (i64::from(i) + 1, -1),
+        };
+        let mut column = (column + across).min(i64::from(self.outputs) - 1).max(-1);
+        let row = (row + down).min(i64::from(self.crosspoints())).max(0);
+        if row > 0 && column < 0 && !self.inputs {
+            column = 0;
+        }
+        let output = u32::try_from(column).ok();
+        match (u32::try_from(row - 1).ok(), output) {
+            (None, None) => Slot::Main,
+            (None, Some(o)) => Slot::Output(o),
+            (Some(i), None) => Slot::Input(i),
+            (Some(i), Some(o)) => Slot::Cross(i, o),
+        }
     }
 
     /// The names under the top row's boxes, each output's on its gang's colour.
@@ -517,6 +614,10 @@ impl Board<'_> {
     ) {
         if !self.enabled {
             return;
+        }
+        if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.take_keys(ui);
+            events.push(Event::Select(slot));
         }
         let pending = self.id.with("pending click");
         let now = ui.input(|i| i.time);

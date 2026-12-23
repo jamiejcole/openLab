@@ -149,6 +149,10 @@ pub fn set_home(ui: &Ui) {
 /// another widget), so that nothing is drawn as chosen which Delete would not remove.
 pub fn keeps_keys(ui: &Ui, id: egui::Id) -> bool {
     let ctx = ui.ctx();
+    // A press or a field of a question over it takes nothing from it.
+    if super::controls::asking(ctx) {
+        return true;
+    }
     let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
     if let Some(Some(at)) = press {
         let kept: Option<Rect> = ctx.data(|d| d.get_temp(home()));
@@ -231,7 +235,9 @@ impl Graph<'_> {
         };
         let mut edit = None;
         if editable {
-            let pressed = ui.input(|i| i.pointer.primary_pressed());
+            // On the graph itself: not on a menu's item that lies over it.
+            let pressed =
+                response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
             let pointer = ui.input(|i| i.pointer.interact_pos());
             if pressed && let Some(pos) = pointer.filter(|p| rect.contains(*p)) {
                 response.request_focus();
@@ -277,7 +283,7 @@ impl Graph<'_> {
                 }
             }
             if response.has_focus()
-                && !super::controls::menu_open(ui.ctx())
+                && !super::controls::keys_elsewhere(ui.ctx())
                 && ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::NONE, Key::Delete)
                         || i.consume_key(egui::Modifiers::NONE, Key::Backspace)
