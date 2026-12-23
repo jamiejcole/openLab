@@ -77,6 +77,16 @@ class ListWindowHarness: XCTestCase {
         return id
     }
 
+    /// Plays the clock on until `done`: a press sends its GO a moment later, after an advance made at once.
+    func advanceUntil(
+        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ done: @escaping () -> Bool
+    ) async {
+        await assertEventually(what, file: file, line: line) {
+            try? await self.real.advance(seconds: 0.05)
+            return done()
+        }
+    }
+
     /// Clicks the sidebar's Open in New Window button as the user does, with `id` the list shown.
     @discardableResult
     func openFromSidebar(_ id: ModelID) async throws -> ListWindowController {
@@ -262,8 +272,10 @@ final class ListWindowTests: ListWindowHarness {
             made.append(try XCTUnwrap(cue))
         }
         await assertEventually { made.allSatisfy { opened.cueList.node($0) != nil } }
-        opened.cueList.select([made[0]])
-        await assertEventually { self.store.engineHeads[other] == made[0] }
+        // Each cue added stands by in its turn; then the operator chooses the first.
+        await assertEventually("the last one added stands by") { self.store.engineHeads[other] == made[2] }
+        opened.cueList.choose(made[0])
+        await assertEventually("the one chosen stands by") { self.store.engineHeads[other] == made[0] }
         keyWindowOverride = opened.window
         wc.followKeyWindow(byPressAt: nil)
         XCTAssertEqual(wc.masthead.goList, "Second")
@@ -272,16 +284,16 @@ final class ListWindowTests: ListWindowHarness {
         wc.popOutInspector(present: false)
         keyWindowOverride = wc.inspectorWindow?.window
         app.performNow(.go, isRepeat: false)
-        try await real.advance(seconds: 0.05)
-        await assertEventually { self.store.played.contains(made[0]) }
-        XCTAssertFalse(store.played.contains(intro))
+        await advanceUntil("Space in the inspector's window fires the list named") {
+            self.store.played == [made[0]] && self.store.engineHeads[other] == made[1]
+        }
 
         keyWindowOverride = opened.window
         XCTAssertEqual(wc.masthead.goList, "Second")
         wc.masthead.goButton.performClick(nil)
-        try await real.advance(seconds: 0.05)
-        await assertEventually { self.store.played.contains(made[1]) }
-        XCTAssertFalse(store.played.contains(intro))
+        await advanceUntil("the GO button fires the list named") {
+            self.store.played == [made[0], made[1]] && self.store.engineHeads[other] == made[2]
+        }
         XCTAssertEqual(store.playheads[list], intro, "the main list did not move")
 
         // Inspecting a cue of the main list from Warnings shows it and leaves GO where it is.

@@ -175,8 +175,11 @@ final class CueListInspectorTests: XCTestCase {
     /// M2: Basics draws the list armed (as QLab's does) and the fields a list does not model dim.
     func testTheCueListBasicsDrawsArmedAndDimsTheFieldsItDoesNotHave() throws {
         let wc = try make()
-        pick(wc, row: 0)
+        // The shown list's row is highlighted from the start: a click on it is what shows its inspector.
+        wc.sidebar.chooseList(atRow: 0)
         let view = wc.inspector.cueListView
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(view.nameField.stringValue, "Main")
         XCTAssertEqual(view.armedCheck.state, .on)
         for f in [view.durationField, view.preWaitField, view.postWaitField] as [NSView] {
             XCTAssertEqual(f.alphaValue, InspectorViewController.offAlpha)
