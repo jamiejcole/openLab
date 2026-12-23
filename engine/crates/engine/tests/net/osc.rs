@@ -212,6 +212,11 @@ fn ok(id: RequestId) -> ServerMessage {
 /// Answers snapshots from the workspace the test set and everything else with `ok`.
 fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
     while let Ok(msg) = rx.recv() {
+        // The control loop's second line, which every message of an OSC listener takes.
+        let msg = match msg {
+            Inbox::Osc(msg) => *msg,
+            msg => msg,
+        };
         match msg {
             // The OSC side asks which docs are open as an app connection does: one,
             // [`DOC`]. Not recorded: `snapshot_requests` counts the doc's.

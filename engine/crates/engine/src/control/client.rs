@@ -133,6 +133,7 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
+            Inbox::Osc(msg) => return self.handle(*msg),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue

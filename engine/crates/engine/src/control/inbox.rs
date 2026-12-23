@@ -140,6 +140,9 @@ pub enum Inbox {
     /// with the app, and every stage's window comes down until an app connects again (cues play
     /// on unseen).
     AppsGone,
+    /// What an OSC listener sends, whichever of the others it is: the loop handles it after
+    /// everything that is not OSC (`runner`), in the order it was sent.
+    Osc(Box<Inbox>),
     /// Stop the control loop.
     Shutdown,
 }

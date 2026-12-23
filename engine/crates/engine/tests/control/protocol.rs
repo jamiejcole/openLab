@@ -400,6 +400,71 @@ fn progress_and_meters_stay_at_or_below_30_hz() {
     }
 }
 
+/// A flood of OSC messages: every wake still ticks once it has handled messages for
+/// `MAX_WAIT`, so no doc's deadline waits for the flood to end; the app's GO and panic are
+/// carried out before what is left of it; and the console's messages keep their order.
+#[test]
+fn an_osc_flood_holds_back_neither_the_ticks_nor_the_apps_go_and_panic() {
+    const FLOOD: u64 = 200;
+    const APP_GO: u64 = 1000;
+    const APP_PANIC: u64 = 1001;
+    let ws = workspace(vec![]);
+    let config = config(&ws);
+    let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+    let (inbox_tx, inbox) = crossbeam_channel::unbounded();
+    let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+    let offline = openlab_engine::control::Backend::Offline;
+    let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
+    let doc = control.doc_ids()[0];
+    let (reply, mut replies) = reply_channel();
+    let message = |n: u64, action: TransportAction| Inbox::Conn {
+        doc: Some(doc),
+        message: ClientMessage::Transport {
+            id: RequestId(n),
+            action,
+        },
+        reply: reply.clone(),
+    };
+    let go = || TransportAction::Go { list: list_id() };
+    for n in 0..FLOOD {
+        inbox_tx
+            .send(Inbox::Osc(Box::new(message(n, go()))))
+            .unwrap();
+    }
+    // The app's come once the flood is under way.
+    inbox_tx.send(message(APP_GO, go())).unwrap();
+    inbox_tx
+        .send(message(APP_PANIC, TransportAction::Panic))
+        .unwrap();
+    // Each message takes a millisecond by the loop's clock, which is read once per message
+    // and once as a wake begins.
+    let mut ms = 0;
+    let clock = || {
+        ms += 1;
+        std::time::Duration::from_millis(ms)
+    };
+    // What had been answered at each tick.
+    let mut answered: Vec<u64> = Vec::new();
+    let mut per_tick: Vec<usize> = Vec::new();
+    runner::run_clocked(control, &inbox, clock, |_, _| {
+        let before = answered.len();
+        while let Ok(m) = replies.try_recv() {
+            if let ServerMessage::Result { id, .. } = m {
+                answered.push(id.0);
+            }
+        }
+        per_tick.push(answered.len() - before);
+        if answered.len() as u64 >= FLOOD + 2 || per_tick.len() > 1000 {
+            inbox_tx.send(Inbox::Shutdown).unwrap();
+        }
+    });
+    let most = per_tick.iter().max().copied();
+    let limit = openlab_engine::control::MAX_WAIT.as_millis() as usize;
+    assert!(most <= Some(limit + 1), "{most:?} messages before a tick");
+    assert_eq!(answered[..2], [APP_GO, APP_PANIC], "the app's come first");
+    assert_eq!(answered[2..], (0..FLOOD).collect::<Vec<_>>(), "in order");
+}
+
 #[test]
 fn the_runner_answers_and_shuts_down() {
     // The device loop on a mixer nobody renders: the clock stands still, the loop still

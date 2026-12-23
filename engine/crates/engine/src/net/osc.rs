@@ -1378,6 +1378,11 @@ impl Actor {
         self.start.elapsed()
     }
 
+    /// Sends to the control loop, in the line of the OSC listeners. `Err`: it is gone.
+    fn post(&self, msg: Inbox) -> Result<(), ()> {
+        self.inbox.send(Inbox::Osc(Box::new(msg))).map_err(drop)
+    }
+
     fn next_id(&mut self) -> RequestId {
         let id = RequestId(ID_BASE + self.counter);
         // Never `u64::MAX`, which is the WebSocket server's.
@@ -1394,16 +1399,15 @@ impl Actor {
             Wait::List => None,
             Wait::Snapshot(doc) => Some(doc),
         };
-        self.inbox
-            .send(Inbox::Conn {
-                doc,
-                message: ClientMessage::Request {
-                    id,
-                    request: Request::Snapshot,
-                },
-                reply: self.reply_tx.clone(),
-            })
-            .is_ok()
+        self.post(Inbox::Conn {
+            doc,
+            message: ClientMessage::Request {
+                id,
+                request: Request::Snapshot,
+            },
+            reply: self.reply_tx.clone(),
+        })
+        .is_ok()
     }
 
     fn publish(&mut self) {
@@ -1420,7 +1424,7 @@ impl Actor {
         now.osc = *self.osc.stats();
         let problems = Problems::of(&now);
         if let Some(message) = problems.since(self.reported) {
-            let _ = self.inbox.send(Inbox::Log {
+            let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,
                 message,
             });
@@ -1871,7 +1875,7 @@ impl Actor {
         if let Some(c) = self.tcp.get(&conn) {
             c.close.notify_one();
         }
-        let _ = self.inbox.send(Inbox::Log {
+        let _ = self.post(Inbox::Log {
             level: LogLevel::Warn,
             message: format!(
                 "OSC server closed a TCP connection from {ip}: besides its largest message it sent more than {} KiB while a workspace's state was being read, and the rest was dropped",
@@ -2080,7 +2084,7 @@ impl Actor {
         if let Some(c) = self.tcp.remove(&conn) {
             self.osc.disconnect(Peer::Tcp { conn, ip: c.ip });
             c.close.notify_one();
-            let _ = self.inbox.send(Inbox::Log {
+            let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,
                 message: format!(
                     "OSC server closed an idle TCP connection from {} to make room",
@@ -2110,7 +2114,7 @@ impl Actor {
                     let ip = match peer {
                         Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
                     };
-                    let _ = self.inbox.send(Inbox::OscReceived {
+                    let _ = self.post(Inbox::OscReceived {
                         source: format!("osc {ip}"),
                         messages: received,
                         more: received_more,
@@ -2127,7 +2131,7 @@ impl Actor {
             }
         }
         for message in warnings {
-            let _ = self.inbox.send(Inbox::Log {
+            let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,
                 message,
             });
@@ -2135,7 +2139,7 @@ impl Actor {
         // Stale input is dropped, not replayed; a capture is no different.
         if !stale {
             for (doc, capture, address) in captured {
-                let _ = self.inbox.send(Inbox::OscCaptured {
+                let _ = self.post(Inbox::OscCaptured {
                     doc,
                     capture,
                     address,
@@ -2216,7 +2220,7 @@ impl Actor {
                 .and_then(|d| d.mirror.as_ref())
                 .map(|m| MirrorShow(m).workspace_name().into_owned())
                 .unwrap_or_default();
-            let _ = self.inbox.send(Inbox::Trigger {
+            let _ = self.post(Inbox::Trigger {
                 source: format!("osc {ip}"),
                 detail: format!(
                     "{}, workspace {name:?} (doc {doc})",
@@ -2225,7 +2229,7 @@ impl Actor {
             });
         }
         // To the doc it is for, as a connection bound to it would send it.
-        let sent = self.inbox.send(Inbox::Conn {
+        let sent = self.post(Inbox::Conn {
             doc: Some(doc),
             message,
             reply: self.reply_tx.clone(),
