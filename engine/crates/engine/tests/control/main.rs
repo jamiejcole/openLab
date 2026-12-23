@@ -16,6 +16,7 @@ mod devices;
 mod docs;
 mod feedback;
 mod guests;
+mod halts;
 mod live_levels;
 mod media;
 mod media_durations;

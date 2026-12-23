@@ -29,13 +29,12 @@ use openlab_core::{
 };
 
 use super::super::docs::folder_of;
-use super::super::halts::Halt;
+use super::super::halts::Turn;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
-use super::super::transport;
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{ShowStop, rest_after, stopped_cues};
 use super::stops::{Before, Stopped, before_stop, may_start};
-use super::{Checking, HostClock, Pace};
+use super::{Checking, HostClock, Pace, Seat};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
@@ -66,6 +65,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) struct Waiting {
     /// Its place among everything guests sent.
     pub(super) seq: u64,
+    /// Its place among all that arrived at the engine (`halts`).
+    pub(super) place: u64,
     pub(super) message: ClientMessage,
     pub(super) sent: Option<u64>,
     /// The guest is told how it went.
@@ -140,12 +141,25 @@ impl Control {
     pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
         // What several ask for at once is done as often as does anything, and answered to each.
         let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
+        let asks = |s: &&Seat| !crate::lock(&s.shared.show_stops).asked.is_empty();
+        let one = self.eng.guests.seats.iter().filter(asks).count() == 1;
         for guest in self.eng.guests.in_turn() {
             let Some(seat) = self.eng.guests.seat(guest) else {
                 continue;
             };
             let stops = std::mem::take(&mut *crate::lock(&seat.shared.show_stops));
             seat.called_off = seat.called_off.max(stops.seq);
+            if stops.asked.is_empty() {
+                continue;
+            }
+            // One alone counts from when it came; more, or one the loop has no word of yet, from
+            // now: what else has come may have come before the last.
+            let place = seat.show_stop.take();
+            seat.show_stops_due += usize::from(place.is_none());
+            let turn = match place {
+                Some(place) if one && !stops.several => Turn::Message(place),
+                _ => Turn::Now,
+            };
             let (doc, to) = (seat.doc, seat.to.clone());
             for (stop, times) in stops.asked {
                 wake.show_stopped = true;
@@ -162,7 +176,9 @@ impl Control {
                                 break;
                             }
                             let (answer, mut answered) = reply_channel();
+                            let under_way = self.eng.begin(turn);
                             self.guest_transport(guest, message.clone(), u64::MAX, Some(&answer));
+                            self.eng.begin(under_way);
                             let entry = done.entry((doc, stop)).or_default();
                             entry.0 += 1;
                             if let Ok(ServerMessage::Result { outcome, .. }) = answered.try_recv() {
@@ -333,7 +349,10 @@ impl Control {
     fn do_transport(&mut self, guest: GuestId, waiting: Waiting, clock: &HostClock) {
         let (unread, _) = reply_channel();
         let to = (!waiting.answered).then_some(&unread);
+        // Judged against what stopped since it came as the OSC and MIDI that waited are.
+        let under_way = self.eng.begin(Turn::Waited(waiting.place));
         self.guest_transport(guest, waiting.message, clock.age_ms(waiting.sent), to);
+        self.eng.begin(under_way);
     }
 
     /// Carries out a transport action if the guest may give it; `to`: where the answer goes in
@@ -356,14 +375,6 @@ impl Control {
         let ClientMessage::Transport { action, .. } = &message else {
             return;
         };
-        if let Some(halt) = Halt::of(action) {
-            // As a stop made here does (`Control::handle`, `runner`).
-            self.halt_midi(transport::Stopped::Doc(doc), &halt);
-            let stopped = &mut self.eng.guests.stopped;
-            if !stopped.iter().any(|(d, h)| *d == doc && *h == halt) {
-                stopped.push((doc, halt));
-            }
-        }
         let starts = started(action);
         let released = match action {
             TransportAction::TriggerReleased { cue } => Some(*cue),
@@ -593,7 +604,7 @@ impl Control {
         // As the guest sent it: judged again after its files were looked up.
         let sent = matches!(waiting.message, ClientMessage::Command { .. })
             .then(|| waiting.message.clone());
-        let (seq, sent_at) = (waiting.seq, waiting.sent);
+        let (seq, place, sent_at) = (waiting.seq, waiting.place, waiting.sent);
         let (message, new_files) = match self.admit_guest_message(guest, waiting.message, u64::MAX)
         {
             Ok(admitted) => admitted,
@@ -622,6 +633,7 @@ impl Control {
                 None => {
                     let waiting = Waiting {
                         seq,
+                        place,
                         message: sent,
                         sent: sent_at,
                         answered: true,

@@ -27,9 +27,7 @@ impl Control {
         self.guests_tick();
         self.inputs_tick();
         // MIDI left over from a busy turn (or with its wake still on the way).
-        if self.midi_waiting() {
-            self.midi_input();
-        }
+        self.midi_tick();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();
@@ -89,6 +87,7 @@ impl Control {
         }
         self.eng.watch.end_wake();
         self.eng.outputs.pump();
+        self.forget_halts();
     }
 
     /// Every mixer's events, drained once, dated in master time and handed to the doc that owns

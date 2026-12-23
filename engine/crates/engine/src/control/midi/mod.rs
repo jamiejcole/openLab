@@ -13,7 +13,7 @@ mod system;
 #[cfg(feature = "test-support")]
 mod virtual_midi;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange, ServerMessage, TransportAction};
@@ -23,9 +23,8 @@ use openlab_core::{
 };
 
 use super::fire::Fired;
-use super::halts::Halt;
+use super::halts::Turn;
 use super::inbox::Inbox;
-use super::transport::Stopped;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
@@ -59,8 +58,10 @@ pub(super) struct Midi {
     pub(super) overrides: MidiOverrides,
     /// Received packets dropped (too many waiting) already reported, and the report's pace.
     dropped_seen: u64,
-    /// Received packets taken from the queue since start.
-    taken: u64,
+    /// Received packets waiting for their turn, each with its place in the order of arrival, and
+    /// the messages acted on in this turn of the loop.
+    line: VecDeque<(u64, Packet)>,
+    acted_on: usize,
     drops: Throttle,
     /// The virtual devices a test drives through the protocol (`midi_plug` and the rest).
     #[cfg(feature = "test-support")]
@@ -98,7 +99,8 @@ impl Midi {
             outputs: None,
             overrides: MidiOverrides::default(),
             dropped_seen: 0,
-            taken: 0,
+            line: VecDeque::new(),
+            acted_on: 0,
             drops: Throttle::default(),
             #[cfg(feature = "test-support")]
             virtual_midi: match config {
@@ -120,6 +122,11 @@ impl Midi {
 
     pub(super) fn inputs(&self) -> &[String] {
         &self.inputs
+    }
+
+    /// The place of the first received packet that waits.
+    pub(super) fn first_waiting(&self) -> Option<u64> {
+        self.line.front().map(|(place, _)| *place)
     }
 
     /// Sends handed to the MIDI thread and not yet done.
@@ -162,7 +169,11 @@ impl Control {
     pub(super) fn midi_news(&mut self, news: MidiNews) {
         match news {
             MidiNews::Devices { inputs, outputs } => self.midi_devices(inputs, outputs),
-            MidiNews::Input => self.midi_input(),
+            MidiNews::Input(packet) => {
+                let place = self.eng.place();
+                self.eng.midi.line.push_back((place, packet));
+                self.midi_input();
+            }
             MidiNews::SendFailed {
                 doc,
                 cue,
@@ -224,11 +235,24 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// One turn's received messages, for every open workspace (a wake, and each tick while
-    /// some wait), and the count of those dropped.
-    pub(super) fn midi_input(&mut self) {
-        let packets = self.eng.midi.io.take_input();
-        let skipped: u64 = packets.iter().map(|p| p.skipped as u64).sum();
+    /// The received messages that wait, for every open workspace, until this turn of the loop has
+    /// acted on [`MIDI_EVENTS_PER_TURN`] (a packet holding more than that is never split); and the
+    /// count of those dropped.
+    fn midi_input(&mut self) {
+        let mut skipped = 0;
+        while self.eng.midi.acted_on < MIDI_EVENTS_PER_TURN
+            && let Some((place, packet)) = self.eng.midi.line.pop_front()
+        {
+            self.eng.midi.io.taken();
+            self.eng.midi.acted_on += packet.events.len().max(1);
+            skipped += packet.skipped as u64;
+            let under_way = self.eng.begin(Turn::Waited(place));
+            for event in &packet.events {
+                self.each_doc(|cx| cx.midi_event(&packet.device, event));
+            }
+            self.eng.begin(under_way);
+            self.eng.outputs.pump();
+        }
         let dropped = self.eng.midi.io.dropped();
         let lost = dropped.saturating_sub(self.eng.midi.dropped_seen) + skipped;
         self.eng.midi.dropped_seen = dropped;
@@ -239,30 +263,15 @@ impl Control {
                 format!("{n} MIDI message(s) dropped: input arrives faster than the show takes it"),
             );
         }
-        for packet in &packets {
-            let number = self.eng.midi.taken;
-            self.eng.midi.taken += 1;
-            self.each_doc(|cx| cx.doc.halted = cx.doc.midi_halts.facing(number));
-            for event in &packet.events {
-                self.each_doc(|cx| cx.midi_event(&packet.device, event));
-            }
-            self.each_doc(|cx| cx.doc.midi_halts = std::mem::take(&mut cx.doc.halted));
-        }
-        if !packets.is_empty() {
-            self.eng.outputs.pump();
-        }
     }
 
-    /// `halt` is being carried out in the docs `stopped`: the MIDI waiting for its turn is judged
-    /// against it (`halts`). It is still read, logged and followed as timecode.
-    pub(super) fn halt_midi(&mut self, stopped: Stopped, halt: &Halt) {
-        if !self.midi_waiting() {
-            return;
+    /// The tick's turn of what the messages before it left waiting; those after it have their own.
+    pub(super) fn midi_tick(&mut self) {
+        self.eng.midi.acted_on = 0;
+        if !self.eng.midi.line.is_empty() {
+            self.midi_input();
         }
-        let next = self.eng.midi.taken + self.eng.midi.io.waiting() as u64;
-        for doc in self.docs.iter_mut().filter(|d| stopped.covers(d.id)) {
-            doc.midi_halts.note(halt, next);
-        }
+        self.eng.midi.acted_on = 0;
     }
 
     /// Whether received MIDI waits for a turn.

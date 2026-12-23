@@ -16,9 +16,8 @@ use openlab_core::{
     MidiControls, MidiCue, MidiMessageType, MidiOverrides, MidiPatch, MidiPatchId, MidiTrigger,
     MscCommand, OscControlAction, TriggerChannel, VoiceMessage, Workspace,
 };
-use openlab_engine::control::Inbox;
 use openlab_engine::control::midi::{
-    MAX_MIDI_WAITING, MIDI_EVENTS_PER_TURN, MidiConfig, MidiNews, VirtualMidi,
+    MAX_MIDI_WAITING, MIDI_EVENTS_PER_TURN, MidiConfig, VirtualMidi,
 };
 use openlab_engine::control::offline::OfflineShow;
 use uuid::Uuid;
@@ -1009,7 +1008,8 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
     for _ in 0..MAX_MIDI_WAITING {
         midi.receive("Keys", &[0x90, 9, 9]);
     }
-    s.deliver(Inbox::Midi(MidiNews::Input));
+    // Takes in what has arrived.
+    s.transport(TransportAction::ResumeAll);
     assert!(
         s.control().midi_input_waiting(),
         "one turn takes a bounded share"

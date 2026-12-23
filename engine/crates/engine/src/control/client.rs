@@ -33,7 +33,7 @@ fn osc_result(
         }),
     }
 }
-use super::halts::STOPPED_FIRST;
+use super::halts::{STOPPED_FIRST, Turn};
 use super::inbox::reply;
 use super::transport::NO_AUDITION;
 use super::watch::WatchAnswer;
@@ -52,11 +52,19 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
-        if !matches!(msg, Inbox::Osc(_))
-            && let Some((stopped, halt)) = self.stops(&msg)
-        {
-            self.halt_midi(stopped, &halt);
-        }
+        let place = self.eng.arrived();
+        self.handle_at(Turn::Message(place), msg)
+    }
+
+    /// Handles a message that has its place in the order of arrival.
+    pub(super) fn handle_at(&mut self, turn: Turn, msg: Inbox) -> Flow {
+        let under_way = self.eng.begin(turn);
+        let flow = self.carry_out(msg);
+        self.eng.begin(under_way);
+        flow
+    }
+
+    fn carry_out(&mut self, msg: Inbox) -> Flow {
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
@@ -160,12 +168,15 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
-            Inbox::Guest(mail) => self.eng.guests.mail(mail),
+            Inbox::Guest(mail) => {
+                let place = self.eng.place();
+                self.eng.guests.mail(mail, place);
+            }
             Inbox::Hosts(mail) => self.host_mail(mail),
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
             }
-            Inbox::Osc(msg) => return self.handle(*msg),
+            Inbox::Osc(msg) => return self.carry_out(*msg),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue

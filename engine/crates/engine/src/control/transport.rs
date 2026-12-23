@@ -6,13 +6,13 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::{ClientMessage, TransportAction};
+use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
-use super::halts::Halt;
+use super::halts::waited;
 use super::voices::Effects;
-use super::{Control, DocCx, DocId, Inbox, voices};
+use super::{Control, DocCx, voices};
 
 /// The refusal of the audition windows (PB-09): pictures are not auditioned yet.
 pub(super) const NO_AUDITION: &str = "this openLab has no audition windows yet";
@@ -33,12 +33,9 @@ impl DocCx<'_> {
         if self.audition_refusal(&action).is_some() {
             return false;
         }
-        if !self.doc.halted.is_empty() {
-            let halts = std::mem::take(&mut self.doc.halted);
-            let done = self.transport_behind(action, &halts, now);
-            self.doc.halted = halts;
-            return done;
-        }
+        let Some(action) = self.not_void(action) else {
+            return false;
+        };
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.
@@ -120,6 +117,7 @@ impl DocCx<'_> {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
         };
+        let later = self.behind_halts(&action);
         if let Some(input) = transport_input(action) {
             let input = match input {
                 Input::StartList { list, .. } => Input::StartList {
@@ -129,7 +127,7 @@ impl DocCx<'_> {
                 input if press == Press::Timecode => Input::InShow(Box::new(input)),
                 input => input,
             };
-            self.feed(input, now);
+            self.feed(waited(input, later), now);
         }
         if let Some(list) = started {
             self.observe_cart_load(list);
@@ -210,42 +208,7 @@ impl DocCx<'_> {
     }
 }
 
-/// Where a message stops or pauses something.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stopped {
-    /// Every open doc (Esc).
-    All,
-    Doc(DocId),
-}
-
-impl Stopped {
-    pub(super) fn covers(self, doc: DocId) -> bool {
-        self == Self::All || self == Self::Doc(doc)
-    }
-}
-
 impl Control {
-    /// What `msg` stops or pauses, and where, if it does.
-    pub(super) fn stops(&self, msg: &Inbox) -> Option<(Stopped, Halt)> {
-        let (doc, message) = match msg {
-            Inbox::Osc(msg) => return self.stops(msg),
-            Inbox::BesideRemote {
-                message: ClientMessage::Panic { .. },
-                ..
-            } => return Some((Stopped::All, Halt::Everything)),
-            Inbox::Conn { doc, message, .. } => (*doc, message),
-            Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
-            _ => return None,
-        };
-        match message {
-            ClientMessage::Panic { .. } => Some((Stopped::All, Halt::Everything)),
-            ClientMessage::Transport { action, .. } => {
-                Some((doc.map_or(Stopped::All, Stopped::Doc), Halt::of(action)?))
-            }
-            _ => None,
-        }
-    }
-
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {
