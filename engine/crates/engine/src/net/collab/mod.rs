@@ -5,11 +5,16 @@
 //! crosses it yet.
 //!
 //! `keys`: this computer's key pair, the one-time code and the proofs. `wire`: the messages.
+//! `link`: TLS and the joining side. `listener`: the show computer's side.
 
 mod keys;
+mod link;
+mod listener;
 mod wire;
 
 pub use keys::{Identity, IdentityError, JoinCode, KeyFile, PeerKey, Proof};
+pub use link::{Credential, Ended, HostInfo, JoinError, Joined, Link, connect};
+pub use listener::{Connected, HostState, Listener, ListenerConfig, People};
 pub use wire::{
     Bye, Frames, FromGuest, FromHost, Hello, MAX_FRAME_BYTES, MAX_NAME_BYTES, MAX_VERSION_BYTES,
     Refusal, WireError,
