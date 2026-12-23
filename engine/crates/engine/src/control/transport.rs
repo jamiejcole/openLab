@@ -4,10 +4,10 @@
 //! orphaned voices a stop or panic must silence itself.
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::TransportAction;
+use openlab_core::protocol::{ClientMessage, TransportAction};
 use openlab_core::{CueId, CueState, Input, SampleTime, descendants};
 
-use super::{Control, DocCx, voices};
+use super::{Control, DocCx, DocId, Inbox, voices};
 
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
@@ -129,7 +129,58 @@ impl DocCx<'_> {
     }
 }
 
+/// What a message stops everything in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// Every open doc (Esc).
+    All,
+    Doc(DocId),
+}
+
+impl Stopped {
+    pub(super) fn covers(self, doc: DocId) -> bool {
+        self == Self::All || self == Self::Doc(doc)
+    }
+}
+
+/// Whether a transport action that waited in a line of its own (OSC, MIDI) as everything was
+/// stopped is still carried out after: only one that does no more than move a playhead. Any
+/// other was sent before the stop, and would play, or act on, a show that is stopped.
+pub(super) fn outlives_a_stop(action: &TransportAction) -> bool {
+    matches!(
+        action,
+        TransportAction::SetPlayhead { .. }
+            | TransportAction::SetPlayheadByNumber { .. }
+            | TransportAction::PlayheadNext { .. }
+            | TransportAction::PlayheadPrevious { .. }
+            | TransportAction::PlayheadNextSequence { .. }
+            | TransportAction::PlayheadPreviousSequence { .. }
+    )
+}
+
 impl Control {
+    /// What `msg` stops everything in, if it does (a panic, Stop All, Reset All).
+    pub(super) fn stops(&self, msg: &Inbox) -> Option<Stopped> {
+        let (doc, message) = match msg {
+            Inbox::Osc(msg) => return self.stops(msg),
+            Inbox::Conn { doc, message, .. } => (*doc, message),
+            Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
+            _ => return None,
+        };
+        match message {
+            ClientMessage::Panic { .. } => Some(Stopped::All),
+            ClientMessage::Transport {
+                action:
+                    TransportAction::Panic
+                    | TransportAction::StopAll
+                    | TransportAction::HardStopAll
+                    | TransportAction::ResetAll,
+                ..
+            } => Some(doc.map_or(Stopped::All, Stopped::Doc)),
+            _ => None,
+        }
+    }
+
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {

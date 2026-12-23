@@ -11,7 +11,9 @@
 //! than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of any doc. The rest
 //! waits for the next wake, which comes at once. What the OSC listeners send
 //! ([`Inbox::Osc`]) waits in a line of its own behind everything else, so a GO or a panic from
-//! the app never waits behind a console's flood; each line keeps its order.
+//! the app never waits behind a console's flood; each line keeps its order. A message that
+//! stops everything voids the transport actions that wait in the OSC line as its turn comes:
+//! they were sent before it, and must not start a stopped show again.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -20,7 +22,10 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use super::{Control, Flow, Inbox, MAX_WAIT};
+use openlab_core::protocol::{ClientMessage, ErrorCode, LogLevel};
+
+use super::transport::{Stopped, outlives_a_stop};
+use super::{Control, Flow, Inbox, MAX_WAIT, fail};
 
 /// One wake of the loop, as [`run_observed`] reports it.
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +120,9 @@ impl OscLine {
         loop {
             let other = next.take().or_else(|| self.next_other(inbox));
             had_a_turn |= other.is_none();
+            if let Some(stopped) = other.as_ref().and_then(|msg| control.stops(msg)) {
+                self.void(stopped, control);
+            }
             let Some(msg) = other.or_else(|| self.0.pop_front()) else {
                 return Flow::Continue;
             };
@@ -132,6 +140,41 @@ impl OscLine {
                 Flow::Continue
             }
             None => Flow::Continue,
+        }
+    }
+
+    /// Takes the transport actions for the docs `stopped` out of the line, each with the trigger
+    /// record sent ahead of it, and answers them as refused. The rest keeps its order.
+    fn void(&mut self, stopped: Stopped, control: &mut Control) {
+        let mut kept = VecDeque::with_capacity(self.0.len());
+        let mut voided = 0u64;
+        for msg in std::mem::take(&mut self.0) {
+            if let Inbox::Osc(osc) = &msg
+                && let Inbox::Conn {
+                    doc: Some(doc),
+                    message: ClientMessage::Transport { id, action },
+                    reply,
+                } = &**osc
+                && stopped.covers(*doc)
+                && !outlives_a_stop(action)
+            {
+                let why = "everything was stopped before its turn";
+                fail(reply, *id, ErrorCode::CommandRefused, why);
+                kept.pop_back_if(
+                    |last| matches!(last, Inbox::Osc(m) if matches!(**m, Inbox::Trigger { .. })),
+                );
+                voided += 1;
+            } else {
+                kept.push_back(msg);
+            }
+        }
+        self.0 = kept;
+        if voided > 0 {
+            let text = format!(
+                "{voided} OSC message(s) waiting for their turn not carried out: everything was \
+                 stopped"
+            );
+            control.eng.log(LogLevel::Warn, text);
         }
     }
 

@@ -641,6 +641,10 @@ struct Doc {
     /// Feedback was carried on since the last wake, and how many wakes in a row did so.
     carried: bool,
     carries: u32,
+    /// Received MIDI packets before this one were waiting as everything here was stopped, and
+    /// whether the one being handled is of those.
+    midi_void_before: u64,
+    midi_void: bool,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -1420,6 +1424,8 @@ impl Doc {
             deferred: Vec::new(),
             carried: false,
             carries: 0,
+            midi_void_before: 0,
+            midi_void: false,
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,
