@@ -7657,3 +7657,77 @@ fn delete_leaves_the_cue_once_undo_took_the_chosen_point() {
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }
+
+/// The words of a row's title.
+fn title_at(s: &Screen, at: usize) -> String {
+    let id = s.window().rows.all()[at].cue;
+    openlab_app::cues::title(s.store(), s.store().cue(id).unwrap())
+}
+
+/// The kind of the row's cue as the show file writes it.
+fn kind_at(s: &Screen, at: usize) -> serde_json::Value {
+    let id = s.window().rows.all()[at].cue;
+    serde_json::to_value(&s.store().cue(id).unwrap().kind).unwrap()
+}
+
+/// Sets one field of the levels of the row's cue.
+fn set_level(s: &mut Screen, at: usize, field: &str, to: serde_json::Value) {
+    let id = s.window().rows.all()[at].cue;
+    let mut levels = kind_at(s, at)["levels"].clone();
+    levels[field] = to;
+    let mut value = serde_json::Map::new();
+    value.insert("levels".into(), levels);
+    let property = openlab_core::CueProperty::KindFields { value };
+    s.edit(openlab_app::cues::set(id, property));
+}
+
+/// Copies a row's cue and pastes its levels alone onto another's, by the sheet's own key for them.
+fn paste_levels(s: &mut Screen, from: usize, to: usize) {
+    let at = s.row(&title_at(s, from)).center();
+    s.click_at(at, NONE);
+    s.copy();
+    let at = s.row(&title_at(s, to)).center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::V);
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY), "the sheet is up");
+    s.key(NONE, Key::C);
+    s.key(NONE, Key::Num4);
+    s.click(strings::PASTE_APPLY);
+    s.settle();
+}
+
+/// Trims stay outside every change to the levels, a paste of them too.
+#[test]
+fn pasted_levels_leave_the_cues_own_trims() {
+    let mut s = Screen::workspace();
+    let files: Vec<_> = ["a", "b"]
+        .iter()
+        .map(|n| s.dir.path().join(format!("{n}.wav")))
+        .collect();
+    files.iter().for_each(|f| common::wav(f, 1.0));
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 2);
+    set_level(&mut s, 0, "master_db", (-3.0).into());
+    set_level(&mut s, 1, "trim_db", (-20.0).into());
+    assert_eq!(kind_at(&s, 1)["levels"]["trim_db"], -20.0);
+    paste_levels(&mut s, 0, 1);
+    assert_eq!(kind_at(&s, 1)["levels"]["master_db"], -3.0, "pasted");
+    assert_eq!(kind_at(&s, 1)["levels"]["trim_db"], -20.0, "its own trim");
+}
+
+#[test]
+fn an_audio_cues_levels_are_pasted_on_a_fade_as_what_it_fades_to() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("a.wav");
+    common::wav(&file, 1.0);
+    s.drop_files(&[file]);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    set_level(&mut s, 0, "master_db", (-3.0).into());
+    s.menu(strings::menu::CUES, "Fade");
+    s.settle();
+    assert_eq!(s.row_names().len(), 2);
+    paste_levels(&mut s, 0, 1);
+    assert_eq!(kind_at(&s, 1)["levels"]["master_db"], -3.0);
+}
