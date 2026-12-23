@@ -20,9 +20,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::devices::{
-    DEV, DEV_NAME, DEV2, DEV2_NAME, device_show, map_patch, set_buffer, two_device_show_of, unplug,
+    DEV, DEV_NAME, DEV2, DEV2_NAME, RATE2, device_show, map_patch, set_buffer, two_device_show_of,
+    two_patch_show_of, unplug,
 };
-use crate::show::device::{DeviceShow, listed};
+use crate::show::device::{DeviceShow, listed, listed_at};
 use crate::show::*;
 
 /// The mixer's de-zipper at [`RATE`] (5 ms).
@@ -638,17 +639,22 @@ fn a_device_opened_again_with_shorter_blocks_is_fitted_at_once() {
     );
 }
 
-/// A Fade cue that moves a device output's level moves it after its effects.
-#[test]
-fn a_fade_of_a_device_outputs_level_reaches_what_rings_in_it() {
+/// A Fade cue of 800 frames to `levels` of the patch.
+fn patch_fade(levels: Value) -> openlab_core::CueKind {
     let curve = openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear);
     let fade = json!({
         "type": "fade", "target": null, "target_type": "patch", "target_patch": patch_id(),
         "duration": secs(800), "curve": curve, "stop_target_when_done": false, "mode": "absolute",
         "levels": { "master_db": null, "output_db": [], "crosspoints": [] },
-        "patch_levels": { "device_output_db": [-120.0] },
+        "patch_levels": levels,
     });
-    let kind = serde_json::from_value(fade).unwrap();
+    serde_json::from_value(fade).unwrap()
+}
+
+/// A Fade cue that moves a device output's level moves it after its effects.
+#[test]
+fn a_fade_of_a_device_outputs_level_reaches_what_rings_in_it() {
+    let kind = patch_fade(json!({ "device_output_db": [-120.0] }));
     let sound = wav(&dc(800, 0.25));
     let mut s = show(workspace(vec![audio(1, &sound, 0), cue(2, kind)]));
     set(&mut s, effects(&device_output(0), &[endless()]));
@@ -741,4 +747,59 @@ fn a_patch_that_plays_nowhere_holds_no_effects() {
     };
     assert!(cost("Offline") > 0);
     assert_eq!(cost("Not here"), 0);
+}
+
+/// Regression: a patch's levels and a panic of its outputs take as long on a device at another rate as
+/// on the main one (their length went out in the main one's frames).
+#[test]
+fn a_patch_on_a_device_at_another_rate_fades_in_the_same_time() {
+    let fade = patch_fade(json!({ "master_db": -120.0 }));
+    let ws = |rings: bool| {
+        let sound = wav(&dc(if rings { 800 } else { 40_000 }, 0.25));
+        let mut ws = workspace(vec![audio(1, &sound, 0), cue(2, fade.clone())]);
+        ws.settings.panic_duration = secs(800);
+        if rings {
+            let chain = json!({ "effects": [endless()] });
+            ws.patches[0].outputs[0].chain = serde_json::from_value(chain).unwrap();
+        }
+        ws
+    };
+    for rings in [false, true] {
+        let on = vec![
+            listed(DEV, DEV_NAME, 2),
+            listed_at(DEV2, DEV2_NAME, 2, RATE2),
+        ];
+        let mut s = two_patch_show_of(ws(rings), DEV2_NAME, on, |c| {
+            let mapping = PatchMapping {
+                device: DEV2_NAME.into(),
+                channels: vec![0, 1],
+                system: false,
+            };
+            let id = openlab_core::WorkspaceId(Uuid::from_u128(1));
+            (c.machine.set_patch_mapping(id, patch_id(), mapping)).unwrap();
+        });
+        s.wait_output(DEV2_NAME);
+        s.run(BLOCK * 4);
+        let start = |cue| TransportAction::Start {
+            cue: id(cue),
+            audition: false,
+        };
+        s.transport(start(1));
+        s.run(2000);
+        let from = s.device_channel(DEV2, 0).len();
+        s.transport(if rings {
+            TransportAction::Panic
+        } else {
+            start(2)
+        });
+        s.run(1600);
+        let x = s.device_channel(DEV2, 0);
+        let took = last_nonzero(&x).unwrap() - from;
+        let want = 800 * RATE2 as usize / RATE as usize;
+        // It begins within two blocks; an echo's own gap may come at the end.
+        assert!(
+            took <= want + 2 * 96 && took + 200 >= want,
+            "{rings}: {took} frames, not {want}"
+        );
+    }
 }

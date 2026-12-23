@@ -2359,7 +2359,7 @@ fn two_patch_show_with(
 }
 
 /// [`two_patch_show_with`] of the whole workspace `ws`.
-fn two_patch_show_of(
+pub(super) fn two_patch_show_of(
     mut ws: Workspace,
     b: &str,
     devices: Vec<devices::ListedDevice>,
@@ -3735,7 +3735,7 @@ fn frequency(x: &[f32], rate: u32) -> f64 {
 }
 
 /// The second device's rate in the tests of a device at its own rate: 1.5 times the primary's.
-const RATE2: u32 = RATE * 3 / 2;
+pub(super) const RATE2: u32 = RATE * 3 / 2;
 
 /// Checklist (#654, AUD-02): a second device at another sample rate than the primary plays its
 /// patch's cues at the right pitch and on the right sample. The same 1 s file of 500 Hz plays on
