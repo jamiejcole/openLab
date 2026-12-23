@@ -534,6 +534,7 @@ impl App {
             Place {
                 typing: ui.ctx().text_edit_focused(),
                 list: false,
+                clipboard: false,
                 question: !self.questions.is_empty(),
                 sheet: self.question().is_some_and(Question::takes_keys),
                 recording: false,
@@ -750,6 +751,7 @@ impl App {
         };
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
             window.asking = question;
+            controls::set_asking(&ctx, question);
             window.tool_has_keys = false;
             window.front = None;
             let mut view = View {

@@ -850,6 +850,25 @@ pub fn menu_shown(ctx: &eframe::egui::Context) -> bool {
     !known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id)))
 }
 
+/// Whether the workspace being drawn has a question or sheet up, noted before its windows are.
+pub fn set_asking(ctx: &eframe::egui::Context, asking: bool) {
+    ctx.data_mut(|d| d.insert_temp(asking_id(), asking));
+}
+
+pub fn asking(ctx: &eframe::egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(asking_id())).unwrap_or(false)
+}
+
+fn asking_id() -> eframe::egui::Id {
+    eframe::egui::Id::unique("asking")
+}
+
+/// Whether the keys are a question's or an open menu's: what is drawn under it takes none, though
+/// it has them again after.
+pub fn keys_elsewhere(ctx: &eframe::egui::Context) -> bool {
+    asking(ctx) || menu_open(ctx)
+}
+
 /// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
 /// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
 /// reaches the app. One whose window was left for another closes, as on the Mac: still open on

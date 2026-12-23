@@ -4133,3 +4133,57 @@ fn minus_inf_is_a_duck_level() {
     s.settle();
     assert_eq!(row(&s, 0).duck_others.db, openlab_core::SILENCE_DB);
 }
+
+/// An Audio cue with a Wait after it, its Levels tab shown and a box of the board pressed.
+fn level_board_pressed() -> (Screen, openlab_core::CueId) {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    s.add_waits(&[1.0]);
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), PLAIN);
+    s.settle();
+    let audio = s.window().selection.one().unwrap();
+    press(&mut s, Role::Tab, "Levels");
+    let at = widget(&s, Role::SpinButton, "Main level").center();
+    s.click_at(at, PLAIN);
+    (s, audio)
+}
+
+/// Return at a question only answers it, though the level board under it has the keys: no box
+/// opens, and the next Space is GO. The board has its keys again after.
+#[test]
+fn return_at_a_question_over_the_level_board_opens_no_box_and_space_is_go() {
+    let (mut s, audio) = level_board_pressed();
+    s.menu(strings::menu::HELP, strings::HELP_ITEM);
+    assert!(s.shows(strings::OK));
+    s.key(PLAIN, Key::Enter);
+    assert!(!s.shows(strings::OK), "the question is answered");
+    let row = s.standby();
+    s.key(PLAIN, Key::ArrowDown);
+    assert_eq!(s.standby(), row, "the board has its keys again");
+    s.key(PLAIN, Key::Space);
+    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+}
+
+/// Delete at a question over a fade's chosen point leaves the point, on every graph.
+#[test]
+fn delete_at_a_question_leaves_a_fades_chosen_point() {
+    for (name, (chosen, points)) in chosen_fade_points() {
+        let mut s = chosen();
+        let before = points(&s);
+        s.menu(strings::menu::HELP, strings::HELP_ITEM);
+        s.key(PLAIN, Key::Delete);
+        s.settle();
+        assert_eq!(points(&s), before, "{name}");
+    }
+}
+
+/// While the level board has the arrows and Delete, Copy and Paste are still the cues'.
+#[test]
+fn copy_and_paste_are_the_cues_while_the_level_board_has_the_keys() {
+    let (mut s, _) = level_board_pressed();
+    let rows = s.row_names().len();
+    s.copy();
+    s.paste();
+    assert_eq!(s.row_names().len(), rows + 1);
+}

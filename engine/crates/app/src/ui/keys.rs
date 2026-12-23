@@ -137,6 +137,9 @@ pub struct Place {
     pub typing: bool,
     /// The window shows the cue list, so the list's own keys work.
     pub list: bool,
+    /// Cut, Copy and Paste are the cues': also while a graph or board of the inspector has the
+    /// list's other keys, as the Mac's Edit menu is.
+    pub clipboard: bool,
     /// A question waits for an answer: only GO, panic and the key map work under it.
     pub question: bool,
     /// The question is a sheet that takes the keys itself (the paste sheet's Space, arrows and
@@ -157,6 +160,7 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
     let menu = controls::menu_open(ctx);
     let place = Place {
         list: place.list && !egui::Popup::is_any_open(ctx),
+        clipboard: place.clipboard && !egui::Popup::is_any_open(ctx),
         ..place
     };
     ctx.input_mut(|input| {
@@ -193,15 +197,15 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
                     }
                 }
                 Event::Text(_) => !drop_text,
-                Event::Copy if !place.typing && place.list => {
+                Event::Copy if !place.typing && place.clipboard => {
                     out.push(Press::Act(Action::Copy));
                     false
                 }
-                Event::Cut if !place.typing && place.list => {
+                Event::Cut if !place.typing && place.clipboard => {
                     out.push(Press::Act(Action::Cut));
                     false
                 }
-                Event::Paste(text) if !place.typing && place.list => {
+                Event::Paste(text) if !place.typing && place.clipboard => {
                     out.push(if shift {
                         Press::PasteProperties(text.clone())
                     } else {
@@ -478,6 +482,7 @@ mod tests {
         let place = |typing| Place {
             typing,
             list: true,
+            clipboard: true,
             question: false,
             sheet: false,
             recording: false,

@@ -340,7 +340,7 @@ impl Wave<'_> {
                 events.push(Event::Seek(t));
             }
         }
-        if response.has_focus() && !super::controls::menu_open(ui.ctx()) {
+        if response.has_focus() && !super::controls::keys_elsewhere(ui.ctx()) {
             let pressed = |key: Key, mods: Modifiers| ui.input_mut(|i| i.consume_key(mods, key));
             let here_start = self
                 .marks

@@ -450,7 +450,7 @@ impl State {
     /// its own and not the list's.
     pub fn canvas_has_keys(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
-        !super::controls::menu_open(ctx)
+        !super::controls::keys_elsewhere(ctx)
             && focused.is_some()
             && self.editors.iter().any(|e| e.canvas == focused)
     }
