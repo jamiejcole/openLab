@@ -182,10 +182,17 @@ private final class LauncherActionButton: NSButton {
         text.append(
             NSAttributedString(
                 string: detail, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: sub]))
-        let style = NSMutableParagraphStyle()
-        style.alignment = .left
-        style.lineBreakMode = .byTruncatingTail
-        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        // The detail is cut in its middle: a template's name is told from others by its end.
+        let headingLength = (heading + "\n" as NSString).length
+        for (range, cut) in [
+            (NSRange(location: 0, length: headingLength), NSLineBreakMode.byTruncatingTail),
+            (NSRange(location: headingLength, length: text.length - headingLength), NSLineBreakMode.byTruncatingMiddle),
+        ] {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .left
+            style.lineBreakMode = cut
+            text.addAttribute(.paragraphStyle, value: style, range: range)
+        }
         attributedTitle = text
         contentTintColor = isEnabled ? .secondaryLabelColor : Self.half(.secondaryLabelColor)
     }
@@ -214,8 +221,14 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     /// Opens the selected recent workspace, or makes one from the selected template.
     let primaryButton = NSButton(title: "", target: nil, action: nil)
     private let templatesTable = RecentsTable()
-    private let templatesScroll = NSScrollView()
+    private let templatesScroll = BarredScrollView(frame: .zero)
+    private var listing = TemplateListing()
     private(set) var templates: [TemplateItem] = TemplateItem.all(TemplateListing())
+    /// The template the operator picked; the default is selected until then, and again once
+    /// another is the default.
+    private var pickedTemplate: TemplateChoice?
+    /// A row is being selected by the launcher itself.
+    private var selecting = false
     private var showingTemplates: Bool { tabs.selectedSegment == 1 }
 
     private let table = RecentsTable()
@@ -225,7 +238,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     private static let listTop: CGFloat = 76
     private let emptyView = NSStackView()
     private let newButton = LauncherActionButton(
-        symbol: "doc.badge.plus", title: loc("launcher.new"), detail: loc("launcher.new.detail"))
+        symbol: "doc.badge.plus", title: loc("launcher.new"), detail: loc("launcher.new.detail.unknown"))
     private let openButton = LauncherActionButton(
         symbol: "folder", title: loc("launcher.open"), detail: loc("launcher.open.detail"))
     private(set) var recents: [LauncherRecent] = []
@@ -430,9 +443,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         }
         templatesTable.setAX(AX.launcherTemplates)
         templatesScroll.documentView = templatesTable
-        templatesScroll.hasVerticalScroller = true
         templatesScroll.drawsBackground = false
-        templatesScroll.autohidesScrollers = true
 
         let only = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("recent"))
         table.addTableColumn(only)
@@ -618,18 +629,36 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     /// The templates tab's rows, and what New Workspace says it starts from.
-    func reload(templates listing: TemplateListing) {
-        let copied = listing.defaultName.map { String(format: loc("launcher.new.detail.template"), $0) }
-        newButton.setDetail(copied ?? loc("launcher.new.detail"))
+    func reload(templates new: TemplateListing) {
+        if listing.known, listing.defaultName != new.defaultName { pickedTemplate = nil }
+        listing = new
+        let next = TemplateItem.all(new)
+        // A default that is gone or damaged is not copied: New opens a blank workspace then.
+        let usable = next.first { $0.isDefault && $0.valid }
+        let copied = usable?.choice.name.map { String(format: loc("launcher.new.detail.template"), $0) }
+        newButton.setDetail(copied ?? loc(new.known ? "launcher.new.detail" : "launcher.new.detail.unknown"))
         newButton.toolTip = copied
-        let next = TemplateItem.all(listing)
-        guard next != templates else { return }
-        let chosen = selectedTemplate?.choice
-        templates = next
-        templatesTable.reloadData()
-        let row = templates.firstIndex { $0.choice == chosen } ?? 0
-        templatesTable.selectRowIndexes([row], byExtendingSelection: false)
+        if next != templates {
+            templates = next
+            selecting = true
+            templatesTable.reloadData()
+            selecting = false
+        }
+        selectTemplate()
         showTab()
+    }
+
+    /// Selects the template picked, else the default one; before the engine has listed them, none.
+    private func selectTemplate() {
+        let row =
+            templates.firstIndex { $0.choice == pickedTemplate } ?? templates.firstIndex(where: \.isDefault)
+            ?? (listing.known ? 0 : -1)
+        guard row != templatesTable.selectedRow else { return }
+        selecting = true
+        defer { selecting = false }
+        if row < 0 { return templatesTable.deselectAll(nil) }
+        templatesTable.selectRowIndexes([row], byExtendingSelection: false)
+        templatesTable.scrollRowToVisible(row)
     }
 
     private var selectedTemplate: TemplateItem? {
@@ -667,7 +696,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     @objc private func tabChanged() {
         showTab()
         if showingTemplates {
-            if templatesTable.selectedRow < 0 { templatesTable.selectRowIndexes([0], byExtendingSelection: false) }
+            if templatesTable.selectedRow < 0 { selectTemplate() }
             window?.makeFirstResponder(templatesTable)
             onShowTemplates?()
         } else {
@@ -743,7 +772,12 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         tableView === templatesTable ? templates.count : recents.count
     }
 
-    func tableViewSelectionDidChange(_ notification: Notification) { refreshPrimary() }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if notification.object as? NSTableView === templatesTable, !selecting {
+            pickedTemplate = selectedTemplate?.choice
+        }
+        refreshPrimary()
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if tableView === templatesTable { return templateCell(row) }
@@ -767,9 +801,10 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     private func templateCell(_ row: Int) -> NSView? {
         guard templates.indices.contains(row) else { return nil }
         let template = templates[row]
-        // The name gives way to the mark beside it, which is always whole.
+        // The name gives way to the mark beside it, which is always whole; its end tells it from
+        // others that start alike.
         let name = NSTextField(labelWithString: template.title)
-        name.lineBreakMode = .byTruncatingTail
+        name.lineBreakMode = .byTruncatingMiddle
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let mark = NSTextField(labelWithString: template.marks.joined(separator: " "))
         mark.setContentCompressionResistancePriority(.required, for: .horizontal)

@@ -123,8 +123,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     func listTemplates() async -> Result<TemplateListing, EngineError> {
         switch await appClient.send({ .request(id: $0, .listTemplates) }) {
         case .success(let ok):
-            if case .templates(let entries, let name, _, let warning)? = ok.data {
-                return .success(TemplateListing(entries: entries, defaultName: name, warning: warning))
+            if case .templates(let entries, let name, let folder, let warning)? = ok.data {
+                return .success(
+                    TemplateListing(
+                        entries: entries, defaultName: name, warning: warning, folder: folder, known: true))
             }
             return .failure(.encoding("list_templates result has no list"))
         case .failure(let e): return .failure(e)

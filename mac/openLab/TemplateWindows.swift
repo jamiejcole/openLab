@@ -2,6 +2,51 @@
 
 import AppKit
 
+/// A template's name on two lines.
+enum TemplateName {
+    /// `name` on two lines of what `fits`, broken after a space, `-` or `_`, or where a line is
+    /// full. What is too long loses its middle, so that its end tells it from others that start alike.
+    static func twoLines(_ name: String, fits: (String) -> Bool) -> [String] {
+        if name.isEmpty || fits(name) { return [name] }
+        let all = Array(name)
+        func text(_ range: Range<Int>) -> String { String(all[range]).trimmingCharacters(in: .whitespaces) }
+        let anywhere = Array(1...all.count)
+        let breaks = anywhere.filter { " -_".contains(all[$0 - 1]) }
+        func head(_ places: [Int]) -> Int? { places.last(where: { fits(text(0..<$0)) }) }
+        let cut = head(breaks) ?? head(anywhere) ?? 0
+        let rest = text(cut..<all.count)
+        if fits(rest) { return [text(0..<cut), rest] }
+        func tail(_ places: [Int]) -> String? {
+            for at in places where at > cut && at < all.count {
+                let end = "…" + text(at..<all.count)
+                if fits(end) { return end }
+            }
+            return nil
+        }
+        return [text(0..<cut), tail(breaks) ?? tail(anywhere) ?? "…"]
+    }
+}
+
+/// A scroll view whose bar is seen for as long as there is more than fits, whatever the system's
+/// setting: a bar that shows only while scrolling says nothing of what is below.
+final class BarredScrollView: NSScrollView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        scrollerStyle = .legacy
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// AppKit sets the system's style again when that changes.
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = .legacy }
+    }
+}
+
 /// A template's picture over its name, in the grid of a template window.
 final class TemplateTile: NSView {
     static let size = NSSize(width: 92, height: 124)
@@ -12,6 +57,8 @@ final class TemplateTile: NSView {
     let markLabel = NSTextField(wrappingLabelWithString: "")
     /// Told of a press; `true` for the second press of a double-click.
     var onPress: ((Bool) -> Void)?
+    /// Its right-click menu.
+    var makeMenu: (() -> NSMenu?)?
     var selected = false {
         didSet {
             needsDisplay = true
@@ -41,9 +88,22 @@ final class TemplateTile: NSView {
             icon.contentTintColor = item.valid ? .secondaryLabelColor : .systemOrange
         }
         icon.imageScaling = .scaleProportionallyDown
-        label.stringValue = item.title
-        label.maximumNumberOfLines = 3 - item.marks.count
-        label.cell?.truncatesLastVisibleLine = true
+        let font = NSFont.systemFont(ofSize: 12)
+        let width = Self.size.width - 4
+        // Two marks leave it one line.
+        if item.marks.count < 2 {
+            // The cell keeps 2 points at each side; one more for rounding.
+            let room = width - 5
+            let lines = TemplateName.twoLines(item.title) {
+                ($0 as NSString).size(withAttributes: [.font: font]).width <= room
+            }
+            label.stringValue = lines.joined(separator: "\n")
+            label.maximumNumberOfLines = 2
+        } else {
+            label.stringValue = item.title
+            label.maximumNumberOfLines = 1
+            label.lineBreakMode = .byTruncatingMiddle
+        }
         markLabel.stringValue = item.marks.joined(separator: "\n")
         markLabel.maximumNumberOfLines = item.marks.count
         icon.frame = NSRect(x: 20, y: 64, width: 52, height: 52)
@@ -51,9 +111,8 @@ final class TemplateTile: NSView {
         var top: CGFloat = 56
         for text in [label, markLabel] where !text.stringValue.isEmpty {
             text.alignment = .center
-            text.font = .systemFont(ofSize: 12)
+            text.font = font
             text.isSelectable = false
-            let width = Self.size.width - 4
             text.preferredMaxLayoutWidth = width
             let height = ceil(text.intrinsicContentSize.height)
             top -= height
@@ -95,6 +154,8 @@ final class TemplateTile: NSView {
         onPress?(event.clickCount == 2)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+
     override func accessibilityPerformPress() -> Bool {
         guard usable else { return false }
         onPress?(false)
@@ -113,17 +174,22 @@ final class TemplateGrid: NSView {
         for tile in tiles { tile.removeFromSuperview() }
         tiles = new
         for tile in new { addSubview(tile) }
-        arrange()
+        setFrameSize(frame.size)
     }
 
+    /// As high as the tiles need at that width, and at least as what shows it.
     override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        arrange()
+        let height = arrange(width: newSize.width)
+        super.setFrameSize(NSSize(width: newSize.width, height: max(height, superview?.bounds.height ?? 0)))
     }
 
-    private func arrange() {
+    /// Places the tiles and gives the height they take.
+    private func arrange(width: CGFloat) -> CGFloat {
         let step = TemplateTile.size.width + spacing
-        let columns = max(1, Int((bounds.width - spacing) / step))
+        // The bar's room is kept free of tiles without it too, so its coming moves none.
+        let bar = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        let room = enclosingScrollView.map { $0.frame.width - 2 - bar } ?? width
+        let columns = max(1, Int((room - spacing) / step))
         for (index, tile) in tiles.enumerated() {
             tile.setFrameOrigin(
                 NSPoint(
@@ -131,8 +197,7 @@ final class TemplateGrid: NSView {
                     y: spacing + CGFloat(index / columns) * (TemplateTile.size.height + spacing)))
         }
         let rows = CGFloat((tiles.count + columns - 1) / columns)
-        let height = max(spacing + rows * (TemplateTile.size.height + spacing), superview?.bounds.height ?? 0)
-        if height != frame.height { super.setFrameSize(NSSize(width: frame.width, height: height)) }
+        return spacing + rows * (TemplateTile.size.height + spacing)
     }
 }
 
@@ -150,10 +215,14 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
     var onDelete: ((String) -> Void)?
     var onRename: ((String) -> Void)?
     var onSave: ((String) -> Void)?
+    var onReveal: ((String) -> Void)?
+    var onExport: ((String) -> Void)?
+    /// Whether a copy can be asked for now.
+    var canExport: () -> Bool = { true }
     var onClosed: (() -> Void)?
 
     let grid = TemplateGrid()
-    let scroll = NSScrollView()
+    let scroll = BarredScrollView(frame: .zero)
     let nameField = NSTextField()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     /// Select (new) or Save.
@@ -215,8 +284,6 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func build() {
         let content = NSView()
         scroll.documentView = grid
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
         scroll.borderType = .lineBorder
         grid.autoresizingMask = [.width]
         messageLabel.textColor = .systemRed
@@ -297,15 +364,17 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
         items = new
         if let chosen = selection, !items.contains(where: { $0.choice == chosen }) { selection = nil }
         if redraw {
-            window?.contentView?.layoutSubtreeIfNeeded()
-            grid.setFrameSize(NSSize(width: scroll.contentSize.width, height: grid.frame.height))
+            fitGrid()
             grid.set(
                 items.enumerated().map { index, item in
                     let tile = TemplateTile(item: item, usable: usable(item))
                     tile.setAX(AX.templateTilePrefix + String(index))
                     tile.onPress = { [weak self] double in self?.pressed(item.choice, double: double) }
+                    tile.makeMenu = { [weak self] in self?.menu(for: item) }
                     return tile
                 })
+            // A bar that came or went with them took or left room.
+            fitGrid()
         }
         warning = listing.warning
         if available, untilConnected { say(nil) } else { showMessage() }
@@ -339,17 +408,61 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func refreshButtons() {
         for tile in grid.tiles { tile.selected = tile.item.choice == selection }
-        let ready = available && !busy
         let item = selectedItem
         switch mode {
         case .new: acceptButton?.isEnabled = ready && item?.valid == true
         case .save: acceptButton?.isEnabled = ready && !nameField.stringValue.isEmpty
         case .manage:
-            defaultButton?.isEnabled = ready && item.map { $0.valid && !$0.isDefault } == true
+            defaultButton?.isEnabled = item.map { canBeDefault($0) } == true
             deleteButton?.isEnabled = ready && item?.choice.name != nil
             renameButton?.isEnabled = ready && item?.choice.name != nil
         }
     }
+
+    private var ready: Bool { available && !busy }
+    private func canBeDefault(_ item: TemplateItem) -> Bool { ready && item.valid && !item.isDefault }
+
+    /// A tile's right-click menu: what the window can do with that template, and its file. The save
+    /// sheet's tiles have none.
+    private func menu(for item: TemplateItem) -> NSMenu? {
+        guard mode != .save else { return nil }
+        if usable(item) { select(item.choice) }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ key: String, _ id: String, _ on: Bool, _ action: Selector) {
+            let entry = NSMenuItem(title: loc(key), action: action, keyEquivalent: "")
+            entry.identifier = NSUserInterfaceItemIdentifier(id)
+            entry.target = self
+            entry.representedObject = item.choice.name
+            entry.isEnabled = on
+            menu.addItem(entry)
+        }
+        let named = item.choice.name != nil
+        add("launcher.templates.create", AX.templateMenuOpen, ready && item.valid, #selector(menuOpened(_:)))
+        menu.addItem(.separator())
+        if mode == .manage {
+            add("template.setDefault", AX.templateMenuDefault, canBeDefault(item), #selector(menuDefault(_:)))
+            add("template.rename", AX.templateMenuRename, ready && named, #selector(menuRename(_:)))
+            add("template.delete", AX.templateMenuDelete, ready && named, #selector(menuDelete(_:)))
+            menu.addItem(.separator())
+        }
+        add("template.reveal", AX.templateMenuReveal, named, #selector(menuReveal(_:)))
+        add(
+            "template.export", AX.templateMenuExport, named && item.valid && canExport(), #selector(menuExport(_:)))
+        return menu
+    }
+
+    /// The template a menu item was made for.
+    private func choice(of sender: NSMenuItem) -> TemplateChoice {
+        (sender.representedObject as? String).map(TemplateChoice.template) ?? .blank
+    }
+
+    @objc private func menuOpened(_ sender: NSMenuItem) { onAccept?(choice(of: sender)) }
+    @objc private func menuDefault(_ sender: NSMenuItem) { onSetDefault?(choice(of: sender)) }
+    @objc private func menuRename(_ sender: NSMenuItem) { choice(of: sender).name.map { onRename?($0) } }
+    @objc private func menuDelete(_ sender: NSMenuItem) { choice(of: sender).name.map { onDelete?($0) } }
+    @objc private func menuReveal(_ sender: NSMenuItem) { choice(of: sender).name.map { onReveal?($0) } }
+    @objc private func menuExport(_ sender: NSMenuItem) { choice(of: sender).name.map { onExport?($0) } }
 
     /// Why something was not done; nil clears it. `untilConnected`: it goes once the engine is back.
     func say(_ text: String?, untilConnected: Bool = false) {
@@ -361,8 +474,17 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// What was refused, else what is wrong with the listing, for as long as it is.
     private func showMessage() {
         let text = said ?? warning
+        guard messageLabel.stringValue != text ?? "" || messageLabel.isHidden != (text == nil) else { return }
         messageLabel.stringValue = text ?? ""
         messageLabel.isHidden = text == nil
+        // It takes its room from the tiles.
+        fitGrid()
+    }
+
+    /// Lays the tiles out for what now shows them.
+    private func fitGrid() {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        grid.setFrameSize(NSSize(width: scroll.contentSize.width, height: 0))
     }
 
     // MARK: Actions
@@ -389,10 +511,7 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     func windowWillClose(_ notification: Notification) { onClosed?() }
 
-    func windowDidResize(_ notification: Notification) {
-        window?.contentView?.layoutSubtreeIfNeeded()
-        grid.setFrameSize(NSSize(width: scroll.contentSize.width, height: 0))
-    }
+    func windowDidResize(_ notification: Notification) { fitGrid() }
 }
 
 /// The small box that renames a template: it has a text field, so it takes the keys.

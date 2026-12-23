@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
+import UniformTypeIdentifiers
 
 /// The templates on this Mac, as the engine last listed them, without the built-in blank one.
 struct TemplateListing: Equatable, Sendable {
@@ -8,6 +9,20 @@ struct TemplateListing: Equatable, Sendable {
     /// The one New copies; nil is blank. It may name a template that is gone.
     var defaultName: String?
     var warning: String?
+    /// Where their files are.
+    var folder = ""
+    /// The engine has listed them: until then nothing is called the default.
+    var known = false
+
+    /// The default as the settings page names it, with what keeps it from being used.
+    var defaultShown: String? {
+        guard known else { return nil }
+        guard let defaultName else { return loc("template.blank") }
+        guard let entry = entries.first(where: { $0.name == defaultName }) else {
+            return "\(defaultName) \(loc("template.mark.gone"))"
+        }
+        return entry.valid ? defaultName : "\(defaultName) \(loc("template.mark.invalid"))"
+    }
 }
 
 /// Which template a row or tile stands for.
@@ -40,7 +55,7 @@ struct TemplateItem: Equatable {
 
     /// Blank first, then the engine's order.
     static func all(_ listing: TemplateListing) -> [TemplateItem] {
-        [TemplateItem(choice: .blank, isDefault: listing.defaultName == nil, valid: true)]
+        [TemplateItem(choice: .blank, isDefault: listing.known && listing.defaultName == nil, valid: true)]
             + listing.entries.map {
                 TemplateItem(choice: .template($0.name), isDefault: $0.name == listing.defaultName, valid: $0.valid)
             }
@@ -49,6 +64,7 @@ struct TemplateItem: Equatable {
 
 extension AX {
     static let settingsManageTemplates = "settings-manage-templates"
+    static let settingsDefaultTemplate = "settings-default-template"
     static let templateChooser = "template-chooser"
     static let templateManager = "template-manager"
     static let templateSaver = "template-saver"
@@ -65,13 +81,19 @@ extension AX {
     static let templateMessage = "template-message"
     static let templateRenameField = "template-rename-field"
     static let templateRenameOK = "template-rename-ok"
+    static let templateMenuOpen = "template-menu-open"
+    static let templateMenuDefault = "template-menu-default"
+    static let templateMenuRename = "template-menu-rename"
+    static let templateMenuDelete = "template-menu-delete"
+    static let templateMenuReveal = "template-menu-reveal"
+    static let templateMenuExport = "template-menu-export"
     static let templateDeleteOK = "template-delete-ok"
     static let templateDeleteCancel = "template-delete-cancel"
 }
 
 /// The app's side of workspace templates: the listing, the windows that open, manage and save them,
 /// and the requests they make. Everything that lists or changes a template is the engine's work;
-/// nothing here reads a file.
+/// here a template's file is only shown in Finder or copied out.
 @MainActor
 final class TemplateCenter {
     private unowned let app: AppController
@@ -104,9 +126,20 @@ final class TemplateCenter {
         @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void =
             { StandBack.beginSheet($0, for: $1, completion: $2) }
 
+    /// Shows a file in Finder.
+    var reveal: @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    /// Asks where a copy of the template of this name goes; nil: cancelled.
+    var pickExportURL: @MainActor (String) -> URL? = { name in
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        if let type = UTType(filenameExtension: "openlab") { panel.allowedContentTypes = [type] }
+        return StandBack.runModal(panel) == .OK ? panel.url : nil
+    }
+
     init(app: AppController) { self.app = app }
 
     var available: Bool { app.session.connectionState == .connected }
+    private var inShow: Bool { app.allWindows.contains { $0.isShowMode } }
 
     // MARK: Listing
 
@@ -131,7 +164,9 @@ final class TemplateCenter {
     func connectionChanged() {
         draw()
         if available { renamer?.reconnected() }
-        guard available, chooser != nil || manager != nil || saver != nil || app.launcher.window?.isVisible == true
+        guard
+            available, chooser != nil || manager != nil || saver != nil || app.launcher.window?.isVisible == true
+                || app.allWindows.contains(where: { $0.existingSettingsWindow?.showsTemplates == true })
         else { return }
         Task { await self.refresh() }
     }
@@ -141,7 +176,14 @@ final class TemplateCenter {
             window.show(listing, available: available, busy: busy)
         }
         app.launcher.reload(templates: listing)
+        for wc in app.allWindows { wc.existingSettingsWindow?.show(templates: listing) }
         menuRefill?()
+    }
+
+    /// The settings page that names the default was shown.
+    func settingsPageShown() {
+        draw()
+        Task { await self.refresh() }
     }
 
     private func setBusy(_ on: Bool) {
@@ -157,13 +199,14 @@ final class TemplateCenter {
         window.onAccept = { [weak self] choice in Task { await self?.open(choice) } }
         window.onCancel = { [weak self] in self?.closeChooser() }
         window.onClosed = { [weak self] in self?.chooser = nil }
-        reveal(window)
+        connectFiles(window)
+        show(window)
     }
 
     func showManage() {
         let window = manager ?? TemplateWindowController(mode: .manage)
         manager = window
-        window.onAccept = { _ in }
+        window.onAccept = { [weak self] choice in Task { await self?.open(choice) } }
         window.onCancel = { [weak self] in self?.closeManager() }
         window.onSetDefault = { [weak self] choice in Task { await self?.setDefault(choice) } }
         window.onDelete = { [weak self] name in self?.askDelete(name) }
@@ -173,10 +216,19 @@ final class TemplateCenter {
             self?.closeRename()
             self?.closeDeleteQuestion()
         }
-        reveal(window)
+        connectFiles(window)
+        show(window)
     }
 
-    private func reveal(_ controller: TemplateWindowController) {
+    /// What a tile's menu does with the template's file.
+    private func connectFiles(_ window: TemplateWindowController) {
+        window.onReveal = { [weak self] name in self?.showFile(of: name) }
+        window.onExport = { [weak self, weak window] name in Task { await self?.export(name, from: window) } }
+        // A save panel takes the keys, which in a show are the show's.
+        window.canExport = { [weak self] in self.map { !$0.inShow } ?? false }
+    }
+
+    private func show(_ controller: TemplateWindowController) {
         controller.say(nil)
         controller.show(listing, available: available, busy: busy)
         if let window = controller.window { present(window) }
@@ -272,6 +324,56 @@ final class TemplateCenter {
         }
     }
 
+    // MARK: Files
+
+    private func file(of name: String) -> URL {
+        URL(fileURLWithPath: listing.folder, isDirectory: true).appendingPathComponent("\(name).openlab")
+    }
+
+    /// Shows a template's file in Finder; the folder when the file is gone.
+    private func showFile(of name: String) {
+        let url = file(of: name)
+        // Its own attributes: a link whose target is gone is still there to be shown.
+        let there = (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+        reveal(there ? url : url.deletingLastPathComponent())
+    }
+
+    /// Copies a template's file to where the operator says, never over the file of an open show: its
+    /// window would go on over a file that is another's.
+    func export(_ name: String, from window: TemplateWindowController?) async {
+        guard !inShow, let to = pickExportURL(name) else { return }
+        window?.say(nil)
+        var refused: String?
+        if app.session.workspaces.contains(where: { $0.path.map { EngineSession.samePath($0, to.path) } ?? false }) {
+            refused = loc("template.error.exportOpen")
+        } else {
+            let from = file(of: name)
+            let why = await Task.detached { () -> String? in
+                do {
+                    try Self.copyFile(from, to: to)
+                    return nil
+                } catch { return error.localizedDescription }
+            }.value
+            refused = why.map { String(format: loc("template.error.export"), $0) }
+        }
+        if let refused {
+            if let window, window === chooser || window === manager {
+                window.say(refused)
+            } else {
+                app.gatedAlerts.showError(refused)
+            }
+        }
+        // It may have been put among the templates.
+        await refresh()
+    }
+
+    /// The whole file or nothing, over what is at `to`: onto the template itself it changes nothing.
+    nonisolated static func copyFile(_ from: URL, to: URL) throws {
+        let kind = try FileManager.default.attributesOfItem(atPath: from.path)[.type] as? FileAttributeType
+        guard kind == .typeRegular else { throw CocoaError(.fileReadUnknown) }
+        try Data(contentsOf: from).write(to: to, options: .atomic)
+    }
+
     // MARK: Changes
 
     private func words(for e: EngineError) -> String {
@@ -342,7 +444,6 @@ final class TemplateCenter {
         controller.onRename = { [weak self] new in Task { await self?.rename(name, to: new) } }
         controller.onClosed = { [weak self] in self?.renamer = nil }
         // In Show Mode the box waits for a click in its field before it takes the keys.
-        let inShow = app.allWindows.contains { $0.isShowMode }
         if let window = controller.window { inShow ? present(window) : presentForTyping(window) }
     }
 

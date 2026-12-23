@@ -178,6 +178,7 @@
 "launcher.open.detail" = "Choose a saved file";
 "launcher.recent" = "Recent Workspaces";
 "launcher.recent.open" = "Open Selected";
+"launcher.new.detail.unknown" = "Start a new show";
 "launcher.new.detail.template" = "A copy of “%@”";
 "launcher.templates" = "Templates";
 "launcher.templates.manage" = "Organize…";
@@ -915,6 +916,7 @@
 "settings.page.cueTemplates" = "Cue Templates";
 "settings.page.workspaceTemplates" = "Saved Templates";
 "settings.workspaceTemplates.note" = "A new workspace can start as a copy of a saved template.";
+"settings.workspaceTemplates.default" = "Default template: %@";
 "settings.workspaceTemplates.manage" = "Organize Saved Templates…";
 "settings.templates.intro" = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
 "settings.templates.reset" = "Reset Template";
@@ -2315,6 +2317,9 @@
 "template.blank" = "Empty Workspace";
 "template.mark.default" = "(Default)";
 "template.mark.invalid" = "(Unusable)";
+"template.mark.gone" = "(Not Found)";
+"template.reveal" = "Show in Finder";
+"template.export" = "Export a Copy…";
 "template.new.title" = "New Copy of a Template";
 "template.manage.title" = "Organize Templates";
 "template.save.title" = "Save Workspace as Template";
@@ -2339,6 +2344,8 @@
 "template.error.gone" = "That template is no longer there.";
 "template.error.damaged" = "That template is damaged and cannot be opened.";
 "template.error.edit" = "What is typed in the workspace window was refused, so no template was saved. Cancel to correct it.";
+"template.error.exportOpen" = "That file is open in openLab. Choose another name for the copy.";
+"template.error.export" = "The copy was not saved: %@";
 "template.error.name" = "That name cannot be used. %@";
 
 /* Audio effects: the tab, the window of one effect, a Fade cue's tab */

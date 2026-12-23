@@ -65,6 +65,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var onShowModeStarted: (() -> Void)?
     /// The settings' button that opens the window managing the templates.
     var onManageTemplates: (() -> Void)?
+    var onShowTemplates: (() -> Void)?
     /// A transport command from the cue row menu, for this window.
     var onCommand: ((TransportCommand, [ModelID]) -> Void)? {
         didSet { cueList.onCommand = onCommand }
@@ -170,6 +171,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sc.onQuietRefusal = { [weak self] in self?.quietNotice($0, error: true) }
         sc.showElsewhere = { [weak self] in self?.showElsewhere() ?? false }
         sc.onManageTemplates = { [weak self] in self?.onManageTemplates?() }
+        sc.onShowTemplates = { [weak self] in self?.onShowTemplates?() }
         sc.templatesPane.onChooseFile = { [weak self] kind in self?.pickFile(kind) }
         sc.otherWorkspaces = { [weak self] in self?.otherWorkspaces() ?? [] }
         settingsController = sc

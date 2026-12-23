@@ -33,6 +33,7 @@ extension AppController {
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }
             wc.onShowModeStarted = { [weak self, weak wc] in wc.map { self?.templates.showModeStarted(in: $0) } }
             wc.onManageTemplates = { [weak self] in self?.templates.showManage() }
+            wc.onShowTemplates = { [weak self] in self?.templates.settingsPageShown() }
             wc.keyWindow = { [weak self] in self?.keyWindow() }
             wc.showElsewhere = { [weak self, weak wc] in
                 self?.controllers.values.contains { $0 !== wc && $0.isShowMode } ?? false

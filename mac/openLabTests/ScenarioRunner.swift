@@ -221,7 +221,7 @@ final class ScenarioRunner {
         TemplateListing(
             entries: look.templates.map {
                 TemplateEntry(name: $0.hasSuffix("!") ? String($0.dropLast()) : $0, valid: !$0.hasSuffix("!"))
-            }, defaultName: look.defaultTemplate)
+            }, defaultName: look.defaultTemplate, known: look.state != "starting")
     }
 
     static let stepKinds = [
@@ -1502,6 +1502,7 @@ final class ScenarioRunner {
                 w.appearance = wc.window?.appearance
                 await sc.model.refresh()
                 sc.render()
+                sc.show(templates: TemplateListing(known: true))
                 focused = w
             } else if which == "list-window" {
                 // The list the workspace window shows, in a window of its own, drawn off screen.

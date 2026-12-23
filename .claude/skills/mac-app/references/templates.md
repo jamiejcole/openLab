@@ -1,12 +1,17 @@
 # Workspace templates (WS-05) in the Mac app
 
-The engine lists, saves, renames, deletes and reads templates (docs/protocol.md "Workspace templates"); the app never reads the Templates folder. Code: `TemplateCenter.swift` (listing, requests, which window is up), `TemplateWindows.swift`.
+The engine lists, saves, renames, deletes and reads templates (docs/protocol.md "Workspace templates"); the app never reads the Templates folder; it only shows a template's file in Finder or copies it out. Code: `TemplateCenter.swift` (listing, requests, which window is up), `TemplateWindows.swift`.
 
-- File: the chooser (`menu.file.newFromTemplate`, Shift-Command-N), the save sheet (`menu.file.saveAsTemplate`), and a submenu with the templates (filled when it opens) and the manager (`menu.file.templates.manage`). The settings' Templates category has a page (`workspaceTemplates`) whose button opens the manager. Launcher: a Templates tab, the manager's button, and a bottom button.
+- File: the chooser (`menu.file.newFromTemplate`, Shift-Command-N), the save sheet (`menu.file.saveAsTemplate`), and a submenu with the templates (filled when it opens) and the manager (`menu.file.templates.manage`). The settings' Templates category has a page (`workspaceTemplates`) that names the default (`show(templates:)`, listed again as the page shows) and whose button opens the manager. Launcher: a Templates tab, the manager's button, and a bottom button.
 - Our words differ from QLab's (its menu titles are not ours to copy): keep them so, in every string.
 - The chooser and the manager have no text field: they are floating `NonKeyPanel`s, so the workspace keeps GO, Space and Esc. Never make them able to become key. Delete asks with a `FloatingAlert`.
 - `TemplateCenter.present` shows all three with `orderFrontRegardless`; a window that can become key must not be given the keys there, or Space is no GO and Return answers the question. Only the rename box (a text field) uses `presentForTyping`; with a workspace in Show Mode it too waits for a click, and entering Show Mode closes it.
 - With the launcher key behind them, its Return is theirs (`takesReturn`): the chooser opens what is picked, or nothing; under the manager or the delete question it does nothing.
+- A long name is cut in its middle: names that start alike are told apart by their ends. A tile breaks it at words over two lines (`TemplateName.twoLines`); the launcher's row and New's detail keep one line (`byTruncatingMiddle`).
+- Until the engine has listed the templates (`TemplateListing.known`) none is called the default. The launcher selects the default until the operator picks one, and again once another is the default.
+- More tiles or rows than fit have a scroll bar that never fades (`BarredScrollView`), its room kept clear of tiles.
+- A right click on a tile of the chooser or the manager opens its menu (`TemplateTile.makeMenu`): open a copy, the manager's actions, Show in Finder, Export a Copy. The save sheet's tiles have none.
+- An export copies the file whole or not at all, never over the file of an open show; it is off in Show Mode, since a save panel takes the keys (`canExport`).
 - A name is cut, never its marks (the default, an unusable file): they are a label of their own (`TemplateTile.markLabel`, the launcher row's second label); the tooltip has both whole.
 - The save sheet is a sheet on the workspace window, off in Show Mode (entering it cancels the sheet). Save sends `replace: false`; `already_exists` asks, then sends `replace: true`. Names are checked by the engine only.
 - Every action is off while the app connection is not connected. A refusal is said in the window it was asked from, never in a modal alert; one for want of an engine goes when it is back (`untilConnected`), and what is wrong with the listing only while it is.
@@ -15,4 +20,4 @@ The engine lists, saves, renames, deletes and reads templates (docs/protocol.md 
 - After an engine crash an untouched copy of a template comes back from its recovery file (skill `persistence`; `EngineSession.rebind`), and one the engine opened but had not shown yet is reported lost under the template's name (`openedNames`): references/mac-supervision.md of skill `engine-lifecycle`.
 - Scenarios: `focus` `template-new`, `template-manage`, `template-save`, `template-rename` and `launcher` take `templates` (names, "Name!" unusable), `default` and `list_tab` ("templates"), drawn with that listing, not the engine's (`mac/scenarios/templates-*.json`).
   - List them by name without regard to case, as the engine does, so a tile's number is the same in the Windows runner, which writes real files.
-  - `confirm` `delete_template` and `replace_template` (`name`) draw the two questions; `templates-fallback` opens a new workspace whose default is gone (footer and Warnings row).
+  - `confirm` `delete_template` and `replace_template` (`name`) draw the two questions; `templates-questions-light.json` the same in light; `templates-fallback` opens a new workspace whose default is gone (footer and Warnings row).

@@ -594,6 +594,235 @@ final class TemplateTests: XCTestCase {
 
     private static let longName =
         "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+    /// Told from `longName` by its end only.
+    private static let alikeName = longName.replacingOccurrences(of: "2026", with: "2027")
+
+    /// Two long names that start alike read apart in the tiles of each window and in the launcher.
+    func testNamesThatStartAlikeAreToldApartByTheirEnds() async throws {
+        let app = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, Self.longName)
+        try await saveAsTemplate(wc, Self.alikeName)
+        templates.showNew()
+        templates.showSaveAs(for: wc)
+        let windows = [try manager(), try XCTUnwrap(templates.chooser), try XCTUnwrap(templates.saver)]
+        for window in windows {
+            for (name, end) in [(Self.longName, "2026"), (Self.alikeName, "2027")] {
+                let tile = try await tile(name, in: window)
+                let lines = tile.label.stringValue.components(separatedBy: "\n")
+                XCTAssertEqual(lines.count, 2)
+                XCTAssertTrue(name.hasPrefix(lines[0] + " "), "whole words: \(lines)")
+                XCTAssertTrue(lines[1].hasPrefix("…") && lines[1].hasSuffix(end), "\(lines)")
+                XCTAssertTrue(name.contains(" " + lines[1].dropFirst()), "whole words: \(lines)")
+                XCTAssertLessThanOrEqual(tile.label.intrinsicContentSize.height, tile.label.frame.height + 0.5)
+                XCTAssertTrue(tile.bounds.contains(tile.label.frame))
+                XCTAssertEqual(tile.toolTip, name)
+            }
+        }
+        templates.closeAll()
+
+        try await setDefault(Self.alikeName)
+        let launcher = app.launcher
+        app.showLauncher()
+        launcher.show(tab: 1)
+        await assertEventually { launcher.templates.contains { $0.isDefault && $0.title == Self.alikeName } }
+        let content = try XCTUnwrap(launcher.window?.contentView)
+        let table = try XCTUnwrap(find(AX.launcherTemplates, in: content) as? NSTableView)
+        for row in 1...2 {
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView)
+            XCTAssertEqual(cell.textField?.lineBreakMode, .byTruncatingMiddle)
+        }
+        let new = try XCTUnwrap(buttons(in: content).first { $0.accessibilityIdentifier() == AX.launcherNew })
+        let title = new.attributedTitle
+        let style = title.attribute(.paragraphStyle, at: title.length - 1, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(style?.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertEqual(new.toolTip, "A copy of “\(Self.alikeName)”")
+    }
+
+    /// Lines break between words and a cut name keeps its end; one long word is cut inside.
+    func testANameIsBrokenAtWordsAndCutBeforeItsEnd() {
+        for (name, shown) in [
+            ("House", ["House"]),
+            ("Main House Stage", ["Main House", "Stage"]),
+            ("Regional Touring Production of the Season 2026", ["Regional", "…Season 2026"]),
+            ("tour_final_v2_2026_b", ["tour_final_v2_", "2026_b"]),
+            ("Weihnachtsmärchenproduktion2026", ["Weihnachtsmärc", "…roduktion2026"]),
+        ] {
+            XCTAssertEqual(TemplateName.twoLines(name) { $0.count <= 14 }, shown)
+        }
+        XCTAssertEqual(TemplateName.twoLines("House") { _ in false }.count, 2, "nothing fits: still two lines")
+    }
+
+    /// The launcher selects the default until another is picked, and again once the default changes.
+    func testTheLauncherSelectsTheDefaultTemplate() async throws {
+        let app = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        try await saveAsTemplate(wc, "Studio")
+        try await setDefault("Studio")
+        let launcher = app.launcher
+        app.showLauncher()
+        launcher.show(tab: 1)
+        let table = try XCTUnwrap(
+            find(AX.launcherTemplates, in: XCTUnwrap(launcher.window?.contentView)) as? NSTableView)
+        func selected() -> String? {
+            launcher.templates.indices.contains(table.selectedRow) ? launcher.templates[table.selectedRow].title : nil
+        }
+        await assertEventually("the default") { selected() == "Studio" }
+        table.selectRowIndexes([1], byExtendingSelection: false)
+        await templates.refresh()
+        XCTAssertEqual(selected(), "House", "what is picked stays")
+        try await setDefault(loc("template.blank"))
+        await assertEventually("the new default") { selected() == loc("template.blank") }
+    }
+
+    /// While the engine starts nothing is said to be the default, nor that New starts empty.
+    func testNothingIsTheDefaultBeforeTheEngineHasListedTheTemplates() throws {
+        let launcher = LauncherWindowController()
+        launcher.apply(state: .starting)
+        launcher.show(tab: 1)
+        XCTAssertEqual(launcher.templates.map(\.marked), [loc("template.blank")])
+        let content = try XCTUnwrap(launcher.window?.contentView)
+        XCTAssertEqual((find(AX.launcherTemplates, in: content) as? NSTableView)?.selectedRow, -1)
+        let new = try XCTUnwrap(buttons(in: content).first { $0.accessibilityIdentifier() == AX.launcherNew })
+        XCTAssertTrue(new.attributedTitle.string.hasSuffix(loc("launcher.new.detail.unknown")))
+    }
+
+    /// At the least sizes more templates than fit have a bar, and the last ones are reached.
+    func testABarShowsThatThereAreMoreTilesAtTheLeastSize() throws {
+        let entries = (10..<30).map { TemplateEntry(name: "Spare \($0)", valid: true) }
+        let many = TemplateListing(entries: entries, known: true)
+        for mode in [TemplateWindowController.Mode.new, .manage, .save] {
+            let controller = TemplateWindowController(mode: mode)
+            let window = try XCTUnwrap(controller.window)
+            window.setContentSize(window.contentMinSize)
+            controller.show(many, available: true, busy: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let scroll = controller.scroll
+            XCTAssertEqual(scroll.scrollerStyle, .legacy, "it does not fade")
+            // A bar in room of its own: what it leaves the tiles is narrower than the box.
+            let barred = { scroll.contentSize.width < scroll.frame.width - 10 }
+            XCTAssertTrue(barred(), "\(mode)")
+            let last = try XCTUnwrap(controller.grid.tiles.last)
+            last.scrollToVisible(last.bounds)
+            XCTAssertTrue(scroll.documentVisibleRect.contains(last.frame), "\(mode): \(last.frame)")
+            XCTAssertLessThanOrEqual(
+                controller.grid.tiles.map(\.frame.maxX).max() ?? 0, scroll.contentSize.width, "clear of the bar")
+            controller.show(TemplateListing(known: true), available: true, busy: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertFalse(barred(), "one tile needs none")
+        }
+    }
+
+    private func item(_ id: String, _ menu: NSMenu) throws -> NSMenuItem {
+        try XCTUnwrap(menu.items.first { $0.identifier?.rawValue == id }, id)
+    }
+
+    private func menu(of title: String, in window: TemplateWindowController) async throws -> NSMenu {
+        let shown = try await tile(title, in: window)
+        return try XCTUnwrap(shown.makeMenu?())
+    }
+
+    private func choose(_ id: String, for title: String, in window: TemplateWindowController) async throws {
+        let menu = try await menu(of: title, in: window)
+        let entry = try item(id, menu)
+        XCTAssertTrue(entry.isEnabled, "\(id) for \(title)")
+        menu.performActionForItem(at: menu.index(of: entry))
+    }
+
+    /// The menu of a tile has what the window can do with it, off where the buttons are, and does it.
+    func testATilesMenuActsOnThatTile() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        try await saveAsTemplate(wc, "Other")
+        try Data("not a show".utf8).write(to: file("Broken"))
+        let manager = try manager()
+        let all = [
+            AX.templateMenuOpen, AX.templateMenuDefault, AX.templateMenuRename, AX.templateMenuDelete,
+            AX.templateMenuReveal, AX.templateMenuExport,
+        ]
+        for (title, on) in [
+            (loc("template.blank"), [true, false, false, false, false, false]),
+            ("Broken", [false, false, true, true, true, false]), ("House", [Bool](repeating: true, count: 6)),
+        ] {
+            let menu = try await menu(of: title, in: manager)
+            XCTAssertEqual(try all.map { try item($0, menu).isEnabled }, on, title)
+        }
+        try click(try await tile("Other", in: manager))
+        try await choose(AX.templateMenuDefault, for: "House", in: manager)
+        await assertEventually { self.templates.listing.defaultName == "House" && !self.templates.busy }
+        try await choose(AX.templateMenuRename, for: "Other", in: manager)
+        XCTAssertEqual(templates.renamer?.field.stringValue, "Other")
+        try await choose(AX.templateMenuDelete, for: "Other", in: manager)
+        try XCTUnwrap(templates.deleteQuestion, "Delete asks first").alert.buttons[0].performClick(nil)
+        await assertEventually { !FileManager.default.fileExists(atPath: self.file("Other").path) }
+        await assertEventually { !self.templates.busy }
+
+        var shown: [URL] = []
+        templates.reveal = { shown.append($0) }
+        try await choose(AX.templateMenuReveal, for: "Broken", in: manager)
+        XCTAssertEqual(shown.map(\.standardizedFileURL.path), [file("Broken").standardizedFileURL.path])
+        let copy = try await opening { try? await self.choose(AX.templateMenuOpen, for: "House", in: manager) }
+        XCTAssertEqual(listNames(copy), listNames(wc))
+        templates.showSaveAs(for: wc)
+        let saver = try XCTUnwrap(templates.saver)
+        let picked = try await tile("House", in: saver)
+        XCTAssertNil(picked.makeMenu?(), "the save sheet's tiles have none")
+    }
+
+    /// A template's file is copied where the operator says, whole, and never over the file of a show
+    /// that is open. In a show the save panel, which would take the keys, is not offered.
+    func testExportCopiesTheFileAndLeavesAnOpenShowsAlone() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        let show = URL(fileURLWithPath: try XCTUnwrap(wc.store.document?.path))
+        let (template, before) = (try Data(contentsOf: file("House")), try Data(contentsOf: show))
+        templates.showNew()
+        let chooser = try XCTUnwrap(templates.chooser)
+        func export(to url: URL) async throws {
+            var asked: String?
+            templates.pickExportURL = { asked = $0; return url }
+            try await choose(AX.templateMenuExport, for: "House", in: chooser)
+            await assertEventually { asked == "House" }
+        }
+        try await export(to: show)
+        await assertEventually { chooser.messageLabel.stringValue == loc("template.error.exportOpen") }
+        XCTAssertEqual(try Data(contentsOf: show), before)
+
+        let copy = engine!.folder.appendingPathComponent("For Sam-\(UUID().uuidString).openlab")
+        try await export(to: copy)
+        await assertEventually { (try? Data(contentsOf: copy)) == template }
+        XCTAssertTrue(chooser.messageLabel.isHidden)
+        try TemplateCenter.copyFile(file("House"), to: file("House"))
+        XCTAssertEqual(try Data(contentsOf: file("House")), template, "onto itself")
+        try await export(to: engine!.folder.appendingPathComponent("no folder/House.openlab"))
+        await assertEventually("why not") { chooser.messageLabel.stringValue.hasPrefix("The copy was not saved") }
+
+        await wc.requestShowMode(true)
+        await assertEventually { wc.isShowMode }
+        let menu = try await menu(of: "House", in: chooser)
+        XCTAssertFalse(try item(AX.templateMenuExport, menu).isEnabled)
+    }
+
+    /// The settings page says which template is the default, as it changes, and that one is gone.
+    func testTheSettingsPageNamesTheDefault() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        let settings = wc.settingsWindow
+        settings.show(page: .workspaceTemplates)
+        func line(_ name: String) -> String { "Default template: \(name)" }
+        await assertEventually { settings.defaultTemplateLabel.stringValue == line(loc("template.blank")) }
+        XCTAssertFalse(settings.defaultTemplateLabel.isHidden)
+        try await setDefault("House")
+        await assertEventually { settings.defaultTemplateLabel.stringValue == line("House") }
+        try FileManager.default.removeItem(at: file("House"))
+        await templates.refresh()
+        XCTAssertEqual(
+            settings.defaultTemplateLabel.stringValue, line("House \(loc("template.mark.gone"))"))
+    }
 
     func testALongNameIsCutAndItsMarkIsNot() async throws {
         let app = try await startApp()
