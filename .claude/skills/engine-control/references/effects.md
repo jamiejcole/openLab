@@ -28,7 +28,7 @@ How the control loop plays cues through their effects (AUD-16). Sources: `contro
 - **A fault** (`EffectEvent::Faulted`): `effect_fault`, the cue plays on dry, its next start tries again. `health` logs the mixer's count, also when the event was lost.
 
 ## Values a Fade moves
-The mixer takes 50 ms to a value, so `step_effects` sends each moving one where it is to be 50 ms on (`REACH`), every 20 ms (`STEP`), all voices on the same samples; it arrives at most a step late. A pause sends where it found them, and the glides move on by its length.
+The mixer takes 50 ms to a value, so `step_effects` sends each moving one where it is to be 50 ms on (`REACH`), every 20 ms (`STEP`), all voices on the same samples; it arrives at most a step late. A pause sends where it found them. A Fade does not wait for it: on the resume the cue engine gives each value a Fade moved meanwhile (`regive_levels`), at once if the voice and its effects had gone silent.
 
 ## Hand-overs
 Where one voice of a run takes over from another (a seek, a rate fade, an edited plan, another device) the old one is `Release`d over the crossfade (`let_go`), not stopped: its effects ring on for what they had, the new voice's chain takes what comes, and together they sound as one. Until it is over it follows the run's level ramps and hard stops (`trailing`), as does a voice fading out in a stop that came while a move still waited to take over from it; its run is the new one (`rekey_rings`).

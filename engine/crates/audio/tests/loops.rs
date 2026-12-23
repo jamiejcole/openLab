@@ -369,9 +369,8 @@ fn many_exits_stay_within_the_cap() {
 }
 
 /// L-R5: vamp A, a bridge B shorter than the exit buffer, vamp C, outro D. Devamps that arrive
-/// while the voice still plays the exit buffer out of A are carried out: one during the bridge
-/// leaves at the bridge's end (the bridge does not loop, so playback goes on into C as without
-/// an exit buffer), one in C's third play leaves C at the end of that play. Also with a short
+/// while the voice still plays the exit buffer out of A are answered as any: one during the
+/// bridge is ignored (the bridge does not loop), one in C's third play leaves C at the end of that play. Also with a short
 /// exit buffer, so that C's boundary comes after the buffer, from the ring.
 #[test]
 fn devamps_while_a_loop_exit_plays_are_carried_out() {
@@ -430,16 +429,17 @@ fn devamps_while_a_loop_exit_plays_are_carried_out() {
         assert_eq!(&out[..want.len()], &want[..], "exit {exit_ms} ms");
         assert!(out[want.len()..].iter().all(|&s| s == 0.0));
         let ev = events(&mut ctl);
-        for at in [5_000, 6_000, 9_000] {
+        for at in [5_000, 9_000] {
             assert!(
                 ev.contains(&Event::DevampScheduled { voice: ID, at }),
                 "exit {exit_ms} ms: {ev:?}"
             );
         }
-        assert!(
-            !ev.iter().any(|e| matches!(e, Event::DevampIgnored { .. })),
-            "{ev:?}"
-        );
+        let ignored = ev.iter().filter_map(|e| match e {
+            Event::DevampIgnored { at, .. } => Some(*at),
+            _ => None,
+        });
+        assert_eq!(ignored.collect::<Vec<_>>(), [5_500], "{ev:?}");
         assert!(ev.contains(&Event::VoiceFinished {
             voice: ID,
             at: 11_000,

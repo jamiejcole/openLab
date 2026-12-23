@@ -347,7 +347,7 @@ pub(super) fn clear_of_seams(
 /// Fade cue has its run at by then.
 pub(super) fn plan_move(o: &VoiceRec, swap: SampleTime, env: &Env<'_>) -> Option<MovePlan> {
     let plan = replan_plan(o, swap, env).or_else(|| move_plan(o, swap))?;
-    Some(plan.at_its_rate(o, swap))
+    Some(plan.at_its_rate(o, swap, o.scale))
 }
 
 impl Voices {

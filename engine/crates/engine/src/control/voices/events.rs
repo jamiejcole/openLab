@@ -56,6 +56,12 @@ impl Voices {
                 }
             }
             Event::DevampIgnored { voice, .. } => {
+                // It leaves nothing: what it left before, it left to go on.
+                if let Some((id, _)) = self.resolve(voice)
+                    && let Some(r) = self.recs.get_mut(&id)
+                {
+                    r.devamp_stop = false;
+                }
                 if self.moved_devamp_answer(voice, None, fx) {
                     return;
                 }
@@ -160,7 +166,7 @@ impl Voices {
             edited
                 .and_then(|(p, master)| replan::replan_to(o, p.clone(), master, swap))
                 .or_else(|| move_plan(o, swap))
-                .map(|p| p.at_its_rate(o, swap))
+                .map(|p| p.at_its_rate(o, swap, o.scale))
         });
         // The run's length as `voice` now plays it, in the core's count (the moved run goes on
         // with it), so the end and an auto-follow keep their sample; none while what follows

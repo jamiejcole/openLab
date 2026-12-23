@@ -968,9 +968,9 @@ pub enum Action {
     /// Ramp one gain of the run's voice to `gain` (linear amplitude, as the mixer's `Ramp`) over
     /// `frames` samples from sample `at`, with `curve`. The mixer starts the ramp from the value
     /// the gain has on `at`, so an interrupted ramp continues smoothly. `frames` 0 sets the gain
-    /// (de-zippered, or at once on the voice's start sample). A value of an effect of the cue's
-    /// sound or of its picture (`LevelParam::Effect`, whose `kind` says which) goes the same way
-    /// in its own unit, always within its range; a switch changes at once.
+    /// (de-zippered, or at once on the voice's start sample or on a resume from silence). A value
+    /// of an effect of the cue's sound or of its picture (`LevelParam::Effect`, whose `kind` says
+    /// which) goes the same way in its own unit, always within its range; a switch changes at once.
     Ramp {
         cue: CueId,
         run: RunId,

@@ -121,6 +121,153 @@ fn devamp_with_stop_ends_at_the_loop_boundary() {
     assert_eq!(last_nonzero(&s.channel(0)), Some(loop_end - 1));
 }
 
+/// A Devamp of cue 1 that starts the next cue.
+fn devamp_on(stop: bool) -> openlab_core::Cue {
+    cue(
+        2,
+        CueKind::Devamp {
+            target: Some(id(1)),
+            start_next_cue: true,
+            stop_target_when_slice_ends: stop,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    )
+}
+
+/// Warnings that a devamp of cue 1 had no loop to leave.
+fn ignored(s: &mut openlab_engine::control::offline::OfflineShow) -> usize {
+    let want = openlab_core::protocol::WireWarning::DevampIgnored { cue: id(1) };
+    let said = warnings(&s.take_outbound());
+    said.iter().filter(|w| **w == want).count()
+}
+
+/// GO on a Devamp that starts the next cue, at every moment around the end of a counted loop, the
+/// loop ending its cue or going on to an outro: the next cue starts once, when the loop ends
+/// (within the block its answer takes). From the loop's end on there is no loop to leave: the
+/// outro plays on to its end and nothing starts.
+#[test]
+fn a_devamp_at_the_very_end_of_a_counted_loop_never_loses_the_next_cue() {
+    let path = wav(&dc(1600, 0.5));
+    for (outro, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+        let looped = if outro {
+            with_slices(audio(1, &path, 0), &[(secs(800), 3)], 1)
+        } else {
+            with_slices(audio(1, &path, 0), &[(secs(800), 1)], 3)
+        };
+        let loop_end = if outro { 2400 } else { 3200 };
+        for back in (0..=3 * BLOCK).step_by(7) {
+            let next = audio(3, &path, 1);
+            let mut s = show(workspace(vec![looped.clone(), devamp_on(stop), next]));
+            let t0 = go(&mut s);
+            s.run(t0 + loop_end - back - s.now());
+            let pressed = go(&mut s);
+            s.run(3000);
+            let what = format!("outro {outro}, stop {stop}, GO at {}", pressed - t0);
+            if pressed >= t0 + loop_end {
+                assert_eq!(first_nonzero(&s.channel(1)), None, "{what}");
+                let over = last_nonzero(&s.channel(0)).unwrap() as u64;
+                assert_eq!(over, t0 + 3199, "{what}: plays to its end");
+                continue;
+            }
+            let on = first_nonzero(&s.channel(1)).unwrap_or_else(|| panic!("{what}: lost")) as u64;
+            let end = t0 + loop_end;
+            assert!(
+                on >= end && on <= end + 2 * BLOCK,
+                "{what}: started at {}",
+                on - t0
+            );
+            let heard = s.channel(1).iter().filter(|&&x| x != 0.0).count();
+            assert_eq!(heard, 1600, "{what}: started once");
+        }
+    }
+}
+
+/// QLab check D3: a Devamp of a slice that does not loop does nothing, wherever in it GO comes,
+/// its last blocks included: the cue plays to its end, nothing starts, and it is said once.
+#[test]
+fn a_devamp_of_a_slice_that_does_not_loop_does_nothing() {
+    // GO comes on a block; the slice's end falls anywhere in one.
+    for more in [0, 1, 23, 40, 63] {
+        let path = wav(&dc(3200 + more, 0.5));
+        let more = more as u64;
+        let plain = audio(1, &path, 0);
+        // A bridge between two loops, and an outro after one.
+        let marks = [(secs(800), 2), (secs(1600 + more), 1)];
+        let bridge = with_slices(plain.clone(), &marks, 2);
+        let outro = with_slices(plain.clone(), &[(secs(800), 2)], 1);
+        for (target, from, end, over) in [
+            (&plain, 0, 3200 + more, 3200 + more),
+            (&bridge, 1600, 2400 + more, 5600 + more),
+            (&outro, 1600, 4000 + more, 4000 + more),
+        ] {
+            for (stop, back) in [(false, 1), (true, 1), (false, 2), (true, 3), (false, 6)] {
+                let next = audio(3, &path, 1);
+                let mut s = show(workspace(vec![target.clone(), devamp_on(stop), next]));
+                let t0 = go(&mut s);
+                s.run((end - 1) / BLOCK * BLOCK - (back - 1) * BLOCK);
+                s.take_outbound();
+                let at = go(&mut s) - t0;
+                assert!(from <= at && at < end);
+                s.run(6400);
+                let what = format!("stop {stop}, GO at {at} of {end}");
+                assert_eq!(first_nonzero(&s.channel(1)), None, "{what}: started");
+                let last = last_nonzero(&s.channel(0)).unwrap() as u64;
+                assert_eq!(last, t0 + over - 1, "{what}: plays to its end");
+                assert_eq!(ignored(&mut s), 1, "{what}: said once");
+            }
+        }
+    }
+}
+
+/// A counted loop, then an outro shorter than the blocks a devamp's answer takes, so the cue may
+/// have ended by then: GO in the loop's last blocks still starts the next cue, once, as the loop
+/// ends; GO in the outro starts nothing. By the slice under way at the GO, at any rate.
+#[test]
+fn a_devamp_in_a_loop_before_a_very_short_outro_starts_the_next_cue() {
+    for (tail, rate) in [
+        (8, 1.0),
+        (40, 1.0),
+        (100, 1.0),
+        (140, 1.0),
+        (100, 2.0),
+        (60, 0.5),
+    ] {
+        for more in [0, 1, 17, 40, 63] {
+            let secs = |played: u64| played as f64 * rate / f64::from(RATE);
+            let loop_end = 3 * (800 + more);
+            let long = ((loop_end / 3 + tail) as f64 * rate).round() as usize;
+            let path = wav(&dc(long, 0.5));
+            let next_path = wav(&dc(1600, 0.5));
+            let mut looped = with_slices(audio(1, &path, 0), &[(secs(800 + more), 3)], 1);
+            if let CueKind::Audio { rate: r, .. } = &mut looped.kind {
+                *r = rate;
+            }
+            for back in 0..4 {
+                let next = audio(3, &next_path, 1);
+                let mut s = show(workspace(vec![looped.clone(), devamp_on(false), next]));
+                let t0 = go(&mut s);
+                s.run((loop_end + tail - 1) / BLOCK * BLOCK - back * BLOCK);
+                s.take_outbound();
+                let at = go(&mut s) - t0;
+                s.run(3200);
+                let what = format!("tail {tail}, rate {rate}, GO at {at} of {loop_end}");
+                let on = first_nonzero(&s.channel(1)).map(|on| on as u64 - t0);
+                if at >= loop_end {
+                    assert_eq!((on, ignored(&mut s)), (None, 1), "{what}");
+                    continue;
+                }
+                let on = on.unwrap_or_else(|| panic!("{what}: lost"));
+                assert!(
+                    on >= loop_end && on <= loop_end + 2 * BLOCK,
+                    "{what}: on {on}"
+                );
+                let heard = s.channel(1).iter().filter(|&&x| x != 0.0).count();
+                assert_eq!((heard, ignored(&mut s)), (1600, 0), "{what}: once");
+            }
+        }
+    }
+}
+
 #[test]
 fn pause_all_and_resume_all() {
     let a = wav(&dc(3000, 0.5));

@@ -174,5 +174,5 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 - `SetArmed { cue, armed }` is applied to the model (runtime change, not an undo step) before the next `handle`; the engine honours its override only for the call that made it.
 - Signal every workspace change with `model_changed()` / `model_changed_cues(&footprint)` before the next `handle` (`broken-and-edits.md`).
 - A voice paused by stop-and-restart must restart with the Fade levels the engine reports (`fade_ramps(cue, at)` on the resume sample): start with each `value`, then `Ramp { gain: to, frames: end - at, curve }` for each still moving.
-- After `ResumeVoice` the engine re-sends a pending devamp for the fresh run. A binary with a native pause that kept the first devamp answers with the `DevampScheduled` it has, tagged with the fresh run, not `DevampIgnored`.
+- After `ResumeVoice` the engine gives the voice the levels and duck that moved while it was paused (`references/fade-levels.md`), then re-sends a pending devamp for the fresh run. A binary with a native pause that kept the first devamp answers with the `DevampScheduled` it has, tagged with the fresh run, not `DevampIgnored`.
 - `Ramp` actions with one voice, `at`, `frames` and `curve` may go as one mixer `RampSet`; the binary must not apply gangs (values are already per output).
