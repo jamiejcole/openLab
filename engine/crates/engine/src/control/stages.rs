@@ -962,8 +962,7 @@ impl Control {
                 // Its windows are gone with it: nothing of it is over the app's black now.
                 self.eng.stood_back(None);
                 // Auditions drawn on it end: one of them may be why, and none is tried again.
-                // A crash put down to them, or to drawing effects, is no picture's of the show.
-                let crashed = crashed && !effects_off;
+                // A crash put down to them is no picture's of the show.
                 let by_audition = self.eng.lose_audition_pictures(Place::Outputs, crashed);
                 let crashed = crashed && !by_audition;
                 self.eng.pictures_host_stopped(crashed);

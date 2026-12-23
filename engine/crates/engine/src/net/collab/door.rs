@@ -23,8 +23,11 @@ pub(super) const MAX_WAITING_PER_ADDRESS: usize = 8;
 const MAX_KNOWN: usize = 64;
 /// Addresses whose allowance is remembered; those with all of it left are forgotten first.
 const MAX_TRACKED: usize = 1024;
+/// An address that has not tried for this long is a newcomer: it has an allowance beside the
+/// other strangers', which those that try again and again cannot use up.
+const NEWCOMER_AFTER: Duration = Duration::from_secs(10);
 /// Wrong codes from one IPv6 network in [`GUESS_WINDOW`]: half of what is allowed to everybody
-/// (`osc::GLOBAL_MAX_FAILURES`), so one network cannot use that up and shut out IPv4 as well.
+/// (`osc::GLOBAL_MAX_FAILURES`), so one network cannot use that up and lock IPv4 as well.
 pub(super) const MAX_GUESSES_PER_NET: u32 = 25;
 pub(super) const GUESS_WINDOW: Duration = Duration::from_secs(60);
 
@@ -46,13 +49,15 @@ pub struct Rate {
 }
 
 /// Handshakes begun. Each costs a signature and a key exchange, well under a millisecond, so all
-/// strangers together get about a hundredth of one core.
+/// strangers together get about a sixtieth of one core.
 #[derive(Clone, Copy, Debug)]
 pub struct HandshakeRates {
     pub per_address: Rate,
     pub per_net: Rate,
     /// All addresses no known computer has joined from.
     pub strangers: Rate,
+    /// Those of them that have not tried for [`NEWCOMER_AFTER`], once that is used up.
+    pub newcomers: Rate,
 }
 
 impl Default for HandshakeRates {
@@ -62,6 +67,7 @@ impl Default for HandshakeRates {
             per_address: rate(8.0, 1.0),
             per_net: rate(12.0, 5.0),
             strangers: rate(20.0, 20.0),
+            newcomers: rate(10.0, 10.0),
         }
     }
 }
@@ -104,6 +110,7 @@ pub(super) struct Door {
     addresses: HashMap<IpAddr, Bucket>,
     nets: HashMap<u64, Bucket>,
     strangers: Option<Bucket>,
+    newcomers: Option<Bucket>,
     /// Places given so far, which is handshakes begun.
     entered: u64,
 }
@@ -117,6 +124,7 @@ impl Door {
             addresses: HashMap::new(),
             nets: HashMap::new(),
             strangers: None,
+            newcomers: None,
             entered: 0,
         }
     }
@@ -139,7 +147,11 @@ impl Door {
     fn allow(&mut self, from: IpAddr, known: bool, now: Duration) -> Result<(), &'static str> {
         const TOO_FAST: &str = "connected too often";
         let rates = self.rates;
-        let mut own = Bucket::refilled(self.addresses.get(&from), rates.per_address, now);
+        let last = self.addresses.get(&from);
+        let newcomer = last.is_none_or(|b| now.saturating_sub(b.at) >= NEWCOMER_AFTER);
+        let mut own = Bucket::refilled(last, rates.per_address, now);
+        // Also when it is refused: it has tried.
+        remember(&mut self.addresses, from, own, rates.per_address, now);
         if own.left < 1.0 {
             return Err(TOO_FAST);
         }
@@ -151,12 +163,17 @@ impl Door {
                     Bucket::refilled(self.nets.get(&net), rates.per_net, now),
                 )
             });
-            let mut all = Bucket::refilled(self.strangers.as_ref(), rates.strangers, now);
+            let (mut place, mut rate) = (&mut self.strangers, rates.strangers);
+            let used_up = |b: &Option<Bucket>| Bucket::refilled(b.as_ref(), rate, now).left < 1.0;
+            if newcomer && used_up(place) {
+                (place, rate) = (&mut self.newcomers, rates.newcomers);
+            }
+            let mut all = Bucket::refilled(place.as_ref(), rate, now);
             if all.left < 1.0 || net.is_some_and(|(_, bucket)| bucket.left < 1.0) {
                 return Err(TOO_FAST);
             }
             all.left -= 1.0;
-            self.strangers = Some(all);
+            *place = Some(all);
             if let Some((net, mut bucket)) = net {
                 bucket.left -= 1.0;
                 remember(&mut self.nets, net, bucket, rates.per_net, now);
@@ -269,6 +286,7 @@ pub(super) const UNPACED: HandshakeRates = {
         per_address: free,
         per_net: free,
         strangers: free,
+        newcomers: free,
     }
 };
 
@@ -342,7 +360,8 @@ mod tests {
         assert_eq!((0..100).filter(|_| door.enter(one, NOW).is_ok()).count(), 8);
         let v6 = (0..100).filter(|n| door.enter(ip(&format!("fe80::1:{n:x}")), NOW).is_ok());
         assert_eq!(v6.count(), 12, "one network");
-        assert!(door.enter(ip("10.0.0.2"), NOW).is_err(), "20 in all");
+        let more = (0..100).filter(|n| door.enter(ip(&format!("10.0.1.{n}")), NOW).is_ok());
+        assert_eq!(more.count(), 10, "20 in all, and 10 who had not tried");
         assert!(door.enter(ip("fe80::2"), NOW).is_ok(), "known");
 
         // For ten minutes, a hundred thousand tries from ten thousand addresses.
@@ -352,8 +371,25 @@ mod tests {
             let _ = door.enter(from, Duration::from_millis(u64::from(n) * 6));
             assert!(door.addresses.len() <= MAX_TRACKED);
         }
-        assert!(door.entered() - before <= 20 * 601);
+        assert!(door.entered() - before <= 30 * 601);
         assert!(door.enter(ip("fe80::2"), Duration::from_secs(600)).is_ok());
+    }
+
+    /// Fifty addresses that try without a pause for an hour never keep out a computer that has
+    /// not joined from its address yet and tries every half a minute, as one whose show computer
+    /// was started again does.
+    #[test]
+    fn a_flood_of_strangers_shuts_out_no_computer_that_tries_now_and_then() {
+        let mut door = Door::new(HandshakeRates::default());
+        for tenth in 0..36_000u64 {
+            let now = Duration::from_millis(tenth * 100);
+            for n in 0..50 {
+                let _ = door.enter(ip(&format!("10.0.0.{n}")), now);
+            }
+            if tenth % 300 == 299 {
+                assert!(door.enter(ip("10.0.1.1"), now).is_ok(), "at {now:?}");
+            }
+        }
     }
 
     #[test]

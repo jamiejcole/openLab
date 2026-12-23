@@ -509,7 +509,6 @@ impl Control {
                 (link.up, link.pid) = (false, None);
                 link.effects.crashed |= effects_off;
                 self.eng.aside.paused = !restarting;
-                let crashed = crashed && !effects_off;
                 self.eng.lose_audition_pictures(Place::Windows, crashed);
                 // One barred for it is not kept open ahead for the show.
                 self.reprime();

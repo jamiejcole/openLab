@@ -6,6 +6,62 @@ use openlab_core::{EffectKind, ParamValue, PictureLook};
 
 use super::{BlendMode, Chain, Effect, Screen, Shape, TintMode};
 
+impl From<openlab_core::BlendMode> for BlendMode {
+    fn from(mode: openlab_core::BlendMode) -> Self {
+        use openlab_core::BlendMode as Stored;
+        match mode {
+            // What is none of the modes is Normal.
+            Stored::Normal | Stored::Invalid => Self::Normal,
+            Stored::Darken => Self::Darken,
+            Stored::Multiply => Self::Multiply,
+            Stored::ColorBurn => Self::ColorBurn,
+            Stored::LinearBurn => Self::LinearBurn,
+            Stored::Lighten => Self::Lighten,
+            Stored::Screen => Self::Screen,
+            Stored::ColorDodge => Self::ColorDodge,
+            Stored::Add => Self::Add,
+            Stored::Overlay => Self::Overlay,
+            Stored::SoftLight => Self::SoftLight,
+            Stored::HardLight => Self::HardLight,
+            Stored::VividLight => Self::VividLight,
+            Stored::LinearLight => Self::LinearLight,
+            Stored::PinLight => Self::PinLight,
+            Stored::HardMix => Self::HardMix,
+            Stored::Difference => Self::Difference,
+            Stored::Exclusion => Self::Exclusion,
+            Stored::Subtract => Self::Subtract,
+            Stored::Divide => Self::Divide,
+            Stored::Hue => Self::Hue,
+            Stored::Saturation => Self::Saturation,
+            Stored::Color => Self::Color,
+            Stored::Luminosity => Self::Luminosity,
+        }
+    }
+}
+
+/// A choice of two is stored as 0 or 1; anything else is the nearer of them.
+fn choice<T>(stored: f64, zero: T, one: T) -> T {
+    if stored >= 0.5 { one } else { zero }
+}
+
+impl TintMode {
+    pub(super) fn of(stored: f64) -> Self {
+        choice(stored, Self::Sepia, Self::Colour)
+    }
+}
+
+impl Screen {
+    pub(super) fn of(stored: f64) -> Self {
+        choice(stored, Self::Green, Self::Blue)
+    }
+}
+
+impl Shape {
+    pub(super) fn of(stored: f64) -> Self {
+        choice(stored, Self::Rectangle, Self::Ellipse)
+    }
+}
+
 impl Effect {
     /// `effect` with its stored values ([`Chain::new`] fits them); `None` when it is switched
     /// off or no picture's.
@@ -18,8 +74,6 @@ impl Effect {
             Some(ParamValue::Number(v)) => v,
             _ => f64::NAN,
         };
-        // A choice of two is stored as 0 or 1.
-        let second = |key: &str| n(key) >= 0.5;
         Some(match effect.kind()? {
             EffectKind::Colour => Self::Colour {
                 brightness: n("brightness"),
@@ -30,11 +84,7 @@ impl Effect {
             EffectKind::Exposure => Self::Exposure { stops: n("stops") },
             EffectKind::Gamma => Self::Gamma { power: n("power") },
             EffectKind::Tint => Self::Tint {
-                mode: if second("mode") {
-                    TintMode::Colour
-                } else {
-                    TintMode::Sepia
-                },
+                mode: TintMode::of(n("mode")),
                 rgb: [n("red"), n("green"), n("blue")],
                 amount: n("amount"),
             },
@@ -46,21 +96,13 @@ impl Effect {
                 kelvin: n("kelvin"),
             },
             EffectKind::Key => Self::Key {
-                screen: if second("screen") {
-                    Screen::Blue
-                } else {
-                    Screen::Green
-                },
+                screen: Screen::of(n("screen")),
                 threshold: n("threshold"),
                 softness: n("softness"),
                 spill: n("spill"),
             },
             EffectKind::Shutter => Self::Shutter {
-                shape: if second("shape") {
-                    Shape::Ellipse
-                } else {
-                    Shape::Rectangle
-                },
+                shape: Shape::of(n("shape")),
                 left: n("left"),
                 right: n("right"),
                 top: n("top"),
@@ -76,11 +118,9 @@ impl Effect {
 
 impl From<&PictureLook> for Chain {
     fn from(look: &PictureLook) -> Self {
-        // Both lists of modes are in menu order; what is none of them is Normal.
-        let mode = (BlendMode::ALL.get(look.blend_mode as usize)).copied();
         let effects: Vec<Effect> = (look.picture_effects.iter())
             .filter_map(Effect::of)
             .collect();
-        Self::new(&effects, mode.unwrap_or_default())
+        Self::new(&effects, look.blend_mode.into())
     }
 }

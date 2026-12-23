@@ -18,7 +18,7 @@ use openlab_core::protocol::LogLevel;
 use openlab_core::{Action, CueId, CueKind, Input, SampleTime, seconds_to_samples};
 
 use super::super::voices::Effects;
-use super::{DocCx, Held, ToStage};
+use super::{DocCx, Held, Start, ToStage};
 
 const MIXED_TRIES: u32 = 3;
 const MIXED_WINDOW_S: f64 = 60.0;
@@ -69,6 +69,8 @@ impl DocCx<'_> {
             return false;
         };
         let (cue, run) = (l.cue, l.run);
+        // It lies where it did among the others.
+        let place = l.wait.as_ref().map(|w| w.place).or(l.place);
         // A start: its sample and how far into the action it began then, what it was late by
         // before counted.
         let (start, offset, group) = match (&l.wait, l.motion) {
@@ -90,6 +92,10 @@ impl DocCx<'_> {
             }
         };
         let begun = l.wait.is_some() || l.motion.is_some();
+        let start = start.map(|(at, offset)| {
+            let place = place.unwrap_or_else(|| self.eng.pictures.place(at));
+            Start { at, offset, place }
+        });
         if !self.replaced_between(cue) {
             return false;
         }
@@ -102,6 +108,7 @@ impl DocCx<'_> {
             run,
             offset,
             start,
+            place,
             since: None,
             paused: begun && start.is_none(),
             group,

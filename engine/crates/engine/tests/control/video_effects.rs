@@ -210,6 +210,11 @@ fn asked(rig: &mut Rig) -> bool {
     }
 }
 
+fn hellos(gate: &WriterGate) -> usize {
+    let lines = gate.written();
+    lines.iter().filter(|l| l.contains("\"hello\"")).count()
+}
+
 /// The messages written since the last `hello`, it first.
 fn since_hello(gate: &WriterGate) -> Vec<ToStage> {
     let lines = gate.written();
@@ -275,12 +280,39 @@ impl Rig {
 
     /// The stage host crashes, and the next is up.
     fn crash(&mut self) {
-        let hellos = |lines: &[String]| lines.iter().filter(|l| l.contains("\"hello\"")).count();
-        let before = hellos(&self.gate.written());
+        let before = self.hellos();
         self.s.control_mut().hang_stage_host();
         let gate = self.gate.clone();
-        assert!(self.s.wait_for(|_| hellos(&gate.written()) > before));
+        assert!(self.s.wait_for(|_| hellos(&gate) > before));
         self.up();
+    }
+
+    /// Whether the stage host that is up has been played a picture with a blend mode or effects.
+    fn shows_seen(&mut self) -> bool {
+        let sent = self.sent();
+        let played = |id| {
+            (sent.iter()).any(|m| matches!(m, ToStage::Play { picture, .. } if *picture == id))
+        };
+        (sent.iter()).any(|m| match m {
+            ToStage::Load { picture, look, .. } => look.is_seen() && played(*picture),
+            _ => false,
+        })
+    }
+
+    /// Stage hosts started so far.
+    fn hellos(&self) -> usize {
+        hellos(&self.gate)
+    }
+
+    /// Twice 10 s pass, a ping sent and answered after each.
+    fn pass(&mut self) {
+        for _ in 0..2 {
+            let sent = self.clock.pings();
+            self.clock.advance(&mut self.s, 10);
+            let clock = &self.clock;
+            assert!(self.s.wait_for(|_| clock.pings() > sent), "no ping");
+            self.say("");
+        }
     }
 
     /// Every message written to the stage host that is up, `hello` first.
@@ -779,6 +811,8 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
         ("video_effects_failed", Some(1))
     );
     assert!(told[0].1.contains(no_memory));
+    // The stage host may still draw its effects: the words must not say that they are gone.
+    assert!(told[0].1.contains("not all drawn"), "{}", told[0].1);
 
     let flap =
         status(None, EffectsState::Overloaded, None) + &status(None, EffectsState::Drawn, None);
@@ -1028,4 +1062,216 @@ fn hangs_with_effects_shown_turn_them_off_too() {
         rig.s.run(BLOCK);
     }
     assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// Effects count as in use only while a picture has them: once that is gone and only plain ones
+/// are up, no crash or hang turns effects off. While it fades out they are in use still.
+#[test]
+fn crashes_and_hangs_under_plain_pictures_never_turn_effects_off() {
+    let cues = || {
+        let seen = look(BlendMode::Add, json!([invert(1, true)]));
+        vec![text_cue(1, seen), text_cue(2, PictureLook::default())]
+    };
+    // How the effects' cue ends, whether the clock then passes its end, and by a hang or a crash.
+    for (fades, ended, hangs) in [
+        (false, true, false),
+        (false, true, true),
+        (true, true, false),
+        (true, false, false),
+    ] {
+        let what = format!("fades {fades}, ended {ended}, hangs {hangs}");
+        let mut rig = Rig::new(cues(), true);
+        if hangs {
+            std::fs::write(rig.dir.path().join("hangs"), "").unwrap();
+        }
+        start(&mut rig.s, 2);
+        for round in 0..2 {
+            start(&mut rig.s, 1);
+            rig.s.run(BLOCK);
+            rig.say("");
+            assert!(rig.shows_seen(), "{what}, round {round}");
+            rig.s.transport(if fades {
+                TransportAction::Panic
+            } else {
+                TransportAction::HardStop { cue: id(1) }
+            });
+            rig.s.run(BLOCK);
+            rig.say("");
+            if ended {
+                // Past its fade, and past a ping it answers.
+                rig.pass();
+            }
+            if hangs {
+                rig.clock.hang_until_killed(&mut rig.s, 5);
+                rig.up();
+            } else {
+                rig.crash();
+            }
+            assert_eq!(
+                asked(&mut rig),
+                ended || round == 0,
+                "{what}, round {round}"
+            );
+            rig.say("");
+            rig.s.run(20 * 8000);
+            start(&mut rig.s, 2);
+        }
+    }
+}
+
+/// A stage host that sends more than it may is stopped, and that is no hang of what it draws.
+#[test]
+fn a_stage_host_that_floods_does_not_turn_effects_off() {
+    let mut rig = Rig::new(vec![text_cue(1, look(BlendMode::Add, json!([])))], true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for _ in 0..3 {
+        rig.say("");
+        let pid = rig.hellos();
+        let flood = line(&FromStage::Pong { seq: u64::MAX }).repeat(3000);
+        std::fs::write(rig.dir.path().join("say"), flood).unwrap();
+        let (stage, frame) = (stage_id(), 1);
+        rig.s
+            .control()
+            .send_stage_picture(ToStage::TestCard { stage, frame });
+        let gate = rig.gate.clone();
+        assert!(rig.s.wait_for(|_| hellos(&gate) > pid), "stopped");
+        rig.up();
+        assert!(asked(&mut rig));
+        assert!(rig.picture().look.is_seen());
+    }
+}
+
+/// A graphics driver that crashes building what draws effects takes the video of a show without
+/// any with it, until the third stage host in a row has gone so: the next builds nothing.
+#[test]
+fn a_build_that_keeps_crashing_is_given_up_in_a_show_without_effects() {
+    let mut rig = Rig::saying(vec![text_cue(1, PictureLook::default())], true, "");
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for on in [true, true, false, false] {
+        rig.crash();
+        assert_eq!(asked(&mut rig), on);
+    }
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.told(), vec![], "it misses nothing");
+}
+
+/// A picture fading out as its stage host crashes is given to the next with its stop: it is shown
+/// there until that fade ends, and a crash meanwhile counts.
+#[test]
+fn a_picture_that_fades_out_across_a_crash_is_shown_until_its_fade_ends() {
+    let seen = look(BlendMode::Add, json!([invert(1, true)]));
+    let mut rig = Rig::new(vec![text_cue(1, seen)], true);
+    rig.command(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::PanicDuration { value: 10.0 },
+    });
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    rig.say("");
+    rig.s.transport(TransportAction::Panic);
+    rig.s.run(BLOCK);
+    rig.crash();
+    assert!(asked(&mut rig));
+    rig.say("");
+    rig.clock.advance(&mut rig.s, 1);
+    rig.crash();
+    assert!(!asked(&mut rig), "the second crash with effects shown");
+}
+
+impl Rig {
+    /// The pictures played on the stage host that is up, bottom first as it lays those of one
+    /// layer: by the place its plays give each. Each named by its text's first line or its file's
+    /// name.
+    fn stacked(&mut self) -> Vec<String> {
+        let sent = self.sent();
+        let mut played: Vec<((u64, u64), u64)> = (sent.iter())
+            .filter_map(|m| match m {
+                ToStage::Play { picture, place, .. } => Some((*place, *picture)),
+                _ => None,
+            })
+            .collect();
+        played.sort_unstable();
+        played.dedup();
+        let name = |id: u64| {
+            (sent.iter()).find_map(|m| match m {
+                ToStage::Load {
+                    picture,
+                    text: Some(text),
+                    ..
+                } if *picture == id => Some(text.text.clone()),
+                ToStage::Load { picture, file, .. } if *picture == id => {
+                    let name = Path::new(file).file_name()?;
+                    Some(name.to_str()?.to_owned())
+                }
+                _ => None,
+            })
+        };
+        (played.into_iter())
+            .map(|(_, p)| name(p).unwrap())
+            .collect()
+    }
+}
+
+/// Pictures started on one sample lie in the order their starts were given, a group's in list
+/// order, the last on top: also when the first was opened later than the others (edited while it
+/// stood by, its file read last), and on a stage host started after.
+#[test]
+fn pictures_started_on_one_sample_lie_in_list_order() {
+    let plain = PictureLook::default;
+    let group = |children| {
+        let mode = openlab_core::GroupMode::Timeline;
+        cue(10, CueKind::Group { mode, children })
+    };
+    for how in ["standing by", "edited standing by", "read last"] {
+        let late = file("png", b"a still");
+        let late_name = late.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut rig = if how == "read last" {
+            gate(&late);
+            let mut rig = Rig::new(vec![group(Vec::new())], true);
+            let cues = [video_cue(11, &late, json!([])), text_cue(12, plain())];
+            for (index, cue) in cues.into_iter().enumerate() {
+                let at = openlab_core::Position {
+                    list: list_id(),
+                    parent: Some(id(10)),
+                    index,
+                };
+                rig.command(Command::AddCue {
+                    at,
+                    cue,
+                    auto_number: false,
+                });
+            }
+            rig
+        } else {
+            let mut rig = Rig::new(
+                vec![group(vec![text_cue(11, plain()), text_cue(12, plain())])],
+                true,
+            );
+            assert!(rig.s.wait_for(|c| c.pictures_primed() == (2, 2)), "{how}");
+            rig
+        };
+        if how == "edited standing by" {
+            let mut kind = text_cue(11, plain()).kind;
+            if let CueKind::Text { style, .. } = &mut kind {
+                style.text = "cue 11 edited".into();
+            }
+            rig.edit(11, CueProperty::Kind { value: kind });
+            assert!(rig.s.wait_for(|c| c.pictures_primed() == (2, 2)), "{how}");
+        }
+        start(&mut rig.s, 10);
+        if how == "read last" {
+            release(&late);
+            rig.s.settle_media();
+        }
+        rig.s.run(BLOCK);
+        let first = match how {
+            "standing by" => "cue 11",
+            "edited standing by" => "cue 11 edited",
+            _ => &late_name,
+        };
+        assert_eq!(rig.stacked(), [first, "cue 12"], "{how}");
+        rig.crash();
+        assert_eq!(rig.stacked(), [first, "cue 12"], "{how}, started again");
+    }
 }

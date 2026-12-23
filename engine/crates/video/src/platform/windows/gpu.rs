@@ -23,13 +23,13 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
     D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
-    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC,
-    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
-    D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer,
-    ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
-    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11VertexShader,
+    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, D3D11CreateDevice,
+    ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
+    ID3D11PixelShader, ID3D11Query, ID3D11RasterizerState, ID3D11RenderTargetView,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 #[cfg(feature = "test-support")]
 use windows::Win32::Graphics::Direct3D11::{
@@ -40,7 +40,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
     DXGI_SAMPLE_DESC,
 };
-use windows::core::{PCSTR, s};
+use windows::core::{BOOL, PCSTR, s};
 
 use crate::effects::{self, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
@@ -75,6 +75,14 @@ pub type Pictures<'a> = paint::Pictures<'a, Texture>;
 pub struct Device {
     d3d: ID3D11Device,
     context: ID3D11DeviceContext,
+}
+
+/// The end of a draw, as the graphics card gets to it: until then it holds the memory of every
+/// texture drawn with, one let go too. (A texture may be written meanwhile: the driver keeps its
+/// old pixels for the draws already given to it.)
+pub struct Fence {
+    context: ID3D11DeviceContext,
+    query: ID3D11Query,
 }
 
 /// What a call that fills an out parameter gave.
@@ -259,14 +267,44 @@ fn pixel_format(format: TextureFormat) -> DXGI_FORMAT {
     }
 }
 
+impl Device {
+    /// A [`Fence`] after all that was drawn so far; `None` when none can be made.
+    fn fence(&self) -> Option<Fence> {
+        let desc = D3D11_QUERY_DESC {
+            Query: D3D11_QUERY_EVENT,
+            MiscFlags: 0,
+        };
+        let mut query = None;
+        // SAFETY: a plain description and an out parameter alive for the call.
+        unsafe { self.d3d.CreateQuery(&desc, Some(&mut query)) }.ok()?;
+        let query = query?;
+        // SAFETY: an event query just made on this context's device; it has an end alone.
+        unsafe { self.context.End(&query) };
+        Some(Fence {
+            context: self.context.clone(),
+            query,
+        })
+    }
+}
+
 impl Graphics for Device {
     type Texture = Texture;
-    /// The driver keeps a texture's old pixels for the draws already given to it, so a texture
-    /// may always be written.
-    type Fence = ();
+    type Fence = Fence;
 
-    fn done((): &()) -> bool {
-        true
+    fn done(Fence { context, query }: &Fence) -> bool {
+        let mut done = BOOL::default();
+        // SAFETY: `done` is the BOOL an event query answers with, of the size given, alive for
+        // the call; both objects are of one device, used on its own thread.
+        let asked = unsafe {
+            context.GetData(
+                query,
+                Some((&raw mut done).cast()),
+                size_of::<BOOL>() as u32,
+                0,
+            )
+        };
+        // "Not yet" is no error: only the answer tells. A lost device draws nothing more.
+        asked.is_err() || done.as_bool()
     }
 
     fn empty(&self, width: usize, height: usize, format: TextureFormat) -> Result<Texture, String> {
@@ -375,6 +413,15 @@ impl Graphics for Device {
             covers: [1.0; 2],
             edge: [1.0; 2],
         })
+    }
+
+    fn free(&self) {
+        // SAFETY: plain calls on this thread's own context. Direct3D puts off destroying what is
+        // let go until a flush, and keeps what is still bound; every pass sets all its state.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
     }
 
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String> {
@@ -567,6 +614,13 @@ fn copy(context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: &Clip, to
     }
 }
 
+/// Whether `d3d`'s graphics card runs shader model 5.0, as the effects shader is.
+fn runs_look_shaders(d3d: &ID3D11Device) -> bool {
+    // SAFETY: a plain query of a live device.
+    let level = unsafe { d3d.GetFeatureLevel() };
+    level.0 >= D3D_FEATURE_LEVEL_11_0.0
+}
+
 /// The shaders drawing a picture with its effects and blend mode.
 struct LookShaders {
     vertex: ID3D11VertexShader,
@@ -576,9 +630,8 @@ struct LookShaders {
 impl LookShaders {
     /// From the Direct3D text `source`, on `d3d`.
     fn build(d3d: &ID3D11Device, source: &str) -> Result<Self, String> {
-        // SAFETY: a plain query of a live device.
-        let level = unsafe { d3d.GetFeatureLevel() };
-        if level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        // Asked again: this may be the card that came in another's place.
+        if !runs_look_shaders(d3d) {
             return Err("this computer's graphics card is too old for them (Direct3D 11)".into());
         }
         let failed = |e: windows::core::Error| format!("could not make the effects shader: {e}");
@@ -729,6 +782,11 @@ impl Gpu {
         self.painter.device()
     }
 
+    /// Whether this graphics card can draw effects and blend modes.
+    pub fn draws_effects(&self) -> bool {
+        runs_look_shaders(&self.device().d3d)
+    }
+
     /// Starts building what draws effects and blend modes, off this thread: cues are drawn
     /// plain until it is there.
     pub fn build_effects(&mut self) {
@@ -776,6 +834,9 @@ impl Gpu {
             let context = &self.device().context;
             context.PSSetShaderResources(0, Some(&[None, None]));
             context.OMSetRenderTargets(None, None);
+        }
+        if let Some(fence) = self.device().fence() {
+            self.painter.sent(fence);
         }
         Ok(())
     }

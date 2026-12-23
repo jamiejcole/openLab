@@ -5,8 +5,9 @@
 //! once, a fire-all group's children) wait together while a Video cue among them has its picture
 //! still opening, so pictures and sounds started together stay in step whichever were opened
 //! ahead. Once every picture among them is open they all start, each as far after the sample
-//! it was dated as the first was held, so their spacing is kept and each one's end moves by
-//! the hold (`ActionLength` counts it, for a sound as for a picture).
+//! it was dated as the first was held (those dated alike in the order the call started them: the
+//! later lies on top), so their spacing is kept and each one's end moves by the hold
+//! (`ActionLength` counts it, for a sound as for a picture).
 //!
 //! A sound held so is a start the mixer's voices keep waiting (`Voices::apply_gated`): a stop,
 //! panic, pause, resume or level change on it is carried out on that waiting start as on any
@@ -216,6 +217,7 @@ impl DocCx<'_> {
         if parted {
             return false;
         }
+        members.sort_by_key(|(_, w, ..)| (w.at, w.place));
         let first = (members.iter().map(|(_, w, ..)| w.at))
             .chain(self.doc.voices.gated(group))
             .min();
