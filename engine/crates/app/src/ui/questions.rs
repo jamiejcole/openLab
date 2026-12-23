@@ -455,7 +455,7 @@ fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
         }
     }
     if has_default
-        && ui.input(|i| i.key_pressed(Key::Enter))
+        && return_pressed(ui)
         && let Some((_, answer)) = spec.buttons.first()
     {
         reply = Some(answer.clone());
@@ -497,6 +497,12 @@ fn title(kind: &Kind) -> String {
     }
 }
 
+/// Return answers a sheet, unless a pop-up of it is open: its menu has the key. Read before the
+/// pop-up is drawn, which closes it.
+pub(super) fn return_pressed(ui: &Ui) -> bool {
+    !super::controls::menu_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
 fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if let Some(spec) = alert(&question.kind) {
         return show_alert(ui, &title(&question.kind), &spec);
@@ -505,7 +511,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         return cue_prompt(ui, question);
     }
     if let Kind::PasteProperties { .. } = question.kind {
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let enter = return_pressed(ui);
         let mut reply = None;
         paste_properties(ui, question, &mut reply, enter);
         return reply;
@@ -522,7 +528,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
     ui.add(heading);
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let enter = return_pressed(ui);
     let mut reply = None;
     let kind = question.kind.clone();
     match &kind {
@@ -638,7 +644,7 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             }
         });
     }
-    if ui.input(|i| i.key_pressed(Key::Enter)) {
+    if return_pressed(ui) {
         reply = Some(Reply::Yes);
     }
     reply
