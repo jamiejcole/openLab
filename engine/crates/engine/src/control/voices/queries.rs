@@ -373,11 +373,15 @@ impl Voices {
             .any(|r| matches!(r.phase, Phase::Playing))
     }
 
-    /// Stream handles of playing voices, with the frames each voice will have read by rendered
-    /// sample `t` (offline settling), in its stream's frames (its device's rate), rounded up.
+    /// Stream handles of playing voices, with the frames each voice will have read by the
+    /// rendered sample `until` gives for it (offline settling), in its stream's frames (its
+    /// device's rate), rounded up.
     /// A voice its lost device cut is left out: stopped on that device's first sample back, it
     /// reads nothing more, and its disk worker cannot write ahead while nothing reads.
-    pub fn stream_needs(&self, t: SampleTime) -> impl Iterator<Item = (&StreamHandle, u64)> {
+    pub fn stream_needs(
+        &self,
+        until: impl Fn(VoiceId) -> SampleTime,
+    ) -> impl Iterator<Item = (&StreamHandle, u64)> {
         self.recs.iter().filter_map(move |(&id, r)| {
             if self.is_unmetered(id) {
                 return None;
@@ -385,7 +389,7 @@ impl Voices {
             let h = r.stream.as_ref()?;
             // What it missed in underruns it reads later, what it slipped on sooner.
             let played = r
-                .position(t)?
+                .position(until(id))?
                 .saturating_sub(r.offset)
                 .saturating_sub(r.late)
                 .saturating_add_signed(r.slipped);
