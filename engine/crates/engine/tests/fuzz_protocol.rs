@@ -4,8 +4,11 @@
 //! The protocol fuzz target's body, run on stable in the normal suite (QA-04): the seed corpus
 //! (every protocol fixture, and the scripts in `fuzz/protocol-seeds`) must pass, and so must
 //! mutations of it and plain noise. The libFuzzer target (`make fuzz`) goes much further; this
-//! keeps a regression it found, and the body itself, from rotting between fuzz runs.
+//! keeps a regression it found, and the body itself, from rotting between fuzz runs. The
+//! collaboration link's body (seeds in `fuzz/collab-seeds`) is run the same way.
 
+#[path = "../../../fuzz/src/collab_input.rs"]
+mod collab_input;
 #[path = "../../../fuzz/src/protocol_input.rs"]
 mod protocol_input;
 
@@ -59,6 +62,21 @@ fn every_seed_passes() {
         }
     }
     assert!(count > 100, "only {count} seeds");
+}
+
+#[test]
+fn every_collaboration_seed_passes_in_any_pieces() {
+    let found = files("../../fuzz/collab-seeds");
+    assert!(found.len() >= 4, "seeds missing");
+    for (path, bytes) in found {
+        // The first byte is also the length of the pieces; a zero in front makes it one byte.
+        for front in [&[][..], &[0], &[0, 0, 0, 1, 3]] {
+            let input = [front, &bytes].concat();
+            if let Err(e) = collab_input::run(&input) {
+                panic!("{}: {e}", path.display());
+            }
+        }
+    }
 }
 
 #[test]
@@ -149,6 +167,25 @@ proptest! {
     fn noise_passes(data in proptest::collection::vec(any::<u8>(), 0..512)) {
         if let Err(e) = protocol_input::run(&data) {
             return Err(TestCaseError::fail(e));
+        }
+    }
+
+    #[test]
+    fn collaboration_seeds_mutated_and_noise_pass(
+        pick in any::<prop::sample::Index>(),
+        edits in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..8),
+        noise in proptest::collection::vec(any::<u8>(), 0..128),
+    ) {
+        let pool = files("../../fuzz/collab-seeds");
+        let mut data = pick.get(&pool).1.clone();
+        for (at, byte) in edits {
+            let i = at.index(data.len());
+            data[i] = byte;
+        }
+        for input in [&data, &noise, &[data.as_slice(), &noise].concat()] {
+            if let Err(e) = collab_input::run(input) {
+                return Err(TestCaseError::fail(e));
+            }
         }
     }
 }

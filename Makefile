@@ -59,7 +59,7 @@ CAPPED := $(if $(GITHUB_ACTIONS),,../scripts/mem-capped.py -- )
 fuzz:
 	mkdir -p engine/fuzz/corpus/show_file engine/fuzz/corpus/decode engine/fuzz/corpus/osc \
 		engine/fuzz/corpus/osc_session engine/fuzz/corpus/protocol engine/fuzz/corpus/stage_link \
-		engine/fuzz/corpus/qlab engine/fuzz/corpus/midi
+		engine/fuzz/corpus/qlab engine/fuzz/corpus/midi engine/fuzz/corpus/collab
 	cd engine && $(CAPPED)cargo +$(FUZZ_TOOLCHAIN) fuzz run show_file fuzz/corpus/show_file fixtures/show fuzz/seeds \
 		-- -max_total_time=$(FUZZ_TIME) -dict=fuzz/show_file.dict
 	cd engine && $(CAPPED)cargo +$(FUZZ_TOOLCHAIN) fuzz run decode fuzz/corpus/decode crates/audio/tests/fixtures fuzz/decode-seeds \
@@ -76,6 +76,8 @@ fuzz:
 		-- -max_total_time=$(FUZZ_TIME) -max_len=1048576 -timeout=10
 	cd engine && $(CAPPED)cargo +$(FUZZ_TOOLCHAIN) fuzz run midi fuzz/corpus/midi fuzz/midi-seeds \
 		-- -max_total_time=$(FUZZ_TIME) -max_len=65536 -timeout=10
+	cd engine && $(CAPPED)cargo +$(FUZZ_TOOLCHAIN) fuzz run collab fuzz/corpus/collab fuzz/collab-seeds \
+		-- -max_total_time=$(FUZZ_TIME) -max_len=8192 -timeout=10
 
 # Nightly CI and local: engine tests under ASan and TSan, then Miri on openlab-core (QA-09).
 # Needs: rustup toolchain install $(SAN_TOOLCHAIN) --profile minimal -c rust-src -c miri
