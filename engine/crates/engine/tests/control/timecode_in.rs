@@ -590,6 +590,57 @@ fn missed_input_callbacks_do_not_move_the_clock() {
     }
 }
 
+/// One to several callbacks missed on a list's own settings: the code is there again before it
+/// counts as stopped, so nothing the list plays is paused, stopped or started again while the
+/// clock is set right.
+#[test]
+fn a_short_gap_in_the_input_stops_nothing_on_default_settings() {
+    for (missed, callback) in [(1, 4096), (5, 2048), (11, 1024), (4, 480), (20, 480)] {
+        for on_stop in [TimecodeStop::Pause, TimecodeStop::Stop] {
+            let what = format!("{missed} callbacks of {callback}, {on_stop:?}");
+            let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+            sync.on_stop = on_stop;
+            let wave = ltc(TimecodeRate::Fps30Nd, "0:59:59:00", 6.0);
+            let mut r = ltc_rig(vec![timed(1, "1:00:00:00", 30.0)], sync, wave);
+            r.clock.insert(DEVICE.to_owned(), (0, callback));
+            run_secs(&mut r, 2.0);
+            assert_eq!(r.state(1), CueState::Running, "{what}");
+            r.missed.insert(DEVICE.to_owned(), missed);
+            for _ in 0..200 {
+                r.run(BL);
+                assert_eq!(r.state(1), CueState::Running, "{what}");
+            }
+            assert_eq!(fired(&r), vec![id(1)], "{what}");
+            // The code ends 6 s in: that is still noticed, in the freewheel's time.
+            run_secs(&mut r, 2.6);
+            assert_ne!(r.state(1), CueState::Running, "{what}: the end");
+        }
+    }
+}
+
+/// Code that stops in, or right after, a gap in the input is a stop all the same: noticed no
+/// later than the time a gap takes to be told from a late delivery, whether the input goes on
+/// with silence or delivers nothing more.
+#[test]
+fn code_that_stops_at_a_gap_in_the_input_is_noticed() {
+    for silent_input in [true, false] {
+        let sync = ltc_sync(TimecodeFormat::Fps30Nd);
+        // The gap is 2.0 to 2.2 s; the code goes on for 0.05 s after it.
+        let wave = ltc(TimecodeRate::Fps30Nd, "0:59:59:00", 2.25);
+        let mut r = ltc_rig(vec![timed(1, "1:00:00:00", 30.0)], sync, wave);
+        run_secs(&mut r, 2.0);
+        r.missed.insert(DEVICE.to_owned(), 20);
+        run_secs(&mut r, 0.25);
+        assert_eq!(r.state(1), CueState::Running, "{silent_input}");
+        if !silent_input {
+            r.missed.insert(DEVICE.to_owned(), 1000);
+        }
+        run_secs(&mut r, 0.6);
+        assert_eq!(r.state(1), CueState::Paused, "{silent_input}");
+        assert_eq!(fired(&r), vec![id(1)], "{silent_input}");
+    }
+}
+
 /// Input device lost while locked: the list freewheels and its on-stop choice applies; it says
 /// its source is missing; once the device is back and code plays, it follows again.
 #[test]

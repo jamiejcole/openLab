@@ -198,6 +198,8 @@ pub struct TimecodeFollower {
     paused: BTreeMap<CueId, (f64, f64)>,
     /// The labels the stream last said it has.
     stream: Option<(u32, bool)>,
+    /// When the source last delivered code it could not date yet ([`Self::note_undated`]).
+    undated: Option<SampleTime>,
 }
 
 impl TimecodeFollower {
@@ -210,7 +212,15 @@ impl TimecodeFollower {
             pass: None,
             paused: BTreeMap::new(),
             stream: None,
+            undated: None,
         }
+    }
+
+    /// The source delivered at `now`, but what it carries can only be dated, and read here, a
+    /// little later: until then that delivery is no dropout. The caller holds nothing for long,
+    /// and what it then hands over says whether the code ran on.
+    pub fn note_undated(&mut self, now: SampleTime) {
+        self.undated = Some(now);
     }
 
     /// What it is doing at `now`.
@@ -319,7 +329,8 @@ impl TimecodeFollower {
         let frame_samples = f64::from(sample_rate.max(1)) / fps;
         let gap = LOSS_FRAMES * frame_samples;
         let stall = STALL_SECONDS * f64::from(sample_rate.max(1));
-        let since = |t: SampleTime| t as f64 - agreed as f64;
+        let undated = self.undated.filter(|at| *at <= now).unwrap_or(0);
+        let since = |t: SampleTime| t as f64 - agreed.max(undated) as f64;
         let lost = since(heard.min(now)) > gap || since(now) > gap + stall;
         if !lost {
             pass.freewheel = None;

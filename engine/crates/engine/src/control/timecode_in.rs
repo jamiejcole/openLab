@@ -231,7 +231,7 @@ impl LtcIn {
         let floor = LAG_FLOOR * f64::from(self.rate) * self.ratio + block as f64;
         let (anchor, frames) = self.settle(now, taken, gap, floor, frames);
         self.anchor = Some((anchor, self.fed));
-        // Held frames are not heard yet: they are no dropout.
+        // Held frames are not heard yet: they are no dropout (`note_undated`, too).
         if self.lag.is_none() {
             self.heard =
                 (anchor + self.fed as f64 * self.ratio).clamp(0.0, now as f64) as SampleTime;
@@ -482,7 +482,11 @@ impl DocCx<'_> {
         }
         if let Some(ltc) = follow.ltc.as_mut() {
             let locked = follow.follower.state() == FollowState::Running;
+            let fed = ltc.fed;
             follow.problem = ltc.drain(now, format, locked, block, &mut follow.pending);
+            if ltc.lag.is_some() && ltc.fed > fed {
+                follow.follower.note_undated(now);
+            }
         }
     }
 
