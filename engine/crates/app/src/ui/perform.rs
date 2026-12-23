@@ -770,8 +770,11 @@ impl App {
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
             // typed, and in Show Mode nothing typed there goes into the running show.
-            let settings = !matches!(action, Action::Save | Action::SaveAs)
-                && !self.doc(key).is_some_and(Doc::show_mode);
+            let saves = matches!(
+                action,
+                Action::Save | Action::SaveAs | Action::StoreTemplate(_)
+            );
+            let settings = !saves && !self.doc(key).is_some_and(Doc::show_mode);
             if let Some(window) = self.window_mut(key) {
                 let editors = !matches!(action, Action::ShowMode);
                 let fields = settings && window.settings.ask_end(editors);
@@ -816,7 +819,13 @@ impl App {
         };
         after.waiting.retain(|k| *k != key && open.contains(k));
         if refused {
-            self.after_typing = None;
+            let stopped = self.after_typing.take();
+            if let Some(key) = stopped
+                .filter(|a| matches!(a.action, Action::StoreTemplate(_)))
+                .and_then(|a| a.key)
+            {
+                self.template_edit_refused(key);
+            }
             // The other workspaces' windows are not waited for either.
             for window in &mut self.windows {
                 window.settings.forget_end();
@@ -888,6 +897,11 @@ impl App {
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
             Action::NewFromQlab => return self.new_from_qlab(),
+            Action::ChooseTemplate => return self.choose_template(),
+            Action::ManageTemplates => return self.manage_templates(),
+            Action::ListTemplates => return self.list_templates(),
+            Action::FromTemplate(at) => return self.open_listed(at),
+            Action::TemplateReturn => return self.template_return(),
             Action::Panic => return self.client.panic(),
             Action::Preferences => return self.preferences.open(ctx, key),
             Action::TimecodeStatus => return self.timecode_status.open(ctx),
@@ -937,6 +951,14 @@ impl App {
             Action::Save | Action::SaveAs => {
                 if !self.types_first(ctx, &[key], Some(key), action) {
                     self.save(key, action == Action::SaveAs, false);
+                }
+            }
+            Action::SaveAsTemplate => self.save_as_template(key),
+            Action::StoreTemplate(replace) => {
+                if !self.types_first(ctx, &[key], Some(key), action) {
+                    self.store_template(key, replace);
+                } else if self.after_typing.is_none() {
+                    self.template_edit_refused(key);
                 }
             }
             Action::Find | Action::FindNext | Action::FindPrevious => {
@@ -1258,6 +1280,14 @@ impl App {
         reply: Reply,
     ) {
         let yes = reply == Reply::Yes;
+        // The save sheet stays until its template is saved.
+        if matches!(question.kind, Kind::SaveTemplate(_)) {
+            if let (Some(key), Reply::Yes | Reply::Replace) = (doc, &reply) {
+                self.questions.push_front((doc, question));
+                self.act(ctx, Some(key), Action::StoreTemplate(!yes));
+            }
+            return;
+        }
         // Asks again with why it cannot be.
         let mut again = None;
         // The sheet stays up after what it was asked for (Save Notes).
@@ -1265,6 +1295,8 @@ impl App {
         match &question.kind {
             // The stage's is asked, and answered, over the settings window.
             Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
+            // Asked and answered over their own window, or above.
+            Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } | Kind::SaveTemplate(_) => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }

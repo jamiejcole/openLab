@@ -19,6 +19,9 @@ mod common;
 #[path = "twins/controls.rs"]
 mod controls;
 
+#[path = "twins/templates.rs"]
+mod templates;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -225,6 +228,9 @@ impl<'a> Run<'a> {
                     .is_some_and(|v| v.starts_with("inspector-timecode-trigger-")) =>
             {
                 self.timecode_trigger(step, &action, value.as_str().unwrap_or(""));
+            }
+            "confirm" if matches!(value.as_str(), Some("delete_template" | "replace_template")) => {
+                self.confirm_template(step, value == "replace_template");
             }
             "tab" => self.tab(step, value.as_str().unwrap_or("")),
             "key" => self.key(step, value.as_str().unwrap_or("")),
@@ -856,8 +862,8 @@ impl<'a> Run<'a> {
         self.s.frame();
         self.shots += 1;
         let path = self.out.join(format!("{:02}-{name}.png", self.shots));
-        // The Mac's runner shoots the cue prompt's sheet alone.
-        if self.focus == "cue-prompt" {
+        // The Mac's runner shoots the cue prompt's sheet alone, and the save sheet.
+        if self.focus == "cue-prompt" || self.focus == "template-save" {
             let sheet = self
                 .s
                 .h
@@ -1382,6 +1388,9 @@ impl<'a> Run<'a> {
         if id.starts_with("effect-") || id == "fade-effects-take" {
             return self.effect_control(step, id);
         }
+        if id.starts_with("template-") || id == "settings-manage-templates" {
+            return self.template_control(step, id);
+        }
         match id {
             "toggle-sidebar" => self.act(Action::ToggleSidebar),
             "toggle-inspector" => self.act(Action::ToggleInspector),
@@ -1692,17 +1701,18 @@ impl<'a> Run<'a> {
                     })
                     .collect();
                 let dir = tempfile::tempdir().unwrap();
-                std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+                templates::write(dir.path(), step);
                 let stored = serde_json::json!({ "recent": recent });
                 std::fs::write(
                     dir.path().join("openLab/windows-app.json"),
                     stored.to_string(),
                 )
                 .unwrap();
-                // At the Mac launcher's own size, to set beside its pictures.
+                // At the Mac launcher's own size, or the step's, to set beside its pictures.
                 let (_, theme, scale) = self.look;
+                let side = |at: usize, own| step["size"][at].as_f64().unwrap_or(own) as f32;
                 let look = Look {
-                    size: [640.0, 400.0],
+                    size: [side(0, 640.0), side(1, 400.0)],
                     theme,
                     pictures: true,
                     scale,
@@ -1734,6 +1744,9 @@ impl<'a> Run<'a> {
                     self.s.open_recent(&name);
                     self.s.settle();
                 }
+                if step["list_tab"] == "templates" {
+                    templates::show_tab(&mut self.s);
+                }
                 self.focus = "launcher".into();
                 self.note("focus launcher (the app started again)".into());
             }
@@ -1760,6 +1773,9 @@ impl<'a> Run<'a> {
                 self.focus = "inspector-window".into();
                 let wide = self.s.h.ctx.content_rect().width();
                 self.note(format!("focus inspector-window (workspace {wide} wide)"));
+            }
+            "template-new" | "template-manage" | "template-save" | "template-rename" => {
+                self.focus_templates(step, what);
             }
             "patch-editor" => {
                 self.note("focus patch-editor (drawn over the settings)".into());
@@ -2165,6 +2181,7 @@ mod tool_shots {
                 "oscControls" => Page::OscControls,
                 "midiControls" => Page::MidiControls,
                 "cueTemplates" => Page::Templates,
+                "workspaceTemplates" => Page::SavedTemplates,
                 "audio" => Page::Audio,
                 "midi" => Page::MidiOutputs,
                 "video" => Page::Video,
@@ -2201,6 +2218,18 @@ mod tool_shots {
         window.settings.open_stages().last().map(|s| s.0.as_u128())
     }
 
+    /// The app starts again: its windows have no sizes yet.
+    pub fn forget() {
+        SIZES.with(|m| m.borrow_mut().clear());
+        ROOM.with(|r| r.set(None));
+    }
+
+    /// Gives a window the size a scenario names, kept for its shots.
+    pub fn size(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
+        SIZES.with(|m| m.borrow_mut().insert(which, inside));
+        resize(s, which, inside)
+    }
+
     /// The tool window a focus name stands for, if it is one.
     pub fn which(s: &Screen, focus: &str) -> Option<Which> {
         let window = s.h.state().windows().first().map(|_| s.window())?;
@@ -2218,6 +2247,9 @@ mod tool_shots {
             "stage-editor" => Which::part(Tool::StageEditor, stage(window)?),
             "resize-stage" => Which::part(Tool::ResizeStage, stage(window)?),
             "route-editor" => Which::of(Tool::RouteEditor),
+            "template-new" => Which::of(Tool::TemplateChooser),
+            "template-manage" => Which::of(Tool::TemplateManager),
+            "template-rename" => Which::of(Tool::TemplateRename),
             _ => return None,
         })
     }
@@ -2241,6 +2273,9 @@ mod tool_shots {
         match tool {
             Tool::Preferences => u64::MAX,
             Tool::TimecodeStatus | Tool::TimecodeMonitor => openlab_app::ui::timecode_status::OWNER,
+            Tool::TemplateChooser | Tool::TemplateManager | Tool::TemplateRename => {
+                openlab_app::ui::templates::OWNER
+            }
             _ => s.window().key.0,
         }
     }

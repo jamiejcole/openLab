@@ -20,6 +20,7 @@ pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
+pub mod templates;
 pub mod timecode;
 
 pub use problems::{Item, Label, named_detail, problem, reason, warning, warning_detail};
@@ -329,6 +330,11 @@ pub fn action(action: Action) -> &'static str {
         Action::FindNext => "Find Next",
         Action::FindPrevious => "Find Previous",
         Action::NewFromQlab => "New from QLab Workspace...",
+        Action::ChooseTemplate => menu::NEW_FROM_TEMPLATE,
+        Action::FromTemplate(_) => menu::TEMPLATES_NEW,
+        Action::SaveAsTemplate | Action::StoreTemplate(_) => menu::SAVE_AS_TEMPLATE,
+        Action::ManageTemplates => menu::MANAGE_TEMPLATES,
+        Action::ListTemplates | Action::TemplateReturn => menu::TEMPLATES,
         Action::CopyMedia => "Copy Media into Show Folder",
         Action::FindMissing => "Find Missing Files...",
         Action::Preferences => "Preferences...",

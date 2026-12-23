@@ -12,9 +12,10 @@ use eframe::egui::{
 use std::sync::Arc;
 
 use super::actions::Action;
-use super::controls::{Button, Size};
+use super::controls::{self, Button, Size};
+use super::templates::{self, Choice, Item};
 use super::theme::Look;
-use crate::strings;
+use crate::strings::{self, templates as words_of};
 
 /// The left column's width, and its insets: 24 before, 20 after.
 const LEFT: f32 = 260.0;
@@ -45,6 +46,11 @@ const ROW_ICON: f32 = 20.0;
 const ROW_PICTURE: f32 = 16.0;
 const ROW_GAP: f32 = 10.0;
 const EMPTY_WRAP: f32 = 240.0;
+/// A template's row, how far the tabs and the button across stand in, and the room between the
+/// list and the button at its foot.
+const TEMPLATE_ROW: f32 = 30.0;
+const TAB_IN: f32 = 8.0;
+const NOTICE_OVER: f32 = 8.0;
 /// The notice under the list: 12 in on every side, its mark 16 wide and 8 before its words,
 /// which are 12 points, and its button 8 under them (LauncherWindowController.swift:404-431).
 const NOTICE_IN: f32 = 12.0;
@@ -65,6 +71,25 @@ pub struct Recent<'a> {
     pub unreachable: bool,
 }
 
+/// What the launcher lists, and what it says of it.
+pub struct Lists<'a> {
+    pub recent: &'a [Recent<'a>],
+    pub notice: Option<Notice<'a>>,
+    pub templates: &'a [Item],
+    /// A template window stands over the launcher: its Return is that window's.
+    pub covered: bool,
+}
+
+/// Which list is shown and what is selected in each.
+#[derive(Clone, Debug, Default)]
+pub struct Chosen {
+    /// The Templates tab, not the recent workspaces'.
+    pub templates: bool,
+    /// The recent, by its place in the list; the first one until another is chosen.
+    pub recent: Option<usize>,
+    pub template: Choice,
+}
+
 /// What the line under the list says, and the recent its button forgets.
 pub struct Notice<'a> {
     pub text: &'a str,
@@ -75,16 +100,20 @@ pub struct Notice<'a> {
 pub(super) const MOST: usize = 10;
 
 /// `ready`: an engine answers. `busy`: a workspace is being opened. `keys`: the arrows and Return
-/// are the list's. `row`: the listed recent
-/// that is selected, the first one until another is chosen; a click selects it, a double click or
-/// Return opens it. `notice`: a line under the list, with a button that forgets a recent.
+/// are the list's. In either list a click selects
+/// a row, and a double click, Return or the button at the foot opens it.
 pub fn show(
     ui: &mut Ui,
-    recent: &[Recent<'_>],
-    notice: Option<Notice<'_>>,
+    lists: Lists<'_>,
     (ready, busy, keys): (bool, bool, bool),
-    row: &mut Option<usize>,
+    selected: &mut Chosen,
 ) -> Option<Action> {
+    let Lists {
+        recent,
+        notice,
+        templates,
+        covered,
+    } = lists;
     let look = Look::from(ui);
     let whole = ui.max_rect();
     let left = Rect::from_min_max(whole.min, pos2(whole.left() + LEFT, whole.bottom()));
@@ -126,10 +155,13 @@ pub fn show(
     );
 
     let mut top = icon.bottom() + ACTIONS_GAP;
+    // What New starts from: the default template, or nothing.
+    let default = templates.iter().find(|t| t.default);
+    let copied = default.and_then(|t| t.choice.name()).map(words_of::copy_of);
     for (title, detail, picture, action) in [
         (
             strings::LAUNCH_NEW,
-            strings::LAUNCHER_NEW_DETAIL,
+            copied.as_deref().unwrap_or(strings::LAUNCHER_NEW_DETAIL),
             Picture::New,
             Action::New,
         ),
@@ -150,7 +182,11 @@ pub fn show(
             pos2(left.left() + LEFT_IN, top),
             pos2(left.right() - LEFT_OUT, top + ACTION),
         );
-        if action_button(ui, &look, rect, title, detail, picture, enabled).clicked() {
+        let mut pressed = action_button(ui, &look, rect, title, detail, picture, enabled);
+        if let Some(whole) = copied.as_ref().filter(|_| action == Action::New) {
+            pressed = pressed.on_hover_text(whole);
+        }
+        if pressed.clicked() {
             chosen = Some(action);
         }
         top = rect.bottom() + ACTION_STEP;
@@ -158,31 +194,103 @@ pub fn show(
 
     status(ui, &look, left, ready, busy);
 
-    // The list's heading sits on the app name's line.
-    let heading = painter.layout_no_wrap(
-        strings::LAUNCHER_RECENT.to_owned(),
-        semibold(12.0),
-        look.label_dim,
-    );
-    let baseline = name_at.y + first_baseline(&name);
-    words(
-        ui,
-        pos2(right.left() + ROW_IN, baseline - first_baseline(&heading)),
-        &heading,
-        look.label_dim,
-    );
     ui.allocate_rect(whole, Sense::hover());
+    // The list's tabs sit on the app name's line, the button that manages the templates across
+    // from them.
+    let line = Rect::from_center_size(
+        pos2(right.center().x, name_at.y + name.size().y / 2.0),
+        vec2(right.width() - 2.0 * TAB_IN, Size::Small.height()),
+    );
+    let tabs = [strings::LAUNCHER_RECENT, words_of::LAUNCHER_TAB].map(controls::Segment::text);
+    let at = usize::from(selected.templates);
+    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(line));
+    if let Some(tab) = controls::segments(
+        &mut bar,
+        "launcher tabs",
+        &tabs,
+        Some(at),
+        Size::Small,
+        None,
+    ) && tab != at
+    {
+        selected.templates = tab == 1;
+        if tab == 1 {
+            chosen = Some(Action::ListTemplates);
+        }
+    }
+    if selected.templates {
+        let manage = Button::new(words_of::LAUNCHER_MANAGE).size(Size::Small);
+        let size = manage.fitting(ui);
+        let at = Rect::from_min_size(
+            pos2(line.right() - size.x, line.center().y - size.y / 2.0),
+            size,
+        );
+        if templates::put(ui, at, manage, ready) {
+            chosen = Some(Action::ManageTemplates);
+        }
+    }
+    let row = selected
+        .recent
+        .filter(|at| *at < recent.len().min(MOST))
+        .unwrap_or(0);
+    let picked = (templates.iter().position(|t| t.choice == selected.template)).unwrap_or(0);
+    let open = if selected.templates {
+        (templates.get(picked).filter(|t| t.valid)).map(|_| Action::FromTemplate(picked))
+    } else {
+        recent.get(row).map(|r| Action::OpenRecent(r.at))
+    };
+    let title = if selected.templates {
+        words_of::LAUNCHER_CREATE
+    } else {
+        words_of::LAUNCHER_OPEN
+    };
+    let button = Button::new(title);
+    let size = button.fitting(ui);
+    let at = Rect::from_min_size(right.max - vec2(NOTICE_IN, NOTICE_IN) - size, size);
+    if templates::put(ui, at, button, enabled && open.is_some()) {
+        chosen = open;
+    }
+    // Return is the list's, unless a template window stands over it.
+    if enabled
+        && keys
+        && !ui.ctx().text_edit_focused()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+    {
+        chosen = if covered {
+            Some(Action::TemplateReturn)
+        } else {
+            open.or(chosen)
+        };
+    }
     // The notice sits right under the list, which keeps what is left above it.
-    let mut foot = right.bottom();
+    let mut foot = at.top() - NOTICE_OVER;
     if let Some(notice) = notice {
-        let (top, forget) = notice_box(ui, &look, right, notice.text);
+        let column = Rect::from_min_max(right.min, pos2(right.right(), foot));
+        let (top, forget) = notice_box(ui, &look, column, notice.text);
         foot = top;
         if forget {
             chosen = Some(Action::ForgetRecent(notice.forget));
         }
     }
-    if recent.is_empty() {
-        *row = None;
+    if selected.templates {
+        let list = Rect::from_min_max(
+            pos2(right.left(), right.top() + LIST_TOP),
+            pos2(right.right(), foot.max(right.top() + LIST_TOP)),
+        );
+        let at = template_rows(
+            ui,
+            &look,
+            list,
+            templates,
+            (enabled, keys),
+            picked,
+            &mut chosen,
+        );
+        if let Some(item) = templates.get(at) {
+            selected.template = item.choice.clone();
+        }
+    } else if recent.is_empty() {
+        selected.recent = None;
         empty(ui, &look, right);
     } else {
         let list = Rect::from_min_max(
@@ -190,20 +298,9 @@ pub fn show(
             pos2(right.right(), foot.max(right.top() + LIST_TOP)),
         );
         let shown = recent.len().min(MOST);
-        let mut at = row.filter(|at| *at < shown).unwrap_or(0);
+        let mut at = row;
         if enabled && keys && !ui.ctx().text_edit_focused() {
-            let step = ui.input_mut(|i| {
-                let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
-                let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
-                let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-                (down, up, enter)
-            });
-            match step {
-                (true, _, _) => at = (at + 1).min(shown - 1),
-                (_, true, _) => at = at.saturating_sub(1),
-                (_, _, true) => chosen = recent.get(at).map(|r| Action::OpenRecent(r.at)),
-                _ => {}
-            }
+            at = stepped(ui, at, shown);
         }
         let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
         if !enabled {
@@ -230,9 +327,105 @@ pub fn show(
                     });
                 }
             });
-        *row = Some(at);
+        selected.recent = Some(at);
     }
     chosen
+}
+
+/// The row Up or Down goes to from `at`, of `count`.
+fn stepped(ui: &Ui, at: usize, count: usize) -> usize {
+    let (down, up) = ui.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+        )
+    });
+    if down {
+        (at + 1).min(count.saturating_sub(1))
+    } else {
+        at.saturating_sub(usize::from(up))
+    }
+}
+
+/// The templates, a row each; the row selected after what was pressed.
+fn template_rows(
+    ui: &mut Ui,
+    look: &Look,
+    list: Rect,
+    templates: &[Item],
+    (enabled, keys): (bool, bool),
+    selected: usize,
+    chosen: &mut Option<Action>,
+) -> usize {
+    let mut at = selected;
+    if enabled && keys && !ui.ctx().text_edit_focused() {
+        at = stepped(ui, at, templates.len());
+    }
+    let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+    if !enabled {
+        rows.disable();
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("launcher templates")
+        .auto_shrink(false)
+        .show(&mut rows, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, item) in templates.iter().enumerate() {
+                let response = template_row(ui, look, item, i == at);
+                if at != selected && i == at {
+                    response.scroll_to_me(None);
+                }
+                if response.clicked() {
+                    at = i;
+                }
+                if response.double_clicked() && item.valid {
+                    *chosen = Some(Action::FromTemplate(i));
+                }
+            }
+        });
+    at
+}
+
+/// One template: its name, which gives way to the mark beside it.
+fn template_row(ui: &mut Ui, look: &Look, item: &Item, selected: bool) -> Response {
+    let size = vec2(ui.available_width(), TEMPLATE_ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    let whole = item.marked();
+    response.widget_info(|| WidgetInfo::selected(egui::Role::ListItem, enabled, selected, &whole));
+    let front = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+    let painter = ui.painter();
+    if selected {
+        let fill = if front {
+            look.selection
+        } else {
+            look.selection_behind
+        };
+        painter.rect_filled(rect, 0.0, fill);
+    }
+    let ink = if selected && front {
+        look.on_selection
+    } else if item.valid {
+        look.label
+    } else {
+        look.label_dim
+    };
+    let ink = if enabled {
+        ink
+    } else {
+        ink.gamma_multiply(0.5)
+    };
+    let font = FontId::proportional(13.0);
+    let mark = painter.layout_no_wrap(item.marks().join(" "), font.clone(), ink);
+    let left = rect.left() + CELL_IN + ROW_IN;
+    let beside = if item.marks().is_empty() { 0.0 } else { 2.0 };
+    let room = rect.right() - CELL_IN - ROW_IN - mark.size().x - beside - left;
+    let name = clipped(painter, item.title(), font, ink, room.max(0.0));
+    let y = rect.center().y;
+    let after = left + name.size().x + beside;
+    painter.galley(pos2(left, y - name.size().y / 2.0), name, ink);
+    painter.galley(pos2(after, y - mark.size().y / 2.0), mark, ink);
+    response.on_hover_text(whole)
 }
 
 /// The notice at the foot of the recents column: a filled orange warning beside the words, the
@@ -553,13 +746,25 @@ fn clipped(
     painter.layout_job(job)
 }
 
-/// How far a galley's first line's baseline is below its top.
-fn first_baseline(galley: &Galley) -> f32 {
-    galley
-        .rows
-        .first()
-        .and_then(|row| row.glyphs.first())
-        .map_or(galley.size().y * 0.8, |glyph| glyph.pos.y)
+/// The outlined warning, for an unusable template's tile.
+pub(super) fn draw_warning(painter: &Painter, slot: Rect, colour: Color32) {
+    draw_warning_in(painter, slot, 44.0, Stroke::new(2.0, colour));
+}
+
+fn draw_warning_in(painter: &Painter, slot: Rect, w: f32, stroke: Stroke) {
+    let top = slot.center().y - w * 0.46;
+    let foot = slot.center().y + w * 0.46;
+    let c = slot.center().x;
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pos2(c, top),
+            pos2(c + w / 2.0, foot),
+            pos2(c - w / 2.0, foot),
+        ],
+        stroke,
+    ));
+    painter.line_segment([pos2(c, top + w * 0.3), pos2(c, foot - w * 0.27)], stroke);
+    painter.circle_filled(pos2(c, foot - w * 0.13), stroke.width * 0.7, stroke.color);
 }
 
 /// The pictures, drawn as lines in a box: a page with a turned corner, a folder, a page with a
@@ -600,22 +805,7 @@ fn draw_picture(painter: &Painter, slot: Rect, picture: Picture, colour: Color32
         Picture::Document => {
             page(painter);
         }
-        Picture::Warning => {
-            let w = side * 0.75;
-            let top = box_.center().y - w * 0.46;
-            let foot = box_.center().y + w * 0.46;
-            let c = box_.center().x;
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    pos2(c, top),
-                    pos2(c + w / 2.0, foot),
-                    pos2(c - w / 2.0, foot),
-                ],
-                stroke,
-            ));
-            painter.line_segment([pos2(c, top + w * 0.3), pos2(c, foot - w * 0.27)], stroke);
-            painter.circle_filled(pos2(c, foot - w * 0.13), stroke.width * 0.7, colour);
-        }
+        Picture::Warning => draw_warning_in(painter, box_, side * 0.75, stroke),
         Picture::Folder => {
             let r = Rect::from_center_size(box_.center(), vec2(side, side * 0.72));
             let tab = r.width() * 0.38;

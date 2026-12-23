@@ -248,6 +248,46 @@ fn untouched_copies_of_templates_and_a_blank_one_come_back_as_they_were_after_a_
     assert_eq!(counts(&rig), [6, 0, 2]);
 }
 
+/// The engine dies as a copy of a template opens, before the app has its window: the new engine
+/// opens the copy again and its window comes, with what the template held.
+#[test]
+fn a_copy_whose_window_had_not_come_yet_is_opened_again_after_a_kill() {
+    let mut rig = Rig::new();
+    let support = openlab_engine::persist::AppDirs::new(rig.dir.path());
+    std::fs::create_dir_all(support.templates_dir()).unwrap();
+    let mut ws = template_show(9);
+    ws.cue_lists[0].cues = vec![common::cue(1, CueKind::Memo)];
+    let file = support.templates_dir().join("Tour.openlab");
+    std::fs::write(&file, openlab_core::save_show(&ws).unwrap()).unwrap();
+    rig.client.document_request(Request::NewFromTemplate {
+        name: Some("Tour".into()),
+    });
+    let recovery = support.recovery_dir();
+    rig.until_unseen("the copy is on disk", || {
+        std::fs::read_dir(&recovery).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "openlab"))
+        })
+    });
+    assert!(rig.client.docs().is_empty(), "no window yet");
+    std::fs::remove_file(file).unwrap();
+    let launch = common::launch(rig.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    rig.events.clear();
+    SystemProcesses::new(launch).end(info.pid);
+    rig.until("it is taken up again", |r| {
+        let told = |e: &ClientEvent| matches!(e, ClientEvent::Reattached(_));
+        r.events.iter().any(told) && r.client.docs().len() == 1
+    });
+    let told = rig.events.iter().find_map(|e| match e {
+        ClientEvent::Reattached(report) => Some(report.clone()),
+        _ => None,
+    });
+    assert_eq!(told, Some(Default::default()), "nothing is lost");
+    let doc = rig.client.docs()[0].key;
+    assert!(rig.store(doc).cue(cue_id(1)).is_some());
+}
+
 /// The disk refused the recovery file, so an untouched copy of a template is gone with its engine:
 /// its window closes and the operator is told, never given a blank one in its place.
 #[test]

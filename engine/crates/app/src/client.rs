@@ -224,8 +224,10 @@ struct DocRequest {
 pub struct Client {
     session: Session,
     docs: Vec<Doc>,
-    /// Connections whose first `welcome` has not come.
-    opening: HashMap<ConnId, DocId>,
+    /// Connections whose first `welcome` has not come, with their workspace as last listed.
+    opening: HashMap<ConnId, WorkspaceInfo>,
+    /// Workspaces whose window had not come yet when their engine went, waiting for the next.
+    pub(crate) unshown: Vec<WorkspaceInfo>,
     conns: HashMap<ConnId, ConnState>,
     pending: HashMap<(ConnId, RequestId), Pending>,
     events: Vec<ClientEvent>,
@@ -250,6 +252,7 @@ impl Client {
             session,
             docs: Vec::new(),
             opening: HashMap::new(),
+            unshown: Vec::new(),
             conns: HashMap::new(),
             pending: HashMap::new(),
             events: Vec::new(),
@@ -303,7 +306,7 @@ impl Client {
     }
 
     pub fn is_reattaching(&self) -> bool {
-        self.docs.iter().any(|d| d.detached)
+        self.docs.iter().any(|d| d.detached) || !self.unshown.is_empty()
     }
 
     /// Whether `doc`'s own connection is up, so that a command can reach the engine.
@@ -661,7 +664,12 @@ impl Client {
             Event::Ended { conn, why } => {
                 applog::log(&format!("connection {} ended: {why:?}", conn.0));
                 self.conns.remove(&conn);
-                self.opening.remove(&conn);
+                // Its engine may be gone before the app's own connection says so.
+                if let Some(info) = self.opening.remove(&conn)
+                    && !self.is_connected()
+                {
+                    self.unshown.push(info);
+                }
                 if conn != APP && why == LinkFailure::NoWorkspace {
                     // Closed, or of a run that is gone: the app connection then says which.
                     let gone = self
@@ -708,6 +716,9 @@ impl Client {
         self.run = Some(info);
         if new_run {
             self.detach_all();
+        } else {
+            // Of this very run: they are still listed, and asked for again.
+            self.unshown.clear();
         }
         self.sync_docs();
         self.begin_reattach();
@@ -725,7 +736,11 @@ impl Client {
         for conn in conns {
             self.drop_conn(conn);
         }
-        self.opening.clear();
+        // One with no window yet is taken up again too, or it would be gone without a word.
+        let opening = std::mem::take(&mut self.opening);
+        self.unshown.extend(opening.into_values());
+        // Another computer's show is not in this one's files.
+        self.unshown.retain(|w| w.host.is_none());
         self.offered.clear();
         self.turned_down.clear();
         for doc in &mut self.docs {
@@ -799,7 +814,7 @@ impl Client {
     }
 
     fn doc_message(&mut self, conn: ConnId, message: ServerMessage) {
-        if let Some(id) = self.opening.get(&conn).copied() {
+        if let Some(id) = self.opening.get(&conn).map(|w| w.doc) {
             if let ServerMessage::Welcome {
                 snapshot: Some(snapshot),
                 effects,
@@ -872,28 +887,43 @@ impl Client {
                 doc.maybe_template = listed.from_template;
             }
         }
+        for info in self.opening.values_mut() {
+            if let Some(listed) = self.workspaces.iter().find(|w| w.doc == info.doc) {
+                *info = listed.clone();
+            }
+        }
         if self.is_reattaching() {
             return;
         }
-        let Some(token) = self.run.as_ref().map(|r| r.token.clone()) else {
-            return;
-        };
         let known: HashSet<DocId> = self
             .docs
             .iter()
             .map(|d| d.id)
-            .chain(self.opening.values().copied())
+            .chain(self.opening.values().map(|w| w.doc))
             .collect();
-        let missing: Vec<DocId> = self
+        let missing: Vec<WorkspaceInfo> = self
             .workspaces
             .iter()
-            .map(|w| w.doc)
-            .filter(|id| !known.contains(id))
+            .filter(|w| !known.contains(&w.doc))
+            .cloned()
             .collect();
-        for id in missing {
-            let conn = self.session.open(id, &token);
-            self.opening.insert(conn, id);
+        for info in missing {
+            self.connect(info);
         }
+    }
+
+    /// Asks for a workspace of this run; its [`Doc`] is made when it answers.
+    pub(crate) fn connect(&mut self, info: WorkspaceInfo) {
+        if let Some(token) = self.run.as_ref().map(|r| r.token.clone()) {
+            let conn = self.session.open(info.doc, &token);
+            self.opening.insert(conn, info);
+        }
+    }
+
+    /// Whether workspace `id` of this run has a window, or one on its way.
+    pub(crate) fn is_taken(&self, id: DocId) -> bool {
+        self.docs.iter().any(|d| !d.detached && d.id == id)
+            || self.opening.values().any(|w| w.doc == id)
     }
 
     /// Binds a detached window to workspace `id` of this run.

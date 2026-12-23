@@ -311,20 +311,23 @@ final class TemplateCenter {
 
     private func askDelete(_ name: String) {
         closeDeleteQuestion()
-        let question = FloatingAlert(
+        let question = Self.deleteQuestion(name) { [weak self] delete in
+            self?.closeDeleteQuestion()
+            if delete { Task { await self?.delete(name) } }
+        }
+        deleteQuestion = question
+        present(question.window)
+    }
+
+    /// Whether to delete the template `name`; `answer` is told `true` for Delete.
+    static func deleteQuestion(_ name: String, answer: @escaping (Bool) -> Void) -> FloatingAlert {
+        FloatingAlert(
             critical: false, title: loc("template.delete.title"),
             message: String(format: loc("template.delete.message"), name),
             buttons: [
-                .init(title: loc("template.delete"), id: AX.templateDeleteOK) { [weak self] in
-                    self?.closeDeleteQuestion()
-                    Task { await self?.delete(name) }
-                },
-                .init(title: loc("template.cancel"), id: AX.templateDeleteCancel) { [weak self] in
-                    self?.closeDeleteQuestion()
-                },
+                .init(title: loc("template.delete"), id: AX.templateDeleteOK) { answer(true) },
+                .init(title: loc("template.cancel"), id: AX.templateDeleteCancel) { answer(false) },
             ])
-        deleteQuestion = question
-        present(question.window)
     }
 
     func delete(_ name: String) async {
@@ -388,15 +391,20 @@ final class TemplateCenter {
 
     private func askReplace(_ name: String) {
         guard let sheet = saver?.window else { return }
+        presentAlert(Self.replaceQuestion(name), sheet) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { await self?.save(name, replace: true) }
+        }
+    }
+
+    /// Whether to replace the template `name`.
+    static func replaceQuestion(_ name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = loc("template.replace.title")
         alert.informativeText = String(format: loc("template.replace.message"), name)
         alert.addButton(withTitle: loc("template.replace"))
         alert.addButton(withTitle: loc("template.cancel")).keyEquivalent = "\u{1b}"
-        presentAlert(alert, sheet) { [weak self] response in
-            guard response == .alertFirstButtonReturn else { return }
-            Task { await self?.save(name, replace: true) }
-        }
+        return alert
     }
 }
 

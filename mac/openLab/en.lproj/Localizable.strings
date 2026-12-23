@@ -1980,7 +1980,7 @@
 "error.common.other" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
 "engine.alarm.autosaves.one" = "1 autosaved workspace can be restored.";
 "warning.cue.untitled" = "%@ cue";
-"warning.notice.template_unavailable" = "The default template could not be opened, so this workspace is blank.";
+"warning.notice.template_unavailable" = "New workspaces start blank until the default template can be read. File > Saved Templates > Organize Templates chooses another.";
 "warning.notice.network_send_failed" = "Its message was not sent. Check the destination in Workspace Settings > Network and that the network is connected.";
 "warning.notice.damaged_media" = "A media file is damaged: it plays with gaps or ends early. Replace it with a good copy.";
 "warning.notice.preload_over_budget" = "A media file is too large to hold in memory, so it plays from the disk. This is normal for long files.";

@@ -298,6 +298,8 @@ fn spec(kind: EffectKind) -> Option<Spec> {
         size,
         least,
         resizable: true,
+        floats: false,
+        takes_keys: true,
     })
 }
 

@@ -27,6 +27,7 @@ Q1706 | Picking the blank one in the template chooser opens an empty workspace w
 Q1707 | An unusable template can be renamed or deleted, not opened or made the default (saving over it is allowed) | assumed 2026-12-23 (manual p. 116 lists them as invalid)
 Q1708 | A new name typed in the save-as-a-template sheet that matches a saved one, in any case, asks before replacing, as picking it does | assumed 2026-12-23 (UI map alert.overwrite-template)
 Q1709 | In the launcher Return or a double-click on a template opens a new workspace from it, as the bottom button does | assumed 2026-12-23 (UI map launcher.templates)
+Q1764 | On Windows the template chooser, manager and rename box stay over the other windows and open without the system's keys; a key pressed in one is the workspace window's last in front. The question before a template is deleted has no default button there, so Return deletes nothing | assumed 2026-12-23 (show safety, as Q1705)
 Q1762 | An untouched new workspace made from a template is kept on disk: after an engine crash its window comes back with its cues, unsaved; after a crash of both it is offered with the other autosaves. A close or a quit asks nothing and leaves nothing | assumed 2026-12-24 (show safety; searched: template, recover, crash)
 Q1763 | In Show Mode the delete question and the rename box of a template are shown without the keys: Space is GO, Esc panics, Return answers nothing; a click in the name field takes them | assumed 2026-12-24 (show safety; searched: template show mode)
 

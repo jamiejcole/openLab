@@ -18,6 +18,18 @@ pub enum Action {
     ForgetRecent(usize),
     Recover,
     NewFromQlab,
+    /// The window that opens a copy of a template.
+    ChooseTemplate,
+    /// A new workspace from the template at this place of the list, blank first.
+    FromTemplate(usize),
+    /// The save sheet for a template, and its Save: `true` replaces the one of that name.
+    SaveAsTemplate,
+    StoreTemplate(bool),
+    ManageTemplates,
+    /// The templates are read again: a list of them is about to be looked at.
+    ListTemplates,
+    /// Return in the launcher with a template window over it.
+    TemplateReturn,
     Find,
     FindNext,
     FindPrevious,
@@ -126,6 +138,7 @@ const CTRL_ALT: Modifiers = Modifiers {
 const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::PasteProperties, CTRL_SHIFT, Key::V),
     (Action::New, CTRL, Key::N),
+    (Action::ChooseTemplate, CTRL_SHIFT, Key::N),
     (Action::Open, CTRL, Key::O),
     (Action::Close, CTRL, Key::W),
     (Action::CloseAll, CTRL_ALT, Key::W),

@@ -73,8 +73,8 @@ pub fn drag_at(ui: &Ui, win: &Window) -> Option<Pos2> {
 
 /// Whether a window of ours that floats is over `at` of the window being drawn.
 pub fn floated_over(ctx: &Context, win: &Window, at: Pos2) -> bool {
-    win.float
-        .is_some_and(|float| float.contains(to_screen(ctx, at)))
+    let at = to_screen(ctx, at);
+    win.float.iter().any(|float| float.contains(at))
 }
 
 /// The type carried out of the workspace window, where the list window being drawn in `ui` takes
@@ -91,7 +91,7 @@ pub fn handed(ui: &Ui, win: &Window) -> Option<(&'static str, Foreign)> {
         // A minimised window has no place on the screen and takes nothing.
         screen_rect(ctx).is_some_and(|own| own.contains(carried.at))
             && !carried.home.is_some_and(|home| home.contains(carried.at))
-            && !win.float.is_some_and(|float| float.contains(carried.at))
+            && !win.float.iter().any(|float| float.contains(carried.at))
     };
     let foreign = Foreign {
         at,
@@ -129,7 +129,7 @@ mod tests {
             assert_eq!(to_screen(ctx, at), pos2(220.0, 140.0));
             assert_eq!(from_screen(ctx, to_screen(ctx, at)), at);
             assert!(!floated_over(ctx, &win, at));
-            win.float = Some(Rect::from_min_size(pos2(200.0, 100.0), vec2(100.0, 100.0)));
+            win.float = vec![Rect::from_min_size(pos2(200.0, 100.0), vec2(100.0, 100.0))];
             assert!(floated_over(ctx, &win, at));
             assert!(!floated_over(ctx, &win, pos2(400.0, 20.0)));
         });

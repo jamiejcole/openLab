@@ -72,6 +72,8 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     };
     let (bound, edit) = (items.view.bound, items.edit);
     items.item(ui, Action::New, words::NEW, true);
+    let ready = items.view.win.templates.ready;
+    items.item(ui, Action::ChooseTemplate, words::NEW_FROM_TEMPLATE, ready);
     items.item(ui, Action::NewFromQlab, words::NEW_FROM_QLAB, edit);
     items.item(ui, Action::Open, words::OPEN, true);
     let recent = items.view.recent;
@@ -102,11 +104,18 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::CloseAll, words::CLOSE_ALL, true);
     items.item(ui, Action::Save, words::SAVE, dirty || !saved);
     items.item(ui, Action::SaveAs, words::SAVE_AS, true);
+    items.item(
+        ui,
+        Action::SaveAsTemplate,
+        words::SAVE_AS_TEMPLATE,
+        ready && edit,
+    );
     ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::SHOW_FILES, |ui| {
         controls::menu_rows(ui);
         items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit);
     });
+    ui.menu_button(words::TEMPLATES, |ui| templates(ui, items));
     ui.menu_button(words::WORKSPACE_SETTINGS, |ui| {
         controls::menu_rows(ui);
         items.item(ui, Action::Settings, words::SETTINGS_WINDOW, true);
@@ -125,6 +134,53 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Quit, words::EXIT, true);
 }
+
+/// The templates, blank first, the default marked and an unusable file greyed; then the window
+/// that manages them. The list is read again each time it opens.
+fn templates(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
+    let ready = items.view.win.templates.ready;
+    ui.menu_button(words::TEMPLATES_NEW, |ui| {
+        controls::menu_rows(ui);
+        let (pass, id) = (ui.ctx().cumulative_pass_nr(), ui.scope_id().with("listed"));
+        let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(id), pass));
+        if last.saturating_add(1) < pass {
+            items.view.act(Action::ListTemplates);
+        }
+        let all = items.view.win.templates.items.clone();
+        egui::ScrollArea::vertical()
+            .max_height(MOST_LISTED)
+            .show(ui, |ui| {
+                controls::menu_rows(ui);
+                for (at, item) in all.iter().enumerate() {
+                    if at == 1 {
+                        ui.add(egui::Separator::default().spacing(9.0));
+                    }
+                    let title = controls::middle_cut(
+                        ui.painter(),
+                        &item.marked(),
+                        WIDEST_LISTED,
+                        &egui::TextStyle::Button.resolve(ui.style()),
+                    );
+                    let response = ui.add_enabled(ready && item.valid, egui::Button::new(title));
+                    let name = item.marked();
+                    let on = response.enabled();
+                    response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, &name));
+                    if response.on_hover_text(&name).clicked() {
+                        items.view.act(Action::FromTemplate(at));
+                        ui.close();
+                    }
+                }
+            });
+    });
+    ui.add(egui::Separator::default().spacing(9.0));
+    items.item(ui, Action::ManageTemplates, words::MANAGE_TEMPLATES, ready);
+}
+
+/// How high the list of templates grows before it scrolls, and how wide a name is drawn.
+const MOST_LISTED: f32 = 420.0;
+const WIDEST_LISTED: f32 = 320.0;
 
 fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);

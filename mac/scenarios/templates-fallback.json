@@ -1,0 +1,23 @@
+{
+ "show": "new",
+ "about": "A new workspace whose default template is gone: the footer at 800 points, then the Warnings page.",
+ "settings": {
+  "settings_version": 1,
+  "default_template": "House"
+ },
+ "window": {
+  "width": 800,
+  "height": 500
+ },
+ "steps": [
+  {
+   "shot": "footer"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "shot": "warning"
+  }
+ ]
+}
