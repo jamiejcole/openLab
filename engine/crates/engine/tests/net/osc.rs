@@ -991,6 +991,37 @@ async fn heavy_queries_are_answered_after_the_input_behind_them() {
         .await;
 }
 
+/// A client that asks and ends its side of the connection at once, as a script does, still gets
+/// each answer, and then the connection ends.
+#[tokio::test]
+async fn a_client_that_half_closes_after_its_queries_gets_the_answers() {
+    // Held until the queries and the close behind them are both in.
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
+    let mut t = f.tcp().await;
+    let mut read = Vec::new();
+    for addr in ["/cueLists", "/runningCues", "/cue/*/name"] {
+        read.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    t.write(&read).await;
+    socket2::SockRef::from(&t.stream)
+        .shutdown(std::net::Shutdown::Write)
+        .unwrap();
+    f.wait_stats("the read and the close held", |s| s.held_inputs == 2)
+        .await;
+    f.control.release();
+    let mut order: Vec<String> = Vec::new();
+    while let Some(m) = t.recv().await {
+        order.push(m.addr);
+    }
+    order.dedup();
+    assert_eq!(
+        order,
+        ["/reply/cueLists", "/reply/runningCues", "/reply/cue/*/name"]
+    );
+    f.wait_stats("the connection gone", |s| s.tcp_connections == 0)
+        .await;
+}
+
 #[tokio::test]
 async fn slip_frames_split_across_reads_and_joined_in_one_read() {
     let f = fixture(test_workspace()).await;

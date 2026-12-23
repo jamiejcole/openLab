@@ -467,6 +467,7 @@ pub fn start(
         held_input: VecDeque::new(),
         held_input_bytes: 0,
         cut: HashSet::new(),
+        closing: HashSet::new(),
         held_tap: VecDeque::new(),
         release_due: false,
         inflight: HashSet::new(),
@@ -657,6 +658,9 @@ enum Event {
     },
     TcpClosed {
         conn: u64,
+        /// The peer ended its side and may still read: the queries it sent before are answered
+        /// first.
+        half: bool,
     },
 }
 
@@ -997,6 +1001,7 @@ async fn tcp_connection(
         [pending, pending_total],
     ));
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut half = false;
     loop {
         tokio::select! {
             () = dead.notified() => break,
@@ -1005,7 +1010,10 @@ async fn tcp_connection(
                     break;
                 }
                 match stream.try_read(&mut buf) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        half = true;
+                        break;
+                    }
                     Ok(n) => {
                         let bytes = buf.get(..n).unwrap_or_default().to_vec();
                         // Waits when the actor is behind: this connection stops reading and
@@ -1030,7 +1038,7 @@ async fn tcp_connection(
     // Told in a task of its own: the queue may be full, and this connection's slot must not
     // be held until there is room.
     tokio::spawn(async move {
-        let _ = events.send(Event::TcpClosed { conn }).await;
+        let _ = events.send(Event::TcpClosed { conn, half }).await;
     });
     // The actor drops the queue's sender on `TcpClosed`, which ends the writer once what it
     // was given is written.
@@ -1278,6 +1286,9 @@ struct Actor {
     /// follows the gap in their byte stream is never decoded (it would join the frames on either
     /// side of it into one the peer did not send). Until the close is handled in `event`.
     cut: HashSet<u64>,
+    /// TCP connections whose peer ended its side with queries waiting: closed once those are
+    /// answered.
+    closing: HashSet<u64>,
     /// Broadcasts for a doc whose copy is not ready (or the list, while ours is out), in order.
     held_tap: VecDeque<Outgoing>,
     /// A request of ours was answered since held work was last looked at.
@@ -1764,7 +1775,7 @@ impl Actor {
         let (peer, reach, event) = match event {
             Event::TcpOpen { .. } | Event::TcpFrames { .. } => return self.event(event),
             Event::Datagram { ip, ref bytes, .. } => (Peer::Udp(ip), self.reach_of(bytes), event),
-            Event::TcpClosed { conn } => {
+            Event::TcpClosed { conn, .. } => {
                 let Some(connection) = self.tcp.get(&conn) else {
                     return self.event(event);
                 };
@@ -1961,7 +1972,34 @@ impl Actor {
         if let Some((peer, replies)) = answer {
             self.send_replies(peer, &replies);
         }
+        for conn in self.closing.clone() {
+            self.close_if_answered(conn);
+        }
         self.publish();
+    }
+
+    /// Forgets TCP connection `conn`, whose peer has ended its side, unless a query of its waits
+    /// for an answer: then once it has it.
+    fn close_if_answered(&mut self, conn: u64) {
+        let waits = self.tcp.get(&conn).is_some_and(|c| {
+            let ip = c.ip;
+            self.osc.has_queries_of(Peer::Tcp { conn, ip })
+        });
+        if waits {
+            self.closing.insert(conn);
+            return;
+        }
+        self.closing.remove(&conn);
+        self.close(conn);
+    }
+
+    fn close(&mut self, conn: u64) {
+        if let Some(connection) = self.tcp.remove(&conn) {
+            self.osc.disconnect(Peer::Tcp {
+                conn,
+                ip: connection.ip,
+            });
+        }
     }
 
     fn event(&mut self, event: Event) {
@@ -2061,13 +2099,12 @@ impl Actor {
                     .handle_frames_docs(peer, now, arrived, &frames, &docs);
                 self.carry_out(peer, outcome, stale);
             }
-            Event::TcpClosed { conn } => {
+            Event::TcpClosed { conn, half } => {
                 self.cut.remove(&conn);
-                if let Some(connection) = self.tcp.remove(&conn) {
-                    self.osc.disconnect(Peer::Tcp {
-                        conn,
-                        ip: connection.ip,
-                    });
+                if half {
+                    self.close_if_answered(conn);
+                } else {
+                    self.close(conn);
                 }
             }
         }
@@ -2118,6 +2155,7 @@ impl Actor {
         let Some(conn) = victim else { return };
         if let Some(c) = self.tcp.remove(&conn) {
             self.osc.disconnect(Peer::Tcp { conn, ip: c.ip });
+            self.closing.remove(&conn);
             c.close.notify_one();
             let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,

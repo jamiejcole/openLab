@@ -317,6 +317,11 @@ impl Osc {
         !self.queries.is_empty()
     }
 
+    /// Whether a query of `peer`'s waits for [`Osc::answer_query`].
+    pub fn has_queries_of(&self, peer: Peer) -> bool {
+        self.queries.iter().any(|q| q.peer == peer)
+    }
+
     /// Whether the oldest waiting query is past [`MAX_QUERY_WAIT`]: answering it is only a
     /// refusal, and costs next to nothing.
     pub fn query_overdue(&self, now: Duration) -> bool {
