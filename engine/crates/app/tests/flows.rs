@@ -10068,3 +10068,43 @@ fn a_list_window_come_to_with_the_pointer_on_go_takes_go() {
     assert!(playing(&s, cue_id(101)));
     assert!(!playing(&s, cue_id(1)));
 }
+
+/// Come back to the workspace window from a list window with the pointer resting on GO: a press may be
+/// coming, so GO stays where its area says, and the press fires that and leaves GO there. Pointed
+/// elsewhere without one, the operator is in the workspace window: GO comes to the list it shows.
+#[test]
+fn the_workspace_window_come_to_with_the_pointer_on_go_keeps_go_until_it_is_pressed_or_left() {
+    for pressed in [true, false] {
+        let mut s = Screen::workspace();
+        let other = a_list_in_each_window(&mut s);
+        let shown = s.window().list;
+        let said = strings::standby_elsewhere("Other", "b 1");
+        let go = s.at(go_name()).center();
+        s.point(go);
+        // The system gives the workspace window the keys (Alt+Tab, or the click told a frame later).
+        let key = key_of(&s);
+        s.h.state_mut().window_mut(key).unwrap().keys_in = None;
+        s.settle();
+        assert_eq!(s.store().go_list.now(), Some(other));
+        assert!(s.shows(&said));
+        if pressed {
+            s.button(go, true);
+            s.button(go, false);
+            s.settle();
+        }
+        let row = s.row("3 \u{b7} cue 3").center();
+        s.point(row);
+        s.settle();
+        assert_eq!(playing(&s, cue_id(101)), pressed);
+        assert!(!playing(&s, cue_id(1)));
+        let expected = if pressed { other } else { shown };
+        assert_eq!(s.store().go_list.now(), Some(expected));
+        if !pressed {
+            assert!(!s.shows(&said));
+            s.key(NONE, Key::Space);
+            s.settle();
+            assert!(playing(&s, cue_id(1)), "GO is on the list shown");
+            assert!(!playing(&s, cue_id(101)));
+        }
+    }
+}
