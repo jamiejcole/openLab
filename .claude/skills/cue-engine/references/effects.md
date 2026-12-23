@@ -10,7 +10,7 @@ What the state machine does about the effects of a cue's sound (AUD-16). Sources
 - Nothing waits for the mixer: a tail not ended after `TAIL_LIMIT_SECONDS` (65, just over the mixer's 60) is cut by a deadline of its own (`next_tail_end`, in `next_deadline`).
 - `lets_ring(run)`: the binary must not silence the voice of such a run as an orphan (skill `engine-control`, orphaned tails).
 - A tail keeps the levels, ducks and effect values its voice had: no edit, limit, duck or Fade reaches it.
-- A preview that ends by itself may leave one (`Tail::preview`): never shown, silenced by Panic, any Stop All and `StopPreview`. A stopped preview fades to silence; a Video preview is cut on its end.
+- A preview that ends by itself may leave one (`Tail::preview`): never shown, silenced by Panic, any Stop All and `StopPreview` (of a group: those of every cue in it). One whose file ends while a panic fades it out leaves a tail that fades on with the panic, which a second press cuts. A stopped preview fades to silence; a Video preview is cut on its end.
 
 ## How a stop ends the sound (`StopHow`)
 `Action::StopVoice { fade, ring }`: `ring` true lets the effects sound on; false is silence on `at` or at the fade's end, and is also sent for the run of a tail.
@@ -38,6 +38,6 @@ What the state machine does about the effects of a cue's sound (AUD-16). Sources
 
 ## Edits while it plays (`follow_effect_edits`)
 - Compared once per started voice after a model change, with what the voice was given (`Given::effects`), after the level edits. Loaded, pre-waiting and idle cues, previews and tails are not followed.
-- A value: a `Ramp` over the 10 ms edit ramp (a switch: 0 frames). A tick: `SwitchEffect`. An effect added, removed, moved or replaced: `SetEffects` with the whole list, then where Fades hold or move the values that stay.
+- A value: a `Ramp` over the 10 ms edit ramp (a switch: 0 frames). A tick: `SwitchEffect`. An effect added, removed, moved or replaced: `SetEffects` with the whole list, then where Fades hold or move the values that stay (`regive`: the rest of a move goes as a ramp of its own, and the engine's level becomes that ramp, as on a seek or a device move, so a later hold is where the voice is).
 - An edited value a Fade holds or moves is taken over and ends that Fade at once, as an edited level does (`fade-levels.md` "The edit wins over a Fade"); its other values stay where they are. A tick or a move ends no Fade.
 - An effect removed under a running Fade leaves it: the Fade goes on with the rest to its end and still stops its target then; it shows its problem once its run is over. Put back (an undo), the effect has its own values and is nobody's.

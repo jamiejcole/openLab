@@ -1276,6 +1276,12 @@ fn a_clock_restart_ends_the_panic_window() {
     let panic = rig.panic(60);
     assert_eq!(voice_stops(&panic), vec![(id(1), 60, panic_fade(1000))]);
     assert_eq!(rig.engine.panic_end(), Some(1060));
+    // A tail too is over a limit from now, not on the old clock's.
+    let mut rig = Rig::new(vec![echoing(1)]);
+    rig.ringing(500_000, 1);
+    rig.tick(50);
+    let limit = 50 + (TAIL_LIMIT_SECONDS * 1000.0) as SampleTime;
+    assert_eq!(rig.engine.next_deadline(), Some(limit));
 }
 
 // ----- Stop All and a cue's own panic (OSC `/stop`, `/hardStop`, `/cue/{n}/panic`) -----
@@ -2177,6 +2183,23 @@ fn a_panic_leaves_no_tail_and_fades_out_those_there_are() {
     let a = rig.at(2300, Input::Panic);
     assert_eq!(rings(&a), vec![(old, 2300, None, false)]);
     assert!(!rig.engine.is_tailing(id(1)));
+
+    // Stop All cuts what the panic was fading out, though it lets the rest ring.
+    let old = rig.ringing(3000, 1);
+    rig.at(3200, Input::Panic);
+    let a = rig.at(3300, Input::StopAll);
+    assert_eq!(rings(&a), vec![(old, 3300, None, false)]);
+
+    // A start of a cue the panic fades out leaves nothing of it either.
+    let old = rig.ringing(4000, 1);
+    rig.start(4200, 1);
+    let run = rig.run(1);
+    rig.at(4300, Input::Panic);
+    let a = rig.start(4400, 1);
+    assert_eq!(
+        rings(&a),
+        vec![(run, 4400, None, false), (old, 4400, None, false)]
+    );
 }
 
 #[test]
@@ -2260,6 +2283,18 @@ fn a_paused_cue_is_not_ringing_and_plays_on_from_where_it_was() {
             ..
         }
     )));
+    // Its end was on its way as it was paused, and is held for the next cue: it rings.
+    let mut held = echoing(1);
+    held.continue_mode = ContinueMode::AutoFollow;
+    let mut other = Rig::new(vec![held, sound(2)]);
+    other.start(0, 1);
+    other.pause(500, 1);
+    let run = other.run(1);
+    other.ended(501, 1, 499);
+    assert_eq!(other.state(1), CueState::Paused);
+    let a = other.tail_began(501, 1, run);
+    assert_eq!(tail_changes(&a), vec![(id(1), true, 501)]);
+
     rig.pause(3500, 1);
     let run = rig.run(1);
     assert_eq!(rings(&rig.stop(4000, 1)), vec![(run, 4000, None, true)]);
@@ -2347,4 +2382,57 @@ fn a_previews_tail_is_not_shown_and_a_panic_silences_it() {
     );
     rig.tick(1600);
     assert_eq!(rig.engine.next_deadline(), None);
+}
+
+/// The file of a preview ends while a panic fades it out: its echoes fade on, and a second press,
+/// as anything that cuts the previews, cuts them.
+#[test]
+fn a_second_panic_cuts_the_echoes_of_a_preview_that_ended_in_the_fade() {
+    let mut rig = Rig::panicking(vec![echoing(1)]);
+    rig.preview(0, 1);
+    let run = rig.engine.preview_run(id(1)).unwrap();
+    rig.at(100, Input::Panic);
+    let (cue, at) = (id(1), 200);
+    rig.at(200, Input::ActionEnded { cue, run, at });
+    let a = rig.at(300, Input::Panic);
+    let cut = Action::PreviewStop {
+        cue,
+        run,
+        at: 300,
+        fade: None,
+    };
+    assert_eq!(a, vec![cut]);
+    assert_eq!(rig.engine.next_deadline(), None);
+}
+
+/// Stopping a preview silences what it still sounds after its end; a group's, that of each cue it
+/// played, the last of which may have ended.
+#[test]
+fn stopping_a_preview_silences_what_it_still_sounds() {
+    let mut rig = Rig::new(vec![grp(
+        10,
+        GroupMode::Timeline,
+        vec![echoing(1), sound(2)],
+    )]);
+    let end = |rig: &mut Rig, now, n| {
+        let (cue, run) = (id(n), rig.engine.preview_run(id(n)).unwrap());
+        rig.at(now, Input::ActionEnded { cue, run, at: now });
+        run
+    };
+    for (now, stopped, last) in [(0, 1, false), (1000, 10, false), (2000, 10, true)] {
+        rig.preview(now, 10);
+        let run = end(&mut rig, now + 100, 1);
+        if last {
+            end(&mut rig, now + 100, 2);
+        }
+        let a = rig.stop_preview(now + 200, stopped);
+        let fades = |a: &Action| {
+            matches!(a, Action::PreviewStop { run: r, at, fade: Some(f), .. }
+                if (*r, *at, f.frames) == (run, now + 200, 50))
+        };
+        assert!(a.iter().any(fades), "{stopped} {last}: {a:?}");
+        rig.tick(now + 250);
+        assert!(!rig.engine.lets_ring(run));
+        rig.at(now + 300, Input::StopPreview { cue: None });
+    }
 }
