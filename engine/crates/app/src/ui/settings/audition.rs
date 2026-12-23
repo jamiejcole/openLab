@@ -4,15 +4,17 @@
 //! sound, pictures, MIDI, timecode and network, and one for what a cue aimed at a patch does. A
 //! row's pop-up offers the cue's own output (the show's), none, and each patch, stage or
 //! destination of the workspace; Edit beside it opens the chosen one's settings, and is off until
-//! one is chosen. Show Mode locks none of it, as the other output pages.
+//! one is chosen. A button under the rows opens the windows auditioned pictures are shown in, which
+//! the engine keeps. Show Mode locks none of it, as the other output pages.
 
 use eframe::egui::{self, Role, Ui, WidgetInfo};
+use openlab_core::protocol::Request;
 use openlab_core::{
     AuditionOutput, AuditionPatchCues, AuditionRow, AuditionVideo, Command, PatchId, StageId,
     WorkspaceSetting,
 };
 
-use super::{Form, Page, set};
+use super::{Form, Page, set, tell};
 use crate::strings;
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
@@ -233,10 +235,21 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         form.y += height + GRID_GAP;
     }
     form.y += STACK_GAP - GRID_GAP;
+    let button = Button::new(words::AUDITION_WINDOWS);
+    let size = button.fitting(ui);
+    let on = view.doc.store.video != Some(false);
+    let mut cell = form.cell(ui, 0.0, size.x, height);
+    let windows = (cell.add_enabled_ui(on, |ui| button.show(ui)).inner)
+        .on_hover_text(words::AUDITION_WINDOWS_TIP)
+        .clicked();
+    form.y += height + STACK_GAP;
     form.note(ui, words::AUDITION_NOTE, width, 0.0);
     form.right = width;
     form.end(ui);
 
+    if windows {
+        tell(view, Request::SetAuditionWindows { open: true });
+    }
     if let Some(row) = picked {
         let setting = WorkspaceSetting::Audition { row };
         set(view, Command::SetWorkspaceSetting { setting });

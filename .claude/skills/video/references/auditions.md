@@ -47,7 +47,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - Room for textures (`Painter::plan`): auditions give way first. The first texture there is no room for turns off the blend modes of auditions alone (`Painter::guests_off`), and an auditioned picture with no room for its own is over; only then does the rule for the show's blends apply. On their own stage host they are no guests.
 
 ## Windows
-- Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.
+- Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened, or every stage's before the first. The last app connection ending closes all.
 - Where a window was is not remembered; it opens as a new monitor does.
 - An edit of a cue's stage leaves its audition where it is; the stage deleted ends it (`follow_audition_looks`).
 

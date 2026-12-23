@@ -7,8 +7,8 @@ import XCTest
 
 /// Audition (PB-09) in the app, on the real engine: the operator's action on the window, then what the window
 /// shows and what each device plays. One test per flow of #692, on the `Audition` test show, whose second
-/// patch, Headphones, plays on the second virtual device. Flows 13 and 14 (pictures) wait for an engine that
-/// auditions them.
+/// patch, Headphones, plays on the second virtual device. Flow 14 (a decoder crash) is the engine's alone, and
+/// is tested there.
 @MainActor
 final class AuditionTests: XCTestCase {
     private var app: AppController!
@@ -40,7 +40,8 @@ final class AuditionTests: XCTestCase {
     private let storm = AuditionTests.id(212)
 
     override func setUp() async throws {
-        engine = try await TestEngine.start(osc: true)
+        // Pictures need the stage host, which only their flow starts.
+        engine = try await TestEngine.start(displays: name.contains("Flow13") ? "V1:1920x1080" : nil, osc: true)
         wire = WireTap()
         let url = engine.infoURL
         let session = EngineSession(transport: wire, infoProvider: { EngineConnectionInfo.load(from: url) })
@@ -718,6 +719,36 @@ final class AuditionTests: XCTestCase {
     }
 
     // MARK: Around the flows
+
+    /// 13. In a new show a cue with a picture auditions in a window, not on its stage: the engine says that
+    /// stage's audition window is open. The Audition page's button opens it again once it is closed.
+    func testFlow13AVideoCueAuditionsInAWindowAndTheAuditionPagesButtonOpensItAgain() async throws {
+        guard case .success(let made) = await app.session.newWorkspace() else { return XCTFail("new") }
+        await assertEventually { self.app.windows[made]?.store.model != nil }
+        doc = made
+        // A Text cue's picture needs no file.
+        let added = await wc.editor.add(.text)
+        let picture = try XCTUnwrap(added)
+        await soon { self.wc.cueList.node(picture) != nil && self.store.problems[picture] == nil }
+        let stage = try XCTUnwrap(store.model?.stages.first?.id)
+        func shown() -> Bool { store.videoOutputs.stages.contains { $0.stage == stage && $0.auditionWindow } }
+        XCTAssertFalse(shown())
+        await click(picture)
+        try auditionGo()
+        await inTime("its window opens by itself") { shown() }
+        XCTAssertTrue(auditions(picture))
+        guard case .success = await store.client.send({ .request(id: $0, .setAuditionWindows(open: false)) }) else {
+            return XCTFail("close")
+        }
+        await soon("closed") { !shown() }
+        XCTAssertTrue(auditions(picture), "the cue runs on")
+        let pane = await settings(.audition).auditionPane
+        pane.render()
+        XCTAssertTrue(pane.windowsButton.isEnabled)
+        pane.windowsButton.performClick(nil)
+        await soon("the button opens it") { shown() }
+        XCTAssertEqual(pane.messageLabel.stringValue, "")
+    }
 
     /// The Tools items show the key map's keys and act; they leave a key typed into a field alone, and the menu
     /// owns neither chord, so no warning says one was lost.

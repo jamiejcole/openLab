@@ -579,13 +579,20 @@ fn entry(rig: &mut Rig, stage: StageId) -> StageEntry {
 }
 
 /// #692 flow 13: the operator closes the window mid-cue: the cue runs on, its picture kept; the next
-/// audition on that stage opens it again. `set_audition_windows` hides and shows the windows of
-/// the stages auditioned, and clients are told which are open.
+/// audition on that stage opens it again. `set_audition_windows` shows the windows of the
+/// stages auditioned, or of every stage before the first audition, and hides those open; clients
+/// are told which are open.
 #[test]
 fn a_closed_window_stops_nothing_and_opens_again() {
     let mut rig = Rig::window(vec![text(1), text(2)]);
+    assert!(matches!(rig.windows(false), Outcome::Ok(_)));
+    assert!(rig.trial.pids().is_empty(), "none is open");
     assert!(matches!(rig.windows(true), Outcome::Ok(_)));
-    assert!(rig.trial.pids().is_empty(), "nothing to show yet");
+    assert!(rig.s.wait_for(|c| c.audition_host_pid().is_some()));
+    assert!(entry(&mut rig, stage_id()).audition_window);
+    assert!(entry(&mut rig, stage_b()).audition_window);
+    assert!(matches!(rig.windows(false), Outcome::Ok(_)));
+    assert!(!entry(&mut rig, stage_b()).audition_window);
     rig.audition_in_window(1);
     assert!(entry(&mut rig, stage_id()).audition_window);
     assert!(!entry(&mut rig, stage_b()).audition_window);

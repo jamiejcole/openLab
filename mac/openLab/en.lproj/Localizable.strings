@@ -2328,6 +2328,8 @@
 "settings.audition.own.destination" = "Each cue’s own destination";
 "settings.audition.none" = "No output";
 "settings.audition.window" = "A window for each stage";
+"settings.audition.windows" = "Show Audition Windows";
+"settings.audition.windows.tip" = "Open the window of each stage auditioned since the workspace was opened, or of every stage if none was. A video cue auditioned in a window opens its stage’s by itself.";
 "settings.audition.patches" = "Audio Patches";
 "settings.audition.stages" = "Stages";
 "settings.audition.midiPatches" = "MIDI Patches";

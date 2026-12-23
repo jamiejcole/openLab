@@ -60,6 +60,9 @@ fn of_audition(id: &str) -> Option<Named> {
             _ => return None,
         })
     };
+    if id == "windows" {
+        return named(Role::Button, words::AUDITION_WINDOWS);
+    }
     match id.strip_prefix("edit-") {
         Some(id) => named(Role::Button, words::audition_edit(row(id)?)),
         None => named(Role::ComboBox, row(id)?),

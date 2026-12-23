@@ -6,7 +6,8 @@ import Combine
 /// The workspace settings' Audition page (PB-09, `settings.audition`): where the cues that are auditioned
 /// play, a row each for sound, pictures, MIDI, timecode and network, and one for what a cue aimed at a patch
 /// does. A row's pop-up offers the cue's own output (the show's), none, and each patch, stage or
-/// destination of the workspace; the button beside it opens the chosen one's settings.
+/// destination of the workspace; the button beside it opens the chosen one's settings. A button under the rows
+/// opens the windows auditioned pictures are shown in, which the engine keeps.
 /// Every choice is one engine command (one undo step) and the page is drawn from what the engine then
 /// holds, so a refused edit shows the old state and the reason under the page.
 @MainActor
@@ -19,6 +20,7 @@ final class AuditionPane: NSObject {
     private(set) var popups: [AuditionRow: NSPopUpButton] = [:]
     /// Every row's but the patch-targeting cues', which name no patch.
     private(set) var editButtons: [AuditionRow: NSButton] = [:]
+    let windowsButton = NSButton(title: loc("settings.audition.windows"), target: nil, action: nil)
     /// The Edit button was used on a row's chosen patch or stage.
     var onEdit: ((AuditionRow, AuditionValue) -> Void)?
     /// The edits sent and not answered yet, one after another.
@@ -89,7 +91,12 @@ final class AuditionPane: NSObject {
         }
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
-        for v in [intro, grid, note] { view.addArrangedSubview(v) }
+        windowsButton.bezelStyle = .rounded
+        windowsButton.target = self
+        windowsButton.action = #selector(windowsClicked)
+        windowsButton.toolTip = loc("settings.audition.windows.tip")
+        windowsButton.setAX("\(Self.id)-windows", label: loc("settings.audition.windows"))
+        for v in [intro, grid, windowsButton, note] { view.addArrangedSubview(v) }
         for v in [intro, note] { v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true }
     }
 
@@ -135,6 +142,7 @@ final class AuditionPane: NSObject {
 
     func render() {
         let loaded = store.model != nil
+        windowsButton.isEnabled = loaded && store.videoOutputs.video != false
         for (row, popup) in popups {
             let items = Self.items(row, store.model, outputs: store.videoOutputs)
             fill(popup, items)
@@ -191,6 +199,15 @@ final class AuditionPane: NSObject {
             case .failure(let e): self.messageLabel.stringValue = e.detailText
             }
             self.render()
+        }
+    }
+
+    /// Opens the audition windows, or brings those that are open to the front; a refusal says why.
+    @objc private func windowsClicked() {
+        Task { [weak self, store] in
+            var refused = ""
+            if case .failure(let e) = await store.showAuditionWindows() { refused = e.detailText }
+            self?.messageLabel.stringValue = refused
         }
     }
 

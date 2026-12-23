@@ -884,6 +884,33 @@ fn flow_17_panic_fades_and_cuts_show_and_audition_together_and_always_audition_s
     assert!(footer(&s, "Headphones"));
 }
 
+/// In a new show a cue with a picture auditions in a window for its stage, which opens by itself;
+/// closed, the Audition page's button opens it again. The stage host draws it.
+#[test]
+fn flow_13_a_picture_auditions_in_a_window_and_the_audition_pages_button_opens_it_again() {
+    if common::stage_host().is_none() {
+        return common::skip("openlab-stage is not built beside the test engine");
+    }
+    let mut s = Screen::workspace_with_display();
+    s.menu(menu::CUES, &menu::new_cue("text"));
+    s.settle();
+    let made = s.store().workspace().cue_lists[0].cues[0].id;
+    let open = |s: &Screen| s.store().stages.iter().any(|e| e.audition_window);
+    assert!(!open(&s));
+    s.key(ALT, Key::Space);
+    in_time(&mut s, "its window opens by itself", open);
+    assert!(s.store().auditioning.contains(&made));
+    let key = s.window().key;
+    let close = Request::SetAuditionWindows { open: false };
+    s.h.state_mut().client.tell(key, close);
+    in_time(&mut s, "closed", |s| !open(s));
+    assert!(s.store().auditioning.contains(&made), "the cue runs on");
+    go_to(&mut s, Page::Audition);
+    s.click(words::AUDITION_WINDOWS);
+    in_time(&mut s, "the button opens it", open);
+    assert_eq!(s.window().settings.problem, None);
+}
+
 /// Flow 18, what a machine without Windows can tell: Alt-Space is taken out of the input as
 /// Audition GO, nothing of it is left for a menu or a field, a held one is one GO, and the Tools
 /// items show the workspace's keys and act.

@@ -133,7 +133,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - `cue_list::cue_mark` is the state mark of the list, the sidebar and a cart tile: the `audition` drawing in the running mark's place where the cue's own run is the audition (`Store::runs_as_audition`), blue bars for a paused one; `audition_beside` puts it in the preview's place for a preview and for a paused or stopping audition. A row is read out with ", auditioning" at its end. Active Cues leads a row's times with the word, but one on its way out says it is stopping, as any cue does.
 - `Press::AuditionGoKey` is held to "key up before the next GO" as GO's key is, whatever its letter.
 - Alt+Space: winit takes the character message that would open the window menu (`WM_SYSCHAR`) with the key press, so the system never sees it. No test here can show it: the tests have no system window. Check it on Windows after a winit change.
-- Settings > Audition is `settings/audition.rs`. An imported key map takes no key from a cue (`transfer::beside_cues`): an action whose default key a cue has gets none, and the window's foot counts them.
+- Settings > Audition is `settings/audition.rs`; its Show Audition Windows sends `set_audition_windows`, and the stage host draws the windows. An imported key map takes no key from a cue (`transfer::beside_cues`): an action whose default key a cue has gets none, and the window's foot counts them.
 - `tests/audition.rs` has a test per flow, on the Mac's `Audition` test show; the `audition-*` scenarios run in `twins`.
 
 ## Timecode in
