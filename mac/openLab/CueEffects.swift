@@ -162,10 +162,11 @@ enum EffectText {
         ["hz", "db", "db_per_octave", "ms", "s", "percent", "ratio"].contains(unit) ? loc("effect.unit.\(unit)") : ""
     }
 
-    /// A typed number: a comma for the point, the unit after it and `k` for thousands are taken. Nil when it
-    /// is no number.
-    static func typed(_ text: String) -> Double? {
-        var t = text.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: ",", with: ".")
+    /// A typed number: a comma for the point, the unit after it and `k` for thousands are taken. `1,500` is
+    /// fifteen hundred where `locale` separates thousands with a comma, and is refused elsewhere, where it
+    /// could be that or one and a half. Nil when it is no number.
+    static func typed(_ text: String, locale: Locale = .current) -> Double? {
+        var t = text.trimmingCharacters(in: .whitespaces).lowercased()
         t = t.replacingOccurrences(of: "\u{2212}", with: "-")
         for suffix in ["db/oct", "khz", "hz", "db", "ms", "%", ":1", "s"] where t.hasSuffix(suffix) {
             t = String(t.dropLast(suffix.count)) + (suffix == "khz" ? "k" : "")
@@ -174,6 +175,12 @@ enum EffectText {
         t = t.trimmingCharacters(in: .whitespaces)
         let thousands = t.hasSuffix("k")
         if thousands { t = String(t.dropLast()).trimmingCharacters(in: .whitespaces) }
+        let grouped = t.range(of: #"^[+-]?[1-9][0-9]{0,2}(,[0-9]{3})+(\.[0-9]*)?$"#, options: .regularExpression) != nil
+        if grouped {
+            guard locale.groupingSeparator == "," else { return nil }
+            t = t.replacingOccurrences(of: ",", with: "")
+        }
+        t = t.replacingOccurrences(of: ",", with: ".")
         guard !t.isEmpty, t.allSatisfy({ $0.isASCII && ($0.isNumber || "+-.".contains($0)) }), let v = Double(t),
             v.isFinite
         else { return nil }

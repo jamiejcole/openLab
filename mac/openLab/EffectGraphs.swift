@@ -257,7 +257,7 @@ final class DelayGraph: EffectGraph {
     /// does not crawl while the time is dragged.
     var seconds: Double {
         let wanted = number("time") / 1000 * 6
-        return [0.25, 0.5, 1, 2, 4, 8, 16].first { $0 >= wanted } ?? 16
+        return [0.2, 0.4, 1, 2, 4, 8, 16].first { $0 >= wanted } ?? 16
     }
 
     /// Each echo: when (seconds) and how loud (0 to 1).
@@ -307,7 +307,7 @@ final class DelayGraph: EffectGraph {
 final class ReverbGraph: EffectGraph {
     var seconds: Double {
         let wanted = number("pre_delay") / 1000 + number("decay")
-        return [0.5, 1, 2, 4, 8, 16, 24].first { $0 >= wanted } ?? 24
+        return [0.4, 1, 2, 4, 8, 16, 24].first { $0 >= wanted } ?? 24
     }
 
     override func drawGraph() {
