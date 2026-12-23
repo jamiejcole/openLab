@@ -52,6 +52,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Matching rules and the end-vs-pause tie: `references/timing.md` "Feedback".
 
 ## Chain bound (single home)
+- Every `handle` call looks at each cue that runs, so many triggers at one moment that need no call of their own go in one input (`Input::Each`). A cue is found with `cue_in` (the index), not `ws.find_cue`, on any path taken once per cue.
 - Zero-wait chains run inside one call (an auto-continue chain of zero waits starts every cue on one sample). Trigger cycles are possible (edits create them; commands do not check references).
 - The calls at one `now` start at most `chain_limit(ws)` = cue count in the workspace (all depths) + 64 cues between them. A call at another `now` has the whole limit.
 - Every start that creates or resumes a runtime counts: children started by their group, Start cues, Devamp's start-next-cue, second-trigger restarts and playlist next/previous, follow-through children.

@@ -625,7 +625,35 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 name: Some("Panto".into()),
             },
         ),
+        ("collaboration", Request::Collaboration),
+        ("set_sharing", Request::SetSharing { on: true }),
+        (
+            "set_guest_rights",
+            Request::SetGuestRights {
+                key: collab_key(1),
+                rights: CollabRights {
+                    view: true,
+                    edit: true,
+                    control: false,
+                },
+            },
+        ),
+        ("forget_guest", Request::ForgetGuest { key: collab_key(1) }),
+        (
+            "join_show",
+            Request::JoinShow {
+                address: "192.0.2.10".into(),
+                code: CollabCode::parse("7KQ2M9XTB4"),
+                workspace: None,
+            },
+        ),
+        ("list_hosts", Request::ListHosts),
+        ("forget_host", Request::ForgetHost { key: collab_key(2) }),
     ]
+}
+
+fn collab_key(n: u8) -> CollabKey {
+    CollabKey::from_hash([n; 32])
 }
 
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
@@ -704,6 +732,14 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 name: "USB Interface".into(),
                 channel: 2,
                 code: None,
+            },
+        ),
+        (
+            "join_show_again",
+            Request::JoinShow {
+                address: "booth.local:53101".into(),
+                code: None,
+                workspace: Some(workspace_id(7)),
             },
         ),
     ]
@@ -1806,6 +1842,104 @@ fn fixtures() -> Vec<(String, Sample)> {
         "osc_captured",
         server(ServerMessage::OscCaptured {
             address: "/btn/7".into(),
+        }),
+    );
+    add(
+        "collaboration",
+        server(ServerMessage::Collaboration {
+            state: Box::new(collaboration_sample()),
+        }),
+    );
+    add(
+        "result_collaboration",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Collaboration(Box::new(CollaborationState {
+                    error: Some("port 53100 is in use".into()),
+                    sharing: true,
+                    ..Default::default()
+                }))),
+            }),
+        }),
+    );
+    for (name, link) in [
+        ("remote_show", RemoteLink::Connected),
+        ("remote_show_retrying", RemoteLink::Retrying),
+        (
+            "remote_show_show_closed",
+            RemoteLink::Ended {
+                reason: RemoteEnd::ShowClosed,
+            },
+        ),
+        (
+            "remote_show_access_ended",
+            RemoteLink::Ended {
+                reason: RemoteEnd::AccessEnded,
+            },
+        ),
+        (
+            "remote_show_forgotten",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Forgotten,
+            },
+        ),
+    ] {
+        add(
+            name,
+            server(ServerMessage::RemoteShow {
+                state: Box::new(RemoteShowState {
+                    host: "Booth".into(),
+                    address: "192.0.2.10".into(),
+                    rights: NEW_GUEST_RIGHTS,
+                    link,
+                }),
+            }),
+        );
+    }
+    add(
+        "result_shared_shows",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::SharedShows {
+                    shows: vec![SharedShow {
+                        workspace_id: workspace_id(7),
+                        name: "Hamlet".into(),
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_hosts",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Hosts {
+                    hosts: vec![CollabHost {
+                        key: collab_key(2),
+                        name: "Booth".into(),
+                        address: "192.0.2.10".into(),
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_other_version",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Error(ErrorBody {
+                version: Some("0.2.0".into()),
+                ..ErrorBody::new(
+                    ErrorCode::OtherVersion,
+                    "the show computer has openLab 0.2.0, this one 0.1.0",
+                )
+            }),
         }),
     );
     add(
@@ -2942,6 +3076,32 @@ fn fixtures() -> Vec<(String, Sample)> {
 }
 
 /// Two open workspaces, a saved one with unsaved edits and an untitled one.
+fn collaboration_sample() -> CollaborationState {
+    CollaborationState {
+        sharing: true,
+        addresses: vec!["192.0.2.10".into(), "booth.local".into()],
+        error: None,
+        code: Some(JoinCode {
+            code: CollabCode::parse("7KQ2M9XTB4").unwrap(),
+            expires_in: 540,
+        }),
+        guests: vec![
+            GuestEntry {
+                key: collab_key(1),
+                name: "Front of house".into(),
+                rights: CollabRights::ALL,
+                address: Some("192.0.2.20".into()),
+            },
+            GuestEntry {
+                key: collab_key(3),
+                name: "Stage manager".into(),
+                rights: NEW_GUEST_RIGHTS,
+                address: None,
+            },
+        ],
+    }
+}
+
 fn workspace_list() -> Vec<WorkspaceInfo> {
     vec![
         WorkspaceInfo {
@@ -2951,6 +3111,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             path_hash: Some("0123456789abcdef".into()),
+            host: None,
         },
         WorkspaceInfo {
             doc: DocId(3),
@@ -2959,6 +3120,17 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            host: None,
+        },
+        // Another computer's show, joined from here.
+        WorkspaceInfo {
+            doc: DocId(5),
+            workspace_id: workspace_id(9),
+            name: "Lear".into(),
+            path: None,
+            dirty: false,
+            path_hash: None,
+            host: Some("Booth".into()),
         },
     ]
 }
@@ -3291,7 +3463,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 61);
+    assert_eq!(all_requests().len(), 68);
 }
 
 #[test]
@@ -4547,7 +4719,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 18;
+const ERROR_CODE_COUNT: usize = 31;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -4568,6 +4740,19 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::QlabTooNew => 15,
         ErrorCode::ShowFileTooNew => 16,
         ErrorCode::AlreadyExists => 17,
+        ErrorCode::HostOnly => 18,
+        ErrorCode::NoAccess => 19,
+        ErrorCode::NeedsEdit => 20,
+        ErrorCode::NeedsControl => 21,
+        ErrorCode::ShowModeViewOnly => 22,
+        ErrorCode::TooLate => 23,
+        ErrorCode::FileOutsideShow => 24,
+        ErrorCode::HostUnreachable => 25,
+        ErrorCode::WrongCode => 26,
+        ErrorCode::CodeNeeded => 27,
+        ErrorCode::JoinLocked => 28,
+        ErrorCode::HostChanged => 29,
+        ErrorCode::OtherVersion => 30,
     }
 }
 
@@ -5022,6 +5207,19 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::QlabTooNew,
         ErrorCode::ShowFileTooNew,
         ErrorCode::AlreadyExists,
+        ErrorCode::HostOnly,
+        ErrorCode::NoAccess,
+        ErrorCode::NeedsEdit,
+        ErrorCode::NeedsControl,
+        ErrorCode::ShowModeViewOnly,
+        ErrorCode::TooLate,
+        ErrorCode::FileOutsideShow,
+        ErrorCode::HostUnreachable,
+        ErrorCode::WrongCode,
+        ErrorCode::CodeNeeded,
+        ErrorCode::JoinLocked,
+        ErrorCode::HostChanged,
+        ErrorCode::OtherVersion,
     ]
 }
 
@@ -6623,6 +6821,31 @@ fn arb_request() -> impl Strategy<Value = Request> {
             }),
         Just(Request::OscState),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
+        Just(Request::Collaboration),
+        Just(Request::ListHosts),
+        any::<bool>().prop_map(|on| Request::SetSharing { on }),
+        (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
+            Request::SetGuestRights {
+                key: collab_key(k),
+                rights: CollabRights {
+                    view: true,
+                    edit,
+                    control,
+                },
+            }
+        }),
+        any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
+        any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
+        (
+            "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
+            proptest::option::of(any::<[u8; 10]>()),
+            proptest::option::of(any::<u128>()),
+        )
+            .prop_map(|(address, code, id)| Request::JoinShow {
+                address,
+                code: code.map(CollabCode::from_random),
+                workspace: id.map(workspace_id),
+            }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),
         any::<u128>().prop_map(|c| Request::SequenceSpan {
@@ -7437,4 +7660,220 @@ fn text_past_its_limit_is_cut_to_it_as_json() {
         assert!((95..=100).contains(&json), "{json} bytes: {cut:?}");
         assert!(text.starts_with(cut.trim_end_matches('\u{2026}')));
     }
+}
+
+/// A join code or key that is not one, an address that names no computer, and Edit without View
+/// are refused as the frame is read, and the refusal does not repeat the code.
+#[test]
+fn a_bad_collaboration_request_is_refused_as_it_is_read() {
+    let key = collab_key(1);
+    for bad in [
+        r#"{"type":"join_show","address":""}"#.to_owned(),
+        r#"{"type":"join_show","address":"http://booth/x"}"#.to_owned(),
+        r#"{"type":"join_show","address":"booth","code":"SECRETCODE!"}"#.to_owned(),
+        r#"{"type":"forget_guest","key":"00"}"#.to_owned(),
+        format!(
+            r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true,"control":false}}}}"#,
+            key.as_str()
+        ),
+    ] {
+        let error =
+            decode_client(&format!(r#"{{"type":"request","id":1,"request":{bad}}}"#)).unwrap_err();
+        assert!(!error.to_string().contains("SECRET"), "{error}");
+    }
+    let join = request(
+        1,
+        Request::JoinShow {
+            address: "booth".into(),
+            code: CollabCode::parse("7KQ2M9XTB4"),
+            workspace: None,
+        },
+    );
+    assert!(!format!("{join:?}").contains("7KQ2"), "{join:?}");
+}
+
+/// NET-06: what a guest may send is this list and nothing else. Every message, request, action,
+/// command and cue property the protocol has a sample of is looked up, so one given a class by
+/// mistake shows here (one with no class does not compile).
+#[test]
+fn a_guest_may_send_only_what_is_listed_here() {
+    use GuestClass::*;
+    let allowed: std::collections::BTreeMap<&str, GuestClass> = [
+        ("goodbye", Watch),
+        ("undo", Edit),
+        ("redo", Edit),
+        ("request snapshot", Watch),
+        ("request sequence_span", Watch),
+        ("request waveform", Watch),
+        ("request save", Edit),
+        ("transport go", Run),
+        ("transport go_from", Run),
+        ("transport resume_all", Run),
+        ("transport reset_all", Run),
+        ("transport set_playhead", Run),
+        ("transport set_playhead_by_number", Run),
+        ("transport playhead_next", Run),
+        ("transport playhead_previous", Run),
+        ("transport playhead_next_sequence", Run),
+        ("transport playhead_previous_sequence", Run),
+        ("transport start", Run),
+        ("transport start_list", Run),
+        ("transport list_trigger_released", Stop),
+        ("transport resume", Run),
+        ("transport load", Run),
+        ("transport seek", Run),
+        ("transport reset", Run),
+        ("transport revert_fade", Run),
+        ("transport trigger_released", Stop),
+        ("transport preview", Run),
+        ("transport batch", Run),
+        ("transport panic", Stop),
+        ("transport stop_all", Stop),
+        ("transport hard_stop_all", Stop),
+        ("transport panic_cue", Stop),
+        ("transport pause_all", Stop),
+        ("transport stop", Stop),
+        ("transport hard_stop", Stop),
+        ("transport pause", Stop),
+        ("transport stop_preview", Stop),
+        ("command add_cue", Edit),
+        ("command paste", Edit),
+        ("command paste_clipboard", Edit),
+        ("command remove_cue", Edit),
+        ("command move_cue", Edit),
+        ("command reparent_cue", Edit),
+        ("command set_cue_numbers", Edit),
+        ("command renumber", Edit),
+        ("command add_cue_list", Edit),
+        ("command remove_cue_list", Edit),
+        ("command move_cue_list", Edit),
+        ("command rename_cue_list", Edit),
+        ("command set_cue_list_number", Edit),
+        ("command set_cue_list_timecode", Edit),
+        ("command set_cue_list_property", Edit),
+        ("command add_cart", Edit),
+        ("command set_cart_grid", Edit),
+        ("command move_cart_cue", Edit),
+        ("command swap_cart_cues", Edit),
+        ("property flagged", Annotate),
+        ("property notes", Annotate),
+        ("property name", Edit),
+        ("property color", Edit),
+        ("property second_color", Edit),
+        ("property armed", Edit),
+        ("property auto_load", Edit),
+        ("property skip_if_disarmed", Edit),
+        ("property triggers", Edit),
+        ("property fade_and_stop_others", Edit),
+        ("property duck_others", Edit),
+        ("property group_mode", Edit),
+        ("property kind", Edit),
+        ("property kind_fields", Edit),
+        ("property media", Edit),
+        ("property stage", Edit),
+        ("property effects", Edit),
+        ("property edit_effects", Edit),
+        ("property blend_mode", Edit),
+        ("property destination", Edit),
+        ("property address", Edit),
+        ("property args", Edit),
+        ("property duration", Edit),
+        ("property load_to_time", Edit),
+        ("property pre_wait", Edit),
+        ("property post_wait", Edit),
+        ("property continue_mode", Edit),
+        ("property second_trigger", Edit),
+        ("property second_trigger_on_release", Edit),
+        ("property target", Edit),
+    ]
+    .into();
+    let command = |command: Command| ClientMessage::Command {
+        id: rid(1),
+        command: Box::new(command),
+        coalesce: None,
+    };
+    let set = |property| {
+        command(Command::SetCueProperty {
+            id: cue_id(10),
+            property,
+        })
+    };
+    let at = Position {
+        list: list(),
+        parent: None,
+        index: 0,
+    };
+    let mut messages: Vec<ClientMessage> = fixtures()
+        .into_iter()
+        .filter_map(|(_, sample)| match sample {
+            Sample::Client(message) => Some(message),
+            Sample::Server(_) => None,
+        })
+        .collect();
+    // Those the fixtures leave out.
+    messages.extend([
+        ClientMessage::Goodbye { shutdown: false },
+        ClientMessage::Goodbye { shutdown: true },
+        command(Command::Paste {
+            at: at.clone(),
+            cues: vec![sample_cue()],
+        }),
+        command(Command::RemoveCue { id: cue_id(10) }),
+        command(Command::MoveCue {
+            id: cue_id(10),
+            index: 1,
+        }),
+        command(Command::ReparentCue {
+            id: cue_id(10),
+            to: at,
+        }),
+        command(Command::SetCueNumbers { numbers: vec![] }),
+        set(CueProperty::Flagged { value: true }),
+        set(CueProperty::Color {
+            value: CueColor::Red,
+        }),
+        set(CueProperty::Armed { value: true }),
+        set(CueProperty::PreWait { value: 1.0 }),
+        set(CueProperty::PostWait { value: 1.0 }),
+        set(CueProperty::ContinueMode {
+            value: ContinueMode::AutoFollow,
+        }),
+        set(CueProperty::SecondTrigger {
+            value: SecondTrigger::Stop,
+        }),
+        set(CueProperty::SecondTriggerOnRelease { value: true }),
+        set(CueProperty::Target { value: None }),
+    ]);
+    let ws = snapshot().workspace;
+    let mut seen = BTreeSet::new();
+    for message in messages {
+        let json = serde_json::to_value(&message).unwrap();
+        let kind = |v: &serde_json::Value| v["type"].as_str().unwrap().to_owned();
+        let name = match kind(&json).as_str() {
+            "request" => format!("request {}", kind(&json["request"])),
+            "transport" => format!("transport {}", kind(&json["action"])),
+            "command" => match kind(&json["command"]).as_str() {
+                "set_cue_property" => format!("property {}", kind(&json["command"]["property"])),
+                // Judged by the commands in it: core's own tests.
+                "transaction" => continue,
+                other => format!("command {other}"),
+            },
+            other => other.to_owned(),
+        };
+        let class = message_class(&message, &ws);
+        if message == (ClientMessage::Goodbye { shutdown: true }) {
+            assert_eq!(class, HostOnly);
+            continue;
+        }
+        assert_eq!(
+            class,
+            allowed.get(name.as_str()).copied().unwrap_or(HostOnly),
+            "{name}"
+        );
+        if class != HostOnly {
+            seen.insert(name);
+        }
+    }
+    let listed: BTreeSet<String> = allowed.keys().map(|k| (*k).to_owned()).collect();
+    assert_eq!(seen, listed, "every line of the list has a sample");
 }

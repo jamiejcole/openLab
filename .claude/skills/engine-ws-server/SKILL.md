@@ -1,11 +1,11 @@
 ---
 name: engine-ws-server
-description: "Load when changing or reviewing the engine's WebSocket server: engine/crates/engine/src/net/ (ws.rs, hub.rs, token.rs, refusals.rs), handshake, hub fan-out, slow clients, snapshot and ordering rules. OSC is skill osc; app relaunch is skill engine-lifecycle; schemas: docs/protocol.md."
+description: "Load when changing or reviewing the engine's WebSocket server: engine/crates/engine/src/net/ (ws.rs, hub.rs, token.rs, refusals.rs), handshake, fan-out, slow clients, snapshot order; or collaboration's link (net/collab/). OSC is skill osc; app relaunch is engine-lifecycle; schemas: docs/protocol.md."
 ---
 
 # Engine WebSocket server (`net/`)
 
-Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connections), `hub.rs` (fan-out, tap), `token.rs`, `refusals.rs` (rate-limited refusal logging). The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `relaunch.rs`/`stopping.rs` (skill `engine-lifecycle`). Tunables are `ServerConfig::default()` in `ws.rs`; tests shorten them, so test timeouts are hang guards only.
+Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connections), `hub.rs` (fan-out, tap), `token.rs`, `refusals.rs` (rate-limited refusal logging), `gated.rs` (the pre-auth byte cap). The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `relaunch.rs`/`stopping.rs` (skill `engine-lifecycle`). Tunables are `ServerConfig::default()` in `ws.rs`; tests shorten them, so test timeouts are hang guards only.
 
 ## Must not break
 - The control thread and audio thread are never blocked by the network: the control side only `send`s or `try_send`s on the reply and outbound channels, which wake net tasks directly.
@@ -60,3 +60,6 @@ The fan-out task also offers every doc's `model_changed`, `runtime`, `document`,
 
 ## Client contract (lives in `docs/protocol.md`)
 The client-visible rules above (held `result`, `result.revision` ahead of the model means request a `snapshot`, never pipeline snapshot requests, results may reorder, gaps are forwarded, reserved id) are client obligations; if you change one, change `docs/protocol.md` and the Swift client (`EngineClient`) in the same commit.
+
+## Collaboration link
+`net/collab/` lets a second computer's engine join over the network, on a thread and listener of its own. Read `references/collab-link.md` before touching it.

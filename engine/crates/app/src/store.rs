@@ -464,6 +464,10 @@ impl Store {
             | ServerMessage::WaveformPartial { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
+            // Collaboration (NET-06): no engine sends these yet, and the app shows none of it.
+            ServerMessage::Collaboration { .. } | ServerMessage::RemoteShow { .. } => {
+                return Applied::Ignored;
+            }
         }
         Applied::Yes
     }

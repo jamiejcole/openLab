@@ -149,10 +149,10 @@ impl CueEngine {
     /// Whether a cue of the list is active as a cue's second trigger counts it: not broken, not
     /// fading out in a panic, and paused only if `paused` says so.
     pub(super) fn list_active(&self, list: &CueList, paused: bool) -> bool {
-        tree::descendants(&list.cues).any(|c| self.runs(c.id, paused))
+        tree::descendants(&list.cues).any(|c| self.cue_runs(c.id, paused))
     }
 
-    fn runs(&self, cue: CueId, paused: bool) -> bool {
+    fn cue_runs(&self, cue: CueId, paused: bool) -> bool {
         matches!(self.slots.get(&cue), Some(Slot::Active(run))
             if !run.is_broken() && !run.panicked && (paused || run.paused_at.is_none()))
     }
@@ -176,7 +176,7 @@ impl CueEngine {
                             ..
                         }
                 );
-                if loops && self.runs(cue.id, true) {
+                if loops && self.cue_runs(cue.id, true) {
                     self.devamp(None, cue.id, order, cx.now, cx);
                 }
             }
@@ -185,11 +185,13 @@ impl CueEngine {
         let running: Vec<CueId> = list
             .cues
             .iter()
-            .filter(|c| tree::descendants(std::slice::from_ref(*c)).any(|c| self.runs(c.id, true)))
+            .filter(|c| {
+                tree::descendants(std::slice::from_ref(*c)).any(|c| self.cue_runs(c.id, true))
+            })
             .map(|c| c.id)
             .collect();
         for cue in tree::descendants(&list.cues) {
-            if self.runs(cue.id, true) {
+            if self.cue_runs(cue.id, true) {
                 self.touch(cue.id);
             }
         }
@@ -237,7 +239,7 @@ impl CueEngine {
                     && !self.event_touched(**id)
                     && super::others::can_be_stopped(slot)
             })
-            .map(|(id, _)| (super::group::ancestors(ws, *id).len(), *id))
+            .filter_map(|(id, _)| Some((self.place_of(ws, *id)?.1.len(), *id)))
             .collect();
         self.fade_out_and_stop(targets, others.duration, cx);
     }

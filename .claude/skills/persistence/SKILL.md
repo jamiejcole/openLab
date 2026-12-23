@@ -29,6 +29,7 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 ```
 <app-support>/openLab/settings.json                                       per-machine settings
 <app-support>/openLab/Templates/<name>.openlab                            workspace templates
+<app-support>/openLab/collab.key                                          collaboration's key pair (Windows: `%LOCALAPPDATA%\openLab`)
 <show folder>/<show name> backups/<time>.openlab                           rolling backups, beside the show file
 <app-support>/openLab/Recovery/<workspace-id>-<path-hash>.openlab         autosave of a saved show
 <app-support>/openLab/Recovery/<workspace-id>.openlab                     autosave of a never-saved show
@@ -97,7 +98,7 @@ Details of the replace:
 - **A name becomes a path only after `check_template_name`** (core), on every request and on `default_template` as settings are loaded. A name finds its file by listing the folder (exact, else case and form ignored), so nothing is opened, replaced or deleted outside it.
 - **Only a regular file is read** (`load_template`: `symlink_metadata` first). A link is never followed or written through; rename and delete act on the link itself.
 - **Saving never touches the doc**: a clone of its model, media made absolute (`absolute_media`), a fresh id, Edit Mode. An existing file is replaced atomically; a new one is put in place with `rename_no_replace`. A held file is refused (`already_open`) for save, rename and delete.
-- **Machine settings follow by id**: the source workspace's entry is copied to the template's id on save, and the template's to the new workspace's before its patches first resolve.
+- **Machine settings follow by id** (`copy_workspace`; never `sharing`: what comes from a template is shared by nobody's choice): the source workspace's entry is copied to the template's id on save, and the template's to the new workspace's before its patches first resolve.
 - **Two threads.** List, save, rename, delete and set-default run on `openlab-templates`, one at a time, timed by `stall_clock`; a stuck one is abandoned and answered `io`.
   - A thread changes a file only after moving the request from wanted to changing, which the timeout races to give up, so an answered request changes nothing later (a stall inside the change is reported as unknown), and no further change starts while one is stuck.
   - They never take the document slot. Reading a template for a new workspace is a document-worker job (`DocJob::Template`).
@@ -166,6 +167,9 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - An entry `{"device": "", "channels": []}` means the operator cleared the mapping. It is kept, so the patch stays unmapped and is not auto-mapped.
 - Output route displays (video): `workspaces.<id>.routes.<route id>` = `{display, name, width, height, partial?}` (`partial` `{columns, rows, index}`: the part of the display, absent: the whole one), written by `set_route_display` and by a new workspace's default route; no entry means no display on this machine. A damaged entry drops only itself. An older file's per-stage `stages` entries are not read. Skill `video`.
 - Monitor windows (video): `workspaces.<id>.monitors.<stage id>` = `{float, x, y, width, height}` (whole points, system screen coordinates; size 1 to 16384, corner within 1000000 of the origin), written when the stage host reports a monitor window moved, resized or floated (`monitor_layout`), at most 64 a workspace; a damaged entry (bad id, out of range, over the cap) drops only itself with a warning. Skill `video`.
+- Collaboration (core `settings.rs`): `collaboration.guests.<key>` = `{name, rights}` (at most 64: the computers that may join shows shared here), `collaboration.hosts` = `[{key, name, address}]` (at most 32, the latest first: the computers this one has joined) and `workspaces.<id>.sharing` = `{path_hash?}` (the workspace is shared, from the file with that `path_hash` only).
+  Never in a show file: opening one shares nothing and admits nobody, and a copy with the same workspace id is another file, so not shared. A damaged entry drops only itself with a warning, so it admits nobody. A private key never goes in `settings.json`, which is copied aside when damaged.
+  A save to another file moves `sharing` there (`Engine::sharing_at`); a show with no file yet is shared in memory only, and kept by its first save. `hosts` is not read or written yet, and the rest only by an engine that takes guests (skill `engine-control`, "Guests").
 - **An external edit of `settings.json` while the engine runs is overwritten at the next rewrite** (it writes the in-memory copy).
 - If the file could not be read at start (an I/O error, not "missing"), or it produced warnings and its `.corrupt` copy could not be made, the engine keeps default mappings in memory only, warns once and never writes the file (`ControlConfig::machine_writable`). If the settings thread cannot start or has stopped, mappings stay in memory with a warning.
 - At shutdown the engine waits at most `DROP_WAIT` (5 s) for the settings thread's pending write. A write stuck on a hung volume is left to finish on its own, so it never holds up quit or relaunch.

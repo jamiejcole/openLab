@@ -11,7 +11,11 @@ Every change to a workspace is a `Command` (`openlab-core`: `command.rs` with `c
 let inverse = workspace.apply(command)?;   // Result<Inverse, CommandError>
 ```
 
-`Inverse` is a `Command`: applying it undoes the original, applying that result redoes it. `History` holds the undo and redo stacks of inverses and is the **only** thing that changes a workspace in the engine (`execute`, `execute_coalescing`, `undo`, `redo`). Undo is unlimited. Call `History::clear` when the workspace changes behind its back. `execute` returns `Ok(true)` if it recorded a change and `Ok(false)` if it changed nothing.
+`Inverse` is a `Command`: applying it undoes the original, applying that result redoes it. `History` holds the undo and redo stacks of inverses and is the **only** thing that changes a workspace in the engine (`execute`, `execute_coalescing`, `undo`, `redo`). Undo is unlimited. Call `History::clear` when the workspace changes behind its back.
+
+A doc holds `Histories` (`histories.rs`): one `History` for the show computer and one per collaboration guest.
+
+`execute` returns `Ok(true)` if it recorded a change and `Ok(false)` if it changed nothing.
 
 Each step also carries its name (`step_name.rs`, `StepName`: stage, route, region and cue edits (add, remove, move, paste, renumber, rename, other property), named from the command and the workspace before it; a transaction of one command takes its name, one of several properties of one route is `EditRoute`, a transaction of several cue edits with one name keeps it, others none).
 Undo and redo move the name with the step, a coalesced gesture keeps its first edit's; `undo_name` / `redo_name` reach clients in `document` (docs/protocol.md).
@@ -24,6 +28,9 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 - **An undo or redo is never refused because a cue is playing**, and is never refused for a value problem (`apply_restoring`).
 - **A no-op is not an edit**: no undo step, no revision, no `model_changed`, document stays clean.
 - **A hostile client cannot overflow the stack or fill memory through one command**: depth is checked before recursing; memory bounds are refused.
+- **Each person undoes their own edits only, and nobody's step is dropped or blocked for what somebody else did** (`Histories`). `step_within` applies a step as far as it fits: values somebody else set since stay (`Changed` remembers who set each last; of a cue's kind each field by itself), what is about a missing cue is skipped, and a cue it brings back always comes back. `Stepped` says what was left out.
+  While another person can edit (`EditBy::shared`), adding, removing and moving cues or lists is not recorded. A guest's history is bounded in steps and bytes, the show computer's is not. There is one way for the show computer and guests, joined or not: no path of its own for either.
+  A new `Command` that adds, removes or moves a cue or list goes in `is_structural`, one a guest can send that sets a value in `each_slot`, a property that sets one field of the kind in `field_of`, and each gets its cost in `edit_cost.rs`.
 - **No edit makes a workspace too large to send.** The engine applies commands, undo and redo through `History::execute_within` / `step_within` with the doc's `Weight`: one that would take the workspace past `MAX_WORKSPACE_WEIGHT` is refused (`WorkspaceTooLarge`) and rolled back, history untouched (`references/limits.md`).
 - **A volume limit can never be exceeded by any command**, fader or peer (see `references/settings-hotkeys-volume.md`).
 

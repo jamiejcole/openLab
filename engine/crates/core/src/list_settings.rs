@@ -7,8 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::collab::on_release_only_stops;
 use crate::command::blank_cue;
-use crate::cue::{Cue, CueColor, DuckOthers, FadeAndStopOthers, Hotkey, SecondTrigger, Triggers};
+use crate::cue::{
+    Cue, CueColor, CueKind, DuckOthers, FadeAndStopOthers, Hotkey, SecondTrigger, Triggers,
+};
 use crate::model::{CueId, CueListId, Workspace};
 use crate::video_text::TextRun;
 
@@ -50,6 +53,13 @@ impl Default for ListSettings {
 impl ListSettings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether letting go of the list's trigger can only end its cues, or let them leave their
+    /// loops: as [`crate::release_only_stops`] says of a cue.
+    pub fn release_only_stops(&self) -> bool {
+        let option = self.second_trigger.effective(&CueKind::Memo);
+        on_release_only_stops(self.second_trigger_on_release, option)
     }
 
     /// The settings on a cue that does nothing else, its id the list's, to be judged or edited as

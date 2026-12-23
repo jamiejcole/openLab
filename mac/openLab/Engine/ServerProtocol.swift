@@ -378,9 +378,36 @@ struct ErrorCode: Hashable, Sendable, Codable, ExpressibleByStringLiteral, Custo
     static let qlabTooNew: ErrorCode = "qlab_too_new"
 }
 
+/// Collaboration (NET-06).
+extension ErrorCode {
+    // What a guest sent is refused by the show computer.
+    /// Only the show computer may do it, whatever the guest's rights.
+    static let hostOnly: ErrorCode = "host_only"
+    /// No View right, or the show is not shared; also an answer to `joinShow`.
+    static let noAccess: ErrorCode = "no_access"
+    static let needsEdit: ErrorCode = "needs_edit"
+    static let needsControl: ErrorCode = "needs_control"
+    static let showModeViewOnly: ErrorCode = "show_mode_view_only"
+    /// A start or playhead move took over a second to arrive.
+    static let tooLate: ErrorCode = "too_late"
+    static let fileOutsideShow: ErrorCode = "file_outside_show"
+    // `joinShow` is refused.
+    static let hostUnreachable: ErrorCode = "host_unreachable"
+    static let wrongCode: ErrorCode = "wrong_code"
+    static let codeNeeded: ErrorCode = "code_needed"
+    /// Too many wrong codes: wait and try again.
+    static let joinLocked: ErrorCode = "join_locked"
+    /// Another computer than the one joined before answers at that address.
+    static let hostChanged: ErrorCode = "host_changed"
+    /// The other computer has another openLab version (`ErrorBody.version`).
+    static let otherVersion: ErrorCode = "other_version"
+}
+
 struct ErrorBody: Hashable, Sendable, Decodable {
     let code: ErrorCode
     let message: String
+    /// With `otherVersion`: the openLab version of the other computer.
+    var version: String? = nil
 }
 
 /// One patch's place on this machine; nil `mapping`: never mapped, or cleared.
@@ -1166,6 +1193,12 @@ enum ResultData: Sendable, Equatable, Decodable {
     /// A transport action's answer: the workspace's runtime `seq` once it was handled; a client
     /// that has applied that `seq` has seen every change the action made.
     case transport(seq: UInt64)
+    /// NET-06: who may join the workspace from another computer.
+    case collaboration(CollaborationState)
+    /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
+    case sharedShows([SharedShow])
+    /// The computers whose shows this one has joined, the latest first.
+    case hosts([CollabHost])
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
@@ -1244,6 +1277,9 @@ enum ResultData: Sendable, Equatable, Decodable {
                 stages: try c.decode([StageEntry].self, forKey: "stages"))
         case "sequence_span": self = .sequenceSpan(try c.decodeIfPresent(Double.self, forKey: "span"))
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
+        case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
+        case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
+        case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
         #if DEBUG
             case "stage_probe":
                 self = .stageProbe(
@@ -1308,19 +1344,25 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
     /// The hash the engine names this doc's autosave by (a `recovery_entries` entry's
     /// `path_hash`); nil for a doc never saved, or from an engine that does not send it.
     let pathHash: String?
+    /// NET-06: the show computer's name, for a workspace that is another computer's; nil: ours.
+    let host: String?
     enum CodingKeys: String, CodingKey {
-        case doc, name, path, dirty
+        case doc, name, path, dirty, host
         case workspaceId = "workspace_id"
         case pathHash = "path_hash"
     }
 
-    init(doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil) {
+    init(
+        doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil,
+        host: String? = nil
+    ) {
         self.doc = doc
         self.workspaceId = workspaceId
         self.name = Self.shownName(stored: name, path: path)
         self.path = path
         self.dirty = dirty
         self.pathHash = pathHash
+        self.host = host
     }
 
     /// The name the app shows (window title, prompts, lists): a saved workspace is named after its
@@ -1340,6 +1382,7 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         name = Self.shownName(stored: stored, path: path)
         dirty = try c.decode(Bool.self, forKey: .dirty)
         pathHash = try c.decodeIfPresent(String.self, forKey: .pathHash)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
     }
 }
 
@@ -1407,6 +1450,10 @@ enum ServerMessage: Sendable, Decodable {
     case inputDevices([InputDeviceEntry], access: MicrophoneAccess)
     /// AUD-14: the start of a `waveform` answer, sent while its file is still being read.
     case waveformPartial(WaveformPartial)
+    /// NET-06: who may join this workspace from another computer changed.
+    case collaboration(CollaborationState)
+    /// NET-06: this workspace is another computer's: what we may do in it and how the link is.
+    case remoteShow(RemoteShowState)
     /// A `type` this client does not know: logged and dropped by the client.
     case unknown(type: String)
 
@@ -1460,6 +1507,8 @@ enum ServerMessage: Sendable, Decodable {
         case "midi_devices": self = .midiDevices(inputs: try d("inputs"), outputs: try d("outputs"))
         case "input_devices": self = .inputDevices(try d("devices"), access: try d("access"))
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
+        case "collaboration": self = .collaboration(try d("state"))
+        case "remote_show": self = .remoteShow(try d("state"))
         default: self = .unknown(type: type)
         }
     }

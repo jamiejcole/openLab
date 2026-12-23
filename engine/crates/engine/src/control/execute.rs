@@ -215,6 +215,7 @@ impl DocCx<'_> {
                             &mut self.doc.active_list,
                             self.doc.model.engine(),
                             action,
+                            self.doc.guest_acts,
                         );
                     }
                     changes.push(change);
@@ -457,13 +458,20 @@ fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
 
 /// Whether a playhead's move makes its list the one GO acts on, and makes it so: only a move the
 /// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
-/// or the first report of a list never takes GO away from it.
-fn follow_active(active: &mut Option<CueListId>, engine: &CueEngine, action: &Action) -> bool {
+/// or the first report of a list never takes GO away from it. Nor does a move by a person at
+/// another computer (`guest`): the operator here, and what is wired to this computer, stay on
+/// their list.
+fn follow_active(
+    active: &mut Option<CueListId>,
+    engine: &CueEngine,
+    action: &Action,
+    guest: bool,
+) -> bool {
     let Action::PlayheadChanged { list, .. } = action else {
         return false;
     };
     let follows = match engine.playhead_move(*list) {
-        Some(PlayheadMove::Operator) => true,
+        Some(PlayheadMove::Operator) => !guest,
         Some(PlayheadMove::GoTo(from)) => from.is_some() && from == *active,
         None => false,
     };

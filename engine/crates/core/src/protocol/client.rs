@@ -823,6 +823,46 @@ pub enum Request {
         height: u32,
         points: Vec<[f32; 2]>,
     },
+    // Collaboration (NET-06). None is ever taken from a guest.
+    /// Who may join the connection's workspace from another computer: answers `collaboration`.
+    /// Workspace-bound.
+    Collaboration,
+    /// Shares the connection's workspace with other computers, or stops: everyone joined to it is
+    /// let go at once. Kept on this machine for this workspace at this file, never in the show
+    /// file. Answers `ok`, or `io` when it cannot be kept (nothing changes). Workspace-bound.
+    SetSharing {
+        on: bool,
+    },
+    /// What the computer `key` may do in the shows shared here, at once also when it is joined.
+    /// Edit and Control need View (else `bad_request`); without View it is let go and cannot
+    /// join, but stays known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
+    SetGuestRights {
+        key: crate::CollabKey,
+        rights: crate::CollabRights,
+    },
+    /// Forgets the computer `key`: it is let go and needs a new code to join again. Answers
+    /// `ok`, `not_found` or `io`. App-scope.
+    ForgetGuest {
+        key: crate::CollabKey,
+    },
+    /// Joins a show shared by the computer at `address` ([`crate::CollabAddress`]). `code`: that
+    /// computer's join code, needed the first time only. `workspace`: which of its shows, when
+    /// it shares several. Answers `opened { doc }`, or `shared_shows` when `workspace` has to
+    /// say which. App-scope.
+    JoinShow {
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<crate::CollabCode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<WorkspaceId>,
+    },
+    /// The computers whose shows this one has joined, the latest first: answers `hosts`.
+    /// App-scope.
+    ListHosts,
+    /// Forgets the computer `key` in that list. Answers `ok`, `not_found` or `io`. App-scope.
+    ForgetHost {
+        key: crate::CollabKey,
+    },
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.
@@ -880,6 +920,21 @@ pub enum RecoveryChoice {
 pub const MAX_FOLDER_BYTES: usize = 4096;
 
 impl ClientMessage {
+    /// The id its result will have; `None`: it gets none (`hello`, `goodbye`).
+    pub fn request_id(&self) -> Option<RequestId> {
+        match self {
+            Self::Transport { id, .. }
+            | Self::Command { id, .. }
+            | Self::Undo { id }
+            | Self::Redo { id }
+            | Self::Request { id, .. }
+            | Self::Close { id, .. }
+            | Self::Panic { id }
+            | Self::Hotkey { id, .. } => Some(*id),
+            Self::Hello { .. } | Self::Goodbye { .. } => None,
+        }
+    }
+
     /// Checks what serde cannot: numbers that must be finite and in range, paths not empty.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
@@ -953,6 +1008,18 @@ impl ClientMessage {
                     field: "request.display",
                 })
             }
+            Self::Request {
+                request: Request::JoinShow { address, .. },
+                ..
+            } if crate::CollabAddress::parse(address).is_none() => Err(ProtocolError::OutOfRange {
+                field: "request.address",
+            }),
+            Self::Request {
+                request: Request::SetGuestRights { rights, .. },
+                ..
+            } if !rights.is_consistent() => Err(ProtocolError::OutOfRange {
+                field: "request.rights",
+            }),
             #[cfg(feature = "test-support")]
             Self::Request {
                 request: Request::MonitorProbe { width, height, .. },

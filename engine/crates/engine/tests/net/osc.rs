@@ -239,6 +239,7 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    host: None,
                 };
                 let mut workspaces = vec![info(DOC, &ws)];
                 if let Some(second) = c.second.lock().unwrap().as_ref() {
@@ -354,6 +355,7 @@ impl Out {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                host: None,
             }],
         };
         tx.try_send(Outgoing::all(list)).unwrap();
@@ -2985,6 +2987,7 @@ impl Fix {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    host: None,
                 },
                 openlab_core::protocol::WorkspaceInfo {
                     doc: DOC2,
@@ -2993,6 +2996,7 @@ impl Fix {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    host: None,
                 },
             ],
         };

@@ -701,6 +701,8 @@ pub fn gated_waveform(
 pub struct ProbeTime {
     base: std::time::Instant,
     elapsed_ms: std::sync::Arc<AtomicU64>,
+    /// How far each look at the clock moves it: whatever is timed between two takes as long.
+    pub step_ms: std::sync::Arc<AtomicU64>,
 }
 
 impl ProbeTime {
@@ -708,13 +710,16 @@ impl ProbeTime {
         Self {
             base: std::time::Instant::now(),
             elapsed_ms: std::sync::Arc::new(AtomicU64::new(0)),
+            step_ms: std::sync::Arc::new(AtomicU64::new(0)),
         }
     }
 
     pub fn clock(&self) -> openlab_engine::control::ProbeClock {
         let t = self.clone();
         openlab_engine::control::ProbeClock::new(move || {
-            t.base + std::time::Duration::from_millis(t.elapsed_ms.load(Ordering::Acquire))
+            let step = t.step_ms.load(Ordering::Acquire);
+            let at = t.elapsed_ms.fetch_add(step, Ordering::AcqRel) + step;
+            t.base + std::time::Duration::from_millis(at)
         })
     }
 

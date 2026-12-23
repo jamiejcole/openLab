@@ -177,7 +177,7 @@ impl CueEngine {
 
     /// `cue`'s action started on `at` with "duck or boost others" on.
     pub(super) fn start_duck(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return;
         };
         let d = model.duck_others;
@@ -399,16 +399,15 @@ impl CueEngine {
             if mine.contains(id) || !can_be_stopped(slot) {
                 continue;
             }
-            let Some(other) = tree::find_path(ws, *id) else {
+            let Some((list, groups)) = self.place_of(ws, *id) else {
                 continue;
             };
-            let groups = ancestors(ws, *id);
             let inside = match settings.scope {
                 OthersScope::All => true,
-                OthersScope::List => other.list == path.list,
+                OthersScope::List => list == path.list,
                 // A peer is another cue at the cue's own level, or anything inside one.
                 OthersScope::Peers => {
-                    other.list == path.list
+                    list == path.list
                         && match parent {
                             Some(p) => groups.contains(&p),
                             None => true,

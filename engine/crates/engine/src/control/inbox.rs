@@ -149,6 +149,9 @@ pub enum Inbox {
     /// with the app, and every stage's window comes down until an app connects again (cues play
     /// on unseen).
     AppsGone,
+    /// From another computer joined to a show here, or asking to join: queued as it comes and
+    /// acted on at the next tick (`guests`).
+    Guest(super::guests::GuestMail),
     /// Stop the control loop.
     Shutdown,
 }

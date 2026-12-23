@@ -2438,3 +2438,86 @@ fn stopping_a_preview_silences_what_it_still_sounds() {
         rig.at(now + 300, Input::StopPreview { cue: None });
     }
 }
+
+/// Stop Selected: several stops in one input do what the same stops do one after another, whatever
+/// is stopped: a group and what is in it, a playlist's child, cues that follow each other, one
+/// that fades and one that is idle.
+#[test]
+fn stops_given_together_do_what_they_do_one_by_one() {
+    let wait = |n, seconds| cue(n, CueKind::Wait { duration: seconds });
+    let follows = |n| Cue {
+        continue_mode: ContinueMode::AutoFollow,
+        ..wait(n, 3.0)
+    };
+    let playlist = GroupMode::Playlist {
+        loop_: true,
+        shuffle: false,
+    };
+    let cues = vec![
+        grp(10, GroupMode::Timeline, vec![wait(11, 5.0), wait(12, 0.5)]),
+        grp(20, playlist, vec![wait(21, 2.0), wait(22, 2.0)]),
+        follows(30),
+        Cue {
+            continue_mode: AC,
+            post_wait: 0.0,
+            ..wait(31, 4.0)
+        },
+        wait(32, 4.0),
+        cue(40, audio()),
+        wait(50, 1.0),
+    ];
+    let ws = workspace(cues);
+    let all = [10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 50];
+    let fade = |on: bool| {
+        on.then_some(FadeSpec {
+            duration: 1.0,
+            curve: FadeCurve::Linear,
+        })
+    };
+    for round in 0..40usize {
+        // Another selection, order and mix of fades each time.
+        let stops: Vec<Input> = (0..all.len())
+            .map(|i| (i * 3 + round) % all.len())
+            .filter(|i| (round >> (i % 5)) & 1 == 0 || i % 3 == round % 3)
+            .map(|i| {
+                let cue = id(all[i]);
+                match (i + round) % 6 {
+                    0 => Input::Pause { cue },
+                    1 => Input::PanicCue { cue },
+                    2 => Input::PanicCueInBatch { cue },
+                    n => Input::Stop {
+                        cue,
+                        fade_out: fade(n == 3),
+                    },
+                }
+            })
+            .collect();
+        let mut runs = [false, true].map(|together| {
+            let mut engine = CueEngine::new(EngineConfig::new(1000, 10, 7).unwrap());
+            for n in [10, 20, 30, 31, 40] {
+                engine.handle(&ws, Input::Start { cue: id(n) }, 100);
+            }
+            let mut out = Vec::new();
+            if together {
+                let inputs = stops.clone();
+                out.extend(engine.handle(&ws, Input::Each { inputs }, 600));
+            } else {
+                for stop in &stops {
+                    out.extend(engine.handle(&ws, stop.clone(), 600));
+                }
+            }
+            for now in (700..9000).step_by(100) {
+                out.extend(engine.handle(&ws, Input::Tick, now));
+            }
+            // Which cue is told first within the call may differ; what is told may not.
+            let mut out: Vec<String> = out.iter().map(|a| format!("{a:?}")).collect();
+            out.sort();
+            (out, engine.cue_states().collect::<Vec<_>>())
+        });
+        let (together, one_by_one) = {
+            let [one, both] = &mut runs;
+            (std::mem::take(both), std::mem::take(one))
+        };
+        assert_eq!(together, one_by_one, "round {round}: {stops:?}");
+    }
+}

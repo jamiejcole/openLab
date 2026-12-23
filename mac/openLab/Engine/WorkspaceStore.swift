@@ -706,6 +706,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
+        case .collaboration, .remoteShow:
+            // NET-06: no engine sends these yet, and the app shows none of it.
+            break
         }
         return .applied
     }

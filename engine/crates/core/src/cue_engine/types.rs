@@ -143,6 +143,10 @@ pub enum Input {
     HardStop {
         cue: CueId,
     },
+    /// Several stops, pauses or panics of a cue at one moment, in order (Stop Selected).
+    Each {
+        inputs: Vec<Input>,
+    },
     Pause {
         cue: CueId,
     },

@@ -3,6 +3,8 @@
 //! Transport actions (GO, stop, pause, panic, hotkeys): what each feeds the cue engine, and the
 //! orphaned voices a stop or panic must silence itself.
 
+use std::collections::HashSet;
+
 use openlab_audio::CommandKind;
 use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueState, Input, SampleTime, descendants};
@@ -21,20 +23,54 @@ impl DocCx<'_> {
             // The panic_cue items after the first are one press with it: a child an earlier
             // item's group set fading is not pressed a second time (PB-03).
             let mut panicked = false;
-            for item in actions {
+            let mut actions = actions.into_iter().peekable();
+            loop {
+                let mut stops = Vec::new();
+                while let Some(stop) = actions.next_if(stops_one) {
+                    stops.push(stop);
+                }
+                self.stop_each(stops, &mut panicked, now);
+                let Some(item) = actions.next() else { break };
                 if item.batch_cue().is_some() {
-                    let panic_cue = matches!(item, TransportAction::PanicCue { .. });
-                    self.transport_one(item, now, panicked);
-                    panicked |= panic_cue;
+                    self.transport_one(item, now);
                 }
             }
             return;
         }
-        self.transport_one(action, now, false);
+        self.transport_one(action, now);
     }
 
-    /// One transport action; `later_panic`: a `panic_cue` after another of the same batch.
-    fn transport_one(&mut self, action: TransportAction, now: SampleTime, later_panic: bool) {
+    /// The stops of a batch that follow each other, in one call of the cue engine.
+    /// `panicked`: a `panic_cue` of the batch came before.
+    fn stop_each(&mut self, stops: Vec<TransportAction>, panicked: &mut bool, now: SampleTime) {
+        if stops.is_empty() {
+            return;
+        }
+        for stop in &stops {
+            self.observe_transport(stop);
+        }
+        // One that fades leaves no voice behind that its cue does not own.
+        let cut: HashSet<CueId> = (stops.iter().filter_map(orphan_scope))
+            .filter_map(|scope| match scope {
+                Scope::Cue(cue) => Some(cue),
+                Scope::All | Scope::Cues(_) => None,
+            })
+            .collect();
+        let inputs = (stops.into_iter())
+            .filter_map(transport_input)
+            .map(|input| match input {
+                Input::PanicCue { cue } if std::mem::replace(panicked, true) => {
+                    Input::PanicCueInBatch { cue }
+                }
+                input => input,
+            })
+            .collect();
+        self.feed(Input::Each { inputs }, now);
+        self.silence_orphans(Scope::Cues(&cut), now);
+    }
+
+    /// One transport action.
+    fn transport_one(&mut self, action: TransportAction, now: SampleTime) {
         // A seek names a time in the cue's file; the cue engine counts a Video cue's into its
         // action, where its plan (trims, slices, loops) first stands there.
         let action = match action {
@@ -56,7 +92,6 @@ impl DocCx<'_> {
         };
         if let Some(input) = transport_input(action) {
             let input = match input {
-                Input::PanicCue { cue } if later_panic => Input::PanicCueInBatch { cue },
                 Input::StartList { list, .. } => Input::StartList {
                     list,
                     room: self.eng.cart_room(),
@@ -95,7 +130,7 @@ impl DocCx<'_> {
     /// planned end. The engine has nothing left to stop there, so a
     /// Panic, a hard stop or a reset would leave it sounding. What the engine lets ring of such a
     /// cue's effects rings on.
-    pub(super) fn silence_orphans(&mut self, scope: Scope, now: SampleTime) {
+    pub(super) fn silence_orphans(&mut self, scope: Scope<'_>, now: SampleTime) {
         let engine = self.doc.model.engine();
         let owned = |cue: CueId, run: openlab_core::RunId| {
             engine.run_of(cue) == Some(run)
@@ -106,6 +141,10 @@ impl DocCx<'_> {
         };
         let in_scope = |cue: CueId| match scope {
             Scope::All => true,
+            Scope::Cues(roots) => {
+                let index = self.doc.media.index();
+                roots.contains(&cue) || index.ancestors(cue).any(|at| roots.contains(&at))
+            }
             Scope::Cue(root) => {
                 root == cue
                     || self
@@ -119,7 +158,7 @@ impl DocCx<'_> {
         let orphans = self
             .doc
             .voices
-            .orphans(|cue, run| in_scope(cue) && !owned(cue, run));
+            .orphans(|cue, run| !owned(cue, run) && in_scope(cue));
         if orphans.is_empty() {
             return;
         }
@@ -245,12 +284,24 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
 
 /// Which voices a transport action must silence besides what the engine stops.
 #[derive(Clone, Copy)]
-pub(super) enum Scope {
+pub(super) enum Scope<'a> {
     All,
     Cue(CueId),
+    Cues(&'a HashSet<CueId>),
 }
 
-fn orphan_scope(action: &TransportAction) -> Option<Scope> {
+/// Whether an action stops, pauses or panics one cue: what [`Input::Each`] takes.
+fn stops_one(action: &TransportAction) -> bool {
+    matches!(
+        action,
+        TransportAction::Stop { .. }
+            | TransportAction::HardStop { .. }
+            | TransportAction::PanicCue { .. }
+            | TransportAction::Pause { .. }
+    )
+}
+
+fn orphan_scope(action: &TransportAction) -> Option<Scope<'static>> {
     match action {
         TransportAction::Panic
         | TransportAction::StopAll

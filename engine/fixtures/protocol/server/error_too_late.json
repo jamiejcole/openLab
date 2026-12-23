@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "too_late",
+  "message": "message",
+  "protocol_version": 5
+}

@@ -32,6 +32,7 @@ mod execute;
 mod faults;
 mod fire;
 mod fonts;
+pub mod guests;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -87,8 +88,8 @@ use openlab_core::protocol::{
     WireProblem, WireWarning,
 };
 use openlab_core::{
-    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError, History,
-    Input, MachineSettings, MediaStatus, SampleTime, Workspace,
+    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError,
+    Histories, Input, MachineSettings, MediaStatus, SampleTime, Workspace,
 };
 
 pub use copy_media::{COPY_PROGRESS_EVERY, CopyConfig};
@@ -333,6 +334,9 @@ pub struct ControlConfig {
     pub midi: midi::MidiConfig,
     /// Which audio inputs Mic cues read: none unless set.
     pub inputs: inputs::InputConfig,
+    /// Other computers may join shows open here (NET-06). `None`: no show can be shared, and the
+    /// collaboration requests answer `unsupported`.
+    pub guests: Option<guests::GuestConfig>,
 }
 
 impl ControlConfig {
@@ -394,6 +398,7 @@ impl ControlConfig {
             virtual_device: None,
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
+            guests: None,
         }
     }
 }
@@ -596,6 +601,8 @@ struct Engine {
     closed_unsent: Vec<DocId>,
     /// What was last said on `config.awake` (SM-07).
     awake: bool,
+    /// The people at other computers, joined to the shows shared here.
+    guests: guests::Guests,
 }
 
 /// One doc as the `workspaces` list showed it, to tell when the list changes without
@@ -636,7 +643,8 @@ struct Doc {
     id: DocId,
     /// The workspace and its cue engine: an edit of the workspace always reaches the engine.
     model: DocModel,
-    history: History,
+    /// Each person's undo steps: the show computer's, and every guest's.
+    history: Histories,
     /// An upper bound on how much of a snapshot frame the workspace takes: an edit that would
     /// take it past what one frame carries is refused (`History::execute_within`).
     weight: openlab_core::Weight,
@@ -695,6 +703,9 @@ struct Doc {
     /// saved or autosaved copy (`saved_workspace`); changing it does not mark the doc unsaved.
     /// Holds off sleep (SM-07).
     show_mode: bool,
+    /// Other computers may join it (NET-06): kept in this machine's settings for its file, and
+    /// moved with it by a save elsewhere.
+    sharing: bool,
     /// Output routes whose alignment guides show (`set_route_guides`): a view aid, never saved
     /// and no undo step, so a reopened workspace shows none. A route that goes takes its
     /// guides with it (`DocCx::edited`), and the doc's closing takes them all.
@@ -724,6 +735,8 @@ struct Doc {
     /// same word (`follow_active`). The main list as the show was opened, until the operator goes
     /// to another.
     active_list: Option<openlab_core::CueListId>,
+    /// What is being carried out was sent by a guest.
+    guest_acts: bool,
     /// Lists whose trigger was told to clash with a workspace control, once each.
     clashes_told: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
@@ -900,6 +913,7 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
+        let guests = guests::Guests::new(config.guests.clone(), &config.machine);
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -973,6 +987,7 @@ impl Control {
             list_unsent: false,
             closed_unsent: Vec::new(),
             awake: false,
+            guests,
         };
         if let Some(e) = writer_error {
             eng.record(
@@ -1434,10 +1449,12 @@ impl Doc {
             eng.lookups.clone(),
         );
         let main_list = model.ws().main_list();
+        let sharing = eng.is_shared(model.ws().id, show_path.as_deref());
         Self {
             id,
             model,
-            history: History::new(),
+            history: Histories::default(),
+            sharing,
             weight,
             media,
             net,
@@ -1480,6 +1497,7 @@ impl Doc {
             midi_capture: None,
             midi_capture_serial: 0,
             active_list: main_list,
+            guest_acts: false,
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
@@ -1494,16 +1512,18 @@ impl Doc {
     }
 
     fn document_state(&self) -> DocumentState {
+        // The show computer's own; a guest is sent its own (`guests`).
+        let history = self.history.of(None);
         DocumentState {
             path: self
                 .show_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             dirty: self.revision != self.saved_revision,
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
-            undo_name: self.history.undo_name(),
-            redo_name: self.history.redo_name(),
+            can_undo: history.can_undo(),
+            can_redo: history.can_redo(),
+            undo_name: history.undo_name(),
+            redo_name: history.redo_name(),
             show_mode: self.show_mode,
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
@@ -1622,6 +1642,7 @@ impl DocCx<'_> {
     }
 
     fn document(&mut self) {
+        self.tell_undo_states();
         let document = self.doc.document_state();
         self.doc.resend_document = !self
             .eng
@@ -1652,8 +1673,12 @@ impl Control {
         });
         self.eng.outputs.pump();
         self.eng.keep_awake(false);
+        // Side by side, so the link's end adds nothing to the longest a quit can take.
+        let mut link = self.eng.stop_link();
         let wait = self.eng.config.shutdown_wait;
-        self.final_recovery_writes(wait)
+        let written = self.final_recovery_writes(wait);
+        link.finish(crate::net::collab::STOP_WAIT);
+        written
     }
 
     /// Whether the loop last asked to keep the computer awake (SM-07; tests).
@@ -1753,6 +1778,13 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetRegionGrids { .. } => "set_region_grids",
         Request::SetGridShade { .. } => "set_grid_shade",
         Request::SetGridBlends { .. } => "set_grid_blends",
+        Request::Collaboration => "collaboration",
+        Request::SetSharing { .. } => "set_sharing",
+        Request::SetGuestRights { .. } => "set_guest_rights",
+        Request::ForgetGuest { .. } => "forget_guest",
+        Request::JoinShow { .. } => "join_show",
+        Request::ListHosts => "list_hosts",
+        Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]
         Request::StageTestCard { .. } => "stage_test_card",
         #[cfg(feature = "test-support")]

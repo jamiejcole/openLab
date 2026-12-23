@@ -1,0 +1,9 @@
+{
+  "type": "result",
+  "id": 3,
+  "error": {
+    "code": "other_version",
+    "message": "the show computer has openLab 0.2.0, this one 0.1.0",
+    "version": "0.2.0"
+  }
+}
