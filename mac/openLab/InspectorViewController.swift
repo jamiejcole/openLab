@@ -200,7 +200,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The output-patch pop-up ends with an item for a patch the shown cue names and the
     /// workspace no longer has.
     var outputPatchGone = false
-    let networkMessageField = NSTextField()
+    let networkMessageField = LinesField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
     /// The Network cue's fade (none or resend, 1D, 2D), its send rate and its duration, in the patch
     /// row as QLab's. `networkRateItems[i]` is the rate item i stands for.
@@ -1876,6 +1876,44 @@ extension NSTextView {
     }
 }
 
+extension NSEvent {
+    /// Return or Enter with Shift alone. Only the modifiers count: Caps Lock and the keypad's flag say
+    /// nothing about what was meant.
+    var isShiftReturn: Bool {
+        (keyCode == 36 || keyCode == 76)
+            && modifierFlags.intersection([.shift, .option, .control, .command]) == .shift
+    }
+}
+
+/// A box of several lines: Shift-Return makes a new line there, as Option-Return does, and keeps the
+/// caret; plain Return is the box's delegate's. AppKit gives Shift-Return the same command as Return, so
+/// the box's own editor takes the key.
+final class LinesField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { LinesCell.self }
+        set {}
+    }
+    fileprivate lazy var editor: NSTextView = {
+        let view = LinesEditor()
+        view.isFieldEditor = true
+        return view
+    }()
+}
+
+private final class LinesCell: NSTextFieldCell {
+    override func fieldEditor(for controlView: NSView) -> NSTextView? { (controlView as? LinesField)?.editor }
+}
+
+private final class LinesEditor: NSTextView {
+    override func keyDown(with event: NSEvent) {
+        if isEditable, event.isShiftReturn {
+            insertNewlineIgnoringFieldEditor(nil)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+}
+
 /// A cue's notes, wherever they are shown: only Shift-Return types a new line (the user's answer, in
 /// QLab 5). AppKit gives it no selector of its own, so it is taken here from the key.
 final class NotesTextView: NSTextView {
@@ -1955,9 +1993,7 @@ final class NotesTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let isReturn = event.keyCode == 36 || event.keyCode == 76
-        // Only the modifiers: Caps Lock and the keypad's flag say nothing about what was meant.
-        if isReturn, isEditable, event.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift {
+        if isEditable, event.isShiftReturn {
             insertText("\n", replacementRange: selectedRange())
         } else {
             super.keyDown(with: event)

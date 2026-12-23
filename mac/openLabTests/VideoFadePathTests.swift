@@ -468,8 +468,6 @@ extension VideoCueTests {
 
     // MARK: Canvas settings
 
-    /// Width and height typed redraw the box with the points as they were; the origin pop-up moves only the
-    /// axes; zoom buttons zoom; a bad number is refused; Reset Points empties the path.
     /// A Fade's path: Return gives the keys back from its boxes, a pinch zooms, and another cue's canvas
     /// opens on its own path.
     func testAFadePathsBoxesPinchAndViewFollowTheNetworkCues() async throws {
@@ -498,6 +496,8 @@ extension VideoCueTests {
         XCTAssertEqual(canvas.pan, .zero)
     }
 
+    /// Width and height typed redraw the box with the points as they were; the origin pop-up moves only the
+    /// axes; zoom buttons zoom; a bad number is refused; Reset Points empties the path.
     func testCanvasSettings() async throws {
         try await openVideoShow()
         let id = try await pathFade()

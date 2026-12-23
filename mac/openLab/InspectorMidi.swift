@@ -228,7 +228,7 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
     let qListField = NSTextField()
     let qPathField = NSTextField()
 
-    let sysexField = NSTextField()
+    let sysexField = LinesField()
 
     private let voiceView = NSStackView()
     private let mscView = NSGridView()

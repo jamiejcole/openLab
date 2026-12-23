@@ -575,3 +575,59 @@ extension VideoCueTests {
         XCTAssertTrue(visible.insetBy(dx: -0.5, dy: -0.5).contains(field), "\(field) in \(visible)")
     }
 }
+
+extension VideoCueTests {
+    /// Esc in a box of a Geometry tab (a Video cue's fields and its rotation, a Fade's fields) puts the old value
+    /// back and gives the keys to the cue list, so the next Space is one GO and nothing typed is sent.
+    func testEscInTheGeometryBoxesGivesTheKeysBackSoSpaceFiresGo() async throws {
+        try await showGeometry(of: 1)
+        let window = try XCTUnwrap(wc.window)
+        app.isTextEditing = { (window.firstResponder as? NSText)?.isEditable == true }
+        func press(_ chars: String, _ code: UInt16) throws -> Bool {
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: chars,
+                    charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+            guard let passed = app.handleKeyDown(event) else { return true }
+            window.sendEvent(passed)
+            return false
+        }
+        func typeThenEscThenSpace(_ field: NSTextField, cue: ModelID, _ what: String) async throws {
+            let list = try XCTUnwrap(wc.cueList.listID)
+            // Past the panic of the round before and its double-GO protection.
+            try await play(10)
+            click(cue)
+            await soon("\(what): the playhead is on the cue") { self.store.engineHeads[list] == cue }
+            let was = field.stringValue
+            let kindWas = store.model?.cue(cue)?.raw["kind"]
+            XCTAssertTrue(window.makeFirstResponder(field), what)
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("99", replacementRange: editor.selectedRange())
+            _ = try press("\u{1B}", 53)
+            XCTAssertFalse(window.firstResponder is NSText, "\(what): Esc gave the keys back")
+            XCTAssertEqual(field.stringValue, was, "\(what): the old value is back")
+            try await play(0)
+            XCTAssertTrue(try press(" ", 49), "\(what): Space is GO")
+            await soon("\(what): one GO") { self.store.engineHeads[list] != cue }
+            let cues = store.model?.cueLists.first { $0.id == list }?.cues.map(\.id) ?? []
+            let next = cues.firstIndex(of: cue).map { $0 + 1 }
+            XCTAssertEqual(store.engineHeads[list].flatMap { cues.firstIndex(of: $0) }, next, "\(what): one GO")
+            XCTAssertEqual(store.model?.cue(cue)?.raw["kind"], kindWas, "\(what): nothing was sent")
+        }
+        try await typeThenEscThenSpace(g.xField, cue: Self.geometryCue(1), "position")
+        click(Self.geometryCue(1))
+        await soon("shown again") { self.wc.inspector.cue?.id == Self.geometryCue(1) }
+        try await typeThenEscThenSpace(g.rotation.fields[0], cue: Self.geometryCue(1), "rotation")
+        let fadeID = try await fade(on: Self.geometryMovie, seconds: 2)
+        // A cue after the Fade, so its GO has somewhere to move the playhead.
+        let after = await wc.editor.add(.memo)
+        XCTAssertNotNil(after)
+        click(fadeID)
+        await soon("the Fade is shown") { self.wc.inspector.cue?.id == fadeID }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "fadeGeometry")
+        window.layoutIfNeeded()
+        try await typeThenEscThenSpace(fg.xField, cue: fadeID, "a Fade's position")
+    }
+}
