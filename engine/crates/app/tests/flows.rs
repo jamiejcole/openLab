@@ -7900,3 +7900,22 @@ fn a_cell_scrolled_out_of_view_while_it_is_typed_in_keeps_the_keys() {
     let name = s.store().cue(cue_id(1)).unwrap().name.clone();
     assert_eq!(name, "rain on");
 }
+
+/// With the playhead not locked to the selection, a press in a row's status column moves it to that
+/// cue; one elsewhere on the row does not.
+#[test]
+fn a_press_in_the_status_column_moves_an_unlocked_playhead() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    select_row(&mut s, cue_id(1));
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LockPlayhead { value: false },
+    });
+    select_row(&mut s, cue_id(2));
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    let status = s.row("3 \u{b7} cue 3").left_center() + egui::vec2(20.0, 0.0);
+    s.click_at(status, NONE);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("3 \u{b7} cue 3"));
+    assert_eq!(s.selected(), ["3 \u{b7} cue 3"]);
+}

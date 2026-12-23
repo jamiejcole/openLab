@@ -1653,6 +1653,17 @@ fn press(
         && ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
     if pressed && !on_disclosure && !on_file {
         let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        // A plain press in the status column moves the playhead to the cue. Locked to the
+        // selection it goes with the choice below; unlocked, nothing else would move it.
+        let on_status = pointer.is_some_and(|p| p.x < columns.status.1);
+        let locked = view.doc.store.workspace().settings.lock_playhead;
+        if on_status && !locked && !secondary && !modifiers.any() {
+            view.out
+                .push(Do::Transport(vec![TransportAction::SetPlayhead {
+                    list: view.win.list,
+                    cue: Some(cue.id),
+                }]));
+        }
         let selected = view.win.selection.contains(cue.id);
         let Window {
             selection, rows, ..

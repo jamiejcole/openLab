@@ -237,6 +237,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 
 ## Playhead and selection
 - Undoing an add leaves no cue selected (its neighbour would be a guess, and a letter typed next would edit it); redoing it selects the cue again (`Awaited::redo`).
+- With the lock off, a plain press in a row's status column moves the playhead to that cue; nothing else on the row does.
 - With the lock on, a choice of cues moves the playhead to the cue chosen last, and a playhead that moves by itself takes the selection with it.
 - A choice is compared with the last move asked for of that list (`Window::playhead_asked`, by list, for all the workspace's windows), not with the playhead shown: choosing another cue and the first again before the engine answers must end on the first, or GO fires the other.
 - A cue the playhead was asked to go to (`Window::head_asked`) is the head from then, before the answer and the move come: removed while selected (an add undone at once), the playhead's move on is not followed and nothing is selected, in the workspace window and in a list window.
