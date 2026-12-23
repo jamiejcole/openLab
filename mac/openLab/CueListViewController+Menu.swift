@@ -115,7 +115,7 @@ extension CueListViewController: NSMenuDelegate {
             clickedIsPlayhead: isPlayheadRow(node.id),
             clickedHasMedia: revealURL(node) != nil,
             clickedMediaMissing: (store.problems[node.id] ?? []).contains { $0.type == "media_missing" },
-            anyActive: store.cueStates.values.contains { $0.state.isActive } || !store.previewing.isEmpty,
+            anyActive: store.anyActive(),
             canPaste: pasteboard.data(forType: CueEditor.pasteType) != nil,
             canPasteProperties: editor?.clipboardCue != nil, showMode: store.showMode)
         func entry(_ item: CueRowMenu.Item, _ action: Selector, command: String? = nil) -> NSMenuItem {
