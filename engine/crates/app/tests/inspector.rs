@@ -415,8 +415,12 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
 
 /// An Audio cue of a 2-second stereo file, selected.
 fn audio_cue(s: &mut Screen) {
+    audio_cue_of(s, 2.0);
+}
+
+fn audio_cue_of(s: &mut Screen, seconds: f64) {
     let file = s.dir.path().join("tone.wav");
-    common::wav(&file, 2.0);
+    common::wav(&file, seconds);
     s.drop_files(&[file]);
     s.until("its length", |s| !s.store().durations.is_empty());
     let first = s.row_names()[0].clone();
@@ -3780,4 +3784,406 @@ fn delete_leaves_the_cue_once_undo_took_a_fades_chosen_point() {
         s.settle();
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
+}
+
+/// After a press on a level's box the board has the keys, as on the Mac: the arrows choose a box,
+/// Return types in it and Delete does nothing. The playhead and the cue stay, and Space is GO.
+#[test]
+fn a_level_board_pressed_takes_the_arrows_return_and_delete_and_leaves_space_to_go() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    s.add_waits(&[1.0]);
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), PLAIN);
+    s.settle();
+    let audio = s.window().selection.one().unwrap();
+    let title = openlab_app::cues::title(s.store(), s.store().cue(audio).unwrap());
+    s.click_at(s.row(&title).center(), PLAIN);
+    s.settle();
+    press(&mut s, Role::Tab, "Levels");
+    let chosen = |s: &Screen| -> String {
+        let mut boxes = s.h.get_all_by_role(Role::SpinButton);
+        let on =
+            boxes.find(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+        on.and_then(|n| n.accesskit_node().label().map(|l| l.to_string()))
+            .unwrap_or_default()
+    };
+    let at = widget(&s, Role::SpinButton, "Main level").center();
+    s.click_at(at, PLAIN);
+    let standby = s.standby();
+    assert_eq!(standby.as_deref(), Some(title.as_str()));
+    for (key, to) in [
+        (Key::ArrowRight, "Output 1 level"),
+        (Key::ArrowDown, "File channel 1 to output 1"),
+        (Key::ArrowDown, "File channel 2 to output 1"),
+        (Key::ArrowUp, "File channel 1 to output 1"),
+        (Key::ArrowUp, "Output 1 level"),
+        (Key::ArrowUp, "Output 1 level"),
+    ] {
+        s.key(PLAIN, key);
+        assert_eq!(chosen(&s), to);
+        assert_eq!(s.standby(), standby, "{key:?} moved the playhead");
+    }
+    s.key(PLAIN, Key::Delete);
+    assert!(s.store().cue(audio).is_some(), "Delete took the cue");
+    s.key(PLAIN, Key::Enter);
+    s.type_text("6");
+    s.key(PLAIN, Key::Enter);
+    assert_eq!(levels(&s).outputs[0].db, -6.0);
+    // The typing gave the keys back to the list; another press takes them again.
+    let at = widget(&s, Role::SpinButton, "Output 1 level").center();
+    s.click_at(at, PLAIN);
+    s.key(PLAIN, Key::Space);
+    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+}
+
+#[test]
+fn a_click_on_a_built_in_fades_line_adds_a_point_and_never_moves_the_playing_cue() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 20.0);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    press(&mut s, Role::CheckBox, strings::BUILT_IN_FADES);
+    let command = {
+        let value = serde_json::json!({ "fade_in": { "duration": 4.0, "curve": "linear" } });
+        let serde_json::Value::Object(value) = value else {
+            panic!()
+        };
+        openlab_app::cues::set(cue(&s).id, openlab_core::CueProperty::KindFields { value })
+    };
+    s.edit(command);
+    s.settle();
+    assert_eq!(timing(&s).fade_in.duration, 4.0);
+    s.key(PLAIN, Key::Space);
+    s.advance(10.0);
+    let id = row(&s, 0).id;
+    let position = |s: &Screen| s.store().progress.get(&id).and_then(|p| p.position);
+    let before = position(&s).expect("it plays");
+    assert!(before > 9.0, "{before}");
+    select(&mut s, &[0]);
+    let wave = widget(&s, Role::Image, "Waveform");
+    let (top, bottom) = (wave.top() + 21.0, wave.bottom() - 3.0);
+    let on_line = egui::pos2(
+        wave.left() + 2.0 / 20.0 * wave.width(),
+        (top + bottom) / 2.0,
+    );
+    s.click_at(on_line, PLAIN);
+    s.settle();
+    s.advance(0.5);
+    let after = position(&s).expect("it still plays");
+    assert!(after >= before, "moved from {before} to {after}");
+    let shape = timing(&s).shape.flatten().expect("a shape of its own");
+    assert_eq!(shape.rising.points.len(), 1, "a point on the line");
+}
+
+/// A press on a menu that lies over the graph is the menu's.
+#[test]
+fn an_item_of_a_menu_over_a_fades_curve_adds_no_point() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, strings::CURVE_SHAPE, "Custom");
+    let points = |s: &Screen| match &row(s, 0).kind {
+        CueKind::Fade { curve, .. } => curve.rising.points.len(),
+        _ => panic!("a Fade"),
+    };
+    assert_eq!(points(&s), 0);
+    let graph = widget(&s, Role::Image, strings::CURVE_RISING);
+    let title = s.row_names()[0].clone();
+    let at = egui::pos2(graph.center().x, s.row(&title).center().y);
+    s.right_click_at(at);
+    let over: Vec<Rect> =
+        s.h.query_all_by_role(Role::Button)
+            .chain(s.h.query_all_by_role(Role::MenuItem))
+            .filter(|n| n.rect().width() > 80.0 && n.rect().height() < 40.0)
+            .map(|n| n.rect())
+            .filter(|r| graph.shrink(4.0).contains(r.center()))
+            .collect();
+    let item = over.first().copied().expect("the menu reaches the graph");
+    s.click_at(item.center(), PLAIN);
+    s.settle();
+    assert_eq!(points(&s), 0, "a point was added through the menu");
+}
+
+/// Opens a field and types over what it holds; typing is not ended.
+fn type_unended(s: &mut Screen, name: &str, text: &str) {
+    let at = widget(s, Role::TextInput, name).center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text(text);
+}
+
+/// As in every box of several lines: Return ends the typing, and Shift-Return is a new line.
+#[test]
+fn return_ends_the_typing_of_a_sysex_message_and_space_is_go() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "MIDI", "Settings");
+    choose(&mut s, strings::MIDI_MESSAGE, "System exclusive (SysEx)");
+    s.add_waits(&[30.0]);
+    select(&mut s, &[0]);
+    let first = s.standby();
+    type_unended(&mut s, strings::MIDI_SYSEX, "43 10 3E 0D");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    s.key(PLAIN, Key::Space);
+    s.settle();
+    let sent = match &row(&s, 0).kind {
+        CueKind::Midi { message, .. } => message.sysex.clone(),
+        _ => panic!("a MIDI cue"),
+    };
+    assert!(
+        s.standby() != first && sent == "43 10 3E 0D",
+        "standing by {:?}, sent {sent:?}, in the box {:?}",
+        s.standby(),
+        field(&s, strings::MIDI_SYSEX)
+    );
+}
+
+/// The stage shows them as they are typed; all the typing is one undo step.
+#[test]
+fn a_text_cues_words_are_sent_as_they_are_typed() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    type_unended(&mut s, strings::TEXT_FIELD, "Act One");
+    s.settle();
+    assert_eq!(field(&s, strings::TEXT_FIELD), "Act One", "it is typed");
+    let CueKind::Text { style, .. } = &cue(&s).kind else {
+        panic!("a Text cue")
+    };
+    assert_eq!(style.text, "Act One", "what the engine has");
+    s.key(PLAIN, Key::Escape);
+    s.settle();
+    undo(&mut s);
+    let CueKind::Text { style, .. } = &cue(&s).kind else {
+        panic!("a Text cue")
+    };
+    assert_ne!(style.text, "Act One", "one undo step");
+}
+
+#[test]
+fn two_text_cues_colours_are_two_undo_steps() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    let colour = |s: &Screen, at: usize| match &row(s, at).kind {
+        CueKind::Text { style, .. } => style.text_colour.clone(),
+        _ => panic!("a Text cue"),
+    };
+    // The test machine's fonts lack a glyph of egui's picker; the app itself draws a box for one.
+    s.h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let was = colour(&s, 0);
+    let paint = |s: &mut Screen, at: usize| {
+        select(s, &[at]);
+        let well = widget(s, Role::ColorWell, strings::TEXT_COLOUR);
+        s.click_at(well.center(), PLAIN);
+        s.settle();
+        // The picker's first number is dragged down.
+        let red = s.h.get_all_by_role(Role::SpinButton).next().unwrap().rect();
+        s.drag(red.center(), red.center() - egui::vec2(60.0, 0.0));
+        s.settle();
+        assert_ne!(colour(s, at), was, "a colour is picked");
+        s.key(PLAIN, Key::Escape);
+        s.settle();
+    };
+    paint(&mut s, 0);
+    paint(&mut s, 1);
+    let first = colour(&s, 0);
+    s.key(CONTROL, Key::Z);
+    s.settle();
+    assert_eq!(colour(&s, 1), was, "the second is undone");
+    assert_eq!(colour(&s, 0), first, "the first cue keeps its colour");
+}
+
+/// Audio cues of files `seconds` long, the last one selected.
+fn audio_cues(s: &mut Screen, names: &[String], seconds: f64) {
+    let files: Vec<_> = names
+        .iter()
+        .map(|n| {
+            let file = s.dir.path().join(format!("{n}.wav"));
+            common::wav(&file, seconds);
+            file
+        })
+        .collect();
+    s.drop_files(&files);
+    let n = names.len();
+    s.until("the lengths", |s| s.store().durations.len() == n);
+}
+
+/// Steps down `n` sounds with the key repeating while the engine is busy, Timing & Loops shown:
+/// whether the last one's waveform comes.
+fn last_waveform_comes(n: usize) -> bool {
+    let mut s = Screen::workspace();
+    let names: Vec<String> = (0..n).map(|n| format!("s{n:02}")).collect();
+    audio_cues(&mut s, &names, 20.0);
+    for _ in 0..n {
+        s.key(PLAIN, Key::ArrowUp);
+    }
+    s.settle();
+    let first = row(&s, 0).id;
+    assert_eq!(s.window().selection.one(), Some(first));
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let busy = s.pause_engine();
+    for _ in 1..n {
+        s.key_unanswered(PLAIN, Key::ArrowDown);
+    }
+    let last = row(&s, n - 1).id;
+    assert_eq!(s.window().selection.one(), Some(last), "no answer needed");
+    drop(busy);
+    let wave = widget(&s, Role::Image, "Waveform");
+    for _ in 0..100 {
+        s.settle();
+        if wave_columns(&s, wave) > 200 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// One read is out at a time: more cues passed than the engine queues reads for lose none.
+#[test]
+fn stepping_quickly_through_cues_still_draws_the_last_ones_waveform() {
+    assert!(last_waveform_comes(6), "few enough for the engine's queue");
+    assert!(last_waveform_comes(16), "more than the engine's queue");
+}
+
+/// A read decodes the whole file, which a running show must not pay for.
+#[test]
+fn show_mode_reads_no_waveform() {
+    let mut s = Screen::workspace();
+    audio_cues(&mut s, &["a".to_owned(), "b".to_owned()], 4.0);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    press(&mut s, Role::Button, strings::POP_OUT);
+    let key = s.window().key;
+    let client = &mut s.h.state_mut().client;
+    client.tell(
+        key,
+        openlab_core::protocol::Request::SetShowMode { on: true },
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.key(PLAIN, Key::Space);
+    s.settle();
+    let second = row(&s, 1).id;
+    assert_eq!(s.window().selection.one(), Some(second), "GO moved on");
+    let wave = widget(&s, Role::Image, "Waveform");
+    for _ in 0..20 {
+        s.settle();
+        s.advance(0.05);
+    }
+    let columns = wave_columns(&s, wave);
+    assert!(
+        columns < 50,
+        "{columns} columns of a file read in Show Mode"
+    );
+}
+
+#[test]
+fn a_slice_marker_dragged_past_its_neighbour_stops_beside_it() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 10.0);
+    s.settle();
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let wave = widget(&s, Role::Image, "Waveform");
+    let x = |t: f32| wave.left() + t / 10.0 * wave.width();
+    let y = wave.center().y;
+    for t in [2.0, 5.0] {
+        s.click_at(egui::pos2(x(t), y), PLAIN);
+        press(&mut s, Role::Button, "New Slice");
+    }
+    assert_eq!(timing(&s).slices.len(), 2);
+    let second = timing(&s).slices[1].time;
+    s.drag(egui::pos2(x(2.0), y), egui::pos2(x(6.0), y));
+    s.settle();
+    let first = timing(&s).slices[0].time;
+    assert!((first - (second - 0.05)).abs() < 0.002, "{first}");
+}
+
+#[test]
+fn a_start_trim_dragged_past_a_slice_stops_beside_it() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 10.0);
+    s.settle();
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let wave = widget(&s, Role::Image, "Waveform");
+    let x = |t: f32| wave.left() + t / 10.0 * wave.width();
+    let y = wave.center().y;
+    s.click_at(egui::pos2(x(5.0), y), PLAIN);
+    press(&mut s, Role::Button, "New Slice");
+    let mark = timing(&s).slices[0].time;
+    s.drag(egui::pos2(x(0.0) + 1.0, y), egui::pos2(x(6.0), y));
+    s.settle();
+    let start = timing(&s).start;
+    let refused = s.shows(strings::TRIM_SLICES);
+    assert!(
+        (start - (mark - 0.05)).abs() < 0.002,
+        "{start}, refused: {refused}"
+    );
+}
+
+/// Silence is typed as the field shows it.
+#[test]
+fn minus_inf_is_a_duck_level() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Triggers");
+    press(&mut s, Role::CheckBox, strings::DUCK_OTHERS);
+    type_unended(&mut s, strings::DUCK_LEVEL, "-inf");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(row(&s, 0).duck_others.db, openlab_core::SILENCE_DB);
+}
+
+/// An Audio cue with a Wait after it, its Levels tab shown and a box of the board pressed.
+fn level_board_pressed() -> (Screen, openlab_core::CueId) {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    s.add_waits(&[1.0]);
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), PLAIN);
+    s.settle();
+    let audio = s.window().selection.one().unwrap();
+    press(&mut s, Role::Tab, "Levels");
+    let at = widget(&s, Role::SpinButton, "Main level").center();
+    s.click_at(at, PLAIN);
+    (s, audio)
+}
+
+/// Return at a question only answers it, though the level board under it has the keys: no box
+/// opens, and the next Space is GO. The board has its keys again after.
+#[test]
+fn return_at_a_question_over_the_level_board_opens_no_box_and_space_is_go() {
+    let (mut s, audio) = level_board_pressed();
+    s.menu(strings::menu::HELP, strings::HELP_ITEM);
+    assert!(s.shows(strings::OK));
+    s.key(PLAIN, Key::Enter);
+    assert!(!s.shows(strings::OK), "the question is answered");
+    let row = s.standby();
+    s.key(PLAIN, Key::ArrowDown);
+    assert_eq!(s.standby(), row, "the board has its keys again");
+    s.key(PLAIN, Key::Space);
+    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+}
+
+/// Delete at a question over a fade's chosen point leaves the point, on every graph.
+#[test]
+fn delete_at_a_question_leaves_a_fades_chosen_point() {
+    for (name, (chosen, points)) in chosen_fade_points() {
+        let mut s = chosen();
+        let before = points(&s);
+        s.menu(strings::menu::HELP, strings::HELP_ITEM);
+        s.key(PLAIN, Key::Delete);
+        s.settle();
+        assert_eq!(points(&s), before, "{name}");
+    }
+}
+
+/// While the level board has the arrows and Delete, Copy and Paste are still the cues'.
+#[test]
+fn copy_and_paste_are_the_cues_while_the_level_board_has_the_keys() {
+    let (mut s, _) = level_board_pressed();
+    let rows = s.row_names().len();
+    s.copy();
+    s.paste();
+    assert_eq!(s.row_names().len(), rows + 1);
 }

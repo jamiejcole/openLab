@@ -240,7 +240,7 @@ pub fn notes(
     height: f32,
     field: &str,
 ) -> egui::Response {
-    egui::ScrollArea::vertical()
+    let shown = egui::ScrollArea::vertical()
         .id_salt(("notes", ui.scope_id()))
         .max_height(height)
         .show(ui, |ui| {
@@ -261,8 +261,9 @@ pub fn notes(
                     super::notes_keys(ui, id, edit, |ui, edit| ui.add(edit))
                 },
             )
-        })
-        .inner
+        });
+    crate::ui::typing::own_scroll(ui, shown.inner.id, shown.inner_rect);
+    shown.inner
 }
 
 pub fn notes_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
@@ -672,7 +673,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if jump.clicked()
         && let Some(id) = found
     {
-        view.out.push(Do::Reveal(id));
+        view.out.push(Do::ChooseCue(id));
     }
 }
 

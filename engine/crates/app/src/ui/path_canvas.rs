@@ -588,7 +588,7 @@ impl Canvas {
     ) {
         let front = ui.input(|i| i.viewport().focused).unwrap_or(true);
         self.keys = response.has_focus() && front && !locked;
-        if !self.keys || super::controls::menu_open(ui.ctx()) {
+        if !self.keys || super::controls::keys_elsewhere(ui.ctx()) {
             self.choose_all = false;
             return;
         }

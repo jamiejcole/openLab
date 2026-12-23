@@ -11,7 +11,7 @@ use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
 use crate::ui::controls::{self, Size};
-use crate::ui::cue_list::{clipped, state_mark};
+use crate::ui::cue_list::{clipped, cue_mark};
 use crate::ui::icons;
 use crate::ui::questions::{Kind, Question};
 use crate::ui::window::{Do, View};
@@ -144,7 +144,9 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, table: Rect, editable: bool) {
             lines.iter().position(shows)
         });
     // Another row picked comes into view: a list just made may be below those shown.
-    let now = picked.and_then(|i| lines.get(i)).map(|l| line_key(*l));
+    let now = picked
+        .and_then(|i| lines.get(i))
+        .map(|l| line_key(&view.doc.store, *l));
     let moved = std::mem::replace(&mut view.win.sidebar_picked, now) != now;
     ScrollArea::vertical()
         .id_salt("sidebar-lists")
@@ -187,7 +189,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
     let look = view.look;
     let response = ui.interact(
         rect,
-        ui.scope_id().with(("list-row", line_key(line))),
+        ui.scope_id()
+            .with(("list-row", line_key(&view.doc.store, line))),
         Sense::click(),
     );
     if picked {
@@ -271,7 +274,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             };
             let title = cues::title(store, c);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &title));
-            if let Some((icon, tint)) = state_mark(store.state(cue).state, &look) {
+            if let Some((icon, tint)) = cue_mark(store, cue, &look) {
                 let mark = Rect::from_center_size(
                     pos2(cell + MARK_AT + MARK / 2.0, rect.center().y),
                     vec2(MARK, MARK),
@@ -289,15 +292,19 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             );
             if response.clicked() {
                 view.win.leave_list();
-                view.out.push(Do::Reveal(cue));
+                view.out.push(Do::ChooseCue(cue));
             }
         }
     }
 }
 
-fn line_key(line: Line) -> (u128, u128) {
+/// What a row is known by between frames: its list or cue, never its place.
+fn line_key(store: &Store, line: Line) -> (u128, u128) {
     match line {
-        Line::List(i) => (0, i as u128),
+        Line::List(i) => {
+            let list = store.workspace().cue_lists.get(i);
+            (0, list.map_or(0, |l| l.id.0.as_u128()))
+        }
         Line::Cue { cue, .. } => (1, cue.0.as_u128()),
     }
 }

@@ -23,9 +23,10 @@ enum PasteProperty: String, CaseIterable {
     case loadTime
     case devampMode, devampStartNext, devampStopTarget
     case networkDestination, networkMessage
+    case audioEffects
 
     enum Category: String, CaseIterable {
-        case basics, triggers, io, timeLoops, levels, geometry, text, fade, mode, loadTime, devamp, network
+        case basics, triggers, io, timeLoops, levels, geometry, text, fade, mode, loadTime, devamp, network, audioEffects
 
         var titleKey: String { "paste.category.\(rawValue)" }
         var properties: [PasteProperty] { PasteProperty.allCases.filter { $0.category == self } }
@@ -47,6 +48,7 @@ enum PasteProperty: String, CaseIterable {
         case .loadTime: return .loadTime
         case .devampMode, .devampStartNext, .devampStopTarget: return .devamp
         case .networkDestination, .networkMessage: return .network
+        case .audioEffects: return .audioEffects
         }
     }
 
@@ -87,6 +89,9 @@ enum PasteProperty: String, CaseIterable {
         case .loadTime: return from == "load" && to == "load"
         case .devamp: return from == "devamp" && to == "devamp"
         case .network: return from == "network" && to == "network"
+        // A Fade's go to another Fade: its entries say where the effects end, not what the cue goes through.
+        case .audioEffects:
+            return Self.soundKinds.contains(from) && Self.soundKinds.contains(to) || from == "fade" && to == "fade"
         }
     }
 
@@ -142,6 +147,9 @@ enum PasteProperty: String, CaseIterable {
             }
             guard let model else { return true }
             return model.patches.contains { $0.id.raw == patch }
+        case .audioEffects:
+            if source.kindType == "fade" { return true }
+            return source.sounds(media[source.id]) && cue.sounds(media[cue.id])
         case .levels:
             if source.kindType == "fade" { return true }
             return source.sounds(media[source.id]) && (cue.kindType == "fade" || cue.sounds(media[cue.id]))
@@ -283,6 +291,9 @@ enum PasteProperty: String, CaseIterable {
             return set(.destination(ModelID(destination)))
         case .networkMessage:
             return set(.address(kind["address"]?.stringValue ?? "")) + set(.args(kind["args"]?.arrayValue ?? []))
+        // They replace the cue's own, and a cue with none clears them. They keep their ids, so a Fade aimed at
+        // the one cue finds them in the other.
+        case .audioEffects: return set(.kindFields(["effects": .array(kind["effects"]?.arrayValue ?? [])]))
         }
     }
 }

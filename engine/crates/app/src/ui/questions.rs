@@ -107,6 +107,9 @@ pub struct Question {
     pub text: String,
     /// The second field.
     pub second: String,
+    /// What stands before and after the numbers a renumbering gives.
+    pub prefix: String,
+    pub suffix: String,
     /// Why what was typed cannot be.
     pub problem: Option<&'static str>,
     /// An autosave whose Delete was pressed once.
@@ -129,6 +132,8 @@ impl Question {
             kind,
             text,
             second: String::new(),
+            prefix: String::new(),
+            suffix: String::new(),
             problem: None,
             sure: None,
             new: true,
@@ -455,7 +460,7 @@ fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
         }
     }
     if has_default
-        && ui.input(|i| i.key_pressed(Key::Enter))
+        && return_pressed(ui)
         && let Some((_, answer)) = spec.buttons.first()
     {
         reply = Some(answer.clone());
@@ -497,6 +502,12 @@ fn title(kind: &Kind) -> String {
     }
 }
 
+/// Return answers a sheet, unless a pop-up of it is open: its menu has the key. Read before the
+/// pop-up is drawn, which closes it.
+pub(super) fn return_pressed(ui: &Ui) -> bool {
+    !super::controls::menu_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
 fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if let Some(spec) = alert(&question.kind) {
         return show_alert(ui, &title(&question.kind), &spec);
@@ -505,7 +516,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         return cue_prompt(ui, question);
     }
     if let Kind::PasteProperties { .. } = question.kind {
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let enter = return_pressed(ui);
         let mut reply = None;
         paste_properties(ui, question, &mut reply, enter);
         return reply;
@@ -522,18 +533,18 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
     ui.add(heading);
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let enter = return_pressed(ui);
     let mut reply = None;
     let kind = question.kind.clone();
     match &kind {
         Kind::Recover { entries } => recover(ui, question, entries, &mut reply),
         Kind::Renumber { .. } => {
-            field(ui, question, strings::RENUMBER_START, false);
-            field(ui, question, strings::RENUMBER_STEP, true);
+            renumber(ui, question);
             confirm(ui, question, &mut reply, enter);
         }
         Kind::RenameList { .. } => {
-            field(ui, question, strings::LIST_NAME, false);
+            let Question { text, new, .. } = question;
+            field(ui, strings::LIST_NAME, None, 200.0, text, new);
             confirm(ui, question, &mut reply, enter);
         }
         Kind::Problem { .. }
@@ -638,7 +649,7 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             }
         });
     }
-    if ui.input(|i| i.key_pressed(Key::Enter)) {
+    if return_pressed(ui) {
         reply = Some(Reply::Yes);
     }
     reply
@@ -1065,20 +1076,46 @@ fn confirm(ui: &mut Ui, question: &Question, reply: &mut Option<Reply>, enter: b
     }
 }
 
-fn field(ui: &mut Ui, question: &mut Question, name: &str, second: bool) {
+/// The first number, the step and what stands round the numbers, their names in one column beside
+/// fields as wide as the macOS app's.
+fn renumber(ui: &mut Ui, question: &mut Question) {
+    let Question {
+        text,
+        second,
+        prefix,
+        suffix,
+        new,
+        ..
+    } = question;
+    for (name, text, new) in [
+        (strings::RENUMBER_START, text, new),
+        (strings::RENUMBER_STEP, second, &mut false),
+        (strings::RENUMBER_PREFIX, prefix, &mut false),
+        (strings::RENUMBER_SUFFIX, suffix, &mut false),
+    ] {
+        field(ui, name, Some(90.0), 150.0, text, new);
+    }
+}
+
+/// A named field; a `new` one takes the keys, its text selected.
+fn field(
+    ui: &mut Ui,
+    name: &str,
+    column: Option<f32>,
+    width: f32,
+    text: &mut String,
+    new: &mut bool,
+) {
     ui.horizontal(|ui| {
-        ui.label(name);
-        let text = if second {
-            &mut question.second
-        } else {
-            &mut question.text
-        };
-        let response = ui.add(TextEdit::singleline(text).desired_width(200.0));
+        let said = ui.label(name);
+        if let Some(column) = column {
+            ui.add_space((column - said.rect.width()).max(0.0));
+        }
+        let response = ui.add(TextEdit::singleline(text).desired_width(width));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
-        if question.new && !second {
+        if std::mem::take(new) {
             response.request_focus();
             super::cue_list::select_all(ui.ctx(), response.id);
-            question.new = false;
         }
         super::cue_list::select_on_tab(&response);
     });

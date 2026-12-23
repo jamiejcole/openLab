@@ -750,6 +750,25 @@ impl Screen {
         self.frame();
     }
 
+    /// The primary button goes down at `at`, or comes up there, and the frame is drawn.
+    pub fn button(&mut self, at: Pos2, pressed: bool) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        self.h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        self.frame();
+    }
+
+    /// The pointer moves to `at`, the buttons as they are.
+    pub fn point(&mut self, at: Pos2) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+    }
+
     /// An event with the modifiers held for it, one frame for each of the harness's steps (the
     /// modifiers going down, the event, the modifiers going up), so that what the app asks of
     /// the system in the frame of the event is taken.

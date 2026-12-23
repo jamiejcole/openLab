@@ -22,7 +22,7 @@ use crate::strings::settings as words;
 use crate::{cues, strings};
 
 /// What a missing file belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Owner {
     Cue(CueId),
     /// A stage, whose mask it is.
@@ -330,6 +330,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
             for item in &mut state.rows {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let ui = &mut controls::keyed(ui, item.owner);
                 let (use_left, use_right) = use_column;
                 let mut cell = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
                     pos2((use_left + use_right) / 2.0 - 8.0, rect.top()),

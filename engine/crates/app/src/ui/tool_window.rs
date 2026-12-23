@@ -42,6 +42,8 @@ pub enum Tool {
     List,
     TimecodeStatus,
     TimecodeMonitor,
+    /// An effect's editor.
+    Effect,
 }
 
 /// How a window opens: its inside the first time, the least it can be made, and whether the
@@ -96,6 +98,8 @@ impl Tool {
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
             Self::TimecodeStatus => Spec::sized(520.0, 560.0, 360.0, 300.0),
             Self::TimecodeMonitor => Spec::sized(640.0, 240.0, 240.0, 100.0),
+            // Each kind of effect gives its own.
+            Self::Effect => Spec::sized(480.0, 333.0, 440.0, 313.0),
         }
     }
 
@@ -160,11 +164,17 @@ impl Frames {
     }
 
     /// Where `which` opens if it is not open: a dialog is put over its window each time.
-    fn opens_at(&mut self, which: Which, pass: u64, place: Place) {
+    pub(super) fn opens_at(&mut self, which: Which, pass: u64, place: Place) {
         let open = self.open.get(&which);
         if !open.is_some_and(|(_, last)| last.saturating_add(1) >= pass) {
             self.seen.insert(which, place);
         }
+    }
+
+    /// `which` is gone, not only closed: its place is not kept.
+    pub(super) fn forget(&mut self, which: Which) {
+        self.open.remove(&which);
+        self.seen.remove(&which);
     }
 
     fn closed(&mut self, which: Which) {
@@ -451,7 +461,8 @@ impl Front {
                 id: u64::try_from(which.part).unwrap_or(0),
                 typing,
             },
-            Tool::Inspector => Self::Inspector { typing },
+            // An effect's window has the keys as the inspector's has.
+            Tool::Inspector | Tool::Effect => Self::Inspector { typing },
             Tool::Settings => Self::Settings { typing },
             Tool::PatchEditor | Tool::StageEditor | Tool::RouteEditor | Tool::ResizeStage => {
                 Self::Editor { typing }
@@ -466,6 +477,7 @@ impl Front {
         let place = |typing, list, sheet, recording| keys::Place {
             typing,
             list,
+            clipboard: list,
             question: doing.question,
             sheet,
             recording,
@@ -473,16 +485,25 @@ impl Front {
         };
         Some(match self {
             Self::Main { typing, list } => (
-                place(
-                    typing,
-                    list && !doing.question,
-                    doing.sheet,
-                    doing.recording || doing.capture,
-                ),
+                keys::Place {
+                    clipboard: !doing.question,
+                    ..place(
+                        typing,
+                        list && !doing.question,
+                        doing.sheet,
+                        doing.recording || doing.capture,
+                    )
+                },
                 false,
             ),
             Self::List { typing, .. } => (place(typing, true, false, false), false),
-            Self::Inspector { typing } => (place(typing, false, false, doing.recording), false),
+            Self::Inspector { typing } => (
+                keys::Place {
+                    clipboard: !doing.question,
+                    ..place(typing, false, false, doing.recording)
+                },
+                false,
+            ),
             Self::Settings { .. } if doing.capture => (
                 keys::Place {
                     question: false,
@@ -588,7 +609,7 @@ pub fn show_over<R>(
     show_as(ctx, view, which, spec, title, open, add)
 }
 
-fn show_as<R>(
+pub(super) fn show_as<R>(
     ctx: &Context,
     view: &mut View<'_>,
     which: Which,
@@ -629,6 +650,16 @@ fn show_as<R>(
                 drop_typed_on_esc(ui.ctx(), view.win);
                 if focused {
                     view.win.front = Some(front);
+                }
+                if which.tool == Tool::Effect {
+                    view.win.tool_has_keys |= focused;
+                    let doing = Doing {
+                        question: view.win.asking,
+                        recording: view.win.inspector.recording.is_some(),
+                        ..Doing::default()
+                    };
+                    let presses = keys_as(ui.ctx(), view.doc, front, doing);
+                    view.out.extend(presses.into_iter().map(Do::Press));
                 }
                 if hotkeys_only {
                     view.win.tool_has_keys |= focused && !capturing;
@@ -885,6 +916,7 @@ pub(crate) mod tests {
             matches!(
                 d,
                 Do::Edit(..)
+                    | Do::Notes(..)
                     | Do::Settings(_)
                     | Do::SettingsThen(..)
                     | Do::CartGrid(..)
@@ -958,6 +990,7 @@ pub(crate) mod tests {
         keys::Place {
             typing,
             list,
+            clipboard: list,
             question: false,
             sheet: false,
             recording: false,
