@@ -187,6 +187,38 @@ impl<const N: usize> Lines<N> {
     }
 }
 
+/// The level at which a delay line records: 1, but for a line that begins empty in the middle of a
+/// sound. It would record a step there, and play it back as a click when the crossfade that
+/// brought it in is long over; so it begins at 0 and rises in a straight line.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rise {
+    left: u32,
+    frames: u32,
+}
+
+impl Rise {
+    /// Recording at its full level.
+    pub(super) const DONE: Self = Rise { left: 0, frames: 1 };
+
+    pub(super) fn over(frames: u32) -> Self {
+        Rise {
+            left: frames,
+            frames: frames.max(1),
+        }
+    }
+
+    /// The level of the next frame.
+    #[inline]
+    pub(super) fn next(&mut self) -> f32 {
+        if self.left == 0 {
+            return 1.0;
+        }
+        let level = 1.0 - self.left as f32 / self.frames as f32;
+        self.left -= 1;
+        level
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

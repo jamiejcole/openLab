@@ -25,7 +25,7 @@ use super::{SampleTime, Shared, VoiceId};
 /// The processor time one mixer's effects may take together, in millionths of one core: 30 %. A
 /// block then still has room for the voices themselves and for a burst of new effects while the
 /// tails they push out fade (`tests/cpu_budget.rs` measures both). At 48 kHz it is, on stereo
-/// voices, 48 reverbs, or 21 chains of an equaliser, a compressor and a reverb.
+/// voices, about 45 reverbs, or 20 chains of an equaliser, a compressor and a reverb.
 pub const EFFECTS_BUDGET: u64 = 300_000;
 
 /// Slots of the voice pool kept free of tails, so that a new voice seldom has to cut one short:
@@ -48,33 +48,54 @@ fn frame_cost(kind: EffectKind, channels: u64) -> u64 {
     }
 }
 
+/// Nanoseconds per call of the audio callback on top, whatever its length: a voice's effects have left
+/// the processor's caches since the last one, a reverb's many lines most of all. Next to nothing
+/// in blocks of 512 frames, half the price of a reverb in blocks of 16.
+fn call_cost(kind: EffectKind, channels: u64) -> u64 {
+    match kind {
+        EffectKind::Eq | EffectKind::Compressor => 100,
+        EffectKind::Delay => 400,
+        EffectKind::Reverb => 2_000 * channels.div_ceil(2),
+    }
+}
+
+/// The same for the voice around its effects.
+const VOICE_CALL_COST: u64 = 500;
+
+/// Frames of a callback before there was one.
+const USUAL_BLOCK: u64 = 512;
+
 /// An effect chain for one voice, built and not yet admitted to a mixer. Building it allocates (delay
 /// lines of seconds): not on a thread that has to answer soon.
 pub struct VoiceEffects {
     chain: Chain,
     rate: u32,
-    cost: u64,
+    /// Nanoseconds of one core per frame, and per callback.
+    per_frame: u64,
+    per_call: u64,
 }
 
 impl VoiceEffects {
     /// `rate` is the rate of the mixer it will play in, `channels` those of the voice.
     pub fn new(rate: u32, channels: u16, effects: &[EffectSpec]) -> Result<Self, BuildError> {
         let chain = Chain::new(rate, usize::from(channels), effects)?;
-        let per_frame: u64 = effects
-            .iter()
-            .map(|e| frame_cost(e.kind, u64::from(channels)))
-            .sum();
+        // Bypassed effects count: they can be switched on at any time.
+        let sum = |cost: fn(EffectKind, u64) -> u64| {
+            let each = effects.iter().map(|e| cost(e.kind, u64::from(channels)));
+            each.sum::<u64>()
+        };
         Ok(VoiceEffects {
             chain,
             rate,
-            // Bypassed effects count: they can be switched on at any time.
-            cost: (per_frame * u64::from(rate)).div_ceil(1000),
+            per_frame: sum(frame_cost),
+            per_call: VOICE_CALL_COST + sum(call_cost),
         })
     }
 
-    /// What it takes of [`EFFECTS_BUDGET`].
-    pub fn cost(&self) -> u64 {
-        self.cost
+    /// What it takes of [`EFFECTS_BUDGET`] in callbacks of `block` frames.
+    fn cost(&self, block: u64) -> u64 {
+        let per_block = self.per_frame * block + self.per_call;
+        (per_block * u64::from(self.rate)).div_ceil(1000 * block.max(1))
     }
 }
 
@@ -118,8 +139,9 @@ impl AdmittedEffects {
         if effects.rate != rate {
             return Err(EffectsRefused::SampleRate);
         }
-        let VoiceEffects { chain, cost, .. } = effects;
         let load = &shared.effects;
+        let cost = effects.cost(load.block());
+        let chain = effects.chain;
         // Only the control thread adds to `held`. A tail counted here and over by the time the
         // chain arrives leaves more room, not less.
         let making_way = load
@@ -140,7 +162,7 @@ impl AdmittedEffects {
         }))
     }
 
-    /// What it takes of [`EFFECTS_BUDGET`].
+    /// What it takes of [`EFFECTS_BUDGET`], at the block size the mixer ran at when it was admitted.
     pub fn cost(&self) -> u64 {
         self.cost
     }
@@ -251,6 +273,8 @@ pub enum EffectEvent {
 pub(crate) struct EffectLoad {
     /// The cost of every admitted chain not yet freed.
     held: AtomicU64,
+    /// The frames of the last two callbacks, the latest in the low half.
+    calls: AtomicU64,
     /// The part of it that is on voices that only ring.
     ringing: AtomicU64,
     /// Per pool slot: whether its voice only rings, and which one that is.
@@ -262,6 +286,23 @@ impl EffectLoad {
         EffectLoad {
             slots: (0..voices).map(|_| Default::default()).collect(),
             ..Self::default()
+        }
+    }
+
+    /// A callback of `frames` frames begins (on the audio thread).
+    pub(super) fn called(&self, frames: usize) {
+        let before = self.calls.load(Ordering::Relaxed) << 32;
+        let frames = u64::from(u32::try_from(frames).unwrap_or(u32::MAX));
+        self.calls.store(before | frames, Ordering::Relaxed);
+    }
+
+    /// The stream's block size: the longer of the last two callbacks, as a host's buffer may be
+    /// rendered in a long and a short part.
+    fn block(&self) -> u64 {
+        let calls = self.calls.load(Ordering::Relaxed);
+        match (calls >> 32).max(calls & u64::from(u32::MAX)) {
+            0 => USUAL_BLOCK,
+            frames => frames,
         }
     }
 
@@ -493,10 +534,13 @@ impl Inserts {
         fits
     }
 
-    /// Starts the crossfade to `fx`. None is under way.
+    /// Starts the crossfade to `fx`, on a voice that sounds. None is under way.
     fn begin(&mut self, fx: Option<Box<AdmittedEffects>>, fade: u64) {
         self.old = self.now.take();
-        self.now = fx.map(Insert::new);
+        self.now = fx.map(|mut fx| {
+            fx.chain.begin_softly();
+            Insert::new(fx)
+        });
         self.done = 0;
         self.len = if self.now.is_some() || self.old.is_some() {
             fade

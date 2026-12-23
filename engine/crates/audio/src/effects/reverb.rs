@@ -14,7 +14,7 @@ use super::delay::mix_levels;
 use super::filter::{BUTTERWORTH, Shape, Svf, flush_states, high_pass, usable};
 use super::line::{Ring, Tap};
 use super::params::{ParamSpec, Params};
-use super::smoothing::{Channel, Lines, TICK_FRAMES, flush};
+use super::smoothing::{Channel, Lines, Rise, TICK_FRAMES, flush};
 use super::{BuildError, filled};
 
 pub(super) const PARAMS: [ParamSpec; 7] = [
@@ -83,6 +83,7 @@ struct Moving {
     low_cut: Svf,
     pre_delay: Tap,
     taps: [Tap; LINES],
+    rise: Rise,
 }
 
 /// One pair of channels.
@@ -264,6 +265,7 @@ impl Reverb {
                 low_cut: Svf::new(low_cut(params, rate)),
                 pre_delay: Tap::new(pre_delay_frames(params.target(PRE_DELAY), rate), TAP_SPEED),
                 taps: lengths(params.target(SIZE), rate).map(|n| Tap::new(n, TAP_SPEED)),
+                rise: Rise::DONE,
             },
             diffusers: DIFFUSER_MS.map(|side| side.map(|ms| frames(ms, rate))),
             nets,
@@ -302,6 +304,12 @@ impl Reverb {
             net.damped = [0.0; LINES];
         }
         self.states.fill([0.0; 2]);
+        self.moving.rise = Rise::DONE;
+    }
+
+    /// See [`Rise`].
+    pub(super) fn begin_softly(&mut self, frames: u32) {
+        self.moving.rise = Rise::over(frames);
     }
 
     pub(super) fn tick(&mut self) {
@@ -326,7 +334,7 @@ impl Reverb {
             let mut m = start;
             let mut inputs = [[0.0f64; TICK_FRAMES]; 2];
             for ((channel, state), input) in pair.iter().zip(states).zip(&mut inputs) {
-                for (to, x) in input.iter_mut().zip(channel) {
+                for (to, x) in input.iter_mut().zip(channel).take(n) {
                     *to = f64::from(flush(*x));
                 }
                 m.low_cut = start
@@ -340,7 +348,9 @@ impl Reverb {
             let [a, b] = &inputs;
             for ((l, a), b) in left.iter_mut().zip(a).zip(b).take(n) {
                 let [dry, wet, ..] = m.levels.next().map(|v| v as f32);
-                let out = net.frame([*a as f32, *b as f32], &mut m, &self.diffusers);
+                let rise = m.rise.next();
+                let input = [*a as f32 * rise, *b as f32 * rise];
+                let out = net.frame(input, &mut m, &self.diffusers);
                 let r = right.as_mut().and_then(Iterator::next);
                 if silent {
                     continue;

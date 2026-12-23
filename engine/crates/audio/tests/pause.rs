@@ -22,8 +22,9 @@ use common::*;
 use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, EffectCommand, EffectEvent, Event, Fade, FinishReason,
-    GainTarget, Media, MediaInfo, MixerController, OfflineRenderer, Plays, RejectReason, Seeking,
-    Slice, StreamHandle, StreamRequest, StreamerConfig, VoiceId, VoiceStart, plan, preload, probe,
+    GainTarget, Media, MediaInfo, MixerConfig, MixerController, OfflineRenderer, Plays,
+    RejectReason, Seeking, Slice, StreamHandle, StreamRequest, StreamerConfig, VoiceId, VoiceStart,
+    plan, preload, probe,
 };
 
 const SR: u32 = 48_000;
@@ -1356,10 +1357,87 @@ fn a_paused_voice_stopped_while_its_echoes_sound_never_clicks() {
         assert_eq!(released.1, [finished(1, at, FinishReason::Stopped)]);
         assert_eq!(released.2.len(), 1);
     }
+    // A stop with no fade of its own still has the declick's.
+    let (out, _, fx) = echoing(6000, |ctl| {
+        ctl.send(5000, pause(1));
+        ctl.send(5500, stop(1, Fade::NONE));
+    });
+    assert_eq!(fx, [ended(5500 + D)]);
+    assert!(
+        worst_step(&out).0 < 0.8 / D as f32,
+        "{:?}",
+        worst_step(&out)
+    );
     let (_, ev, fx) = echoing(42_000, |ctl| {
         ctl.send(5000, pause(1));
         ctl.send(40_000, stop(1, fade));
     });
     assert_eq!(ev, [finished(1, 40_000, FinishReason::Stopped)]);
     assert!(fx.is_empty());
+}
+
+/// The fade of a release stands still in a pause, like every other: the voice ends as much later, and
+/// sounds the same until then.
+#[test]
+fn a_release_freezes_in_a_pause() {
+    let play = |paused: bool| {
+        let (mut ctl, mut r) = setup(config(1));
+        let mut v = voice(&ctl, 1, source(&ramp_signal(12_000)), 1);
+        // Effects that change nothing: what is heard is the fade.
+        let flat = EffectSpec::new(EffectKind::Eq);
+        v.effects = Some(admit(&mut ctl, 1, &[flat]).unwrap());
+        send_start(&mut ctl, 0, v);
+        let voice = VoiceId(1);
+        let fade = Fade::new(4000, Curve::Linear);
+        ctl.send_effects(1000, EffectCommand::Release { voice, fade });
+        if paused {
+            ctl.send(2000, pause(1));
+            ctl.send(5000, resume(1, 1));
+        }
+        let out = render(&mut r, 9000, BLOCKS);
+        (out, events(&mut ctl))
+    };
+    let ((whole, _), (out, ev)) = (play(false), play(true));
+    assert_eq!(ev, [finished(1, 8000, FinishReason::Stopped)]);
+    let d = D as usize;
+    assert_eq!(out[5000 + d..], whole[2000 + d..6000]);
+    assert!(whole[4900] != 0.0 && worst_step(&out[2000..6000]).0 < 0.01);
+}
+
+/// Echoes that would go on for minutes are over a minute into the pause, and do not come back with the
+/// voice, nor shorten its tail later.
+#[test]
+fn endless_echoes_end_in_a_long_pause_and_stay_gone() {
+    const RATE: usize = 4000;
+    let (mut ctl, mut r) = setup(MixerConfig {
+        sample_rate: RATE as u32,
+        ..config(1)
+    });
+    let endless = [("time", 2000.0), ("feedback", 95.0), ("mix", 50.0)];
+    let mut v = voice(
+        &ctl,
+        1,
+        source(&[vec![0.4; RATE], vec![0.0; RATE]].concat()),
+        1,
+    );
+    v.effects = Some(admit(&mut ctl, 1, &[effect(EffectKind::Delay, &endless)]).unwrap());
+    send_start(&mut ctl, 0, v);
+    ctl.send(RATE as u64 + 100, pause(1));
+    let mut out = render(&mut r, RATE, &[256]);
+    ctl.pump();
+    out.extend(render(&mut r, 62 * RATE, &[256]));
+    assert_eq!(events(&mut ctl), [], "it stands still");
+    assert!(
+        out[..60 * RATE]
+            .iter()
+            .rev()
+            .take(2 * RATE)
+            .any(|x| *x > 0.01)
+    );
+    assert!(out[61 * RATE + 400..].iter().all(|x| *x == 0.0));
+    ctl.send(63 * RATE as u64, resume(1, 1));
+    let out = render(&mut r, 4 * RATE, &[256]);
+    let end = finished(1, 64 * RATE as u64 - 100, FinishReason::EndOfStream);
+    assert_eq!(events(&mut ctl), [end]);
+    assert_eq!(first_nonzero(&out), None, "the rest of the file is silence");
 }

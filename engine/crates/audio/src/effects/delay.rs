@@ -9,7 +9,7 @@
 use super::filter::one_pole;
 use super::line::{Ring, Tap};
 use super::params::{ParamSpec, Params};
-use super::smoothing::{Channel, Lines, flush};
+use super::smoothing::{Channel, Lines, Rise, flush};
 use super::{BuildError, MAX_CHANNELS, filled};
 
 pub(super) const PARAMS: [ParamSpec; 5] = [
@@ -38,6 +38,7 @@ pub(super) struct Delay {
     set: Lines<5>,
     /// Each channel's low-pass state: its latest echo.
     echoes: Vec<f32>,
+    rise: Rise,
 }
 
 /// The dry and wet levels for a mix in per cent: the dry sound stays full up to 50 %.
@@ -71,6 +72,7 @@ impl Delay {
             tap: Tap::new(time_frames(params.target(TIME), rate), TAP_SPEED),
             set: Lines::new(settings(params, rate)),
             echoes: filled(channels, 0.0)?,
+            rise: Rise::DONE,
         })
     }
 
@@ -86,6 +88,12 @@ impl Delay {
     pub(super) fn clear(&mut self) {
         self.ring.empty();
         self.echoes.fill(0.0);
+        self.rise = Rise::DONE;
+    }
+
+    /// See [`Rise`].
+    pub(super) fn begin_softly(&mut self, frames: u32) {
+        self.rise = Rise::over(frames);
     }
 
     pub(super) fn longest(&self) -> usize {
@@ -98,6 +106,7 @@ impl Delay {
         for f in 0..frames {
             let at = self.tap.next();
             let [dry, wet, feedback, cut, ping_pong] = self.set.next().map(|v| v as f32);
+            let rise = self.rise.next();
             // What goes into the lines this frame.
             let mut frame = [0.0f32; MAX_CHANNELS];
             for (lane, ((channel, echo), to)) in block
@@ -111,13 +120,14 @@ impl Delay {
                 };
                 let input = flush(*x);
                 *echo = flush(*echo + cut * (self.ring.read_smooth(lane, at) - *echo));
-                *to = flush(input + feedback * *echo);
+                let recorded = input * rise;
+                *to = flush(recorded + feedback * *echo);
                 if !silent {
                     *x = input * dry + *echo * wet;
                 }
                 if stereo && ping_pong > 0.0 {
                     // Held until both channels are known.
-                    *to = input;
+                    *to = recorded;
                 }
             }
             if stereo && ping_pong > 0.0 {

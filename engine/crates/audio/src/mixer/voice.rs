@@ -1931,11 +1931,13 @@ impl Voice {
         let meters = &outbox.shared.meters;
         meters.flush_voice(self.slot, self.epoch, &mut self.meter);
         meters.assign(self.slot, self.id, self.epoch, false);
-        self.fx.clear(outbox);
         if ringing {
+            // Before its effects go back: once freed they no longer count as held, and counted as
+            // making way as well they would be free twice.
             outbox.shared.effects.quiet(self.slot, self.ring_cost);
             outbox.emit_effect(EffectEvent::TailEnded { voice: self.id, at });
         }
+        self.fx.clear(outbox);
         if let Some(start) = start {
             outbox.give_back(start);
             outbox.emit(Event::VoiceFinished {

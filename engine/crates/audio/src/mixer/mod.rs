@@ -941,6 +941,7 @@ impl Mixer {
         }
         let ch = self.outputs;
         let frames = frames.min(out.len() / ch);
+        self.outbox.shared.effects.called(frames);
         let mut done = 0;
         for chunk in out.chunks_mut(self.block * ch) {
             if done >= frames {

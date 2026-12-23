@@ -114,6 +114,15 @@ impl Effect {
         }
     }
 
+    /// Emptied while the sound goes on: a delay line rises over `frames` ([`super::smoothing::Rise`]).
+    fn begin_softly(&mut self, frames: u32) {
+        match self {
+            Effect::Eq(_) | Effect::Compressor(_) => {}
+            Effect::Delay(e) => e.begin_softly(frames),
+            Effect::Reverb(e) => e.begin_softly(frames),
+        }
+    }
+
     fn tick(&mut self) {
         match self {
             Effect::Eq(e) => e.tick(),
@@ -284,10 +293,19 @@ impl Chain {
         };
         if on && slot.faded == 0 {
             slot.restart();
+            slot.effect.begin_softly(self.switch_frames);
         }
         slot.on = on;
         self.held = self.held.max(self.longest_delay());
         true
+    }
+
+    /// The chain, still empty, comes in on a sound that is under way: its delay lines record it from
+    /// silence up, over 5 ms, so that no echo begins with a step.
+    pub fn begin_softly(&mut self) {
+        for slot in &mut self.slots {
+            slot.effect.begin_softly(self.switch_frames);
+        }
     }
 
     /// The input is over: what [`Chain::process`] is given from now on is silence.
@@ -362,11 +380,16 @@ impl Chain {
                 self.update_held();
             }
             let n = (TICK_FRAMES - self.phase).min(frames - done);
-            self.block.fill([0.0; TICK_FRAMES]);
-            for (to, from) in self.block.iter_mut().zip(planar.chunks(stride)) {
-                for (to, x) in to.iter_mut().zip(from.iter().skip(done)).take(n) {
-                    *to = *x;
-                }
+            // Only the `n` frames in hand are touched: a tick cut into many parts by commands costs
+            // little more than a whole one.
+            let mut from = planar.chunks(stride);
+            for to in &mut self.block {
+                let to = to.get_mut(..n).unwrap_or_default();
+                let from = from.next().and_then(|c| c.get(done..)).unwrap_or_default();
+                let have = from.len().min(to.len());
+                let (now, missing) = to.split_at_mut(have);
+                now.iter_mut().zip(from).for_each(|(to, x)| *to = *x);
+                missing.fill(0.0);
             }
             self.run(n);
             for (from, to) in self.block.iter().zip(planar.chunks_mut(stride)) {
@@ -399,18 +422,19 @@ impl Chain {
 
     /// `n` frames of [`Chain::block`], all within one tick.
     fn run(&mut self, n: usize) {
-        self.faults = self.faults.saturating_add(hold(&mut self.block));
+        self.faults = self.faults.saturating_add(hold(&mut self.block, n));
         for slot in &mut self.slots {
             if !slot.on && slot.faded == 0 {
                 continue;
             }
-            self.before.copy_from_slice(&self.block);
+            copy(&mut self.before, &self.block, n);
             slot.effect.process(&mut self.block, n);
-            let bad = hold(&mut self.block);
+            let bad = hold(&mut self.block, n);
             if bad > 0 {
                 self.faults = self.faults.saturating_add(bad);
                 slot.effect.clear();
-                self.block.copy_from_slice(&self.before);
+                slot.effect.begin_softly(self.switch_frames);
+                copy(&mut self.block, &self.before, n);
             }
             slot.crossfade(&mut self.block, &self.before, n, self.switch_frames);
         }
@@ -475,10 +499,17 @@ impl Slot {
     }
 }
 
-/// Holds every sample to ±[`OUTPUT_LIMIT`]; one that is not finite becomes silence and is counted.
-fn hold(block: &mut [Channel]) -> u64 {
+/// The first `n` frames of each channel.
+fn copy(to: &mut [Channel], from: &[Channel], n: usize) {
+    for (to, from) in to.iter_mut().zip(from) {
+        to.iter_mut().zip(from).take(n).for_each(|(to, x)| *to = *x);
+    }
+}
+
+/// Of the first `n` frames, holds every sample to ±[`OUTPUT_LIMIT`]; one that is not finite becomes silence and is counted.
+fn hold(block: &mut [Channel], n: usize) -> u64 {
     let mut bad = 0;
-    for x in block.iter_mut().flatten() {
+    for x in block.iter_mut().flat_map(|c| c.iter_mut().take(n)) {
         let ok = x.is_finite();
         bad += u32::from(!ok);
         *x = if ok {

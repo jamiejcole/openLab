@@ -896,6 +896,8 @@ fn far_future_commands_wait_on_the_control_thread_and_never_delay_a_stop() {
 #[test]
 fn a_stop_overtakes_a_large_batch_of_ramps_queued_ahead_of_it() {
     let (mut ctl, mut r) = setup(config(1));
+    // Silent, for the sound looked at below.
+    start(&mut ctl, 0, 3, source(&[0.0; 20_000]), 1);
     start(&mut ctl, 0, 1, mono_dc(20_000), 1);
     start(&mut ctl, 0, 2, mono_dc(20_000), 1);
     r.render(64, &[64]);
@@ -916,13 +918,26 @@ fn a_stop_overtakes_a_large_batch_of_ramps_queued_ahead_of_it() {
             fade: Fade::NONE,
         },
     );
+    // Changes to effects are ramps too, and letting a voice go is a stop.
+    let set = EffectCommand::Set {
+        voice: VoiceId(2),
+        values: Box::new([]),
+    };
+    ctl.send_effects(64, set);
     ctl.send(192, stop(1, Fade::NONE));
+    ctl.send_effects(192, release(3, 0));
     let mut out = Vec::new();
     for _ in 0..10 {
         ctl.pump();
         out.extend(r.render(64, &[64]));
     }
-    assert_eq!(events(&mut ctl), [finished(1, 192, FinishReason::Stopped)]);
+    assert_eq!(
+        events(&mut ctl),
+        [
+            finished(1, 192, FinishReason::Stopped),
+            finished(3, 192 + D, FinishReason::Stopped)
+        ]
+    );
     assert_eq!(ctl.held(), 0);
     assert!(out[640 - 64..].iter().all(|s| (*s - 0.5).abs() < 1e-6));
 }
@@ -2196,6 +2211,41 @@ fn effects_change_under_a_playing_voice_without_a_click() {
     assert!(fx.is_empty());
 }
 
+/// Every effect comes in on a sounding voice, by a new chain, a new order and out of bypass,
+/// without a step then or in any echo of it: a line that began to record in the middle of a wave
+/// would play that edge back.
+#[test]
+fn no_effect_that_comes_in_clicks_then_or_in_its_echoes() {
+    let sound: Vec<f32> = (0..40_000)
+        .map(|i| (i as f32 * 0.02).sin() * 0.25)
+        .collect();
+    let voice = VoiceId(1);
+    let cut = effect(EffectKind::Eq, &[("high_pass.on", 1.0)]);
+    let room = effect(
+        EffectKind::Reverb,
+        &[("pre_delay", 0.0), ("size", 0.0), ("mix", 50.0)],
+    );
+    for spec in [cut, EffectSpec::new(EffectKind::Compressor), echo(), room] {
+        let flat = EffectSpec::new(EffectKind::Eq);
+        let (out, ..) = scene(40_000, |ctl| {
+            start(ctl, 0, 1, source(&sound), 1);
+            // Each near a crest of the wave.
+            let new = admit(ctl, 1, &[spec, flat]).unwrap();
+            ctl.send_effects(5105, replace(1, Some(new)));
+            let turned = admit(ctl, 1, &[flat, spec]).unwrap();
+            ctl.send_effects(15_158, replace(1, Some(turned)));
+            for (at, on) in [(24_000, false), (25_211, true)] {
+                let effect = 1;
+                ctl.send_effects(at, EffectCommand::SetOn { voice, effect, on });
+            }
+        });
+        // The sine steps by 0.005, its echoes add up to three times that, and what crossfades is
+        // at most 1 apart over 240 frames.
+        let step = max_step(&out);
+        assert!(step < 0.02, "{:?}: {step}", spec.kind);
+    }
+}
+
 /// Values sent on the start's sample hold from the first frame.
 #[test]
 fn values_set_on_the_start_sample_hold_from_the_first_frame() {
@@ -2310,7 +2360,7 @@ fn tails_make_way_for_new_voices() {
 fn effects_past_the_budget_are_refused_and_tails_make_way() {
     let (mut ctl, mut r) = setup(config(1));
     let hall = [EffectSpec::new(EffectKind::Reverb); 8];
-    let cost = VoiceEffects::new(48_000, 1, &hall).unwrap().cost();
+    let cost = admit(&mut ctl, 1, &hall).unwrap().cost();
     let fit = EFFECTS_BUDGET / cost;
     let mut all = Vec::new();
     for id in 0..fit {
@@ -2333,10 +2383,10 @@ fn effects_past_the_budget_are_refused_and_tails_make_way() {
         let at = v.voice.0;
         send_start(&mut ctl, at, v);
     }
-    r.render(900, &[]);
+    r.render(900, &[512]);
     assert_eq!(admit(&mut ctl, 1, &hall).unwrap_err(), refused);
     // All of them only ring now.
-    r.render(1100, &[]);
+    r.render(1100, &[512]);
     assert_eq!(ctl.ringing_voices().count() as u64, fit);
     let mut v = voice(&ctl, 100, source(&vec![0.0; 9000]), 1);
     v.effects = Some(admit(&mut ctl, 1, &hall).unwrap());
@@ -2345,6 +2395,28 @@ fn effects_past_the_budget_are_refused_and_tails_make_way() {
     let gone = effect_events(&mut ctl);
     assert_eq!(gone.iter().find_map(tail_ended(0)), Some(2000 + D));
     assert_eq!(gone.len(), 1, "one was enough: {gone:?}");
+    // With every voice and tail gone there is as much room as at first, no more.
+    ctl.send(ctl.samples_rendered(), stop(100, Fade::NONE));
+    for id in 0..fit {
+        ctl.send(ctl.samples_rendered(), stop(id, Fade::NONE));
+    }
+    r.render(D as usize, &[]);
+    ctl.collect_returns();
+    assert_eq!(ctl.effects_cost(), 0);
+    let all: Vec<_> = (0..fit)
+        .map(|_| admit(&mut ctl, 1, &hall).unwrap())
+        .collect();
+    let left = EFFECTS_BUDGET - ctl.effects_cost();
+    assert!(left < cost, "{left}");
+    assert!(admit(&mut ctl, 1, &hall).is_err());
+    drop(all);
+
+    // In short blocks each costs more; a short rest of a longer one is no short block.
+    r.render(1024 + 6, &[1024, 6]);
+    let usual = admit(&mut ctl, 1, &hall).unwrap().cost();
+    r.render(64, &[16]);
+    let short = admit(&mut ctl, 1, &hall).unwrap().cost();
+    assert!(usual <= cost && short > cost * 3 / 2, "{usual} {short}");
 }
 
 /// Effects made for other channels or another mixer never reach the sound.
