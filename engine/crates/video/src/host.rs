@@ -2079,7 +2079,11 @@ impl<P: Platform> Host<P> {
 
     fn handle_message(&mut self, message: ToStage, out: &mut Vec<FromStage>) -> Flow {
         match message {
-            ToStage::Hello { version } => {
+            // `effects` off is taken and nothing done with it: none are drawn yet.
+            ToStage::Hello {
+                version,
+                effects: _,
+            } => {
                 out.push(FromStage::Hello {
                     version: LINK_VERSION,
                     pid: std::process::id(),
@@ -3459,7 +3463,13 @@ pub(crate) mod tests {
             },
         );
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, display, false)]));
         clock(&mut h, 1000);
         load(&mut h, 7, 1);
@@ -3762,7 +3772,13 @@ pub(crate) mod tests {
         let mut h = host(&["D", "E"]);
         h.platform.displays[1].fps = 120;
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(
             &mut h,
             stages_msg(vec![stage(1, Some("D"), false), stage(2, Some("E"), false)]),
@@ -4562,7 +4578,13 @@ pub(crate) mod tests {
         for keep_black in [true, false] {
             let mut h = host(&["D"]);
             let version = LINK_VERSION;
-            send(&mut h, ToStage::Hello { version });
+            send(
+                &mut h,
+                ToStage::Hello {
+                    version,
+                    effects: true,
+                },
+            );
             send(&mut h, stages_msg(vec![stage(1, Some("D"), keep_black)]));
             load(&mut h, 3, 1);
             play(&mut h, 3, 0);
@@ -4605,7 +4627,13 @@ pub(crate) mod tests {
         let mut h = host(&["D1"]);
         let mut out = Vec::new();
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D1"), true)]));
         h.platform.skip = true;
         h.displays_changed(&mut out);
@@ -4655,7 +4683,13 @@ pub(crate) mod tests {
         let mut h = host(&["D1"]);
         let mut out = Vec::new();
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D1"), true)]));
         h.platform.skip = true;
         h.displays_changed(&mut out);
@@ -4765,7 +4799,13 @@ pub(crate) mod tests {
     fn a_skipped_frame_after_a_picture_fails_is_drawn_again_at_the_next_tick() {
         let mut h = host(&["D"]);
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D"), true)]));
         load(&mut h, 3, 1);
         play(&mut h, 3, 0);
@@ -4797,7 +4837,13 @@ pub(crate) mod tests {
         let mut h = host(&["M", "D"]);
         h.platform.menu_bar = Some("M".into());
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(
             &mut h,
             stages_msg(vec![stage(1, Some("M"), true), stage(2, Some("D"), true)]),
@@ -5077,6 +5123,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5139,6 +5186,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5163,6 +5211,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5205,6 +5254,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5228,6 +5278,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5259,6 +5310,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5319,6 +5371,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5340,7 +5393,13 @@ pub(crate) mod tests {
         let mut h = host(&[]);
         let mut out = Vec::new();
         assert_eq!(
-            h.handle(ToStage::Hello { version: 99 }, &mut out),
+            h.handle(
+                ToStage::Hello {
+                    version: 99,
+                    effects: true
+                },
+                &mut out
+            ),
             Flow::Quit
         );
         assert!(matches!(
@@ -5383,6 +5442,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5398,6 +5458,7 @@ pub(crate) mod tests {
             &mut h,
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
         );
         h
@@ -6224,6 +6285,7 @@ pub(crate) mod tests {
             &mut h,
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
         );
         let main: Vec<(String, bool)> = out

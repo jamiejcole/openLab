@@ -438,8 +438,9 @@ pub enum EffectIssue {
     TooLarge { name: String },
     /// openLab does not have this effect: kept as it is, and not heard or seen.
     Missing { name: String, medium: Medium },
-    /// An effect of the other medium (a picture's among the sound's, say): removed.
-    WrongMedium { kind: EffectKind },
+    /// Effects of a kind of the other medium (a picture's among the sound's, say): removed.
+    /// Once a kind, however many there were.
+    WrongMedium { kind: EffectKind, count: usize },
 }
 
 impl EffectIssue {
@@ -503,9 +504,14 @@ impl EffectIssue {
                     "its effect “{name}” is not one this openLab has, so it is not {done}; its settings are kept"
                 )
             }
-            Self::WrongMedium { kind } => {
+            Self::WrongMedium { kind, count } => {
                 let kind = kind.name();
-                if refused {
+                if *count > 1 && !refused {
+                    write!(
+                        f,
+                        "{count} of its {kind} effects did not work where they were, so they were removed"
+                    )
+                } else if refused {
                     write!(f, "its {kind} effect does not work there")
                 } else {
                     write!(
@@ -543,13 +549,21 @@ impl Effects {
         if std::mem::take(&mut self.damaged) {
             issues.push(EffectIssue::Damaged);
         }
+        // Counted, not listed: a file may hold millions.
+        let mut wrong: Vec<(EffectKind, usize)> = Vec::new();
         self.list.retain(|effect| match effect.kind() {
             Some(kind) if kind.medium() != medium => {
-                issues.push(EffectIssue::WrongMedium { kind });
+                match wrong.iter_mut().find(|(k, _)| *k == kind) {
+                    Some((_, count)) => *count += 1,
+                    None => wrong.push((kind, 1)),
+                }
                 false
             }
             _ => true,
         });
+        issues.extend(
+            (wrong.into_iter()).map(|(kind, count)| EffectIssue::WrongMedium { kind, count }),
+        );
         // Only a Fade's effects of a picture have a tick for each number.
         if of != EffectsOf::Fade || medium != Medium::Picture {
             let mut ticked = false;

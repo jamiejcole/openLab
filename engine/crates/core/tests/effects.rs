@@ -1379,7 +1379,8 @@ fn a_bad_picture_in_a_file_loads_repaired_and_an_old_show_has_none() {
     let loaded = load_show(&file.to_string()).unwrap();
     let found = issues(&loaded.warnings);
     assert!(found.contains(&EffectIssue::WrongMedium {
-        kind: EffectKind::Reverb
+        kind: EffectKind::Reverb,
+        count: 1
     }));
     assert!(found.contains(&EffectIssue::Missing {
         name: "kaleidoscope".into(),
@@ -1404,4 +1405,30 @@ fn a_bad_picture_in_a_file_loads_repaired_and_an_old_show_has_none() {
     let clean = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
     assert_eq!(clean.workspace, loaded.workspace);
     assert_eq!(issues(&clean.warnings).len(), 1, "the unknown one, kept");
+}
+
+/// However many effects of the other medium a file holds, each kind is reported once, with how
+/// many there were, and they take no place among the eight.
+#[test]
+fn effects_of_the_wrong_medium_are_reported_once_a_kind() {
+    let mut file: Value = serde_json::from_str(&save_show(&picture_cues()).unwrap()).unwrap();
+    let mut list: Vec<Value> = (1..=1000).map(|n| eq_of("reverb", n)).collect();
+    list.extend((1001..=1500).map(|n| eq_of("delay", n)));
+    list.extend((1501..=1508).map(|n| eq_of("gamma", n)));
+    file["workspace"]["cue_lists"][0]["cues"][0]["kind"]["picture_effects"] = json!(list);
+    let loaded = load_show(&file.to_string()).unwrap();
+    assert_eq!(
+        issues(&loaded.warnings),
+        [
+            EffectIssue::WrongMedium {
+                kind: EffectKind::Reverb,
+                count: 1000
+            },
+            EffectIssue::WrongMedium {
+                kind: EffectKind::Delay,
+                count: 500
+            },
+        ]
+    );
+    assert_eq!(pictures_of(&loaded.workspace, 20).len(), 8);
 }

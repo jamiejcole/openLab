@@ -114,7 +114,7 @@ cue, and the cue shows as broken where it cannot run.
 | An effect with no `id` or one that is not a UUID, or two effects of one array with the same | Warning (`Effect`, `Id`); it gets an id of its own, the first of a repeat keeping its. In a Fade cue it is removed, as it names nothing |
 | An effect openLab does not have whose `state` is over 256 KiB, or that is over 272 KiB whole | Warning (`Effect`, `TooLarge`); kept as it is. An edit cannot make it longer or bring one in |
 | An effect openLab does not have nested more than 16 levels deep | Warning (`Effect`, `TooDeep`); what lies deeper becomes `null` |
-| A sound's effect in `picture_effects`, or a picture's in `effects` or on a patch | Warning (`Effect`, `WrongMedium`); removed |
+| A sound's effect in `picture_effects`, or a picture's in `effects` or on a patch | Warning (`Effect`, `WrongMedium`), one a kind with how many; removed, before the limit of 8 is counted |
 | A `fade` tick outside a Fade cue's `picture_effects` | Warning (`Effect`, `Damaged`); removed |
 | A `blend_mode` that is not one of §5.2's | Warning (`InvalidValue` `blend_mode`); `normal` |
 | An output's `channels` that is not 1 or 2, a pair from the last output there can be, or one that overlaps the pair before it (§4.4) | Warning (`InvalidPatchValue`, `outputs.channels` or `device_outputs.channels`); 1 |

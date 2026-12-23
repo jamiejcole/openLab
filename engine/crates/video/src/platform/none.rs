@@ -54,6 +54,7 @@ mod tests {
         host.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
