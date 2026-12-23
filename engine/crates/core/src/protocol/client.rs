@@ -871,6 +871,21 @@ pub enum RecoveryChoice {
 pub const MAX_FOLDER_BYTES: usize = 4096;
 
 impl ClientMessage {
+    /// The id its result will have; `None`: it gets none (`hello`, `goodbye`).
+    pub fn request_id(&self) -> Option<RequestId> {
+        match self {
+            Self::Transport { id, .. }
+            | Self::Command { id, .. }
+            | Self::Undo { id }
+            | Self::Redo { id }
+            | Self::Request { id, .. }
+            | Self::Close { id, .. }
+            | Self::Panic { id }
+            | Self::Hotkey { id, .. } => Some(*id),
+            Self::Hello { .. } | Self::Goodbye { .. } => None,
+        }
+    }
+
     /// Checks what serde cannot: numbers that must be finite and in range, paths not empty.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {

@@ -258,6 +258,13 @@ pub fn release_only_stops(cue: &Cue) -> bool {
         }
 }
 
+/// Whether `action` only stops or pauses, or is a release, which may: what a guest can always
+/// get through, however much else of it waits.
+pub fn may_only_stop(action: &TransportAction) -> bool {
+    matches!(action, TransportAction::TriggerReleased { .. })
+        || transport_class(action) == GuestClass::Stop
+}
+
 fn transport_class(action: &TransportAction) -> GuestClass {
     match action {
         TransportAction::Panic
@@ -683,6 +690,8 @@ impl Files<'_> {
         if !self.cx.saved || !is_in_show_folder(media.as_str()) {
             return Err(GuestRefusal::FileOutsideShow);
         }
+        // As the engine stores it, so the file looked up is the one the cue will play.
+        *media = MediaRef::new(normalize_nfc(media.as_str()));
         self.new.push(media.clone());
         Ok(())
     }
