@@ -12,9 +12,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use openlab_core::protocol::{DocId, MAX_SERVER_FRAME_BYTES, ServerMessage, encode_server};
+use openlab_core::protocol::{
+    DocId, MAX_SERVER_FRAME_BYTES, ServerMessage, WorkspaceInfo, encode_server,
+};
 use tokio::sync::{Notify, mpsc};
 
+use super::collab::Broadcasts;
 use crate::control::{OutboundRx, Outgoing};
 
 /// Broadcasts that can wait in one client's queue. Meters and progress are dropped for the
@@ -40,6 +43,29 @@ pub enum Kind {
     Lossy,
 }
 
+impl Kind {
+    pub fn of(message: &ServerMessage) -> Self {
+        match message {
+            ServerMessage::ModelChanged { revision, .. } => Self::Revision(*revision),
+            ServerMessage::Runtime { seq, .. } => Self::Seq(*seq),
+            ServerMessage::Snapshot { snapshot } => Self::Snapshot {
+                revision: snapshot.revision,
+                seq: snapshot.runtime_seq,
+            },
+            ServerMessage::Closed { .. } => Self::Closed,
+            // A `log` notice is also a show-log record (`log_tail` has it): a burst of them must
+            // not mark every client lagged and cost a snapshot each.
+            ServerMessage::Progress { .. }
+            | ServerMessage::Meters { .. }
+            | ServerMessage::Log { .. }
+            | ServerMessage::LogEntry { .. }
+            | ServerMessage::Status { .. }
+            | ServerMessage::MediaCopyProgress { .. } => Self::Lossy,
+            _ => Self::State,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Broadcast {
     pub kind: Kind,
@@ -50,6 +76,9 @@ struct Slot {
     id: u64,
     /// The doc the connection is bound to; `None`: an app connection.
     doc: Option<DocId>,
+    /// The doc is a show on another computer: the engine's own messages (`log`, `status`, ...)
+    /// are about this one, so it is sent none.
+    remote: bool,
     tx: mpsc::Sender<Broadcast>,
     /// Set when a state message did not fit the queue or could not be encoded: the connection
     /// then throws its queue away and sends a fresh `snapshot` (it clears the flag before
@@ -70,6 +99,23 @@ impl Slot {
 pub struct Hub {
     slots: Mutex<Vec<Slot>>,
     next: AtomicU64,
+    lists: Mutex<Lists>,
+}
+
+/// The two halves of the `workspaces` list, as they were last told.
+#[derive(Default)]
+struct Lists {
+    /// Of the shows open here.
+    own: Vec<WorkspaceInfo>,
+    /// Of those on other computers.
+    remote: Vec<WorkspaceInfo>,
+}
+
+/// Both halves, in open order.
+fn whole_list(own: &[WorkspaceInfo], remote: &[WorkspaceInfo]) -> Vec<WorkspaceInfo> {
+    let mut list = [own, remote].concat();
+    list.sort_by_key(|w| w.doc);
+    list
 }
 
 pub struct Registration {
@@ -80,8 +126,9 @@ pub struct Registration {
 }
 
 impl Hub {
-    /// A connection bound to `doc` (`None`: an app connection).
-    pub fn register(&self, doc: Option<DocId>) -> Registration {
+    /// A connection bound to `doc` (`None`: an app connection), a show on another computer if
+    /// `remote`.
+    pub fn register(&self, doc: Option<DocId>, remote: bool) -> Registration {
         let (tx, rx) = mpsc::channel(CLIENT_QUEUE);
         let lagged = Arc::new(AtomicBool::new(false));
         let wake = Arc::new(Notify::new());
@@ -89,6 +136,7 @@ impl Hub {
         self.lock().push(Slot {
             id,
             doc,
+            remote,
             tx,
             lagged: lagged.clone(),
             wake: wake.clone(),
@@ -114,35 +162,46 @@ impl Hub {
         crate::lock(&self.slots)
     }
 
-    /// Offers one message to every client it is for.
-    pub fn deliver(&self, out: &Outgoing) {
+    /// Offers one message to every client it is for. Gives its length on the wire; `None`: it is
+    /// too long for it.
+    pub fn deliver(&self, out: &Outgoing) -> Option<usize> {
+        if let ServerMessage::Workspaces { workspaces } = &out.message {
+            // Held until it is queued, so the last list told is the last there was.
+            let mut lists = crate::lock(&self.lists);
+            lists.own.clone_from(workspaces);
+            return self.deliver_list(&lists);
+        }
+        self.send(out)
+    }
+
+    /// The shows on other computers from now on, told to the app connections.
+    pub fn set_remote(&self, remote: Vec<WorkspaceInfo>) {
+        let mut lists = crate::lock(&self.lists);
+        lists.remote = remote;
+        self.deliver_list(&lists);
+    }
+
+    /// The control thread's answer to an app connection, with the shows on other computers.
+    pub fn with_remote(&self, own: &[WorkspaceInfo]) -> Vec<WorkspaceInfo> {
+        whole_list(own, &crate::lock(&self.lists).remote)
+    }
+
+    fn deliver_list(&self, lists: &Lists) -> Option<usize> {
+        let workspaces = whole_list(&lists.own, &lists.remote);
+        self.send(&Outgoing::all(ServerMessage::Workspaces { workspaces }))
+    }
+
+    fn send(&self, out: &Outgoing) -> Option<usize> {
         let message = &out.message;
         let app_only = matches!(message, ServerMessage::Workspaces { .. });
         let wants = |s: &Slot| {
             if app_only {
                 s.doc.is_none()
             } else {
-                out.doc.is_none_or(|d| s.doc == Some(d))
+                out.doc.map_or(!s.remote, |d| s.doc == Some(d))
             }
         };
-        let kind = match message {
-            ServerMessage::ModelChanged { revision, .. } => Kind::Revision(*revision),
-            ServerMessage::Runtime { seq, .. } => Kind::Seq(*seq),
-            ServerMessage::Snapshot { snapshot } => Kind::Snapshot {
-                revision: snapshot.revision,
-                seq: snapshot.runtime_seq,
-            },
-            ServerMessage::Closed { .. } => Kind::Closed,
-            // A `log` notice is also a show-log record (`log_tail` has it): a burst of them must
-            // not mark every client lagged and cost a snapshot each.
-            ServerMessage::Progress { .. }
-            | ServerMessage::Meters { .. }
-            | ServerMessage::Log { .. }
-            | ServerMessage::LogEntry { .. }
-            | ServerMessage::Status { .. }
-            | ServerMessage::MediaCopyProgress { .. } => Kind::Lossy,
-            _ => Kind::State,
-        };
+        let kind = Kind::of(message);
         // Encoded before the lock: a multi-MiB message must not hold up `register`/`unregister`.
         let encoded = encode(message);
         let slots = self.lock();
@@ -155,8 +214,9 @@ impl Hub {
                     s.mark_lagged();
                 }
             }
-            return;
+            return None;
         };
+        let length = text.len();
         let item = Broadcast { kind, text };
         for s in slots.iter().filter(|s| wants(s)) {
             if s.lagged.load(Ordering::Acquire) {
@@ -170,6 +230,7 @@ impl Hub {
                 s.mark_lagged();
             }
         }
+        Some(length)
     }
 }
 
@@ -221,10 +282,16 @@ impl Tap {
 }
 
 /// The fan-out task: runs until the control side hangs up (or the runtime stops).
-pub async fn distribute(hub: Arc<Hub>, mut outbound: OutboundRx, taps: TapSlot) {
+pub async fn distribute(
+    hub: Arc<Hub>,
+    mut outbound: OutboundRx,
+    taps: TapSlot,
+    guests: Broadcasts,
+) {
     while let Some(out) = outbound.recv().await {
         taps.offer(&out);
-        hub.deliver(&out);
+        let length = hub.deliver(&out);
+        guests.offer(out, length);
     }
 }
 
@@ -304,7 +371,7 @@ mod tests {
     #[test]
     fn meters_and_progress_are_dropped_once_a_queue_is_half_full() {
         let hub = Hub::default();
-        let mut r = hub.register(None);
+        let mut r = hub.register(None, false);
         // One under half: the meters still go in, and fill it to half; the progress after them
         // does not.
         for n in 0..CLIENT_QUEUE / 2 - 1 {
@@ -340,7 +407,7 @@ mod tests {
     fn log_entries_are_lossy_like_meters() {
         use openlab_core::protocol::{LogEntry, LogKind};
         let hub = Hub::default();
-        let mut r = hub.register(None);
+        let mut r = hub.register(None, false);
         for n in 0..CLIENT_QUEUE / 2 {
             hub.deliver(&Outgoing::all(state(n)));
         }
@@ -369,7 +436,7 @@ mod tests {
     #[test]
     fn media_copy_progress_is_lossy_and_its_end_is_not() {
         let hub = Hub::default();
-        let mut r = hub.register(None);
+        let mut r = hub.register(None, false);
         for n in 0..CLIENT_QUEUE / 2 {
             hub.deliver(&Outgoing::all(state(n)));
         }
@@ -405,7 +472,7 @@ mod tests {
     #[test]
     fn log_notices_are_lossy_and_never_mark_a_client_lagged() {
         let hub = Hub::default();
-        let mut r = hub.register(None);
+        let mut r = hub.register(None, false);
         for n in 0..CLIENT_QUEUE * 2 {
             hub.deliver(&Outgoing::all(log(n)));
         }
@@ -418,8 +485,8 @@ mod tests {
     #[test]
     fn a_state_message_that_does_not_fit_marks_only_that_client_lagged() {
         let hub = Hub::default();
-        let mut slow = hub.register(None);
-        let mut fast = hub.register(None);
+        let mut slow = hub.register(None, false);
+        let mut fast = hub.register(None, false);
         for n in 0..CLIENT_QUEUE {
             hub.deliver(&Outgoing::all(state(n)));
             // The fast client keeps up.
@@ -447,7 +514,7 @@ mod tests {
         use openlab_core::protocol::{DocumentState, Snapshot};
         use openlab_core::{CueListId, PatchId, Workspace, WorkspaceId};
         let hub = Hub::default();
-        let mut r = hub.register(None);
+        let mut r = hub.register(None, false);
         let workspace = Workspace::new_empty(
             WorkspaceId(uuid::Uuid::from_u128(1)),
             CueListId(uuid::Uuid::from_u128(2)),
@@ -476,6 +543,7 @@ mod tests {
                 problems: vec![],
                 group_warnings: vec![],
                 playheads: vec![],
+                active_list: None,
                 previewing: vec![],
                 played: vec![],
                 playlist_next: vec![],
@@ -497,9 +565,9 @@ mod tests {
     #[test]
     fn app_connections_are_counted_apart_from_bound_ones() {
         let hub = Hub::default();
-        let bound = hub.register(Some(DocId(0)));
+        let bound = hub.register(Some(DocId(0)), false);
         assert_eq!(hub.app_connections(), 0);
-        let app = hub.register(None);
+        let app = hub.register(None, false);
         assert_eq!(hub.app_connections(), 1);
         hub.unregister(app.id);
         hub.unregister(bound.id);
@@ -510,9 +578,9 @@ mod tests {
     fn a_doc_s_messages_reach_its_connections_only_and_the_list_the_app_connections() {
         use openlab_core::protocol::WorkspaceInfo;
         let hub = Hub::default();
-        let mut a = hub.register(Some(DocId(0)));
-        let mut b = hub.register(Some(DocId(1)));
-        let mut app = hub.register(None);
+        let mut a = hub.register(Some(DocId(0)), false);
+        let mut b = hub.register(Some(DocId(1)), false);
+        let mut app = hub.register(None, false);
         let runtime = ServerMessage::Runtime {
             seq: 1,
             changes: vec![],
@@ -527,6 +595,7 @@ mod tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                host: None,
             }],
         }));
         hub.deliver(&Outgoing::doc(
@@ -541,7 +610,7 @@ mod tests {
     #[test]
     fn an_unregistered_client_gets_nothing_more() {
         let hub = Hub::default();
-        let mut r = hub.register(None);
+        let mut r = hub.register(None, false);
         hub.unregister(r.id);
         hub.deliver(&Outgoing::all(state(0)));
         assert!(r.rx.try_recv().is_err());
@@ -595,6 +664,7 @@ mod tap_tests {
             problems: vec![],
             group_warnings: vec![],
             playheads: vec![],
+            active_list: None,
             previewing: vec![],
             played: vec![],
             playlist_next: vec![],
@@ -692,6 +762,7 @@ mod tap_tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                host: None,
             }],
         }));
         // An engine-wide message that is not the list changes no copy.

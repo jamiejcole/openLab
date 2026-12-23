@@ -1,0 +1,710 @@
+{
+  "format_version": 9,
+  "workspace": {
+    "id": "00000000-0000-0000-0000-0000000000e2",
+    "name": "Network fades",
+    "settings": {
+      "min_go_interval": 0.5,
+      "panic_duration": 3.0,
+      "autosave_interval": 30.0,
+      "osc_access": {
+        "no_passcode": {
+          "view": false,
+          "edit": false,
+          "control": false
+        },
+        "passcodes": [
+          {
+            "passcode": "1234",
+            "rights": {
+              "view": true,
+              "edit": true,
+              "control": true
+            }
+          }
+        ]
+      },
+      "output_max_db": 12.0,
+      "output_min_db": -60.0,
+      "hotkeys": {
+        "go": {
+          "key": "space",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "stop_all": null,
+        "pause_all": null,
+        "resume_all": {
+          "key": "]",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "load_selected": {
+          "key": "l",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "pause_resume_selected": {
+          "key": "p",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "start_selected": null,
+        "stop_selected": null,
+        "reset_selected": null,
+        "preview_selected": {
+          "key": "v",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "panic_selected": {
+          "key": "s",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_number": {
+          "key": "n",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_name": {
+          "key": "q",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_notes": {
+          "key": "o",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_target": {
+          "key": "t",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_pre_wait": {
+          "key": "e",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_duration": {
+          "key": "d",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_post_wait": {
+          "key": "w",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "cycle_continue": {
+          "key": "c",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "toggle_flag": {
+          "key": "f",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        }
+      },
+      "auto_number_increment": 0.5,
+      "new_cues_auto_load": false,
+      "log_midi_in": false,
+      "log_midi_out": false
+    },
+    "patches": [
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Main PA",
+        "master_db": 0.0,
+        "outputs": [
+          {
+            "level_db": 0.0,
+            "mute": false,
+            "polarity_inverted": false
+          },
+          {
+            "level_db": -1.5,
+            "mute": false,
+            "polarity_inverted": true
+          }
+        ]
+      }
+    ],
+    "network_patches": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000f1",
+        "name": "Lighting desk",
+        "host": "127.0.0.1",
+        "port": 9,
+        "protocol": "udp"
+      }
+    ],
+    "routes": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000e3",
+        "name": "Output 1",
+        "width": 1920,
+        "height": 1080,
+        "rotation": 0,
+        "scaling": "fill"
+      }
+    ],
+    "stages": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000e3",
+        "name": "Stage 1",
+        "width": 1920,
+        "height": 1080,
+        "keep_black": true,
+        "layer": 1,
+        "regions": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000c1",
+            "route": "00000000-0000-0000-0000-0000000000e3",
+            "x": 0,
+            "y": 0,
+            "width": 1920,
+            "height": 1080
+          }
+        ]
+      }
+    ],
+    "cue_lists": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Main",
+        "cues": [
+          {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "number": "1",
+            "name": "Desk go",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/desk/go",
+              "args": [
+                {
+                  "type": "int",
+                  "value": 5
+                }
+              ],
+              "duration": 0.0,
+              "fade_type": "none",
+              "fps": 30,
+              "number_type": "floats",
+              "fade_from": 0.0,
+              "fade_to": 1.0,
+              "fade_curve": {
+                "type": "linear",
+                "parameter": 1.0,
+                "points": []
+              },
+              "path": {
+                "points": [],
+                "width": 100.0,
+                "height": 100.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000072",
+            "number": "2",
+            "name": "Level up",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/fade/level",
+              "args": [
+                {
+                  "type": "string",
+                  "value": "#v#"
+                }
+              ],
+              "duration": 5.0,
+              "fade_type": "fade_1d",
+              "fps": 30,
+              "number_type": "floats",
+              "fade_from": 0.0,
+              "fade_to": 1.0,
+              "fade_curve": {
+                "type": "linear",
+                "parameter": 1.0,
+                "points": []
+              },
+              "path": {
+                "points": [],
+                "width": 100.0,
+                "height": 100.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000073",
+            "number": "3",
+            "name": "Level up, custom curve",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/fade/level",
+              "args": [
+                {
+                  "type": "string",
+                  "value": "#v#"
+                }
+              ],
+              "duration": 5.0,
+              "fade_type": "fade_1d",
+              "fps": 30,
+              "number_type": "floats",
+              "fade_from": 0.0,
+              "fade_to": 1.0,
+              "fade_curve": {
+                "type": "custom",
+                "parameter": 1.0,
+                "points": [
+                  {
+                    "t": 0.34,
+                    "v": 0.815
+                  },
+                  {
+                    "t": 0.65,
+                    "v": 0.193
+                  }
+                ]
+              },
+              "path": {
+                "points": [],
+                "width": 100.0,
+                "height": 100.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000074",
+            "number": "4",
+            "name": "Move along a path",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/fade/xy",
+              "args": [
+                {
+                  "type": "string",
+                  "value": "#x#"
+                },
+                {
+                  "type": "string",
+                  "value": "#y#"
+                }
+              ],
+              "duration": 5.0,
+              "fade_type": "fade_2d",
+              "fps": 30,
+              "number_type": "floats",
+              "fade_from": 0.0,
+              "fade_to": 1.0,
+              "fade_curve": {
+                "type": "linear",
+                "parameter": 1.0,
+                "points": []
+              },
+              "path": {
+                "points": [
+                  {
+                    "x": -30.0,
+                    "y": -20.0
+                  },
+                  {
+                    "x": 0.0,
+                    "y": 30.0
+                  },
+                  {
+                    "x": 35.0,
+                    "y": 10.0
+                  }
+                ],
+                "width": 100.0,
+                "height": 80.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000075",
+            "number": "5",
+            "name": "Path not drawn",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/fade/xy",
+              "args": [
+                {
+                  "type": "string",
+                  "value": "#x#"
+                },
+                {
+                  "type": "string",
+                  "value": "#y#"
+                }
+              ],
+              "duration": 5.0,
+              "fade_type": "fade_2d",
+              "fps": 30,
+              "number_type": "floats",
+              "fade_from": 0.0,
+              "fade_to": 1.0,
+              "fade_curve": {
+                "type": "linear",
+                "parameter": 1.0,
+                "points": []
+              },
+              "path": {
+                "points": [],
+                "width": 100.0,
+                "height": 100.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000076",
+            "number": "6",
+            "name": "Value has no place",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/fade/level",
+              "args": [
+                {
+                  "type": "int",
+                  "value": 1
+                }
+              ],
+              "duration": 5.0,
+              "fade_type": "fade_1d",
+              "fps": 30,
+              "number_type": "floats",
+              "fade_from": 0.0,
+              "fade_to": 1.0,
+              "fade_curve": {
+                "type": "linear",
+                "parameter": 1.0,
+                "points": []
+              },
+              "path": {
+                "points": [],
+                "width": 100.0,
+                "height": 100.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000077",
+            "number": "7",
+            "name": "Second level, whole numbers",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "network",
+              "destination": "00000000-0000-0000-0000-0000000000f1",
+              "address": "/fade/second",
+              "args": [
+                {
+                  "type": "string",
+                  "value": "#v#"
+                }
+              ],
+              "duration": 5.0,
+              "fade_type": "fade_1d",
+              "fps": 30,
+              "number_type": "integers",
+              "fade_from": 0.0,
+              "fade_to": 255.0,
+              "fade_curve": {
+                "type": "custom",
+                "parameter": 1.0,
+                "points": [
+                  {
+                    "t": 0.34,
+                    "v": 0.815
+                  },
+                  {
+                    "t": 0.65,
+                    "v": 0.193
+                  }
+                ]
+              },
+              "path": {
+                "points": [],
+                "width": 100.0,
+                "height": 100.0,
+                "origin": "centre",
+                "smooth": false,
+                "loop": false
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "midi_patches": []
+  }
+}

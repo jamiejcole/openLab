@@ -130,8 +130,8 @@ pub(super) struct Side {
     /// The cues the show has started in this call, those over at once too.
     started_in_show: Vec<CueId>,
     pub previewed_in_show: BTreeSet<CueId>,
-    /// Where auditioned GoTo cues put the show's playheads in this call.
-    pub goes_to: Vec<(CueListId, CueId)>,
+    /// The auditioned GoTo cues of this call, with where each puts one of the show's playheads.
+    pub goes_to: Vec<(CueId, CueListId, CueId)>,
 }
 
 impl CueEngine {
@@ -297,7 +297,8 @@ impl CueEngine {
         let mut out = self.merge(&before, shown, heard, now);
         if !goes_to.is_empty() {
             let mut cx = Ctx::bare(ws, now);
-            for (list, cue) in goes_to {
+            for (by, list, cue) in goes_to {
+                self.note_go_to(by, list, ws);
                 self.move_playhead(list, Some(cue), &mut cx);
             }
             out.append(&mut cx.out);
@@ -339,6 +340,19 @@ impl CueEngine {
                 } else {
                     (input, Input::Tick)
                 }
+            }
+            Input::Each { inputs } => {
+                let (mut show, mut auditions) = (Vec::new(), Vec::new());
+                for input in inputs {
+                    let (ours, theirs) = self.split(input, ws);
+                    show.extend(Some(ours).filter(|i| !matches!(i, Input::Tick)));
+                    auditions.extend(Some(theirs).filter(|i| !matches!(i, Input::Tick)));
+                }
+                let each = |inputs: Vec<Input>| match inputs.is_empty() {
+                    true => Input::Tick,
+                    false => Input::Each { inputs },
+                };
+                (each(show), each(auditions))
             }
             // The operator's own hand on a cue reaches it wherever it plays.
             Input::Stop { cue, .. }
@@ -393,6 +407,11 @@ impl CueEngine {
             | Input::GoFrom { .. }
             | Input::Start { .. }
             | Input::TriggerReleased { .. }
+            // A list's triggers start and stop the show; what they start leaves its audition.
+            | Input::EventBegins
+            | Input::EventEnds
+            | Input::StartList { .. }
+            | Input::ListTriggerReleased { .. }
             | Input::Preview { .. }
             | Input::Stop { .. }
             | Input::HardStop { .. }

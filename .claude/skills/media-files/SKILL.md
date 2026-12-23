@@ -23,15 +23,18 @@ Hold limits for a GO on an unanswered probe (`PROBE_HOLD_LIMIT`) and on a stream
 ## Video cues' files
 A Video cue's file goes through the same catalog, workers, watch and relink as an Audio cue's, but its probe is a throwaway stage host process (`stage_probe::probe_file`, skill `video`), never a decode in the engine, and it is never preloaded. A probe process that does not answer within 20 s is killed and the file is reported unsupported with that reason. Its answer is its first line, read without waiting for its output to end.
 
+**A file Audio and Video cues both name** (the app offers no such pairing; a show file or another client can make one) has an entry of each kind (`Entries`), each with its own probe, tickets and answer: what one kind can play the other may not, and no cue is silent without a problem saying why.
+  It is one file to the watch (one key, one watch id): an event reaches both entries. Jobs of the two kinds never stand for each other in the queues (`JobKind`). The cue engine gets one report for the file, `MediaStatus::ByKind` when the two differ; a kind that starts to use a file the other had already is reported `Unknown` until its own answer.
+
 ## Probe order and stuck workers
 - Probes go out in workspace order on a low-priority queue. Every priming pass (playhead move, edit, probe answer) puts the files of the cues it wants primed on the high-priority queue, which workers always empty first. After a restart mid-show the cue at the playhead is not behind a hundred others.
-- A copy of a job a worker already took (the urgent copy priming sends) is dropped, keyed by (doc, probe or preload, file), so a probe and a preload of one file never shadow each other.
+- A copy of a job a worker already took (the urgent copy priming sends) is dropped, keyed by (doc, kind of job, file), so probes of the two kinds and a preload of one file never shadow each other.
 - A worker busy on one file longer than `PROBE_TIMEOUT` (wall clock; the only wall-clock rule in the loop) is abandoned and replaced, at most `MAX_ABANDONED_WORKERS` times. At the limit one `error` is logged and further stuck probes just wait; their starts fail after the hold limit.
 - A replacement that cannot start (out of threads) is logged once as an error and retried every tick until the pool is whole again (then `info`).
 - Each give-up is one `error` log per replaced worker, saying whether a probe or a preload stuck and on which file (last 200 characters), plus the workspace's name while several are open.
 - A file with no answer yet is reported `unsupported` ("could not be read in time") meanwhile; a late answer still counts.
 - A re-probe (after a stream failure, or a watch event) **keeps the last answer**, and so the cues' primes and any preload, until the new answer comes. If it too gets stuck, the last answer stands: a ready file stays available, a failed one keeps its problem, and nothing playing is touched. A long file on a slow disk gets past the timeout as well; a start on a volume that really hangs fails by `STREAM_START_LIMIT`.
-- A Video file's probe notes the file it read (`PictureReady::file`, a watch `Fingerprint` taken on the probe worker before reading), so a re-probe of the unchanged file is told from one of a file put there since. An answer that finds the same file (`PictureReady::found_again`) leaves the record that stands, so nothing opened from it is opened again; another one replaces it (skill `video`, Replaced files).
+- A Video file's probe notes the file it read (`PictureReady::file`, a watch `Fingerprint` taken on the probe worker before reading, as for every probe), so a re-probe of the unchanged file is told from one of a file put there since. An answer that finds the same file (`PictureReady::found_again`) leaves the record that stands, so nothing opened from it is opened again; another one replaces it (skill `video`, Replaced files).
 - After `MAX_STUCK_JOBS_PER_FILE` of a file's probes have stuck with no answer since, only a watch event asks again. Why: one hung file whose stream keeps failing must not use up the workers. The next stream failure otherwise asks afresh.
 
 ## Stalled-volume gate
@@ -89,7 +92,8 @@ A moved file is simply `Gone`; there is no follow.
 - A different file at the path (identity, size or modified time), or a file back, is reported only when two passes in a row see it the same.
 - An unreadable path is reported once per change.
 - The first pass after a file is watched takes a file it finds silently (its probe is under way; if that probe finds no file, see Failed probes).
-- A Video file's playable probe tells the watch the fingerprint it read (`KeyChange::Probed`, `WatchJob::Probed`): that is the baseline, so a file replaced after its probe and before the first stat is reported too. Each doc's probe tells its own (`Watched::probed` until the watch knows the file). An Audio file's probe tells none, so one replaced in that gap (about 3 s) is not noticed.
+- Every probe, of an Audio or a Video file, playable or not, tells the watch the fingerprint of the file it read (`KeyChange::Probed`, `WatchJob::Probed`), taken on the probe worker before reading, through the watch's own `WatchFs`: that is the baseline, so a file replaced, or finished by the program exporting it, after its probe began and before the first stat is reported too. Each doc's probe tells its own (`Watched::probed` until the watch knows the file).
+  A probe that could not tell its file (`fp: None`: it was not there yet as the probe began) has the file there once settled reported, once. A probe of a file the batch being passed on reports is not told (its doc probes again anyway).
 - Playing cues are unaffected: the voice holds an open file, and a static problem shows once the run ends.
 - Windows and network/FAT volumes: Gone, Back, Changed and Unreadable by stat only.
 
@@ -105,7 +109,7 @@ A moved file is simply `Gone`; there is no follow.
 **Failed probes.** A probe answer that fails tells the watch (`KeyChange::ProbeFailed`).
 - No file: the watch takes the file as gone, so a file that appears later is reported `Back` (after two passes) even if it appeared before the watch first looked (a show opened before its drive is mounted).
 - Another error while the path is unreadable: the file's return is reported even if unchanged.
-- Otherwise a file unreadable for a while that comes back unchanged is not reported again (its re-probe on `Unreadable` already read it). A failed probe of a readable file changes nothing: no re-probe loop on a file that stats but cannot be decoded.
+- Otherwise a file unreadable for a while that comes back unchanged is not reported again (its re-probe on `Unreadable` already read it). A failed probe of a readable file tells what it read, as any other: a file half written then is probed again once it is finished, and one that stats but cannot be decoded and stays as it is is not (no re-probe loop).
 
 **Tests.** The watch takes an injected `WatchFs` (`FakeFs`: file identities, the Trash, denied and hung paths; feature `test-support`, never in the shipping binary). With `ControlConfig::watch.mode = Manual`, `OfflineShow::watch_pass()` runs one pass on the test thread and handles its batch in a tick. Watchdog tests run the thread on `FakeFs` with a `ManualClock` and wait for messages, never sleeping.
 

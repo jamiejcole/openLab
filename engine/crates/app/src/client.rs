@@ -289,6 +289,11 @@ impl Client {
         &self.link
     }
 
+    /// As [`Session::app_support`].
+    pub fn app_support(&self) -> &std::path::Path {
+        self.session.app_support()
+    }
+
     pub fn is_connected(&self) -> bool {
         matches!(self.link, Link::Connected(_))
     }
@@ -1024,6 +1029,12 @@ fn has_deadline(message: &ClientMessage) -> bool {
         ClientMessage::Request { request, .. } => !matches!(
             request,
             Request::New {}
+                | Request::NewFromTemplate { .. }
+                | Request::ListTemplates
+                | Request::SaveTemplate { .. }
+                | Request::RenameTemplate { .. }
+                | Request::DeleteTemplate { .. }
+                | Request::SetDefaultTemplate { .. }
                 | Request::Open { .. }
                 | Request::OpenRecovery { .. }
                 | Request::ScanRecovery

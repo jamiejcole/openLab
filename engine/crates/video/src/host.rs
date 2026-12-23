@@ -9,9 +9,9 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, EffectsState, FromStage, GUEST_PICTURES, GridShade, LINK_VERSION, Line, LinkLevel,
-    MAX_PICTURES, MonitorLayout, PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState, StageOutput,
-    TextPicture, ToStage, decode_to_stage, encode, read_line,
+    Display, EffectsState, FileId, FromStage, GUEST_PICTURES, GridShade, LINK_VERSION, Line,
+    LinkLevel, MAX_PICTURES, MonitorLayout, PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState,
+    StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
 use std::sync::Arc;
 
@@ -1136,7 +1136,8 @@ const CLOCK_HOLD: std::time::Duration = std::time::Duration::from_millis(30);
 /// What became of a picture's file on the platform.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PictureEvent {
-    Opened(u64),
+    /// Open, and for a movie which file it is.
+    Opened(u64, Option<FileId>),
     /// Its movie's reader failed and the movie was opened again, and why: it plays on.
     Reopened(u64, String),
     Failed(u64, String),
@@ -1499,10 +1500,10 @@ impl<P: Platform> Host<P> {
     fn report_failures(&mut self, out: &mut Vec<FromStage>) {
         for event in self.platform.take_picture_events() {
             match event {
-                PictureEvent::Opened(picture) if self.pics.contains_key(&picture) => {
-                    out.push(FromStage::PictureOpened { picture });
+                PictureEvent::Opened(picture, file) if self.pics.contains_key(&picture) => {
+                    out.push(FromStage::PictureOpened { picture, file });
                 }
-                PictureEvent::Opened(_) => {}
+                PictureEvent::Opened(..) => {}
                 // One line in the show log; the cue is not told, as it plays on.
                 PictureEvent::Reopened(_, why) => out.push(FromStage::Log {
                     level: LinkLevel::Warn,
@@ -3371,7 +3372,7 @@ pub(crate) mod tests {
             if file == "bad" {
                 Err("cannot open\nthis".into())
             } else {
-                self.events.push(PictureEvent::Opened(picture));
+                self.events.push(PictureEvent::Opened(picture, None));
                 Ok(())
             }
         }

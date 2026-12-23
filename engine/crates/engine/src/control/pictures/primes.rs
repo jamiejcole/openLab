@@ -24,6 +24,7 @@ use super::suspects::Opens;
 use super::{DocCx, DocId, Engine, PictureReady, Plays, ToStage, same_file};
 use openlab_core::CueId;
 use openlab_core::protocol::LogLevel;
+use openlab_core::stage_link::FileId;
 
 /// The most pictures one doc keeps open ahead: each holds a decoder and a few frames on the
 /// stage host.
@@ -32,15 +33,17 @@ const MAX_PICTURE_PRIMES: usize = 4;
 const MAX_UNPRIMED: usize = 256;
 
 /// A picture opened ahead for a cue, not yet any run's.
-struct Primed {
+pub(super) struct Primed {
     doc: DocId,
     cue: CueId,
-    load: ToStage,
+    pub(super) load: ToStage,
     /// The probe of the file it opens (a Text cue has none).
     file: Option<Arc<PictureReady>>,
     /// The stage host was sent its load (a new stage host is sent them again one at a time).
     sent: bool,
-    opened: bool,
+    pub(super) opened: bool,
+    /// Which file the stage host opened, for a movie.
+    pub(super) shows: Option<FileId>,
     /// Not wanted any more, but its open has not answered: unloaded once it does.
     dropped: bool,
 }
@@ -83,6 +86,7 @@ impl Primes {
         for p in self.by_id.values_mut() {
             p.sent = false;
             p.opened = false;
+            p.shows = None;
         }
     }
 
@@ -144,11 +148,12 @@ fn with_id(load: &mut ToStage, id: u64) {
 impl Engine {
     /// The stage host has prime `picture`'s file open (one let go meanwhile is unloaded now).
     /// `false` if it is no prime.
-    pub(in crate::control) fn prime_opened(&mut self, picture: u64) -> bool {
+    pub(in crate::control) fn prime_opened(&mut self, picture: u64, file: Option<FileId>) -> bool {
         let Some(p) = self.pictures.primes.by_id.get_mut(&picture) else {
             return false;
         };
         p.opened = true;
+        p.shows = file;
         // Opened without a crash: not suspected any more.
         if let Some(key) = prime_key(&p.load) {
             self.stages.suspects.opened_ahead(&(key, p.file.clone()));
@@ -269,6 +274,14 @@ impl Engine {
             })
     }
 
+    /// The movies open ahead for `doc`'s cues, and which file each is.
+    pub(super) fn primed_files(&self, doc: DocId) -> Vec<(CueId, FileId)> {
+        (self.pictures.primes.by_id.values())
+            .filter(|p| p.doc == doc && p.opened && !p.dropped)
+            .filter_map(|p| Some((p.cue, p.shows?)))
+            .collect()
+    }
+
     /// Primes on the stage host's side, let-go ones still opening included, and of those open
     /// (tests).
     pub(in crate::control) fn primes_up(&self) -> (usize, usize) {
@@ -379,6 +392,7 @@ impl DocCx<'_> {
                             file,
                             sent: true,
                             opened: false,
+                            shows: None,
                             dropped: false,
                         },
                     );
@@ -391,14 +405,14 @@ impl DocCx<'_> {
     }
 
     /// The prime of `cue` if the stage host has it and it opens what `load` asks, of `file` as it
-    /// is now (it is taken: its id and whether it is open). A prime of `cue` from elsewhere, or of
+    /// is now (it is taken, with its id). A prime of `cue` from elsewhere, or of
     /// a file replaced since, is let go.
     pub(super) fn take_picture_prime(
         &mut self,
         cue: CueId,
         load: &ToStage,
         file: Option<&Arc<PictureReady>>,
-    ) -> Option<(u64, bool, ToStage)> {
+    ) -> Option<(u64, Primed)> {
         let doc = self.doc.id;
         let id = (self.eng.pictures.primes.by_id.iter())
             .find(|(_, p)| p.doc == doc && p.cue == cue && !p.dropped)
@@ -410,7 +424,6 @@ impl DocCx<'_> {
             self.eng.let_go_prime(id);
             return None;
         }
-        let p = self.eng.pictures.primes.by_id.remove(&id)?;
-        Some((id, p.opened, p.load))
+        Some((id, self.eng.pictures.primes.by_id.remove(&id)?))
     }
 }

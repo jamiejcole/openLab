@@ -5,7 +5,8 @@ description: "Load when changing or reviewing engine start/shutdown, engine.json
 
 # Engine process lifecycle
 
-`host::run(Options)`: `openlab-engine [--open SHOW_FILE]... [--app-support DIR] [--watch-stdin] [--relaunch-app APP]`. `--version` prints the version and exits 0. Any other argument, a flag without its value, or an invalid app is a usage error: usage line on stderr, exit 2, before anything starts.
+`host::run(Options)`: `openlab-engine [--open SHOW_FILE]... [--app-support DIR] [--watch-stdin] [--relaunch-app APP] [--collaboration NAME]`. `--version` prints the version and exits 0. Any other argument, a flag without its value, or an invalid app is a usage error: usage line on stderr, exit 2, before anything starts.
+`--collaboration NAME`: shows may be shared with other computers, which see NAME, and joined on them (skill `engine-ws-server`, its collaboration reference). Any name is taken: one that cannot be shown is put right, as a show must open whatever the computer is called. A test-support build also takes `--collaboration-port PORT`: that port on the loopback alone, 0 for one the system picks (the show log says which).
 The app is `platform::relaunch::valid_app`: a bundle id on macOS, a whole program path ending `.exe` on Windows. The engine starts with **no workspace open**; the client decides (recovery check, last workspaces, none) with `new` / `open` / `open_recovery`.
 
 ## Must not break

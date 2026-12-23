@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+// Collaboration (NET-06): the types of its requests and messages (docs/protocol.md "Collaboration";
+// Rust: openlab-core's collab.rs, settings.rs and protocol/server.rs).
+
+/// What a computer may do in a show it has joined. Edit and Control need View.
+struct CollabRights: Hashable, Sendable, Codable {
+    var view: Bool
+    var edit: Bool
+    var control: Bool
+}
+
+/// Who may join a workspace of ours from another computer. The rights and the list are this Mac's,
+/// for every show shared on it.
+struct CollaborationState: Hashable, Sendable, Decodable {
+    let sharing: Bool
+    /// The addresses to type on the other computer; empty while the workspace is not shared.
+    let addresses: [String]
+    /// Why nobody can join although it is shared (the port is taken).
+    let error: String?
+    let code: JoinCode?
+    let guests: [GuestEntry]
+
+    private enum CodingKeys: String, CodingKey { case sharing, addresses, error, code, guests }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sharing = try c.decode(Bool.self, forKey: .sharing)
+        addresses = try c.decodeIfPresent([String].self, forKey: .addresses) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        code = try c.decodeIfPresent(JoinCode.self, forKey: .code)
+        guests = try c.decode([GuestEntry].self, forKey: .guests)
+    }
+}
+
+/// The code a new computer joins with, good for one; another replaces it after `expiresIn` seconds.
+struct JoinCode: Hashable, Sendable, Decodable {
+    let code: String
+    let expiresIn: UInt32
+    enum CodingKeys: String, CodingKey {
+        case code
+        case expiresIn = "expires_in"
+    }
+}
+
+/// A computer that has joined a show here and was not forgotten.
+struct GuestEntry: Hashable, Sendable, Decodable {
+    let key: String
+    let name: String
+    /// The rights it was given; in Show Mode it has View alone.
+    let rights: CollabRights
+    /// Where it is joined to this workspace from; nil: it is not joined now.
+    let address: String?
+}
+
+/// A computer whose show this one has joined.
+struct CollabHost: Hashable, Sendable, Decodable {
+    let key: String
+    let name: String
+    let address: String
+}
+
+/// A show another computer shares, to choose from.
+struct SharedShow: Hashable, Sendable, Decodable {
+    let workspaceId: ModelID
+    let name: String
+    enum CodingKeys: String, CodingKey {
+        case name
+        case workspaceId = "workspace_id"
+    }
+}
+
+/// A workspace that is another computer's, as this one has joined it.
+struct RemoteShowState: Hashable, Sendable, Decodable {
+    /// The show computer's name.
+    let host: String
+    let address: String
+    /// What we may do now: Edit and Control are off in Show Mode and while the link is down.
+    let rights: CollabRights
+    let link: RemoteLink
+}
+
+/// How the link to the show computer is.
+enum RemoteLink: Hashable, Sendable, Decodable {
+    enum End: String, Hashable, Sendable, Decodable {
+        case showClosed = "show_closed"
+        case accessEnded = "access_ended"
+        /// Joining again needs a code.
+        case forgotten
+        // It dropped, and could not be got back:
+        /// the engine has stopped trying,
+        case unreachable
+        /// another computer answers at that address,
+        case hostChanged = "host_changed"
+        /// the show computer has another openLab version now,
+        case otherVersion = "other_version"
+        /// or takes no more computers.
+        case refused
+        /// This computer joined that show computer again.
+        case replaced
+    }
+
+    case connected
+    /// It dropped and the engine tries again by itself.
+    case retrying
+    /// It is over; `closed` follows.
+    case ended(End)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        switch try c.decode(String.self, forKey: "type") {
+        case "connected": self = .connected
+        case "retrying": self = .retrying
+        case "ended": self = .ended(try c.decode(End.self, forKey: "reason"))
+        case let other:
+            throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "link \(other)"))
+        }
+    }
+}

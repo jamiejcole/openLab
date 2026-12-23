@@ -25,6 +25,7 @@ use openlab_core::{
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{DocId, DocSource};
+use serde_json::json;
 
 const HOUSE: [usize; 2] = [0, 1];
 const PHONES: [usize; 2] = [2, 3];
@@ -94,6 +95,10 @@ fn at_once(stream: &openlab_audio::StreamHandle) {
 
 fn rig(cues: Vec<Cue>) -> OfflineShow {
     rig_with(cues, to_phones(), (64, 256))
+}
+
+fn effect_id(n: u128) -> serde_json::Value {
+    json!(uuid::Uuid::from_u128(n))
 }
 
 fn heard(s: &OfflineShow, channels: [usize; 2]) -> bool {
@@ -320,6 +325,17 @@ fn act(s: &mut OfflineShow, act: Act) {
                 }
                 14 => return map(s, patch_id(), mapping([1, 0])),
                 15 => return map(s, patch_id(), mapping([0, 1])),
+                16 => {
+                    let value = n % 2 == 0;
+                    let tick = json!({"type": "set_on", "id": effect_id(2), "value": value});
+                    return edit_effects(s, 1, tick);
+                }
+                17 => {
+                    let value = -(n as f64);
+                    let set = json!({"type": "set_param", "id": effect_id(1), "param": "output",
+                        "value": value});
+                    return edit_effects(s, 1, set);
+                }
                 _ => TransportAction::ResetAll,
             };
             s.transport(action);
@@ -355,9 +371,12 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
         stops.fade_and_stop_others.enabled = true;
         stops.fade_and_stop_others.duration = secs(300);
         vec![
-            then(audio(1, &files[0], 0), ContinueMode::AutoContinue),
+            with_effects(
+                then(audio(1, &files[0], 0), ContinueMode::AutoContinue),
+                &[trim(1, -3.0), echo(2, 900, 30.0)],
+            ),
             audio(2, &files[1], 1),
-            looping,
+            with_effects(looping, &[echo(1, 500, 50.0)]),
             fade(4, 1, 1200, -20.0),
             fade(5, 3, 900, -12.0),
             ducks,
@@ -383,7 +402,7 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
             .map(|_| {
                 (0..next(3))
                     .map(|_| match next(2) {
-                        0 => Act::Show(next(17), u128::from(next(8)) + 1),
+                        0 => Act::Show(next(19), u128::from(next(8)) + 1),
                         _ => Act::Audition(next(10), u128::from(next(8)) + 1),
                     })
                     .collect()
@@ -768,8 +787,15 @@ fn a_silent_audition_leaves_the_show_every_patch() {
 /// audition is cut on that sample, and not a frame of it is heard where the slot goes now.
 #[test]
 fn an_audition_is_cut_before_its_slot_is_another_patchs() {
+    for ringing in [false, true] {
+        cut_before_the_slot_is_anothers(ringing);
+    }
+}
+
+/// `ringing`: the audition has been stopped, and only its echoes sound by then.
+fn cut_before_the_slot_is_anothers(ringing: bool) {
     let a = tone(8000);
-    let mut s = rig(vec![audio(1, &a, 0)]);
+    let mut s = rig(vec![with_effects(audio(1, &a, 0), &[echo(1, 600, 80.0)])]);
     // The show's patches take every slot, so the deleted one's is the next handed out.
     for n in 0..s.control().free_mixer_patches() {
         let mut patch = s.control().workspace().patches[0].clone();
@@ -778,6 +804,13 @@ fn an_audition_is_cut_before_its_slot_is_another_patchs() {
     }
     audition(&mut s, 1);
     s.run(800);
+    if ringing {
+        let (cue, fade_out) = (id(1), None);
+        s.transport(TransportAction::Stop { cue, fade_out });
+        s.run(1600);
+        assert!(s.control().engine().is_tailing(id(1)));
+        assert_eq!(s.control().engine().auditioning().count(), 0);
+    }
     let mut patch = s.control().workspace().patches[0].clone();
     patch.id = PatchId(uuid::Uuid::from_u128(0xB0));
     let new = patch.id;
@@ -791,9 +824,236 @@ fn an_audition_is_cut_before_its_slot_is_another_patchs() {
     command(&mut s, Command::Transaction { commands: swap });
     map(&mut s, new, mapping([0, 1]));
     s.run(800);
-    assert!(!heard(&s, HOUSE), "heard in the house");
+    assert!(!heard(&s, HOUSE), "heard in the house, ringing: {ringing}");
     assert_eq!(s.control().engine().auditioning().count(), 0);
+    assert!(!s.control().engine().is_tailing(id(1)));
     assert!(s.control().is_idle());
+}
+
+/// The show's streams are the show's: with as many cues auditioned as it may have streams, each GO
+/// has one, and with all of them in use a cue still auditions.
+#[test]
+fn auditions_never_use_the_shows_streams() {
+    let a = tone(8000);
+    let cues = (1..=6).map(|n| audio(n, &a, 0)).collect();
+    let mut s = rig_with(cues, to_phones(), (64, 2));
+    for n in 1..=3 {
+        audition(&mut s, n);
+    }
+    s.run(800);
+    for n in [4, 5] {
+        start(&mut s, n);
+    }
+    audition(&mut s, 6);
+    s.run(800);
+    let doc = s.control().doc_ids()[0];
+    assert!(started(&s, doc, [4, 5]));
+    assert_eq!(s.control().engine().auditioning().count(), 4);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Nor its slots, of voices and of patches: auditions leave both counts as they were, and a cue
+/// still auditions with every voice of the show's in use.
+#[test]
+fn auditions_never_use_the_shows_slots() {
+    let a = tone(8000);
+    let cues = (1..=6).map(|n| audio(n, &a, 0)).collect();
+    let mut s = rig_with(cues, to_phones(), (2, 256));
+    let patches = s.control().free_mixer_patches();
+    for n in 1..=3 {
+        audition(&mut s, n);
+    }
+    s.run(800);
+    assert_eq!(s.control().free_mixer_patches(), patches);
+    for n in [4, 5] {
+        start(&mut s, n);
+    }
+    audition(&mut s, 6);
+    s.run(800);
+    let doc = s.control().doc_ids()[0];
+    assert!(started(&s, doc, [4, 5]));
+    assert_eq!(s.control().engine().auditioning().count(), 4);
+}
+
+/// A cue's effects are heard of its audition as they are of the show's play, sample for sample:
+/// edited and ticked as it plays, and ringing on once it is stopped, unless it is stopped hard.
+/// The house hears nothing of it.
+#[test]
+fn an_audition_is_heard_through_its_cues_effects() {
+    let file = tone(20_000);
+    let render = |audition: bool, hard: bool| {
+        let cue = audio(1, &file, 0);
+        let mut s = rig(vec![with_effects(
+            cue,
+            &[trim(1, -6.0), echo(2, 1600, 50.0)],
+        )]);
+        let cue = id(1);
+        s.transport(TransportAction::Start { cue, audition });
+        s.run(3200);
+        let set = json!({"type": "set_param", "id": effect_id(1), "param": "output", "value": 3.0});
+        edit_effects(&mut s, 1, set);
+        s.run(1600);
+        edit_effects(
+            &mut s,
+            1,
+            json!({"type": "set_on", "id": effect_id(1), "value": false}),
+        );
+        s.run(1600);
+        edit_effects(
+            &mut s,
+            1,
+            json!({"type": "move", "id": effect_id(2), "index": 0}),
+        );
+        s.run(1600);
+        let at = s.channel(0).len();
+        s.transport(match hard {
+            true => TransportAction::HardStop { cue },
+            false => TransportAction::Stop {
+                cue,
+                fade_out: None,
+            },
+        });
+        s.run(1200);
+        let engine = s.control().engine();
+        assert_eq!(engine.is_tailing(cue), !hard);
+        assert!(!engine.is_auditioning(cue) && !engine.state(cue).is_active());
+        let snapshot = s.control().doc(DocId(0)).unwrap().snapshot();
+        let row = snapshot.cue_states.iter().find(|c| c.cue == cue);
+        assert_eq!(row.is_some_and(|c| c.tailing), !hard);
+        s.run(60_000);
+        assert!(!s.control().engine().is_tailing(cue));
+        assert!(s.control().is_idle());
+        (s, at)
+    };
+    for hard in [false, true] {
+        let ((show, at), (tried, _)) = (render(false, hard), render(true, hard));
+        assert!(!heard(&tried, HOUSE));
+        for (house, phones) in HOUSE.into_iter().zip(PHONES) {
+            assert!(
+                same(&show.channel(house), &tried.channel(phones)),
+                "{house}, hard {hard}"
+            );
+        }
+        let rings = last_nonzero(&tried.channel(PHONES[0])).unwrap() > at + BLOCK as usize;
+        assert_eq!(rings, !hard);
+    }
+}
+
+/// Auditions with more effects than there is room for beside the show: those past it play without,
+/// each told of. The show's effects have all the room they have without auditions, which give theirs
+/// up as it needs it, and play on.
+#[test]
+fn the_effects_of_auditions_take_none_of_the_shows_budget() {
+    let a = tone(20_000);
+    let halls: Vec<_> = (1..=8).map(|n| effect(n, "reverb", json!({}))).collect();
+    let cues = (1..=48).map(|n| with_effects(audio(n, &a, 0), &halls));
+    let mut s = rig_with(cues.collect(), to_phones(), (64, 256));
+    let told = |s: &mut OfflineShow| {
+        let msgs = s.take_outbound();
+        let dry = |n: &u128| crate::show::notices(&msgs, id(*n)) == ["effects_over_budget"];
+        (1..=48u128).filter(dry).collect::<Vec<_>>()
+    };
+    for n in 33..=48 {
+        audition(&mut s, n);
+    }
+    s.run(1600);
+    assert_eq!(s.control().engine().auditioning().count(), 16);
+    let dry = told(&mut s);
+    assert!((1..16).contains(&dry.len()), "{dry:?}");
+    for n in 1..=32 {
+        start(&mut s, n);
+    }
+    s.run(1600);
+    let more = told(&mut s);
+    assert!(!more.is_empty(), "the auditions made room");
+    assert!(more.iter().all(|n| *n > 32 && !dry.contains(n)), "{more:?}");
+    assert_eq!(s.control().engine().auditioning().count(), 16);
+    let doc = s.control().doc_ids()[0];
+    assert!(started(&s, doc, 1..=32));
+}
+
+/// A press that stops several cues at once reaches each wherever it plays, a second Panic of a
+/// batch among them.
+#[test]
+fn a_batch_of_stops_reaches_shows_and_auditions_alike() {
+    let a = tone(20_000);
+    for panic in [false, true] {
+        let mut s = rig((1..=3).map(|n| audio(n, &a, 0)).collect());
+        start(&mut s, 1);
+        audition(&mut s, 2);
+        audition(&mut s, 3);
+        s.run(800);
+        let stop = |n| match panic {
+            true => TransportAction::PanicCue { cue: id(n) },
+            false => TransportAction::HardStop { cue: id(n) },
+        };
+        let actions: Vec<_> = [1, 2].map(stop).into();
+        let batch = TransportAction::Batch { actions };
+        s.transport(batch.clone());
+        if panic {
+            s.transport(batch);
+        }
+        s.run(BLOCK);
+        let engine = s.control().engine();
+        assert!(!engine.state(id(1)).is_active(), "panic {panic}");
+        let left: Vec<_> = engine.auditioning().collect();
+        assert_eq!(left, [id(3)], "panic {panic}");
+    }
+}
+
+/// A list started by its own trigger is the show: its cue leaves its audition for the house, and
+/// the list's second trigger, which stops what runs in it, leaves another audition be. An auditioned
+/// GoTo cue takes GO to its target's list as one in the show does.
+#[test]
+fn a_lists_trigger_acts_on_the_show_and_a_goto_moves_the_active_list() {
+    let a = tone(20_000);
+    let list = list_id();
+    let mut s = rig(vec![audio(1, &a, 0), audio(2, &a, 0)]);
+    let property = CueProperty::SecondTrigger {
+        value: openlab_core::SecondTrigger::HardStop,
+    };
+    command(&mut s, Command::SetCueListProperty { id: list, property });
+    audition(&mut s, 1);
+    audition(&mut s, 2);
+    s.run(800);
+    s.transport(TransportAction::StartList { list });
+    s.run(800);
+    let engine = s.control().engine();
+    assert_eq!(engine.state(id(1)), CueState::Running);
+    assert_eq!(engine.auditioning().collect::<Vec<_>>(), [id(2)]);
+    s.transport(TransportAction::StartList { list });
+    s.run(800);
+    let engine = s.control().engine();
+    assert_eq!(engine.state(id(1)), CueState::Idle);
+    assert_eq!(engine.auditioning().collect::<Vec<_>>(), [id(2)]);
+
+    for audition in [false, true] {
+        let target = Some(id(3));
+        let mut ws = workspace(vec![cue(1, CueKind::GoTo { target }), audio(2, &a, 0)]);
+        let mut other = ws.cue_lists[0].clone();
+        other.id = openlab_core::CueListId(uuid::Uuid::from_u128(951));
+        other.cues = vec![audio(3, &a, 0), audio(4, &a, 0)];
+        let to = other.id;
+        ws.cue_lists.push(other);
+        let mut s = show(ws);
+        let active = |s: &OfflineShow| s.control().doc(DocId(0)).unwrap().snapshot().active_list;
+        assert_eq!(active(&s), Some(list));
+        // Its playhead is elsewhere first, so that the GoTo moves it.
+        s.transport(TransportAction::SetPlayhead {
+            list: to,
+            cue: Some(id(4)),
+        });
+        s.transport(TransportAction::SetPlayhead {
+            list,
+            cue: Some(id(2)),
+        });
+        assert_eq!(active(&s), Some(list));
+        let cue = id(1);
+        s.transport(TransportAction::Start { cue, audition });
+        s.run(BLOCK);
+        assert_eq!(s.control().engine().playhead(to), Some(id(3)));
+        assert_eq!(active(&s), Some(to), "audition {audition}");
+    }
 }
 
 /// Two workspaces open, their shows short of voices and with every patch slot in use: whatever is

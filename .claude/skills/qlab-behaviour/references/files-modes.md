@@ -17,6 +17,11 @@ Q106 | Reopen-last with nothing to reopen (none open at quit or all missing): la
 Q107 | Reopen-last restores saved files open at quit, in open order; untitled ones and ones closed before quit are not; the list is written only when quit goes ahead (cancelled quit keeps the old list) | assumed 2026-11-05
 Q108 | Reopen-last meets a file whose autosave is newer: same restore-or-open prompt a manual Open gives (modal; later files wait). Not while a restored window is in Show Mode or its mode is not yet known: file stays closed, footer and log say to use File > Open (keeps media relative to the show folder working). Recover Autosaves still lists it but opens untitled | assumed 2026-11-05
 
+Q1700 | A default template that cannot be read at New: a blank workspace opens with a notice naming the template, and the default stays chosen. A template named in the chooser that cannot be read is an error and opens nothing | user 2026-12-23 (issue #1007)
+Q1701 | A template refers to its media where it is (nothing copied); a new workspace keeps the template's OSC passcodes, cue ids and patch ids | user 2026-12-23 (issue #1007)
+Q1702 | Template names differ by more than case; besides path separators and Windows device names, `: < > " | ? *`, characters that look like a separator, and names over 200 bytes are refused | assumed 2026-12-23 (searched: template name)
+Q1703 | A template that is a link is listed invalid and never followed; save, rename and delete are refused for the file of an open workspace | assumed 2026-12-23 (searched: template, alias)
+
 ## Media check pages, 2026-10-27
 C-R1 | Renaming or moving a cue's file does not break the cue; an unrenamed cue's name follows the file (also in an unsaved workspace). A file moved to the Trash breaks the cue at once | user
 C-R2 | Renamed file and a cue with the user's own name: cue keeps the user's name | user

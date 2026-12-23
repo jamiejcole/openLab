@@ -119,9 +119,9 @@ fn leak_gains(gains: Box<[(GainTarget, f32)]>) {
 }
 
 /// A `fade` of a ramp as a voice takes it: no fade of its own is the de-zipper, or at once on the
-/// voice's start sample.
-fn ramp_shape(fade: Fade, fresh: bool, dezip: u64) -> (u64, Curve) {
-    match (fade.frames, fresh) {
+/// sample a voice starts on or resumes on from silence (`unheard`).
+fn ramp_shape(fade: Fade, unheard: bool, dezip: u64) -> (u64, Curve) {
+    match (fade.frames, unheard) {
         (0, true) => (0, Curve::Linear),
         (0, false) => (dezip, Curve::Linear),
         _ => (fade.frames, fade.curve),
@@ -254,14 +254,14 @@ impl Mixer {
             }
             EffectCommand::Set { voice, values } => {
                 if let Some(v) = self.voice_mut(voice) {
-                    let fresh = v.fresh;
+                    let fresh = v.fresh || v.fresh_fx || v.hushed;
                     v.fx.set(&values, fresh);
                 }
                 self.outbox.hand_back(Returned::Values(values));
             }
             EffectCommand::SetOn { voice, effect, on } => {
                 if let Some(v) = self.voice_mut(voice) {
-                    let fresh = v.fresh;
+                    let fresh = v.fresh || v.fresh_fx || v.hushed;
                     v.fx.set_on(effect, on, fresh);
                 }
             }
@@ -271,12 +271,23 @@ impl Mixer {
     /// After the commands of sample `t` that brought voices or effects, once for all of them: the
     /// oldest tails fade out over the de-zipper until the effects cost no more than the budget
     /// (the control thread admitted no more than fits without the tails), and until a few slots
-    /// are free for the next starts.
+    /// are free for the next starts. The guests' tails make way for guests alone, and nobody else's.
     pub(super) fn make_way(&mut self, t: SampleTime) {
+        for guest in [false, true] {
+            self.make_way_in(guest, t);
+        }
+    }
+
+    fn make_way_in(&mut self, guest: bool, t: SampleTime) {
+        let budget = self.outbox.shared.effects.budget(guest);
+        let (show, guests) = self
+            .voices
+            .split_at_mut_checked(self.show_voices)
+            .unwrap_or_default();
+        let voices = if guest { guests } else { show };
         let by = t.saturating_add(self.dezip);
         let (mut total, mut free, mut tails) = (0u64, 0, false);
-        // The guests' slots are no room for the others.
-        for v in self.voices.iter().take(self.show_voices) {
+        for v in voices.iter() {
             let tail = v.ringing.is_some();
             if !v.is_active() || (tail && v.gone_by(by)) {
                 free += 1;
@@ -287,11 +298,10 @@ impl Mixer {
                 }
             }
         }
-        let budget = self.outbox.shared.effects.budget();
         let fade = Fade::new(self.dezip, Curve::Linear);
-        while tails && (total > budget || free < free_slots(self.show_voices)) {
+        while tails && (total > budget || free < free_slots(voices.len())) {
             let lasting = |v: &&mut Voice| v.ringing.is_some() && !v.gone_by(by);
-            let oldest = self.voices.iter_mut().filter(lasting);
+            let oldest = voices.iter_mut().filter(lasting);
             let Some(v) = oldest.min_by_key(|v| v.ringing) else {
                 return;
             };
@@ -324,7 +334,7 @@ impl Mixer {
                     ..
                 } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
-                    let (frames, curve) = ramp_shape(fade, v.fresh, dezip);
+                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     v.ramp_gain(
                         target,
                         sanitize_gain(gain),
@@ -344,7 +354,7 @@ impl Mixer {
                     ..
                 } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
-                    let (frames, curve) = ramp_shape(fade, v.fresh, dezip);
+                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     for &(target, gain) in &*gains {
                         v.ramp_gain(
                             target,
@@ -370,8 +380,8 @@ impl Mixer {
                     .iter_mut()
                     .find(|v| v.is_active() && v.id == ramp.voice)
                 {
-                    let (frames, curve) =
-                        ramp_shape(Fade::new(ramp.frames, Curve::Linear), v.fresh, dezip);
+                    let fade = Fade::new(ramp.frames, Curve::Linear);
+                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     let slot = if frames > 0 {
                         v.own_shape(&ramp.shape)
                     } else {

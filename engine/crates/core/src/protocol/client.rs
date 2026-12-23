@@ -233,6 +233,16 @@ pub enum TransportAction {
     TriggerReleased {
         cue: CueId,
     },
+    /// Starts a cue list or cart itself, as its triggers do (QLab 5 manual p. 134): a list gets
+    /// a GO, a cart has its cues loaded; its armed state and second-trigger option apply. The
+    /// active list stays the active one.
+    StartList {
+        list: CueListId,
+    },
+    /// The hotkey or MIDI key that started the list went up (second trigger on release).
+    ListTriggerReleased {
+        list: CueListId,
+    },
     /// Plays a cue outside the show: no pre-wait, no continue, the playhead stays.
     Preview {
         cue: CueId,
@@ -289,6 +299,8 @@ impl TransportAction {
             | Self::PlayheadNextSequence { .. }
             | Self::PlayheadPreviousSequence { .. }
             | Self::TriggerReleased { .. }
+            | Self::StartList { .. }
+            | Self::ListTriggerReleased { .. }
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
@@ -363,7 +375,36 @@ impl TransportAction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    /// A new workspace: a copy of the default template, or a blank one.
     New {},
+    /// The templates saved on this machine (`templates`). App-scope.
+    ListTemplates,
+    /// Saves this workspace as the template `name`; with `replace` false an existing one is
+    /// refused (`already_exists`). The workspace itself is not touched.
+    SaveTemplate {
+        name: String,
+        replace: bool,
+    },
+    /// Opens a new workspace copied from the template `name` (absent: blank), as `new` does
+    /// (`opened { doc }`). App-scope.
+    NewFromTemplate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Renames a template; never replaces another. App-scope.
+    RenameTemplate {
+        name: String,
+        new_name: String,
+    },
+    /// Deletes a template. App-scope.
+    DeleteTemplate {
+        name: String,
+    },
+    /// Chooses the template `new` copies (absent: blank). App-scope.
+    SetDefaultTemplate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     Open {
         path: String,
         /// What to do about an autosave newer than the show file. Absent: nothing is opened and
@@ -498,6 +539,14 @@ pub enum Request {
         /// the cue still runs. Absent: all off.
         #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
         midi: crate::midi::MidiOverrides,
+    },
+    /// The timecode input override (QLab's Override Controls, manual p. 162), for the whole
+    /// engine: while `disabled`, incoming LTC and MTC start, pause and stop nothing; lists go on
+    /// reading and reporting what arrives. Not saved, gone when the engine restarts. A request of
+    /// its own, so that it and [`Self::SetOutputOverrides`] never change one another. The
+    /// `status` message reports it. Answers `ok`. App-scope.
+    SetTimecodeInputOverride {
+        disabled: bool,
     },
     /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
     /// `midi_devices`. App-scope.
@@ -821,6 +870,46 @@ pub enum Request {
         height: u32,
         points: Vec<[f32; 2]>,
     },
+    // Collaboration (NET-06). None is ever taken from a guest.
+    /// Who may join the connection's workspace from another computer: answers `collaboration`.
+    /// Workspace-bound.
+    Collaboration,
+    /// Shares the connection's workspace with other computers, or stops: everyone joined to it is
+    /// let go at once. Kept on this machine for this workspace at this file, never in the show
+    /// file. Answers `ok`, or `io` when it cannot be kept (nothing changes). Workspace-bound.
+    SetSharing {
+        on: bool,
+    },
+    /// What the computer `key` may do in the shows shared here, at once also when it is joined.
+    /// Edit and Control need View (else `bad_request`); without View it is let go and cannot
+    /// join, but stays known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
+    SetGuestRights {
+        key: crate::CollabKey,
+        rights: crate::CollabRights,
+    },
+    /// Forgets the computer `key`: it is let go and needs a new code to join again. Answers
+    /// `ok`, `not_found` or `io`. App-scope.
+    ForgetGuest {
+        key: crate::CollabKey,
+    },
+    /// Joins a show shared by the computer at `address` ([`crate::CollabAddress`]). `code`: that
+    /// computer's join code, needed the first time only. `workspace`: which of its shows, when
+    /// it shares several. Answers `opened { doc }`, or `shared_shows` when `workspace` has to
+    /// say which. App-scope.
+    JoinShow {
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<crate::CollabCode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<WorkspaceId>,
+    },
+    /// The computers whose shows this one has joined, the latest first: answers `hosts`.
+    /// App-scope.
+    ListHosts,
+    /// Forgets the computer `key` in that list. Answers `ok`, `not_found` or `io`. App-scope.
+    ForgetHost {
+        key: crate::CollabKey,
+    },
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.
@@ -878,6 +967,21 @@ pub enum RecoveryChoice {
 pub const MAX_FOLDER_BYTES: usize = 4096;
 
 impl ClientMessage {
+    /// The id its result will have; `None`: it gets none (`hello`, `goodbye`).
+    pub fn request_id(&self) -> Option<RequestId> {
+        match self {
+            Self::Transport { id, .. }
+            | Self::Command { id, .. }
+            | Self::Undo { id }
+            | Self::Redo { id }
+            | Self::Request { id, .. }
+            | Self::Close { id, .. }
+            | Self::Panic { id }
+            | Self::Hotkey { id, .. } => Some(*id),
+            Self::Hello { .. } | Self::Goodbye { .. } => None,
+        }
+    }
+
     /// Checks what serde cannot: numbers that must be finite and in range, paths not empty.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
@@ -951,6 +1055,18 @@ impl ClientMessage {
                     field: "request.display",
                 })
             }
+            Self::Request {
+                request: Request::JoinShow { address, .. },
+                ..
+            } if crate::CollabAddress::parse(address).is_none() => Err(ProtocolError::OutOfRange {
+                field: "request.address",
+            }),
+            Self::Request {
+                request: Request::SetGuestRights { rights, .. },
+                ..
+            } if !rights.is_consistent() => Err(ProtocolError::OutOfRange {
+                field: "request.rights",
+            }),
             #[cfg(feature = "test-support")]
             Self::Request {
                 request: Request::MonitorProbe { width, height, .. },

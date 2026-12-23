@@ -79,6 +79,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 |---|---|---|
 | `GroupCue` mode 0 under the root | cue list: `name`, `cues` | cue-types (Main Cue List, Second List) |
 | `GroupCue` mode 5 (cart), a top-level list | a cart (`cart` grid from `cartRows`, `cartColumns`; tiles from `cartUniqueIDs`) | assumed: the key names are read from the QLab binary's strings, the shape of `cartUniqueIDs` is not known (no QLab-saved cart: unlicensed QLab refuses `/new cart`), so a pair is read either way round and a cue without a readable tile takes the first free one |
+| A top-level list's or cart's `number`, `notes`, `colorName`, `flagged`, `armed`, `autoLoad` and its trigger keys (as a cue's, below) | the list's `number` and `settings`; ones that cannot be read are a new list's, with a note, its cues kept | assumed: a list is a `GroupCue` in the file and has a cue's keys; the built-in test |
 | `GroupCue` mode 5 inside a list | unsupported, reason `cart`; a placeholder | QLab only makes carts at the top level |
 
 ## Every cue
@@ -124,7 +125,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `OSCCue` (`NetworkCue` accepted) `networkPatchID`, `oscString` | Network: address and arguments split from the text (a quoted string is one argument; a whole number an int, a number with a point a float, else a string) | cue-types 15 (`/cue/1/start`) |
 | `OSCCue` with no OSC text, or on a non-OSC patch | unsupported, `network_message` | assumed |
 | `OSCCue` `allParameterValues` `com.figure53.oscmessage` `f53.custom.fadeEnabled` | dropped (parameter fades) | |
-| `OSCCue` `duration`, `fadeType` 0 / 1 / 2, `fps`, `startValue`, `endValue`, `fadingFloats`, `fade` `shapes` `upShape` | Network `duration`, `fade_type` none / 1D / 2D, `fps`, `fade_from`, `fade_to`, `number_type`, `fade_curve` (Linear or Custom; another shape: straight, noted). A 2D fade keeps its X values; its path is noted as not kept. A fade whose message lacks its token becomes a resend, noted. Ranges are clamped, noted (Q1493) | synthetic archive tests |
+| `OSCCue` `duration`, `fadeType` 0 / 1 / 2, `fps`, `startValue`, `endValue`, `fadingFloats`, `fade` `shapes` `upShape` | Network `duration`, `fade_type` none / 1D / 2D, `fps`, `fade_from`, `fade_to`, `number_type`, `fade_curve` (Linear or Custom; another shape: straight, noted). A 2D fade comes without its path (point form not known): broken until drawn, an error note. A fade whose message lacks its token becomes a resend, noted. Ranges are clamped, noted (Q1493) | synthetic archive tests |
 | `LightCue`, `MIDICue` (openLab has MIDI cues; converting QLab's is not built), `MIDIFileCue`, `TimecodeCue`, `ScriptCue`, `CameraCue`, `TitlesCue` (Text), any other class | unsupported, `cue_type` | cue-types 20-27, 30 |
 
 ## Audio cue

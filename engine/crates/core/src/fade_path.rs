@@ -137,20 +137,7 @@ impl FadePath {
 
     /// The stored names of the fields that are not as they must be.
     pub fn problems(&self) -> Vec<&'static str> {
-        let mut bad = Vec::new();
-        let value_ok = |v: f64| v.is_finite() && v.abs() <= MAX_PATH_VALUE;
-        if self.points.len() > MAX_PATH_POINTS
-            || !self.points.iter().all(|p| value_ok(p.x) && value_ok(p.y))
-        {
-            bad.push("path.points");
-        }
-        let side_ok = |v: f64| v.is_finite() && (1.0..=MAX_PATH_VALUE).contains(&v);
-        if !side_ok(self.width) {
-            bad.push("path.width");
-        }
-        if !side_ok(self.height) {
-            bad.push("path.height");
-        }
+        let mut bad = drawing_problems(&self.points, self.width, self.height);
         if !(self.merge.is_finite() && (0.0..=1.0).contains(&self.merge)) {
             bad.push("path.merge");
         }
@@ -164,18 +151,7 @@ impl FadePath {
         let d = Self::default();
         for field in &bad {
             match *field {
-                "path.points" => {
-                    for p in &mut self.points {
-                        for v in [&mut p.x, &mut p.y] {
-                            *v = if v.is_finite() {
-                                v.clamp(-MAX_PATH_VALUE, MAX_PATH_VALUE)
-                            } else {
-                                0.0
-                            };
-                        }
-                    }
-                    self.points.truncate(MAX_PATH_POINTS);
-                }
+                "path.points" => repair_points(&mut self.points),
                 "path.width" => self.width = side(self.width, d.width),
                 "path.height" => self.height = side(self.height, d.height),
                 "path.merge" => {
@@ -192,11 +168,104 @@ impl FadePath {
     }
 }
 
+/// What is wrong with a drawn path's points and its canvas's box, by the stored names.
+fn drawing_problems(points: &[Pair], width: f64, height: f64) -> Vec<&'static str> {
+    let mut bad = Vec::new();
+    let value_ok = |v: f64| v.is_finite() && v.abs() <= MAX_PATH_VALUE;
+    if points.len() > MAX_PATH_POINTS || !points.iter().all(|p| value_ok(p.x) && value_ok(p.y)) {
+        bad.push("path.points");
+    }
+    let side_ok = |v: f64| v.is_finite() && (1.0..=MAX_PATH_VALUE).contains(&v);
+    if !side_ok(width) {
+        bad.push("path.width");
+    }
+    if !side_ok(height) {
+        bad.push("path.height");
+    }
+    bad
+}
+
+fn repair_points(points: &mut Vec<Pair>) {
+    points.truncate(MAX_PATH_POINTS);
+    for p in points {
+        for v in [&mut p.x, &mut p.y] {
+            *v = if v.is_finite() {
+                v.clamp(-MAX_PATH_VALUE, MAX_PATH_VALUE)
+            } else {
+                0.0
+            };
+        }
+    }
+}
+
 fn side(v: f64, default: f64) -> f64 {
     if v.is_finite() {
         v.clamp(1.0, MAX_PATH_VALUE)
     } else {
         default
+    }
+}
+
+/// The path a Network cue's 2D fade sends (QLab 5 manual pp. 368-369): a point's x and y are
+/// the two values sent as they are, relative to nothing. Drawn, measured and followed as a
+/// Fade's path is, without what only a picture needs (what each axis moves, a merge from where
+/// it is). A field missing from a file is its default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkPath {
+    /// The points in order, start first, at most [`MAX_PATH_POINTS`], each ±[`MAX_PATH_VALUE`].
+    /// A new path has none (QLab 5, seen 2026-12-23).
+    pub points: Vec<Pair>,
+    /// The canvas's box (a drawing aid: points may lie outside it), 1 to [`MAX_PATH_VALUE`].
+    pub width: f64,
+    pub height: f64,
+    pub origin: PathOrigin,
+    /// Corners rounded (a curve through the points) or straight lines between them.
+    pub smooth: bool,
+    /// The cue goes round again from the start each time it reaches the end, until stopped.
+    #[serde(rename = "loop")]
+    pub looped: bool,
+}
+
+impl Default for NetworkPath {
+    fn default() -> Self {
+        Self {
+            points: Vec::new(),
+            width: 100.0,
+            height: 100.0,
+            origin: PathOrigin::Centre,
+            smooth: false,
+            looped: false,
+        }
+    }
+}
+
+impl NetworkPath {
+    /// Whether it can be followed: at least [`MIN_PATH_POINTS`] points.
+    pub fn followable(&self) -> bool {
+        self.points.len() >= MIN_PATH_POINTS
+    }
+
+    /// Puts every field right, as [`FadePath::repair`] does. Returns the names of the fields
+    /// changed.
+    pub fn repair(&mut self) -> Vec<&'static str> {
+        let bad = drawing_problems(&self.points, self.width, self.height);
+        let d = Self::default();
+        for field in &bad {
+            match *field {
+                "path.points" => repair_points(&mut self.points),
+                "path.width" => self.width = side(self.width, d.width),
+                "path.height" => self.height = side(self.height, d.height),
+                _ => {}
+            }
+        }
+        bad
+    }
+
+    /// The path as it is followed.
+    pub fn track(&self) -> PathTrack {
+        let points: Vec<[f64; 2]> = self.points.iter().map(|p| [p.x, p.y]).collect();
+        PathTrack::new(&points, self.smooth)
     }
 }
 

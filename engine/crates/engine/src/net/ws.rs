@@ -4,13 +4,9 @@
 //! thread (docs/protocol.md section 2).
 
 use crate::lock;
-use std::collections::VecDeque;
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdListener};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
@@ -20,7 +16,6 @@ use openlab_core::protocol::{
     PROTOCOL_VERSION, ProtocolError, Request, RequestId, ServerMessage, decode_client,
     decode_hello, encode_server, request_id_of_frame,
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::time::{
@@ -31,8 +26,11 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config};
 
 use super::NetError;
+use super::collab::{Broadcasts, Relay, RelayConfig, ShowHandle};
+use super::gated::Gated;
 use super::hub::{self, Broadcast, Hub, Kind, TapSlot};
 use super::liveness::Liveness;
+use super::order::Order;
 use super::osc::{self, OscConfig, OscListenerStats, OscPorts};
 use super::refusals::Refusals;
 use super::relaunch::{AppProcess, Budget, Next, Relaunch, next};
@@ -41,12 +39,14 @@ use super::token::{constant_time_eq, generate_token};
 use crate::control::{Inbox, OutboundRx, ReplyRx, ReplyTx, reply_channel};
 
 /// Bytes a connection may send before it has authenticated: the HTTP upgrade request plus the
-/// 4 KiB `hello`. The WebSocket library would buffer a whole message up to its size limit before
+/// 4 KiB `hello` ([`Gated`]). The WebSocket library would buffer a whole message up to its size limit before
 /// anyone looks at it, so this caps what a stranger can make the engine hold.
 const PRE_AUTH_BYTES: usize = 16 * 1024;
 /// Requests a connection may have outstanding at the control loop; it stops reading the socket
 /// beyond that, so a flood is held back by TCP instead of piling up in the inbox.
 const MAX_INFLIGHT: usize = 64;
+/// As [`MAX_INFLIGHT`], on a connection bound to another computer's show ([`Conn::reads`]).
+const MAX_INFLIGHT_REMOTE: usize = 512;
 /// Unreadable frames in a row before the connection is closed as abusive.
 const MAX_BAD_FRAMES: u32 = 32;
 /// Reserved `RequestId` for the server's own `snapshot` requests; a client may not use it.
@@ -89,6 +89,9 @@ pub struct ServerConfig {
     /// What to do when an app connection ends without `goodbye` (the UI crashed).
     /// `None`: only log it.
     pub relaunch: Option<Relaunch>,
+    /// Shows on other computers can be joined. `None`: `join_show` is the control loop's to
+    /// refuse.
+    pub joins: Option<RelayConfig>,
     /// Set when the engine's shutdown begins (by a `goodbye { shutdown: true }` here, or by the
     /// host): an app connection that ends after it is not relaunched.
     pub stopping: Stopping,
@@ -112,6 +115,7 @@ impl Default for ServerConfig {
             refusal_log_interval: Duration::from_secs(10),
             osc: None,
             relaunch: None,
+            joins: None,
             stopping: Stopping::default(),
         }
     }
@@ -121,6 +125,8 @@ struct Shared {
     token: String,
     inbox: Sender<Inbox>,
     hub: Arc<Hub>,
+    /// Shows on other computers; `None`: this engine joins none.
+    relay: Option<Arc<Relay>>,
     config: ServerConfig,
     handshaking: Arc<Semaphore>,
     connections: Arc<Semaphore>,
@@ -142,6 +148,8 @@ pub struct WsServer {
     shutdown: watch::Sender<bool>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     osc: Option<Arc<osc::OscServer>>,
+    broadcasts: Broadcasts,
+    relay: Option<Arc<Relay>>,
 }
 
 impl std::fmt::Debug for WsServer {
@@ -182,10 +190,14 @@ impl WsServer {
             .clone()
             .map(|osc_config| osc::OscServer::start(osc_config, inbox.clone(), tap_slot.clone()));
         let (shutdown, shutdown_rx) = watch::channel(false);
+        let hub = Arc::new(Hub::default());
+        let relay = (config.joins.clone())
+            .map(|joins| Arc::new(Relay::new(joins, hub.clone(), inbox.clone())));
         let shared = Arc::new(Shared {
             token: token.clone(),
             inbox,
-            hub: Arc::new(Hub::default()),
+            hub,
+            relay: relay.clone(),
             handshaking: Arc::new(Semaphore::new(config.max_handshaking)),
             connections: Arc::new(Semaphore::new(config.max_connections)),
             config,
@@ -194,7 +206,13 @@ impl WsServer {
             app_edge: Mutex::new(()),
             app: Mutex::new(None),
         });
-        runtime.spawn(hub::distribute(shared.hub.clone(), outbound, tap_slot));
+        let broadcasts = Broadcasts::default();
+        runtime.spawn(hub::distribute(
+            shared.hub.clone(),
+            outbound,
+            tap_slot,
+            broadcasts.clone(),
+        ));
         let accept_shared = shared.clone();
         runtime.spawn(async move {
             if let Ok(listener) = TcpListener::from_std(listener) {
@@ -207,6 +225,8 @@ impl WsServer {
             shutdown,
             runtime: Mutex::new(Some(runtime)),
             osc,
+            broadcasts,
+            relay,
         })
     }
 
@@ -229,6 +249,11 @@ impl WsServer {
         self.osc.clone()
     }
 
+    /// The broadcasts for guests' links ([`Shows`](super::collab::Shows)).
+    pub fn broadcasts(&self) -> Broadcasts {
+        self.broadcasts.clone()
+    }
+
     /// The token a client must present in `hello` (written to `engine.json`).
     pub fn token(&self) -> &str {
         &self.token
@@ -238,6 +263,9 @@ impl WsServer {
     pub fn stop(&self) {
         if let Some(osc) = &self.osc {
             osc.stop();
+        }
+        if let Some(relay) = &self.relay {
+            relay.stop();
         }
         let _ = self.shutdown.send(true);
         let runtime = lock(&self.runtime).take();
@@ -286,51 +314,6 @@ async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
             serve(shared, tcp, pending).await;
             drop(slot);
         });
-    }
-}
-
-/// The socket, with a cap on what an unauthenticated peer may send (see [`PRE_AUTH_BYTES`]).
-struct Gated {
-    inner: TcpStream,
-    read: usize,
-    authed: Arc<AtomicBool>,
-}
-
-impl AsyncRead for Gated {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = &polled
-            && !self.authed.load(Ordering::Acquire)
-        {
-            self.read += buf.filled().len().saturating_sub(before);
-            if self.read > PRE_AUTH_BYTES {
-                return Poll::Ready(Err(io::Error::other("too much data before hello")));
-            }
-        }
-        polled
-    }
-}
-
-impl AsyncWrite for Gated {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -403,12 +386,7 @@ async fn ping_due(ticker: &mut Interval, config: &ServerConfig) {
 
 async fn serve(shared: Arc<Shared>, tcp: TcpStream, pending: OwnedSemaphorePermit) {
     let _ = tcp.set_nodelay(true);
-    let authed = Arc::new(AtomicBool::new(false));
-    let stream = Gated {
-        inner: tcp,
-        read: 0,
-        authed: authed.clone(),
-    };
+    let (stream, authed) = Gated::new(tcp, PRE_AUTH_BYTES);
     let deadline = Instant::now() + shared.config.hello_timeout;
     let Ok(Ok(mut ws)) = timeout_at(
         deadline,
@@ -447,28 +425,21 @@ async fn serve(shared: Arc<Shared>, tcp: TcpStream, pending: OwnedSemaphorePermi
 /// The connection ended (or must end).
 struct Closed;
 
-/// A `result` waiting for the `model_changed` it reports (docs/protocol.md section 4).
-struct Held {
-    revision: u64,
-    deadline: Instant,
-    message: ServerMessage,
-}
-
 struct Conn {
     ws: Ws,
     shared: Arc<Shared>,
     /// The doc this connection is bound to; `None`: the app connection.
     doc: Option<DocId>,
+    /// Where its messages go instead of the control loop: the doc is another computer's show.
+    remote: Option<ShowHandle>,
     hub_id: u64,
     bcast: mpsc::Receiver<Broadcast>,
     lagged: Arc<AtomicBool>,
     wake: Arc<Notify>,
     reply_tx: ReplyTx,
     reply_rx: ReplyRx,
-    /// Last `model_changed` revision / `runtime` seq this client has been sent or was told by a
-    /// snapshot; older broadcasts are skipped.
-    last_rev: u64,
-    last_seq: u64,
+    /// What this client was sent, and the results held back for their `model_changed`.
+    order: Order,
     /// Client requests sent to the control loop whose `result` has not been written yet.
     inflight: usize,
     /// Requests that answer with a `snapshot` (the server's own, id [`INTERNAL_ID`], and the
@@ -478,8 +449,6 @@ struct Conn {
     /// must not reach the client before it (the snapshot would then take the client back),
     /// and one made before is filtered against the snapshot's revision and seq.
     snapshot_waits: Vec<(RequestId, Instant)>,
-    /// Results held back for their `model_changed`, in arrival order.
-    held: VecDeque<Held>,
     bad_frames: u32,
     liveness: Liveness,
     /// The client said `goodbye`: its end is no crash.
@@ -487,9 +456,10 @@ struct Conn {
 }
 
 async fn run(shared: Arc<Shared>, ws: Ws, doc: Option<DocId>, pid: Option<u32>) {
+    let remote = doc.and_then(|doc| shared.relay.as_ref()?.show(doc));
     let registration = {
         let _edge = doc.is_none().then(|| lock(&shared.app_edge));
-        let registration = shared.hub.register(doc);
+        let registration = shared.hub.register(doc, remote.is_some());
         if doc.is_none() {
             let _ = shared.inbox.send(Inbox::AppConnected { pid });
         }
@@ -499,17 +469,16 @@ async fn run(shared: Arc<Shared>, ws: Ws, doc: Option<DocId>, pid: Option<u32>) 
     let mut conn = Conn {
         ws,
         doc,
+        remote,
         hub_id: registration.id,
         bcast: registration.rx,
         lagged: registration.lagged,
         wake: registration.wake,
         reply_tx,
         reply_rx,
-        last_rev: 0,
-        last_seq: 0,
+        order: Order::default(),
         inflight: 0,
         snapshot_waits: Vec::new(),
-        held: VecDeque::new(),
         bad_frames: 0,
         liveness: Liveness::new(shared.config.ping_interval, shared.config.dead_after),
         said_goodbye: false,
@@ -669,8 +638,7 @@ impl Conn {
         let welcome = loop {
             match timeout(SNAPSHOT_WAIT, self.reply_rx.recv()).await {
                 Ok(Some(ServerMessage::Snapshot { snapshot })) => {
-                    self.last_rev = snapshot.revision;
-                    self.last_seq = snapshot.runtime_seq;
+                    self.order.restart(snapshot.revision, snapshot.runtime_seq);
                     break ServerMessage::Welcome {
                         protocol_version: PROTOCOL_VERSION,
                         doc: self.doc,
@@ -684,7 +652,7 @@ impl Conn {
                         protocol_version: PROTOCOL_VERSION,
                         doc: None,
                         snapshot: None,
-                        workspaces: Some(workspaces),
+                        workspaces: Some(self.shared.hub.with_remote(&workspaces)),
                         effects: None,
                     };
                 }
@@ -723,12 +691,7 @@ impl Conn {
             }
             // While a snapshot is coming, held results wait for it (it covers their revision:
             // the control loop answered them before taking it).
-            let deadline = self
-                .held
-                .iter()
-                .map(|h| h.deadline)
-                .min()
-                .filter(|_| !waiting);
+            let deadline = self.order.deadline().filter(|_| !waiting);
             let wait_deadline = self
                 .snapshot_waits
                 .iter()
@@ -749,7 +712,7 @@ impl Conn {
                     Some(m) => self.reply(m).await?,
                     None => return Ok(()),
                 },
-                frame = self.ws.next(), if self.inflight < MAX_INFLIGHT => {
+                frame = self.ws.next(), if self.reads() => {
                     self.liveness.heard();
                     match frame {
                         None | Some(Ok(Message::Close(_))) => return Ok(()),
@@ -779,7 +742,7 @@ impl Conn {
                 () = ping_due(&mut ticker, &config) => {
                     // A connection that is not being read cannot be heard: its pings are not
                     // counted against it.
-                    if self.inflight < MAX_INFLIGHT && !self.liveness.ping_due() {
+                    if self.reads() && !self.liveness.ping_due() {
                         let _ = self.shared.inbox.send(Inbox::Log {
                             level: LogLevel::Warn,
                             message: format!(
@@ -815,8 +778,56 @@ impl Conn {
         })
     }
 
-    /// Hands a message to the control loop, for the doc this connection is bound to.
+    /// Whether the client's next frame is read. A show on another computer may leave many
+    /// messages unanswered while its link stalls, and its window must still be able to stop it:
+    /// its task refuses at once what is too much, so the higher limit is never reached for long.
+    fn reads(&self) -> bool {
+        let most = if self.remote.is_some() {
+            MAX_INFLIGHT_REMOTE
+        } else {
+            MAX_INFLIGHT
+        };
+        self.inflight < most
+    }
+
+    /// Hands a message to the control loop, or to another computer's show, for the doc this
+    /// connection is bound to.
     fn to_control(&self, message: ClientMessage) -> Result<(), Closed> {
+        let relay = self.shared.relay.as_ref();
+        match message {
+            ClientMessage::Close { id, doc, .. }
+                if let Some(show) = doc.or(self.doc).and_then(|doc| relay?.show(doc)) =>
+            {
+                show.leave(id, &self.reply_tx);
+                Ok(())
+            }
+            ClientMessage::Request {
+                id,
+                request:
+                    Request::JoinShow {
+                        address,
+                        code,
+                        workspace,
+                    },
+            } if let Some(relay) = relay => {
+                relay.join(id, address, code, workspace, &self.reply_tx);
+                Ok(())
+            }
+            // The engine's end and another doc's are the control loop's, wherever they come from.
+            message @ (ClientMessage::Goodbye { .. } | ClientMessage::Close { .. }) => {
+                self.to_inbox(message)
+            }
+            message => match &self.remote {
+                Some(show) => {
+                    show.ask(message, &self.reply_tx);
+                    Ok(())
+                }
+                None => self.to_inbox(message),
+            },
+        }
+    }
+
+    fn to_inbox(&self, message: ClientMessage) -> Result<(), Closed> {
         self.shared
             .inbox
             .send(Inbox::Conn {
@@ -832,8 +843,8 @@ impl Conn {
     /// `closed`, and the connection ends.
     async fn doc_closed(&mut self, closed: &str) -> Result<(), Closed> {
         // Nothing is held back any more: no later `model_changed` of this doc will come.
-        while let Some(h) = self.held.pop_front() {
-            self.send(&h.message).await?;
+        while let Some(result) = self.order.release_any() {
+            self.send(&result).await?;
         }
         while let Ok(m) = self.reply_rx.try_recv() {
             self.send(&m).await?;
@@ -877,37 +888,17 @@ impl Conn {
     }
 
     async fn broadcast(&mut self, b: Broadcast) -> Result<(), Closed> {
-        match b.kind {
-            Kind::Revision(r) => {
-                if r <= self.last_rev {
-                    return Ok(());
-                }
-                self.last_rev = r;
-            }
-            Kind::Seq(s) => {
-                if s <= self.last_seq {
-                    return Ok(());
-                }
-                self.last_seq = s;
-                return self.send_text(&b.text).await;
-            }
-            Kind::Snapshot { revision, seq } => {
-                // The requester already has it as its reply (a snapshot from the same
-                // numbering, or a later one); everyone else takes it and restarts its
-                // filters from it, like any snapshot.
-                if revision <= self.last_rev && seq <= self.last_seq {
-                    return Ok(());
-                }
-                self.last_rev = revision;
-                self.last_seq = seq;
-                self.send_text(&b.text).await?;
-                return self.release_held().await;
-            }
-            Kind::Closed => return self.doc_closed(&b.text).await,
-            Kind::State | Kind::Lossy => return self.send_text(&b.text).await,
+        if b.kind == Kind::Closed {
+            return self.doc_closed(&b.text).await;
+        }
+        if !self.order.admit(b.kind) {
+            return Ok(());
         }
         self.send_text(&b.text).await?;
-        self.release_held().await
+        match b.kind {
+            Kind::Revision(_) | Kind::Snapshot { .. } => self.release_held().await,
+            _ => Ok(()),
+        }
     }
 
     /// Writes the held results whose `model_changed` has been written (or covered by a
@@ -915,17 +906,10 @@ impl Conn {
     /// `model_changed` was lost (the control loop's outbound channel was full) and the client,
     /// seeing `result.revision` ahead of its own, asks for a snapshot.
     async fn release_held(&mut self) -> Result<(), Closed> {
-        let now = Instant::now();
-        let timed_out_ok = self.snapshot_waits.is_empty();
-        while let Some(i) = self
-            .held
-            .iter()
-            .position(|h| h.revision <= self.last_rev || (timed_out_ok && h.deadline <= now))
-        {
-            if let Some(h) = self.held.remove(i) {
-                self.inflight = self.inflight.saturating_sub(1);
-                self.send(&h.message).await?;
-            }
+        let late = self.snapshot_waits.is_empty().then(Instant::now);
+        while let Some(result) = self.order.release(late) {
+            self.inflight = self.inflight.saturating_sub(1);
+            self.send(&result).await?;
         }
         Ok(())
     }
@@ -933,15 +917,13 @@ impl Conn {
     async fn reply(&mut self, message: ServerMessage) -> Result<(), Closed> {
         match &message {
             ServerMessage::Snapshot { snapshot } => {
-                if snapshot.revision < self.last_rev || snapshot.runtime_seq < self.last_seq {
+                if self.order.restart(snapshot.revision, snapshot.runtime_seq) {
                     // Behind what the client was already sent: stale (a client reusing an id
                     // can lift the wait early) or the numbering restarted. Either way a fresh
                     // snapshot follows at once and settles it. Not dropped: if the numbering
                     // restarted, the fresh one would be "behind" too and never get through.
                     self.lagged.store(true, Ordering::Release);
                 }
-                self.last_rev = snapshot.revision;
-                self.last_seq = snapshot.runtime_seq;
                 self.send(&message).await?;
                 return self.release_held().await;
             }
@@ -959,22 +941,19 @@ impl Conn {
                         return self.release_held().await;
                     }
                 }
-                if let Outcome::Ok(ok) = outcome
-                    && let Some(revision) = ok.revision
-                    && revision > self.last_rev
-                {
-                    self.held.push_back(Held {
-                        revision,
-                        deadline: Instant::now() + self.shared.config.revision_wait,
-                        message,
-                    });
+                let deadline = Instant::now() + self.shared.config.revision_wait;
+                let Some(result) = self.order.hold(message, deadline) else {
                     return Ok(());
-                }
+                };
                 self.inflight = self.inflight.saturating_sub(1);
+                self.send(&result).await
             }
-            _ => {}
+            ServerMessage::Workspaces { workspaces } => {
+                let workspaces = self.shared.hub.with_remote(workspaces);
+                self.send(&ServerMessage::Workspaces { workspaces }).await
+            }
+            _ => self.send(&message).await,
         }
-        self.send(&message).await
     }
 
     /// `id`: the request id read leniently from the frame, so the refusal is the one `result`
@@ -1054,8 +1033,9 @@ impl Conn {
                 }
                 self.inflight += 1;
                 // Edits and requests are the UI's own business; a transport action, the panic
-                // and a hotkey are triggers the show log records (DX-02).
-                if is_trigger(&other) {
+                // and a hotkey are triggers the show log records (DX-02). Those of a show on another
+                // computer are for its log.
+                if self.remote.is_none() && is_trigger(&other) {
                     let _ = self.shared.inbox.send(Inbox::Trigger {
                         source: "ui".to_owned(),
                         detail: super::describe(&other),

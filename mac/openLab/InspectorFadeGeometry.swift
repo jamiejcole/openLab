@@ -428,13 +428,13 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let f = control as? NSTextField else {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else {
             return control.endTyping(by: selector)
         }
-        // Esc puts the shown value back.
+        // Esc puts the shown value back and gives the keys to the cue list.
         typing = nil
+        _ = control.endTyping(by: selector)
         redraw()
-        f.currentEditor()?.selectAll(nil)
         return true
     }
 

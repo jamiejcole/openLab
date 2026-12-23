@@ -51,6 +51,7 @@ fn snapshot(workspace: &Workspace) -> Snapshot {
         problems: Vec::new(),
         group_warnings: Vec::new(),
         playheads: Vec::new(),
+        active_list: None,
         previewing: Vec::new(),
         played: Vec::new(),
         playlist_next: Vec::new(),
@@ -305,6 +306,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     let playhead = |cue| RuntimeChange::Playhead {
         list,
         cue: Some(cue_id(cue)),
+        active: true,
     };
     runtime(&mut held, vec![playhead(1)]);
     let by = |held: &Store, next| transport::playhead_by_sequence(held, list, next);

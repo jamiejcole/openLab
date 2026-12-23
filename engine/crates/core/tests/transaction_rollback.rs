@@ -79,6 +79,7 @@ fn sample() -> Workspace {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     ws.cue_lists.push(CueList {
         number: None,
@@ -87,6 +88,7 @@ fn sample() -> Workspace {
         cues: vec![memo(20)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     ws.apply(Command::AddOscPasscode {
         index: 0,

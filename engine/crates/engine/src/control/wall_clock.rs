@@ -9,9 +9,10 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange, TransportAction};
-use openlab_core::{CueId, SampleTime, WallClockJump, WallClockWatch, WallTime};
+use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
+use openlab_core::{CueId, CueListId, SampleTime, WallClockJump, WallClockWatch, WallTime};
 
+use super::fire::Fired;
 use super::{DocCx, Engine, notice};
 
 /// Seconds ahead of the moment it is worked out that the system zone's offset is known: a
@@ -174,14 +175,28 @@ impl DocCx<'_> {
             self.doc.wall_clock.advance(ws, WallTime { utc, local })
         };
         if let Some(jump) = step.jump {
-            self.log_jump(&jump, step.missed.len());
+            self.log_jump(&jump, step.missed.len() + step.missed_lists.len());
+        }
+        for &list in step.missed_lists.iter().take(MISSED_LOGGED) {
+            self.wall_clock_missed(self.list_label(list), None);
         }
         for &cue in step.missed.iter().take(MISSED_LOGGED) {
-            self.wall_clock_missed(cue);
+            self.wall_clock_missed(self.cue_label(cue), Some(cue));
         }
-        for cue in step.start {
-            self.wall_clock_start(cue, local, now);
+        if step.start_lists.is_empty() && step.start.is_empty() {
+            return;
         }
+        let event = Fired {
+            lists: step.start_lists,
+            cues: step.start,
+            ..Fired::default()
+        };
+        self.fire_with(
+            event,
+            now,
+            |cx, list| cx.wall_clock_starts_list(list, local),
+            |cx, cue| cx.wall_clock_starts(cue, local),
+        );
     }
 
     /// No local time this wake: the watch starts afresh when one comes, and a doc with a
@@ -190,14 +205,7 @@ impl DocCx<'_> {
         self.doc.wall_clock = WallClockWatch::new();
         let (since, noted) = *self.doc.wall_clock_unknown.get_or_insert((utc, false));
         let lasted = utc.saturating_sub(since) >= UNKNOWN_NOTICE_SECS;
-        let any_on = || {
-            self.doc
-                .model
-                .ws()
-                .cues()
-                .any(|c| c.triggers.wall_clock.enabled)
-        };
-        if noted || !lasted || !any_on() {
+        if noted || !lasted || !self.any_wall_clock_on() {
             return;
         }
         self.doc.wall_clock_unknown = Some((since, true));
@@ -218,10 +226,9 @@ impl DocCx<'_> {
         self.runtime(changes);
     }
 
-    /// A cue whose time the clock passed over: a warning in the log and a notice the operator
+    /// A cue or list (`label`) whose time the clock passed over: a warning in the log and a notice the operator
     /// sees.
-    fn wall_clock_missed(&mut self, cue: CueId) {
-        let label = self.cue_label(cue);
+    fn wall_clock_missed(&mut self, label: String, cue: Option<CueId>) {
         let message = format!(
             "time of day: {label} was not started: its time passed while the clock was not \
              followed (asleep, held up, set, or skipped by a time change)"
@@ -230,17 +237,39 @@ impl DocCx<'_> {
             LogKind::Trigger,
             LogLevel::Warn,
             message.clone(),
-            Some(cue),
+            cue,
             Some(SOURCE.to_owned()),
         );
         let changes = vec![RuntimeChange::Warning {
-            warning: notice("wall_clock_missed", message, Some(cue)),
+            warning: notice("wall_clock_missed", message, cue),
         }];
         self.observe_changes(&changes);
         self.runtime(changes);
     }
 
-    fn wall_clock_start(&mut self, cue: CueId, local: i64, now: SampleTime) {
+    fn wall_clock_starts_list(&mut self, list: CueListId, local: i64) {
+        let message = format!(
+            "wall clock {}: {}",
+            clock_text(local),
+            self.list_label(list)
+        );
+        self.record(
+            LogKind::Trigger,
+            LogLevel::Info,
+            message,
+            None,
+            Some(SOURCE.to_owned()),
+        );
+    }
+
+    /// Whether any cue or list of the doc has its wall-clock trigger on.
+    fn any_wall_clock_on(&self) -> bool {
+        let ws = self.doc.model.ws();
+        ws.cues().any(|c| c.triggers.wall_clock.enabled)
+            || (ws.cue_lists.iter()).any(|l| l.settings.triggers.wall_clock.enabled)
+    }
+
+    fn wall_clock_starts(&mut self, cue: CueId, local: i64) {
         let label = self.cue_label(cue);
         let at = clock_text(local);
         let (armed, broken) = (
@@ -270,22 +299,13 @@ impl DocCx<'_> {
             Some(cue),
             Some(SOURCE.to_owned()),
         );
-        self.transport(
-            TransportAction::Start {
-                cue,
-                audition: false,
-            },
-            now,
-        );
     }
 
     /// A step in which the local clock did not move with real time, logged only when the
     /// workspace has a wall-clock trigger on (a computer waking from sleep is no news
     /// otherwise).
     fn log_jump(&mut self, jump: &WallClockJump, missed: usize) {
-        let any_on =
-            missed > 0 || (self.doc.model.ws().cues()).any(|c| c.triggers.wall_clock.enabled);
-        if !any_on {
+        if missed == 0 && !self.any_wall_clock_on() {
             return;
         }
         let (from, to) = (clock_text(jump.from), clock_text(jump.to));

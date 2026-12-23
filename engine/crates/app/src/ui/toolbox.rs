@@ -119,6 +119,10 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
         }
         if response.drag_started() {
             state.dragging = Some(row);
+            // Carried out of the Toolbox it makes a cue where it is let go.
+            if !view.doc.show_mode() {
+                view.win.new_drag = Some(kind);
+            }
         }
         if response.drag_stopped() {
             released = state.dragging.take();
@@ -132,8 +136,12 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
     }
     ui.add_space(PAD);
     // While a row is dragged, a line shows where it goes; on release it moves there.
+    // Only over the Toolbox: let go elsewhere, its order stays.
     let pointer = ui.ctx().pointer_interact_pos();
-    let target = pointer.map(|p| drop_row(p.y - top, kinds.len()));
+    let column = ui.clip_rect();
+    let target = pointer
+        .filter(|p| column.x_range().contains(p.x) && column.y_range().contains(p.y))
+        .map(|p| drop_row(p.y - top, kinds.len()));
     if let (Some(_), Some(target)) = (state.dragging, target) {
         let y = top + target as f32 * (ROW + BETWEEN);
         ui.painter()

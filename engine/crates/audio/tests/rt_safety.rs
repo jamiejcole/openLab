@@ -6,12 +6,12 @@
 mod common;
 
 use common::*;
-use openlab_audio::effects::{EffectKind, EffectSpec};
+use openlab_audio::effects::{EffectKind, EffectSpec, MAX_EFFECTS};
 use openlab_audio::{
     CommandKind, Curve, EVENT_CAPACITY, EffectCommand, EffectParam, Event, Fade, FadeEnvelope,
     FadeShape, FinishReason, GainTarget, MAX_RAMP_SET, MixerConfig, MixerController,
     OfflineRenderer, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind, ShapeSide,
-    ShapedRamp, Slice, VoiceId, VoiceStart,
+    ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -1096,7 +1096,8 @@ fn no_allocation_on_the_live_input_path() {
 }
 
 /// Every way effects come, change, ring, are paused, moved, pushed out and go, on many voices at
-/// once: nothing is allocated or freed in the callback, and every box goes back.
+/// once, each chain going on from the one before: nothing is allocated or freed in the callback, and
+/// every box goes back.
 #[test]
 fn no_allocation_on_any_path_of_the_effects() {
     let (mut ctl, mut r) = setup(MixerConfig {
@@ -1106,6 +1107,7 @@ fn no_allocation_on_any_path_of_the_effects() {
     let all = EffectKind::ALL.map(EffectSpec::new);
     let sound = vec![0.2; 2 * 4000];
     let mut sent = 0;
+    let mut follows = None;
     let mut out = vec![0.0; 2 * 500];
     let (mut back, mut most) = (0, 0);
     let mut render = |ctl: &mut MixerController, r: &mut OfflineRenderer| {
@@ -1125,6 +1127,9 @@ fn no_allocation_on_any_path_of_the_effects() {
         if id % 4 != 0 {
             v.effects = Some(admit(&mut ctl, 2, &all[..id as usize % 4]).unwrap());
             sent += 1;
+        } else if id % 8 == 0 {
+            // Waited for: they come in time, below.
+            v.effects_within = 1000;
         }
         send_start(&mut ctl, at, v);
         let values = vec![
@@ -1138,7 +1143,15 @@ fn no_allocation_on_any_path_of_the_effects() {
         .into();
         ctl.send_effects(at + 200, EffectCommand::Set { voice, values });
         for k in 0..3 {
-            let effects = (k != 1).then(|| admit(&mut ctl, 2, &all[1..3]).unwrap());
+            let effects = (k != 1).then(|| {
+                let mut fx = VoiceEffects::new(ctl.sample_rate(), 2, &all[1..3]).unwrap();
+                if let Some(before) = follows.take() {
+                    fx.follow(before, [Some(0); MAX_EFFECTS]);
+                }
+                let fx = ctl.admit_effects(fx, 0).unwrap();
+                follows = Some(fx.state());
+                fx
+            });
             sent += usize::from(effects.is_some());
             ctl.send_effects(at + 300 + 50 * k, EffectCommand::Replace { voice, effects });
         }

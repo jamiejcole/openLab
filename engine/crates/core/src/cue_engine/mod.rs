@@ -12,11 +12,13 @@ mod control;
 mod cross_check;
 mod edits;
 mod effects;
+mod event;
 mod fade;
 mod feedback;
 mod go;
 mod group;
 mod level;
+mod list_start;
 mod live_levels;
 mod operations;
 mod others;
@@ -44,9 +46,11 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub use audition::is_audition_run;
+pub use event::PlayheadMove;
 pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
+pub use list_start::MAX_CART_LOADS;
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use tails::TAIL_LIMIT_SECONDS;
@@ -104,6 +108,15 @@ pub struct CueEngine {
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
+    /// The playheads somebody moved in the last call, and who (`event.rs`).
+    moved_by: BTreeMap<CueListId, PlayheadMove>,
+    /// The cues the incoming event under way has started, or stopped by a list's second trigger
+    /// (`event.rs`).
+    event: Option<BTreeSet<CueId>>,
+    /// Cues the last start of a cart left unloaded for want of room.
+    cart_left: usize,
+    /// Those of cue lists started by a trigger, over the other lists (`list_start.rs`).
+    list_ducks: BTreeMap<CueListId, others::Duck>,
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
     /// set or a duck is in force, and costs nothing otherwise.
     duck_live: bool,
@@ -111,6 +124,11 @@ pub struct CueEngine {
     /// undone at their end: `(sample, ramp frames)`.
     duck_held: u32,
     duck_owed: Vec<(SampleTime, SampleTime)>,
+    /// Cues whose playing action's end was carried out ahead of its sample (the lookahead), with
+    /// that sample, while it is still ahead, and the rate they play at: they are heard to there,
+    /// so a Devamp fired meanwhile still finds its loop (`loop_left`). Not one that was being
+    /// devamped.
+    ended_ahead: BTreeMap<CueId, (SampleTime, Option<f64>)>,
     /// Groups whose run has fired its continue during the playhead's current visit (forgotten
     /// when they start again, are reset, or the playhead enters them any way but the GO on the
     /// group: `forget_continues`): the playhead leaving such a group from a child skips its
@@ -139,6 +157,8 @@ pub struct CueEngine {
     preview_seen: Option<BTreeMap<CueId, preview_fade::Seen>>,
     /// The workspace limits as the preview last saw them.
     preview_limits: Option<LevelLimits>,
+    /// Points of 2D fades previewed lately, by their Network cue: they are sent at its rate.
+    preview_points: BTreeMap<CueId, preview_fade::PointPreview>,
     /// Cues being previewed (see `preview.rs`); apart from the show's runs.
     previews: BTreeMap<CueId, Preview>,
     /// Groups being previewed and the audio cues inside them that their preview plays still.
@@ -248,9 +268,14 @@ impl CueEngine {
             playlist_marks: BTreeMap::new(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
+            moved_by: BTreeMap::new(),
+            event: None,
+            cart_left: 0,
+            list_ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
             duck_owed: Vec::new(),
+            ended_ahead: BTreeMap::new(),
             continued: BTreeSet::new(),
             armed: BTreeMap::new(),
             temp_targets: BTreeMap::new(),
@@ -261,6 +286,7 @@ impl CueEngine {
             reverts: BTreeMap::new(),
             preview_seen: None,
             preview_limits: None,
+            preview_points: BTreeMap::new(),
             previews: BTreeMap::new(),
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),
@@ -386,6 +412,8 @@ impl CueEngine {
             self.clock_went_back(now);
         }
         self.last_now = now;
+        self.moved_by.clear();
+        self.ended_ahead.retain(|_, (end, _)| *end > now);
         // Whole-tree passes (the chain limit, following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
         // compared and, if it changed, the change is counted and followed as if signalled. The
@@ -464,6 +492,7 @@ impl CueEngine {
             self.follow_patch_edits(&mut cx);
             self.follow_fade_preview(&mut cx);
         }
+        self.send_preview_points(&mut cx);
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);
@@ -491,6 +520,7 @@ impl CueEngine {
     /// device reopen), so this guards the API: samples dated on the old clock mean nothing on the
     /// new one, and must not hold back what is dated from now on.
     fn clock_went_back(&mut self, now: SampleTime) {
+        self.ended_ahead.clear();
         // Protection dated on the old clock ends at the next call.
         if self.go_protect_until.is_some() {
             self.go_protect_until = Some(now);
@@ -502,6 +532,9 @@ impl CueEngine {
             for level in run.levels.values_mut() {
                 level.start = level.start.min(now);
             }
+        }
+        for point in self.preview_points.values_mut() {
+            point.next = point.next.min(now);
         }
         let limit = self.tail_limit(now);
         for tail in self.tails.values_mut() {
@@ -546,6 +579,7 @@ impl CueEngine {
                 Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
             })
             .chain(self.next_preview_end())
+            .chain(self.next_preview_point())
             .chain(self.next_tail_end())
             .chain(self.awake().and_then(Self::next_deadline))
             .min()
@@ -576,6 +610,12 @@ impl CueEngine {
     pub fn has_active_cues(&self) -> bool {
         self.slots.values().any(|slot| slot.state().is_active())
             || self.awake().is_some_and(Self::has_active_cues)
+    }
+
+    /// How many cues have a runtime, in the show or as an audition: what a trigger costs grows
+    /// with it.
+    pub fn runs(&self) -> usize {
+        (self.slots.len()).saturating_add(self.awake().map_or(0, Self::runs))
     }
 
     /// Every cue that is not idle in the show, in id order.
@@ -751,9 +791,13 @@ impl CueEngine {
     fn apply(&mut self, input: Input, cx: &mut Ctx) {
         match input {
             Input::Tick => {}
-            Input::Go { list } => self.go(list, Route::Show, cx),
+            Input::Go { list } => {
+                self.moved_by.insert(list, PlayheadMove::Operator);
+                self.go(list, Route::Show, cx);
+            }
             Input::GoFrom { list, cue } => self.go_from(list, cue, Route::Show, cx),
             Input::AuditionGo { list } => {
+                self.moved_by.insert(list, PlayheadMove::Operator);
                 self.go(list, Route::Audition(cx.ws.settings.audition), cx);
             }
             Input::AuditionGoFrom { list, cue } => {
@@ -772,10 +816,22 @@ impl CueEngine {
                     self.trigger_released(cue, cx);
                 }
             }
+            Input::EventBegins => self.event = Some(BTreeSet::new()),
+            Input::EventEnds => self.event = None,
+            Input::StartList { list, room } => self.start_list(list, room, cx),
+            Input::ListTriggerReleased { list } => self.list_trigger_released(list, cx),
             Input::Stop { cue, fade_out } => {
                 if self.known(cue, cx) {
                     let how = fade_out.map_or(StopHow::Ring, StopHow::Fade);
                     self.stop_tree(cue, how, cx);
+                }
+            }
+            // As one after another, in one call: what every call looks at once (each running
+            // cue's timers) is looked at once for all of them.
+            Input::Each { inputs } => {
+                for input in inputs {
+                    self.apply(input, cx);
+                    self.drain(cx);
                 }
             }
             Input::HardStop { cue } => {
@@ -893,8 +949,14 @@ impl CueEngine {
         }
     }
 
+    /// The cue `id` in the workspace, by the index that follows its edits: a stop or start of very
+    /// many cues must not walk the whole show for each.
+    pub(super) fn cue_in<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<&'w Cue> {
+        (self.problems.tree().locate(ws, id)).or_else(|| ws.find_cue(id))
+    }
+
     fn known(&self, cue: CueId, cx: &mut Ctx) -> bool {
-        let known = cx.ws.find_cue(cue).is_some();
+        let known = self.cue_in(cx.ws, cue).is_some();
         if !known {
             cx.warn(EngineWarning::UnknownCue { cue });
         }

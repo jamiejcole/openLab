@@ -142,7 +142,18 @@ impl MixerController {
         replaces: u64,
     ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
         self.collect_returns();
-        AdmittedEffects::admit(effects, replaces, self.sample_rate, &self.shared)
+        AdmittedEffects::admit(effects, false, replaces, self.sample_rate, &self.shared)
+    }
+
+    /// [`Self::admit_effects`] for a guest's voice ([`crate::VoiceStart::guest`]): against
+    /// [`Self::guest_effects_budget`]. The others are admitted as if there were none.
+    pub fn admit_guest_effects(
+        &mut self,
+        effects: VoiceEffects,
+        replaces: u64,
+    ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
+        self.collect_returns();
+        AdmittedEffects::admit(effects, true, replaces, self.sample_rate, &self.shared)
     }
 
     /// What the effects of this mixer may cost together at its device's present block size:
@@ -150,12 +161,29 @@ impl MixerController {
     ///
     /// [`EFFECTS_BUDGET`]: crate::EFFECTS_BUDGET
     pub fn effects_budget(&self) -> u64 {
-        self.shared.effects.budget()
+        self.shared.effects.budget(false)
     }
 
-    /// What every chain admitted and not yet freed takes of the budget together, tails included.
+    /// [`Self::effects_budget`] of the guests' voices: at most [`crate::GUEST_EFFECTS_BUDGET`], and no
+    /// more than the others leave free, so it shrinks as those start.
+    pub fn guest_effects_budget(&self) -> u64 {
+        self.shared.effects.budget(true)
+    }
+
+    /// What every chain admitted and not yet freed takes of the budget together, tails included; the
+    /// guests' not counted.
     pub fn effects_cost(&self) -> u64 {
-        self.shared.effects.held()
+        self.shared.effects.held(false)
+    }
+
+    /// [`Self::effects_cost`] without the tails.
+    pub fn effects_playing(&self) -> u64 {
+        self.shared.effects.playing(false)
+    }
+
+    /// [`Self::effects_cost`] of the guests' voices.
+    pub fn guest_effects_cost(&self) -> u64 {
+        self.shared.effects.held(true)
     }
 
     /// Schedules a command to a voice's effects for sample `at`, as [`Self::send`] does: among equal
@@ -273,12 +301,21 @@ impl MixerController {
     /// hold up a command sent another way; the rest wait here, in order. A batch longer than that
     /// is sent in parts.
     pub fn send_guest_batch(&mut self, cmds: Vec<(SampleTime, CommandKind)>) {
+        let kind = |(at, kind)| (at, AnyCommand::Mixer(kind));
+        self.hold_guests(cmds.into_iter().map(kind).collect());
+    }
+
+    /// [`Self::send_effects`] for guests' voices, in the guests' room ([`Self::send_guest_batch`]).
+    pub fn send_guest_effects(&mut self, cmds: Vec<(SampleTime, EffectCommand)>) {
+        let kind = |(at, cmd)| (at, AnyCommand::Effects(cmd));
+        self.hold_guests(cmds.into_iter().map(kind).collect());
+    }
+
+    fn hold_guests(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) {
         let mut rest = cmds;
         while !rest.is_empty() {
             let later = rest.split_off(rest.len().min(GUEST_COMMANDS));
-            let part = rest.into_iter();
-            let part = part.map(|(at, kind)| (at, AnyCommand::Mixer(kind)));
-            let (key, part) = self.stamp(part.collect());
+            let (key, part) = self.stamp(rest);
             self.guests.insert(key, part);
             rest = later;
         }

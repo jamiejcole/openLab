@@ -43,6 +43,12 @@ impl<T: Ord> Touched<T> {
     pub fn is_empty(&self) -> bool {
         self.changed.is_empty() && self.removed.is_empty() && !self.reordered
     }
+
+    fn extend(&mut self, mut later: Self) {
+        self.changed.append(&mut later.changed);
+        self.removed.append(&mut later.removed);
+        self.reordered |= later.reordered;
+    }
 }
 
 /// The parts of the model a command may have changed, by how.
@@ -79,6 +85,37 @@ impl Footprint {
             edited: ids.into_iter().collect(),
             ..Self::default()
         }
+    }
+
+    /// Takes in what another edit, made after this one, changed.
+    pub(crate) fn extend(&mut self, later: Self) {
+        // Every field is named, so one added is taken in.
+        let Self {
+            lists,
+            patches,
+            network_patches,
+            midi_patches,
+            input_patches,
+            stages,
+            routes,
+            settings,
+            added,
+            removed,
+            moved,
+            edited,
+        } = later;
+        self.lists.extend(lists);
+        self.patches.extend(patches);
+        self.network_patches.extend(network_patches);
+        self.midi_patches.extend(midi_patches);
+        self.input_patches.extend(input_patches);
+        self.stages.extend(stages);
+        self.routes.extend(routes);
+        self.settings |= settings;
+        self.added.extend(added);
+        self.removed.extend(removed);
+        self.moved.extend(moved);
+        self.edited.extend(edited);
     }
 
     /// Whether the edit touched more than cues: lists, patches or settings. The cue engine then
@@ -246,7 +283,8 @@ impl Command {
             | Self::SetCartGrid { id, .. }
             | Self::RenameCueList { id, .. }
             | Self::SetCueListNumber { id, .. }
-            | Self::SetCueListTimecode { id, .. } => {
+            | Self::SetCueListTimecode { id, .. }
+            | Self::SetCueListProperty { id, .. } => {
                 fp.lists.changed.insert(*id);
             }
             Self::RemoveCueList { id } => {
@@ -342,6 +380,7 @@ fn model_parts(
             index,
             timecode: l.timecode.clone(),
             cart: l.cart,
+            settings: l.settings.clone(),
         },
         upserts,
         deletes,
@@ -527,6 +566,9 @@ pub enum ApplyChangesError {
     NoParent,
     #[error("index past the end")]
     BadIndex,
+    /// No engine sends one: groups never nest deeper than [`crate::MAX_GROUP_DEPTH`].
+    #[error("nested too deep")]
+    TooDeep,
 }
 
 impl Workspace {
@@ -576,6 +618,10 @@ impl Workspace {
                                 .indices
                         }
                     };
+                    let limit = crate::MAX_GROUP_DEPTH.saturating_sub(parents.len());
+                    if crate::tree::height(std::slice::from_ref(&**cue), limit) > limit {
+                        return Err(ApplyChangesError::TooDeep);
+                    }
                     let cues = crate::tree::container_mut(self, list_index, &parents)
                         .ok_or(ApplyChangesError::NoParent)?;
                     let index = usize::try_from(*index).map_err(|_| ApplyChangesError::BadIndex)?;
@@ -589,6 +635,7 @@ impl Workspace {
                     index,
                     timecode,
                     cart,
+                    settings,
                 } => {
                     let cues = match self.cue_lists.iter().position(|l| l.id == *id) {
                         Some(at) => self.cue_lists.remove(at).cues,
@@ -601,6 +648,7 @@ impl Workspace {
                         cues,
                         timecode: timecode.clone(),
                         cart: *cart,
+                        settings: settings.clone(),
                     };
                     insert_at(&mut self.cue_lists, *index, list)?;
                 }

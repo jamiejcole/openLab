@@ -784,6 +784,20 @@ fn the_network_output_override_applies_to_every_doc() {
     assert!(!s.control().network_output_disabled());
 }
 
+/// The timecode input override is the engine's: set with no workspace open.
+#[test]
+fn the_timecode_input_override_needs_no_open_doc() {
+    let (mut s, ids) = docs_show(workspace(vec![]), vec![]);
+    s.close_doc(ids[0], false).unwrap();
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::SetTimecodeInputOverride { disabled: true },
+    });
+    assert_eq!(result_error(&replies), None, "{replies:?}");
+    assert!(s.control().timecode_input_disabled());
+}
+
 /// Device loss stops every doc (one device for the engine; the policy is in
 /// `control_devices.rs`), and the device's return makes every doc playable again.
 #[test]
@@ -1494,4 +1508,45 @@ fn a_copy_of_an_open_show_gets_a_fresh_id_signalled_to_its_engine() {
     assert_eq!(doc.engine().model_syncs(), 2);
     let first = s.control().doc(ids[0]).unwrap();
     assert_eq!(first.engine().unsignalled_model_changes(), 0);
+}
+
+/// Carts of all open shows share one limit of loaded cues, so starts keep their streams.
+#[test]
+fn carts_in_three_open_shows_share_one_limit_of_loaded_cues() {
+    let key = Hotkey {
+        key: "f5".into(),
+        modifiers: Modifiers::default(),
+    };
+    let full = |n| {
+        let tiles = (0..60u16).map(|t| {
+            let mut c = cue(
+                1000 + u128::from(t),
+                openlab_core::CueKind::Wait { duration: 60.0 },
+            );
+            c.cart_position = Some(openlab_core::CartPosition {
+                row: 1 + t / 15,
+                column: 1 + t % 15,
+            });
+            c
+        });
+        let mut ws = ws_n(n, vec![cue(1, openlab_core::CueKind::Memo)]);
+        let mut cart = ws.cue_lists[0].clone();
+        cart.id = openlab_core::CueListId(uuid::Uuid::from_u128(950));
+        cart.cues = tiles.collect();
+        cart.cart = Some(openlab_core::CartGrid {
+            rows: 15,
+            columns: 15,
+        });
+        cart.settings.triggers.hotkey = Some(key.clone());
+        cart.settings.triggers.hotkey_enabled = true;
+        ws.cue_lists.push(cart);
+        ws
+    };
+    let (mut s, ids) = docs_show(full(1), vec![full(2), full(3)]);
+    s.hotkey(&key);
+    let loaded = |s: &OfflineShow| -> usize {
+        let engines = ids.iter().map(|d| s.control().doc(*d).unwrap().engine());
+        engines.map(|e| e.loaded_count()).sum()
+    };
+    assert_eq!(loaded(&s), openlab_core::MAX_CART_LOADS);
 }

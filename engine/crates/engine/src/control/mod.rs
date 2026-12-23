@@ -21,6 +21,8 @@
 
 mod audition_pictures;
 mod auditions;
+mod chain_builder;
+mod chains;
 mod checks;
 mod client;
 mod copy_media;
@@ -30,7 +32,10 @@ mod docs;
 mod edits;
 mod execute;
 mod faults;
+mod fire;
 mod fonts;
+pub mod guests;
+pub mod hosts;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -53,6 +58,7 @@ mod qlab;
 mod reports;
 pub mod runner;
 mod stages;
+mod templates;
 mod tick;
 mod timecode_in;
 mod transport;
@@ -85,8 +91,8 @@ use openlab_core::protocol::{
     WireProblem, WireWarning,
 };
 use openlab_core::{
-    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError, History,
-    Input, MachineSettings, MediaStatus, SampleTime, Workspace,
+    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError,
+    Histories, Input, MachineSettings, MediaStatus, SampleTime, Workspace,
 };
 
 pub use copy_media::{COPY_PROGRESS_EVERY, CopyConfig};
@@ -112,7 +118,8 @@ use checks::PlanChecks;
 use device_events::playable_device;
 use devices::{Device, OutputKey};
 use docs::{DocFile, Docs};
-use inbox::{Outbound, reply};
+use inbox::Outbound;
+pub(crate) use inbox::reply;
 use media::{MediaCatalog, ProbePool};
 use model::DocModel;
 use netout::NetOut;
@@ -162,9 +169,13 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// keeps a picture from showing. An output slower still (a network speaker) has its picture
 /// ahead of its sound by the rest.
 pub const MAX_HEARD_LAG_S: f64 = 1.0;
-/// Feedback rounds one input may cause before the loop stops following them (a safety net; the
-/// cue engine bounds its own chains).
+/// Feedback rounds one input may cause in a wake; the rest is carried to the next, so that a GO
+/// of thousands of cues whose starts all fail is told of every one.
 const FEEDBACK_LIMIT: usize = 4096;
+/// Wakes in a row that may carry feedback on before it is taken for a loop and dropped (a
+/// safety net; the cue engine bounds its own chains): with [`FEEDBACK_LIMIT`], some 260,000
+/// rounds.
+const MAX_CARRIES: u32 = 64;
 /// Workspaces open at once (REQUIREMENTS §21); one more is `command_refused`.
 pub const MAX_DOCS: usize = 8;
 // Every open show's show file and recovery file may be stuck on a hung volume with a writer
@@ -231,6 +242,8 @@ pub struct ControlConfig {
     pub preload_budget: u64,
     pub prime_cues: usize,
     pub max_primes: usize,
+    /// Feedback rounds of a wake ([`FEEDBACK_LIMIT`]).
+    pub feedback_limit: usize,
     /// Where backups, autosaves and the settings file live. `None`: nothing can be saved
     /// (saves answer `io`), autosave and recovery are off.
     pub app_dirs: Option<AppDirs>,
@@ -244,6 +257,14 @@ pub struct ControlConfig {
     pub save_hook: Option<SaveHook>,
     /// Called on the document worker before each read (tests only).
     pub doc_hook: Option<DocHook>,
+    /// Called on the templates thread before each request (tests only).
+    pub template_hook: Option<DocHook>,
+    /// Called on the templates thread once a request is committed to changing a file, before
+    /// the change (tests only).
+    pub template_change_hook: Option<DocHook>,
+    /// Test support: while true, writing a template fails part way, as on a full disk.
+    #[cfg(any(test, feature = "test-support"))]
+    pub template_write_fault: Option<Arc<AtomicBool>>,
     /// A document read that has not answered after this long fails with `io` and its worker is
     /// replaced (a stalled network volume), like [`Self::probe_timeout`].
     pub doc_timeout: Duration,
@@ -326,6 +347,12 @@ pub struct ControlConfig {
     pub midi: midi::MidiConfig,
     /// Which audio inputs Mic cues read: none unless set.
     pub inputs: inputs::InputConfig,
+    /// Other computers may join shows open here (NET-06). `None`: no show can be shared, and the
+    /// collaboration requests answer `unsupported`.
+    pub guests: Option<guests::GuestConfig>,
+    /// The network layer joins shows on other computers (its relay). `false`: the requests about
+    /// them answer `unsupported`.
+    pub joins_shows: bool,
 }
 
 impl ControlConfig {
@@ -347,6 +374,10 @@ impl ControlConfig {
             local_zone: wall_clock::LocalZone::fixed(0),
             save_hook: None,
             doc_hook: None,
+            template_hook: None,
+            template_change_hook: None,
+            #[cfg(any(test, feature = "test-support"))]
+            template_write_fault: None,
             doc_timeout: DOC_TIMEOUT,
             relink_limits: crate::persist::ScanLimits::default(),
             copy: copy_media::CopyConfig::default(),
@@ -354,6 +385,7 @@ impl ControlConfig {
             fail_relink_spawn: false,
             shutdown_wait: SHUTDOWN_WAIT,
             prime_cues: PRIME_CUES,
+            feedback_limit: FEEDBACK_LIMIT,
             max_primes: MAX_PRIMES,
             probe: openlab_audio::probe,
             probe_timeout: PROBE_TIMEOUT,
@@ -385,6 +417,8 @@ impl ControlConfig {
             virtual_device: None,
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
+            guests: None,
+            joins_shows: false,
         }
     }
 }
@@ -492,6 +526,8 @@ struct Engine {
     out: Outbound,
     /// The document worker (one read at a time, engine-wide) and the save writer.
     docs: Docs,
+    /// Workspace template requests, on a thread of their own.
+    templates: templates::Templates,
     /// Copies of media into show folders (one at a time, engine-wide).
     copies: copy_media::Copies,
     config: ControlConfig,
@@ -543,6 +579,8 @@ struct Engine {
     /// The Timecode output override: Timecode cues keep running but their LTC is silent
     /// (runtime state, never saved).
     timecode_disabled: AtomicBool,
+    /// The timecode input override: incoming timecode acts on nothing while set.
+    timecode_input_disabled: bool,
     /// MIDI devices, input and output, and the MIDI overrides.
     midi: midi::Midi,
     /// Audio input devices (Mic cues).
@@ -551,6 +589,15 @@ struct Engine {
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
     inbox: Sender<Inbox>,
+    /// Builds the effect chains of voices, on a thread of its own.
+    chains: chain_builder::ChainBuilder,
+    /// The last chain asked for (each has its own number, whichever doc's).
+    chain_ticket: u64,
+    /// The voices the mixers list as only ringing, as of this wake.
+    ringing: std::collections::HashSet<VoiceId>,
+    /// Looks in a row, while it played on, that found an output's effects over what its blocks
+    /// leave room for, and where its clock was.
+    over_budget: std::collections::BTreeMap<(OutputKey, bool), (u32, SampleTime)>,
     /// The stage host and what it last said (video output).
     stages: stages::Stages,
     /// The fonts Text cues name, and which this machine lacks (the stage host's word).
@@ -565,6 +612,8 @@ struct Engine {
     open_docs: usize,
     /// Each doc's use of the prime pool as of its last priming pass.
     primes: std::collections::BTreeMap<DocId, PrimeUse>,
+    /// Cues standing loaded in each doc: carts share one limit (`cart_room`).
+    loaded: std::collections::BTreeMap<DocId, usize>,
     /// `primes` changed since the docs' allowances were last looked at.
     primes_changed: bool,
     /// Docs installed by [`Control::open_doc`] and the request each answered (until taken).
@@ -577,6 +626,8 @@ struct Engine {
     closed_unsent: Vec<DocId>,
     /// What was last said on `config.awake` (SM-07).
     awake: bool,
+    /// The people at other computers, joined to the shows shared here.
+    guests: guests::Guests,
 }
 
 /// One doc as the `workspaces` list showed it, to tell when the list changes without
@@ -613,11 +664,30 @@ impl Listed {
 /// One open workspace: its model, undo history, cue engine, voices, media
 /// catalog, plan checks, network output, file state (path, saves, autosave) and what its
 /// clients have been told (revision, runtime sequence, warnings).
+/// Feedback carried on to the next wake (`DocCx::carry`), of the show and of its auditions:
+/// whether some was since the last, and how many wakes in a row did so.
+#[derive(Default)]
+struct Carries {
+    show: (bool, u32),
+    auditions: (bool, u32),
+}
+
+impl Carries {
+    fn of(&mut self, audition: bool) -> &mut (bool, u32) {
+        if audition {
+            &mut self.auditions
+        } else {
+            &mut self.show
+        }
+    }
+}
+
 struct Doc {
     id: DocId,
     /// The workspace and its cue engine: an edit of the workspace always reaches the engine.
     model: DocModel,
-    history: History,
+    /// Each person's undo steps: the show computer's, and every guest's.
+    history: Histories,
     /// An upper bound on how much of a snapshot frame the workspace takes: an edit that would
     /// take it past what one frame carries is refused (`History::execute_within`).
     weight: openlab_core::Weight,
@@ -645,6 +715,11 @@ struct Doc {
     runtime_seq: u64,
     /// Feedback dated on a sample the loop has not passed yet.
     deferred: Vec<(SampleTime, Input)>,
+    carries: Carries,
+    /// Received MIDI packets before this one were waiting as everything here was stopped, and
+    /// whether the one being handled is of those.
+    midi_void_before: u64,
+    midi_void: bool,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -678,6 +753,9 @@ struct Doc {
     /// saved or autosaved copy (`saved_workspace`); changing it does not mark the doc unsaved.
     /// Holds off sleep (SM-07).
     show_mode: bool,
+    /// Other computers may join it (NET-06): kept in this machine's settings for its file, and
+    /// moved with it by a save elsewhere.
+    sharing: bool,
     /// The app's GO and Preview audition (`set_always_audition`): it sends them so, and the
     /// engine only keeps the switch, for every client to show. Off at open, never saved.
     always_audition: bool,
@@ -706,8 +784,14 @@ struct Doc {
     /// The MIDI capture wait under way (`set_midi_capture`), by its number; never saved.
     midi_capture: Option<u64>,
     midi_capture_serial: u64,
-    /// The list whose playhead moved last: what a MIDI GO or playhead control acts on.
+    /// The list the operator is on: what a MIDI GO or playhead control acts on, and OSC's by the
+    /// same word (`follow_active`). The main list as the show was opened, until the operator goes
+    /// to another.
     active_list: Option<openlab_core::CueListId>,
+    /// What is being carried out was sent by a guest.
+    guest_acts: bool,
+    /// Lists whose trigger was told to clash with a workspace control, once each.
+    clashes_told: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
     /// The cue lists following incoming timecode (TRG-04): runtime only.
@@ -721,11 +805,11 @@ struct Seen {
     faults: u64,
     faulted_voices: u64,
     faulted_stages: u64,
+    faulted_effects: u64,
     /// Each output's mixer's disabled units at the last health check.
     disabled_units: std::collections::BTreeMap<OutputKey, openlab_audio::DisabledUnits>,
     alloc_violations: u64,
     outbound_dropped: u64,
-    feedback_overflow: u64,
 }
 
 impl Control {
@@ -847,6 +931,7 @@ impl Control {
             inbox.clone(),
             config.probe,
             picture,
+            Arc::clone(&config.watch.fs),
             config.probe_timeout,
             config.probe_clock.clone(),
         )?;
@@ -882,6 +967,7 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
+        let guests = guests::Guests::new(config.guests.clone(), &config.machine);
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -906,6 +992,7 @@ impl Control {
             unwritable_warned: false,
             out: Outbound::new(outbound),
             docs,
+            templates: templates::Templates::default(),
             copies,
             config,
             rate,
@@ -933,9 +1020,14 @@ impl Control {
             watch_batches: Vec::new(),
             net_disabled: Arc::new(AtomicBool::new(false)),
             timecode_disabled: AtomicBool::new(false),
+            timecode_input_disabled: false,
             midi: midi::Midi::start(&midi_config, inbox.clone()),
             inputs: inputs::Inputs::start(&input_config, inbox.clone(), block),
             lookups: LookupThreads::default(),
+            chains: chain_builder::ChainBuilder::start(inbox.clone())?,
+            chain_ticket: 0,
+            ringing: std::collections::HashSet::new(),
+            over_budget: std::collections::BTreeMap::new(),
             inbox,
             stages: stages::Stages::default(),
             fonts: fonts::FontChecks::default(),
@@ -944,12 +1036,14 @@ impl Control {
             next_doc: 0,
             open_docs: 0,
             primes: std::collections::BTreeMap::new(),
+            loaded: std::collections::BTreeMap::new(),
             primes_changed: false,
             opened: Vec::new(),
             listed: Vec::new(),
             list_unsent: false,
             closed_unsent: Vec::new(),
             awake: false,
+            guests,
         };
         if let Some(e) = writer_error {
             eng.record(
@@ -1420,10 +1514,13 @@ impl Doc {
             Arc::clone(&eng.net_disabled),
             eng.lookups.clone(),
         );
+        let main_list = model.ws().main_list();
+        let sharing = eng.is_shared(model.ws().id, show_path.as_deref());
         Self {
             id,
             model,
-            history: History::new(),
+            history: Histories::default(),
+            sharing,
             weight,
             media,
             net,
@@ -1441,6 +1538,9 @@ impl Doc {
             saved_revision: 0,
             runtime_seq: 0,
             deferred: Vec::new(),
+            carries: Carries::default(),
+            midi_void_before: 0,
+            midi_void: false,
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,
@@ -1467,7 +1567,9 @@ impl Doc {
             osc_capture_serial: 0,
             midi_capture: None,
             midi_capture_serial: 0,
-            active_list: None,
+            active_list: main_list,
+            guest_acts: false,
+            clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
         }
@@ -1481,16 +1583,18 @@ impl Doc {
     }
 
     fn document_state(&self) -> DocumentState {
+        // The show computer's own; a guest is sent its own (`guests`).
+        let history = self.history.of(None);
         DocumentState {
             path: self
                 .show_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             dirty: self.revision != self.saved_revision,
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
-            undo_name: self.history.undo_name(),
-            redo_name: self.history.redo_name(),
+            can_undo: history.can_undo(),
+            can_redo: history.can_redo(),
+            undo_name: history.undo_name(),
+            redo_name: history.redo_name(),
             show_mode: self.show_mode,
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
@@ -1507,15 +1611,20 @@ impl Doc {
     /// [`Self::snapshot`] with `workspace` as the snapshot's copy of the workspace when given
     /// (the caller made it from the model as it is now, off this thread).
     fn snapshot_with(&self, workspace: Option<Workspace>) -> Snapshot {
-        let cue_states = self
-            .model
-            .engine()
-            .shown_states()
+        let engine = self.model.engine();
+        // A cue whose effects ring on may have no state of its own any more.
+        let mut states: std::collections::BTreeMap<CueId, openlab_core::CueState> =
+            engine.shown_states().collect();
+        for cue in engine.tailing() {
+            states.entry(cue).or_insert_with(|| engine.shown_state(cue));
+        }
+        let cue_states = states
+            .into_iter()
             .map(|(cue, state)| CueStateEntry {
                 cue,
                 state: state.into(),
-                reason: self.model.engine().state_reason(cue, state).map(Into::into),
-                tailing: false,
+                reason: engine.state_reason(cue, state).map(Into::into),
+                tailing: engine.is_tailing(cue),
             })
             .collect();
         let problems = self
@@ -1554,6 +1663,7 @@ impl Doc {
                     cue: self.model.engine().playhead(l.id),
                 })
                 .collect(),
+            active_list: self.active_list,
             previewing: self.model.engine().previewing().collect(),
             played: self.model.engine().played().collect(),
             playlist_next: self
@@ -1605,6 +1715,7 @@ impl DocCx<'_> {
     }
 
     fn document(&mut self) {
+        self.tell_undo_states();
         let document = self.doc.document_state();
         self.doc.resend_document = !self
             .eng
@@ -1635,8 +1746,12 @@ impl Control {
         });
         self.eng.outputs.pump();
         self.eng.keep_awake(false);
+        // Side by side, so the link's end adds nothing to the longest a quit can take.
+        let mut link = self.eng.stop_link();
         let wait = self.eng.config.shutdown_wait;
-        self.final_recovery_writes(wait)
+        let written = self.final_recovery_writes(wait);
+        link.finish(crate::net::collab::STOP_WAIT);
+        written
     }
 
     /// Whether the loop last asked to keep the computer awake (SM-07; tests).
@@ -1688,6 +1803,12 @@ fn device_notice(code: &str, message: String, device: &str) -> WireWarning {
 fn request_name(r: &Request) -> &'static str {
     match r {
         Request::New { .. } => "new",
+        Request::ListTemplates => "list_templates",
+        Request::SaveTemplate { .. } => "save_template",
+        Request::NewFromTemplate { .. } => "new_from_template",
+        Request::RenameTemplate { .. } => "rename_template",
+        Request::DeleteTemplate { .. } => "delete_template",
+        Request::SetDefaultTemplate { .. } => "set_default_template",
         Request::Open { .. } => "open",
         Request::OpenRecovery { .. } => "open_recovery",
         Request::ScanRecovery => "scan_recovery",
@@ -1720,6 +1841,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
+        Request::SetTimecodeInputOverride { .. } => "set_timecode_input_override",
         Request::Snapshot => "snapshot",
         Request::Waveform { .. } => "waveform",
         Request::ListDisplays => "list_displays",
@@ -1731,6 +1853,13 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetRegionGrids { .. } => "set_region_grids",
         Request::SetGridShade { .. } => "set_grid_shade",
         Request::SetGridBlends { .. } => "set_grid_blends",
+        Request::Collaboration => "collaboration",
+        Request::SetSharing { .. } => "set_sharing",
+        Request::SetGuestRights { .. } => "set_guest_rights",
+        Request::ForgetGuest { .. } => "forget_guest",
+        Request::JoinShow { .. } => "join_show",
+        Request::ListHosts => "list_hosts",
+        Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]
         Request::StageTestCard { .. } => "stage_test_card",
         #[cfg(feature = "test-support")]
@@ -2020,6 +2149,7 @@ mod tests {
                 }],
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }

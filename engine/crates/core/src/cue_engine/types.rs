@@ -139,6 +139,21 @@ pub enum Input {
     TriggerReleased {
         cue: CueId,
     },
+    /// Start a cue list or cart itself, by its trigger or name (`list_start.rs`): a GO on a list,
+    /// a load of a cart's cues, with the options the list keeps beside its triggers.
+    /// `room`: the most cues a cart may load now (`MAX_CART_LOADS` for all open shows
+    /// together, which only the binary can count).
+    StartList {
+        list: CueListId,
+        room: usize,
+    },
+    /// The starts from here to `EventEnds` come of one incoming event (`event.rs`).
+    EventBegins,
+    EventEnds,
+    /// The hotkey or MIDI key that triggers the list was released.
+    ListTriggerReleased {
+        list: CueListId,
+    },
     /// Stop a cue. With a fade of non-zero length a playing audio cue fades out first; without,
     /// it stops at once and its effects ring until they have died away (a cue that is fading out
     /// already is cut).
@@ -150,6 +165,10 @@ pub enum Input {
     /// sound of runs that have ended.
     HardStop {
         cue: CueId,
+    },
+    /// Several stops, pauses or panics of a cue at one moment, in order (Stop Selected).
+    Each {
+        inputs: Vec<Input>,
     },
     Pause {
         cue: CueId,
@@ -377,8 +396,8 @@ pub enum Input {
     /// their cycles and each list's playhead goes back to its first cue: the workspace as it
     /// was just opened. Arm/Disarm changes and edits are kept (they are the model's).
     ResetAll,
-    /// Availability of a media file, from the binary's probe (M3). Every Audio cue whose `media`
-    /// is this reference uses it. Damaged-but-playable media is `Available` (its warnings are
+    /// Availability of a media file, from the binary's probe (M3). Every Audio and Video cue whose
+    /// `media` is this reference uses it. Damaged-but-playable media is `Available` (its warnings are
     /// the binary's to show).
     MediaStatus {
         media: MediaRef,
@@ -439,6 +458,30 @@ pub enum MediaStatus {
     Missing,
     /// Found but cannot be played; `reason` is the probe's message.
     Unsupported { reason: String },
+    /// A file Audio and Video cues both play, when the two differ: each kind is probed as such,
+    /// and what one can play the other may not. Never nested.
+    ByKind {
+        audio: Box<MediaStatus>,
+        video: Box<MediaStatus>,
+    },
+}
+
+impl MediaStatus {
+    /// What the file is to an Audio cue.
+    pub fn for_audio(&self) -> &Self {
+        match self {
+            Self::ByKind { audio, .. } => audio,
+            other => other,
+        }
+    }
+
+    /// What the file is to a Video cue.
+    pub fn for_video(&self) -> &Self {
+        match self {
+            Self::ByKind { video, .. } => video,
+            other => other,
+        }
+    }
 }
 
 /// Why a cue cannot run, found without running it (CUE-06, NFR-07). A cue may have several.
@@ -925,9 +968,9 @@ pub enum Action {
     /// Ramp one gain of the run's voice to `gain` (linear amplitude, as the mixer's `Ramp`) over
     /// `frames` samples from sample `at`, with `curve`. The mixer starts the ramp from the value
     /// the gain has on `at`, so an interrupted ramp continues smoothly. `frames` 0 sets the gain
-    /// (de-zippered, or at once on the voice's start sample). A value of an effect of the cue's
-    /// sound or of its picture (`LevelParam::Effect`, whose `kind` says which) goes the same way
-    /// in its own unit, always within its range; a switch changes at once.
+    /// (de-zippered, or at once on the voice's start sample or on a resume from silence). A value
+    /// of an effect of the cue's sound or of its picture (`LevelParam::Effect`, whose `kind` says
+    /// which) goes the same way in its own unit, always within its range; a switch changes at once.
     Ramp {
         cue: CueId,
         run: RunId,

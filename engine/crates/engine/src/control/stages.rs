@@ -1021,9 +1021,9 @@ impl Control {
                 missing,
             } => self.mask_status(stage, problem, missing),
             StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
-            StageEvent::PictureOpened { picture } => {
+            StageEvent::PictureOpened { picture, file } => {
                 let place = self.eng.place_on_show_host(picture);
-                if self.eng.turned(place).picture_opened(picture) {
+                if self.eng.turned(place).picture_opened(picture, file) {
                     self.reprime();
                 }
             }

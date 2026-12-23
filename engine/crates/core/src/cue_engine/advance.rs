@@ -114,6 +114,11 @@ impl CueEngine {
             let rings = run.may_ring().then_some((run.run, run.committed));
             run.phase = Phase::Done;
             run.net = None;
+            // The voice leaves its loop here at the latest, whether the devamp sent to it has
+            // been answered yet or not.
+            let devamp = run.devamp.take();
+            let rate = run.rate(at);
+            let played = run.voice != Voice::None;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
             run.voice = Voice::None;
@@ -138,8 +143,23 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
+            if played && devamp.is_none() && at > cx.now {
+                self.ended_ahead.insert(cue, (at, rate));
+            }
             if follow {
                 self.continue_after(cue, at, cx);
+            }
+            if let Some(d) = devamp {
+                // Not answered: by the slice under way when it was sent.
+                let left = match d.at {
+                    Some(left) => Some(left.min(at)),
+                    None => self.loop_left(cx.ws, cue, (d.sent, at), rate),
+                };
+                match left {
+                    Some(left) if d.start_next => self.continue_after(d.by, left, cx),
+                    Some(_) => {}
+                    None => cx.warn(EngineWarning::DevampIgnored { cue }),
+                }
             }
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);
@@ -323,11 +343,13 @@ impl CueEngine {
         }
         // A Fade following a looping path goes round until it is stopped: no end. Only a path it
         // can follow on a Video target loops; any other Fade ends after its duration.
-        let loops = super::fade::loops_forever(cx.ws, &model.kind);
+        // A Network cue's 2D fade round a looping path is endless too (QLab 5 manual p. 369).
+        let loops = super::fade::loops_forever(cx.ws, &model.kind)
+            || run.net.as_ref().is_some_and(|n| n.is_looped());
         run.phase = Phase::Action {
             start: at,
             end: match act {
-                Act::Fade(_) if loops => None,
+                Act::Fade(_) | Act::Resend(_) if loops => None,
                 Act::Silent(d) | Act::Fade(d) | Act::Resend(d) => {
                     Some(at.saturating_add(d.saturating_sub(offset)))
                 }

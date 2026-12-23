@@ -234,7 +234,7 @@ fn follow_list(
             list,
             effects: now.clone(),
         });
-        regive(id, run, at, |param| param.effect_of(list), cx);
+        regive(id, run, at, |param, _| param.effect_of(list), cx);
         return;
     }
     for (old, new) in now.iter().filter_map(|n| Some((was.get(n.id)?, n))) {

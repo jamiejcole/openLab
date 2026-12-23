@@ -125,6 +125,9 @@ fn bool_or_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 }
 
 impl Workspace {
+    /// The name of a new workspace.
+    pub const UNTITLED: &str = "Untitled";
+
     /// A new, empty workspace (WS-02): one empty cue list, one stereo patch and one network patch
     /// that sends OSC to this computer over UDP (QLab 5 manual p. 111: a new workspace starts with
     /// a network patch set up to send to itself), the defaults of docs/file-format.md section 4.
@@ -145,7 +148,7 @@ impl Workspace {
         };
         Self {
             id,
-            name: "Untitled".to_owned(),
+            name: Self::UNTITLED.to_owned(),
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
@@ -211,6 +214,7 @@ impl Workspace {
                 cues: Vec::new(),
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }
@@ -284,6 +288,10 @@ pub struct CueList {
     /// cue list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cart: Option<crate::cart::CartGrid>,
+    /// Its colour, flag, notes, armed state, auto-load and triggers. Left out when they are a new
+    /// list's; absent: those.
+    #[serde(default, skip_serializing_if = "crate::ListSettings::is_default")]
+    pub settings: Box<crate::ListSettings>,
 }
 
 impl CueList {

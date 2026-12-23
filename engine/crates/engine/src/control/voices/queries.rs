@@ -69,6 +69,7 @@ impl Voices {
             .values()
             .filter(|r| matches!(r.phase, Phase::Playing))
             .flat_map(|r| r.slot.iter().chain(&r.former).copied())
+            .chain(self.rings.values().flat_map(|r| r.slots.iter().copied()))
             .collect()
     }
 
@@ -183,7 +184,8 @@ impl Voices {
 
     /// Outputs the patch of voice `voice` has (its meter's width).
     pub fn width_of(&self, voice: VoiceId) -> usize {
-        self.recs.get(&voice).map_or(0, |r| r.levelled)
+        let ring = self.rings.get(&voice).map(|r| r.levelled);
+        (self.recs.get(&voice).map(|r| r.levelled).or(ring)).unwrap_or(0)
     }
 
     /// Whether mixer slot `slot` is where the sound of voice `voice` goes, asked of the slot's
@@ -221,8 +223,8 @@ impl Voices {
     }
 
     /// The auditions' records that can no longer go where they are bound: a voice in the mixer
-    /// on a slot `handed` to another patch since, or no patch's any more, and any whose patch has
-    /// no slot.
+    /// on a slot `handed` to another patch since, or no patch's any more, one that only rings
+    /// there too, and any whose patch has no slot.
     pub fn displaced(
         &self,
         handed: &[u16],
@@ -242,6 +244,8 @@ impl Voices {
             })
             .map(|(id, _)| *id)
             .collect();
+        let ringing = self.rings.iter().filter(|(_, r)| r.slots.iter().any(gone));
+        v.extend(ringing.map(|(id, _)| *id));
         v.sort_by_key(|id| id.0);
         v
     }
@@ -255,10 +259,14 @@ impl Voices {
         now: SampleTime,
         floor: Option<SampleTime>,
     ) -> Vec<(SampleTime, CommandKind)> {
+        if self.rings.contains_key(&id) {
+            let (at, fade) = (self.stop_date(id, now, floor), Fade::NONE);
+            return vec![(at, CommandKind::StopVoice { voice: id, fade })];
+        }
         let Some(r) = (self.recs.get(&id)).filter(|r| matches!(r.phase, Phase::Playing)) else {
             return Vec::new();
         };
-        let at = floor.map_or(now, |f| now.min(f));
+        let at = (floor.filter(|_| r.on_primary)).map_or(now, |f| now.min(f));
         let at = at.max(r.start_at).max(r.resumed_at.unwrap_or(0));
         let fade = Fade::NONE;
         (std::iter::once(id).chain(r.prev_id))
@@ -266,31 +274,45 @@ impl Voices {
             .collect()
     }
 
-    /// Every record's id.
+    /// Every record's id, and those of the voices that only ring.
     pub fn ids(&self) -> Vec<VoiceId> {
-        self.recs.keys().copied().collect()
+        self.recs.keys().chain(self.rings.keys()).copied().collect()
     }
 
-    /// Every voice started in the mixer (previews included).
+    /// Every voice started in the mixer (previews included), and every one that only rings.
     pub fn playing_ids(&self) -> Vec<VoiceId> {
         let mut v: Vec<VoiceId> = self
             .recs
             .iter()
             .filter(|(_, r)| matches!(r.phase, Phase::Playing))
             .map(|(id, _)| *id)
+            .chain(self.rings.keys().copied())
             .collect();
         v.sort_by_key(|id| id.0);
         v
     }
 
-    /// Show voices in the mixer (not stopped by a command already) for which `orphan(cue, run)`
-    /// holds.
-    pub fn orphans(&self, orphan: impl Fn(CueId, RunId) -> bool) -> Vec<VoiceId> {
-        self.recs
+    /// Show voices in the mixer (not stopped by a command already), those that only ring too, for
+    /// which `orphan(cue, run)` holds, `run` being the run each sounds for; and whether its own
+    /// sound still plays.
+    pub fn orphans(&self, orphan: impl Fn(CueId, RunId) -> bool) -> Vec<(VoiceId, RunId, bool)> {
+        let playing = self
+            .recs
             .iter()
             .filter(|(_, r)| matches!(r.phase, Phase::Playing) && !r.preview)
-            .filter(|(_, r)| orphan(r.cue, r.run))
-            .map(|(id, _)| *id)
+            .map(|(id, r)| {
+                (
+                    *id,
+                    r.cue,
+                    self.trails.get(id).copied().unwrap_or(r.run),
+                    true,
+                )
+            });
+        let ringing = self.rings.iter().filter(|(_, r)| !r.preview);
+        playing
+            .chain(ringing.map(|(id, r)| (*id, r.cue, r.run, false)))
+            .filter(|&(_, cue, run, _)| orphan(cue, run))
+            .map(|(id, _, run, plays)| (id, run, plays))
             .collect()
     }
 
@@ -304,7 +326,7 @@ impl Voices {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            self.fade_replaced(id, now, None, fx);
+            self.fade_replaced(id, now, true, None, fx);
             if let Some(r) = self.remove(id) {
                 // A held start never reached the mixer: nothing played.
                 fx.feedback.push(Input::StartFailed {
@@ -412,6 +434,8 @@ impl Voices {
             && self.by_run.is_empty()
             && self.aliases.is_empty()
             && self.unmetered.is_empty()
+            && self.rings.is_empty()
+            && self.left.is_empty()
     }
 
     /// Forgets every voice, alias and prime (a new workspace replaces the engine they belong
@@ -425,6 +449,9 @@ impl Voices {
         self.primes.clear();
         self.gone.clear();
         self.unmetered.clear();
+        self.trails.clear();
+        self.rings.clear();
+        self.left.clear();
     }
 
     /// `ids` were cut by the loss of their device: no meter read reports them again, under
@@ -466,16 +493,22 @@ impl Voices {
     }
 
     pub fn has_playing(&self) -> bool {
-        self.recs
-            .values()
-            .any(|r| matches!(r.phase, Phase::Playing))
+        !self.rings.is_empty()
+            || self
+                .recs
+                .values()
+                .any(|r| matches!(r.phase, Phase::Playing))
     }
 
-    /// Stream handles of playing voices, with the frames each voice will have read by rendered
-    /// sample `t` (offline settling), in its stream's frames (its device's rate), rounded up.
+    /// Stream handles of playing voices, with the frames each voice will have read by the
+    /// rendered sample `until` gives for it (offline settling), in its stream's frames (its
+    /// device's rate), rounded up.
     /// A voice its lost device cut is left out: stopped on that device's first sample back, it
     /// reads nothing more, and its disk worker cannot write ahead while nothing reads.
-    pub fn stream_needs(&self, t: SampleTime) -> impl Iterator<Item = (&StreamHandle, u64)> {
+    pub fn stream_needs(
+        &self,
+        until: impl Fn(VoiceId) -> SampleTime,
+    ) -> impl Iterator<Item = (&StreamHandle, u64)> {
         self.recs.iter().filter_map(move |(&id, r)| {
             if self.is_unmetered(id) {
                 return None;
@@ -483,7 +516,7 @@ impl Voices {
             let h = r.stream.as_ref()?;
             // What it missed in underruns it reads later, what it slipped on sooner.
             let played = r
-                .position(t)?
+                .position(until(id))?
                 .saturating_sub(r.offset)
                 .saturating_sub(r.late)
                 .saturating_add_signed(r.slipped);

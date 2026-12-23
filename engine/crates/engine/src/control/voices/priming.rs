@@ -200,6 +200,15 @@ impl Voices {
         })
     }
 
+    /// Which file `cue`'s primed stream has open, if it is known and [`Self::take_prime`] would
+    /// take it.
+    pub fn primed_file(&self, cue: CueId, env: &Env<'_>) -> Option<FileId> {
+        let p = self.primes.get(&cue)?;
+        let usable = sig_of(env, cue).as_ref() == Some(&p.sig)
+            && p.ready.scale.local_rate() == rate_for(env, cue, AuditionOutput::Unchanged);
+        usable.then(|| p.ready.file_open())?
+    }
+
     /// Lets go of `cue`'s primed stream.
     pub fn drop_prime(&mut self, cue: CueId) {
         self.primes.remove(&cue);
@@ -215,6 +224,7 @@ impl Voices {
         };
         self.release(run);
         let id = env.ids.next(env.doc);
+        let rack = self.spares.remove(&cue);
         self.insert(
             id,
             VoiceRec {
@@ -227,6 +237,7 @@ impl Voices {
                 offset: 0,
                 shown: 0,
                 media: cue_media(env.ws, cue),
+                rack,
                 ..rec(cue, run, false)
             },
         );
@@ -241,13 +252,14 @@ impl Voices {
     pub fn prime(&mut self, wanted: &[CueId], max: usize, burst: usize, env: &mut Env<'_>) -> bool {
         let wanted: Vec<CueId> = wanted.iter().copied().take(max).collect();
         let mut made = 0;
+        let mut cut = false;
         self.primes.retain(|cue, p| {
             wanted.contains(cue)
                 && sig_of(env, *cue).as_ref() == Some(&p.sig)
                 && p.ready.scale.local_rate() == rate_for(env, *cue, AuditionOutput::Unchanged)
                 && (p.ready.stream.handle.is_primed() || !movie_changing(env, *cue))
         });
-        for cue in wanted {
+        for &cue in &wanted {
             if self.primes.contains_key(&cue)
                 || self.by_run.values().any(|id| {
                     self.recs
@@ -264,7 +276,8 @@ impl Voices {
                 continue;
             }
             if made >= burst {
-                return true;
+                cut = true;
+                break;
             }
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
@@ -275,7 +288,7 @@ impl Voices {
                 self.primes.insert(cue, Prime { ready, sig });
             }
         }
-        false
+        cut
     }
 
     /// Checks the streams of live voices for failures: each failed run is reported once, a
@@ -401,7 +414,6 @@ pub(super) fn cue_file(
             let key = media.as_str();
             match env.media.get(key) {
                 None | Some(Probe::Pending) => return Err(PrepError::Pending),
-                // A file probed as a picture (a Video cue uses it too) has no audio plan here.
                 Some(Probe::Failed | Probe::Picture(_)) => return Err(PrepError::Failed),
                 Some(Probe::Ready(_)) => {}
             }
@@ -414,7 +426,7 @@ pub(super) fn cue_file(
             ..
         } => {
             let key = media.as_str();
-            match env.media.get(key) {
+            match env.media.picture_state(key) {
                 None | Some(Probe::Pending) => return Err(PrepError::Pending),
                 Some(Probe::Failed | Probe::Ready(_)) => return Err(PrepError::Failed),
                 Some(Probe::Picture(_)) => {}

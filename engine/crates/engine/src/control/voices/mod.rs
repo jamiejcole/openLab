@@ -19,16 +19,17 @@
 //! sound). The other frame counts of its commands are converted where commands are routed to
 //! the device.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
-    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide,
-    ShapedRamp, Slice, Speed, StreamFor, StreamHandle, StreamRequest, VoiceId, VoiceStart,
-    total_frames,
+    GainTarget, KeptFile, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, Speed, StreamFor, StreamHandle, StreamRequest, VoiceId,
+    VoiceStart, total_frames,
 };
+use openlab_core::stage_link::FileId;
 use openlab_core::{
     Action, AudioDomain, AuditionOutput, AuditionOutputs, BrokenReason, Cue, CueEngine, CueId,
     CueKind, CueLevels, CurveType, FadeCurve, FadeSpec, Input, LevelParam, PatchId, RampCurve,
@@ -50,6 +51,8 @@ const GONE_LIMIT: usize = 4096;
 pub struct Effects {
     /// Mixer commands, in the order the actions came (sent as one batch).
     pub commands: Vec<(SampleTime, CommandKind)>,
+    /// What to do to the voices' effects, sent after `commands`, in order.
+    pub chains: Vec<(SampleTime, ChainCommand)>,
     /// Feedback to hand to the engine at once (no sample of its own: failures).
     pub feedback: Vec<Input>,
     /// Feedback dated `at`, handed to the engine only once `now > at`.
@@ -119,8 +122,8 @@ pub struct Env<'a> {
     /// The commit window: a voice start dated before `now + window` is in it; one later waits
     /// (a later stop must be able to reach it).
     pub window: SampleTime,
-    /// During a device outage: the sample the mixer renders first when it is back. Stops are
-    /// dated there (see [`Voices::stop_date`]).
+    /// While the primary device is away: the sample its mixer renders first when it is back.
+    /// Stops of the voices on it are dated there (see [`Voices::stop_date`]).
     pub floor: Option<SampleTime>,
 }
 
@@ -223,6 +226,9 @@ pub struct VoiceRec {
     /// The mixer patch slot it plays through: the one its start was routed through, or the one
     /// it was moved to when its cue's patch changed ([`Voices::follow_patches`]).
     slot: Option<u16>,
+    /// It plays in the primary device's mixer (as taken until it starts): only that mixer
+    /// stands still during the primary's outage ([`Voices::stop_date`]).
+    on_primary: bool,
     /// The workspace patch `slot` belongs to.
     patch: Option<PatchId>,
     /// Slots it was moved off: its crossfade out of them may still be playing, so they count as
@@ -311,6 +317,9 @@ pub struct VoiceRec {
     /// Taking over from a voice with a devamp answered: frames of its table to where it leaves
     /// that loop, told again as it starts (at another rate that is another sample).
     leaves: Option<u64>,
+    /// Where it is paused, by the plan it had then: what each edit of its cue's times is planned
+    /// from until the resume ([`replan::Frozen`]).
+    frozen: Option<Box<replan::Frozen>>,
     /// The time and loops its table was planned from (`None`: not known, a table handed on
     /// from elsewhere without them), for an end time edited while it plays.
     planned: Option<Box<Planned>>,
@@ -324,6 +333,14 @@ pub struct VoiceRec {
     /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
     /// it moves from): its start, or a move's, plays them.
     fades: Option<Box<Fades>>,
+    /// Its source's channels, once it is in the mixer.
+    channels: u16,
+    /// The effects it plays through; `None` for a cue that never had any.
+    rack: Option<Box<chains::Rack>>,
+    /// It was told to stop, its effects ringing on.
+    released: bool,
+    /// The mixer lists it as only ringing, though its end was not reported yet.
+    rings_untold: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -561,6 +578,13 @@ struct Ready {
     source: Option<Arc<Source>>,
 }
 
+impl Ready {
+    /// Which file its stream has open, for a movie on a volume that tells.
+    fn file_open(&self) -> Option<FileId> {
+        self.source.as_deref()?.kept()?.id()
+    }
+}
+
 /// A file a voice's stream reads: its probe and what the disk worker opens. The catalog may
 /// forget a file once no cue names it (a relink), while a voice still plays it.
 pub(super) struct Source {
@@ -570,6 +594,14 @@ pub(super) struct Source {
 }
 
 impl Source {
+    /// Its file as its streams keep it, for a movie's sound.
+    fn kept(&self) -> Option<&KeptFile> {
+        match &self.media {
+            Media::Track(t) => Some(&t.kept),
+            _ => None,
+        }
+    }
+
     /// `None` for a reader, which cannot be opened again.
     fn of(probe: &Arc<media::Ready>, media: &Media) -> Option<Arc<Self>> {
         Some(Arc::new(Source {
@@ -797,6 +829,20 @@ pub struct Voices {
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
+    /// Voices let go for one that took over their run (or was to), which they sound on for: their
+    /// effects, or a stop's fade.
+    trails: HashMap<VoiceId, RunId>,
+    /// Voices that are over and whose effects ring on.
+    rings: HashMap<VoiceId, chains::Ring>,
+    /// Runs with effects whose own voice is over, until the cue engine was told that nothing of
+    /// them sounds any more.
+    left: BTreeMap<RunId, chains::Left>,
+    /// Per cue that may start, its effects with their chain made ahead (`Voices::chains_ahead`).
+    spares: HashMap<CueId, Box<chains::Rack>>,
+    /// Those whose chains are to be asked for, most urgent first.
+    ahead: Vec<CueId>,
+    /// The sample the values Fade cues move are sent on next.
+    next_step: SampleTime,
     /// The voices are auditions' ([`Voices::for_auditions`]).
     auditions: bool,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
@@ -939,6 +985,31 @@ impl Voices {
         })
     }
 
+    /// Which file the sound of run `run`, loaded and not started, has open, if it is known, and
+    /// how far into its action it was loaded.
+    pub fn loaded_file(&self, run: RunId) -> Option<(FileId, SampleTime)> {
+        let r = self.recs.get(self.by_run.get(&run)?)?;
+        match &r.phase {
+            Phase::Waiting {
+                prepared: Some(p), ..
+            } => Some((p.file_open()?, r.offset)),
+            _ => None,
+        }
+    }
+
+    /// Whether the sound of run `run` reads `file`, as far as can be told. Still to be opened:
+    /// `true`, and it fails unheard if it then finds another ([`Self::file_refused`]).
+    pub fn must_read(&self, run: RunId, file: FileId) -> bool {
+        let source = self.source_of(run);
+        (source.as_deref().and_then(Source::kept)).is_none_or(|kept| kept.must_be(file))
+    }
+
+    /// Whether the sound of run `run` found another file than [`Self::must_read`] asked for.
+    pub fn file_refused(&self, run: RunId) -> bool {
+        let source = self.source_of(run);
+        (source.as_deref().and_then(Source::kept)).is_some_and(KeptFile::refused)
+    }
+
     pub fn primed(&self) -> impl Iterator<Item = CueId> + '_ {
         self.primes.keys().copied()
     }
@@ -960,14 +1031,16 @@ impl Voices {
 }
 
 mod actions;
+mod chains;
 mod end_time;
 mod events;
 mod priming;
 mod queries;
 mod rate;
-pub(in crate::control) use rate::respeed;
+pub(in crate::control) use rate::{Wish, respeed};
 mod replan;
 
+pub(super) use chains::{ChainCommand, Installed};
 pub(super) use end_time::{Planned, new_end};
 pub(super) use replan::replanned;
 
@@ -1230,6 +1303,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         delay: 0,
         start_id: None,
         slot: None,
+        on_primary: true,
         patch: None,
         former: Vec::new(),
         moves: 0,
@@ -1243,6 +1317,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         release_fade: Fade::NONE,
         relocated: false,
         rest: None,
+        frozen: None,
         swap_limit: 0,
         retry_at: None,
         gave_up: 0,
@@ -1265,6 +1340,10 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         hard_swap: false,
         hands_over: false,
         fades: None,
+        channels: 0,
+        rack: None,
+        released: false,
+        rings_untold: false,
     }
 }
 
@@ -1475,7 +1554,7 @@ pub fn to_curve(c: FadeCurve) -> Curve {
 }
 
 /// The mixer gain `p` names; `None` for a picture's value (VID-05), which no voice has, and for
-/// the rate, which is its stream's, or an effect's value (no voice has effects yet).
+/// the rate, which is its stream's, or an effect's value (`Voices::fade_effect`).
 fn target(p: LevelParam) -> Option<GainTarget> {
     let clamp = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
     Some(match p {

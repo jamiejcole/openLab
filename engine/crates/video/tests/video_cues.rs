@@ -17,6 +17,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use openlab_audio::MediaError;
+use openlab_core::first_frame::{FirstFrame, HEAD, pixel_bytes};
 use openlab_core::protocol::{
     ClientMessage, Outcome, Request, ResultData, ServerMessage, TransportAction,
 };
@@ -439,6 +440,82 @@ fn damaged_or_unsupported_files_give_a_reason() {
         probe(&dir.path().join("gone.mov")),
         Err(MediaError::NotFound(_))
     ));
+}
+
+/// What `--frame <kind> <file>` writes, or why it ended as failed, having written nothing.
+fn first_frame(kind: &str, file: &Path) -> Result<FirstFrame, String> {
+    let mut command = Command::new(STAGE_HOST);
+    command.arg("--frame").arg(kind).arg(file);
+    let out = spin::output_within(&mut command, MEDIA_TOOL_LIMIT);
+    if !out.status.success() {
+        assert!(out.stdout.is_empty(), "{}", file.display());
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    let (head, pixels) = out.stdout.split_first_chunk::<HEAD>().unwrap();
+    assert_eq!(pixel_bytes(head), Some(pixels.len()), "nothing after it");
+    Ok(FirstFrame::from_bytes(head, pixels.to_vec()).unwrap())
+}
+
+/// `openlab-stage --frame` writes a movie's first frame, or a still, the right way up with its
+/// colours in order; a file with nothing to draw gives nothing.
+#[test]
+fn a_files_first_frame_is_written_small_for_a_preview() {
+    use openlab_video::card;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |frame: &FirstFrame, [x, y]: [f32; 2]| {
+        let (w, h) = frame.size();
+        let (x, y) = ((x * w as f32) as usize, (y * h as f32) as usize);
+        frame.rgba().as_chunks::<4>().0[y * w as usize + x]
+    };
+    let quadrants = |frame: &FirstFrame, what: &str| {
+        let wanted = [card::RED, card::GREEN, card::BLUE, card::YELLOW];
+        for (point, want) in card::quadrant_points().into_iter().zip(wanted) {
+            let got = at(frame, point);
+            let near = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 24);
+            assert!(near, "{what} at {point:?}: {got:?}, not {want:?}");
+        }
+    };
+    let mut files = vec![("still", "png"), ("still", "jpeg"), ("still", "tiff")];
+    if cfg!(target_os = "macos") {
+        files.extend([("movie", "hevc"), ("movie", "prores")]);
+    }
+    files.push(("movie", "h264"));
+    for (kind, what) in files {
+        let (name, frames) = match kind {
+            "movie" => (format!("{what}.mov"), Some((50, 25))),
+            _ => (format!("still.{what}"), None),
+        };
+        let file = make(dir.path(), &name, what, frames);
+        let frame = first_frame(kind, &file).unwrap_or_else(|why| panic!("{what}: {why}"));
+        assert_eq!(frame.size(), (288, 160), "{what}");
+        quadrants(&frame, what);
+        let cells = card::barcode_points().map(|p| at(&frame, p));
+        assert_eq!(card::read_frame(&cells), Some(0), "{what}: its first frame");
+    }
+    // What is see-through stays so.
+    let half = first_frame("still", &make(dir.path(), "half.png", "alpha-png", None)).unwrap();
+    assert_eq!(half.size(), (200, 100));
+    assert_eq!(at(&half, [0.25, 0.5])[3], 255);
+    assert_eq!(at(&half, [0.75, 0.5]), [0; 4]);
+
+    let movie = make(dir.path(), "good.mov", "h264", Some((50, 25)));
+    let cut = dir.path().join("cut.png");
+    std::fs::write(&cut, b"\x89PNG\r\n\x1a\n not a picture").unwrap();
+    for (kind, file) in [
+        ("still", cut.clone()),
+        ("movie", cut),
+        ("still", dir.path().join("gone.png")),
+        ("movie", dir.path().join("gone.mov")),
+        ("movie", make(dir.path(), "hap.mov", "hap", Some((50, 25)))),
+        ("still", make(dir.path(), "huge.png", "huge-png", None)),
+        ("neither", movie),
+    ] {
+        assert!(
+            first_frame(kind, &file).is_err(),
+            "{kind} {}",
+            file.display()
+        );
+    }
 }
 
 /// A movie cut short in its picture data gives an answer within the limit, never a crash or a
@@ -5256,6 +5333,48 @@ fn a_pause_as_a_rate_fade_begins_keeps_the_glide_of_picture_and_sound() {
     assert_eq!(s.stalls(), 0);
 }
 
+/// A rate Fade goes on while its Video cue is paused, as it does for an Audio cue: resumed half
+/// way through it or after it, begun before the pause or during it, picture and sound go on
+/// together from the frame they paused on, at the rate the Fade has then, and hold its last
+/// from the sample the Fade ends on.
+#[test]
+fn a_rate_fade_of_a_paused_video_cue_is_there_on_the_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    for (begun, held) in [(false, 0.5), (false, 1.5), (true, 0.25), (true, 1.5)] {
+        let what = format!("begun before the pause {begun}, held {held} s");
+        let mut s = video_show(vec![
+            sounding_cue(1, &movie),
+            rate_fade(2, 1, 1.0, 2.0, false),
+        ]);
+        let at = start(&mut s, 1);
+        run_to(&mut s, at + samples(0.5));
+        let mut fade = s.now();
+        if begun {
+            start(&mut s, 2);
+            run_to(&mut s, at + samples(0.75));
+        }
+        s.transport(TransportAction::Pause { cue: id(1) });
+        if !begun {
+            fade = s.now();
+            start(&mut s, 2);
+        }
+        s.run(samples(held));
+        s.transport(TransportAction::Resume { cue: id(1) });
+        let resumed = s.now();
+        // The Fade's end, a lead after its GO if it began on a playing cue.
+        let end = (fade + samples(1.0 + if begun { MOVE_LEAD_S } else { 0.0 })).max(resumed);
+        run_to(&mut s, resumed + samples(0.15));
+        together_gliding(&mut s, &what);
+        // At once, with no wait for a stream: a stem beside it stays in step.
+        let soon = sound_at(&s, resumed + samples(0.02));
+        assert!(soon.is_some_and(|at| at < 0.85), "{what}: {soon:?}");
+        gliding_at(&mut s, end + samples(0.15), 2.0, &what);
+        expect_state(&s, 1, CueState::Running, &what);
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
 /// A seek of a Video cue in the block a rate Fade's glide waits for its sound to take it over:
 /// the glide goes on from the point, picture and sound together, to the Fade's rate.
 #[test]
@@ -5552,6 +5671,248 @@ fn a_movie_exported_again_while_its_cue_stands_by_go_plays_the_new_one() {
         plays_the_new_movie(&mut s, at, what);
         assert_eq!(s.stalls(), 0, "{what}");
     }
+}
+
+/// A show of `cues`, the picture of the first (its `movie`) open ahead and its sound's open held
+/// back by a slow disk, and `new` put in the movie's place since.
+fn exported_between_opens(cues: Vec<Cue>, movie: &Path, new: &Path) -> OfflineShow {
+    gate(movie);
+    let set = |c: &mut ControlConfig| c.streamer.before_open = gated_open;
+    let count = cues.len();
+    let mut s = video_show_config(workspace(cues), &[], |_| {}, set);
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (count, count)),
+        "{}",
+        seen(&s)
+    );
+    let sounds = s.control().prepared_streams();
+    assert!(sounds.len() == 1 && sounds.iter().all(|h| !h.is_primed()));
+    export_over(new, movie, false);
+    s
+}
+
+/// The disk answers: the sound finds the new movie, and its cue's picture is let go and opened
+/// again with it (`left` pictures of other cues stay up).
+fn opened_again(s: &mut OfflineShow, movie: &Path, left: usize) {
+    release(movie);
+    assert!(s.wait_for(|c| c.pictures_live() == left), "{}", seen(s));
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0 && c.pictures_opened() == left + 1),
+        "{}",
+        seen(s)
+    );
+}
+
+/// Flow: a Video cue is being made ready, its picture open ahead and its sound still to be opened
+/// (a slow disk) → its movie is exported again under the same name → GO before the media watch
+/// has looked, while the sound is still being opened or once it is: GO waits for no disk, the old
+/// picture is never up with the new sound, and the new movie plays whole, picture and sound.
+#[test]
+fn a_movie_exported_again_between_its_pictures_open_and_its_sounds_plays_as_one_movie() {
+    let dir = tempfile::tempdir().unwrap();
+    // The new sound is of the old one's kind, or of another (its rate).
+    for (go_meanwhile, sound) in [
+        (true, "pcm:2:48000"),
+        (true, "pcm:2:44100"),
+        (false, "pcm:2:48000"),
+    ] {
+        let what = format!("GO meanwhile {go_meanwhile}, new sound {sound}");
+        let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+        let new = sound_movie!(dir.path(), "new.mov", (100, 50), sound);
+        let mut s = exported_between_opens(vec![sounding_cue(1, &movie)], &movie, &new);
+        let at = if go_meanwhile {
+            let at = go(&mut s);
+            s.run_unsettled(samples(0.05));
+            assert!(shown(&mut s).is_some(), "{what}: the picture is up at GO");
+            opened_again(&mut s, &movie, 0);
+            assert!(silent(&s, at, s.rendered()), "{what}: with no sound");
+            s.now()
+        } else {
+            release(&movie);
+            stands_by(&mut s);
+            s.settle_media();
+            stands_by(&mut s);
+            go(&mut s)
+        };
+        plays_the_new_movie(&mut s, at, &what);
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// The disk answers so late that the old movie's length passes while the new one is opened: the cue
+/// does not end by it, and ends with the new movie, nothing of it left up.
+#[test]
+fn a_movie_exported_again_ends_by_its_own_length_when_the_old_one_passes_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let mut s = exported_between_opens(vec![sounding_cue(1, &movie)], &movie, &new);
+    go(&mut s);
+    s.run_unsettled(samples(2.9));
+    release(&movie);
+    assert!(s.wait_for(|c| c.pictures_live() == 0), "{}", seen(&s));
+    s.run_unsettled(samples(0.2));
+    expect_state(&s, 1, CueState::Running, "the new movie is still to play");
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0 && c.pictures_opened() == 1),
+        "{}",
+        seen(&s)
+    );
+    s.run(samples(1.5));
+    expect_state(&s, 1, CueState::Running, "plays the new movie");
+    s.run(samples(1.0));
+    expect_state(&s, 1, CueState::Idle, "ends with it");
+    assert_eq!(shown(&mut s), None, "nothing is left up");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// One GO starts four Video cues of one movie, exported again once before their sounds are opened:
+/// that is one replacement, and all four play the new movie.
+#[test]
+fn a_movie_exported_again_once_is_opened_again_for_every_cue_started_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let mut cues: Vec<Cue> = (1..=4).map(|i| sounding_cue(i, &movie)).collect();
+    for c in cues.iter_mut().take(3) {
+        c.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    }
+    gate(&movie);
+    let set = |c: &mut ControlConfig| c.streamer.before_open = gated_open;
+    let mut s = video_show_config(workspace(cues), &[], |_| {}, set);
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (4, 4)),
+        "{}",
+        seen(&s)
+    );
+    export_over(&new, &movie, false);
+    go(&mut s);
+    s.run_unsettled(samples(0.05));
+    release(&movie);
+    assert!(s.wait_for(|c| c.pictures_live() == 0), "{}", seen(&s));
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0 && c.pictures_opened() == 4),
+        "{}",
+        seen(&s)
+    );
+    s.run(samples(0.5));
+    for i in 1..=4 {
+        expect_state(&s, i, CueState::Running, "plays the new movie");
+        assert_eq!(problems(&s, i), vec![], "nor broken");
+    }
+    assert_eq!(s.stalls(), 0);
+}
+
+/// The same with the cue paused, or stopped with a fade, while its sound is still being opened:
+/// paused, it holds and its resume plays the new movie on from there, both together; stopped, it
+/// goes, never heard.
+#[test]
+fn a_cue_paused_or_stopped_before_its_sound_finds_another_movie_keeps_to_that() {
+    let dir = tempfile::tempdir().unwrap();
+    for stopped in [false, true] {
+        let movie = sound_movie!(dir.path(), "clip.mov", (75, 25), "pcm:2:48000");
+        let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+        let mut s = exported_between_opens(vec![sounding_cue(1, &movie)], &movie, &new);
+        let at = go(&mut s);
+        s.run_unsettled(samples(0.5));
+        if stopped {
+            s.transport(TransportAction::Stop {
+                cue: id(1),
+                fade_out: Some(openlab_core::FadeSpec {
+                    duration: 0.5,
+                    curve: openlab_core::FadeCurve::Linear,
+                }),
+            });
+            s.run_unsettled(samples(0.1));
+            release(&movie);
+            s.run(samples(0.6));
+            expect_state(&s, 1, CueState::Idle, "stopped");
+            assert_eq!(shown(&mut s), None, "stopped");
+            assert!(silent(&s, at, s.rendered()), "never heard");
+            assert_eq!(problems(&s, 1), vec![], "nor broken");
+            continue;
+        }
+        s.transport(TransportAction::Pause { cue: id(1) });
+        s.run_unsettled(samples(0.1));
+        release(&movie);
+        assert!(s.wait_for(|c| c.pictures_live() == 0), "{}", seen(&s));
+        assert!(s.wait_for(|c| c.pictures_opened() == 1), "{}", seen(&s));
+        s.run(samples(0.1));
+        expect_state(&s, 1, CueState::Paused, "still");
+        assert!(silent(&s, at, s.rendered()), "nothing heard yet");
+        s.wait_for_pictures(true);
+        s.transport(TransportAction::Resume { cue: id(1) });
+        s.run(samples(0.4));
+        let sound = in_step(&mut s, RATE, 50.0, "resumed");
+        assert!((0.8..1.0).contains(&sound), "the sound is at {sound} s");
+        s.run(samples(1.3));
+        expect_state(&s, 1, CueState::Idle, "ends with the new movie");
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
+/// Flow: the same the other way round, the sound open ahead and the picture still opening: the
+/// new picture is never shown with the old sound.
+#[test]
+fn a_movie_exported_again_between_its_sounds_open_and_its_pictures_plays_as_one_movie() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = sound_movie!(dir.path(), "good.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let movie = slow_to_open(dir.path(), &good);
+    let ws = workspace(vec![sounding_cue(1, &movie)]);
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |_| {});
+    s.wait_for_pictures(false);
+    assert!(
+        s.wait_for(
+            |c| c.pictures_primed() == (1, 0) && c.prepared_streams().iter().all(|h| h.is_primed())
+        ),
+        "{}",
+        seen(&s)
+    );
+    export_over(&new, &movie, false);
+    let at = go(&mut s);
+    s.run(samples(0.05));
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.settle_media();
+    // The new movie's own open is slow too.
+    if s.control().pictures_waiting() == 1 {
+        s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+        assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    }
+    let started = s.now();
+    assert!(silent(&s, at, s.rendered()), "nothing of the old sound");
+    plays_the_new_movie(&mut s, started, "the sound open first");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// One GO starts two Video cues, the movie of the first exported again between its picture's open
+/// and its sound's: the other plays on untouched while the first is opened again.
+#[test]
+fn a_movie_exported_again_between_its_opens_leaves_the_cue_started_with_it_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = sound_movie!(dir.path(), "a.mov", (75, 25), "pcm:2:48000");
+    let new = sound_movie!(dir.path(), "new.mov", (100, 50), "pcm:2:48000");
+    let b = movie!(dir.path(), "b.mov", (75, 25));
+    let mut first = sounding_cue(1, &a);
+    first.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let mut s = exported_between_opens(vec![first, movie_on(2, &b, stage_id())], &a, &new);
+    let at = go(&mut s);
+    s.run_unsettled(samples(0.05));
+    opened_again(&mut s, &a, 1);
+    assert!(silent(&s, at, s.rendered()), "nothing heard before");
+    let started = s.now();
+    run_to(&mut s, started + samples(1.0));
+    let sound = sound_at(&s, started + samples(0.9)).unwrap();
+    assert!((sound - 0.9).abs() < 0.03, "the sound is at {sound} s");
+    run_to(&mut s, started + samples(2.1));
+    expect_state(&s, 1, CueState::Idle, "ends with the new movie");
+    expect_state(&s, 2, CueState::Running, "started at the GO");
+    run_to(&mut s, at + samples(3.1));
+    expect_state(&s, 2, CueState::Idle, "as long as ever");
+    assert_eq!(s.stalls(), 0);
 }
 
 /// Flow: a Video cue is loaded by a Load → its movie is exported again under the same name → a
@@ -6478,7 +6839,8 @@ fn a_seek_on_a_slow_volume_shows_its_picture_at_once() {
     }
 }
 
-/// Moves the patch of a device show's cues to its second device.
+/// Moves the patch of a device show's cues to its second device, and waits until that device
+/// plays: it opens on a thread of its own, and a voice moves to it only once it has.
 fn move_to_fake_2(s: &mut show::device::DeviceShow) {
     let rid = s.request_id();
     s.send(ClientMessage::Request {
@@ -6492,6 +6854,7 @@ fn move_to_fake_2(s: &mut show::device::DeviceShow) {
             }),
         },
     });
+    s.wait_output("Fake 2");
 }
 
 /// Flow: a Video cue plays → its movie is exported again under the same name → its patch is
@@ -11245,7 +11608,10 @@ fn device_in_step(s: &mut show::device::DeviceShow, name: &str, id: &str, fps: f
 /// Where the test track heard on the stand-in device `id` (output `name`) is on the sample
 /// after its last one heard, in seconds.
 fn device_sound(s: &show::device::DeviceShow, name: &str, id: &str, what: &str) -> f64 {
-    let heard = s.control().output_mixer(name).unwrap().samples_rendered() - 1;
+    let rendered = s.control().output_mixer(name).unwrap().samples_rendered();
+    let heard = rendered
+        .checked_sub(1)
+        .unwrap_or_else(|| panic!("{what}: output device {name} has rendered no block"));
     let j = usize::try_from(heard).unwrap();
     let at = |channel| *s.device_channel(id, channel).get(j).unwrap();
     let (rise, second) = (at(0), at(1));

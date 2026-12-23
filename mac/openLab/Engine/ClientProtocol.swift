@@ -51,6 +51,10 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
     case revertFade(cue: ModelID)
     case triggerReleased(cue: ModelID)
+    /// Starts a cue list (a GO on it, the active list unchanged) or cart (its cues load) itself, as its
+    /// own triggers do.
+    case startList(list: ModelID)
+    case listTriggerReleased(list: ModelID)
     case preview(cue: ModelID, audition: Bool = false)
     case stopPreview(cue: ModelID?)
     case goFrom(list: ModelID, cue: ModelID, audition: Bool = false)
@@ -93,6 +97,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .reset(let c): return ("reset", [("cue", c)])
         case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
+        case .startList(let l): return ("start_list", [("list", l)])
+        case .listTriggerReleased(let l): return ("list_trigger_released", [("list", l)])
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
         case .goFrom(let l, let c, let a): return ("go_from", auditioned([("list", l), ("cue", c)], a))
@@ -134,6 +140,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "reset": self = .reset(cue: try cue())
         case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())
+        case "start_list": self = .startList(list: try list())
+        case "list_trigger_released": self = .listTriggerReleased(list: try list())
         case "preview": self = .preview(cue: try cue(), audition: try audition())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
         case "go_from": self = .goFrom(list: try list(), cue: try cue(), audition: try audition())
@@ -229,6 +237,16 @@ enum Request: Hashable, Sendable, Codable {
     case open(path: String, recovery: RecoveryChoice? = nil)
     case openRecovery(workspaceId: ModelID, pathHash: String? = nil, modifiedMs: Int64? = nil)
     case scanRecovery
+    /// The workspace templates on this machine (`ResultData.templates`).
+    case listTemplates
+    /// Saves this workspace as the template `name`; `replace` false refuses an existing one.
+    case saveTemplate(name: String, replace: Bool)
+    /// A new workspace copied from a template, nil for a blank one (`opened`).
+    case newFromTemplate(name: String?)
+    case renameTemplate(name: String, newName: String)
+    case deleteTemplate(name: String)
+    /// The template `new` copies; nil for blank.
+    case setDefaultTemplate(name: String?)
     /// Reads a QLab 5 workspace file for its report (`ResultData.qlabReport`); opens nothing.
     case inspectQlab(path: String)
     /// Opens a new, unsaved workspace converted from a QLab 5 workspace file (`opened`). An
@@ -270,6 +288,9 @@ enum Request: Hashable, Sendable, Codable {
     /// MIDI overrides, each kind of input and output on its own.
     case setOutputOverrides(
         networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
+    /// The timecode input override: while `disabled`, incoming LTC and MTC start, pause and stop nothing.
+    /// Engine-wide, in memory only; no other request changes it.
+    case setTimecodeInputOverride(disabled: Bool)
     /// TRG-02: the MIDI input and output devices this machine has. App-scope.
     case listMidiDevices
     /// CT-02: the audio input devices this machine has and the microphone access. App-scope.
@@ -323,6 +344,20 @@ enum Request: Hashable, Sendable, Codable {
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
+    /// NET-06: who may join the workspace from another computer (`ResultData.collaboration`).
+    case collaboration
+    /// Shares the workspace with other computers, or stops; kept on this machine, not in the show file.
+    case setSharing(on: Bool)
+    /// What the computer `key` may do in shows shared here; Edit and Control need View. App-scope.
+    case setGuestRights(key: String, rights: CollabRights)
+    /// Forgets the computer `key`: it needs a new code to join again. App-scope.
+    case forgetGuest(key: String)
+    /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
+    /// which. `code`: that computer's join code, needed the first time only. App-scope.
+    case joinShow(address: String, code: String? = nil, workspace: ModelID? = nil)
+    /// The computers whose shows this one has joined (`ResultData.hosts`). App-scope.
+    case listHosts
+    case forgetHost(key: String)
     #if DEBUG
         /// Test support only: an engine built with test-support on its virtual device
         /// (docs/protocol.md "Test support"). `advance` moves a stepped engine's device time by
@@ -389,6 +424,16 @@ enum Request: Hashable, Sendable, Codable {
             opt(&f, "modified_ms", m)
             return ("open_recovery", f)
         case .scanRecovery: return ("scan_recovery", [])
+        case .listTemplates: return ("list_templates", [])
+        case .saveTemplate(let n, let r): return ("save_template", [("name", n), ("replace", r)])
+        case .newFromTemplate(let n):
+            opt(&f, "name", n)
+            return ("new_from_template", f)
+        case .renameTemplate(let n, let to): return ("rename_template", [("name", n), ("new_name", to)])
+        case .deleteTemplate(let n): return ("delete_template", [("name", n)])
+        case .setDefaultTemplate(let n):
+            opt(&f, "name", n)
+            return ("set_default_template", f)
         case .inspectQlab(let p): return ("inspect_qlab", [("path", p)])
         case .importQlab(let p, let cues, let others, let patches, let outputs):
             f.append(("path", p))
@@ -432,6 +477,8 @@ enum Request: Hashable, Sendable, Codable {
             f = [("network_disabled", network), ("timecode_disabled", timecode)]
             if !midi.isOff { f.append(("midi", midi)) }
             return ("set_output_overrides", f)
+        case .setTimecodeInputOverride(let disabled):
+            return ("set_timecode_input_override", [("disabled", disabled)])
         case .listMidiDevices: return ("list_midi_devices", [])
         case .listInputDevices: return ("list_input_devices", [])
         case .setMidiCapture(let on): return ("set_midi_capture", [("on", on)])
@@ -464,6 +511,17 @@ enum Request: Hashable, Sendable, Codable {
         case .setGridBlends(let stage, let blends):
             return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
+        case .collaboration: return ("collaboration", [])
+        case .setSharing(let on): return ("set_sharing", [("on", on)])
+        case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
+        case .forgetGuest(let key): return ("forget_guest", [("key", key)])
+        case .joinShow(let address, let code, let workspace):
+            f.append(("address", address))
+            opt(&f, "code", code)
+            opt(&f, "workspace", workspace)
+            return ("join_show", f)
+        case .listHosts: return ("list_hosts", [])
+        case .forgetHost(let key): return ("forget_host", [("key", key)])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
             case .loseDevice(let device):
@@ -517,6 +575,20 @@ enum Request: Hashable, Sendable, Codable {
                 pathHash: try c.decodeIfPresent(String.self, forKey: "path_hash"),
                 modifiedMs: try c.decodeIfPresent(Int64.self, forKey: "modified_ms"))
         case "scan_recovery": self = .scanRecovery
+        case "list_templates": self = .listTemplates
+        case "save_template":
+            self = .saveTemplate(
+                name: try c.decode(String.self, forKey: "name"),
+                replace: try c.decode(Bool.self, forKey: "replace"))
+        case "new_from_template":
+            self = .newFromTemplate(name: try c.decodeIfPresent(String.self, forKey: "name"))
+        case "rename_template":
+            self = .renameTemplate(
+                name: try c.decode(String.self, forKey: "name"),
+                newName: try c.decode(String.self, forKey: "new_name"))
+        case "delete_template": self = .deleteTemplate(name: try c.decode(String.self, forKey: "name"))
+        case "set_default_template":
+            self = .setDefaultTemplate(name: try c.decodeIfPresent(String.self, forKey: "name"))
         case "inspect_qlab": self = .inspectQlab(path: try c.decode(String.self, forKey: "path"))
         case "import_qlab":
             self = .importQlab(
@@ -560,6 +632,8 @@ enum Request: Hashable, Sendable, Codable {
                 networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
                 timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false,
                 midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
+        case "set_timecode_input_override":
+            self = .setTimecodeInputOverride(disabled: try c.decode(Bool.self, forKey: "disabled"))
         case "list_midi_devices": self = .listMidiDevices
         case "list_input_devices": self = .listInputDevices
         case "set_midi_capture": self = .setMidiCapture(on: try c.decode(Bool.self, forKey: "on"))
@@ -611,6 +685,20 @@ enum Request: Hashable, Sendable, Codable {
             self = .setGridBlends(
                 stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
+        case "collaboration": self = .collaboration
+        case "set_sharing": self = .setSharing(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_guest_rights":
+            self = .setGuestRights(
+                key: try c.decode(String.self, forKey: "key"),
+                rights: try c.decode(CollabRights.self, forKey: "rights"))
+        case "forget_guest": self = .forgetGuest(key: try c.decode(String.self, forKey: "key"))
+        case "join_show":
+            self = .joinShow(
+                address: try c.decode(String.self, forKey: "address"),
+                code: try c.decodeIfPresent(String.self, forKey: "code"),
+                workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"))
+        case "list_hosts": self = .listHosts
+        case "forget_host": self = .forgetHost(key: try c.decode(String.self, forKey: "key"))
         #if DEBUG
             case "advance": self = .advance(frames: try c.decode(UInt64.self, forKey: "frames"))
             case "lose_device": self = .loseDevice(device: try c.decodeIfPresent(String.self, forKey: "device"))

@@ -696,6 +696,10 @@ fn media_status(n: u8) -> MediaStatus {
         2 => MediaStatus::Unsupported {
             reason: "codec".into(),
         },
+        3 => MediaStatus::ByKind {
+            audio: Box::new(media_status(n / 8 % 3)),
+            video: Box::new(media_status(n / 24 % 3)),
+        },
         _ => MediaStatus::Available,
     }
 }
@@ -3137,7 +3141,15 @@ impl Run {
             0 => Input::Tick,
             1 => {
                 kind = Kind::Operator { trigger: true };
-                Input::Go { list }
+                // The list started by its own trigger is a GO on it.
+                if s.b % 4 == 3 {
+                    Input::StartList {
+                        list,
+                        room: MAX_CART_LOADS,
+                    }
+                } else {
+                    Input::Go { list }
+                }
             }
             2 => {
                 kind = Kind::Operator { trigger: true };

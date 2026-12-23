@@ -498,6 +498,7 @@ impl OfflineShow {
     #[track_caller]
     fn step_settling(&mut self, prepared: bool) -> Duration {
         self.pump_inbox();
+        self.settle_chains();
         self.settle_streams(prepared);
         self.settle_pictures();
         let t = std::time::Instant::now();
@@ -621,6 +622,26 @@ impl OfflineShow {
         if self.wait_pictures && self.control.pictures_waiting() > 0 {
             self.wait_for(|c| c.pictures_waiting() == 0);
         }
+    }
+
+    /// Waits (bounded, counted in [`Self::stalls`]) until every effect chain asked for is built
+    /// and handled, so a voice has its effects from its first sample, whatever the machine.
+    #[track_caller]
+    fn settle_chains(&mut self) {
+        let began = std::time::Instant::now();
+        while self.control.chains_pending() > 0 {
+            let left = self.settle_timeout.saturating_sub(began.elapsed());
+            match self.inbox.recv_timeout(left) {
+                Ok(msg) => {
+                    let _ = self.control.handle(msg);
+                }
+                Err(_) => {
+                    self.stalls += 1;
+                    break;
+                }
+            }
+        }
+        self.note_slow("the effects", began);
     }
 
     #[track_caller]

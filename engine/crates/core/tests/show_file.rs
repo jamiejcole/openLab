@@ -2065,6 +2065,7 @@ fn any_workspace() -> impl Strategy<Value = Workspace> {
                         cues,
                         timecode: Default::default(),
                         cart: None,
+                        settings: Default::default(),
                     }
                 })
                 .collect();

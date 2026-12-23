@@ -311,6 +311,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             cues,
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         }],
     }
 }

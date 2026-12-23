@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "id": 101,
+  "request": {
+    "type": "collaboration"
+  }
+}

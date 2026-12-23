@@ -51,7 +51,10 @@ pub use gain::{
     Curve, Fade, MAX_GAIN, MAX_GAIN_DB, RAMP_TOLERANCE, SILENCE_DB, db_to_linear, linear_to_db,
     ramp_value, sanitize_gain,
 };
-pub use guests::{GUEST_BUDGET_BYTES, GUEST_COMMANDS, GUEST_STREAMS, GUEST_TAPS, GUEST_VOICES};
+pub use guests::{
+    GUEST_BUDGET_BYTES, GUEST_COMMANDS, GUEST_EFFECTS_BUDGET, GUEST_STREAMS, GUEST_TAPS,
+    GUEST_VOICES,
+};
 pub use input::{
     INPUT_SCRATCH_FRAMES, InputHost, InputMonitor, InputReporter, InputSample, InputTaps,
     MAX_CALLBACK_FRAMES, MAX_CORRECTION, MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
@@ -79,7 +82,7 @@ pub use output::{
 };
 pub use plan::{
     MAX_SLICES, MIN_LOOP_MS, PlanError, Plays, Slice, StreamLink, check_loop_lengths,
-    frames_at_rate, min_loop_frames, plan, plan_at_rate, rescale, total_frames,
+    frames_at_rate, min_loop_frames, plan, plan_at_rate, rescale, slice_loops, total_frames,
 };
 #[cfg(unix)]
 pub use regular_file::O_NONBLOCK;

@@ -516,8 +516,8 @@ impl Control {
                 );
                 self.eng.log(LogLevel::Warn, text);
             }
-            StageEvent::PictureOpened { picture } => {
-                self.eng.turned(Place::Windows).picture_opened(picture);
+            StageEvent::PictureOpened { picture, file } => {
+                (self.eng.turned(Place::Windows)).picture_opened(picture, file);
             }
             StageEvent::PictureFailed { picture, reason } => {
                 let mut on = self.eng.turned(Place::Windows);

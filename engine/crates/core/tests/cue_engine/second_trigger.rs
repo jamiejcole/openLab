@@ -1325,3 +1325,316 @@ fn only_a_hard_stop_second_trigger_cuts_what_the_effects_still_sound() {
         assert_eq!(rings(&a), vec![(run, 500, None, ring)], "{option:?}");
     }
 }
+
+// ----- a cue list or cart started itself -----
+
+fn second() -> CueListId {
+    list_id(2)
+}
+
+/// List 1 holding `first`, and list 2 holding `cues`, whose own settings `set` changes.
+fn two_lists(first: Vec<Cue>, cues: Vec<Cue>, set: impl FnOnce(&mut ListSettings)) -> Rig {
+    let mut ws = workspace(first);
+    ws.settings.panic_duration = 1.0;
+    let mut settings = ListSettings::default();
+    set(&mut settings);
+    ws.cue_lists.push(CueList {
+        id: second(),
+        name: "Two".into(),
+        number: None,
+        cues,
+        timecode: Default::default(),
+        cart: None,
+        settings: Box::new(settings),
+    });
+    Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap())
+}
+
+fn start_list(rig: &mut Rig, now: SampleTime) -> Vec<Action> {
+    rig.at(
+        now,
+        Input::StartList {
+            list: second(),
+            room: MAX_CART_LOADS - rig.engine.loaded_count(),
+        },
+    )
+}
+
+fn ignored(out: &[Action]) -> Option<GoIgnoredReason> {
+    out.iter().find_map(|a| match a {
+        Action::GoIgnored { reason, .. } => Some(*reason),
+        _ => None,
+    })
+}
+
+#[test]
+fn starting_a_list_is_a_go_on_it_and_at_its_end_starts_nothing() {
+    let mut rig = two_lists(vec![wait(1, 9.0)], vec![wait(2, 9.0), wait(3, 9.0)], |s| {
+        // With nothing at the playhead, nothing else is stopped either.
+        s.fade_and_stop_others.enabled = true;
+    });
+    start_list(&mut rig, 0);
+    assert_eq!(rig.state(2), CueState::Running);
+    assert_eq!(rig.engine.playhead(second()), Some(id(3)));
+    assert_eq!(rig.engine.playhead(list()), Some(id(1)));
+    // Cue 2 still runs: the next start is the next GO all the same.
+    start_list(&mut rig, 10);
+    assert_eq!(rig.state(3), CueState::Running);
+    assert_eq!(rig.engine.playhead(second()), None);
+    rig.start(20, 1);
+    let out = start_list(&mut rig, 30);
+    assert_eq!(ignored(&out), Some(GoIgnoredReason::NoCue));
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+#[test]
+fn a_disarmed_list_is_not_started_but_a_go_on_it_works() {
+    let mut rig = two_lists(vec![], vec![wait(2, 9.0)], |s| s.armed = false);
+    assert!(start_list(&mut rig, 0).is_empty());
+    assert_eq!(rig.state(2), CueState::Idle);
+    rig.at(10, Input::Go { list: second() });
+    assert_eq!(rig.state(2), CueState::Running);
+}
+
+#[test]
+fn a_list_is_protected_from_a_double_start_by_its_own_gos_only() {
+    let mut rig = two_lists(vec![wait(1, 9.0)], vec![wait(2, 9.0), wait(3, 9.0)], |_| {});
+    rig.ws.settings.min_go_interval = 1.0;
+    // A GO on the other list just before does not cost the trigger its cue.
+    rig.go(0);
+    start_list(&mut rig, 100);
+    assert_eq!(rig.state(2), CueState::Running);
+    let out = start_list(&mut rig, 200);
+    assert_eq!(ignored(&out), Some(GoIgnoredReason::DoubleGo));
+    let out = rig.at(1099, Input::Go { list: second() });
+    assert_eq!(ignored(&out), Some(GoIgnoredReason::DoubleGo));
+    assert_eq!(rig.state(3), CueState::Idle);
+    start_list(&mut rig, 1100);
+    assert_eq!(rig.state(3), CueState::Running);
+}
+
+#[test]
+fn a_lists_second_trigger_acts_on_its_running_cues_instead_of_a_go() {
+    let cues = || {
+        vec![
+            grp(2, GroupMode::Timeline, vec![wait(21, 9.0)]),
+            wait(3, 9.0),
+        ]
+    };
+    let mut rig = two_lists(vec![wait(1, 9.0)], cues(), |s| s.second_trigger = ST::Stop);
+    rig.start(0, 1);
+    start_list(&mut rig, 0);
+    start_list(&mut rig, 10);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.state(21), CueState::Idle);
+    assert_eq!(rig.state(3), CueState::Idle, "no GO with the stop");
+    assert_eq!(rig.state(1), CueState::Running, "another list");
+    // Nothing of it runs now: a GO again.
+    start_list(&mut rig, 20);
+    assert_eq!(rig.state(3), CueState::Running);
+    // A restart stops what runs and makes the GO in one.
+    let mut rig = two_lists(vec![], cues(), |s| {
+        s.second_trigger = ST::HardStopAndRestart;
+    });
+    start_list(&mut rig, 0);
+    start_list(&mut rig, 10);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.state(3), CueState::Running);
+}
+
+/// A list's second trigger ends the effects of its cues as a group's does: a stop lets them ring; a
+/// hard stop cuts them, those of a cue that has ended too, and a panic fades both.
+#[test]
+fn a_lists_second_trigger_ends_what_the_effects_of_its_cues_sound() {
+    for option in [ST::Stop, ST::HardStop, ST::HardStopAndRestart, ST::Panic] {
+        let cues = vec![wait(4, 9.0), echoing(2), echoing(3)];
+        let mut rig = two_lists(vec![echoing(1)], cues, |s| s.second_trigger = option);
+        for n in [1, 2] {
+            rig.start(0, n);
+            let run = rig.run(n);
+            rig.at(
+                300,
+                Input::ActionEnded {
+                    cue: id(n),
+                    run,
+                    at: 300,
+                },
+            );
+            rig.tail_began(300, n, run);
+            assert!(rig.engine.is_tailing(id(n)));
+        }
+        // Only echoes: nothing of the list runs, so its start is a GO.
+        start_list(&mut rig, 400);
+        assert!(rig.engine.is_tailing(id(2)), "{option:?}");
+        rig.start(400, 3);
+        let run = rig.run(3);
+        let out = start_list(&mut rig, 500);
+        let mine: Vec<_> = (rings(&out).into_iter())
+            .map(|(r, at, fade, ring)| (r == run, at, fade, ring))
+            .collect();
+        let (stop, cut, fade) = (
+            vec![(true, 500, None, true)],
+            vec![(true, 500, None, false), (false, 500, None, false)],
+            vec![
+                (true, 500, Some(1000), false),
+                (false, 500, Some(1000), false),
+            ],
+        );
+        let wanted = match option {
+            ST::Stop => stop,
+            ST::Panic => fade,
+            _ => cut,
+        };
+        assert_eq!(mine, wanted, "{option:?}");
+        assert!(rig.engine.is_tailing(id(1)), "another list's: {option:?}");
+    }
+}
+
+#[test]
+fn a_list_with_its_second_trigger_on_release_plays_while_the_key_is_held() {
+    let mut rig = two_lists(vec![], vec![wait(2, 9.0)], |s| {
+        s.second_trigger = ST::HardStop;
+        s.second_trigger_on_release = true;
+    });
+    start_list(&mut rig, 0);
+    assert_eq!(rig.state(2), CueState::Running);
+    rig.at(500, Input::ListTriggerReleased { list: second() });
+    assert_eq!(rig.state(2), CueState::Idle);
+    // Off, the release does nothing.
+    let mut rig = two_lists(vec![], vec![wait(2, 9.0)], |s| {
+        s.second_trigger = ST::HardStop
+    });
+    start_list(&mut rig, 0);
+    rig.at(500, Input::ListTriggerReleased { list: second() });
+    assert_eq!(rig.state(2), CueState::Running);
+}
+
+#[test]
+fn a_started_list_fades_out_the_other_lists_and_not_its_own_cues() {
+    let mut rig = two_lists(vec![wait(1, 9.0)], vec![wait(2, 9.0), wait(3, 9.0)], |s| {
+        s.fade_and_stop_others.enabled = true;
+    });
+    rig.start(0, 2);
+    rig.start(0, 1);
+    rig.at(
+        0,
+        Input::SetPlayhead {
+            list: second(),
+            cue: Some(id(3)),
+        },
+    );
+    // A GO on it is no start of it.
+    rig.at(5, Input::Go { list: second() });
+    assert_eq!(rig.state(1), CueState::Running);
+    rig.at(
+        6,
+        Input::Stop {
+            cue: id(3),
+            fade_out: None,
+        },
+    );
+    rig.at(
+        6,
+        Input::SetPlayhead {
+            list: second(),
+            cue: Some(id(3)),
+        },
+    );
+    start_list(&mut rig, 10);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert_eq!(rig.state(2), CueState::Running);
+    assert_eq!(rig.state(3), CueState::Running);
+}
+
+#[test]
+fn a_started_list_ducks_the_other_lists_until_none_of_its_cues_is_active() {
+    let duck_of = |out: &[Action], n: u128| -> Vec<f32> {
+        out.iter()
+            .filter_map(|a| match a {
+                Action::DuckVoice { cue, gain, .. } if *cue == id(n) => Some(*gain),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut first = wait(2, 1.0);
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut rig = two_lists(vec![cue(1, audio())], vec![first, wait(3, 1.0)], |s| {
+        s.duck_others.enabled = true;
+    });
+    rig.start(0, 1);
+    let out = start_list(&mut rig, 100);
+    assert_eq!(duck_of(&out, 1), [db_to_gain(-12.0)]);
+    // The cue that follows keeps it down.
+    assert!(duck_of(&rig.tick(1100), 1).is_empty());
+    assert_eq!(rig.state(3), CueState::Running);
+    assert_eq!(duck_of(&rig.tick(2100), 1), [1.0]);
+}
+
+#[test]
+fn a_list_set_to_auto_load_loads_the_cue_each_go_leaves_standing_by() {
+    let mut rig = two_lists(vec![], vec![wait(2, 9.0), wait(3, 9.0)], |s| {
+        s.auto_load = true
+    });
+    start_list(&mut rig, 0);
+    assert_eq!(rig.state(3), CueState::Loaded);
+}
+
+#[test]
+fn starting_a_cart_loads_its_armed_cues_up_to_the_limit_and_starts_none() {
+    let tiles: Vec<Cue> = (0..90u16)
+        .map(|n| {
+            let mut c = wait(100 + u128::from(n), 9.0);
+            c.cart_position = Some(CartPosition {
+                row: 1 + n / 15,
+                column: 1 + n % 15,
+            });
+            c.armed = n != 1;
+            c
+        })
+        .collect();
+    let mut rig = two_lists(vec![], tiles, |_| {});
+    rig.ws.cue_lists[1].cart = Some(CartGrid {
+        rows: 15,
+        columns: 15,
+    });
+    rig.start(0, 102);
+    start_list(&mut rig, 10);
+    assert_eq!(rig.state(100), CueState::Loaded);
+    assert_eq!(rig.state(101), CueState::Idle, "disarmed");
+    assert_eq!(rig.state(102), CueState::Running, "left as it is");
+    let loaded = |rig: &Rig| {
+        let states = rig.engine.cue_states();
+        states.filter(|(_, s)| *s == CueState::Loaded).count()
+    };
+    assert_eq!(loaded(&rig), MAX_CART_LOADS);
+    assert_eq!(rig.engine.cart_cues_not_loaded(), 90 - 2 - MAX_CART_LOADS);
+    // Again: no more of them.
+    start_list(&mut rig, 20);
+    assert_eq!(loaded(&rig), MAX_CART_LOADS);
+}
+
+#[test]
+fn a_start_of_a_list_that_plays_nothing_stops_and_ducks_nothing() {
+    type Make = fn(&mut Cue);
+    let quiet: [(&str, Make); 3] = [
+        ("disarmed", |c| c.armed = false),
+        ("broken", |c| c.kind = CueKind::Start { target: None }),
+        ("an empty group", |c| c.kind = group(vec![])),
+    ];
+    for (what, make) in quiet {
+        let mut standing = wait(2, 9.0);
+        make(&mut standing);
+        let mut rig = two_lists(vec![cue(1, audio())], vec![standing], |s| {
+            s.fade_and_stop_others.enabled = true;
+            s.duck_others.enabled = true;
+        });
+        rig.start(0, 1);
+        let out = start_list(&mut rig, 10);
+        assert_eq!(rig.state(1), CueState::Running, "{what}");
+        assert!(voice_stops(&out).is_empty(), "{what}");
+        assert!(
+            !out.iter().any(|a| matches!(a, Action::DuckVoice { .. })),
+            "{what}"
+        );
+    }
+}

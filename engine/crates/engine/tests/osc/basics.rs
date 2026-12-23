@@ -22,13 +22,15 @@ use openlab_core::{
     OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
-    Address, CUE_VERBS, CueField, CuePattern, DecodeError, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW,
-    HIDDEN_PASSCODE, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH,
-    MAX_FRAME_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET,
-    MAX_PACKET_BYTES, MAX_PEERS, MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL,
-    MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow,
-    Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE,
-    WORDS, decode_packet, encode_message, parse_address, reply_message, slip_encode, upper,
+    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, GLOBAL_MAX_FAILURES,
+    GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH,
+    MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS,
+    MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS, MAX_QUERIES_WAITING,
+    MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT, MAX_RECEIVED_LISTED_PER_CALL,
+    MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
+    Osc, OscInput, OscShow, Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder,
+    SlipEvent, Target, UDP_IDLE, WORDS, decode_packet, encode_message, parse_address,
+    reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -73,6 +75,8 @@ struct Show {
     controls: OscControls,
     capture: Option<u64>,
     enabled: bool,
+    /// How often the whole show was written out for a `/cueLists`.
+    built: std::cell::Cell<usize>,
 }
 
 impl Show {
@@ -92,6 +96,7 @@ impl Show {
             controls: OscControls::default(),
             capture: None,
             enabled: true,
+            built: std::cell::Cell::new(0),
         }
     }
 
@@ -217,6 +222,7 @@ impl OscShow for Show {
             .then(|| json!({"uniqueID": upper(id), "number": Show::number_of(id).unwrap_or("")}))
     }
     fn cue_lists_object(&self) -> Value {
+        self.built.set(self.built.get() + 1);
         json!([{"uniqueID": upper(LIST.0), "type": "Cue List"}])
     }
 }
@@ -421,7 +427,7 @@ fn each_supported_address_becomes_its_protocol_input() {
 fn inputs_become_the_messages_the_ui_sends() {
     let input = transport(TransportAction::Panic);
     assert_eq!(
-        input.into_client_message(RequestId(9)),
+        input.into_client_message(RequestId(9)).unwrap(),
         ClientMessage::Transport {
             id: RequestId(9),
             action: TransportAction::Panic
@@ -2747,6 +2753,113 @@ fn the_workspace_queries_answer_with_the_captured_shapes() {
     assert_eq!(old["address"], format!("/workspace/{}/playheadID", ws()));
 }
 
+/// One console asks for the whole show without end, another presses GO: the GO is taken
+/// before any answer is built. Each query is answered in the end, those past the room for one
+/// host or past the time with an `error`, and another host's in its turn.
+#[test]
+fn a_go_is_taken_however_many_heavy_queries_wait() {
+    let mut show = Show::open();
+    show.running = vec![CUE_1];
+    let mut osc = quiet_osc();
+    osc.set_heavy_queries(HeavyQueries::Waiting);
+    let greedy = Peer::Udp(ip_n(1));
+    let console = Peer::Udp(ip_n(2));
+    let heavy = [
+        "/cueLists",
+        "/runningCues",
+        "/cue/*/name",
+        "/cue/active/name",
+    ];
+    let room = MAX_QUERIES_WAITING_PER_HOST;
+    for i in 0..room + 5 {
+        let addr = heavy[i % heavy.len()];
+        let out = send(&mut osc, &show, greedy, T0, &msg(addr, vec![]));
+        assert!(out.inputs.is_empty());
+        if i < room {
+            assert!(out.replies.is_empty(), "{i}: waits");
+        } else {
+            assert_eq!(reply_json(&out.replies[0])["status"], "error", "{i}");
+        }
+    }
+    let go = send(&mut osc, &show, console, T0, &msg("/go", vec![]));
+    assert_eq!(
+        go.inputs,
+        vec![transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })]
+    );
+    assert_eq!(show.built.get(), 0, "nothing was built ahead of the GO");
+    assert_eq!(osc.stats().queries_refused, 5);
+    // The other console's own query has room, and a light one is answered at once.
+    let ask = |osc: &mut Osc, addr| send(osc, &show, console, T0, &msg(addr, vec![])).replies;
+    assert!(ask(&mut osc, "/cueLists").is_empty());
+    assert_eq!(ask(&mut osc, "/cue/1/name").len(), 1);
+    let docs = [DocShow {
+        doc: SINGLE_DOC,
+        show: &show,
+    }];
+    for i in 0..room {
+        let (peer, replies) = osc.answer_query(T0, &docs).unwrap();
+        assert_eq!(peer, greedy, "in the order they came");
+        let addr = heavy[i % heavy.len()];
+        assert!(replies.iter().all(|r| r.addr == format!("/reply{addr}")));
+        assert!(!replies.is_empty() && replies.iter().any(|r| reply_json(r)["status"] == "ok"));
+    }
+    let (peer, replies) = osc.answer_query(T0, &docs).unwrap();
+    assert_eq!((peer, replies.len()), (console, 1));
+    assert_eq!(reply_json(&replies[0])["data"][0]["type"], "Cue List");
+    assert!(!osc.has_queries());
+
+    // One no time was left for is refused, unbuilt.
+    let built = show.built.get();
+    assert!(ask(&mut osc, "/cueLists").is_empty());
+    let late = T0 + MAX_QUERY_WAIT;
+    assert!(!osc.query_overdue(late - Duration::from_millis(1)) && osc.query_overdue(late));
+    let (_, replies) = osc.answer_query(late, &docs).unwrap();
+    assert_eq!(reply_json(&replies[0])["status"], "error");
+    assert_eq!(show.built.get(), built);
+
+    // All hosts together have a bound too.
+    for i in 0..MAX_QUERIES_WAITING + 1 {
+        let peer = Peer::Udp(ip_n(10 + i));
+        let out = send(&mut osc, &show, peer, T0, &msg("/cueLists", vec![]));
+        assert_eq!(
+            out.replies.len(),
+            usize::from(i == MAX_QUERIES_WAITING),
+            "{i}"
+        );
+    }
+}
+
+/// A waiting query is judged by the rights its peer has when it is answered, and goes with its
+/// connection.
+#[test]
+fn a_waiting_query_answers_nobody_who_may_no_longer_ask() {
+    let show = Show::with_passcode("1234");
+    let mut osc = quiet_osc();
+    osc.set_heavy_queries(HeavyQueries::Waiting);
+    let connect = msg("/connect", vec![s("1234")]);
+    let query = msg("/cueLists", vec![]);
+    let docs = [DocShow {
+        doc: SINGLE_DOC,
+        show: &show,
+    }];
+    let refused = send(&mut osc, &show, udp(), T0, &query);
+    assert_eq!(reply_json(&refused.replies[0])["status"], "denied");
+    send(&mut osc, &show, udp(), T0, &connect);
+    assert!(send(&mut osc, &show, udp(), T0, &query).replies.is_empty());
+    osc.end_sessions();
+    let (_, replies) = osc.answer_query(T0, &docs).unwrap();
+    assert_eq!(reply_json(&replies[0])["status"], "denied");
+    assert_eq!(show.built.get(), 0);
+    send(&mut osc, &show, tcp_peer(1), T0, &connect);
+    send(&mut osc, &show, tcp_peer(1), T0, &query);
+    assert!(osc.has_queries());
+    osc.disconnect(tcp_peer(1));
+    assert!(!osc.has_queries());
+}
+
 #[test]
 fn version_and_workspaces_are_application_level_replies() {
     let show = Show::open();
@@ -4674,6 +4787,30 @@ fn every_address_osc_answers_is_in_the_user_reference() {
                 "/cue/active/...",
             ],
             "/cue/selected/name",
+        ),
+        (
+            ("overrides", 2),
+            &[
+                "/overrides/midiInputEnabled",
+                "/overrides/midiOutputEnabled",
+                "/overrides/mscInputEnabled",
+                "/overrides/mscOutputEnabled",
+                "/overrides/sysexInputEnabled",
+                "/overrides/sysexOutputEnabled",
+                "/overrides/networkExternalOutputEnabled",
+                "/overrides/timecodeInputEnabled",
+                "/overrides/timecodeOutputEnabled",
+                "/overrides/toggleMidiInput",
+                "/overrides/toggleMidiOutput",
+                "/overrides/toggleMscInput",
+                "/overrides/toggleMscOutput",
+                "/overrides/toggleSysexInput",
+                "/overrides/toggleSysexOutput",
+                "/overrides/toggleNetworkExternalOutput",
+                "/overrides/toggleTimecodeInput",
+                "/overrides/toggleTimecodeOutput",
+            ],
+            "/overrides/timecodeInputEnabled",
         ),
         (
             ("cue_id", 3),

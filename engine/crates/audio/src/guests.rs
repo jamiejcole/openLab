@@ -17,5 +17,9 @@ pub const GUEST_TAPS: usize = 32;
 /// not applied yet, besides [`crate::COMMAND_CAPACITY`] and [`crate::PENDING_CAPACITY`]; the rest
 /// wait on the control thread.
 pub const GUEST_COMMANDS: usize = 256;
+/// What the effects of guests' voices may cost together at most, out of what the others leave free
+/// of [`crate::EFFECTS_BUDGET`], which never counts them: a block has no time for both in full. It
+/// is four stereo chains of an equaliser, a compressor and a reverb at 48 kHz.
+pub const GUEST_EFFECTS_BUDGET: u64 = 60_000;
 /// Bytes the loop caches of guests' streams hold together, and the same for their loop exits.
 pub const GUEST_BUDGET_BYTES: usize = 32 << 20;

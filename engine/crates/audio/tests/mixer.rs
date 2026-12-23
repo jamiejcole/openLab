@@ -11,10 +11,10 @@ use common::*;
 use openlab_audio::effects::{Chain, EffectKind, EffectSpec};
 use openlab_audio::{
     AdmittedEffects, CommandKind, Curve, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam,
-    EffectsRefused, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
-    MixerController, OfflineRenderer, PatchRamp, Plays, RAMP_TOLERANCE, RejectReason, SILENCE_DB,
-    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
-    db_to_linear, ramp_value,
+    EffectsRefused, Event, Fade, FadeShape, FinishReason, GUEST_EFFECTS_BUDGET, GainTarget,
+    MAX_GAIN, MixerConfig, MixerController, OfflineRenderer, PatchRamp, Plays, RAMP_TOLERANCE,
+    RejectReason, SILENCE_DB, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects,
+    VoiceId, VoiceStart, db_to_linear, ramp_value,
 };
 use proptest::prelude::*;
 
@@ -2266,6 +2266,124 @@ fn values_set_on_the_start_sample_hold_from_the_first_frame() {
     assert!(out.iter().all(|x| (x - 1.0).abs() < 1e-3), "{}", out[0]);
 }
 
+/// A voice whose effects are on their way plays on without a sound and comes in where it then is:
+/// through them once they are there, dry when they are not in time. A pause stops that count.
+#[test]
+fn a_voice_waits_for_its_effects_in_silence_and_in_its_place() {
+    let sound: Vec<f32> = (0..12_000).map(|i| 0.1 + i as f32 * 1e-5).collect();
+    let voice = VoiceId(1);
+    let half = effect(EffectKind::Eq, &[("output", -6.0)]);
+    let low = 10f32.powf(-6.0 / 20.0);
+    // Comes in on output frame `at`, playing frame `at - late` of its sound there at `gain`.
+    let check = |out: &[f32], at: usize, late: usize, gain: f32, what: &str| {
+        assert!(out[..=at].iter().all(|x| *x == 0.0), "{what}: early");
+        let heard = &out[at + D as usize..8000];
+        let want = sound[at + D as usize - late..].iter().map(|x| x * gain);
+        for (i, (x, w)) in heard.iter().zip(want).enumerate() {
+            assert!((x - w).abs() < 1e-5, "{what}: frame {i}: {x}, not {w}");
+        }
+        assert!(max_step(&out[..8000]) < 0.002, "{what}");
+    };
+    let start = |ctl: &mut MixerController, at| {
+        let mut v = common::voice(ctl, 1, source(&sound), 1);
+        v.effects_within = 1000;
+        send_start(ctl, at, v);
+    };
+    let (out, ..) = scene(12_000, |ctl| {
+        start(ctl, 0);
+        let flat = EffectSpec::new(EffectKind::Eq);
+        let fx = admit(ctl, 1, &[flat]).unwrap();
+        ctl.send_effects(300, replace(1, Some(fx)));
+        // The value it was not built with holds from its first frame.
+        let values = [EffectParam {
+            effect: 0,
+            param: EffectKind::Eq.param("output").unwrap() as u8,
+            value: -6.0,
+        }];
+        let values = values.into();
+        ctl.send_effects(300, EffectCommand::Set { voice, values });
+    });
+    check(&out, 300, 0, low, "through them");
+    let (out, ..) = scene(12_000, |ctl| start(ctl, 0));
+    check(&out, 1000, 0, 1.0, "too late");
+    let (out, ..) = scene(12_000, |ctl| {
+        start(ctl, 0);
+        ctl.send_effects(300, replace(1, None));
+    });
+    check(&out, 300, 0, 1.0, "none after all");
+    let pause = |ctl: &mut MixerController| {
+        ctl.send(200, CommandKind::PauseVoice { voice });
+        let new_id = voice;
+        ctl.send(3000, CommandKind::ResumeVoice { voice, new_id });
+    };
+    let (out, ..) = scene(12_000, |ctl| {
+        start(ctl, 0);
+        pause(ctl);
+    });
+    check(&out, 3800, 2800, 1.0, "paused");
+    for at in [210, 2000] {
+        let (out, ..) = scene(12_000, |ctl| {
+            start(ctl, 0);
+            pause(ctl);
+            let fx = admit(ctl, 1, &[half]).unwrap();
+            ctl.send_effects(at, replace(1, Some(fx)));
+        });
+        check(&out, 3000, 2800, low, "there in the pause");
+    }
+}
+
+/// Where one chain follows another in the middle of a sound, on its voice or on one that takes over,
+/// its compressor and limiter hold the sound down as the ones before did.
+#[test]
+fn a_chain_goes_on_from_the_reduction_of_the_one_it_follows() {
+    let hard = [("threshold", -30.0), ("ratio", 8.0)];
+    let limited = [("limiter_on", 1.0), ("ceiling", -20.0), ("ratio", 1.0)];
+    // The limiter lets go a little within a crossfade: the sound goes into it in two halves.
+    for (values, most) in [(&hard[..], 0.08), (&limited, 0.2)] {
+        let spec = effect(EffectKind::Compressor, values);
+        let flat = EffectSpec::new(EffectKind::Eq);
+        let built = |ctl: &mut MixerController, specs: &[EffectSpec]| {
+            VoiceEffects::new(ctl.sample_rate(), 1, specs).unwrap()
+        };
+        let (out, ..) = scene(40_000, |ctl| {
+            let mut v = wet_voice(ctl, 1, &[0.5; 40_000], &[spec]);
+            let first = v.effects.as_ref().unwrap().state();
+            v.play_frames = Some(40_000);
+            send_start(ctl, 0, v);
+            // An effect is put before it: another chain.
+            let mut fx = built(ctl, &[flat, spec]);
+            let mut places = [None; 8];
+            places[1] = Some(0);
+            fx.follow(first, places);
+            let fx = ctl.admit_effects(fx, 0).unwrap();
+            let second = fx.state();
+            ctl.send_effects(20_005, replace(1, Some(fx)));
+            // Another voice takes over, with a value set as it starts.
+            let mut fx = built(ctl, &[flat, spec]);
+            places[0] = Some(0);
+            places[1] = Some(1);
+            fx.follow(second, places);
+            let mut v = voice(ctl, 2, source(&[0.5; 20_000]), 1);
+            v.effects = Some(ctl.admit_effects(fx, 0).unwrap());
+            v.crossfade = Fade::new(D, Curve::Linear);
+            send_start(ctl, 30_011, v);
+            ctl.send_effects(30_011, release(1, D));
+            let values = [EffectParam {
+                effect: 0,
+                param: 0,
+                value: 0.0,
+            }];
+            let voice = VoiceId(2);
+            let values = values.into();
+            ctl.send_effects(30_011, EffectCommand::Set { voice, values });
+        });
+        let level = out[19_999];
+        assert!(level < 0.11, "held down: {level}");
+        let off = (out[20_000..38_000].iter()).fold(0.0f32, |m, x| m.max((x / level - 1.0).abs()));
+        assert!(off < most, "{values:?}: {off}");
+    }
+}
+
 /// A tail that would go on for minutes is faded out within the longest time one may take.
 #[test]
 fn no_tail_rings_for_more_than_a_minute() {
@@ -2607,4 +2725,70 @@ fn guests_take_nothing_of_the_others() {
     assert_eq!(refused, vec![3, 100 + openlab_audio::GUEST_VOICES as u64]);
     assert!(alone.iter().any(|x| *x != 0.0));
     assert!(alone == beside, "the others were changed");
+}
+
+/// The guests' effects have what the others leave free, up to a budget of their own: full, it refuses
+/// a guest and nobody else, and the others have theirs whatever guests hold. Tails make way only on
+/// their own side.
+#[test]
+fn the_effects_of_guests_take_nothing_of_the_others_budget() {
+    let hall = [EffectSpec::new(EffectKind::Reverb); 8];
+    let chain = || VoiceEffects::new(48_000, 1, &hall).unwrap();
+    let cost = chain().cost();
+    let (fit, theirs) = (EFFECTS_BUDGET / cost, GUEST_EFFECTS_BUDGET / cost);
+    let (mut ctl, mut r) = setup(config(1));
+    let guests: Vec<_> = (0..theirs)
+        .map(|_| ctl.admit_guest_effects(chain(), 0).unwrap())
+        .collect();
+    assert_eq!(ctl.guest_effects_cost(), theirs * cost);
+    assert_eq!(ctl.effects_cost(), 0);
+    let free = GUEST_EFFECTS_BUDGET - theirs * cost;
+    let refused = EffectsRefused::Budget { cost, free };
+    assert_eq!(ctl.admit_guest_effects(chain(), 0).unwrap_err(), refused);
+    let show: Vec<_> = (0..fit)
+        .map(|_| ctl.admit_effects(chain(), 0).unwrap())
+        .collect();
+    assert!(ctl.admit_effects(chain(), 0).is_err());
+    assert_eq!(ctl.guest_effects_budget(), EFFECTS_BUDGET - fit * cost);
+
+    // All ring, then one voice more starts on each side.
+    let silent = u16::try_from(ctl.silent_patch()).unwrap();
+    let mut starts = Vec::new();
+    for (id, fx) in (0..).zip(show) {
+        let mut v = voice(&ctl, id, source(&[0.5; 1000]), 1);
+        v.effects = Some(fx);
+        send_start(&mut ctl, id, v);
+    }
+    for (id, fx) in (100..).zip(guests) {
+        let mut v = voice(&ctl, id, source(&[0.5; 1000]), 1);
+        (v.effects, v.guest, v.patch) = (Some(fx), true, silent);
+        starts.push((id, CommandKind::StartVoice(Box::new(v))));
+    }
+    ctl.send_guest_batch(starts);
+    r.render(3000, &[512]);
+    assert_eq!(ctl.ringing_voices().count() as u64, fit + theirs);
+    let mut v = voice(&ctl, 200, source(&vec![0.0; 90_000]), 1);
+    v.effects = Some(ctl.admit_guest_effects(chain(), 0).unwrap());
+    (v.guest, v.patch) = (true, silent);
+    ctl.send_guest_batch(vec![(4000, CommandKind::StartVoice(Box::new(v)))]);
+    r.render(3000, &[512]);
+    let gone = effect_events(&mut ctl);
+    assert_eq!(gone.len(), 1, "one guest made way: {gone:?}");
+    assert!(
+        gone.iter().any(|e| tail_ended(100)(e).is_some()),
+        "{gone:?}"
+    );
+    let mut v = voice(&ctl, 201, source(&vec![0.0; 90_000]), 1);
+    v.effects = Some(ctl.admit_effects(chain(), 0).unwrap());
+    send_start(&mut ctl, 7000, v);
+    r.render(3000, &[512]);
+    let gone = effect_events(&mut ctl);
+    assert_eq!(gone.len(), 1, "one of the others made way: {gone:?}");
+    assert!(gone.iter().any(|e| tail_ended(0)(e).is_some()), "{gone:?}");
+    // A guest's effects are told what to do in the guests' own room for commands.
+    let (voice, effects) = (VoiceId(200), None);
+    ctl.send_guest_effects(vec![(0, EffectCommand::Replace { voice, effects })]);
+    r.render(3000, &[512]);
+    ctl.collect_returns();
+    assert_eq!(ctl.guest_effects_cost(), (theirs - 1) * cost);
 }

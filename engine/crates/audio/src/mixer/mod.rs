@@ -252,6 +252,10 @@ pub struct VoiceStart {
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
+    /// The first entry of `slices` is what is left of the last pass of a slice that loops (a
+    /// start in that pass, or a voice taking over in it): a devamp there leaves that loop. The
+    /// table alone would show a slice played once.
+    pub in_loop: bool,
     /// Devamp link to the disk stream filling `source`; needed to devamp out of a loop and continue.
     pub link: Option<Arc<StreamLink>>,
     /// Room for the link's [`StreamLink::blend`] frames of a loop going on past a devamp that
@@ -269,6 +273,11 @@ pub struct VoiceStart {
     /// as the voice has, admitted by the mixer it is started in: anything else is taken out and
     /// reported ([`EffectEvent::Faulted`]), and the voice plays dry.
     pub effects: Option<Box<AdmittedEffects>>,
+    /// Without `effects`: they are on their way, and for this many frames at most the voice plays on
+    /// its samples without a sound, so that it is not heard without them. It comes in where it
+    /// then is, over the de-zipper, with the first [`EffectCommand::Replace`] or, after that long,
+    /// dry. A pause stops the count. 0: it waits for none.
+    pub effects_within: u64,
 }
 
 impl VoiceStart {
@@ -293,11 +302,13 @@ impl VoiceStart {
             envelope: FadeEnvelope::default(),
             crossfade: Fade::NONE,
             slices: Vec::new(),
+            in_loop: false,
             link: None,
             held: Vec::new(),
             live: false,
             guest: false,
             effects: None,
+            effects_within: 0,
         }
     }
 
@@ -571,7 +582,8 @@ pub enum Event {
     /// A devamp was accepted. `at` is where the voice leaves the loop if no underrun intervenes;
     /// the matching `SliceEnded` carries the actual sample.
     DevampScheduled { voice: VoiceId, at: SampleTime },
-    /// A devamp the voice cannot carry out: no such voice is playing, it has no slice table, a
+    /// A devamp the voice cannot carry out: no such voice is playing, it has no slice table, the
+    /// slice under way does not loop, a
     /// different devamp (other `stop`) is pending, a cut is needed while an earlier devamp's cut
     /// still waits to be sent, or leaving a loop needs a disk-stream `link` it does not have.
     /// Playback is unchanged. (A devamp while an earlier one's loop exit is still playing is
@@ -827,7 +839,7 @@ impl Mixer {
             RingBuffer::new(COMMAND_CAPACITY + PENDING_ROOM + GUEST_COMMANDS + 4 * max_voices + 1);
         let shared = Arc::new(Shared {
             meters: Meters::new(outs, max_voices, cue_outputs).with_patches(patches),
-            effects: EffectLoad::new(max_voices),
+            effects: EffectLoad::new(max_voices, show_voices),
             ..Shared::default()
         });
 

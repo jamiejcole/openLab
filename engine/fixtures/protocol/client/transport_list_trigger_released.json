@@ -1,0 +1,8 @@
+{
+  "type": "transport",
+  "id": 39,
+  "action": {
+    "type": "list_trigger_released",
+    "list": "00000000-0000-0000-0000-000000000001"
+  }
+}

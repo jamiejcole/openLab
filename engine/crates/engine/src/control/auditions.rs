@@ -208,6 +208,8 @@ impl DocCx<'_> {
                 _ => true,
             });
             fx.commands.append(&mut cut);
+            fx.chains
+                .retain(|(_, chain)| !lost.contains(&chain.voice()));
             for voice in lost {
                 if let Some((cue, run)) = self.doc.auditions.refuse(voice) {
                     let label = self.cue_label(cue);
@@ -223,8 +225,12 @@ impl DocCx<'_> {
                 }
             }
         }
-        let commands = std::mem::take(&mut fx.commands);
+        let mut commands = std::mem::take(&mut fx.commands);
+        let chains = std::mem::take(&mut fx.chains);
+        let chains = self.place_chains(true, &mut commands, chains, &mut fx.notices);
         self.eng.send_routed(commands, true);
+        self.eng.send_audition_effects(chains);
+        self.order_chains(true);
         self.after(fx)
     }
 
@@ -255,12 +261,15 @@ impl DocCx<'_> {
             self.eng.auditions.remove(&self.doc.id);
             return;
         }
+        // Before their voices' events, as for the show's.
+        self.each_audition_place(now, |cx, fx| cx.part_mixed_pairs(fx));
         let model = &self.doc.model;
         let held = |cue, run| model.holds_run(cue, run);
         let voices = &mut self.doc.auditions;
         for e in events {
             voices.event(e, &held, &mut fx);
         }
+        voices.settle_rings(&self.eng.ringing, self.eng.rendered(), &held, &mut fx);
         voices.poll_streams(now, start_limit, &mut fx);
         voices.expire_held(now, hold, &mut fx);
         self.follow_auditions(fx, now);
@@ -268,10 +277,13 @@ impl DocCx<'_> {
             cx.expire_held_pictures(now, hold, fx);
             cx.start_waiting_pictures(now, fx);
             cx.follow_late_hand_overs(now, fx);
+            cx.follow_held_glides(now, fx);
         });
         let fx = self.with_auditions(now, |voices, runs, env, fx| {
             voices.start_seeks(env, fx);
             voices.follow_rates(runs, env, fx);
+            voices.step_effects(env, fx);
+            voices.late_chains(env.now, fx);
         });
         let outputs = &self.eng.outputs;
         self.doc.auditions.note_drifts(|v| outputs.drift(v));
@@ -399,6 +411,11 @@ impl DocCx<'_> {
         }
         runs.sort();
         self.end_auditions(runs, now);
+        // What still rang there of auditions that had ended goes with it.
+        let outputs = &self.eng.outputs;
+        let mut rang = (self.doc.auditions).ringing_runs(|voice| outputs.output_of(voice) == key);
+        rang.retain(|(_, run)| self.doc.model.engine().lets_ring(*run));
+        self.end_auditions(rang, now);
         let floor = if key == 0 { self.stop_floor() } else { None };
         let voices = (self.eng.outputs).on_output(key, self.doc.auditions.playing_ids());
         self.doc.auditions.unmeter(&voices);
@@ -433,12 +450,12 @@ impl DocCx<'_> {
 
     /// [`Self::silence_orphans`] for the auditions: voices still sounding for a cue in `scope`
     /// whose audition no longer owns them.
-    pub(super) fn silence_audition_orphans(&mut self, scope: Scope, now: SampleTime) {
+    pub(super) fn silence_audition_orphans(&mut self, scope: Scope<'_>, now: SampleTime) {
         if self.doc.auditions.is_idle() {
             return;
         }
         let model = &self.doc.model;
-        let engine = model.engine();
+        let (engine, index) = (model.engine(), self.doc.media.index());
         let owned = |cue: CueId, run: RunId| {
             model.holds_run(cue, run)
                 && matches!(
@@ -447,19 +464,22 @@ impl DocCx<'_> {
                 )
         };
         let orphans = (self.doc.auditions)
-            .orphans(|cue, run| scope.holds(cue, model.ws()) && !owned(cue, run));
+            .orphans(|cue, run| scope.holds(cue, model.ws(), index) && !owned(cue, run));
         if orphans.is_empty() {
             return;
         }
         let fade = self.orphan_fade(scope, now);
         let floor = self.stop_floor();
-        let commands = (orphans.into_iter())
-            .map(|voice| {
-                let at = self.doc.auditions.stop_date(voice, now, floor);
-                (at, CommandKind::StopVoice { voice, fade })
-            })
-            .collect();
-        self.eng.send_routed(commands, true);
+        let mut fx = Effects::default();
+        for (voice, run, plays) in orphans {
+            let at = self.doc.auditions.stop_date(voice, now, floor);
+            if !self.doc.model.engine().lets_ring(run) {
+                (fx.commands).push((at, CommandKind::StopVoice { voice, fade }));
+            } else if plays && fade.frames == 0 {
+                self.doc.auditions.release_voice(voice, at, &mut fx);
+            }
+        }
+        self.follow_auditions(fx, now);
     }
 
     /// After the patches were synced and before the slots handed out are routed: auditions that
@@ -518,10 +538,12 @@ impl DocCx<'_> {
     }
 
     /// [`Self::release_held_stops`] for the auditions.
-    pub(super) fn release_held_audition_stops(&mut self, panic_end: Option<SampleTime>) {
-        for place in Place::AUDITIONS {
-            self.turned(place).release_held_stops(panic_end);
-        }
+    pub(super) fn release_held_audition_stops(
+        &mut self,
+        panic_end: Option<SampleTime>,
+        now: SampleTime,
+    ) {
+        self.each_audition_place(now, |cx, fx| cx.release_held_stops(panic_end, fx));
     }
 }
 

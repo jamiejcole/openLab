@@ -219,9 +219,13 @@ final class FooterBar: NSView {
         let midi = status?.midiOverrides ?? MidiOverrides()
         let output =
             status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
-        // An input override has its own words: the show's MIDI triggers and controls do nothing.
-        overrideLabel.isHidden = !(connected && (output || midi.anyInputDisabled))
-        let words = [output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil]
+        // An input override has its own words: the show's MIDI or timecode does nothing.
+        let timecodeInput = status?.timecodeInputDisabled == true
+        overrideLabel.isHidden = !(connected && (output || midi.anyInputDisabled || timecodeInput))
+        let words = [
+            output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
+            timecodeInput ? loc("footer.overrideTimecodeInput") : nil,
+        ]
         overrideLabel.stringValue = words.compactMap { $0 }.joined(separator: " · ")
         let text = connected ? Self.alarmText(status) : nil
         alarmButton.isHidden = text == nil

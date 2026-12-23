@@ -14,6 +14,7 @@
 //! picture is moved back by as much, so the two stay together.
 
 use openlab_audio::{CommandKind, Fade, MediaInfo};
+use openlab_core::stage_link::FileId;
 use openlab_core::{Action, CueId, CueKind, CueState, Input, PatchId, RunId, SampleTime};
 
 use super::DocCx;
@@ -145,6 +146,16 @@ impl DocCx<'_> {
         open
     }
 
+    /// Which file Video cue `cue`'s sound open ahead has open, if a start from the top would take
+    /// it.
+    pub(super) fn primed_sound_file(&mut self, cue: CueId) -> Option<FileId> {
+        let mut file = None;
+        self.on_sound(RunId(0), &mut Effects::default(), |voices, env, _| {
+            file = voices.primed_file(cue, env);
+        });
+        file
+    }
+
     /// Loads the sound of run `run` of Video cue `cue` from its top on its primed stream, if it
     /// has sound and a prime that still matches; `false` otherwise (nothing loaded).
     pub(super) fn load_primed_sound(&mut self, cue: CueId, run: RunId, fx: &mut Effects) -> bool {
@@ -234,6 +245,7 @@ impl DocCx<'_> {
         own.feedback.retain(|i| lifecycle(i).is_none());
         own.deferred.retain(|(_, i)| lifecycle(i).is_none());
         fx.commands.append(&mut own.commands);
+        fx.chains.append(&mut own.chains);
         fx.feedback.append(&mut own.feedback);
         fx.deferred.append(&mut own.deferred);
         fx.notices.append(&mut own.notices);
@@ -253,11 +265,11 @@ impl DocCx<'_> {
 
     /// The voices of Video cues whose action is over (`StateChanged` to idle, post-wait or
     /// broken: it ended, stopped, broke or was reset) are cut on that sample, as their pictures
-    /// go: a picture that failed takes its sound with it. A voice that ended by itself, or is
+    /// go: a picture that failed takes its sound with it. The effects of one that ended or was
+    /// stopped to ring do so. A voice that ended by itself, or is
     /// already stopping to that sample, is not there to cut. A run the cue started since is
     /// left alone.
     pub(super) fn end_sounds(&mut self, actions: &[Action], fx: &mut Effects) {
-        let commands = &mut fx.commands;
         for action in actions {
             let Action::StateChanged { cue, state, at } = *action else {
                 continue;
@@ -275,8 +287,10 @@ impl DocCx<'_> {
             );
             let current = self.side_run_of(cue).filter(|_| !over);
             for (voice, of, run) in self.doc.voices.sounding() {
-                if of == cue && Some(run) != current {
-                    commands.push((
+                if of == cue && Some(run) != current && self.doc.model.engine().lets_ring(run) {
+                    self.doc.voices.release_voice(voice, at, fx);
+                } else if of == cue && Some(run) != current {
+                    fx.commands.push((
                         at,
                         CommandKind::StopVoice {
                             voice,

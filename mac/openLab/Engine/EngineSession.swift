@@ -214,6 +214,11 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// Engine-wide: with `disabled`, incoming timecode starts nothing.
+    func setTimecodeInputOverride(disabled: Bool) async -> Result<OkBody, EngineError> {
+        await appClient.send { .request(id: $0, .setTimecodeInputOverride(disabled: disabled)) }
+    }
+
     /// App-scope cue hotkey: the engine matches it in every open workspace.
     func hotkey(key: String, modifiers: HotkeyModifiers, up: Bool) async -> Result<OkBody, EngineError> {
         await appClient.send { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }
@@ -402,7 +407,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             path: path,
             dirty: store.document?.dirty ?? listed?.dirty ?? false,
             // The listed hash is of the listed path: a newer path (a save as not listed yet) has none.
-            pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil)
+            pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil,
+            host: listed?.host)
     }
 
     private func startReattach() {

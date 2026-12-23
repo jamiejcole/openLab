@@ -81,6 +81,10 @@ pub trait OscShow {
     fn list_number(&self, _list: CueListId) -> Option<String> {
         None
     }
+    /// The value `field` of a list or cart named itself reports; `None` when a list has none.
+    fn list_property(&self, _list: CueListId, _field: CueField) -> Option<Value> {
+        None
+    }
     /// The grid of the cart `list`; `None` for a cue list (or no such list).
     fn cart_grid(&self, _list: CueListId) -> Option<openlab_core::CartGrid> {
         None
@@ -218,6 +222,67 @@ pub enum CueField {
     CartColumns,
 }
 
+/// A switch of the Override Controls window, as OSC names it. Its bit in the engine's state word
+/// is its place here: set while the switch is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverrideSwitch {
+    MidiInput,
+    MidiOutput,
+    MscInput,
+    MscOutput,
+    SysexInput,
+    SysexOutput,
+    NetworkOutput,
+    TimecodeInput,
+    TimecodeOutput,
+}
+
+impl OverrideSwitch {
+    pub const ALL: [Self; 9] = [
+        Self::MidiInput,
+        Self::MidiOutput,
+        Self::MscInput,
+        Self::MscOutput,
+        Self::SysexInput,
+        Self::SysexOutput,
+        Self::NetworkOutput,
+        Self::TimecodeInput,
+        Self::TimecodeOutput,
+    ];
+
+    /// The address that reads and sets it, and the one that flips it, after `/overrides/`.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::MidiInput => ("midiInputEnabled", "toggleMidiInput"),
+            Self::MidiOutput => ("midiOutputEnabled", "toggleMidiOutput"),
+            Self::MscInput => ("mscInputEnabled", "toggleMscInput"),
+            Self::MscOutput => ("mscOutputEnabled", "toggleMscOutput"),
+            Self::SysexInput => ("sysexInputEnabled", "toggleSysexInput"),
+            Self::SysexOutput => ("sysexOutputEnabled", "toggleSysexOutput"),
+            Self::NetworkOutput => (
+                "networkExternalOutputEnabled",
+                "toggleNetworkExternalOutput",
+            ),
+            Self::TimecodeInput => ("timecodeInputEnabled", "toggleTimecodeInput"),
+            Self::TimecodeOutput => ("timecodeOutputEnabled", "toggleTimecodeOutput"),
+        }
+    }
+
+    /// The state word `off` with this switch set to `enabled`.
+    pub fn apply(self, off: u16, enabled: bool) -> u16 {
+        if enabled {
+            off & !self.bit()
+        } else {
+            off | self.bit()
+        }
+    }
+
+    /// Its bit of the state word.
+    pub fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OscInput {
@@ -225,12 +290,18 @@ pub enum OscInput {
     Command(Box<Command>),
     /// A workspace setting that is no edit (live fade preview): the request the app sends.
     Request(Request),
+    /// One Override Controls switch to set: no edit and no app request (the app's requests set
+    /// several at once, which would undo one another here).
+    Override {
+        switch: OverrideSwitch,
+        enabled: bool,
+    },
 }
 
 impl OscInput {
     /// The protocol message for it; the runtime picks the request id.
-    pub fn into_client_message(self, id: RequestId) -> ClientMessage {
-        match self {
+    pub fn into_client_message(self, id: RequestId) -> Option<ClientMessage> {
+        Some(match self {
             Self::Transport(action) => ClientMessage::Transport { id, action },
             Self::Command(command) => ClientMessage::Command {
                 id,
@@ -238,7 +309,8 @@ impl OscInput {
                 coalesce: None,
             },
             Self::Request(request) => ClientMessage::Request { id, request },
-        }
+            Self::Override { .. } => return None,
+        })
     }
 }
 
@@ -372,6 +444,10 @@ pub enum Address {
     LiveFadePreview,
     /// `/toggleLiveFadePreview`: no argument flips the setting, a flag sets it.
     ToggleLiveFadePreview,
+    /// `/overrides/{switch}Enabled`: no argument reads the switch, a flag sets it.
+    Override(OverrideSwitch),
+    /// `/overrides/toggle{Switch}`: flips it.
+    ToggleOverride(OverrideSwitch),
     Playhead(PlayheadTarget),
     Select(PlayheadTarget),
     Cue {
@@ -461,6 +537,16 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
             Some((_, address)) if !(prefixed && is_application(address)) => address.clone(),
             _ => other(),
         },
+        ["overrides", word] => (OverrideSwitch::ALL.into_iter())
+            .find_map(|switch| {
+                let (set, toggle) = switch.words();
+                if *word == set {
+                    Some(Address::Override(switch))
+                } else {
+                    (*word == toggle).then_some(Address::ToggleOverride(switch))
+                }
+            })
+            .unwrap_or_else(other),
         ["playhead", target] => Address::Playhead(target_of(target)),
         ["select", target] => Address::Select(target_of(target)),
         ["cue", number, verb] => match verb_of(verb) {
@@ -626,6 +712,9 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         // A read is a read; setting it is a Control action (it is a view option, not an edit).
         Address::LiveFadePreview if args.is_empty() => OscRight::View,
         Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
+        // As live fade preview: a switch of the engine's, not an edit.
+        Address::Override(_) if args.is_empty() => OscRight::View,
+        Address::Override(_) | Address::ToggleOverride(_) => OscRight::Control,
         Address::Go
         | Address::Stop
         | Address::HardStop
@@ -773,6 +862,20 @@ pub fn app_reply(docs: &[DocShow<'_>], info: &ServerInfo, address: &Address) -> 
     Some(reply.scoped(Scope::App))
 }
 
+/// Whether answering means reading the whole show or writing out many cues: the queries that
+/// give cue objects, and reading a property of every cue a pattern matches or that is running.
+/// Such a message only asks: it changes nothing, whatever its arguments.
+pub fn is_heavy_query(address: &Address, args: &[OscType]) -> bool {
+    match address {
+        Address::Query(query) => !matches!(query, Query::PlayheadId { .. }),
+        Address::Cue {
+            cue: CueRef::Pattern(_) | CueRef::Active,
+            verb: Verb::Field(_),
+        } => args.is_empty(),
+        _ => false,
+    }
+}
+
 /// Looks cues up and checks arguments for every address except `/connect`, `/updates`,
 /// `/udpReplyPort`, `/version` and `/workspaces`, which the session logic owns.
 pub fn resolve(
@@ -801,6 +904,8 @@ pub fn resolve(
         Address::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         Address::ResetAll => Resolved::input(TransportAction::ResetAll),
         Address::Go => go(show, args),
+        // Answered by [`override_message`], which needs the engine's state, not the show.
+        Address::Override(_) | Address::ToggleOverride(_) => Resolved::error(),
         Address::LiveFadePreview => live_fade_preview(show, args, false),
         Address::ToggleLiveFadePreview => live_fade_preview(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
@@ -888,6 +993,27 @@ fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Reso
         inputs: vec![OscInput::Request(Request::SetLiveFadePreview { on })],
         ..Resolved::default()
     }
+}
+
+/// The override addresses, against `off`, the engine's switches that are off
+/// ([`OverrideSwitch::bit`]). A set is sent even when the switch is as asked (the engine ignores
+/// that); a toggle sends the opposite of what it reads, so that the same message reaching several
+/// workspaces flips it once.
+pub fn override_message(address: &Address, args: &[OscType], off: u16) -> Option<Resolved> {
+    let send = |switch, enabled| Resolved {
+        inputs: vec![OscInput::Override { switch, enabled }],
+        ..Resolved::default()
+    };
+    Some(match (address, args) {
+        (Address::Override(s), []) => Resolved::reply(Reply::ok(json!(off & s.bit() == 0))),
+        (Address::Override(s), [arg]) => match flag_arg(arg) {
+            Some(enabled) => send(*s, enabled),
+            None => Resolved::error(),
+        },
+        (Address::ToggleOverride(s), []) => send(*s, off & s.bit() != 0),
+        (Address::Override(_) | Address::ToggleOverride(_), _) => Resolved::error(),
+        _ => return None,
+    })
 }
 
 /// `/go`: the active list's playhead cue; with a string argument, from the cue with that number
@@ -1043,13 +1169,23 @@ fn cue_message(
     let rewrite = !matches!(cue, CueRef::Number(_) | CueRef::Id(_));
     for target in targets {
         let before = out.replies.len();
+        let sent = out.inputs.len();
         match target {
             Target::Cue(id) => cue_verb(show, id, verb, args, &mut out),
             Target::List(list) => {
-                list_verb(show, list, verb, args, &mut out);
-                // Named by its id or number, a list that has nothing to say is told so; one a
-                // pattern reached is skipped.
-                if matches!(cue, CueRef::Id(_) | CueRef::Number(_)) && out.replies.len() == before {
+                // Named by its id or number, a list also starts and answers for its own settings,
+                // and is told when it has nothing to say; one a pattern reached is skipped, so
+                // `/cue/*/start` does not start lists.
+                let named = matches!(cue, CueRef::Id(_) | CueRef::Number(_));
+                if named {
+                    named_list_verb(show, list, verb, args, &mut out);
+                }
+                let quiet =
+                    |out: &Resolved| out.replies.len() == before && out.inputs.len() == sent;
+                if quiet(&out) {
+                    list_verb(show, list, verb, args, &mut out);
+                }
+                if named && quiet(&out) {
                     out.replies.push(Reply::error());
                 }
             }
@@ -1141,6 +1277,39 @@ fn list_verb(
         Verb::Field(CueField::CartColumns) => {
             if let Some(grid) = show.cart_grid(list) {
                 out.replies.push(Reply::ok(json!(grid.columns)));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What a cue list or cart named by its own number or id does besides answering for its name
+/// and number: `start` starts it as its triggers do (QLab 5 manual p. 134), and its notes, armed
+/// state and flag are read and written as a cue's.
+fn named_list_verb(
+    show: &dyn OscShow,
+    list: CueListId,
+    verb: Verb,
+    args: &[OscType],
+    out: &mut Resolved,
+) {
+    match (verb, args) {
+        (Verb::Start, []) => {
+            let action = TransportAction::StartList { list };
+            out.inputs.push(OscInput::Transport(action));
+        }
+        (Verb::Field(field), []) => {
+            if let Some(value) = show.list_property(list, field) {
+                out.replies.push(Reply::ok(value));
+            }
+        }
+        (Verb::Field(field @ (CueField::Notes | CueField::Armed | CueField::Flagged)), _) => {
+            // Read as a cue's; only what the value is set on differs.
+            if let Some(Command::SetCueProperty { property, .. }) =
+                set_field(CueId(list.0), field, args)
+            {
+                let command = Command::SetCueListProperty { id: list, property };
+                out.inputs.push(OscInput::Command(Box::new(command)));
             }
         }
         _ => {}

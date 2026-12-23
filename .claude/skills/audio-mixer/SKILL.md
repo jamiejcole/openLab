@@ -30,9 +30,9 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | Queue | Direction | Capacity | Contents |
 |---|---|---|---|
 | commands | control to audio | `COMMAND_CAPACITY` 1024 (+ `GUEST_COMMANDS`, kept for guests) | `Command { at, kind }` |
-| effect events | audio to control | 1024 | `EffectEvent` (`poll_effect_event`), kept apart from `Event` so that only who gives voices effects has to know them |
+| effect events | audio to control | `EVENT_CAPACITY` 1280 | `EffectEvent` (`poll_effect_event`), kept apart from `Event` so that only who gives voices effects has to know them |
 | events | audio to control | `EVENT_CAPACITY` 1280 | small `Copy` `Event` with exact sample `at`; when full, dropped and counted. Not sorted by `at` within a block |
-| returns | audio to control | commands + `PENDING_CAPACITY` + 4 x voices + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
+| returns | audio to control | commands + `PENDING_CAPACITY` + `GUEST_COMMANDS` (theirs pending) + 4 x voices, `GUEST_VOICES` among them, + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
 
 ## `MixerConfig` limits (validated in `Mixer::new`)
 | Field | Default | Limit |
@@ -47,7 +47,8 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | `lookahead_ms` | 500 | 10 to 60000 |
 
 **Guests** (`guests.rs`; auditions). `Mixer::new` allocates on top of the configuration: `GUEST_VOICES` (32) slots at the end of the pool, used only by a `VoiceStart::guest` (the others never use them: each part is full on its own, and the others sit where they would without guests, so sums are bit-equal), and one patch after the configured ones (`silent_patch`) that starts silent, ignores routing and takes guests only.
-- `send_guest_batch` keeps at most `GUEST_COMMANDS` (256) in the queue and the pending set, both that much larger; the rest wait on the control thread, `withdraw_guests` drops them. A guest reports no loops or slice ends.
+- Their effects have what the others leave free of `EFFECTS_BUDGET`, at most `GUEST_EFFECTS_BUDGET` (6 % of a core): `admit_guest_effects`, `guest_effects_budget`. On top of a full budget they would make a 64-frame block late (measured with `cpu_budget.rs`). The others are admitted as if there were no guests. `make_way` looks at each part of the pool alone, so a guest's tail never makes way for another voice nor the other way round. `EffectLoad` tells the parts apart by pool slot.
+- `send_guest_batch` and `send_guest_effects` keep at most `GUEST_COMMANDS` (256) in the queue and the pending set, both that much larger; the rest wait on the control thread, `withdraw_guests` drops them. A guest reports no loops or slice ends.
 - Cost: about 9 MiB (measured) per output device's mixer at 24 channels a voice, 128 cue outputs and 1024-frame blocks; processor time only while guests play.
 
 ## Faults
@@ -122,6 +123,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - `EndOfStream`: producer dropped and every whole frame consumed.
 - `OutPoint`: `play_frames` played, the slice table's last play ended, or a devamp stop.
   - **`EndAt { voice, entry, frames }`** (its cue's end time moved while it plays): entry `entry` becomes the table's last, `frames` long. A voice already past that point (or `frames` 0) ends on its next frame, so a paused one ends on the sample it resumes on.
+    - A paused voice keeps its place in entry `entry` when the end moves behind it: a later `EndAt` ahead of it again plays on from there, and only an end still behind on the resume ends it.
     - Only an entry played once changes length and only the last one grows; anything else is ignored. A grown entry needs its disk stream told the same (`StreamHandle::set_end`, skill `audio-streaming`), or the voice underruns at the old end.
     - Truncating the table keeps its memory (nothing freed on the audio thread). The built-in fade-out follows the new end by file position, gliding there over the de-zipper length so the gain never steps (reference `signal-and-curves`, integrated fades).
 - `Stopped`: `StopVoice` with `fade.frames == 0` cuts on sample `at`. With a fade the stop gain ramps to 0, finishing at `at + fade.frames`, the first sample where it is exactly 0. Nothing after that is read or counted as underrun.
@@ -161,6 +163,7 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - **Other commands while paused.**
   - `StopVoice`, with or without a fade, after the tail (and every kept tail) is over ends it at once: `VoiceFinished { Stopped }` on the stop's sample. While a tail still sounds, the tail is the stop's fade: the voice ends when the last tail does, `VoiceFinished { Stopped }` on the first sample after it (P+D for a full tail), and a resume sent meanwhile is ignored.
   - `Ramp` applies and is heard from the resume (its de-zipper or fade starts there).
+  - A `Ramp` with no fade that comes after a resume from silence (every tail over, its effects silent), before the voice is rendered again, is there at once, as on a voice's start sample (`Voice::hushed`): the cue engine puts the levels moved during the pause there. An effect's value too. While a tail or an echo still sounds it is de-zippered.
   - `Devamp` is accepted as for a playing voice (the disk stream may cut at once). Its answer waits for the resume, which sends exactly one `DevampScheduled { voice: new_id, at }` however many devamps came in while paused.
   - A devamp answered before the pause is not announced again by the resume (its `at` is stale); the cue engine re-sends the pending devamp for the fresh id after the resume and that repeat gets the corrected `at`.
 - **Ignored, no event:** pausing an unknown or already-paused voice; resuming a voice that is unknown, not paused, or stopped in its tail (no re-key either).
@@ -172,6 +175,8 @@ A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` f
 - **Hand-over:** `VoiceEffects::new` (allocates megabytes: not on the control loop) → `MixerController::admit_effects` (the cost gate) → `VoiceStart::effects` or `EffectCommand::Replace`. The box comes back on the return queue; dropping it gives its cost back. A chain for other channels or another mixer is refused by the mixer as `Faulted`, and the voice plays dry.
 - **`EffectCommand`** (`send_effects`, ordered with every other command): `Release`, `Replace`, `Set` (values together, 50 ms each: a Fade sends steps at most 50 ms apart), `SetOn` (bypass).
   - `Replace` crossfades over the de-zipper; one during a crossfade waits for it (latest wins), and values go to the latest chain sent.
+  - A voice started with `effects_within` and no chain plays on in silence for so many frames at most, until the first `Replace` (`Voice::waits`): the mixer keeps the bound, whatever the control thread does. It comes in over the de-zipper, into the chain, on its own position; a pause stops the count.
+  - `VoiceEffects::follow` names the chain it goes on from (`ChainState`, atomics that chain writes after every segment). The compressors take their reduction from there as the chain comes in, so on the sample when both are in one mixer, a block old at most when not.
   - A new chain starts empty, so a reorder loses the old chain's tail; coming in on a sounding voice its delay lines record from silence up (`Chain::begin_softly`), or their first echo would play back an edge.
 - **Endings.** `VoiceFinished` comes where the voice's *sound* ends: its own end, its out point, a devamp stop, or the end of a `Release` fade. Its `VoiceStart` goes back then, and it **rings** (`Voice::ringing`) under its old id: it takes ramps, moves, `Set`, `StopVoice`, and has meters. `EffectEvent::TailEnded` is the end of that; `ringing_voices` / `is_ringing` say who rings, also after a lost event.
   - `StopVoice` is the hard stop (Hard Stop, Panic): its fade is on what is heard and nothing rings after it, on a playing voice (only `VoiceFinished`) as on a ringing one (only `TailEnded`).

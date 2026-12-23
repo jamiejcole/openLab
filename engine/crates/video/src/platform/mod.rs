@@ -22,6 +22,8 @@ mod building;
     feature = "test-support"
 ))]
 mod effect_tests;
+#[cfg(any(target_os = "macos", windows))]
+mod first_frame;
 #[cfg(all(any(target_os = "macos", windows), feature = "test-support"))]
 mod offscreen;
 #[cfg(any(target_os = "macos", windows))]
@@ -59,7 +61,8 @@ fn print_probe(report: &openlab_core::video_probe::ProbeReport) -> ExitCode {
 }
 
 /// Runs the stage host with `args` until the engine says `quit` or its input ends; with
-/// `--probe <file>`, says what the file is and exits.
+/// `--probe <file>`, says what the file is and exits; with `--frame still|movie <file>`, writes a
+/// small picture of it and exits (elsewhere than macOS and Windows there is none).
 pub fn run(args: Vec<String>) -> ExitCode {
     #[cfg(target_os = "macos")]
     return mac::run(args);

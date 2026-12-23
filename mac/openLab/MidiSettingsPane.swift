@@ -385,14 +385,15 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         controlFieldEnded(field)
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommand selector: Selector) -> Bool {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        // The typing is dropped first, so leaving the box stores nothing.
+        _ = control.endTyping(by: selector)
         if let id = patchID(control), let row = rows.first(where: { $0.id == id }) {
             (control as? NSTextField)?.stringValue = row.name
         } else {
             renderControls(force: true)
         }
-        control.window?.makeFirstResponder(nil)
         return true
     }
 

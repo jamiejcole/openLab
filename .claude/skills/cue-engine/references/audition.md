@@ -13,6 +13,7 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - `AuditionGo`, `AuditionGoFrom`, `AuditionStart`, `AuditionPreview` begin one; nothing else does. A hotkey, MIDI, timecode or wall-clock trigger is `Input::Start`: the show's.
 - An audition's GO moves the playhead and counts for double-GO protection as a GO does; it auto-loads nothing.
 - `split` says who hears an input: feedback by its run id; Panic, Stop All, Pause All, Resume All, Reset All, `DeviceLost` and availability both; the operator's Stop, Pause, Resume, Reset and `PanicCue` on a cue both; a Seek of a cue that is active only as an audition and a Revert of a Fade whose last run was an audition only the auditions; Load, `TriggerReleased` and the rest only the show.
+- `Each` is split item by item. A list's own triggers (`StartList`, `ListTriggerReleased`) and an event's brackets are the show's alone: the cue a list starts leaves its audition, and its second trigger, ducks and "stop others" reach no audition.
 - `InShow(input)` is the input for the show alone: incoming timecode's Stop, Pause and Resume.
 - A second Panic cuts both sides, also when the first came before the audition.
 
@@ -21,7 +22,7 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - An auditioned control or Fade cue aimed at one, or at a group holding one, does nothing to it and says so (`AuditionInShow { by }`).
 - A cue started in the show, by anything and also when its run is over at once (`started`), ends its audition (`yield_to_show`): 50 ms fade, or at once if it does not sound. Its Audition Preview goes on.
 - A child auditioned on its own while its playlist plays in the show ends alone.
-- Arm, Disarm, Target and GoTo act on the show as usual.
+- Arm, Disarm, Target and GoTo act on the show as usual; an auditioned GoTo and an audition's GO also say who moved the playhead (`playhead_move`), so GO goes to that list as after the show's.
 
 ## Outputs
 - An audition takes the rows as they are when it begins, for all that it starts; a loaded cue those of its load.

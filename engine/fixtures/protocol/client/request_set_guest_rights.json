@@ -1,0 +1,13 @@
+{
+  "type": "request",
+  "id": 103,
+  "request": {
+    "type": "set_guest_rights",
+    "key": "0101010101010101010101010101010101010101010101010101010101010101",
+    "rights": {
+      "view": true,
+      "edit": true,
+      "control": false
+    }
+  }
+}

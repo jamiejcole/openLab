@@ -68,7 +68,11 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let last = view.win.settings.closing == Some(which);
     let done = tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
         view.win.settings.end_typing(ui, which);
-        content(ui, view, patch)
+        // The editor's fields keep what is typed in a place of their own.
+        view.win.settings.swap_patch_draft();
+        let done = content(ui, view, patch);
+        view.win.settings.swap_patch_draft();
+        done
     });
     if view.win.settings.patch_fronted != Some(id) {
         view.win.settings.patch_fronted = Some(id);

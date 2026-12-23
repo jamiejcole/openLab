@@ -613,10 +613,10 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
         guard selector == #selector(NSResponder.cancelOperation(_:)), let a = axis(of: control) else {
             return control.endTyping(by: selector)
         }
-        // Esc leaves the picture as it is and the field reads its angle again.
+        // Esc leaves the picture as it is, the field reads its angle again and the keys go to the cue list.
         typed.remove(a.rawValue)
+        _ = control.endTyping(by: selector)
         show(a, AxisAngles.text(AxisAngles(orientation)[a]))
-        field(a).currentEditor()?.selectAll(nil)
         return true
     }
 

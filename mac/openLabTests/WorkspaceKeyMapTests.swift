@@ -208,6 +208,19 @@ final class KeyMapPageTests: XCTestCase {
         }
     }
 
+    /// The short action names are one line each in the least window.
+    func testTheShortActionNamesFitOneLineInTheLeastWindow() throws {
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        for action in [WorkspaceKey.loadSelected, .editPostWait, .toggleFlag] {
+            let words = try XCTUnwrap(sc.keyReasons[action]?.superview as? NSStackView)
+            let name = try XCTUnwrap(words.arrangedSubviews.first as? NSTextField)
+            let oneLine = try XCTUnwrap(name.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 1000, height: 100))
+            XCTAssertLessThanOrEqual(name.frame.height, oneLine.height + 1, "\(name.stringValue) wraps")
+        }
+    }
+
     /// Capture: pressing an action's Capture button makes its field wait for a key (a plain Tab is a key
     /// too); the key pressed is the action's key and the field stops waiting.
     func testCaptureThenAKeySetsThatActionsKey() async throws {

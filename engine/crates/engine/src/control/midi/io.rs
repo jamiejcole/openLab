@@ -253,6 +253,11 @@ impl MidiIo {
         out
     }
 
+    /// Received packets waiting.
+    pub fn waiting(&self) -> usize {
+        self.received.as_ref().map_or(0, Receiver::len)
+    }
+
     /// Whether received packets wait.
     pub fn input_waiting(&self) -> bool {
         self.received.as_ref().is_some_and(|r| !r.is_empty())

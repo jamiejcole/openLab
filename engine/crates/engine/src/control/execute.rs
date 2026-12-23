@@ -8,13 +8,13 @@ use std::collections::VecDeque;
 use openlab_audio::Curve;
 use openlab_core::protocol::{LogLevel, RuntimeChange, WireWarning};
 use openlab_core::{
-    Action, CueId, Footprint, Input, PatchId, PatchParam, RampCurve, SampleTime, Workspace,
-    is_audition_run,
+    Action, CueEngine, CueId, CueListId, Footprint, Input, PatchId, PatchParam, PlayheadMove,
+    RampCurve, SampleTime, Workspace, is_audition_run,
 };
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
-use super::{DocCx, FEEDBACK_LIMIT, ProbeAnswer};
+use super::{DocCx, MAX_CARRIES, ProbeAnswer};
 
 /// A runtime notice from the binary.
 fn notice_change(
@@ -28,6 +28,11 @@ fn notice_change(
         *c = count;
     }
     RuntimeChange::Warning { warning }
+}
+
+/// Whether an input is feedback of an audition, which is counted apart from the show's.
+fn of_audition(input: &Input) -> bool {
+    input.run().is_some_and(is_audition_run)
 }
 
 impl DocCx<'_> {
@@ -134,13 +139,33 @@ impl DocCx<'_> {
         self.doc.voices.follow_rates(&runs, &env, fx);
     }
 
+    /// The reports whose sample has passed, in order, at most a wake's worth.
     pub(super) fn deliver_deferred(&mut self, now: SampleTime) {
+        for audition in [false, true] {
+            let (carried, carries) = self.doc.carries.of(audition);
+            *carries = if std::mem::take(carried) {
+                carries.saturating_add(1)
+            } else {
+                0
+            };
+        }
         if self.doc.deferred.is_empty() {
             return;
         }
+        let limit = self.eng.config.feedback_limit;
+        let (mut show, mut auditions) = (limit, limit);
         let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doc.deferred)
             .into_iter()
-            .partition(|(at, _)| *at < now);
+            .partition(|(at, input)| {
+                let room = if of_audition(input) {
+                    &mut auditions
+                } else {
+                    &mut show
+                };
+                let take = *at < now && *room > 0;
+                *room -= usize::from(take);
+                take
+            });
         self.doc.deferred = wait;
         for (_, input) in due {
             self.feed(input, now);
@@ -150,32 +175,21 @@ impl DocCx<'_> {
     /// Hands `input` to the engine and carries out what it says, then the feedback that causes.
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
         let mut queue = VecDeque::from([input]);
-        let mut rounds = 0;
-        // The auditions' feedback counts for itself: theirs never cuts the show's short.
-        let mut of_auditions = 0;
+        let limit = self.eng.config.feedback_limit;
+        let (mut show, mut auditions) = (0, 0);
+        let mut rest = VecDeque::new();
         while let Some(input) = queue.pop_front() {
-            if input.run().is_some_and(is_audition_run) {
-                of_auditions += 1;
-                if of_auditions > FEEDBACK_LIMIT {
-                    if of_auditions == FEEDBACK_LIMIT + 1 {
-                        self.eng.seen.feedback_overflow += 1;
-                        let limit =
-                            format!("the auditions' feedback cut after {FEEDBACK_LIMIT} rounds");
-                        self.log(LogLevel::Error, limit);
-                    }
-                    continue;
-                }
+            // The auditions' feedback counts for itself: theirs never holds up the show's.
+            let count = if of_audition(&input) {
+                &mut auditions
             } else {
-                rounds += 1;
+                &mut show
+            };
+            if *count >= limit {
+                rest.push_back(input);
+                continue;
             }
-            if rounds > FEEDBACK_LIMIT {
-                self.eng.seen.feedback_overflow += 1;
-                self.log(
-                    LogLevel::Error,
-                    format!("feedback loop cut after {FEEDBACK_LIMIT} rounds"),
-                );
-                break;
-            }
+            *count += 1;
             let actions = self.doc.model.handle(input, now);
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
@@ -194,6 +208,40 @@ impl DocCx<'_> {
             }
             queue.extend(self.execute(&actions, now));
         }
+        if !rest.is_empty() {
+            self.carry(rest);
+        }
+    }
+
+    /// Feedback past what one wake follows: due at the next (dated 0, so [`Self::wait_hint`]
+    /// asks for that at once), ahead of the reports that wait for their sample. A loop among the
+    /// auditions loses theirs alone.
+    ///
+    /// [`Self::wait_hint`]: super::Control::wait_hint
+    fn carry(&mut self, mut rest: VecDeque<Input>) {
+        for audition in [false, true] {
+            let side = |input: &Input| of_audition(input) == audition;
+            if !rest.iter().any(side) {
+                continue;
+            }
+            let carries = self.doc.carries.of(audition);
+            if carries.1 < MAX_CARRIES {
+                carries.0 = true;
+                continue;
+            }
+            rest.retain(|input| !side(input));
+            let whose = if audition { "the auditions' " } else { "" };
+            self.log(
+                LogLevel::Error,
+                format!(
+                    "{whose}feedback loop cut after {MAX_CARRIES} wakes in a row carried it on"
+                ),
+            );
+        }
+        let after = self.doc.deferred.partition_point(|(at, _)| *at == 0);
+        self.doc
+            .deferred
+            .splice(after..after, rest.into_iter().map(|input| (0, input)));
     }
 
     /// Carries out one `handle` call's actions: runtime changes to the clients, `SetArmed` to the
@@ -202,6 +250,8 @@ impl DocCx<'_> {
         let mut changes = Vec::new();
         let mut armed = Vec::new();
         let mut fx = Effects::default();
+        // The active list may be gone since: GO is on the main list then, and stays there.
+        self.doc.active_list = self.active_list();
         self.log_playback(actions);
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
@@ -225,7 +275,17 @@ impl DocCx<'_> {
                 floor,
             };
             for ((action, picture), held) in actions.iter().zip(&pictures).zip(&hold) {
-                if let Some(change) = RuntimeChange::from_action(action, self.doc.model.engine()) {
+                if let Some(mut change) =
+                    RuntimeChange::from_action(action, self.doc.model.engine())
+                {
+                    if let RuntimeChange::Playhead { active, .. } = &mut change {
+                        *active = follow_active(
+                            &mut self.doc.active_list,
+                            self.doc.model.engine(),
+                            action,
+                            self.doc.guest_acts,
+                        );
+                    }
                     changes.push(change);
                 }
                 if matches!(action, Action::PlayheadChanged { .. }) {
@@ -278,9 +338,12 @@ impl DocCx<'_> {
                 Action::SendMidi {
                     cue, patch, bytes, ..
                 } => self.send_midi(*cue, *patch, bytes.clone()),
-                Action::PlayheadChanged { list, .. } => self.doc.active_list = Some(*list),
                 _ => {}
             }
+        }
+        if (changes.iter()).any(|c| matches!(c, RuntimeChange::CueState { .. })) {
+            let loaded = self.doc.model.engine().loaded_count();
+            self.eng.loaded.insert(self.doc.id, loaded);
         }
         if !changes.is_empty() {
             self.observe_changes(&changes);
@@ -355,6 +418,7 @@ impl DocCx<'_> {
     pub(super) fn after(&mut self, fx: Effects) -> Vec<Input> {
         let Effects {
             commands,
+            chains,
             feedback,
             deferred,
             notices,
@@ -364,6 +428,8 @@ impl DocCx<'_> {
             pictured,
             hand_overs,
         } = fx;
+        let mut commands = commands;
+        let mut notices = notices;
         // Of a Video cue's voice only failures are passed on: its run's length, end and
         // devamp are its picture's to tell. Dropped here, where every report of the voices
         // passes, whichever way it was made (an event, a lost event made up for, a device
@@ -387,7 +453,12 @@ impl DocCx<'_> {
         for message in warnings {
             self.log(LogLevel::Warn, message);
         }
+        let chains = self.place_chains(false, &mut commands, chains, &mut notices);
         self.send_commands(commands);
+        for (at, command) in chains {
+            self.eng.send_effects(at, command);
+        }
+        self.order_chains(false);
         self.doc.deferred.extend(deferred);
         for key in reprobe {
             self.doc.media.reprobe(&key);
@@ -453,4 +524,29 @@ impl DocCx<'_> {
 fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
     ws.find_cue_mut(cue)
         .is_some_and(|c| std::mem::replace(&mut c.armed, armed) != armed)
+}
+
+/// Whether a playhead's move makes its list the one GO acts on, and makes it so: only a move the
+/// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
+/// or the first report of a list never takes GO away from it. Nor does a move by a person at
+/// another computer (`guest`): the operator here, and what is wired to this computer, stay on
+/// their list.
+fn follow_active(
+    active: &mut Option<CueListId>,
+    engine: &CueEngine,
+    action: &Action,
+    guest: bool,
+) -> bool {
+    let Action::PlayheadChanged { list, .. } = action else {
+        return false;
+    };
+    let follows = match engine.playhead_move(*list) {
+        Some(PlayheadMove::Operator) => !guest,
+        Some(PlayheadMove::GoTo(from)) => from.is_some() && from == *active,
+        None => false,
+    };
+    if follows {
+        *active = Some(*list);
+    }
+    follows
 }

@@ -26,6 +26,7 @@ use openlab_audio::{
     StreamerConfig, VoiceId, plan, preload, total_frames,
 };
 use openlab_core::RateLine;
+use proptest::prelude::*;
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;
@@ -406,4 +407,99 @@ fn a_gliding_rate_plays_the_tables_loops_and_fades() {
     );
     assert_near(rms(&out[71_500..72_500]), 0.1768, 0.01, "half way down");
     assert!(rms(&out[len - 400..]) < 0.01);
+}
+
+/// Plays `slices` of `pre` at `speed` to the end of the voice: what was heard, and when each pass
+/// but the last ended and the voice after it. `cached`: with room for a loop's cache.
+fn play_out(
+    pre: &Arc<Preloaded>,
+    speed: Speed,
+    slices: &[Slice],
+    cached: bool,
+) -> (Vec<f32>, Vec<u64>) {
+    let total = total_frames(slices).unwrap();
+    let mut p = Play::tuned(pre, speed, slices.to_vec(), |c| {
+        if !cached {
+            c.loop_cache_bytes = 0;
+        }
+    });
+    let out = p.render(total as usize + 2 * BLOCK);
+    assert!(p.h.error().is_none(), "{:?}", p.h.error());
+    let at = |e: &Event| match e {
+        Event::LoopReached { at, .. } | Event::SliceEnded { at, .. } => Some(*at),
+        Event::VoiceFinished { at, .. } => Some(*at),
+        _ => None,
+    };
+    let mut at: Vec<u64> = events(&mut p.ctl).iter().filter_map(at).collect();
+    at.dedup();
+    (out, at)
+}
+
+/// When each pass of `slices` ends.
+fn pass_ends(slices: &[Slice]) -> Vec<u64> {
+    let mut end = 0;
+    let passes = slices.iter().flat_map(|s| {
+        let Plays::Times(n) = s.plays else {
+            panic!("counted loops only")
+        };
+        (0..n).map(|_| s.frames)
+    });
+    passes
+        .map(|frames| {
+            end += frames;
+            end
+        })
+        .collect()
+}
+
+/// A loop played a number of times at a rate plays its last pass whole and ends there: the run
+/// looks past the last pass's end, where the loop's cache has nothing, for its filters.
+#[test]
+fn a_counted_loop_that_ends_the_cue_plays_out_at_any_rate() {
+    let pre = tone_of(6_000);
+    for keep in [false, true] {
+        let speed = Speed::new(1.5, keep);
+        let slices = plan(0..4_000, &[], &[Plays::Times(3)], 0).unwrap();
+        let (out, at) = play_out(&pre, speed, &slices, true);
+        assert_eq!(at, [4_000, 8_000, 12_000], "keep {keep}");
+        let last = &out[11_000..11_900];
+        assert!(last.iter().any(|x| x.abs() > 0.3), "keep {keep}: cut short");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Any table of counted slices at any rate, from any point: every pass ends where the
+    /// table's own arithmetic puts it and the voice with the last, and a loop played from its
+    /// cache is the file's frames, sample for sample (the stretcher, which keeps the pitch,
+    /// makes slightly other samples each time).
+    #[test]
+    fn counted_slices_play_their_passes_at_any_rate(
+        rate in 0.25f64..6.0,
+        keep in any::<bool>(),
+        cuts in prop::collection::vec((1_200u64..9_000, 1u32..5), 1..4),
+        start in 0.0f64..0.9,
+    ) {
+        let whole: u64 = cuts.iter().map(|c| c.0).sum();
+        let noise: Vec<f32> = (0..whole).map(|i| (i as f32 * 0.37).sin() * 0.4).collect();
+        let pre = file(&noise);
+        let speed = Speed::new(rate, keep);
+        let end = pre.info().frames_at_speed(SR, speed);
+        let mut marks = Vec::new();
+        let mut file_at = 0;
+        for (frames, _) in &cuts[..cuts.len() - 1] {
+            file_at += frames;
+            marks.push((file_at as f64 / rate).round() as u64);
+        }
+        let plays: Vec<Plays> = cuts.iter().map(|c| Plays::Times(c.1)).collect();
+        let slices = plan(0..end, &marks, &plays, (end as f64 * start) as u64).unwrap();
+        let (out, at) = play_out(&pre, speed, &slices, true);
+        prop_assert_eq!(at, pass_ends(&slices));
+        if !keep {
+            let (uncached, _) = play_out(&pre, speed, &slices, false);
+            let differs = out.iter().zip(&uncached).position(|(a, b)| a != b);
+            prop_assert_eq!(differs, None, "first frame that differs");
+        }
+    }
 }

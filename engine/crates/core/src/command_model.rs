@@ -557,6 +557,8 @@ pub enum HotkeyClash {
     Workspace { other: &'static str },
     /// A cue of the workspace has this hotkey (the first in workspace order).
     Cue { cue: CueId, number: Option<String> },
+    /// A cue list or cart of the workspace has this hotkey.
+    CueList { list: CueListId, name: String },
 }
 
 impl fmt::Display for HotkeyClash {
@@ -572,6 +574,9 @@ impl fmt::Display for HotkeyClash {
             } => write!(f, "the same key is the hotkey of cue {number}"),
             Self::Cue { cue, number: None } => {
                 write!(f, "the same key is the hotkey of cue {cue}")
+            }
+            Self::CueList { name, .. } => {
+                write!(f, "the same key is the hotkey of the cue list “{name}”")
             }
         }
     }
@@ -608,6 +613,12 @@ fn check_key_map(
         }
         let mut found = None;
         for list in &ws.cue_lists {
+            if found.is_none() && list.settings.triggers.hotkey.as_ref() == Some(key) {
+                found = Some(HotkeyClash::CueList {
+                    list: list.id,
+                    name: list.name.clone(),
+                });
+            }
             visit(&list.cues, &mut |cue| {
                 if found.is_none() && cue.triggers.hotkey.as_ref() == Some(key) {
                     found = Some(HotkeyClash::Cue {
@@ -2267,6 +2278,7 @@ fn add_cue_list(
             cues: Vec::new(),
             timecode: Default::default(),
             cart,
+            settings: Default::default(),
         },
     );
     Ok(Command::RemoveCueList { id })
@@ -2312,6 +2324,7 @@ fn remove_cue_list(ws: &mut Workspace, id: CueListId) -> Result<Inverse, Command
             timecode: list.timecode,
         });
     }
+    commands.extend(crate::command::list_settings_commands(id, *list.settings));
     if !list.cues.is_empty() {
         commands.push(Command::Paste {
             at: Position {
@@ -2667,6 +2680,9 @@ pub(crate) fn apply_model(
         Command::SetCueListTimecode { id, timecode } => {
             set_cue_list_timecode(ws, *id, timecode, restoring)
         }
+        Command::SetCueListProperty { id, property } => {
+            crate::command::set_list_property(ws, *id, property, restoring)
+        }
         Command::RenameWorkspace { name } => rename_workspace(ws, name, restoring),
         _ => return None,
     })
@@ -2758,6 +2774,11 @@ impl Command {
             Self::SetCueListNumber { id, .. } => (4, id.0, 1),
             Self::SetCueListTimecode { id, .. } => (4, id.0, 2),
             Self::SetCartGrid { id, .. } => (4, id.0, 3),
+            Self::SetCueListProperty { id, property } => (
+                11,
+                id.0,
+                hash(&|h| std::mem::discriminant(property).hash(h)),
+            ),
             Self::SetStageProperty { id, property } => {
                 (6, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
@@ -2820,6 +2841,10 @@ impl Command {
                 },
             ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
             (Self::MoveRoute { id: a, .. }, Self::MoveRoute { id: b, .. }) => a == b,
+            (
+                Self::SetCueListProperty { id: a, property: p },
+                Self::SetCueListProperty { id: b, property: q },
+            ) => a == b && p.same_slot(q),
             (Self::RenameCueList { id: a, .. }, Self::RenameCueList { id: b, .. })
             | (Self::SetCueListNumber { id: a, .. }, Self::SetCueListNumber { id: b, .. })
             | (Self::SetCueListTimecode { id: a, .. }, Self::SetCueListTimecode { id: b, .. })

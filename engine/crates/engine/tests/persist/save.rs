@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 
 use crate::common::*;
+use crate::writer::at_rev;
 use openlab_core::{backup_file_name, parse_backup_name};
 use openlab_engine::persist::{
     PersistError, SaveWriter, Stage, save_workspace, save_workspace_with,
@@ -430,7 +431,7 @@ fn writer_thread_saves_and_autosaves() {
     let writer = SaveWriter::spawn(env.dirs.clone()).unwrap();
     let ws = renamed("W");
     let saved = writer
-        .save(ws.clone(), env.show_path(), 1000, 1)
+        .save(ws.clone(), env.show_path(), 1000, at_rev(1))
         .recv()
         .unwrap()
         .unwrap();
@@ -438,7 +439,7 @@ fn writer_thread_saves_and_autosaves() {
     assert_eq!(reload(&env.show_path()), ws);
 
     let path = writer
-        .autosave(renamed("W2"), Some(env.show_path()), 2, 3000)
+        .autosave(renamed("W2"), Some(env.show_path()), at_rev(2), 3000)
         .recv()
         .unwrap()
         .unwrap()
@@ -449,10 +450,16 @@ fn writer_thread_saves_and_autosaves() {
 
     // A failing job reports on its own channel and the writer carries on.
     let bad = env.root.path().join("nope/x.openlab");
-    assert!(writer.save(ws.clone(), bad, 1, 3).recv().unwrap().is_err());
     assert!(
         writer
-            .save(ws, env.show_path(), 2, 3)
+            .save(ws.clone(), bad, 1, at_rev(3))
+            .recv()
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        writer
+            .save(ws, env.show_path(), 2, at_rev(3))
             .recv()
             .unwrap()
             .is_ok()

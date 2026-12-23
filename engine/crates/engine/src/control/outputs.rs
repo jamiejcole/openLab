@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use openlab_audio::{CommandKind, Event, MixerController, VoiceId};
+use openlab_audio::{CommandKind, EffectCommand, Event, MixerController, VoiceId};
 use openlab_core::SampleTime;
 use openlab_core::protocol::OutputState;
 
@@ -617,11 +617,33 @@ impl Outputs {
                 *at = self.master_date(key, *at);
             }
             span_at_master(e, local, self.rate);
-            if let Event::VoiceFinished { voice, .. } = e {
+            // One whose effects ring on still takes commands there.
+            if let Event::VoiceFinished { voice, .. } = e
+                && !(self.get(key)).is_some_and(|o| o.mixer.is_ringing(*voice))
+            {
                 self.voices.remove(voice);
             }
         }
         events
+    }
+
+    /// A command to a voice's effects, made in master time, as the output its voice plays on
+    /// takes it.
+    pub fn route_effects(
+        &mut self,
+        at: SampleTime,
+        mut command: EffectCommand,
+    ) -> (OutputKey, SampleTime, EffectCommand) {
+        let voice = command.voice();
+        let key = self.output_of(voice);
+        let local = self.local_date(key, at, self.rendered(), Some(voice));
+        if let EffectCommand::Release { fade, .. } = &mut command
+            && fade.frames > 0
+        {
+            let (from, to) = (self.rate, self.rate_of(key));
+            fade.frames = openlab_audio::frames_at_rate(fade.frames, from, to).max(1);
+        }
+        (key, local, command)
     }
 
     /// Hands every output's held commands to its mixer.
@@ -673,6 +695,7 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
             v.envelope.out_after = frames(v.envelope.out_after);
             v.skip_frames = frames(v.skip_frames);
             v.play_frames = v.play_frames.map(frames);
+            v.effects_within = frames(v.effects_within);
         }
         CommandKind::StopVoice { fade: f, .. }
         | CommandKind::Ramp { fade: f, .. }

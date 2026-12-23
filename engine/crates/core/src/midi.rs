@@ -859,6 +859,17 @@ impl MidiControls {
             .collect()
     }
 
+    /// Whether the key `release` lets go of is a workspace control's when it is pressed.
+    pub fn takes_key_of(&self, release: &VoiceMessage) -> bool {
+        !self
+            .actions_for(&VoiceMessage {
+                command: MidiCommand::NoteOn,
+                data2: 127,
+                ..*release
+            })
+            .is_empty()
+    }
+
     /// Whether an MSC message is for this workspace: MSC on, its device ID or the all-call,
     /// and a format it answers.
     pub fn hears_msc(&self, message: &MscMessage) -> bool {

@@ -1,0 +1,35 @@
+{
+  "type": "collaboration",
+  "state": {
+    "sharing": true,
+    "addresses": [
+      "192.0.2.10",
+      "booth.local"
+    ],
+    "code": {
+      "code": "7KQ2M9XTB4",
+      "expires_in": 540
+    },
+    "guests": [
+      {
+        "key": "0101010101010101010101010101010101010101010101010101010101010101",
+        "name": "Front of house",
+        "rights": {
+          "view": true,
+          "edit": true,
+          "control": true
+        },
+        "address": "192.0.2.20"
+      },
+      {
+        "key": "0303030303030303030303030303030303030303030303030303030303030303",
+        "name": "Stage manager",
+        "rights": {
+          "view": true,
+          "edit": false,
+          "control": false
+        }
+      }
+    ]
+  }
+}

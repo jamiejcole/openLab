@@ -1424,6 +1424,7 @@ fn two_lists() -> Workspace {
         cues: vec![memo(4)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     ws
 }

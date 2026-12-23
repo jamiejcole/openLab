@@ -718,8 +718,8 @@ pub enum RuntimeChange {
         state: WireCueState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<WireBrokenReason>,
-        /// The cue's effects still sound after it ended (a reverb dying away). Always false for
-        /// now: effects do not play yet. Absent: false.
+        /// The cue's effects still sound after it ended (a reverb dying away), whatever its state
+        /// is now. Absent: false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tailing: bool,
     },
@@ -738,6 +738,11 @@ pub enum RuntimeChange {
     Playhead {
         list: CueListId,
         cue: Option<CueId>,
+        /// The operator moved it (or a GoTo cue of the list the operator is on), so this is now
+        /// the active list, the one a console's GO acts on. Absent: `false`, the active list
+        /// stays the one it was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        active: bool,
     },
     /// The cue started or stopped being previewed.
     Preview {
@@ -930,6 +935,7 @@ impl RuntimeChange {
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,
                 cue: *cue,
+                active: false,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {

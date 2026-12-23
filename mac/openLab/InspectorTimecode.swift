@@ -149,7 +149,7 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
             ratePopup.selectItem(at: i)
         }
         func set(_ field: NSTextField, _ text: String) {
-            // Return leaves the caret in the field: only text typed and not taken is kept.
+            // A field holding text typed and not yet taken is left as it is.
             if field !== typing, field.stringValue != text { field.stringValue = text }
         }
         set(channelField, String(spec.channel))
@@ -158,8 +158,8 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
         applyLock()
     }
 
-    /// Tab or a click elsewhere ends the typing as Return does: what was typed is taken. Return's own action has
-    /// sent it already.
+    /// Return, Tab and a click elsewhere end the typing, and what was typed is taken here. A Return that AppKit
+    /// reports as one has been sent by the field's action already.
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField,
             (notification.userInfo?["NSTextMovement"] as? Int) != NSReturnTextMovement
@@ -187,8 +187,10 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
     /// Escape gives the field back what the cue holds.
     private var cancelled = false
 
-    func control(_ control: NSControl, textView: NSTextView, doCommand selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else {
+            return control.endTyping(by: selector)
+        }
         cancelled = true
         typing = nil
         if control === channelField {

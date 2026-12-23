@@ -13,7 +13,7 @@ use super::keys::Press;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
-use super::{App, Purpose, sent, transport};
+use super::{AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
 use crate::{cues, paste, strings};
@@ -118,6 +118,18 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::AddAtIn(id, kind, at, tile) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| {
+                        if !app.locked(key) {
+                            app.add_at(key, kind, at, tile);
+                        }
+                    });
+                }
+                Do::AddAt { kind, at, tile } => {
+                    if !self.locked(key) {
+                        self.add_at(key, kind, at, tile);
+                    }
+                }
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
             }
@@ -357,7 +369,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked.insert(list, (cue, call));
+            window.ask_playhead(list, cue, call);
         }
     }
 
@@ -639,15 +651,27 @@ impl App {
     }
 
     fn add(&mut self, key: DocKey, kind: &str) {
+        self.add_at(key, kind, None, None);
+    }
+
+    /// Adds a cue of `kind` where it was dropped (`at` in a list, `tile` in a cart), else after
+    /// the selection or on the empty tile chosen.
+    fn add_at(
+        &mut self,
+        key: DocKey,
+        kind: &str,
+        at: Option<openlab_core::Position>,
+        tile: Option<openlab_core::CartPosition>,
+    ) {
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            let tile = window.chosen_tile;
+            let tile = tile.or(window.chosen_tile);
             Some(cues::add(
                 &doc.store,
                 window.list,
                 &selected,
                 kind,
-                None,
+                at,
                 tile,
             ))
         });
@@ -691,8 +715,94 @@ impl App {
         }
     }
 
-    /// Sends what is being typed, before something that must have it.
-    fn finish_typing(&mut self, ctx: &Context, key: DocKey) {
+    /// Sends what is being typed before `action`, which must have it. True when a field of a
+    /// window must be drawn once more to send it: `action` is carried out after that drawing
+    /// ([`Self::typed_drawn`]).
+    fn types_first(
+        &mut self,
+        ctx: &Context,
+        keys: &[DocKey],
+        of: Option<DocKey>,
+        action: Action,
+    ) -> bool {
+        let mut waiting = Vec::new();
+        let mut refused = false;
+        // An action that has had its wait is not asked for another.
+        if self.waited {
+            for &key in keys {
+                refused |= self.finish_typing(ctx, key);
+            }
+            return refused;
+        }
+        for &key in keys {
+            // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
+            // typed, and in Show Mode nothing typed there goes into the running show.
+            let settings = !matches!(action, Action::Save | Action::SaveAs)
+                && !self.doc(key).is_some_and(Doc::show_mode);
+            if let Some(window) = self.window_mut(key) {
+                let editors = !matches!(action, Action::ShowMode);
+                let fields = settings && window.settings.ask_end(editors);
+                if window.inspector.ask_list_end() || fields {
+                    waiting.push(key);
+                }
+            }
+            refused |= self.finish_typing(ctx, key);
+        }
+        // A refused value stops the action, and says why.
+        if refused {
+            for window in &mut self.windows {
+                window.settings.forget_end();
+                window.inspector.forget_list_end();
+            }
+            return true;
+        }
+        if waiting.is_empty() {
+            return false;
+        }
+        self.after_typing = Some(AfterTyping {
+            waiting,
+            key: of,
+            action,
+        });
+        ctx.request_repaint();
+        true
+    }
+
+    /// `key`'s windows have been drawn since [`Self::types_first`] asked them to end their typing.
+    /// Once all have, the action is carried out, unless one refused what was typed: it then says
+    /// why and stays, as the macOS app stops a close once.
+    pub(super) fn typed_drawn(&mut self, ctx: &Context, key: DocKey) {
+        let mut refused = false;
+        if let Some(window) = self.window_mut(key) {
+            window.inspector.list_ended();
+            refused = window.settings.ended();
+        }
+        let open: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
+        let Some(after) = &mut self.after_typing else {
+            return;
+        };
+        after.waiting.retain(|k| *k != key && open.contains(k));
+        if refused {
+            self.after_typing = None;
+            // The other workspaces' windows are not waited for either.
+            for window in &mut self.windows {
+                window.settings.forget_end();
+                window.inspector.forget_list_end();
+            }
+        } else if after.waiting.is_empty()
+            && let Some(after) = self.after_typing.take()
+        {
+            // At most one wait: what could not be ended does not put the action off again.
+            self.waited = true;
+            self.act(ctx, after.key, after.action);
+            self.waited = false;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
+    /// True when what was typed was refused.
+    fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
         let mut out = Vec::new();
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
@@ -709,7 +819,9 @@ impl App {
                 now: 0.0,
             });
         }
+        let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
+        refused
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
@@ -731,6 +843,12 @@ impl App {
                 }
                 return self.open(path.into(), None);
             }
+            Action::Help => {
+                let title = strings::HELP_ITEM;
+                return self.help_says(key, title, strings::NO_HELP);
+            }
+            Action::CrashReports => return self.show_crash_reports(key),
+            Action::Licences => return self.show_licences(key),
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
@@ -760,8 +878,8 @@ impl App {
             }
             Action::Quit | Action::CloseAll => {
                 let keys: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
-                for key in keys {
-                    self.finish_typing(ctx, key);
+                if self.types_first(ctx, &keys, None, action) {
+                    return;
                 }
                 return if action == Action::Quit {
                     self.leave(None)
@@ -777,12 +895,14 @@ impl App {
         }
         match action {
             Action::Close => {
-                self.finish_typing(ctx, key);
-                self.leave(Some(key));
+                if !self.types_first(ctx, &[key], Some(key), action) {
+                    self.leave(Some(key));
+                }
             }
             Action::Save | Action::SaveAs => {
-                self.finish_typing(ctx, key);
-                self.save(key, action == Action::SaveAs, false);
+                if !self.types_first(ctx, &[key], Some(key), action) {
+                    self.save(key, action == Action::SaveAs, false);
+                }
             }
             Action::Find | Action::FindNext | Action::FindPrevious => {
                 if self.locked(key) {
@@ -846,7 +966,12 @@ impl App {
             Action::Add(kind) => self.add(key, kind),
             Action::EditMode | Action::ShowMode => {
                 let on = action == Action::ShowMode;
-                self.finish_typing(ctx, key);
+                if on && self.types_first(ctx, &[key], Some(key), action) {
+                    return;
+                }
+                if !on {
+                    self.finish_typing(ctx, key);
+                }
                 self.client.tell(key, Request::SetShowMode { on });
             }
             Action::CopyMedia => {
@@ -1007,6 +1132,8 @@ impl App {
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
+                // The points of a Fade's path while its canvas has the keys, else the cues.
+                Action::SelectAll if window.inspector.select_points() => {}
                 Action::SelectAll => {
                     let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
                     window.selection.set_all(&all);

@@ -239,6 +239,11 @@ pub const COL_INTERFACE: &str = "Interface";
 /// An empty interface: the system chooses the connection.
 pub const INTERFACE_AUTOMATIC: &str = "Automatic";
 
+/// One of this computer's interfaces in the pop-up: its name and address.
+pub fn interface_item(name: &str, address: std::net::Ipv4Addr) -> String {
+    format!("{name} ({address})")
+}
+
 /// An interface a destination names that this machine does not have.
 pub fn interface_missing(name: &str) -> String {
     format!("{name} \u{2014} missing")
@@ -978,6 +983,7 @@ pub fn relinked(done: usize, left: usize) -> String {
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
 pub const OVERRIDE_NETWORK: &str = "Network cues send nothing";
 pub const OVERRIDE_TIMECODE: &str = "Timecode cues send nothing";
+pub const OVERRIDE_TIMECODE_INPUT: &str = "Incoming timecode starts nothing";
 pub const OVERRIDES_NOTE: &str =
     "For every open workspace, until switched back or openLab starts again. Cues still run.";
 

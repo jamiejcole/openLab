@@ -3,18 +3,20 @@
 //! Transport actions (GO, stop, pause, panic, hotkeys): what each feeds the cue engine, and the
 //! orphaned voices a stop or panic must silence itself.
 
-use openlab_audio::CommandKind;
-use openlab_core::protocol::TransportAction;
-use openlab_core::{CueId, CueState, Input, SampleTime, Workspace, descendants};
+use std::collections::HashSet;
 
-use super::{Control, DocCx, voices};
+use openlab_audio::CommandKind;
+use openlab_core::protocol::{ClientMessage, TransportAction};
+use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
+
+use super::fire::Fired;
+use super::voices::Effects;
+use super::{Control, DocCx, DocId, Inbox, voices};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
 enum Press {
     Operator,
-    /// A `panic_cue` after another of the same batch.
-    LaterPanic,
     /// Incoming timecode's: it moves the show, never a cue being auditioned.
     Timecode,
 }
@@ -29,16 +31,16 @@ impl DocCx<'_> {
             // The panic_cue items after the first are one press with it: a child an earlier
             // item's group set fading is not pressed a second time (PB-03).
             let mut panicked = false;
-            for item in actions {
+            let mut actions = actions.into_iter().peekable();
+            loop {
+                let mut stops = Vec::new();
+                while let Some(stop) = actions.next_if(stops_one) {
+                    stops.push(stop);
+                }
+                self.stop_each(stops, &mut panicked, now);
+                let Some(item) = actions.next() else { break };
                 if item.batch_cue().is_some() {
-                    let panic_cue = matches!(item, TransportAction::PanicCue { .. });
-                    let press = if panicked {
-                        Press::LaterPanic
-                    } else {
-                        Press::Operator
-                    };
-                    self.transport_one(item, now, press);
-                    panicked |= panic_cue;
+                    self.transport_one(item, now, Press::Operator);
                 }
             }
             return;
@@ -46,11 +48,42 @@ impl DocCx<'_> {
         self.transport_one(action, now, Press::Operator);
     }
 
+    /// The stops of a batch that follow each other, in one call of the cue engine.
+    /// `panicked`: a `panic_cue` of the batch came before.
+    fn stop_each(&mut self, stops: Vec<TransportAction>, panicked: &mut bool, now: SampleTime) {
+        if stops.is_empty() {
+            return;
+        }
+        for stop in &stops {
+            self.observe_transport(stop);
+        }
+        // One that fades leaves no voice behind that its cue does not own.
+        let cut: HashSet<CueId> = (stops.iter().filter_map(orphan_scope))
+            .filter_map(|scope| match scope {
+                Scope::Cue(cue) => Some(cue),
+                Scope::All | Scope::Cues(_) => None,
+            })
+            .collect();
+        let inputs = (stops.into_iter())
+            .filter_map(transport_input)
+            .map(|input| match input {
+                Input::PanicCue { cue } if std::mem::replace(panicked, true) => {
+                    Input::PanicCueInBatch { cue }
+                }
+                input => input,
+            })
+            .collect();
+        self.feed(Input::Each { inputs }, now);
+        self.silence_orphans(Scope::Cues(&cut), now);
+        self.silence_audition_orphans(Scope::Cues(&cut), now);
+    }
+
     /// A list's incoming timecode stops, pauses, resumes, loads or starts a cue of the show.
     pub(super) fn timecode_transport(&mut self, action: TransportAction, now: SampleTime) {
         self.transport_one(action, now, Press::Timecode);
     }
 
+    /// One transport action.
     fn transport_one(&mut self, action: TransportAction, now: SampleTime, press: Press) {
         // A seek names a time in the cue's file; the cue engine counts a Video cue's into its
         // action, where its plan (trims, slices, loops) first stands there.
@@ -67,15 +100,23 @@ impl DocCx<'_> {
         let scope = orphan_scope(&action);
         let panic = matches!(action, TransportAction::Panic);
         self.observe_transport(&action);
+        let started = match &action {
+            TransportAction::StartList { list } => Some(*list),
+            _ => None,
+        };
         if let Some(input) = transport_input(action) {
             let input = match input {
-                Input::PanicCue { cue } if press == Press::LaterPanic => {
-                    Input::PanicCueInBatch { cue }
-                }
+                Input::StartList { list, .. } => Input::StartList {
+                    list,
+                    room: self.eng.cart_room(),
+                },
                 input if press == Press::Timecode => Input::InShow(Box::new(input)),
                 input => input,
             };
             self.feed(input, now);
+        }
+        if let Some(list) = started {
+            self.observe_cart_load(list);
         }
         // While no device plays a panic fade could only play once one is back, so it stops
         // everything at once: a second Panic within the fade is a hard stop (unless this one
@@ -87,9 +128,11 @@ impl DocCx<'_> {
             // Stops held for a GO's pictures to open go with everything else, not after it.
             if matches!(scope, Scope::All) {
                 let end = (self.doc.model.engine().panic_end()).filter(|e| panic && *e > now);
-                self.release_held_stops(end);
+                let mut fx = Effects::default();
+                self.release_held_stops(end, &mut fx);
+                self.follow(fx, now);
                 if press != Press::Timecode {
-                    self.release_held_audition_stops(end);
+                    self.release_held_audition_stops(end, now);
                 }
             }
             self.silence_orphans(scope, now);
@@ -109,8 +152,9 @@ impl DocCx<'_> {
     /// Stops voices still sounding for cues that no longer own them: a tail an underrun made
     /// longer than the action's known length, after the engine completed the action on its
     /// planned end. The engine has nothing left to stop there, so a
-    /// Panic, a hard stop or a reset would leave it sounding.
-    pub(super) fn silence_orphans(&mut self, scope: Scope, now: SampleTime) {
+    /// Panic, a hard stop or a reset would leave it sounding. What the engine lets ring of such a
+    /// cue's effects rings on.
+    pub(super) fn silence_orphans(&mut self, scope: Scope<'_>, now: SampleTime) {
         let engine = self.doc.model.engine();
         let owned = |cue: CueId, run: openlab_core::RunId| {
             engine.run_of(cue) == Some(run)
@@ -119,29 +163,33 @@ impl DocCx<'_> {
                     CueState::Running | CueState::Paused | CueState::Fading | CueState::Stopping
                 )
         };
-        let in_scope = |cue: CueId| scope.holds(cue, self.doc.model.ws());
+        let in_scope = |cue: CueId| scope.holds(cue, self.doc.model.ws(), self.doc.media.index());
         let orphans = self
             .doc
             .voices
-            .orphans(|cue, run| in_scope(cue) && !owned(cue, run));
+            .orphans(|cue, run| !owned(cue, run) && in_scope(cue));
         if orphans.is_empty() {
             return;
         }
         let fade = self.orphan_fade(scope, now);
         let floor = self.stop_floor();
-        let commands = orphans
-            .into_iter()
-            .map(|voice| {
-                let at = self.doc.voices.stop_date(voice, now, floor);
-                (at, CommandKind::StopVoice { voice, fade })
-            })
-            .collect();
-        self.send_commands(commands);
+        let mut fx = Effects::default();
+        for (voice, run, plays) in orphans {
+            let at = self.doc.voices.stop_date(voice, now, floor);
+            if !self.doc.model.engine().lets_ring(run) {
+                fx.commands
+                    .push((at, CommandKind::StopVoice { voice, fade }));
+            } else if plays && fade.frames == 0 {
+                // Its own sound goes; the engine stops what rings where it is to stop.
+                self.doc.voices.release_voice(voice, at, &mut fx);
+            }
+        }
+        self.follow(fx, now);
     }
 
     /// How orphaned voices go: a Panic fades them out with everything else, ending on the
     /// panic's end; otherwise (or past it) they are cut at once.
-    pub(super) fn orphan_fade(&self, scope: Scope, now: SampleTime) -> openlab_audio::Fade {
+    pub(super) fn orphan_fade(&self, scope: Scope<'_>, now: SampleTime) -> openlab_audio::Fade {
         match (scope, self.doc.model.engine().panic_end()) {
             (Scope::All, Some(end)) if end > now => {
                 openlab_audio::Fade::new(end - now, voices::to_curve(openlab_core::PANIC_CURVE))
@@ -151,7 +199,68 @@ impl DocCx<'_> {
     }
 }
 
+/// What a message stops everything in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// Every open doc (Esc).
+    All,
+    Doc(DocId),
+}
+
+impl Stopped {
+    pub(super) fn covers(self, doc: DocId) -> bool {
+        self == Self::All || self == Self::Doc(doc)
+    }
+}
+
+/// Whether an action stops everything in its doc.
+pub(super) fn stops_all(action: &TransportAction) -> bool {
+    matches!(
+        action,
+        TransportAction::Panic
+            | TransportAction::StopAll
+            | TransportAction::HardStopAll
+            | TransportAction::ResetAll
+    )
+}
+
+/// Whether a transport action that waited in a line of its own (OSC, MIDI) as everything was
+/// stopped is still carried out after: only one that does no more than move a playhead. Any
+/// other was sent before the stop, and would play, or act on, a show that is stopped.
+pub(super) fn outlives_a_stop(action: &TransportAction) -> bool {
+    matches!(
+        action,
+        TransportAction::SetPlayhead { .. }
+            | TransportAction::SetPlayheadByNumber { .. }
+            | TransportAction::PlayheadNext { .. }
+            | TransportAction::PlayheadPrevious { .. }
+            | TransportAction::PlayheadNextSequence { .. }
+            | TransportAction::PlayheadPreviousSequence { .. }
+    )
+}
+
 impl Control {
+    /// What `msg` stops everything in, if it does (a panic, Stop All, Reset All).
+    pub(super) fn stops(&self, msg: &Inbox) -> Option<Stopped> {
+        let (doc, message) = match msg {
+            Inbox::Osc(msg) => return self.stops(msg),
+            Inbox::BesideRemote {
+                message: ClientMessage::Panic { .. },
+                ..
+            } => return Some(Stopped::All),
+            Inbox::Conn { doc, message, .. } => (*doc, message),
+            Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
+            _ => return None,
+        };
+        match message {
+            ClientMessage::Panic { .. } => Some(Stopped::All),
+            ClientMessage::Transport { action, .. } if stops_all(action) => {
+                Some(doc.map_or(Stopped::All, Stopped::Doc))
+            }
+            _ => None,
+        }
+    }
+
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {
@@ -163,33 +272,41 @@ impl Control {
     }
 
     /// App-scope hotkey (QLab 5 fires a hotkey in every open workspace, in
-    /// front or not): every cue of every doc with this hotkey starts, as the app's `start`
+    /// front or not): every cue, cue list and cart of every doc with this hotkey starts, as the app's `start`
     /// for each would. A doc whose transport keys use it starts nothing (the workspace action
     /// wins); that action is the front window's, not the engine's.
     pub fn hotkey(&mut self, hotkey: &openlab_core::Hotkey) {
         self.each_doc(|cx| {
             let now = cx.now();
-            for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
-                cx.transport(
-                    TransportAction::Start {
-                        cue,
-                        audition: false,
-                    },
-                    now,
-                );
-            }
+            let ws = cx.doc.model.ws();
+            let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            cx.fire(
+                Fired {
+                    lists,
+                    cues,
+                    ..Fired::default()
+                },
+                now,
+            );
         });
         self.eng.outputs.pump();
     }
 
-    /// App-scope hotkey release: the release (`trigger_released`) of every cue of every doc
+    /// App-scope hotkey release: the release (`trigger_released`) of every cue and list of every doc
     /// with this hotkey (a cue whose second trigger is not on release ignores it).
     pub fn hotkey_released(&mut self, hotkey: &openlab_core::Hotkey) {
         self.each_doc(|cx| {
             let now = cx.now();
-            for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
-                cx.transport(TransportAction::TriggerReleased { cue }, now);
-            }
+            let ws = cx.doc.model.ws();
+            let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            cx.fire(
+                Fired {
+                    released_lists: lists,
+                    released: cues,
+                    ..Fired::default()
+                },
+                now,
+            );
         });
         self.eng.outputs.pump();
     }
@@ -211,7 +328,8 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Go { list, .. } => Input::Go { list },
         TransportAction::Panic => Input::Panic,
         TransportAction::GoFrom { list, cue, .. } => Input::GoFrom { list, cue },
-        TransportAction::StopAll | TransportAction::HardStopAll => Input::StopAll,
+        TransportAction::StopAll => Input::StopAll,
+        TransportAction::HardStopAll => Input::HardStopAll,
         TransportAction::PanicCue { cue } => Input::PanicCue { cue },
         TransportAction::PauseAll => Input::PauseAll,
         TransportAction::ResumeAll => Input::ResumeAll,
@@ -230,10 +348,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         }
         TransportAction::Start { cue, .. } => Input::Start { cue },
         TransportAction::Stop { cue, fade_out } => Input::Stop { cue, fade_out },
-        TransportAction::HardStop { cue } => Input::Stop {
-            cue,
-            fade_out: None,
-        },
+        TransportAction::HardStop { cue } => Input::HardStop { cue },
         TransportAction::Pause { cue } => Input::Pause { cue },
         TransportAction::Resume { cue } => Input::Resume { cue },
         TransportAction::Load { cue, at } => Input::Load { cue, time: at },
@@ -241,6 +356,9 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Reset { cue } => Input::Reset { cue },
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
         TransportAction::TriggerReleased { cue } => Input::TriggerReleased { cue },
+        // `transport_one` gives the room there is.
+        TransportAction::StartList { list } => Input::StartList { list, room: 0 },
+        TransportAction::ListTriggerReleased { list } => Input::ListTriggerReleased { list },
         TransportAction::Preview { cue, .. } => Input::Preview { cue },
         TransportAction::StopPreview { cue } => Input::StopPreview { cue },
     })
@@ -248,15 +366,19 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
 
 /// Which voices a transport action must silence besides what the engine stops.
 #[derive(Clone, Copy)]
-pub(super) enum Scope {
+pub(super) enum Scope<'a> {
     All,
     Cue(CueId),
+    Cues(&'a HashSet<CueId>),
 }
 
-impl Scope {
-    pub(super) fn holds(self, cue: CueId, ws: &Workspace) -> bool {
+impl Scope<'_> {
+    pub(super) fn holds(self, cue: CueId, ws: &Workspace, index: &CueIndex) -> bool {
         match self {
             Self::All => true,
+            Self::Cues(roots) => {
+                roots.contains(&cue) || index.ancestors(cue).any(|at| roots.contains(&at))
+            }
             Self::Cue(root) => {
                 root == cue
                     || ws
@@ -267,7 +389,18 @@ impl Scope {
     }
 }
 
-fn orphan_scope(action: &TransportAction) -> Option<Scope> {
+/// Whether an action stops, pauses or panics one cue: what [`Input::Each`] takes.
+fn stops_one(action: &TransportAction) -> bool {
+    matches!(
+        action,
+        TransportAction::Stop { .. }
+            | TransportAction::HardStop { .. }
+            | TransportAction::PanicCue { .. }
+            | TransportAction::Pause { .. }
+    )
+}
+
+fn orphan_scope(action: &TransportAction) -> Option<Scope<'static>> {
     match action {
         TransportAction::Panic
         | TransportAction::StopAll

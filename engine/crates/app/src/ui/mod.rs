@@ -9,6 +9,7 @@ pub mod actions;
 mod alarm;
 mod audio_inputs;
 mod awaited;
+pub mod carry;
 pub mod cart;
 pub mod controls;
 mod cue_fonts;
@@ -16,7 +17,9 @@ pub mod cue_list;
 mod curve;
 pub mod files;
 mod find;
+pub mod first_frames;
 mod footer;
+mod help;
 mod icons;
 pub mod inspector;
 pub mod keys;
@@ -31,6 +34,7 @@ mod menus;
 mod midi;
 mod missing_files;
 mod open;
+mod path_canvas;
 mod perform;
 pub mod preferences;
 mod qlab_import;
@@ -52,6 +56,7 @@ pub mod transport;
 pub mod warnings;
 mod waveform;
 pub mod window;
+pub mod window_icon;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -59,8 +64,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, CentralPanel, Context, Frame, UserAttentionType, ViewportBuilder, ViewportCommand,
-    ViewportId,
+    self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
 };
 use openlab_core::CueId;
 
@@ -98,6 +102,14 @@ enum Purpose {
     Then(PathThen),
 }
 
+/// An action held back until the typed fields it must have are drawn and sent.
+struct AfterTyping {
+    /// The workspaces whose windows are still to be drawn.
+    waiting: Vec<DocKey>,
+    key: Option<DocKey>,
+    action: Action,
+}
+
 pub struct App {
     pub client: Client,
     prefs: Prefs,
@@ -105,11 +117,17 @@ pub struct App {
     wake: Waker,
     windows: Vec<Window>,
     pending: Vec<(Call, AppThen)>,
+    /// Help items looking at the disk: what each has to say, if anything.
+    help_looks: Vec<(Option<DocKey>, help::Look)>,
     dialog: Option<(mpsc::Receiver<Option<PathBuf>>, Purpose)>,
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
     alarm: Option<alarm::Shown>,
     leaving: Option<Leaving>,
+    /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
+    after_typing: Option<AfterTyping>,
+    /// The action being carried out has had its wait for what was typed.
+    waited: bool,
     /// The session is over: the windows close.
     ended: bool,
     /// The first window has been fitted to its monitor, once the system said how large it is.
@@ -185,10 +203,13 @@ impl App {
             wake: setup.wake,
             windows: Vec::new(),
             pending: Vec::new(),
+            help_looks: Vec::new(),
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
             leaving: None,
+            after_typing: None,
+            waited: false,
             ended: false,
             fitted: false,
             to_open: setup.open,
@@ -301,6 +322,7 @@ impl App {
                 then(self, answer);
             }
         }
+        self.take_help_looks();
         if let Some((dialog, purpose)) = self.dialog.take() {
             match dialog.try_recv() {
                 Ok(Some(path)) => self.chosen(path, purpose),
@@ -683,6 +705,11 @@ impl App {
             .host(|k| self.windows.iter().any(|w| w.key == k), first)
             == Some(key);
         let mut tool_has_keys = false;
+        // Asked before the windows below were drawn: their fields end their typing in this pass.
+        let ends_typing = self
+            .after_typing
+            .as_ref()
+            .is_some_and(|a| a.waiting.contains(&key));
         // The Timecode Status window lists every workspace's lists: drawn with the first window.
         let timecode_rows =
             (first == Some(key) && self.timecode_status.live()).then(|| self.timecode_rows());
@@ -713,6 +740,10 @@ impl App {
                 copied: self.copied,
                 now,
             };
+            view.win.float = self
+                .timecode_status
+                .float_rect
+                .filter(|_| self.timecode_status.open);
             window::show(ui, &mut view, self.alarm.as_ref());
             if hosts_preferences {
                 self.preferences.own = preferences::Own {
@@ -770,6 +801,9 @@ impl App {
             self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
+        if ends_typing {
+            self.typed_drawn(&ctx, key);
+        }
         self.ask(&ctx, Some(key));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.ended {
@@ -902,6 +936,7 @@ impl eframe::App for App {
             }
             self.launcher(ui, false);
             self.let_go();
+            window_icon::keep();
             return;
         }
         self.workspace(ui, 0);
@@ -914,14 +949,14 @@ impl eframe::App for App {
                 .ctx()
                 .input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
             let size = self.size_for(at, monitor).0;
-            let builder = ViewportBuilder::default()
+            let builder = window_icon::builder()
                 .with_inner_size(size)
                 .with_min_inner_size(MIN_SIZE);
             let ctx = ui.ctx().clone();
             ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));
         }
         if self.launcher_open {
-            let builder = ViewportBuilder::default()
+            let builder = window_icon::builder()
                 .with_title(strings::APP_NAME)
                 .with_inner_size(window::LAUNCHER_SIZE)
                 .with_min_inner_size(window::LAUNCHER_LEAST);
@@ -931,6 +966,7 @@ impl eframe::App for App {
             });
         }
         self.let_go();
+        window_icon::keep();
     }
 
     fn on_exit(&mut self) {

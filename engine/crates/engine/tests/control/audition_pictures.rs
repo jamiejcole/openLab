@@ -23,7 +23,7 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::stage_link::{
-    EffectsState, FromStage, LINK_VERSION, ToStage, decode_to_stage, encode,
+    EffectsState, FileId, FromStage, LINK_VERSION, ToStage, decode_to_stage, encode,
 };
 use openlab_core::{
     AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
@@ -70,7 +70,9 @@ impl Host {
     fn config(&self) -> StageHostConfig {
         // Each says its own pid, so a test sees that another is up.
         let own = r#"sed "s/\"pid\":7/\"pid\":$$/" "$1/hello_of_7" > "$1/hello""#;
-        let script = format!("echo $$ >> \"$1/pids\"\n{own}\n{HOST}");
+        // While `holds` is there, it says of no picture that it is open.
+        let host = HOST.replacen("printf", "[ -e \"$1/holds\" ] || printf", 1);
+        let script = format!("echo $$ >> \"$1/pids\"\n{own}\n{host}");
         let mut host = StageHostConfig::new(shell());
         host.args = ["-c", &script, "sh", self.dir.path().to_str().unwrap()]
             .map(str::to_owned)
@@ -1301,4 +1303,38 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
     assert!((1..=5).contains(&tried.len()), "{tried:?}");
     let own = |l: &String| l.starts_with("audition windows: ");
     assert!(tried.iter().all(own), "{tried:?}");
+}
+
+/// An auditioned movie is exported again between the opens of its picture and its sound, the
+/// audition paused meanwhile: both are opened again, as in the show, and it goes on in step.
+#[test]
+fn an_auditioned_movie_replaced_as_it_opens_is_opened_again() {
+    let mut rig = Rig::window(vec![film(1)]);
+    rig.s.wait_for_pictures(false);
+    let holds = rig.trial.dir.path().join("holds");
+    std::fs::write(&holds, "").unwrap();
+    rig.audition(1);
+    assert!(rig.s.wait_for(|c| c.audition_host_pid().is_some()));
+    rig.s.run(2 * BLOCK);
+    rig.act(TransportAction::Pause { cue: id(1) });
+    rig.written();
+    let (picture, _) = rig.trial.loads()[0];
+    let file = Some(FileId(1, 2, 3));
+    rig.trial_says(line(&FromStage::PictureOpened { picture, file }));
+    let gate = rig.trial.gate.clone();
+    let unload = encode(&ToStage::Unload { picture }).unwrap();
+    let dropped = |_: &Control| gate.written().iter().any(|l| l.trim() == unload.trim());
+    assert!(rig.s.wait_for(dropped), "its sound is of another file");
+    std::fs::remove_file(&holds).unwrap();
+    rig.s.settle_media();
+    rig.s.run(2 * BLOCK);
+    assert!(rig.auditioning(1));
+    rig.act(TransportAction::Resume { cue: id(1) });
+    assert!(rig.s.wait_for(|c| c.pictures_waiting() == 0));
+    rig.s.run(1000);
+    rig.written();
+    assert_eq!(rig.trial.loads().len(), 2);
+    let (_, at) = rig.trial.plays()[0];
+    let phones = first_nonzero(&rig.s.channel(PHONES)).unwrap() as u64;
+    assert!(phones.abs_diff(at) < 40, "{phones} {at}");
 }
