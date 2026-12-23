@@ -51,11 +51,13 @@ fn snapshot(workspace: &Workspace) -> Snapshot {
         problems: Vec::new(),
         group_warnings: Vec::new(),
         playheads: Vec::new(),
+        active_list: None,
         previewing: Vec::new(),
         played: Vec::new(),
         playlist_next: Vec::new(),
         warnings: Vec::new(),
         media_durations: Vec::new(),
+        auditioning: Vec::new(),
     }
 }
 
@@ -218,6 +220,7 @@ fn run_states_problems_and_refusals_show_as_they_are() {
                 cue: c,
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             },
         ],
     );
@@ -303,6 +306,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     let playhead = |cue| RuntimeChange::Playhead {
         list,
         cue: Some(cue_id(cue)),
+        active: true,
     };
     runtime(&mut held, vec![playhead(1)]);
     let by = |held: &Store, next| transport::playhead_by_sequence(held, list, next);

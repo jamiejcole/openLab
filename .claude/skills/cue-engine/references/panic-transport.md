@@ -5,6 +5,7 @@
 - Fade: every playing voice (audio cue in its action, not paused) gets `StopVoice { at, fade: { frames: E - at, curve: PANIC_CURVE } }`, `E = now + panic_duration`, `at` as for any stop (no earlier than `now`, voice start or a committed command). Every voice reaches silence and stops on the same sample `E`; the cue is `stopping` and goes `idle` on `E` without waiting for feedback.
 - `PANIC_CURVE` is linear in gain (`transport.rs`; the setting has only a duration, and a gain-linear fade matches QLab's measured sound). The stop gain multiplies the voice's other gains, so the fade starts from wherever the voice is.
 - Takeover: a Fade cue moving levels is stopped (holds its ramps), then the panic fades the voice from there. A cue already fading out with a stop ending after `E` gets the panic's `StopVoice` (the mixer restarts the stop gain from its current value, ending on `E`); one ending on or before `E` keeps its stop.
+- What effects still sound of ended runs fades to silence on `E` too, and nothing rings after it (`effects.md`).
 - Everything else stops at once (`panic_keeps` decides, which the playlist mark also asks): pre-waiting, post-waiting, paused (silent: hard stop), loaded (`UnloadVoice`), silent cues (Wait, Memo, control, Fade). So nothing pending fires: pre-waits, auto-continues, auto-follows, a Devamp's start-next-cue (also if the voice would leave its loop during the fade), playlist steps, stop-target-when-done.
 - A group in its action with a child still fading is `stopping` and idle on `E`. A cue broken at run time with a pending auto-continue stays broken; the continue is cancelled.
 - Feedback during the fade starts nothing: a voice that ends early is stopped (`idle`). One that fails while fading out (`ActionFailed`/`StartFailed`, any reason) shows `broken` (a `device_lost` one is `idle` at once if its patch is `mapped`) but ends as a stopped cue: its group hears a stop (a group with no other busy child stops, not completes); no continue, playlist step (follow-through included) or halt follows.
@@ -19,6 +20,7 @@
 - A child started on its own while its group (and every group around it) fades out in the panic ends that group's run at once (`idle` or `broken`) instead of leaving it `stopping`; the group's other children finish their fades on their own.
 
 ## Stop All and a cue's own panic
+- `Input::HardStopAll` is `Input::StopAll` that also silences effects, those still ringing too (`effects.md`); the binary does not send it yet.
 - `Input::StopAll` (OSC `/stop`, `/hardStop`): every cue of every list at every depth and every preview stops at once, children before groups, as `Stop` without fade (pending pre-waits, continues and devamp next cues fire nothing). It ends any panic window (`panic_end()` `None`), so a Panic right after is a new panic with its fade.
 - `Input::PanicCue { cue }` is the cue's own panic (the `Panic` second trigger, `panic_tree`): the cue and its contents fade over `panic_duration` (0: at once); other cues and the workspace panic untouched. Unknown cue: `UnknownCue`; nothing running: nothing.
 - Second press: `PanicCue` on a cue fading out in a panic (own or workspace), or whose active descendants all fade in one, stops it and its contents at once (no fade); others keep playing.
@@ -47,7 +49,7 @@
 - Failures and ends while paused: SKILL.md "Paused show starts nothing".
 
 ## Preview (CUE-05, PB-09)
-`Input::Preview { cue }` plays an audio or Video cue, or the audio and Video cues of a group, to listen to or watch outside the show; `Input::StopPreview { cue }` ends it (`None`: every preview). The audition output does not exist yet: the binary plays previews on the cue's own patch.
+`Input::Preview { cue }` plays an audio or Video cue, or the audio and Video cues of a group, to listen to or watch outside the show; `Input::StopPreview { cue }` ends it (`None`: every preview). It plays on the cue's own patch; `Input::AuditionPreview` is the same among the auditions (`audition.md`). A cue is previewed once at a time, on either.
 - What plays: the cue's audio from the start of its action, now (`PreviewStart { cue, run, at: now }`): no pre-wait, post-wait, continue or load-to-time; own loops, slices, levels and fade-in. An infinite loop plays until stopped. Unknown cue: `UnknownCue`; static problems: `CueBroken`, nothing plays.
 - Groups: a preview starts at once a preview of every armed audio cue inside (any depth, any mode; children of a disarmed group inside it left out), each with its own `PreviewStart`/`PreviewChanged`, then `PreviewChanged { cue: group, active: true }`. A broken audio cue inside is skipped (`CueBroken`); one already previewed on its own stays its own. All play together whatever the mode (QLab unmeasured, assumed).
 - A preview is named by its cue id, so with duplicate ids (invalid workspace, loading refuses it) an audio cue whose id names another cue first is skipped. None to play: `PreviewIgnored { reason: nothing_to_preview }`.

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::render::render_one;
 use super::{
-    CommandKind, Event, FinishReason, MAX_OUTPUT_CHANNELS, MAX_PATCHES, Mixer, SampleTime, Voice,
-    VoiceId,
+    AnyCommand, CommandKind, Event, FinishReason, MAX_OUTPUT_CHANNELS, MAX_PATCHES, Mixer,
+    SampleTime, Voice, VoiceId,
 };
 
 /// Faulted blocks, each blamed on the same unit (a voice, a patch, a device output, the master
@@ -124,8 +124,12 @@ pub(super) enum Stage {
 
 impl Stage {
     /// The unit a command acts on.
-    pub(super) fn of(kind: &CommandKind) -> Self {
+    pub(super) fn of(kind: &AnyCommand) -> Self {
         let on = |voice, alt, start| Stage::VoiceCommand { voice, alt, start };
+        let kind = match kind {
+            AnyCommand::Mixer(kind) => kind,
+            AnyCommand::Effects(cmd) => return on(cmd.voice(), cmd.voice(), false),
+        };
         match kind {
             CommandKind::StartVoice(s) => on(s.voice, s.voice, true),
             CommandKind::StopVoice { voice, .. }
@@ -176,7 +180,8 @@ pub(crate) struct DisabledFlags {
     meters: AtomicBool,
 }
 
-// A unit past bit 63 would never be published, so a lost report of it would go unfound.
+// A unit past bit 63 would never be published, so a lost report of it would go unfound (the silent
+// patch after 64 others may be: disabled, it is as silent).
 const _: () = assert!(MAX_PATCHES <= 64 && MAX_OUTPUT_CHANNELS <= 64);
 
 impl DisabledFlags {
@@ -1027,5 +1032,54 @@ mod tests {
         assert!(m.process_guarded(&mut buf, 64));
         assert_eq!(ctl.output_meters(), vec![0.5, 0.0]);
         assert_eq!(ctl.voice_meters(), vec![(VoiceId(1), vec![0.5, 0.0])]);
+    }
+
+    /// Effects that panic or give what is not a number are taken out and reported once; their voice
+    /// plays on dry, the other one is not touched, and no block is lost. A voice that only
+    /// rang is over with them.
+    #[test]
+    fn effects_that_fault_are_taken_out_and_the_voice_plays_on_dry() {
+        use crate::effects::{EffectKind, EffectSpec, Sabotage};
+        use crate::mixer::{EffectEvent, VoiceEffects};
+        let mut eq = EffectSpec::new(EffectKind::Eq);
+        assert!(eq.set(EffectKind::Eq.param("high_pass.on").unwrap(), 1.0));
+        for (how, len) in [
+            (Sabotage::Panic, 8192),
+            (Sabotage::NotFinite, 8192),
+            (Sabotage::Panic, 640),
+            (Sabotage::NotFinite, 640),
+        ] {
+            let (mut ctl, mixer) = Mixer::new(MixerConfig::default()).unwrap();
+            for id in [1u64, 2] {
+                let (mut tx, rx) = RingBuffer::new(8192);
+                tx.push_entire_slice(&vec![0.5; if id == 1 { len } else { 8192 }])
+                    .unwrap();
+                let mut v = VoiceStart::new(VoiceId(id), rx, 1, 2);
+                v.set_crosspoint(0, id as usize - 1, 1.0);
+                if id == 1 {
+                    let fx = VoiceEffects::new(48_000, 1, &[eq]).unwrap();
+                    v.effects = Some(ctl.admit_effects(fx, 0).unwrap());
+                }
+                ctl.send(0, CommandKind::StartVoice(Box::new(v)));
+            }
+            let mut r = OfflineRenderer::new(mixer);
+            play(&mut r, 11);
+            assert_eq!(ctl.is_ringing(VoiceId(1)), len == 640);
+            r.mixer_mut().voices[0].fx.sabotage(how);
+            let mut out = vec![0.0; 2 * 1024];
+            for part in out.chunks_mut(128) {
+                assert!(r.mixer_mut().process_guarded(part, 64));
+            }
+            assert!(out.chunks(2).all(|f| f[0].is_finite() && f[1] == 0.5));
+            let dry = if len == 640 { 0.0 } else { 0.5 };
+            assert!(out.chunks(2).skip(320).all(|f| f[0] == dry));
+            let told: Vec<_> = std::iter::from_fn(|| ctl.poll_effect_event()).collect();
+            let voice = VoiceId(1);
+            assert_eq!(told[0], EffectEvent::Faulted { voice, at: 704 });
+            assert_eq!(told.len(), if len == 640 { 2 } else { 1 }, "{told:?}");
+            assert!(!ctl.is_ringing(voice));
+            assert_eq!((ctl.faults(), ctl.faulted_voices()), (0, 0));
+            assert_eq!(ctl.faulted_effects(), 1);
+        }
     }
 }

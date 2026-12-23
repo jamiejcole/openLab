@@ -229,6 +229,18 @@ impl Engine {
         );
     }
 
+    /// An audition was refused: `why`, a few times a window at most.
+    pub(super) fn observe_refused_audition(&mut self, why: String) {
+        self.limited_many(
+            LogKind::Trigger,
+            LogLevel::Warn,
+            OSC_LOGGED_PER_WINDOW,
+            "audition".to_owned(),
+            Some(why),
+            1,
+        );
+    }
+
     /// Records `detail` as `kind` from `source` unless that source has used its `limit` for the
     /// current window; what is held back is counted and summarised when the window ends (or
     /// the next record of the source opens a new one).
@@ -246,7 +258,7 @@ impl Engine {
         source: String,
         detail: Option<String>,
         count: u64,
-    ) {
+    ) -> bool {
         let now = self.config.clock.now_ms();
         let table = self.observe.triggers.entry(kind).or_default();
         let key = if table.contains_key(&source) || table.len() < MAX_TRIGGER_SOURCES {
@@ -276,6 +288,25 @@ impl Engine {
         if let (true, Some(detail)) = (log_it, detail) {
             self.record(kind, level, detail, None, Some(key));
         }
+        log_it
+    }
+
+    /// An Override Controls switch changed: a warning, unless they are flipping too fast (a
+    /// remote can send them as fast as it likes, and they must not push everything else out of
+    /// the log).
+    pub(super) fn log_override(&mut self, message: String) {
+        let logged = self.limited_many(
+            LogKind::Engine,
+            LogLevel::Warn,
+            OSC_LOGGED_PER_WINDOW,
+            "overrides".to_owned(),
+            Some(message.clone()),
+            1,
+        );
+        if logged {
+            let level = LogLevel::Warn;
+            self.out.send(None, ServerMessage::Log { level, message });
+        }
     }
 
     fn note_suppressed(&mut self, kind: LogKind, source: &str, suppressed: u64) {
@@ -283,6 +314,7 @@ impl Engine {
             let noun = match kind {
                 LogKind::Trigger => "input(s)",
                 LogKind::MidiIn | LogKind::MidiOut => "MIDI message(s)",
+                LogKind::Engine => "override change(s)",
                 _ => "OSC message(s)",
             };
             self.record(
@@ -416,6 +448,7 @@ impl Engine {
             network_output_disabled: self.network_disabled(),
             timecode_output_disabled: self.timecode_disabled(),
             midi_overrides: self.midi.overrides,
+            timecode_input_disabled: self.timecode_input_disabled,
         }
     }
 
@@ -495,6 +528,7 @@ impl Engine {
             network_output_disabled: self.network_disabled(),
             timecode_output_disabled: self.timecode_disabled(),
             midi_overrides: self.midi.overrides,
+            timecode_input_disabled: self.timecode_input_disabled,
             device,
             outputs: self.output_statuses(),
             cpu_seconds: (self.config.cpu_probe)(),
@@ -678,6 +712,10 @@ impl DocCx<'_> {
             return;
         }
         for action in actions {
+            let (action, how) = match action {
+                Action::Audition { action, .. } => (&**action, "audition of "),
+                action => (action, ""),
+            };
             let (cue, what, needs) = match action {
                 Action::StartVoice { cue, at, .. } => {
                     (*cue, format!("starts playing at sample {at}"), 1)
@@ -691,13 +729,15 @@ impl DocCx<'_> {
             };
             if level >= needs {
                 let label = self.cue_label(cue);
-                self.log(LogLevel::Debug, format!("playback: {label} {what}"));
+                self.log(LogLevel::Debug, format!("playback: {how}{label} {what}"));
             }
         }
     }
 
     pub(super) fn cue_label(&self, id: CueId) -> String {
-        match self.doc.model.ws().find_cue(id) {
+        let ws = self.doc.model.ws();
+        // By the index: a stop of very many cues logs a line for each.
+        match (self.doc.media.index().locate(ws, id)).or_else(|| ws.find_cue(id)) {
             Some(cue) => cue_label_of(cue),
             None => format!("cue {id}"),
         }
@@ -726,6 +766,8 @@ impl DocCx<'_> {
                 None => "GO: nothing at the playhead".to_owned(),
             };
             self.record(LogKind::Go, LogLevel::Info, message, at, None);
+        } else if let TransportAction::StartList { list } = action {
+            self.observe_list_start(*list);
         } else {
             let message = match named {
                 Some(cue) => format!("{name}: {}", self.cue_label(cue)),
@@ -735,13 +777,64 @@ impl DocCx<'_> {
         }
     }
 
+    /// A cue list or cart is about to be started itself: what will come of it.
+    fn observe_list_start(&mut self, list: CueListId) {
+        let label = self.list_label(list);
+        let found = (self.doc.model.ws().cue_lists.iter()).find(|l| l.id == list);
+        let (armed, cart) = found.map_or((true, false), |l| (l.settings.armed, l.is_cart()));
+        let at = self.doc.model.engine().playhead(list);
+        let (level, message) = match at {
+            _ if !armed => (
+                LogLevel::Warn,
+                format!("{label} is disarmed; it does not start"),
+            ),
+            _ if cart => (LogLevel::Info, format!("{label} is started: its cues load")),
+            Some(cue) => (
+                LogLevel::Info,
+                format!("GO on {label}: {}", self.cue_label(cue)),
+            ),
+            None => (
+                LogLevel::Warn,
+                format!("GO on {label}: nothing at the playhead"),
+            ),
+        };
+        self.record(LogKind::Go, level, message, at.filter(|_| armed), None);
+    }
+
+    /// Says so when a start of a cart left cues of it unloaded.
+    pub(super) fn observe_cart_load(&mut self, list: CueListId) {
+        let left = self.doc.model.engine().cart_cues_not_loaded();
+        if left > 0 {
+            let message = format!(
+                "{}: {left} of its cues were not loaded, to leave the open shows room for what \
+                 they start; they start all the same",
+                self.list_label(list)
+            );
+            self.record(LogKind::Transport, LogLevel::Warn, message, None, None);
+        }
+    }
+
+    /// The list or cart as the log names it.
+    pub(super) fn list_label(&self, id: CueListId) -> String {
+        match (self.doc.model.ws().cue_lists.iter()).find(|l| l.id == id) {
+            Some(l) => format!(
+                "{} \"{}\"",
+                if l.is_cart() { "cart" } else { "cue list" },
+                l.name
+            ),
+            None => format!("cue list {id}"),
+        }
+    }
+
     /// Cue state changes and warnings the engine produced: starts, stops and failures.
     pub(super) fn observe_changes(&mut self, changes: &[RuntimeChange]) {
         use WireCueState::{Broken, Fading, Idle, Loaded, Paused, PostWaiting};
         use WireCueState::{PreWaiting, Running, Stopping};
         for change in changes {
             match change {
-                RuntimeChange::CueState { cue, state, reason } => {
+                RuntimeChange::CueState {
+                    cue, state, reason, ..
+                } => {
                     let at = (self.doc.id, *cue);
                     let before = self.eng.observe.states.get(&at).copied();
                     if *state == Idle {

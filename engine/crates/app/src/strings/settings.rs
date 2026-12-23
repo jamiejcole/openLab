@@ -98,6 +98,8 @@ pub fn transport_key(name: &str) -> &'static str {
         "cycle_continue" => "Continue mode",
         "toggle_flag" => "Flag or unflag",
         "cycle_target_type" => "Switch target type",
+        "audition_go" => "Audition GO",
+        "audition_preview" => "Audition Preview",
         _ => "",
     }
 }
@@ -981,6 +983,7 @@ pub fn relinked(done: usize, left: usize) -> String {
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
 pub const OVERRIDE_NETWORK: &str = "Network cues send nothing";
 pub const OVERRIDE_TIMECODE: &str = "Timecode cues send nothing";
+pub const OVERRIDE_TIMECODE_INPUT: &str = "Incoming timecode starts nothing";
 pub const OVERRIDES_NOTE: &str =
     "For every open workspace, until switched back or openLab starts again. Cues still run.";
 

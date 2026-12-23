@@ -22,6 +22,7 @@ bus_P[o]    += sum_i input[i] * in[i](t) * crosspoint[i][o](t) * (cue_out[o](t) 
 dev[d]       = sum_P sum_o bus_P[o] * patch_P[o][d](t)
 out[d]       = dev[d] * global_master(t)
 ```
+- With effects on the voice, `input[i]` is the chain's output and `fade_env(p)` is on what goes into it instead (skill `audio-mixer`, voices with effects).
 - `t` is sample time; `p` is the voice's frame position after the skip.
 - Each patch's bus is shared by all voices routed through it, so a patch costs nothing per voice. Patches no voice uses in a block are skipped.
 - A patch output's level, mute and polarity, its crosspoints and its device outputs' levels and mutes (AUD-07) are all folded into the patch matrix; a device output has no stage of its own in the mixer.
@@ -63,7 +64,7 @@ out[d]       = dev[d] * global_master(t)
 ## De-zipper
 - Gain changes without an explicit ramp (`Ramp`/`RampSet` with `fade.frames == 0`, `SetPatchRouting`, `SetMaster`) move linearly over 5 ms (240 frames at 48 kHz), so no change can click. A polarity flip passes through zero.
 - Exception: `Ramp`/`RampSet` gain changes scheduled on a voice's start sample take effect immediately, because nothing has been heard yet.
-- The core cue engine's level maths (`core/cue_engine/level.rs`, `run.rs`) depends on these two rules: a new ramp starts from the current gain, and a 0-frame ramp is the de-zipper.
+- The core cue engine's level maths (`core/cue_engine/level.rs`, `run.rs`) depends on these two rules: a new ramp starts from the current gain, and a 0-frame ramp is the de-zipper (at once on a voice's start sample, or on a resume from silence).
 
 ## Ganging (AUD-08)
 - Gangs exist only on the control side. `MixerController::ramp_gang(at, voice, members, delta_db, fade)` moves every member by the same dB offset, keeping relative levels.

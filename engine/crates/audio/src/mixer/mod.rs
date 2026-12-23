@@ -6,6 +6,7 @@
 
 mod commands;
 mod faults;
+mod inserts;
 mod render;
 mod voice;
 
@@ -21,12 +22,18 @@ use rtrb::{Consumer, RingBuffer};
 use crate::controller::MixerController;
 use crate::fade_shape::FadeShape;
 use crate::gain::{Curve, Fade, Param, Shapes};
+use crate::guests::{GUEST_COMMANDS, GUEST_VOICES};
 use crate::meter::{Meters, XrunNotifier};
 use crate::plan::{Slice, StreamLink};
 
 use commands::{Outbox, Pending};
 use faults::{DisabledFlags, FaultLog, FaultWindow, Health, Stage, StageTracker};
 pub use faults::{DisabledUnits, FAULT_LIMIT, FAULT_WINDOW, FaultStage};
+use inserts::EffectLoad;
+pub use inserts::{
+    AdmittedEffects, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam, EffectsRefused,
+    VoiceEffects,
+};
 use voice::Voice;
 
 /// Absolute time in frames at the device rate since the mixer started.
@@ -50,7 +57,11 @@ pub const COMMAND_CAPACITY: usize = 1024;
 pub const MAX_RAMP_SET: usize = 1 + MAX_CUE_OUTPUTS + MAX_VOICE_CHANNELS * MAX_CUE_OUTPUTS;
 /// Capacity of the mixer's time-ordered pending set.
 pub const PENDING_CAPACITY: usize = 4096;
-const EVENT_CAPACITY: usize = 1024;
+/// Events that wait for the control thread: 1024, and room for the guests', a few a voice (they
+/// report no loops).
+pub const EVENT_CAPACITY: usize = 1024 + 8 * GUEST_VOICES;
+/// The pending set with the guests' part.
+const PENDING_ROOM: usize = PENDING_CAPACITY + GUEST_COMMANDS;
 /// A slipping voice ([`CommandKind::SlipVoice`]) slips at most one frame in this many output
 /// frames, on average and at any block size: 1000 parts per million, ten times the drift of the
 /// crystals a display's and an audio device's clocks run on, so a sound following a display's
@@ -241,6 +252,10 @@ pub struct VoiceStart {
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
+    /// The first entry of `slices` is what is left of the last pass of a slice that loops (a
+    /// start in that pass, or a voice taking over in it): a devamp there leaves that loop. The
+    /// table alone would show a slice played once.
+    pub in_loop: bool,
     /// Devamp link to the disk stream filling `source`; needed to devamp out of a loop and continue.
     pub link: Option<Arc<StreamLink>>,
     /// Room for the link's [`StreamLink::blend`] frames of a loop going on past a devamp that
@@ -250,6 +265,19 @@ pub struct VoiceStart {
     /// is paused, so the voice goes on taking from it (and dropping it) at its own pace, and a
     /// ring that runs dry is the input's doing, not the disk's (counted apart).
     pub live: bool,
+    /// It plays in the part of the pool set aside for guests ([`GUEST_VOICES`]), never in a slot
+    /// of the others', and is refused (`PoolFull`) when that part is full.
+    pub guest: bool,
+    /// The effects its sound goes through before its levels (the gains above, a stop's fade
+    /// included); its integrated fades and `crossfade` come before them. For as many channels
+    /// as the voice has, admitted by the mixer it is started in: anything else is taken out and
+    /// reported ([`EffectEvent::Faulted`]), and the voice plays dry.
+    pub effects: Option<Box<AdmittedEffects>>,
+    /// Without `effects`: they are on their way, and for this many frames at most the voice plays on
+    /// its samples without a sound, so that it is not heard without them. It comes in where it
+    /// then is, over the de-zipper, with the first [`EffectCommand::Replace`] or, after that long,
+    /// dry. A pause stops the count. 0: it waits for none.
+    pub effects_within: u64,
 }
 
 impl VoiceStart {
@@ -274,9 +302,13 @@ impl VoiceStart {
             envelope: FadeEnvelope::default(),
             crossfade: Fade::NONE,
             slices: Vec::new(),
+            in_loop: false,
             link: None,
             held: Vec::new(),
             live: false,
+            guest: false,
+            effects: None,
+            effects_within: 0,
         }
     }
 
@@ -420,6 +452,38 @@ pub(crate) enum Returned {
     Gains(Box<[(GainTarget, f32)]>),
     Shaped(Box<ShapedRamp>),
     Patch(Box<PatchRamp>),
+    Effects(Box<AdmittedEffects>),
+    Values(Box<[EffectParam]>),
+}
+
+/// A command as the queue carries it.
+#[derive(Debug)]
+pub(crate) enum AnyCommand {
+    Mixer(CommandKind),
+    /// Kept apart from [`CommandKind`]: only who gives voices effects has to know these.
+    Effects(EffectCommand),
+}
+
+impl AnyCommand {
+    /// Whether it only ends voices.
+    pub(crate) fn is_stop(&self) -> bool {
+        matches!(
+            self,
+            AnyCommand::Mixer(CommandKind::StopVoice { .. })
+                | AnyCommand::Effects(EffectCommand::Release { .. })
+        )
+    }
+
+    /// Whether it only changes how a voice sounds: it neither starts, resumes nor ends one.
+    pub(crate) fn is_ramp(&self) -> bool {
+        match self {
+            AnyCommand::Mixer(kind) => matches!(
+                kind,
+                CommandKind::Ramp { .. } | CommandKind::RampSet { .. } | CommandKind::ShapedRamp(_)
+            ),
+            AnyCommand::Effects(cmd) => !matches!(cmd, EffectCommand::Release { .. }),
+        }
+    }
 }
 
 /// See [`CommandKind::ShapedRamp`].
@@ -447,7 +511,7 @@ pub struct PatchRamp {
 pub(crate) struct Command {
     pub(crate) at: SampleTime,
     pub(crate) seq: u64,
-    pub(crate) kind: CommandKind,
+    pub(crate) kind: AnyCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,7 +582,8 @@ pub enum Event {
     /// A devamp was accepted. `at` is where the voice leaves the loop if no underrun intervenes;
     /// the matching `SliceEnded` carries the actual sample.
     DevampScheduled { voice: VoiceId, at: SampleTime },
-    /// A devamp the voice cannot carry out: no such voice is playing, it has no slice table, a
+    /// A devamp the voice cannot carry out: no such voice is playing, it has no slice table, the
+    /// slice under way does not loop, a
     /// different devamp (other `stop`) is pending, a cut is needed while an earlier devamp's cut
     /// still waits to be sent, or leaving a loop needs a disk-stream `link` it does not have.
     /// Playback is unchanged. (A devamp while an earlier one's loop exit is still playing is
@@ -562,6 +627,8 @@ pub(crate) struct Shared {
     pub(crate) shapeless_ramps: AtomicU64,
     pub(crate) pending_full_blocks: AtomicU64,
     pub(crate) xruns: AtomicU64,
+    pub(crate) faulted_effects: AtomicU64,
+    pub(crate) effects: EffectLoad,
     pub(crate) meters: Meters,
 }
 
@@ -573,6 +640,8 @@ struct Scratch {
     master: Vec<f32>,
     /// One voice's contribution to one cue output, for its meter.
     acc: Vec<f32>,
+    /// A second copy of a voice's planar input, while it crossfades between effect chains.
+    twin: Vec<f32>,
     /// The curve progress of the ramps being rendered.
     shapes: Shapes,
     /// Frames summed into `acc` (what metering costs per sample).
@@ -671,10 +740,14 @@ pub struct Mixer {
     dezip: u64,
     now: SampleTime,
     commands: Consumer<Command>,
-    /// Earliest `(at, seq)` on top. Never grows past [`PENDING_CAPACITY`].
+    /// Earliest `(at, seq)` on top. Never grows past [`PENDING_ROOM`].
     pending: BinaryHeap<Pending>,
     pending_full: bool,
+    /// Voices or effects came in on this sample: tails may have to make way.
+    crowded: bool,
     outbox: Outbox,
+    /// Voices of the pool that are not guests': the first ones.
+    show_voices: usize,
     voices: Vec<Voice>,
     patches: Vec<Patch>,
     /// Per device output; a disabled output is silent.
@@ -754,14 +827,19 @@ impl Mixer {
         let dezip = dezip_frames(sample_rate);
         let lookahead = u64::from(sample_rate) * u64::from(lookahead_ms) / 1000;
 
-        let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);
+        let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY + GUEST_COMMANDS);
         let (ev_tx, ev_rx) = RingBuffer::new(EVENT_CAPACITY);
-        // Every box the mixer can hold at once: queued, pending, playing, plus one in flight. A
-        // `RampSet`'s list takes the queue or pending slot of its command.
+        let show_voices = max_voices;
+        let max_voices = max_voices + GUEST_VOICES;
+        let (fx_tx, fx_rx) = RingBuffer::new(EVENT_CAPACITY);
+        // Every box the mixer can hold at once: queued, pending, playing (a voice's start, and the
+        // effect chains it plays, fades out of and waits with), plus one in flight. A `RampSet`'s
+        // list takes the queue or pending slot of its command.
         let (ret_tx, ret_rx) =
-            RingBuffer::new(COMMAND_CAPACITY + PENDING_CAPACITY + max_voices + 1);
+            RingBuffer::new(COMMAND_CAPACITY + PENDING_ROOM + GUEST_COMMANDS + 4 * max_voices + 1);
         let shared = Arc::new(Shared {
             meters: Meters::new(outs, max_voices, cue_outputs).with_patches(patches),
+            effects: EffectLoad::new(max_voices, show_voices),
             ..Shared::default()
         });
 
@@ -775,20 +853,24 @@ impl Mixer {
             dezip,
             now: 0,
             commands: cmd_rx,
-            pending: BinaryHeap::with_capacity(PENDING_CAPACITY),
+            pending: BinaryHeap::with_capacity(PENDING_ROOM),
             pending_full: false,
+            crowded: false,
             outbox: Outbox {
                 events: ev_tx,
+                effect_events: fx_tx,
                 returns: ret_tx,
                 shared: Arc::clone(&shared),
             },
+            show_voices,
             voices: (0..max_voices)
                 .map(|k| Voice::new(k, cue_outputs, max_voice_channels, block, dezip as usize))
                 .collect(),
-            patches: (0..patches)
-                .map(|_| Patch {
+            // One more than asked for, silent: where a guest that is to be heard nowhere plays.
+            patches: (0..=patches)
+                .map(|p| Patch {
                     gains: (0..cue_outputs * outs)
-                        .map(|k| Param::new(identity(k)))
+                        .map(|k| Param::new(if p < patches { identity(k) } else { 0.0 }))
                         .collect(),
                     bus: vec![0.0; cue_outputs * block],
                     live: false,
@@ -815,6 +897,7 @@ impl Mixer {
                 tmp: vec![0.0; block],
                 master: vec![0.0; block],
                 acc: vec![0.0; block],
+                twin: vec![0.0; max_voice_channels * (block + most_slip(block))],
                 shapes: Shapes::new(block),
                 #[cfg(test)]
                 metered: 0,
@@ -839,12 +922,14 @@ impl Mixer {
         let controller = MixerController::new(
             cmd_tx,
             ev_rx,
+            fx_rx,
             ret_rx,
             shared,
             cue_outputs,
             outs,
             sample_rate,
             lookahead,
+            patches,
         );
         Ok((controller, mixer))
     }
@@ -887,6 +972,7 @@ impl Mixer {
         }
         let ch = self.outputs;
         let frames = frames.min(out.len() / ch);
+        self.outbox.shared.effects.called(frames);
         let mut done = 0;
         for chunk in out.chunks_mut(self.block * ch) {
             if done >= frames {
@@ -927,9 +1013,15 @@ impl Mixer {
                 if let Some(p) = self.pending.pop() {
                     // Not `enter`: a test makes commands panic with `panic_apply`.
                     self.stage.now = Stage::of(&p.cmd.kind);
-                    self.apply(p.cmd, t);
+                    match p.cmd.kind {
+                        AnyCommand::Mixer(kind) => self.apply(kind, t),
+                        AnyCommand::Effects(cmd) => self.apply_effects(cmd, t),
+                    }
                     self.stage.now = Stage::Idle;
                 }
+            }
+            if std::mem::take(&mut self.crowded) {
+                self.make_way(t);
             }
             let end = match self.pending.peek() {
                 Some(p) if p.at < self.now + n as u64 => (p.at - self.now) as usize,

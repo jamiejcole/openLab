@@ -5,8 +5,8 @@ import AppKit
 /// The Override Controls panel (PB-10; QLab 5 manual p. 162, UI map `window.override-controls`): one small
 /// floating panel for every workspace, with MIDI's six switches (voice messages, MSC and SysEx, each in and
 /// out: an input switch off ignores that kind from every device, an output switch off has MIDI cues of that
-/// kind run and send nothing), the network output switch (on: Network cues send) and the timecode output
-/// switch (on: Timecode cues send their LTC). Each switch shows the engine's own state, never a state the
+/// kind run and send nothing), the network output switch (on: Network cues send) and the timecode input and
+/// output switches, side by side (on: incoming timecode starts cues; Timecode cues send their LTC). Each switch shows the engine's own state, never a state the
 /// app holds: a click sends the request and the next `status` redraws the box. The panel never becomes key
 /// on its own, so GO and Esc keep working in the workspace window behind it, and it is never modal.
 @MainActor
@@ -14,6 +14,9 @@ final class OutputOverridesPanel: NSObject {
     private(set) var panel: NSPanel?
     /// The switch: checked means network output is on.
     let networkSwitch = NSButton(checkboxWithTitle: loc("overrides.network"), target: nil, action: nil)
+    /// Checked means incoming LTC and MTC act on the lists that follow them.
+    let timecodeInputSwitch = NSButton(
+        checkboxWithTitle: loc("overrides.timecodeInput"), target: nil, action: nil)
     /// Checked means Timecode cues send their LTC.
     let timecodeSwitch = NSButton(checkboxWithTitle: loc("overrides.timecode"), target: nil, action: nil)
     /// MIDI's switches, checked meaning that kind goes in or out.
@@ -24,6 +27,9 @@ final class OutputOverridesPanel: NSObject {
     let note = NSTextField(wrappingLabelWithString: loc("overrides.note"))
     /// The user flipped a switch: the new `network_disabled`, `timecode_disabled` and MIDI overrides.
     var onChange: ((Bool, Bool, MidiOverrides) -> Void)?
+
+    /// The user flipped the timecode input switch: the new `disabled`. A request of its own.
+    var onTimecodeInputChange: ((Bool) -> Void)?
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -37,6 +43,10 @@ final class OutputOverridesPanel: NSObject {
         timecodeSwitch.action = #selector(switched)
         timecodeSwitch.setAX(AX.overrideTimecode, label: loc("overrides.timecode"))
         timecodeSwitch.state = .on
+        timecodeInputSwitch.target = self
+        timecodeInputSwitch.action = #selector(timecodeInputSwitched)
+        timecodeInputSwitch.setAX(AX.overrideTimecodeInput, label: loc("overrides.timecodeInput"))
+        timecodeInputSwitch.state = .on
         for (key, button) in midiSwitches {
             button.target = self
             button.action = #selector(switched)
@@ -56,7 +66,12 @@ final class OutputOverridesPanel: NSObject {
 
     /// Draws the engine's state. nil: no workspace is open, so the engine's state cannot be seen
     /// and the switch is not offered.
-    func sync(networkDisabled: Bool?, timecodeDisabled: Bool?, midi: MidiOverrides? = nil) {
+    func sync(
+        networkDisabled: Bool?, timecodeDisabled: Bool?, midi: MidiOverrides? = nil,
+        timecodeInputDisabled: Bool? = nil
+    ) {
+        timecodeInputSwitch.isEnabled = timecodeInputDisabled != nil
+        timecodeInputSwitch.state = timecodeInputDisabled == true ? .off : .on
         for (key, button) in midiSwitches {
             button.isEnabled = midi != nil
             button.state = midi.map { key.isDisabled(in: $0) } == true ? .off : .on
@@ -77,6 +92,10 @@ final class OutputOverridesPanel: NSObject {
 
     @objc private func switched() {
         onChange?(networkSwitch.state == .off, timecodeSwitch.state == .off, midiShown)
+    }
+
+    @objc private func timecodeInputSwitched() {
+        onTimecodeInputChange?(timecodeInputSwitch.state == .off)
     }
 
     private func makePanel() -> NSPanel {
@@ -104,8 +123,11 @@ final class OutputOverridesPanel: NSObject {
         ])
         midi.rowSpacing = 6
         midi.columnSpacing = 18
+        let timecode = NSStackView(views: [timecodeInputSwitch, timecodeSwitch])
+        timecode.orientation = .horizontal
+        timecode.spacing = 18
         let column = NSStackView(views: [
-            header("overrides.midi"), midi, header("overrides.outputs"), networkSwitch, timecodeSwitch, note,
+            header("overrides.midi"), midi, header("overrides.outputs"), networkSwitch, timecode, note,
         ])
         column.orientation = .vertical
         column.alignment = .leading

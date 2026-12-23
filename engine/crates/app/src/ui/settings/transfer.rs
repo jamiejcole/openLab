@@ -362,6 +362,21 @@ fn table<T: serde::de::DeserializeOwned>(
     out
 }
 
+/// `value`, a key map, with every key present, as the edit wants it: one an older file does not
+/// have gets its default, or none where the file gives that key to another action.
+fn whole_key_map(value: &Value) -> Option<Value> {
+    let mut map = value.as_object()?.clone();
+    let defaults = serde_json::to_value(openlab_core::TransportHotkeys::default()).ok()?;
+    for (name, default) in defaults.as_object()? {
+        if !map.contains_key(name) {
+            let taken = map.values().any(|v| v == default);
+            let key = if taken { Value::Null } else { default.clone() };
+            map.insert(name.clone(), key);
+        }
+    }
+    Some(Value::Object(map))
+}
+
 /// The workspace edits a `settings` entry makes, or `None` when it is of the wrong form.
 fn setting(key: &str, value: &Value) -> Option<Vec<Command>> {
     let put = |setting: WorkspaceSetting| Command::SetWorkspaceSetting { setting };
@@ -372,6 +387,7 @@ fn setting(key: &str, value: &Value) -> Option<Vec<Command>> {
         serde_json::from_value(Value::Object(object)).ok()
     };
     match key {
+        "hotkeys" => typed(key, &whole_key_map(value)?).map(|s| vec![put(s)]),
         "osc_controls" => {
             let controls: openlab_core::OscControls = serde_json::from_value(value.clone()).ok()?;
             Some(
@@ -528,33 +544,9 @@ fn audio(workspace: &Workspace, patches: &[OutputPatch], out: &mut Vec<Command>)
         put(PatchProperty::Crosspoints {
             value: patch.crosspoints.clone(),
         });
-        let old = workspace.patches.iter().find(|p| p.id == id);
-        let mut device_outputs: Vec<u32> = patch
-            .device_outputs
-            .iter()
-            .map(|d| d.device_output)
-            .collect();
-        device_outputs.extend(
-            old.iter()
-                .flat_map(|o| o.device_outputs.iter().map(|d| d.device_output)),
-        );
-        device_outputs.sort_unstable();
-        device_outputs.dedup();
-        for d in device_outputs {
-            let level = patch.device_output(d);
-            put(PatchProperty::DeviceOutputLevel {
-                device_output: d,
-                value: level.level_db,
-            });
-            put(PatchProperty::DeviceOutputMute {
-                device_output: d,
-                value: level.mute,
-            });
-            put(PatchProperty::DeviceOutputSolo {
-                device_output: d,
-                value: level.solo,
-            });
-        }
+        put(PatchProperty::DeviceOutputs {
+            value: patch.device_outputs.clone(),
+        });
     }
 }
 

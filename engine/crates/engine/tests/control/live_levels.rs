@@ -23,6 +23,7 @@ use openlab_core::{
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
+use proptest::prelude::*;
 
 /// The edit ramp at [`RATE`].
 const EDIT: usize = 80;
@@ -179,10 +180,11 @@ fn a_fader_drag_of_100_edits_in_a_second_is_smooth_and_ends_on_the_last() {
     assert!(states(&s.take_outbound(), id(1)).is_empty());
 }
 
-fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue {
+pub(crate) fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: secs(frames),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -201,6 +203,7 @@ fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -565,6 +568,7 @@ fn two_patch_show_with(
                 level_db: 0.0,
                 mute: false,
                 polarity_inverted: false,
+                chain: Default::default(),
             };
             1
         ],
@@ -821,7 +825,10 @@ fn a_slot_a_move_left_is_handed_on_once_the_crossfade_ends() {
 #[test]
 fn a_preview_keeps_its_patch_when_the_cue_changes_patch() {
     let mut s = two_patch_show(patch_id(), 0, vec![]);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(800);
     let at = set_audio(&mut s, 1, |p, _| *p = side());
     s.run(400);
@@ -940,6 +947,7 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(400),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -958,6 +966,7 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut s = two_patch_show(side(), 1, vec![fade]);
@@ -984,6 +993,7 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(400),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -1002,6 +1012,7 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let a = wav(&dc(RATE as usize * 10, LEVEL));
@@ -1275,6 +1286,7 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
         };
         let mut fade = cue(3, CueKind::Memo);
         fade.kind = CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 0.2,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -1293,6 +1305,7 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         };
         let mut ws = workspace(vec![a, booster, fade]);
         ws.settings.output_max_db = max;
@@ -1910,4 +1923,337 @@ fn two_fades_of_one_patchs_levels_each_end_on_time() {
         main[at + 10_100]
     );
     assert!(max_jump(&main[at..]) <= LEVEL / 1000.0 * 2.0 + 1e-6);
+}
+
+/// A Fade cue that moves the effects of cue `target` to `list`'s values over `frames`.
+fn effect_fade(
+    n: u128,
+    target: u128,
+    frames: u64,
+    list: &[serde_json::Value],
+) -> openlab_core::Cue {
+    let mut fade = master_fade(n, target, frames, 0.0);
+    if let CueKind::Fade { levels, .. } = &mut fade.kind {
+        levels.master_db = None;
+    }
+    with_effects(fade, list)
+}
+
+/// Cue 1 with `list` over a steady sound, and `more` cues, playing for half a second.
+fn effects_show(list: &[serde_json::Value], more: Vec<openlab_core::Cue>) -> OfflineShow {
+    let sound = wav(&dc(120_000, LEVEL));
+    let mut cues = vec![with_effects(audio(1, &sound, 0), list)];
+    cues.extend(more);
+    let mut s = show(workspace(cues));
+    start(&mut s, 1);
+    s.run(4000);
+    s.take_outbound();
+    s
+}
+
+/// #786, flow 8: a Fade moves an effect's value evenly over its time, and it stays there. A pause
+/// of the cue does not hold the Fade, as with its levels: on the resume the value is where the Fade
+/// has come to by then, at once, whether it still moves or has ended meanwhile.
+#[test]
+fn a_fade_moves_an_effects_value_over_its_time_and_it_holds() {
+    for paused in [1000, 6000] {
+        let fade = effect_fade(2, 1, 8000, &[trim(1, -24.0)]);
+        let mut s = effects_show(&[trim(1, 0.0)], vec![fade]);
+        let from = start(&mut s, 2) as usize;
+        s.run(4000);
+        s.transport(TransportAction::Pause { cue: id(1) });
+        let p = s.now() as usize;
+        s.run(paused);
+        s.transport(TransportAction::Resume { cue: id(1) });
+        let r = s.now() as usize;
+        s.run(8000);
+        let x = s.channel(0);
+        // The mixer is up to a step (160 frames) behind the Fade, 0.5 dB, and up to its reach
+        // (400) ahead of it as it resumes, 1.2 dB.
+        let mut checked = 0;
+        for at in (400..12_000).step_by(100).map(|n| from + n) {
+            if (p - 80..r + 80).contains(&at) {
+                continue;
+            }
+            let off = if (r..r + 480).contains(&at) {
+                0.15
+            } else {
+                0.07
+            };
+            let db = |n: usize| -24.0 * (n as f64 / 8000.0).min(1.0);
+            let want = LEVEL * db_to_gain(db(at - from));
+            assert!(
+                (x[at] / want - 1.0).abs() < off,
+                "{paused}, {}: {}, {want}",
+                at - from,
+                x[at]
+            );
+            checked += 1;
+        }
+        assert!(checked > 50);
+        assert!(max_jump(&x[from..p]) < 0.001);
+        // Nothing louder on the resume: the value before the pause is not heard again.
+        assert!(x[r..r + 80].iter().all(|v| *v < x[p - 80] * 1.01));
+        assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    }
+}
+
+/// A paused cue's end is moved behind where it stands and put back while Fades of its level and
+/// of an effect's value run on: it resumes from where it stood, each at the Fade's end from the
+/// first sample on, in the voice that took its place.
+#[test]
+fn an_edit_of_a_paused_cues_end_keeps_what_the_fades_did_meanwhile() {
+    let mut quieter = effect_fade(2, 1, 1000, &[trim(1, -12.0)]);
+    if let CueKind::Fade { levels, .. } = &mut quieter.kind {
+        levels.master_db = Some(-6.0);
+    }
+    let mut s = effects_show(&[trim(1, 0.0)], vec![quieter]);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(800);
+    start(&mut s, 2);
+    s.run(400);
+    for end in ["0.1", "null"] {
+        let edit = format!(
+            r#"{{"type":"command","id":{},"command":{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{{"end_time":{end}}}}}}}}}"#,
+            s.request_id().0,
+            uuid::Uuid::from_u128(1)
+        );
+        s.send(openlab_core::protocol::decode_client(&edit).unwrap());
+        s.run(800);
+    }
+    assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let r = s.now() as usize;
+    s.run(8000);
+    let want = LEVEL * db_to_gain(-18.0);
+    let x = s.channel(0);
+    assert_level(&x[r + 100..], want, 0.002, "both faded");
+    assert!(x[r..].iter().all(|v| *v < want * 1.02), "never louder");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+}
+
+/// #786, flows 2 and 3: a value edited, an effect ticked off, added, moved and taken away while
+/// the cue plays are each heard within a moment, with no gap and no click.
+#[test]
+fn edits_of_a_playing_cues_effects_are_heard_without_a_gap_or_a_click() {
+    use serde_json::json;
+    let uuid = |n| uuid::Uuid::from_u128(n);
+    // A trim into a limiter that holds what is above half the level.
+    let limit = effect(
+        2,
+        "compressor",
+        json!({ "threshold": 0.0, "ratio": 1.0, "limiter_on": true, "ceiling": -12.04 }),
+    );
+    let mut s = effects_show(&[trim(1, 0.0)], vec![]);
+    let from = s.now() as usize;
+    let half = LEVEL * db_to_gain(-6.0);
+    let quarter = db_to_gain(-12.04);
+    let steps = [
+        (
+            "set",
+            json!({"type": "set_param", "id": uuid(1), "param": "output", "value": -6.0}),
+            half,
+        ),
+        (
+            "off",
+            json!({"type": "set_on", "id": uuid(1), "value": false}),
+            LEVEL,
+        ),
+        (
+            "on",
+            json!({"type": "set_on", "id": uuid(1), "value": true}),
+            half,
+        ),
+        (
+            "add",
+            json!({"type": "add", "index": 1, "effect": limit}),
+            quarter.min(half),
+        ),
+        // The limiter first: the trim takes 6 dB off what it lets through.
+        (
+            "move",
+            json!({"type": "move", "id": uuid(2), "index": 0}),
+            quarter / 1.9953,
+        ),
+        ("remove", json!({"type": "remove", "id": uuid(1)}), quarter),
+        (
+            "remove all",
+            json!({"type": "remove", "id": uuid(2)}),
+            LEVEL,
+        ),
+    ];
+    for (what, edit, want) in steps {
+        edit_effects(&mut s, 1, edit);
+        s.run(1600);
+        let x = s.channel(0);
+        assert_level(&x[x.len() - 400..], want, 0.003, what);
+    }
+    let x = s.channel(0);
+    let (least, most) = x[from..]
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(least > 0.12 && most < LEVEL * 1.01, "{least} to {most}");
+    assert!(max_jump(&x[from..]) < 0.02, "{}", max_jump(&x[from..]));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    assert!(warnings(&s.take_outbound()).is_empty());
+    assert_eq!(s.control().live_voices(), 1, "the same voice");
+}
+
+/// A value edited while a Fade moves it is the last word from there on, whenever between two
+/// callbacks the edit comes.
+#[test]
+fn an_edit_of_a_value_a_fade_moves_wins_at_once() {
+    for wait in 0..4 {
+        let fade = effect_fade(2, 1, 8000, &[trim(1, -24.0)]);
+        let mut s = effects_show(&[trim(1, 0.0)], vec![fade]);
+        start(&mut s, 2);
+        s.run(3000 + wait * BLOCK);
+        let at = s.now() as usize;
+        let edit = serde_json::json!({"type": "set_param", "id": uuid::Uuid::from_u128(1),
+            "param": "output", "value": 3.0});
+        edit_effects(&mut s, 1, edit);
+        s.run(4000);
+        let want = LEVEL * db_to_gain(3.0);
+        assert_level(&s.channel(0)[at + 600..], want, 0.005, "as edited");
+        assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    }
+}
+
+/// An effect added while a Fade holds another's value: the new chain has the value the Fade gave.
+#[test]
+fn an_effect_added_while_a_fade_holds_another_leaves_the_faded_value() {
+    let fade = effect_fade(2, 1, 800, &[trim(1, -12.0)]);
+    let mut s = effects_show(&[trim(1, 0.0)], vec![fade]);
+    start(&mut s, 2);
+    s.run(2400);
+    let from = s.now() as usize;
+    let add = serde_json::json!({"type": "add", "index": 0, "effect": trim(2, 0.0)});
+    edit_effects(&mut s, 1, add);
+    s.run(1600);
+    let faded = LEVEL * db_to_gain(-12.0);
+    assert_level(&s.channel(0)[from..], faded, 0.002, "as faded throughout");
+}
+
+/// A Fade of cue 1's master and its first output, by `db` each when `relative`.
+fn both_fade(n: u128, frames: u64, db: f64, curve: FadeCurve, relative: bool) -> openlab_core::Cue {
+    let mut c = master_fade(n, 1, frames, db);
+    if let CueKind::Fade {
+        levels,
+        curve: c,
+        mode,
+        ..
+    } = &mut c.kind
+    {
+        levels.output_db = vec![Some(db)];
+        *c = openlab_core::FadeCueCurve::like(curve);
+        if relative {
+            *mode = openlab_core::FadeMode::Relative;
+        }
+    }
+    c
+}
+
+/// The simple model of a level: where it is on any sample, whatever is paused. A resume of its
+/// cue while it moves starts the rest of the way on the same curve.
+#[derive(Clone, Copy)]
+struct Moving {
+    from: f64,
+    to: f64,
+    start: u64,
+    frames: u64,
+    s_curve: bool,
+}
+
+impl Moving {
+    fn at(&self, t: u64) -> f64 {
+        if t >= self.start + self.frames {
+            return self.to;
+        }
+        let x = (t - self.start) as f64 / self.frames as f64;
+        let x = if self.s_curve {
+            (1.0 - (x * std::f64::consts::PI).cos()) / 2.0
+        } else {
+            x
+        };
+        self.from + (self.to - self.from) * x
+    }
+
+    fn on_from(self, t: u64) -> Self {
+        let end = (self.start + self.frames).max(t);
+        Moving {
+            from: self.at(t),
+            start: t,
+            frames: end - t,
+            ..self
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Fades of a cue paused and resumed at any moments around them (QLab check F3): while it
+    /// plays, its sound is at the level the Fades say on that sample, from the first after the
+    /// resume's 5 ms fade-in on, and it never steps.
+    #[test]
+    fn a_fade_goes_on_over_a_pause_of_its_target(
+        fades in prop::collection::vec(
+            (200u64..1_600, -20.0f64..0.0, any::<bool>(), any::<bool>()), 1..5),
+        steps in prop::collection::vec((any::<bool>(), 1u64..900), 2..12),
+    ) {
+        const DEZIP: u64 = 40;
+        let path = wav(&dc(30_000, LEVEL));
+        let mut cues = vec![audio(1, &path, 0)];
+        for (n, &(frames, db, s_curve, relative)) in fades.iter().enumerate() {
+            let curve = if s_curve { FadeCurve::SCurve } else { FadeCurve::Linear };
+            cues.push(both_fade(n as u128 + 2, frames, db, curve, relative));
+        }
+        let mut s = show(workspace(cues));
+        let t0 = start(&mut s, 1);
+        s.run(300);
+        // The levels as (from sample, each level), and whether the cue plays from a sample.
+        let still = Moving { from: 1.0, to: 1.0, start: t0, frames: 0, s_curve: false };
+        let mut levels = vec![(0, still)];
+        let mut plays = vec![(t0, true)];
+        let mut next = fades.iter().enumerate();
+        for &(toggle, frames) in &steps {
+            let now = s.now();
+            let playing = plays.last().unwrap().1;
+            let level = levels.last().unwrap().1;
+            if toggle {
+                if playing {
+                    s.transport(TransportAction::Pause { cue: id(1) });
+                } else {
+                    s.transport(TransportAction::Resume { cue: id(1) });
+                    levels.push((now, level.on_from(now)));
+                }
+                plays.push((now, !playing));
+            } else if let Some((n, &(frames, db, s_curve, relative))) = next.next() {
+                let gain = f64::from(db_to_gain(db));
+                let from = level.at(now);
+                start(&mut s, n as u128 + 2);
+                let to = if relative { from * gain } else { gain };
+                levels.push((now, Moving { from, to, start: now, frames, s_curve }));
+            }
+            s.run(frames);
+        }
+        let heard = s.channel(0);
+        for t in t0 + 1..heard.len() as u64 {
+            let &(since, playing) = plays.iter().rev().find(|p| p.0 <= t).unwrap();
+            // A pause fades out from up to a block before it.
+            let next = plays.iter().find(|p| p.0 > t).map_or(u64::MAX, |p| p.0);
+            if t < since + DEZIP + 1 || t + BLOCK >= next {
+                continue;
+            }
+            let x = f64::from(heard[t as usize]) / f64::from(LEVEL);
+            // The master and the output move alike, each from its own level.
+            let level = levels.iter().rev().find(|l| l.0 <= t).unwrap().1.at(t);
+            let want = if playing { level * level } else { 0.0 };
+            prop_assert!((x - want).abs() < 2e-3, "at {}: {} for {}", t - t0, x, want);
+        }
+        let step = heard[t0 as usize + 1..].windows(2).map(|w| (w[1] - w[0]).abs());
+        let most = step.fold(0.0f32, f32::max) / LEVEL;
+        // The two fade slopes at their steepest beside a declick's.
+        prop_assert!(most < 1.0 / DEZIP as f32 + 0.02, "a step of {}", most);
+    }
 }

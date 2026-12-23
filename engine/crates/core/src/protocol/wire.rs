@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::cue::MediaRef;
 use crate::cue_engine::{
-    Action, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning, GoIgnoredReason,
-    PreviewIgnoredReason, SampleTime,
+    Action, AuditionLimit, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning,
+    GoIgnoredReason, PreviewIgnoredReason, SampleTime,
 };
-use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
+use crate::effects::Medium;
+use crate::model::{CueId, CueListId, EffectId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
 
 /// The most a reason, device name or font name in a cue's problem takes as JSON (escapes
@@ -205,6 +206,14 @@ pub enum WireProblem {
         target: CueId,
     },
     NothingToFade,
+    /// A Fade cue has an effect ticked, or a number of one, that its target does not have:
+    /// `effect` is its id, in the lists of effects of their sound or (`list`) their picture.
+    /// Absent: sound.
+    EffectMissing {
+        #[serde(default, skip_serializing_if = "Medium::is_sound")]
+        list: Medium,
+        effect: EffectId,
+    },
     PathTooShort,
     NoMedia,
     MediaMissing {
@@ -323,6 +332,10 @@ impl From<&CueProblem> for WireProblem {
                 Self::NewTargetUnnumbered { target: *target }
             }
             CueProblem::NothingToFade => Self::NothingToFade,
+            CueProblem::EffectMissing { list, effect } => Self::EffectMissing {
+                list: *list,
+                effect: *effect,
+            },
             CueProblem::PathTooShort => Self::PathTooShort,
             CueProblem::NoMedia => Self::NoMedia,
             CueProblem::MediaMissing { media } => Self::MediaMissing {
@@ -630,6 +643,58 @@ impl WireWarning {
                 reason: (*reason).into(),
             },
             EngineWarning::DevampIgnored { cue } => Self::DevampIgnored { cue: *cue },
+            EngineWarning::AuditionInShow { cue, by } => Self::notice(
+                "audition_in_show",
+                match by {
+                    None => "not auditioned: it is playing in the show",
+                    Some(_) => "an auditioned cue left it as it is: it is playing in the show",
+                }
+                .to_owned(),
+                Some(*cue),
+            ),
+            EngineWarning::AuditionOutputUnusable { cue, problem } => {
+                let mut notice = Self::notice(
+                    "audition_output_unusable",
+                    format!("not auditioned, and not sent to the show's output: {problem}"),
+                    Some(*cue),
+                );
+                if let (
+                    Self::Notice { patch, .. },
+                    CueProblem::PatchMissing { patch: on }
+                    | CueProblem::DeviceUnavailable { patch: on, .. }
+                    | CueProblem::ChannelMissing { patch: on, .. },
+                ) = (&mut notice, problem)
+                {
+                    *patch = Some(*on);
+                }
+                notice
+            }
+            EngineWarning::AuditionFailed { cue, reason } => Self::notice(
+                "audition_failed",
+                match reason {
+                    BrokenReason::VoiceRejected => "its audition ended: its sound could not start",
+                    BrokenReason::StreamFailed => "its audition ended: its file could not be read",
+                    BrokenReason::DeviceLost => "its audition ended: its audio device was lost",
+                    BrokenReason::DecodeFailed => {
+                        "its audition ended: its picture could not be shown"
+                    }
+                }
+                .to_owned(),
+                Some(*cue),
+            ),
+            EngineWarning::AuditionRefused { cue, why } => Self::notice(
+                "audition_failed",
+                match why {
+                    AuditionLimit::Picture => {
+                        "not auditioned: this openLab cannot audition Video and Text cues yet"
+                    }
+                    AuditionLimit::Room => {
+                        "not auditioned: too many cues are being auditioned at once"
+                    }
+                }
+                .to_owned(),
+                Some(*cue),
+            ),
         }
     }
 }
@@ -652,6 +717,10 @@ pub enum RuntimeChange {
         state: WireCueState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<WireBrokenReason>,
+        /// The cue's effects still sound after it ended (a reverb dying away), whatever its state
+        /// is now. Absent: false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tailing: bool,
     },
     /// The cue's full list of static problems; empty when it has none.
     Problems {
@@ -668,6 +737,11 @@ pub enum RuntimeChange {
     Playhead {
         list: CueListId,
         cue: Option<CueId>,
+        /// The operator moved it (or a GoTo cue of the list the operator is on), so this is now
+        /// the active list, the one a console's GO acts on. Absent: `false`, the active list
+        /// stays the one it was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        active: bool,
     },
     /// The cue started or stopped being previewed.
     Preview {
@@ -702,6 +776,13 @@ pub enum RuntimeChange {
     /// window, QLab 5 manual p. 167): sent when it starts or stops following, as its state or
     /// problem changes, and at each new frame it reads while the code runs.
     TimecodeInput(TimecodeInputStatus),
+    /// The cue started or stopped running or previewing on the audition outputs (PB-09). Its
+    /// state and preview come as `cue_state` and `preview` as for any cue; this says it is not
+    /// in the show.
+    Auditioning {
+        cue: CueId,
+        active: bool,
+    },
 }
 
 /// A cue list's incoming timecode, as the apps show it.
@@ -823,14 +904,37 @@ impl RuntimeChange {
     pub fn from_action(action: &Action, engine: &CueEngine) -> Option<Self> {
         let rate = engine.config().sample_rate();
         Some(match action {
-            Action::StateChanged { cue, state, .. } => Self::CueState {
-                cue: *cue,
-                state: (*state).into(),
-                reason: engine.state_reason(*cue, *state).map(Into::into),
-            },
+            // One state is drawn for a cue, its audition's or the show's; each change is told as
+            // the one that is drawn, which may repeat it.
+            Action::StateChanged { cue, state, .. }
+            | Action::AuditionStateChanged { cue, state, .. } => {
+                let audition = matches!(action, Action::AuditionStateChanged { .. });
+                let state = if audition == engine.shows_audition(*cue) {
+                    *state
+                } else {
+                    engine.shown_state(*cue)
+                };
+                Self::CueState {
+                    cue: *cue,
+                    state: state.into(),
+                    reason: engine.state_reason(*cue, state).map(Into::into),
+                    tailing: engine.is_tailing(*cue),
+                }
+            }
+            // Sent with the state the cue has, which has not changed.
+            Action::TailChanged { cue, tailing, .. } => {
+                let state = engine.shown_state(*cue);
+                Self::CueState {
+                    cue: *cue,
+                    state: state.into(),
+                    reason: engine.state_reason(*cue, state).map(Into::into),
+                    tailing: *tailing,
+                }
+            }
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,
                 cue: *cue,
+                active: false,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {
@@ -859,6 +963,10 @@ impl RuntimeChange {
                 group: *group,
                 cue: *next,
             },
+            Action::AuditionChanged { cue, active, .. } => Self::Auditioning {
+                cue: *cue,
+                active: *active,
+            },
             Action::Warning(warning) => Self::Warning {
                 warning: WireWarning::from_engine(warning, rate),
             },
@@ -874,11 +982,14 @@ impl RuntimeChange {
             | Action::Ramp { .. }
             | Action::PatchRamp { .. }
             | Action::Picture { .. }
+            | Action::SetEffects { .. }
+            | Action::SwitchEffect { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
+            | Action::Audition { .. }
             | Action::SendOsc { .. }
             | Action::SendMidi { .. } => return None,
         })

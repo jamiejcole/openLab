@@ -522,11 +522,13 @@ mod tests {
             problems: Vec::new(),
             group_warnings: Vec::new(),
             playheads: Vec::new(),
+            active_list: None,
             previewing: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),
             media_durations: Vec::new(),
+            auditioning: Vec::new(),
         });
         if let Some(json) = status {
             let message: ServerMessage = serde_json::from_str(json).unwrap();

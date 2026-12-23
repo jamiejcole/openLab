@@ -492,15 +492,20 @@ extension ClientMessage {
                 .inspectQlab, .importQlab, .listTemplates, .saveTemplate, .newFromTemplate, .renameTemplate,
                 .deleteTemplate, .setDefaultTemplate:
                 return false
+            // The engine reaches for another computer, and says itself when that takes too long.
+            case .joinShow: return false
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
-                .setOutputOverrides, .listMidiDevices, .listInputDevices, .setMidiCapture,
+                .setOutputOverrides, .setTimecodeInputOverride,
+                .listMidiDevices, .listInputDevices, .setMidiCapture,
                 .setShowMode, .setLiveFadePreview, .setOscCapture, .setPatchMapping, .storePatchMapping,
+                .setAlwaysAudition, .setAuditionWindows,
                 .storeRouteDisplay, .listDisplays, .listRouteDisplays,
                 .setRouteDisplay,
                 .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan,
-                .snapshot, .copyMedia:
+                .snapshot, .copyMedia,
+                .collaboration, .setSharing, .setGuestRights, .forgetGuest, .listHosts, .forgetHost:
                 return true
             #if DEBUG
                 // A stepped engine waits for its background work (up to 30 s) before it answers these.

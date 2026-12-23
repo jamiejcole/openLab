@@ -21,7 +21,7 @@ impl CueEngine {
     /// (and ends groups an edit left with no busy child).
     pub(super) fn sync_model(&mut self, cx: &mut Ctx) {
         self.sync_previews(cx);
-        if self.slots.is_empty() {
+        if self.slots.is_empty() && self.tails.is_empty() {
             return;
         }
         // The cue index is in step with the workspace here (the problems followed the edits);
@@ -64,10 +64,14 @@ impl CueEngine {
             })
             .map(|(id, _)| *id)
             .collect();
+        let rung: BTreeSet<CueId> = (self.tails.values().map(|t| t.cue))
+            .filter(|cue| !present(cue))
+            .collect();
+        self.silence_tails(|_, t| rung.contains(&t.cue), None, cx);
         for cue in gone {
             let before = self.state(cue);
             if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
-                release(cue, &slot, cx);
+                release(cue, &slot, false, cx);
             }
             self.report(cue, before, cx.now, cx);
         }

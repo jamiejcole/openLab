@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cue::CueLevels;
+use crate::effects::Effects;
 use crate::model::PatchId;
 
 /// A Video cue's sound, stored as fields of its kind; a field missing from a file is its
@@ -30,6 +31,9 @@ pub struct VideoSound {
     /// The clock that paces the cue: the display's (QLab's default) or the audio device of its
     /// patch. Taken when a run's picture loads; a still is never paced.
     pub clock: VideoClock,
+    /// The effects its sound goes through before its levels, as an Audio cue's.
+    #[serde(skip_serializing_if = "<[crate::Effect]>::is_empty")]
+    pub effects: Effects,
 }
 
 /// Which clock paces a Video cue (QLab 5 manual p. 211). Any other value is refused on every
@@ -60,6 +64,7 @@ impl Default for VideoSound {
             },
             audio_track: 0,
             clock: VideoClock::Video,
+            effects: Effects::default(),
         }
     }
 }

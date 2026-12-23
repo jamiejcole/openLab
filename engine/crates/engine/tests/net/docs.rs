@@ -99,6 +99,7 @@ async fn app(server: &WsServer) -> (Client, Vec<WorkspaceInfo>) {
             doc: None,
             snapshot: None,
             workspaces: Some(list),
+            effects: None,
             ..
         } => (c, list),
         other => panic!("{other:?}"),

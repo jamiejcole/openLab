@@ -26,6 +26,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::decode::{
     Media, MediaError, MediaInfo, MediaWarning, MovieTrack, Seeking, contain, open_source,
 };
+use crate::guests::{GUEST_BUDGET_BYTES, GUEST_STREAMS};
 use crate::mixer::{VoiceId, VoiceStart};
 use crate::plan::{Exit, MAX_SLICES, Plays, Slice, StreamLink, total_frames};
 
@@ -120,6 +121,11 @@ pub struct StreamerConfig {
     /// slowest point. Test support only: not in a shipped build.
     #[cfg(any(test, feature = "test-support"))]
     pub after_failure: fn(),
+    /// Called with each stream as it is made, before whoever asked for it goes on: a test that
+    /// must not depend on how fast the disk workers are waits for it here. Test support only: not
+    /// in a shipped build.
+    #[cfg(any(test, feature = "test-support"))]
+    pub after_prepare: fn(&StreamHandle),
 }
 
 impl StreamerConfig {
@@ -141,6 +147,8 @@ impl StreamerConfig {
             before_open: |_| {},
             #[cfg(any(test, feature = "test-support"))]
             after_failure: || {},
+            #[cfg(any(test, feature = "test-support"))]
+            after_prepare: |_| {},
         }
     }
 }
@@ -444,6 +452,17 @@ enum Msg {
     Shutdown,
 }
 
+/// Whom a stream is for ([`DiskStreamer::prepare_for`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamFor {
+    #[default]
+    Show,
+    /// One of the [`GUEST_STREAMS`] set aside, with a worker, an opener and loop memory
+    /// ([`GUEST_BUDGET_BYTES`]) of their own: it takes nothing of the others', the disk's own time
+    /// apart.
+    Guest,
+}
+
 /// One slot of the open-stream limit, released when the stream's task is dropped.
 struct Permit(Arc<AtomicUsize>);
 
@@ -458,6 +477,15 @@ struct Worker {
     tx: Sender<Msg>,
 }
 
+/// The guests' part of a [`DiskStreamer`].
+struct Guests {
+    open: Arc<AtomicUsize>,
+    worker: Worker,
+    opener: Arc<OpenQueue>,
+    budget: Arc<Budget>,
+    exit_budget: Arc<Budget>,
+}
+
 pub struct DiskStreamer {
     config: StreamerConfig,
     workers: Vec<Worker>,
@@ -465,6 +493,7 @@ pub struct DiskStreamer {
     opener: Arc<OpenQueue>,
     next: usize,
     open: Arc<AtomicUsize>,
+    guests: Guests,
     budget: Arc<Budget>,
     exit_budget: Arc<Budget>,
 }
@@ -529,15 +558,18 @@ impl DiskStreamer {
             return Err(MediaError::Worker);
         }
         let opener = OpenQueue::new(config.openers);
-        let mut workers = Vec::with_capacity(config.workers);
+        let guest_opener = OpenQueue::new(1);
+        let mut workers = Vec::with_capacity(config.workers + 1);
         let spawned = (|| {
-            for _ in 0..config.openers {
-                opener.lock().threads += 1;
-                if !opener.start(false) {
+            let ours = std::iter::repeat_n(&opener, config.openers);
+            for queue in ours.chain([&guest_opener]) {
+                queue.lock().threads += 1;
+                if !queue.start(false) {
                     return Err(std::io::Error::other("opener"));
                 }
             }
-            for i in 0..config.workers {
+            // The last is the guests'.
+            for i in 0..=config.workers {
                 let (tx, rx) = mpsc::channel();
                 #[cfg(any(test, feature = "test-support"))]
                 let after_failure = config.after_failure;
@@ -557,14 +589,23 @@ impl DiskStreamer {
         if spawned.is_err() {
             // The openers started so far exit; workers end with their channel.
             opener.close();
+            guest_opener.close();
             return Err(MediaError::Worker);
         }
+        let worker = workers.pop().ok_or(MediaError::Worker)?;
         Ok(DiskStreamer {
             config,
             workers,
             opener,
             next: 0,
             open: Arc::new(AtomicUsize::new(0)),
+            guests: Guests {
+                open: Arc::new(AtomicUsize::new(0)),
+                worker,
+                opener: guest_opener,
+                budget: Arc::new(Budget::new(GUEST_BUDGET_BYTES)),
+                exit_budget: Arc::new(Budget::new(GUEST_BUDGET_BYTES)),
+            },
             budget: Arc::new(Budget::new(config.cache_budget_bytes)),
             exit_budget: Arc::new(Budget::new(config.exit_budget_bytes)),
         })
@@ -576,7 +617,12 @@ impl DiskStreamer {
 
     /// Streams currently open.
     pub fn open_streams(&self) -> usize {
-        self.open.load(Ordering::Acquire)
+        (self.open.load(Ordering::Acquire)).saturating_add(self.guests.open.load(Ordering::Acquire))
+    }
+
+    /// Of them the guests' ([`StreamFor::Guest`]), which take none of [`StreamerConfig::max_streams`].
+    pub fn guest_streams(&self) -> usize {
+        self.guests.open.load(Ordering::Acquire)
     }
 
     /// Opener threads alive: the base pool plus extras started while opens hang (at most
@@ -605,7 +651,7 @@ impl DiskStreamer {
         req: StreamRequest,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
-        self.prepare_as(req, None, device_rate)
+        self.prepare_for(StreamFor::Show, req, None, device_rate)
     }
 
     /// [`Self::prepare_at`] for a voice whose rate moves while it plays (a Fade cue of it):
@@ -619,18 +665,21 @@ impl DiskStreamer {
         gliding: Gliding,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
-        if !req.speed.is_one() {
-            return Err(MediaError::BadSlices);
-        }
-        self.prepare_as(req, Some(Arc::new(gliding)), device_rate)
+        self.prepare_for(StreamFor::Show, req, Some(gliding), device_rate)
     }
 
-    fn prepare_as(
+    /// [`Self::prepare_at`], or [`Self::prepare_gliding`] with `gliding`, for `holder`.
+    pub fn prepare_for(
         &mut self,
+        holder: StreamFor,
         req: StreamRequest,
-        gliding: Option<Arc<Gliding>>,
+        gliding: Option<Gliding>,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
+        if gliding.is_some() && !req.speed.is_one() {
+            return Err(MediaError::BadSlices);
+        }
+        let gliding = gliding.map(Arc::new);
         if device_rate == 0 {
             return Err(MediaError::Worker);
         }
@@ -639,19 +688,24 @@ impl DiskStreamer {
                 return Err(MediaError::BadSlices);
             }
             let spec = spec.clone();
-            return self.live(req, &spec);
+            return self.live(holder, req, &spec);
         }
-        let worker = self
-            .workers
-            .get(self.next % self.workers.len())
-            .ok_or(MediaError::Worker)?;
-        self.next = self.next.wrapping_add(1);
+        let worker = match holder {
+            StreamFor::Guest => &self.guests.worker,
+            StreamFor::Show => {
+                let turn = self.next % self.workers.len();
+                self.next = self.next.wrapping_add(1);
+                self.workers.get(turn).ok_or(MediaError::Worker)?
+            }
+        };
         let wake = worker.tx.clone();
-        let (task, prepared) = self.task_at(req, gliding, device_rate, wake)?;
+        let (task, prepared) = self.task_at(holder, req, gliding, device_rate, wake)?;
         worker
             .tx
             .send(Msg::Add(task))
             .map_err(|_| MediaError::Worker)?;
+        #[cfg(any(test, feature = "test-support"))]
+        (self.config.after_prepare)(&prepared.handle);
         Ok(prepared)
     }
 
@@ -661,6 +715,7 @@ impl DiskStreamer {
     /// input it reads runs on the same rendered clock).
     fn live(
         &self,
+        holder: StreamFor,
         req: StreamRequest,
         spec: &crate::decode::LiveSpec,
     ) -> Result<PreparedStream, MediaError> {
@@ -677,18 +732,19 @@ impl DiskStreamer {
             .first()
             .map(|w| w.tx.clone())
             .ok_or(MediaError::Worker)?;
-        let source = spec
-            .taps
-            .tap(spec.first, spec.channels, spec.ratio)
-            .map_err(|e| match e {
-                crate::input::TapError::Channels => {
-                    MediaError::Unsupported("the input has no such channels".into())
-                }
-                crate::input::TapError::Rate => MediaError::Unsupported(
-                    "the output device's rate is too far from the input's".into(),
-                ),
-                crate::input::TapError::Full => MediaError::Worker,
-            })?;
+        let source = match holder {
+            StreamFor::Show => spec.taps.tap(spec.first, spec.channels, spec.ratio),
+            StreamFor::Guest => (spec.taps).tap_guest(spec.first, spec.channels, spec.ratio),
+        }
+        .map_err(|e| match e {
+            crate::input::TapError::Channels => {
+                MediaError::Unsupported("the input has no such channels".into())
+            }
+            crate::input::TapError::Rate => MediaError::Unsupported(
+                "the output device's rate is too far from the input's".into(),
+            ),
+            crate::input::TapError::Full => MediaError::Worker,
+        })?;
         let shared = Arc::new(Shared::default());
         shared.update(|s| {
             s.primed = true;
@@ -716,12 +772,13 @@ impl DiskStreamer {
         req: StreamRequest,
         wake: Sender<Msg>,
     ) -> Result<(Box<Task>, PreparedStream), MediaError> {
-        self.task_at(req, None, self.config.device_rate, wake)
+        self.task_at(StreamFor::Show, req, None, self.config.device_rate, wake)
     }
 
     /// The task a worker runs for `req` at `device_rate`, and the stream it fills.
     fn task_at(
         &self,
+        holder: StreamFor,
         req: StreamRequest,
         gliding: Option<Arc<Gliding>>,
         device_rate: u32,
@@ -745,13 +802,24 @@ impl DiskStreamer {
             None => (slices, None),
             Some(g) => (vec![glided(&slices, &g, device_rate)], Some((g, slices))),
         };
-        let max = self.config.max_streams;
-        self.open
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < max).then_some(n + 1)
-            })
-            .map_err(|_| MediaError::TooManyStreams)?;
-        let permit = Permit(Arc::clone(&self.open));
+        let (open, max, opener, budget, exit_budget) = match holder {
+            StreamFor::Show => (
+                &self.open,
+                self.config.max_streams,
+                &self.opener,
+                &self.budget,
+                &self.exit_budget,
+            ),
+            StreamFor::Guest => {
+                let g = &self.guests;
+                (&g.open, GUEST_STREAMS, &g.opener, &g.budget, &g.exit_budget)
+            }
+        };
+        open.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < max).then_some(n + 1)
+        })
+        .map_err(|_| MediaError::TooManyStreams)?;
+        let permit = Permit(Arc::clone(open));
 
         let ch = usize::from(info.channels).max(1);
         let ring_frames = (u64::from(device_rate) * u64::from(self.config.buffer_ms) / 1000)
@@ -772,7 +840,7 @@ impl DiskStreamer {
                     (Media::Track(t), Some(volume_of)) => Some(volume_of(&t.path)),
                     _ => None,
                 };
-                self.opener
+                opener
                     .push(OpenJob {
                         volume,
                         media,
@@ -825,8 +893,8 @@ impl DiskStreamer {
             seen: vec![false; entries],
             cache: None,
             cache_cap: self.config.loop_cache_bytes,
-            budget: Arc::clone(&self.budget),
-            exit_budget: Arc::clone(&self.exit_budget),
+            budget: Arc::clone(budget),
+            exit_budget: Arc::clone(exit_budget),
             cached_frames: 0,
             step_frames: self.config.step_frames.max(1),
             handled_cut: None,
@@ -859,10 +927,11 @@ impl Drop for DiskStreamer {
     /// disk must not hang the caller. Each worker exits after its current step, dropping its
     /// streams (their voices then end).
     fn drop(&mut self) {
-        for w in &self.workers {
+        for w in self.workers.iter().chain([&self.guests.worker]) {
             let _ = w.tx.send(Msg::Shutdown);
         }
         self.opener.close();
+        self.guests.opener.close();
     }
 }
 
@@ -1371,8 +1440,9 @@ struct Task {
     step_frames: u64,
     handled_cut: Option<u64>,
     cut: Option<Cut>,
-    /// Frames of the last entry already in the ring when a new end put the cursor past it:
-    /// where it is written on from if that entry grows again.
+    /// Frames of the last entry the voice already has (in the ring, or in the exit buffer it
+    /// continues from) when a new end or a cut put the cursor past it: where it is written on
+    /// from if that entry grows again. `None`: as many as the table has.
     last_written: Option<u64>,
     /// A new end dropped entries the ring may already hold: the last entry can no longer grow.
     sealed: bool,
@@ -1863,6 +1933,14 @@ impl Task {
         };
         let (entry, play, off) = self.advance(target, e as u64);
         self.restart_feed(target, e);
+        // What was written of the last entry before the cut is stale now. Where the exit buffer
+        // reaches the table's end, the last entry's frames in it are the ones the voice has: a
+        // buffer made before the end moved earlier holds more of it than the table does.
+        self.last_written = (entry >= self.slices.len()).then(|| {
+            let before = self.slices.get(target..).and_then(|s| s.split_last());
+            let before = before.map_or(0, |(_, b)| crate::plan::total_frames(b).unwrap_or(0));
+            (e as u64).saturating_sub(before)
+        });
         self.cut = None;
         self.entry = entry;
         self.play = play;
@@ -2441,7 +2519,21 @@ mod tests {
             .unwrap();
         assert!(b.handle.wait_primed(Duration::from_secs(10)).is_err());
         crate::spin::spin_until("the stream's slot to be released", || d.open_streams() == 0);
-        assert!(d.prepare(req(Media::Preloaded(pre))).is_ok());
+        // The guests have their own: the show's one stream is there whatever they hold.
+        let for_guest = |d: &mut DiskStreamer| {
+            let req = req(Media::Preloaded(pre.clone()));
+            d.prepare_for(StreamFor::Guest, req, None, 48_000)
+        };
+        let guests: Vec<_> = (0..GUEST_STREAMS)
+            .map(|_| for_guest(&mut d).unwrap())
+            .collect();
+        assert_eq!(for_guest(&mut d).err(), Some(MediaError::TooManyStreams));
+        let show = d.prepare(req(Media::Preloaded(pre.clone()))).unwrap();
+        assert!(d.prepare(req(Media::Preloaded(pre.clone()))).is_err());
+        drop(guests);
+        crate::spin::spin_until("the guests' slots to be released", || d.open_streams() == 1);
+        assert!(for_guest(&mut d).is_ok());
+        drop(show);
     }
 
     fn mark(i: u64) -> f32 {
@@ -2933,14 +3025,29 @@ mod tests {
 
     /// Reference model: the frames a voice plays for `slices` (frame `i` of the source holds
     /// `mark(i)`), leaving the loop under way at the end of the play that ends on each voice
-    /// frame in `leaves` (`true`: ending there), `n` frames, silence after the end. Panics if a
-    /// leave is not on the end of a loop's play.
-    fn model(slices: &[Slice], leaves: &[(u64, bool)], n: usize) -> Vec<f32> {
+    /// frame in `leaves` (`true`: ending there), `n` frames, silence after the end. From voice
+    /// frame `at` of each of `ends` on, the table ends with entry `k`, `frames` long. Panics if
+    /// a leave is not on the end of a loop's play.
+    fn model(slices: &[Slice], leaves: &[(u64, bool)], ends: &[End], n: usize) -> Vec<f32> {
+        let mut slices = slices.to_vec();
         let mut out = Vec::new();
         let (mut entry, mut play, mut off, mut t) = (0usize, 0u32, 0u64, 0u64);
         let mut used = 0;
         'play: while out.len() < n {
+            for &(_, (k, frames)) in ends.iter().filter(|(at, _)| *at == t) {
+                if entry > k || (entry == k && off >= frames) {
+                    // Over here: a devamp given on this very frame leaves nothing.
+                    used += leaves.iter().filter(|(at, _)| *at == t).count();
+                    break 'play;
+                }
+                slices.truncate(k + 1);
+                slices[k].frames = frames;
+            }
             let Some(s) = slices.get(entry) else { break };
+            if off > 0 && entry + 1 == slices.len() && s.plays == Plays::Times(1) {
+                // A leave announced for the end this slice, the last, had before it moved.
+                used += leaves.iter().filter(|(at, _)| *at == t).count();
+            }
             out.push(mark(s.start + off));
             off += 1;
             t += 1;
@@ -2974,6 +3081,9 @@ mod tests {
         out
     }
 
+    /// A new end: the voice frame it is given on, and the table's last entry and its frames.
+    type End = (u64, (usize, u64));
+
     /// Equal, or the first frame that differs.
     fn same(out: &[f32], want: &[f32]) -> Result<(), String> {
         match out.iter().zip(want).position(|(a, b)| a != b) {
@@ -2990,33 +3100,70 @@ mod tests {
 
     /// Plays `slices` from a hand-stepped worker, sending a devamp (stop?) at the start of the
     /// blocks in `devamps` and holding the worker for the blocks in `held` (64-frame block
-    /// indices); otherwise the worker settles before each block. Returns the output and the
-    /// leaves the mixer announced, for `model`.
+    /// indices); otherwise the worker settles before each block. Each of `ends` (on a block's
+    /// first frame) is given to the voice and the stream; the worker takes one that grows the
+    /// table at once, as the voice may need its frames. Returns the output and the leaves the
+    /// mixer announced, for `model`.
     fn drive(
         slices: &[Slice],
         exit_ms: u32,
         devamps: &[(usize, bool)],
+        ends: &[End],
         held: &dyn Fn(usize) -> bool,
         n: usize,
     ) -> (Vec<f32>, Vec<(u64, bool)>, crate::MixerController) {
-        let frames = slices.iter().map(|s| s.start + s.frames).max().unwrap();
+        drive_at(Speed::ONE, slices, exit_ms, devamps, ends, held, n)
+    }
+
+    /// [`drive`] at `speed` (`slices` in played frames; the file is 60 000 frames long).
+    fn drive_at(
+        speed: Speed,
+        slices: &[Slice],
+        exit_ms: u32,
+        devamps: &[(usize, bool)],
+        ends: &[End],
+        held: &dyn Fn(usize) -> bool,
+        n: usize,
+    ) -> (Vec<f32>, Vec<(u64, bool)>, crate::MixerController) {
+        let frames = if speed.is_one() {
+            slices.iter().map(|s| s.start + s.frames).max().unwrap()
+        } else {
+            60_000
+        };
         let pre =
             crate::decode::Preloaded::from_samples(1, 48_000, (0..frames).map(mark).collect());
         let mut cfg = StreamerConfig::new(48_000);
         cfg.exit_ms = exit_ms;
         cfg.buffer_ms = 200;
-        let (_d, mut t, p) = hand_task(cfg, pre, slices.to_vec());
+        let (_d, mut t, p) = hand_task_at(cfg, pre, slices.to_vec(), speed);
         settle(&mut t);
         let (mut ctl, mut r) = mixer();
-        let _h = play(&mut ctl, p);
+        let h = play(&mut ctl, p);
+        let mut table = slices.to_vec();
         let mut out = Vec::new();
         let mut leaves: Vec<(u64, bool)> = Vec::new();
         let mut block = 0;
         let mut ended = false;
         while out.len() < n {
+            let mut grown = false;
+            for &(at, (entry, frames)) in ends.iter().filter(|(at, _)| *at == out.len() as u64) {
+                let voice = VoiceId(1);
+                ctl.send(
+                    at,
+                    crate::CommandKind::EndAt {
+                        voice,
+                        entry,
+                        frames,
+                    },
+                );
+                h.set_end(entry, frames);
+                grown = frames > table[entry].frames;
+                table.truncate(entry + 1);
+                table[entry].frames = frames;
+            }
             // Steps until idle; a stream whose voice has let go of the ring is done.
             for _ in 0..10_000 {
-                if ended || held(block) {
+                if ended || (held(block) && !grown) {
                     break;
                 }
                 match t.step() {
@@ -3073,14 +3220,94 @@ mod tests {
         // boundary); the worker is held from the first devamp until block 60 (3840).
         let devamps = [(30, false), (36, false), (51, false)];
         let held = |b: usize| (30..60).contains(&b);
-        let (out, leaves, ctl) = drive(&slices, 250, &devamps, &held, 20_000);
+        let (out, leaves, ctl) = drive(&slices, 250, &devamps, &[], &held, 20_000);
         assert_eq!(leaves, vec![(2_000, false), (3_100, false)]);
-        same(&out, &model(&slices, &leaves, out.len())).unwrap();
+        same(&out, &model(&slices, &leaves, &[], out.len())).unwrap();
         assert_eq!(ctl.underrun_frames(), 0);
     }
 
-    /// Random tables and devamp sequences against the reference model, with the worker held
-    /// for stretches shorter than an exit buffer after some devamps.
+    /// An end moved earlier, a devamp out of the loop before it, then the end moved later: the
+    /// stream goes on from what it wrote (or its loop exit has) of the last slice since the
+    /// devamp, so no frame of it is missed or played twice.
+    #[test]
+    fn an_end_moved_later_after_a_devamp_goes_on_from_what_was_written_since() {
+        let slices = crate::plan(0..8_000, &[1_000], &[Plays::Times(8), Plays::Times(1)], 0);
+        let slices = slices.unwrap();
+        // The ring holds the whole plan at the start. The last slice ends inside the 960-frame
+        // exit; past it; and as it did, but shorter than its exit.
+        for (exit_ms, ends) in [
+            (20, vec![(64, (1, 500)), (2_304, (1, 6_000))]),
+            (20, vec![(64, (1, 3_000)), (2_304, (1, 6_000))]),
+            (250, vec![(64, (1, 3_000)), (2_304, (1, 6_000))]),
+        ] {
+            let (out, leaves, ctl) =
+                drive(&slices, exit_ms, &[(20, false)], &ends, &|_| false, 12_032);
+            assert_eq!(leaves, vec![(2_000, false)]);
+            let want = model(&slices, &leaves, &ends, out.len());
+            same(&out, &want).unwrap_or_else(|e| panic!("exit {exit_ms} {ends:?}: {e}"));
+            assert_eq!(ctl.underrun_frames(), 0);
+            // At another rate: as the table that ended at the last end all along.
+            let mut long = slices.clone();
+            long[1].frames = 6_000;
+            for keep_pitch in [false, true] {
+                let speed = Speed::new(1.5, keep_pitch);
+                let play = |table: &[Slice], ends: &[End]| {
+                    drive_at(
+                        speed,
+                        table,
+                        exit_ms,
+                        &[(20, false)],
+                        ends,
+                        &|_| false,
+                        12_032,
+                    )
+                    .0
+                };
+                same(&play(&slices, &ends), &play(&long, &[]))
+                    .unwrap_or_else(|e| panic!("{speed:?} exit {exit_ms} {ends:?}: {e}"));
+            }
+        }
+    }
+
+    /// The order behind a wait that sat out its timeout on a loaded machine: the worker writes
+    /// the last frames, and before its next step (which marks the stream finished) the end is
+    /// moved earlier and the voice ends there and lets go of the ring. That step drops the
+    /// stream, so it must also end every wait for frames.
+    #[test]
+    fn a_voice_that_ends_before_its_stream_is_marked_finished_leaves_no_wait() {
+        let pre = crate::decode::Preloaded::from_samples(1, 48_000, (0..6_000).map(mark).collect());
+        let slices = crate::plan(0..6_000, &[], &[], 0).unwrap();
+        let (_d, mut t, p) = hand_task(StreamerConfig::new(48_000), pre, slices);
+        for _ in 0..10 {
+            if t.written < 6_000 {
+                assert!(matches!(t.step(), Progress::Worked));
+            }
+        }
+        let (mut ctl, mut r) = mixer();
+        let h = play(&mut ctl, p);
+        assert_eq!((h.frames_written(), h.is_finished()), (6_000, false));
+        let end = crate::CommandKind::EndAt {
+            voice: VoiceId(1),
+            entry: 0,
+            frames: 1_000,
+        };
+        ctl.send(640, end);
+        h.set_end(0, 1_000);
+        let mut out = Vec::new();
+        render_to(&mut r, &mut out, 1_024, None);
+        ctl.pump();
+        // Nothing has told a waiter yet that no more is coming.
+        assert!(!h.wait_written(6_001, Duration::ZERO).unwrap());
+        assert!(matches!(t.step(), Progress::Done));
+        assert!(h.wait_written(6_001, Duration::ZERO).unwrap());
+        assert!(h.wait_fed(6_001, Duration::ZERO).unwrap());
+        assert!(h.wait_cut_seen(Duration::ZERO).unwrap());
+        let want: Vec<f32> = (0..1_000).map(mark).chain([0.0; 24]).collect();
+        same(&out, &want).unwrap();
+    }
+
+    /// Random tables, devamp sequences and moved ends against the reference model, with the
+    /// worker held for stretches shorter than an exit buffer after some devamps.
     #[test]
     fn random_devamp_sequences_play_as_the_model() {
         let mut x = 0x9e37_79b9_u32;
@@ -3129,12 +3356,55 @@ mod tests {
                 b += h;
             }
             let held = |blk: usize| holds.iter().any(|h| h.contains(&blk));
-            let (out, leaves, ctl) = drive(&slices, exit_ms, &devamps, &held, 600 * 64);
-            assert_eq!(ctl.underrun_frames(), 0, "case {case}: {slices:?}");
-            let want = std::panic::catch_unwind(|| model(&slices, &leaves, out.len()))
+            // In half the cases the end moves now and then, as the engine moves it: in a slice
+            // played once, and later only while no slice after it was dropped.
+            let mut ends: Vec<End> = Vec::new();
+            let mut table = slices.clone();
+            let whole = table.last().map_or(0, |s| s.frames);
+            let mut dropped = false;
+            let mut b = 1;
+            while case % 2 == 1 && b < 600 {
+                b += 1 + rnd(60) as usize;
+                let last = table.len() - 1;
+                let k = if rnd(12) == 0 {
+                    rnd(last as u32 + 1) as usize
+                } else {
+                    last
+                };
+                let split = k > 0 && table[k - 1].index == table[k].index;
+                if table[k].plays != Plays::Times(1)
+                    || split
+                    || table.get(k + 1).is_some_and(|n| n.index == table[k].index)
+                {
+                    continue;
+                }
+                let drops = dropped || k < last;
+                let most = if drops { table[k].frames } else { whole };
+                let most = if rnd(2) == 0 { most.min(9_000) } else { most };
+                // An exit buffer holds no more than the table had: a last slice cut shorter
+                // than the worker is held (and then lengthened) is an underrun, not a fault.
+                let least = (max_hold as u64 + 1) * 64;
+                if most <= least {
+                    continue;
+                }
+                let frames = least + u64::from(rnd((most - least) as u32));
+                dropped = drops;
+                table.truncate(k + 1);
+                table[k].frames = frames;
+                ends.push((b as u64 * 64, (k, frames)));
+            }
+            let (out, leaves, ctl) = drive(&slices, exit_ms, &devamps, &ends, &held, 600 * 64);
+            assert_eq!(
+                ctl.underrun_frames(),
+                0,
+                "case {case}: {slices:?} {ends:?} {leaves:?}"
+            );
+            let want = std::panic::catch_unwind(|| model(&slices, &leaves, &ends, out.len()))
                 .unwrap_or_else(|_| panic!("case {case}: {slices:?} exit {exit_ms} {devamps:?}"));
             if let Err(e) = same(&out, &want) {
-                panic!("case {case}: {e}: {slices:?} exit {exit_ms} leaves {leaves:?}");
+                panic!(
+                    "case {case}: {e}: {slices:?} exit {exit_ms} leaves {leaves:?} ends {ends:?}"
+                );
             }
         }
     }
@@ -3173,7 +3443,7 @@ mod tests {
             out.extend(buf);
             assert_eq!(ctl.underrun_frames(), 0, "underrun by frame {}", out.len());
         }
-        same(&out, &model(&slices, &[], out.len())).unwrap();
+        same(&out, &model(&slices, &[], &[], out.len())).unwrap();
         // Every exit was still built along the way.
         assert!(
             (1..59)

@@ -18,8 +18,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::cue::Weekday;
-use crate::model::{CueId, Workspace};
+use crate::cue::{WallClockTrigger, Weekday};
+use crate::model::{CueId, CueListId, Workspace};
 
 /// The longest real step between two looks at the clock that still fires the times crossed in
 /// it. The engine looks every few milliseconds; a step this long means it was held up, the
@@ -43,6 +43,10 @@ pub struct WallTime {
 pub struct WallClockStep {
     /// Cues to start now, in workspace order.
     pub start: Vec<CueId>,
+    /// Cue lists and carts to start now, in order, ahead of the cues.
+    pub start_lists: Vec<CueListId>,
+    /// Lists whose time the clock passed over without starting them.
+    pub missed_lists: Vec<CueListId>,
     /// Cues whose time the clock passed over without firing them, in workspace order.
     pub missed: Vec<CueId>,
     /// The local clock did not move with real time: it jumped (set, slept, held up), skipped
@@ -68,6 +72,7 @@ pub struct WallClockWatch {
     last: Option<WallTime>,
     /// The local instant each cue last fired at.
     fired: BTreeMap<CueId, i64>,
+    fired_lists: BTreeMap<CueListId, i64>,
 }
 
 impl WallClockWatch {
@@ -103,6 +108,7 @@ impl WallClockWatch {
         }
         if !counts {
             step.missed = Self::passed_over(ws, last.local, now.local);
+            step.missed_lists = Self::lists_passed_over(ws, last.local, now.local);
             self.forget_before(now.local);
             return step;
         }
@@ -115,9 +121,17 @@ impl WallClockWatch {
         };
         if lived_from > last.local {
             step.missed = Self::passed_over(ws, last.local, lived_from);
+            step.missed_lists = Self::lists_passed_over(ws, last.local, lived_from);
+        }
+        for list in &ws.cue_lists {
+            if let Some(at) = crossed(&list.settings.triggers.wall_clock, lived_from, now.local)
+                && self.fired_lists.insert(list.id, at) != Some(at)
+            {
+                step.start_lists.push(list.id);
+            }
         }
         for cue in ws.cues() {
-            if let Some(at) = crossed(cue, lived_from, now.local)
+            if let Some(at) = crossed(&cue.triggers.wall_clock, lived_from, now.local)
                 && self.fired.get(&cue.id) != Some(&at)
             {
                 self.fired.insert(cue.id, at);
@@ -134,8 +148,18 @@ impl WallClockWatch {
     fn passed_over(ws: &Workspace, from: i64, to: i64) -> Vec<CueId> {
         let from = from.max(to.saturating_sub(MAX_MISSED_DAYS * DAY));
         ws.cues()
-            .filter(|cue| crossed(cue, from, to).is_some())
+            .filter(|cue| crossed(&cue.triggers.wall_clock, from, to).is_some())
             .map(|cue| cue.id)
+            .collect()
+    }
+
+    /// [`Self::passed_over`] for the lists' own triggers.
+    fn lists_passed_over(ws: &Workspace, from: i64, to: i64) -> Vec<CueListId> {
+        let from = from.max(to.saturating_sub(MAX_MISSED_DAYS * DAY));
+        ws.cue_lists
+            .iter()
+            .filter(|l| crossed(&l.settings.triggers.wall_clock, from, to).is_some())
+            .map(|l| l.id)
             .collect()
     }
 
@@ -144,12 +168,12 @@ impl WallClockWatch {
     fn forget_before(&mut self, now: i64) {
         let keep = now.saturating_sub(DAY + DAY / 2);
         self.fired.retain(|_, at| *at >= keep);
+        self.fired_lists.retain(|_, at| *at >= keep);
     }
 }
 
-/// The latest instant in `(from, to]` at which `cue`'s wall-clock trigger fires, if any.
-fn crossed(cue: &crate::cue::Cue, from: i64, to: i64) -> Option<i64> {
-    let trigger = &cue.triggers.wall_clock;
+/// The latest instant in `(from, to]` at which `trigger` fires, if any.
+fn crossed(trigger: &WallClockTrigger, from: i64, to: i64) -> Option<i64> {
     if !trigger.enabled {
         return None;
     }

@@ -170,6 +170,24 @@
             "alt": true,
             "command": false
           }
+        },
+        "audition_go": {
+          "key": "space",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
+        },
+        "audition_preview": {
+          "key": "v",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
         }
       },
       "osc_controls": {
@@ -257,7 +275,19 @@
         "msc_device_id": 5
       },
       "log_midi_in": false,
-      "log_midi_out": false
+      "log_midi_out": false,
+      "audition": {
+        "audio": {
+          "patch": "00000000-0000-0000-0000-000000000001"
+        },
+        "video": "window",
+        "midi": "none",
+        "timecode": "none",
+        "network": {
+          "patch": "00000000-0000-0000-0000-000000000001"
+        },
+        "patch_cues": "none"
+      }
     },
     "patches": [
       {
@@ -268,7 +298,24 @@
           {
             "level_db": 0.0,
             "mute": false,
-            "polarity_inverted": false
+            "polarity_inverted": false,
+            "channels": 2,
+            "effects": [
+              {
+                "id": "00000000-0000-4000-8000-0000000e0001",
+                "on": true,
+                "kind": "reverb",
+                "params": {
+                  "size": 50.0,
+                  "decay": 2.5,
+                  "pre_delay": 20.0,
+                  "damping": 50.0,
+                  "low_cut": 100.0,
+                  "width": 100.0,
+                  "mix": 20.0
+                }
+              }
+            ]
           },
           {
             "name": "Sub",
@@ -299,7 +346,25 @@
             "device_output": 2,
             "level_db": -3.0,
             "mute": false,
-            "solo": true
+            "solo": true,
+            "channels": 2,
+            "effects": [
+              {
+                "id": "00000000-0000-4000-8000-0000000e0001",
+                "on": true,
+                "kind": "compressor",
+                "params": {
+                  "threshold": -18.0,
+                  "ratio": 3.0,
+                  "attack": 10.0,
+                  "release": 120.0,
+                  "knee": 6.0,
+                  "makeup": 0.0,
+                  "limiter_on": true,
+                  "ceiling": -1.0
+                }
+              }
+            ]
           },
           {
             "device_output": 3,
@@ -662,7 +727,75 @@
               },
               "preload": true,
               "rate": 1.5,
-              "preserve_pitch": true
+              "preserve_pitch": true,
+              "effects": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000e0001",
+                  "on": true,
+                  "kind": "eq",
+                  "params": {
+                    "high_pass": {
+                      "on": true,
+                      "freq": 90.0,
+                      "slope": 24.0
+                    },
+                    "low_shelf": {
+                      "on": false,
+                      "freq": 100.0,
+                      "gain": 0.0
+                    },
+                    "band_1": {
+                      "on": false,
+                      "freq": 200.0,
+                      "gain": 0.0,
+                      "q": 1.0
+                    },
+                    "band_2": {
+                      "on": true,
+                      "freq": 800.0,
+                      "gain": -6.0,
+                      "q": 1.4
+                    },
+                    "band_3": {
+                      "on": false,
+                      "freq": 2500.0,
+                      "gain": 0.0,
+                      "q": 1.0
+                    },
+                    "band_4": {
+                      "on": false,
+                      "freq": 6000.0,
+                      "gain": 0.0,
+                      "q": 1.0
+                    },
+                    "high_shelf": {
+                      "on": false,
+                      "freq": 8000.0,
+                      "gain": 0.0
+                    },
+                    "low_pass": {
+                      "on": false,
+                      "freq": 12000.0,
+                      "slope": 12.0
+                    },
+                    "output": 0.0
+                  }
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000e0002",
+                  "on": false,
+                  "kind": "reverb",
+                  "params": {
+                    "size": 50.0,
+                    "decay": 2.5,
+                    "pre_delay": 20.0,
+                    "damping": 50.0,
+                    "low_cut": 100.0,
+                    "width": 100.0,
+                    "mix": 20.0
+                  }
+                }
+              ]
             }
           },
           {
@@ -816,7 +949,78 @@
               "rate": {
                 "on": true,
                 "to": 2.0
-              }
+              },
+              "effects": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000e0001",
+                  "on": true,
+                  "kind": "eq",
+                  "params": {
+                    "high_pass": {
+                      "on": true,
+                      "freq": 90.0,
+                      "slope": 24.0
+                    },
+                    "low_shelf": {
+                      "on": false,
+                      "freq": 100.0,
+                      "gain": 0.0
+                    },
+                    "band_1": {
+                      "on": false,
+                      "freq": 200.0,
+                      "gain": 0.0,
+                      "q": 1.0
+                    },
+                    "band_2": {
+                      "on": true,
+                      "freq": 800.0,
+                      "gain": 3.0,
+                      "q": 1.4
+                    },
+                    "band_3": {
+                      "on": false,
+                      "freq": 2500.0,
+                      "gain": 0.0,
+                      "q": 1.0
+                    },
+                    "band_4": {
+                      "on": false,
+                      "freq": 6000.0,
+                      "gain": 0.0,
+                      "q": 1.0
+                    },
+                    "high_shelf": {
+                      "on": false,
+                      "freq": 8000.0,
+                      "gain": 0.0
+                    },
+                    "low_pass": {
+                      "on": false,
+                      "freq": 12000.0,
+                      "slope": 12.0
+                    },
+                    "output": 0.0
+                  }
+                }
+              ],
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f1",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": 0.25,
+                    "contrast": 1.0,
+                    "hue": 0.0,
+                    "saturation": 0.0
+                  },
+                  "fade": [
+                    "brightness",
+                    "saturation"
+                  ]
+                }
+              ]
             }
           },
           {
@@ -1162,7 +1366,24 @@
                         }
                       ],
                       "gangs": []
-                    }
+                    },
+                    "effects": [
+                      {
+                        "id": "00000000-0000-4000-8000-0000000e0001",
+                        "on": true,
+                        "kind": "compressor",
+                        "params": {
+                          "threshold": -18.0,
+                          "ratio": 3.0,
+                          "attack": 10.0,
+                          "release": 120.0,
+                          "knee": 6.0,
+                          "makeup": 0.0,
+                          "limiter_on": false,
+                          "ceiling": -1.0
+                        }
+                      }
+                    ]
                   }
                 },
                 {
@@ -1679,7 +1900,46 @@
                 "gangs": []
               },
               "audio_track": 1,
-              "clock": "audio"
+              "clock": "audio",
+              "effects": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000e0001",
+                  "on": true,
+                  "kind": "delay",
+                  "params": {
+                    "time": 350.0,
+                    "feedback": 30.0,
+                    "high_cut": 8000.0,
+                    "ping_pong": true,
+                    "mix": 25.0
+                  }
+                }
+              ],
+              "blend_mode": "multiply",
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f1",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": 0.0,
+                    "contrast": 1.5,
+                    "hue": -90.0,
+                    "saturation": 1.0
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f2",
+                  "on": true,
+                  "kind": "key",
+                  "params": {
+                    "screen": 0.0,
+                    "threshold": 0.2,
+                    "softness": 0.1,
+                    "spill": 0.5
+                  }
+                }
+              ]
             }
           },
           {
@@ -1853,6 +2113,21 @@
                   "underline": true,
                   "colour": "#ffffff",
                   "background": "#802020"
+                }
+              ],
+              "blend_mode": "screen",
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f3",
+                  "on": true,
+                  "kind": "tint",
+                  "params": {
+                    "mode": 1.0,
+                    "red": 1.0,
+                    "green": 0.5,
+                    "blue": 0.0,
+                    "amount": 1.0
+                  }
                 }
               ]
             }
@@ -2461,6 +2736,47 @@
         "cart": {
           "rows": 3,
           "columns": 5
+        },
+        "settings": {
+          "notes": "Spot effects",
+          "color": "green",
+          "flagged": true,
+          "armed": false,
+          "auto_load": true,
+          "triggers": {
+            "hotkey": {
+              "key": "f9",
+              "modifiers": {
+                "shift": false,
+                "control": false,
+                "alt": false,
+                "command": false
+              }
+            },
+            "hotkey_enabled": true,
+            "wall_clock": {
+              "enabled": true,
+              "hours": 19,
+              "minutes": 25,
+              "seconds": 0,
+              "days": [
+                "friday",
+                "saturday"
+              ]
+            }
+          },
+          "second_trigger": "panic",
+          "second_trigger_on_release": true,
+          "fade_and_stop_others": {
+            "enabled": false,
+            "scope": "all",
+            "duration": 2.0
+          },
+          "duck_others": {
+            "enabled": false,
+            "db": -12.0,
+            "duration": 1.0
+          }
         }
       }
     ]

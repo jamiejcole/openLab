@@ -26,6 +26,10 @@ indexing_slicing = "deny"
 # C++ many times slower than real time when not optimised: a debug engine could not feed its voices.
 opt-level = 3
 
+[profile.dev.package.ring]
+# A join code's 600 000 key-derivation rounds take seconds when not optimised.
+opt-level = 3
+
 [profile.release]
 # Symbolicated backtraces in crash reports without full debug info. Keep panic = "unwind" (the default):
 # the audio callback relies on catch_unwind.

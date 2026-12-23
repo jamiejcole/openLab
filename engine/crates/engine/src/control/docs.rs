@@ -38,10 +38,10 @@ use openlab_core::protocol::{
     RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
 };
 use openlab_core::{
-    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadError, LoadedShow,
-    MAX_SHOW_FILE_BYTES, MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace,
-    WorkspaceId, autosave_due, decide_recovery, is_absolute, load_show, media_of_cues,
-    portable_ref, recovery_show_path, relink_command,
+    Action, CueEngine, CueListId, EngineConfig, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
+    MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace, WorkspaceId, autosave_due,
+    decide_recovery, is_absolute, load_show, media_of_cues, portable_ref, recovery_show_path,
+    relink_command,
 };
 use openlab_core::{
     AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan, ValidationIssue,
@@ -59,10 +59,10 @@ use super::{
     Scope, fail, notice, ok,
 };
 use crate::persist::{
-    AppDirs, Autosaved, BeforeWrite, Holder, Holdings, JobKind, Key, MAX_RECOVERY_ENTRIES,
-    PersistError, RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery,
-    file_key, find_in_folder, lexical_key, media_path, modified_ms, path_key, read_text,
-    scan_recovery,
+    AppDirs, Autosaved, BeforeWrite, DocRevision, Holder, Holdings, JobKind, Key,
+    MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter,
+    ScanLimits, check_recovery, file_key, find_in_folder, lexical_key, media_path, modified_ms,
+    path_key, read_text, scan_recovery,
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
@@ -1634,7 +1634,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     lexical_key(a) == lexical_key(b)
 }
 
-fn folder_of(path: &Path) -> Option<PathBuf> {
+pub(super) fn folder_of(path: &Path) -> Option<PathBuf> {
     path.parent().map(Path::to_path_buf)
 }
 
@@ -1709,11 +1709,10 @@ impl DocCx<'_> {
         let now = self.now();
         let command = Command::Transaction { commands };
         let footprint = command.footprint();
+        let by = self.edit_by(None, &command);
         let mut edit = self.doc.model.edit();
-        let result =
-            self.doc
-                .history
-                .execute_within(&mut edit, command, None, &mut self.doc.weight);
+        let weight = &mut self.doc.weight;
+        let result = (self.doc.history).execute_within(by, &mut edit, command, None, weight);
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => {
@@ -1784,11 +1783,10 @@ impl DocCx<'_> {
                 }));
             }
             let footprint = command.footprint();
+            let by = self.edit_by(None, &command);
             let mut edit = self.doc.model.edit();
-            let result =
-                self.doc
-                    .history
-                    .execute_within(&mut edit, command, None, &mut self.doc.weight);
+            let weight = &mut self.doc.weight;
+            let result = (self.doc.history).execute_within(by, &mut edit, command, None, weight);
             edit.ended(&footprint, &result);
             match result {
                 Ok(true) => {
@@ -1879,7 +1877,10 @@ impl DocCx<'_> {
             })
             .collect();
         self.send_commands(stops);
+        self.drop_auditions(self.doc.auditions.ids(), now);
+        self.eng.auditions.remove(&self.doc.id);
         self.doc.voices.forget_all();
+        self.doc.auditions.forget_all();
         self.doc.deferred.clear();
         self.doc.pending_media.clear();
         self.doc.ready_media.clear();
@@ -1985,7 +1986,7 @@ impl DocCx<'_> {
             copy,
             path.clone(),
             self.config_clock_ms(),
-            self.doc.revision,
+            self.doc.doc_revision(),
             others,
             Key::clone(&key),
             before,
@@ -2088,6 +2089,8 @@ impl DocCx<'_> {
             // Back at a path it left: that recovery file is the current one again.
             file.left_paths.retain(|(_, p)| !same_path(p, &save.path));
             self.doc.show_path = Some(save.path.clone());
+            // A shared show stays shared where it goes, and at no other file.
+            self.eng.sharing_at(self.doc, self.doc.sharing);
             // It has a file now: the notice that it had none no longer holds.
             self.doc.file.notices.retain(
                 |n| !matches!(n, WireWarning::Notice { code, .. } if code == "recovery_untitled"),
@@ -2242,7 +2245,7 @@ impl DocCx<'_> {
             // folder, so history goes on any move from a known folder. Only the first save of an
             // untitled show keeps it: its references were all absolute and still name their files.
             if clear_history {
-                let old = std::mem::replace(&mut self.doc.history, History::new());
+                let old = std::mem::take(&mut self.doc.history);
                 self.eng.docs.discard(Box::new(old));
             }
             self.doc.revision += 1;
@@ -2396,7 +2399,7 @@ impl DocCx<'_> {
         let rx = writer.autosave(
             self.doc.saved_workspace(),
             self.doc.show_path.clone(),
-            self.doc.revision,
+            self.doc.doc_revision(),
             self.config_clock_ms(),
         );
         self.doc.file.autosave = Some(rx);
@@ -3459,6 +3462,7 @@ impl Control {
         // first priming pass (`balance_primes` makes the others follow, only if they must).
         let open: Vec<DocId> = self.docs.iter().map(|d| d.id).collect();
         self.eng.primes.retain(|d, _| open.contains(d));
+        self.eng.loaded.retain(|d, _| open.contains(d));
         self.eng.primes_changed = true;
     }
 
@@ -3545,6 +3549,14 @@ impl Doc {
     pub(super) fn is_only_copy(&self) -> bool {
         self.file.from_template && self.show_path.is_none()
     }
+
+    /// Its revision as the save writer compares it: the doc's own.
+    fn doc_revision(&self) -> DocRevision {
+        DocRevision {
+            doc: self.id,
+            revision: self.revision,
+        }
+    }
 }
 
 /// What the final recovery writes at shutdown came to ([`Control::shutdown`]), counted in docs
@@ -3591,6 +3603,7 @@ impl Control {
             }
             let name = doc.model.ws().name.clone();
             let copy = doc.saved_workspace();
+            let revision = doc.doc_revision();
             let file = &mut doc.file;
             let current = file.autosaved_revision == Some(doc.revision);
             match (file.autosave.take(), current) {
@@ -3601,7 +3614,7 @@ impl Control {
                         let rx = writer.autosave(
                             copy,
                             doc.show_path.clone(),
-                            doc.revision,
+                            revision,
                             self.eng.config.clock.now_ms(),
                         );
                         file.autosaved_revision = Some(doc.revision);
@@ -3650,7 +3663,7 @@ impl Control {
                     let rx = writer.autosave(
                         doc.saved_workspace(),
                         doc.show_path.clone(),
-                        doc.revision,
+                        doc.doc_revision(),
                         self.eng.config.clock.now_ms(),
                     );
                     waiting.push_back((index, name, rx, true));

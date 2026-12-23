@@ -7,6 +7,7 @@
 //! the voice's table does not have) is heard from the next start too, as its disk stream has
 //! written those loops ahead. Slice markers and play counts are followed by `replan.rs`.
 
+use openlab_audio::slice_loops;
 use openlab_core::{PlayCount, SliceMarker};
 
 use super::*;
@@ -93,6 +94,12 @@ impl Planned {
         cue_slices(&self.spec(), &self.info, rate, 0).ok()
     }
 
+    /// Whether slice `index` of this plan loops: whichever pass a table cut from it starts in.
+    pub fn loops(&self, index: u32, rate: NonZeroU32) -> bool {
+        let top = self.top(rate).unwrap_or_default();
+        (top.iter().position(|s| s.index == index)).is_some_and(|k| slice_loops(&top, k))
+    }
+
     /// The trims, slices and counts this was planned with.
     pub fn spec(&self) -> PlanSpec<'_> {
         PlanSpec {
@@ -112,6 +119,11 @@ impl Planned {
     /// The same plan for a file played at `speed`.
     pub fn set_speed(&mut self, speed: Speed) {
         self.speed = speed;
+    }
+
+    /// An end edited since dropped entries: what it dropped is not in the table any more.
+    pub fn is_cut(&self) -> bool {
+        self.sealed
     }
 
     /// Whether a table planned from this may grow its last entry.
@@ -207,6 +219,11 @@ impl VoiceRec {
         }
     }
 
+    /// The table handed on to it was cut to nothing: its cue's end is behind where it starts.
+    pub(super) fn nothing_rests(&self) -> bool {
+        self.rest.as_ref().is_some_and(|(t, _)| t.is_empty())
+    }
+
     /// The action's length, in the core's count, once the voice plays its table from sample
     /// `t` on: where it is then plus what is left of the table (after its devamp cuts).
     /// `None` while what is left loops for ever.
@@ -270,6 +287,7 @@ impl Voices {
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
+        r.freeze(env.now);
         let Some(planned) = r.planned_now().filter(|p| p.end_time != end).cloned() else {
             return;
         };

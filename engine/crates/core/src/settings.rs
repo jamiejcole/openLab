@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::collab::{
+    CollabAddress, CollabKey, CollabRights, NEW_GUEST_RIGHTS, computer_name_problem,
+};
 use crate::cue::MAX_CUE_OUTPUTS;
 use crate::model::{OutputPatch, PatchId, RouteId, StageId, WorkspaceId};
 use crate::stage_link::MonitorLayout;
@@ -114,6 +117,9 @@ pub struct WorkspaceMachineSettings {
     /// it opens there next time (QLab 5 manual p. 157: monitors are windows).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub monitors: BTreeMap<String, MonitorLayout>,
+    /// The workspace is shared with other computers from this machine (NET-06). None: it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<ShowSharing>,
 }
 
 /// The display one output route is shown on, on this machine. The name and pixel size are what
@@ -177,6 +183,10 @@ pub struct MachineSettings {
     /// Keyed by workspace id (lower-case hyphenated UUID).
     #[serde(default)]
     pub workspaces: BTreeMap<String, WorkspaceMachineSettings>,
+    /// The computers that may join shows shared here, and those whose shows this one has joined
+    /// (NET-06). Never in a show file: opening one admits nobody.
+    #[serde(default, skip_serializing_if = "CollabSettings::is_empty")]
+    pub collaboration: CollabSettings,
     /// Keys this version does not know, kept so a rewrite (the engine adds default mappings)
     /// does not drop what a newer or older build wrote.
     #[serde(flatten, default)]
@@ -202,6 +212,7 @@ impl Default for MachineSettings {
             default_template: None,
             buffer_frames: BTreeMap::new(),
             workspaces: BTreeMap::new(),
+            collaboration: CollabSettings::default(),
             extra: BTreeMap::new(),
         }
     }
@@ -309,10 +320,12 @@ pub fn load_settings(text: &str) -> LoadedSettings {
             }
         }
     }
+    let collaboration = take_collaboration(&mut value, &mut warnings);
     let mut settings: MachineSettings = match serde_json::from_value(value) {
         Ok(settings) => settings,
         Err(error) => return unreadable(error),
     };
+    settings.collaboration = collaboration;
     if settings.settings_version > SETTINGS_VERSION {
         return defaults(format!(
             "settings file version {} is newer than this openLab supports ({SETTINGS_VERSION}); using defaults",
@@ -420,6 +433,7 @@ fn sanitise(settings: &mut MachineSettings, warnings: &mut Vec<String>) {
                 patches,
                 routes,
                 monitors,
+                sharing: machine.sharing,
             });
     }
     settings.workspaces = workspaces;
@@ -538,10 +552,12 @@ impl MachineSettings {
 
     /// Gives workspace `to` what this machine keeps for workspace `from` (patch mappings,
     /// route displays, monitor windows), replacing what it had. Nothing kept for `from`: `to`
-    /// is left with nothing either. False when the file keeps no more workspaces.
+    /// is left with nothing either. False when the file keeps no more workspaces. Never that
+    /// `from` is shared with other computers: only its operator shares a workspace.
     pub fn copy_workspace(&mut self, from: WorkspaceId, to: WorkspaceId) -> bool {
         match self.workspaces.get(&from.to_string()).cloned() {
-            Some(entry) => {
+            Some(mut entry) => {
+                entry.sharing = None;
                 let key = to.to_string();
                 if !self.workspaces.contains_key(&key) && self.workspaces.len() >= MAX_WORKSPACES {
                     return false;
@@ -677,6 +693,256 @@ impl MachineSettings {
             .or_default()
             .patches
             .insert(patch.to_string(), PatchMapping::none());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Collaboration (NET-06)
+
+/// Most computers kept that may join shows shared here; one more cannot join until another is
+/// forgotten.
+pub const MAX_COLLAB_GUESTS: usize = 64;
+/// Most computers kept whose shows this one has joined; one more drops the one joined longest ago.
+pub const MAX_COLLAB_HOSTS: usize = 32;
+
+/// That a workspace is shared, and which file of it: another file with the same workspace id (a
+/// copy of the show, or one made to look like it) is not shared by being opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowSharing {
+    /// [`crate::path_hash`] of the show file; none: shared before it was first saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_hash: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollabSettings {
+    /// The computers that have joined a show here, by key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guests: BTreeMap<CollabKey, CollabGuest>,
+    /// The computers whose shows this one has joined, the latest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<CollabHost>,
+}
+
+impl CollabSettings {
+    fn is_empty(&self) -> bool {
+        self.guests.is_empty() && self.hosts.is_empty()
+    }
+}
+
+/// A computer that may join shows shared here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollabGuest {
+    /// The name it gave itself.
+    pub name: String,
+    pub rights: CollabRights,
+}
+
+/// A computer whose show this one has joined: its key is checked at every later join.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollabHost {
+    pub key: CollabKey,
+    pub name: String,
+    /// Where it was reached last, as typed ([`CollabAddress`]).
+    pub address: String,
+}
+
+fn guest_problem(guest: &CollabGuest) -> Option<&'static str> {
+    if !guest.rights.is_consistent() {
+        return Some("Edit and Control need View");
+    }
+    computer_name_problem(&guest.name)
+}
+
+fn host_entry_problem(host: &CollabHost) -> Option<&'static str> {
+    if CollabAddress::parse(&host.address).is_none() {
+        return Some("not an address");
+    }
+    computer_name_problem(&host.name)
+}
+
+/// Takes the collaboration settings out of a settings file's `value`. Whatever is damaged is
+/// dropped by itself with a warning, so it admits nobody and shares nothing, and the device
+/// mappings beside it stay.
+fn take_collaboration(value: &mut serde_json::Value, warnings: &mut Vec<String>) -> CollabSettings {
+    let mut settings = CollabSettings::default();
+    let Some(object) = value.as_object_mut() else {
+        return settings;
+    };
+    if let Some(workspaces) = object.get_mut("workspaces").and_then(|w| w.as_object_mut()) {
+        for (id, workspace) in workspaces {
+            let Some(workspace) = workspace.as_object_mut() else {
+                continue;
+            };
+            let sharing = workspace.get("sharing").filter(|s| !s.is_null());
+            if sharing.is_some_and(|s| !is_sharing(s)) {
+                workspace.remove("sharing");
+                warnings.push(format!(
+                    "workspace {id}: sharing is damaged; the workspace is not shared"
+                ));
+            }
+        }
+    }
+    let Some(mut collaboration) = object.remove("collaboration") else {
+        return settings;
+    };
+    if !collaboration.is_object() && !collaboration.is_null() {
+        warnings
+            .push("the collaboration settings are damaged; every computer was forgotten".into());
+    }
+    let mut list = |key: &str| collaboration.get_mut(key).map(serde_json::Value::take);
+    let (guests, hosts) = (list("guests"), list("hosts"));
+    match guests {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Object(guests)) => {
+            for (key, guest) in guests {
+                let entry = CollabKey::try_from(key.clone())
+                    .ok()
+                    .zip(serde_json::from_value::<CollabGuest>(guest).ok())
+                    .filter(|(_, guest)| guest_problem(guest).is_none());
+                match entry {
+                    Some((key, guest)) if settings.guests.len() < MAX_COLLAB_GUESTS => {
+                        settings.guests.insert(key, guest);
+                    }
+                    Some(_) => warnings.push(format!(
+                        "more than {MAX_COLLAB_GUESTS} computers may join; {key} was forgotten"
+                    )),
+                    None => warnings.push(format!(
+                        "the computer {key} that may join is damaged; it was forgotten"
+                    )),
+                }
+            }
+        }
+        Some(_) => warnings
+            .push("the computers that may join are not a list by key; all were forgotten".into()),
+    }
+    match hosts {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(hosts)) => {
+            for host in hosts {
+                let entry = serde_json::from_value::<CollabHost>(host)
+                    .ok()
+                    .filter(|host| host_entry_problem(host).is_none())
+                    .filter(|host| settings.hosts.iter().all(|h| h.key != host.key));
+                match entry {
+                    Some(host) if settings.hosts.len() < MAX_COLLAB_HOSTS => {
+                        settings.hosts.push(host);
+                    }
+                    Some(_) => {
+                        warnings.push(format!(
+                            "more than {MAX_COLLAB_HOSTS} joined computers; the rest were dropped"
+                        ));
+                        break;
+                    }
+                    None => warnings
+                        .push("a computer joined before is damaged or named twice; dropped".into()),
+                }
+            }
+        }
+        Some(_) => warnings.push("the computers joined before are not a list; dropped".into()),
+    }
+    settings
+}
+
+/// Whether `value` reads as a [`ShowSharing`] with a path hash as `path_hash` makes them.
+fn is_sharing(value: &serde_json::Value) -> bool {
+    // An object by hand: an array would read as the struct too.
+    value.is_object()
+        && serde_json::from_value::<ShowSharing>(value.clone()).is_ok_and(|s| {
+            s.path_hash.is_none_or(|h| {
+                h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        })
+}
+
+impl MachineSettings {
+    /// Whether `workspace`, open from the file with `path_hash` (none: never saved), is shared
+    /// from this machine.
+    pub fn is_shared(&self, workspace: WorkspaceId, path_hash: Option<&str>) -> bool {
+        self.workspaces
+            .get(&workspace.to_string())
+            .and_then(|w| w.sharing.as_ref())
+            .is_some_and(|s| s.path_hash.as_deref() == path_hash)
+    }
+
+    /// Shares `workspace` at the file with `path_hash`, or stops. A shared workspace saved to
+    /// another file is shared again there by its owner, or by the engine that saved it.
+    pub fn set_shared(&mut self, workspace: WorkspaceId, path_hash: Option<&str>, on: bool) {
+        let key = workspace.to_string();
+        if on {
+            self.workspaces.entry(key).or_default().sharing = Some(ShowSharing {
+                path_hash: path_hash.map(str::to_owned),
+            });
+        } else if let Some(workspace) = self.workspaces.get_mut(&key) {
+            workspace.sharing = None;
+        }
+    }
+
+    /// What the computer `key` may do here; `None`: it is not known and needs a code.
+    pub fn guest_rights(&self, key: &CollabKey) -> Option<CollabRights> {
+        Some(self.collaboration.guests.get(key)?.rights.consistent())
+    }
+
+    /// Keeps a computer that joined, under the name it gave: a new one with
+    /// [`NEW_GUEST_RIGHTS`], a known one with the rights it has. Gives those rights; refuses a
+    /// bad name or one computer too many and changes nothing.
+    pub fn admit_guest(&mut self, key: CollabKey, name: &str) -> Result<CollabRights, String> {
+        if let Some(reason) = computer_name_problem(name) {
+            return Err(reason.into());
+        }
+        let guests = &mut self.collaboration.guests;
+        if guests.len() >= MAX_COLLAB_GUESTS && !guests.contains_key(&key) {
+            return Err(format!(
+                "at most {MAX_COLLAB_GUESTS} computers are kept; forget one first"
+            ));
+        }
+        let guest = guests.entry(key).or_insert_with(|| CollabGuest {
+            name: String::new(),
+            rights: NEW_GUEST_RIGHTS,
+        });
+        name.clone_into(&mut guest.name);
+        Ok(guest.rights.consistent())
+    }
+
+    /// Changes what the computer `key` may do. `Ok(false)`: it is not known. Refuses Edit or
+    /// Control without View and changes nothing.
+    pub fn set_guest_rights(
+        &mut self,
+        key: &CollabKey,
+        rights: CollabRights,
+    ) -> Result<bool, &'static str> {
+        if !rights.is_consistent() {
+            return Err("Edit and Control need View");
+        }
+        let Some(guest) = self.collaboration.guests.get_mut(key) else {
+            return Ok(false);
+        };
+        guest.rights = rights;
+        Ok(true)
+    }
+
+    /// Forgets the computer `key`; whether it was known.
+    pub fn forget_guest(&mut self, key: &CollabKey) -> bool {
+        self.collaboration.guests.remove(key).is_some()
+    }
+
+    /// Keeps `host`, whose show this computer just joined, as the latest.
+    pub fn remember_host(&mut self, host: CollabHost) -> Result<(), &'static str> {
+        if let Some(reason) = host_entry_problem(&host) {
+            return Err(reason);
+        }
+        let hosts = &mut self.collaboration.hosts;
+        hosts.retain(|h| h.key != host.key);
+        hosts.insert(0, host);
+        hosts.truncate(MAX_COLLAB_HOSTS);
+        Ok(())
+    }
+
+    /// Forgets the computer `key` this one joined; whether it was known.
+    pub fn forget_host(&mut self, key: &CollabKey) -> bool {
+        let before = self.collaboration.hosts.len();
+        self.collaboration.hosts.retain(|h| h.key != *key);
+        self.collaboration.hosts.len() != before
     }
 }
 
@@ -825,6 +1091,7 @@ mod tests {
                     level_db: 0.0,
                     mute: false,
                     polarity_inverted: false,
+                    chain: Default::default(),
                 };
                 outputs
             ],
@@ -1497,5 +1764,192 @@ mod tests {
                 .route_display(ws(1), RouteId(Uuid::from_u128(2))),
             None
         );
+    }
+
+    fn key(n: u8) -> CollabKey {
+        CollabKey::from_hash([n; 32])
+    }
+
+    fn host(n: u8, name: &str) -> CollabHost {
+        CollabHost {
+            key: key(n),
+            name: name.into(),
+            address: "192.0.2.10".into(),
+        }
+    }
+
+    /// NET-06: nothing is shared and nobody may join until this machine's operator says so, for
+    /// one show at one file: a copy with the same workspace id is not shared by being opened.
+    #[test]
+    fn a_show_is_shared_only_on_this_machine_and_only_at_its_own_file() {
+        let mut s = MachineSettings::default();
+        let (here, copy) = (crate::path_hash("/Show/a"), crate::path_hash("/Usb/a"));
+        assert!(!s.is_shared(ws(1), Some(&here)) && !s.is_shared(ws(1), None));
+        let untouched = save_settings(&s).unwrap();
+        assert!(!untouched.contains("collaboration") && !untouched.contains("sharing"));
+
+        s.set_shared(ws(1), Some(&here), true);
+        let s2 = load_settings(&save_settings(&s).unwrap());
+        assert!(s2.warnings.is_empty(), "{:?}", s2.warnings);
+        assert_eq!(s2.settings, s);
+        assert!(s.is_shared(ws(1), Some(&here)));
+        assert!(!s.is_shared(ws(1), Some(&copy)) && !s.is_shared(ws(1), None));
+        assert!(!s.is_shared(ws(2), Some(&here)));
+        s.set_shared(ws(1), Some(&here), false);
+        assert!(!s.is_shared(ws(1), Some(&here)));
+
+        // Shared before its first save: no file opened is that show.
+        s.set_shared(ws(3), None, true);
+        assert!(s.is_shared(ws(3), None) && !s.is_shared(ws(3), Some(&here)));
+    }
+
+    #[test]
+    fn a_computer_that_joined_keeps_its_rights_until_it_is_forgotten() {
+        let mut s = MachineSettings::default();
+        assert_eq!(s.guest_rights(&key(1)), None);
+        assert_eq!(s.admit_guest(key(1), "Desk"), Ok(NEW_GUEST_RIGHTS));
+        assert_eq!(s.set_guest_rights(&key(1), CollabRights::ALL), Ok(true));
+        // It joins again under another name.
+        assert_eq!(s.admit_guest(key(1), "Desk 2"), Ok(CollabRights::ALL));
+        assert_eq!(s.collaboration.guests[&key(1)].name, "Desk 2");
+        assert_eq!(
+            s.set_guest_rights(&key(9), CollabRights::ALL),
+            Ok(false),
+            "not known"
+        );
+
+        let before = s.clone();
+        let edit_only = CollabRights {
+            view: false,
+            edit: true,
+            control: false,
+        };
+        assert!(s.set_guest_rights(&key(1), edit_only).is_err());
+        let hidden = [
+            "a\u{61c}b",
+            "a\u{ad}b",
+            "\u{3164}",
+            "a\u{e0041}b",
+            "a\u{202e}b",
+        ];
+        for bad in ["", "  ", "a\nb", &"x".repeat(129)]
+            .into_iter()
+            .chain(hidden)
+        {
+            assert!(s.admit_guest(key(2), bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(s, before, "a refusal changes nothing");
+        let loaded = load_settings(&save_settings(&s).unwrap());
+        assert_eq!((loaded.settings, loaded.warnings.len()), (s.clone(), 0));
+
+        assert!(s.forget_guest(&key(1)) && !s.forget_guest(&key(1)));
+        assert_eq!(s.guest_rights(&key(1)), None);
+        for n in 0..MAX_COLLAB_GUESTS {
+            s.admit_guest(key(n as u8), "Desk").unwrap();
+        }
+        assert!(s.admit_guest(key(200), "One more").is_err());
+        assert!(s.admit_guest(key(3), "Known").is_ok());
+    }
+
+    /// What a machine keeps for a workspace goes to a template of it and on to a new workspace, but
+    /// for its being shared: nobody chose to share those.
+    #[test]
+    fn a_copy_of_a_workspaces_settings_is_not_shared() {
+        let id = |n| WorkspaceId(uuid::Uuid::from_u128(n));
+        let mut s = MachineSettings::default();
+        for hash in [None, Some("0123456789abcdef")] {
+            s.set_shared(id(1), hash, true);
+            assert!(s.copy_workspace(id(1), id(2)));
+            assert!(s.is_shared(id(1), hash));
+            assert!(!s.is_shared(id(2), hash));
+        }
+    }
+
+    #[test]
+    fn computers_joined_from_here_are_listed_latest_first() {
+        let mut s = MachineSettings::default();
+        for (n, name) in [(1, "Booth"), (2, "Studio"), (1, "Booth 2")] {
+            s.remember_host(host(n, name)).unwrap();
+        }
+        assert_eq!(
+            s.collaboration.hosts,
+            [host(1, "Booth 2"), host(2, "Studio")]
+        );
+        let bad = CollabHost {
+            address: "http://x".into(),
+            ..host(3, "Bad")
+        };
+        assert!(s.remember_host(bad).is_err());
+        let loaded = load_settings(&save_settings(&s).unwrap());
+        assert_eq!((loaded.settings, loaded.warnings.len()), (s.clone(), 0));
+        assert!(s.forget_host(&key(1)) && !s.forget_host(&key(1)));
+        for n in 0..=MAX_COLLAB_HOSTS {
+            s.remember_host(host(n as u8 + 10, "Many")).unwrap();
+        }
+        assert_eq!(s.collaboration.hosts.len(), MAX_COLLAB_HOSTS);
+        assert_eq!(
+            s.collaboration.hosts[0].key,
+            key(MAX_COLLAB_HOSTS as u8 + 10)
+        );
+    }
+
+    /// Damaged collaboration settings admit nobody and share nothing, each entry dropping only
+    /// itself, and the device mappings in the same file stay.
+    #[test]
+    fn damaged_collaboration_settings_admit_nobody_and_keep_the_mappings() {
+        let (w, p) = (ws(1), pid(2));
+        let file = |sharing: &str, collaboration: &str| {
+            load_settings(&format!(
+                r#"{{"settings_version":1,"collaboration":{collaboration},"workspaces":{{"{w}":{{
+                    "sharing":{sharing},"patches":{{"{p}":{{"device":"A","channels":[0]}}}}}}}}}}"#
+            ))
+        };
+        for sharing in [
+            "true",
+            "[null]",
+            r#"{"path_hash":5}"#,
+            r#"{"path_hash":"xyz"}"#,
+        ] {
+            let loaded = file(sharing, "{}");
+            assert_eq!(loaded.warnings.len(), 1, "{sharing}: {:?}", loaded.warnings);
+            assert_eq!(loaded.settings.workspaces[&w.to_string()].sharing, None);
+            assert!(loaded.settings.patch_mapping(w, p).is_some(), "{sharing}");
+        }
+        assert_eq!(file("null", "null").warnings, Vec::<String>::new());
+        for (collaboration, warnings) in [
+            ("5", 1),
+            (r#"{"guests":[1],"hosts":{}}"#, 2),
+            (r#"{"guests":{"k":{}},"hosts":[7]}"#, 2),
+        ] {
+            let loaded = file("null", collaboration);
+            assert_eq!(loaded.warnings.len(), warnings, "{:?}", loaded.warnings);
+            assert!(loaded.settings.collaboration.is_empty(), "{collaboration}");
+            assert!(loaded.settings.patch_mapping(w, p).is_some());
+        }
+        let rights = |view| format!(r#"{{"view":{view},"edit":true,"control":true}}"#);
+        let loaded = file(
+            "null",
+            &format!(
+                r#"{{"guests":{{
+                    "{good}":{{"name":"Desk","rights":{all}}},
+                    "{upper}":{{"name":"Upper case","rights":{all}}},
+                    "{no_view}":{{"name":"No view","rights":{broken}}},
+                    "{no_rights}":{{"name":"No rights"}},
+                    "{no_name}":{{"name":"","rights":{all}}}}},
+                  "hosts":[{booth},{booth}]}}"#,
+                good = key(1).as_str(),
+                upper = "AB".repeat(32),
+                no_view = key(2).as_str(),
+                no_rights = key(3).as_str(),
+                no_name = key(4).as_str(),
+                all = rights(true),
+                broken = rights(false),
+                booth = serde_json::to_string(&host(7, "Booth")).unwrap(),
+            ),
+        );
+        assert_eq!(loaded.warnings.len(), 5, "{:?}", loaded.warnings);
+        let c = &loaded.settings.collaboration;
+        assert_eq!(c.guests.keys().collect::<Vec<_>>(), [&key(1)]);
+        assert_eq!(c.hosts, [host(7, "Booth")]);
     }
 }

@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use crate::cue::{Cue, CueKind, FadeCurve};
 use crate::model::{CueId, Workspace};
 
+use super::audition::Route;
 use super::time::{SampleTime, seconds_to_samples};
 use super::transport::PANIC_CURVE;
 use super::types::{Action, BrokenReason, EngineWarning, PreviewIgnoredReason, RunId, StopFade};
@@ -40,6 +41,9 @@ pub(super) struct Preview {
     pub timed: bool,
     /// The sample a timed preview ends on, once its length is known.
     pub ends: Option<SampleTime>,
+    /// It has effects that can sound on after it has ended by itself. A stop fades it to silence,
+    /// and a timed one is cut on its known end, so neither leaves a tail.
+    pub rings: bool,
 }
 
 /// The voice of a preview fading out in a Panic: no longer a preview (it is reported ended), but
@@ -49,26 +53,44 @@ pub(super) struct PanickedPreview {
     pub cue: CueId,
     pub run: RunId,
     pub started: SampleTime,
+    /// The panic's end, where it is silent.
+    pub ends: SampleTime,
+    /// As [`Preview::rings`].
+    pub rings: bool,
 }
 
 impl CueEngine {
     /// Whether the cue is being previewed now (a group: while any audio cue its preview started
     /// is still being previewed).
     pub fn is_previewing(&self, cue: CueId) -> bool {
+        self.own_preview(cue)
+            || self.awake().is_some_and(|a| a.own_preview(cue))
+            || (self.side.as_ref()).is_some_and(|s| s.previewed_in_show.contains(&cue))
+    }
+
+    /// Whether the cue is being previewed by this engine itself: among the show's previews, not
+    /// the auditions', or the other way round.
+    pub(super) fn own_preview(&self, cue: CueId) -> bool {
         self.previews.contains_key(&cue) || self.group_previews.contains_key(&cue)
     }
 
     /// Every cue being previewed, groups included, in id order.
     pub fn previewing(&self) -> impl Iterator<Item = CueId> + '_ {
-        let mut all: Vec<CueId> = (self.previews.keys())
-            .chain(self.group_previews.keys())
-            .copied()
-            .collect();
-        all.sort();
+        let auditions = self.awake().map(Self::own_previews).unwrap_or_default();
+        let mut all = self.own_previews();
+        all.extend(auditions);
         all.into_iter()
     }
 
-    /// The voice id of the cue's preview, if it is being previewed (an audio cue).
+    pub(super) fn own_previews(&self) -> BTreeSet<CueId> {
+        (self.previews.keys())
+            .chain(self.group_previews.keys())
+            .copied()
+            .collect()
+    }
+
+    /// The voice id of the cue's preview on the show's outputs, if it is being previewed (an audio
+    /// cue).
     pub fn preview_run(&self, cue: CueId) -> Option<RunId> {
         self.previews.get(&cue).map(|p| p.run)
     }
@@ -77,7 +99,7 @@ impl CueEngine {
     /// audio cue inside it at once (QLab check V1). A disarmed cue is refused (check V2),
     /// a cue with problems is refused as for any start, and one that is already being previewed
     /// is left alone.
-    pub(super) fn preview(&mut self, cue: CueId, cx: &mut Ctx) {
+    pub(super) fn preview(&mut self, cue: CueId, route: Route, cx: &mut Ctx) {
         let Some(model) = cx.ws.find_cue(cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
@@ -96,8 +118,8 @@ impl CueEngine {
                 if !self.is_armed(model) {
                     return cx.warn(ignored(PreviewIgnoredReason::Disarmed));
                 }
-                if self.refuses(cue, cx) {
-                    return cx.warn(EngineWarning::CueBroken { cue });
+                if self.refuses(cue, route, cx) {
+                    return self.warn_refused(cue, route, cx);
                 }
                 // One message, also for a cue with a duration: its first.
                 let (address, args) = send.single_message(address, args);
@@ -108,15 +130,15 @@ impl CueEngine {
                     address,
                     args,
                 };
-                return cx.out.push(action);
+                return cx.out.extend(route.send(action));
             }
             // As a Network cue's Send: the MIDI cue's message once, now (a fade's first value).
             CueKind::Midi { patch, message } => {
                 if !self.is_armed(model) {
                     return cx.warn(ignored(PreviewIgnoredReason::Disarmed));
                 }
-                if self.refuses(cue, cx) {
-                    return cx.warn(EngineWarning::CueBroken { cue });
+                if self.refuses(cue, route, cx) {
+                    return self.warn_refused(cue, route, cx);
                 }
                 let (Some(patch), Ok(bytes)) = (patch, message.single_message()) else {
                     return cx.warn(EngineWarning::CueBroken { cue });
@@ -127,7 +149,7 @@ impl CueEngine {
                     patch: *patch,
                     bytes,
                 };
-                return cx.out.push(action);
+                return cx.out.extend(route.send(action));
             }
             CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => false,
             CueKind::Group { .. } => true,
@@ -140,10 +162,10 @@ impl CueEngine {
             return cx.warn(ignored(PreviewIgnoredReason::Disarmed));
         }
         if !group {
-            if self.refuses(cue, cx) {
-                return cx.warn(EngineWarning::CueBroken { cue });
+            if self.refuses(cue, route, cx) {
+                return self.warn_refused(cue, route, cx);
             }
-            return self.start_preview(cue, cx);
+            return self.start_preview(cue, route, cx);
         }
         let mut started = BTreeSet::new();
         for child in self.previewable_children(model, cx.ws) {
@@ -153,11 +175,11 @@ impl CueEngine {
             if child == cue || self.is_previewing(child) {
                 continue;
             }
-            if self.refuses(child, cx) {
-                cx.warn(EngineWarning::CueBroken { cue: child });
+            if self.refuses(child, route, cx) {
+                self.warn_refused(child, route, cx);
                 continue;
             }
-            self.start_preview(child, cx);
+            self.start_preview(child, route, cx);
             started.insert(child);
         }
         if started.is_empty() {
@@ -207,13 +229,18 @@ impl CueEngine {
         out
     }
 
-    fn start_preview(&mut self, cue: CueId, cx: &mut Ctx) {
+    fn start_preview(&mut self, cue: CueId, route: Route, cx: &mut Ctx) {
+        if let (Some(side), Route::Audition(outputs)) = (&mut self.side, route) {
+            side.preview_routes.insert(cue, outputs);
+        }
         let run = self.new_preview_run();
         let at = cx.now;
         let timed = cx
             .ws
             .find_cue(cue)
             .is_some_and(|c| matches!(c.kind, CueKind::Video { .. } | CueKind::Text { .. }));
+        let effects = cx.ws.find_cue(cue).and_then(|c| c.kind.effects());
+        let rings = effects.is_some_and(|e| super::effects::any_on(e));
         self.previews.insert(
             cue,
             Preview {
@@ -223,6 +250,7 @@ impl CueEngine {
                 paused_at: None,
                 timed,
                 ends: None,
+                rings,
             },
         );
         cx.out.push(Action::PreviewStart { cue, run, at });
@@ -251,6 +279,16 @@ impl CueEngine {
             None => self.previews.keys().copied().collect(),
         };
         let frames = seconds_to_samples(PREVIEW_STOP_FADE_SECONDS, self.config.sample_rate());
+        // What previews that ended by themselves still sound goes the same way.
+        let end = (!hard && frames > 0).then(|| cx.now.saturating_add(frames));
+        // A group's are its cues', which its preview lets go of as they end.
+        let all = cue.is_none();
+        let inside = cue.map(|c| self.inside(c, cx)).unwrap_or_default();
+        self.silence_tails(
+            |_, t| t.preview && (all || cues.contains(&t.cue) || inside.contains(&t.cue)),
+            end,
+            cx,
+        );
         for cue in cues {
             let Some(preview) = self.previews.remove(&cue) else {
                 continue;
@@ -398,6 +436,7 @@ impl CueEngine {
                 paused_at: None,
                 timed: preview.timed,
                 ends: None,
+                rings: preview.rings,
             };
             cx.out.push(Action::ResumeVoice {
                 cue,
@@ -445,6 +484,8 @@ impl CueEngine {
                 cue,
                 run: preview.run,
                 started: preview.started,
+                ends: end,
+                rings: preview.rings,
             });
         }
     }
@@ -459,7 +500,7 @@ impl CueEngine {
         at: SampleTime,
         cx: &mut Ctx,
     ) -> bool {
-        if self.forget_panicked_preview(cue, run) {
+        if self.forget_panicked_preview(cue, run, at) {
             return true;
         }
         let Some(preview) = self.previews.get(&cue).copied() else {
@@ -473,6 +514,9 @@ impl CueEngine {
         }
         self.previews.remove(&cue);
         let at = at.max(preview.started);
+        if preview.rings {
+            self.leave_tail(cue, run, at, preview.started).preview = true;
+        }
         cx.out.push(Action::PreviewChanged {
             cue,
             active: false,
@@ -490,7 +534,7 @@ impl CueEngine {
         reason: BrokenReason,
         cx: &mut Ctx,
     ) -> bool {
-        if self.forget_panicked_preview(cue, run) {
+        if self.forget_panicked_preview(cue, run, cx.now) {
             return true;
         }
         if !matches!(self.previews.get(&cue), Some(p) if p.run == run) {
@@ -504,12 +548,19 @@ impl CueEngine {
         true
     }
 
-    /// Whether `run` was the voice of a preview fading out in a Panic (now forgotten: its voice
-    /// is gone).
-    fn forget_panicked_preview(&mut self, cue: CueId, run: RunId) -> bool {
+    /// Whether `run` was the voice of a preview fading out in a Panic, now forgotten: its own
+    /// sound ended on `at`. What its effects still sound fades on with the panic, as a tail that a
+    /// second Panic cuts.
+    fn forget_panicked_preview(&mut self, cue: CueId, run: RunId, at: SampleTime) -> bool {
         let found = (self.panicked_previews.iter()).position(|p| p.cue == cue && p.run == run);
         if let Some(i) = found {
-            self.panicked_previews.swap_remove(i);
+            let p = self.panicked_previews.swap_remove(i);
+            if p.rings && at < p.ends {
+                let tail = self.leave_tail(cue, run, at, p.started);
+                tail.preview = true;
+                tail.fading = true;
+                tail.ends = p.ends;
+            }
         }
         found.is_some()
     }

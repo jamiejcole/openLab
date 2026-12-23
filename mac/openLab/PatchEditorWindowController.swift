@@ -874,8 +874,6 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// The routing the editor shows now.
     private var routing: PatchRouting { matrix.routing }
 
-    private var outputsJSON: [JSONValue] { patch?.raw["outputs"]?.arrayValue ?? [] }
-
     @objc private func copyChosen() {
         guard let item = copyPopup.selectedItem, copyPopup.indexOfSelectedItem > 0 else { return }
         let command: Command?
@@ -884,15 +882,15 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             guard let source = store.model?.patches.first(where: { $0.id == id }) else { return }
             let mapping = model.patches.first { $0.id == id }?.mapping
             command = routing.copyCommands(
-                patchID, from: PatchRouting(patch: source.raw, mapping: mapping), outputsJSON: outputsJSON)
+                patchID, from: PatchRouting(patch: source.raw, mapping: mapping), raw: patch?.raw)
         } else {
-            command = routing.defaultsCommands(patchID, outputsJSON: outputsJSON)
+            command = routing.defaultsCommands(patchID, raw: patch?.raw)
         }
         if let command { send(command) }
     }
 
     @objc private func unmuteClicked() {
-        if let command = routing.unmuteCommands(patchID, outputsJSON: outputsJSON) { send(command) }
+        if let command = routing.unmuteCommands(patchID, raw: patch?.raw) { send(command) }
     }
 
     /// Opens the box of cue output `row` and device output `column` for typing, its level selected.

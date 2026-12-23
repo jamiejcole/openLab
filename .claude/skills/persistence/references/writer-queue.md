@@ -1,6 +1,6 @@
 # Writer thread, coalescing, stalls and shutdown (`persist/writer.rs`)
 
-Serialising plus the verify-reload costs up to about a second for a large show, so saves run on the writer thread. The control thread clones the `Workspace` and calls `SaveWriter::save` / `SaveWriter::autosave`, tagged with the workspace's edit revision, and gets a channel with the result.
+Serialising plus the verify-reload costs up to about a second for a large show, so saves run on the writer thread. The control thread clones the `Workspace` and calls `SaveWriter::save` / `SaveWriter::autosave`, tagged with the doc and its edit revision (`DocRevision`), and gets a channel with the result.
 
 ## Bounded queue by coalescing
 The disk may be slow or hung while autosave keeps firing, so the queue is bounded:
@@ -8,7 +8,7 @@ The disk may be slow or hung while autosave keeps firing, so the queue is bounde
 - One pending autosave per recovery target (workspace id plus show path, the pair that names the recovery file). A newer one replaces only its own target's; the old answer is `Ok(None)`. Several open workspaces never displace each other's autosaves.
 - At most `MAX_PENDING_TARGETS` targets wait in the normal queue. A new target beyond that moves the oldest waiting autosave to a write-through queue that runs first, so the cap itself never costs an autosave. That queue still coalesces per target and is capped at `MAX_FORCED_TARGETS`, because during a long disk hang closed workspaces and Save As paths add targets beyond the open ones (at most 8 docs).
   When full, the oldest forced autosave is shed (`Ok(None)`, counted by `shed_autosaves()`). A later autosave of a still-open workspace replaces it anyway.
-- Manual saves run before pending autosaves. An autosave whose revision is not newer than the last durably saved one of its workspace is dropped (`Ok(None)`), so saved state never gets a recovery file.
+- Manual saves run before pending autosaves. An autosave whose revision is not newer than the last durably saved one of its doc is dropped (`Ok(None)`), so saved state never gets a recovery file. By doc, not by workspace id: a show closed and opened again counts from 1 again, so what its earlier opening saved says nothing about its edits.
 - `discard_recovery(workspace, show_path)` runs after any job in flight that writes that recovery file, removes that target's current file (never the moved-aside ones), and cancels only that target's pending autosave.
 - Dropping the writer finishes running jobs and pending manual saves and **discards pending autosaves**.
 

@@ -29,9 +29,16 @@ pub fn messages(
         // A cart has no playhead: its GO (Space, the GO area's Preview button) starts the selected
         // tiles and moves nothing (QLab 5, manual p. 136).
         Action::Go if store.list(list).is_some_and(|l| l.is_cart()) => {
-            each(|cue| TransportAction::Start { cue }).collect()
+            each(|cue| TransportAction::Start {
+                cue,
+                audition: false,
+            })
+            .collect()
         }
-        Action::Go => vec![TransportAction::Go { list }],
+        Action::Go => vec![TransportAction::Go {
+            list,
+            audition: false,
+        }],
         Action::PauseAll => vec![TransportAction::PauseAll],
         Action::ResumeAll => vec![TransportAction::ResumeAll],
         Action::ResetAll => vec![TransportAction::ResetAll],
@@ -61,14 +68,21 @@ pub fn messages(
 
 fn preview(store: &Store, id: CueId, selected: &[CueId]) -> Option<TransportAction> {
     match store.cue(id)?.kind {
-        CueKind::Network { .. } | CueKind::Midi { .. } => {
-            Some(TransportAction::Preview { cue: id })
-        }
+        CueKind::Network { .. } | CueKind::Midi { .. } => Some(TransportAction::Preview {
+            cue: id,
+            audition: false,
+        }),
         // Run on its target now, the playhead left where it is.
-        CueKind::Fade { .. } => Some(TransportAction::Start { cue: id }),
+        CueKind::Fade { .. } => Some(TransportAction::Start {
+            cue: id,
+            audition: false,
+        }),
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Group { .. } => {
             let already = store.previewing.contains(&id) || in_previewed_group(store, id, selected);
-            (!already).then_some(TransportAction::Preview { cue: id })
+            (!already).then_some(TransportAction::Preview {
+                cue: id,
+                audition: false,
+            })
         }
         _ => None,
     }

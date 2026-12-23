@@ -638,6 +638,83 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     assert_eq!(patches(&s)[1].outputs[2].name, "Sub");
 }
 
+/// One of openLab's effects, its id `n`, as the only one of a chain that pairs two outputs.
+fn chain(n: u128) -> openlab_core::OutputChain {
+    let id = openlab_core::EffectId(uuid::Uuid::from_u128(n));
+    openlab_core::OutputChain {
+        channels: 2,
+        effects: vec![openlab_core::Effect::new(id, openlab_core::EffectKind::Eq)].into(),
+    }
+}
+
+/// A cue output muted at `db` and a device output `d` likewise, both with `chain`.
+fn put_chains(s: &mut Screen, patch: usize, d: u32, db: f64, chain: &openlab_core::OutputChain) {
+    use openlab_core::PatchProperty;
+    let patch = s.store().workspace().patches[patch].clone();
+    let mut outputs = patch.outputs.clone();
+    (outputs[0].level_db, outputs[0].mute) = (db, true);
+    outputs[0].chain = chain.clone();
+    let mut device = patch.device_output(d);
+    (device.level_db, device.mute) = (db, true);
+    device.chain = chain.clone();
+    for property in [
+        PatchProperty::Outputs { value: outputs },
+        PatchProperty::DeviceOutputs {
+            value: vec![device],
+        },
+    ] {
+        s.edit(Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        });
+    }
+}
+
+/// Unmute All, Copy Routing from another patch and its defaults change the routing alone: the
+/// effects and pairs of the patch's own cue outputs and device outputs stay, and the other
+/// patch's do not come over.
+#[test]
+fn copying_a_patchs_routing_keeps_its_own_effects() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    s.click(words::NEW_PATCH);
+    s.settle();
+    let (own, theirs) = (chain(1), chain(2));
+    put_chains(&mut s, 0, 0, -3.0, &theirs);
+    put_chains(&mut s, 1, 1, -6.0, &own);
+    let patches = |s: &Screen| s.store().workspace().patches.clone();
+    let (main, name) = (patches(&s)[0].name.clone(), patches(&s)[1].name.clone());
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    let levels = |s: &Screen| {
+        let p = patches(s)[1].clone();
+        assert_eq!(p.outputs[0].chain, own);
+        assert_eq!(p.device_output(1).chain, own);
+        assert!(p.device_output(0).chain.is_default());
+        [
+            (p.outputs[0].level_db, p.outputs[0].mute),
+            (p.device_output(0).level_db, p.device_output(0).mute),
+            (p.device_output(1).level_db, p.device_output(1).mute),
+        ]
+    };
+    s.click(words::UNMUTE_ALL);
+    s.settle();
+    assert!(!levels(&s)[2].1);
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(&words::copy_from(&main));
+    s.settle();
+    assert_eq!(levels(&s), [(-3.0, true), (-3.0, true), (0.0, false)]);
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(words::COPY_DEFAULTS);
+    s.settle();
+    assert_eq!(levels(&s), [(0.0, false); 3]);
+    assert_eq!(patches(&s)[1].device_outputs.len(), 1);
+}
+
 /// Routing to device outputs past the device's two is kept with the show: the editor has their
 /// columns and says up to which, and Unmute All takes off a mute among them. The rows of a patch
 /// with more cue outputs than fit stay inside the matrix.
@@ -1397,6 +1474,79 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     assert!(!s.shows(words::IMPORT_KEYS));
 }
 
+/// A settings file from before a key existed still brings its keys in: the missing one gets its
+/// default, or none where the file gives that key to another action.
+#[test]
+fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    let file: PathBuf = s.dir.path().join("older.openlabsettings");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |s| s.shows(words::EXPORTED));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let keys = json["settings"]["hotkeys"].as_object_mut().unwrap();
+    let preview = keys.remove("audition_preview").unwrap();
+    let go = keys.remove("audition_go").unwrap();
+    keys.insert("pause_all".into(), preview);
+    std::fs::write(&file, json.to_string()).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::IMPORT);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    s.click(words::group(
+        openlab_app::ui::settings::transfer::Group::Keys,
+    ));
+    s.click(words::IMPORT_GO);
+    s.settle();
+    let keys = s.store().workspace().settings.hotkeys.clone();
+    let default = openlab_core::TransportHotkeys::default();
+    assert_eq!(keys.pause_all, default.audition_preview);
+    assert_eq!(keys.audition_preview, None);
+    assert_eq!(serde_json::to_value(keys.audition_go).unwrap(), go);
+}
+
+/// The audition actions cannot be carried out yet, so neither controls page offers a row for one.
+#[test]
+fn the_controls_pages_have_no_audition_rows() {
+    for page in [words::PAGE_OSC_CONTROLS, words::PAGE_MIDI_CONTROLS] {
+        let s = settings(page);
+        assert!(s.shows(OscControlAction::PreviewSelected.words()), "{page}");
+        for action in [
+            OscControlAction::AuditionGo,
+            OscControlAction::AuditionPreview,
+        ] {
+            assert!(!s.shows(action.words()), "{page}");
+        }
+    }
+}
+
+/// The Audio group brings a patch the workspace already has the effects and pairs of its cue
+/// outputs and device outputs with their levels, and takes away what the file does not list.
+#[test]
+fn an_import_into_an_existing_patch_brings_its_effects() {
+    let mut s = settings(words::PAGE_AUDIO);
+    put_chains(&mut s, 0, 1, -6.0, &chain(1));
+    let patches = |s: &Screen| s.store().workspace().patches.clone();
+    let exported = patches(&s);
+    let file: PathBuf = s.dir.path().join("effects.openlabsettings");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |s| s.shows(words::EXPORTED));
+
+    put_chains(&mut s, 0, 0, -3.0, &chain(2));
+    assert_ne!(patches(&s), exported);
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::IMPORT);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    // The page behind the sheet has the group's name too.
+    let group = words::group(openlab_app::ui::settings::transfer::Group::Audio);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, group).rect();
+    s.click_at(tick.center(), NONE);
+    s.click(words::IMPORT_GO);
+    s.settle();
+    assert_eq!(patches(&s), exported);
+}
+
 #[test]
 fn preferences_show_what_the_engine_keeps_and_change_it() {
     let mut s = Screen::workspace();
@@ -2024,7 +2174,10 @@ fn quitting_with_a_playing_workspace_that_has_no_close_cue_still_asks_to_stop_it
     };
     s.h.state_mut().client.edit(b, add, None);
     s.settle();
-    let start = TransportAction::Start { cue: cue_id(B + 1) };
+    let start = TransportAction::Start {
+        cue: cue_id(B + 1),
+        audition: false,
+    };
     let _playing = s.h.state_mut().client.transport(b, start);
     s.until("it plays", |s| {
         state_in(s, b, B + 1) == WireCueState::Running

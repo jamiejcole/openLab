@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::super::DocId;
 use super::super::watch::{RETRY_FIRST, RETRY_MAX, bucket_of};
-use super::Job;
+use super::{Job, JobKind};
 
 /// The volume of everything not on a mount of its own (Unix); a probe-side verdict on it is
 /// meaningless, see [`Gate::exempt`].
@@ -25,23 +25,28 @@ pub(super) fn system_drive(env: impl Fn(&str) -> Option<String>) -> String {
 /// Different files with a stuck probe that make a volume stalled on the probes' word alone.
 pub(super) const CORROBORATION: usize = 2;
 
-/// One doc's claims: the highest ticket taken per file, for probes and for preloads.
+/// One doc's claims: the highest ticket taken per file, for each kind of job.
 #[derive(Debug, Default)]
 pub(super) struct Claims {
     probes: HashMap<String, u64>,
+    pictures: HashMap<String, u64>,
     preloads: HashMap<String, u64>,
 }
 
 impl Claims {
-    fn of(&self, probe: bool) -> &HashMap<String, u64> {
-        if probe { &self.probes } else { &self.preloads }
+    fn of(&self, kind: JobKind) -> &HashMap<String, u64> {
+        match kind {
+            JobKind::Audio => &self.probes,
+            JobKind::Picture => &self.pictures,
+            JobKind::Preload => &self.preloads,
+        }
     }
 
-    fn of_mut(&mut self, probe: bool) -> &mut HashMap<String, u64> {
-        if probe {
-            &mut self.probes
-        } else {
-            &mut self.preloads
+    fn of_mut(&mut self, kind: JobKind) -> &mut HashMap<String, u64> {
+        match kind {
+            JobKind::Audio => &mut self.probes,
+            JobKind::Picture => &mut self.pictures,
+            JobKind::Preload => &mut self.preloads,
         }
     }
 }
@@ -92,7 +97,7 @@ pub(super) struct Taken {
 /// What the workers and the control thread share about the volumes (never held across I/O).
 #[derive(Debug, Default)]
 pub(super) struct Gate {
-    /// The highest ticket a worker took per doc and (probe or not, file): a copy of a job
+    /// The highest ticket a worker took per doc and (kind of job, file): a copy of a job
     /// already taken (the high-priority copy [`MediaCatalog::prioritize`] sends) is dropped, not
     /// run again. Tickets are each doc's own. Kept per doc so a closing doc's thousands of claims
     /// come off in one step, to be dropped off the control thread.
@@ -188,7 +193,7 @@ impl Gate {
             return None;
         }
         if self
-            .claim(job.doc(), job.is_probe(), key)
+            .claim(job.doc(), job.kind(), key)
             .is_some_and(|t| t >= ticket)
         {
             return None;
@@ -205,7 +210,7 @@ impl Gate {
         self.claimed
             .entry(job.doc())
             .or_default()
-            .of_mut(job.is_probe())
+            .of_mut(job.kind())
             .insert(key.to_owned(), ticket);
         let v = self.volumes.entry(bucket.clone()).or_default();
         v.in_flight += 1;
@@ -222,8 +227,7 @@ impl Gate {
     /// asked for urgently stays urgent.
     fn defer(&mut self, job: Job, high: bool) {
         let (key, ticket) = job.key();
-        let same =
-            |j: &Job| j.doc() == job.doc() && j.is_probe() == job.is_probe() && j.key().0 == key;
+        let same = |j: &Job| j.doc() == job.doc() && j.kind() == job.kind() && j.key().0 == key;
         if let Some((_, h)) = self
             .deferred
             .iter_mut()
@@ -384,20 +388,20 @@ impl Gate {
         forgotten
     }
 
-    /// The highest ticket a worker took of doc `doc`'s jobs for `key` (a probe, or not).
-    pub(super) fn claim(&self, doc: DocId, probe: bool, key: &str) -> Option<u64> {
+    /// The highest ticket a worker took of doc `doc`'s jobs of `kind` for `key`.
+    pub(super) fn claim(&self, doc: DocId, kind: JobKind, key: &str) -> Option<u64> {
         self.claimed
             .get(&doc)
-            .and_then(|c| c.of(probe).get(key).copied())
+            .and_then(|c| c.of(kind).get(key).copied())
     }
 
     /// Records a claim as a worker taking the job would.
     #[cfg(test)]
-    pub(super) fn claim_for_test(&mut self, doc: DocId, probe: bool, key: String, ticket: u64) {
+    pub(super) fn claim_for_test(&mut self, doc: DocId, kind: JobKind, key: String, ticket: u64) {
         self.claimed
             .entry(doc)
             .or_default()
-            .of_mut(probe)
+            .of_mut(kind)
             .insert(key, ticket);
     }
 
@@ -702,25 +706,31 @@ pub(super) mod tests {
                 .is_none()
         );
         assert!(gate.admit(job_of(1, "/ok/f.wav", 2), false, t0).is_some());
-        gate.claim_for_test(DocId(0), true, "/ok/g.wav".into(), 3);
+        gate.claim_for_test(DocId(0), JobKind::Audio, "/ok/g.wav".into(), 3);
         // Doc 0's claims come off whole, handed back to be dropped elsewhere.
         let forgotten = gate.reset_doc(DocId(0), None);
-        assert_eq!(forgotten.0[&DocId(0)].of(true).get("/ok/g.wav"), Some(&3));
+        assert_eq!(
+            forgotten.0[&DocId(0)].of(JobKind::Audio).get("/ok/g.wav"),
+            Some(&3)
+        );
         assert!(gate.stalled(DEAD), "doc 1 still needs to know");
         assert_eq!(gate.deferred.len(), 1);
         assert_eq!(gate.deferred[0].0.doc(), DocId(1));
         assert!(gate.claimed.keys().all(|d| *d == DocId(1)));
         // Doc 1 closes; doc 0, alone, resets: nothing carries over. Its claims come off in one
         // step, handed back to be dropped elsewhere.
-        assert_eq!(gate.claim(DocId(1), true, "/ok/f.wav"), Some(2));
+        assert_eq!(gate.claim(DocId(1), JobKind::Audio, "/ok/f.wav"), Some(2));
         let claims = gate.leave(DocId(1)).expect("doc 1's claims");
-        assert_eq!(claims.of(true).get("/ok/f.wav"), Some(&2));
+        assert_eq!(claims.of(JobKind::Audio).get("/ok/f.wav"), Some(&2));
         assert!(gate.claimed.is_empty());
-        assert_eq!(gate.claim(DocId(1), true, "/ok/f.wav"), None);
+        assert_eq!(gate.claim(DocId(1), JobKind::Audio, "/ok/f.wav"), None);
         assert!(gate.deferred.is_empty());
-        gate.claim_for_test(DocId(0), true, "/ok/h.wav".into(), 4);
+        gate.claim_for_test(DocId(0), JobKind::Audio, "/ok/h.wav".into(), 4);
         let forgotten = gate.reset_doc(DocId(0), Some(PathBuf::from("/Volumes/Show/x")));
-        assert_eq!(forgotten.0[&DocId(0)].of(true).get("/ok/h.wav"), Some(&4));
+        assert_eq!(
+            forgotten.0[&DocId(0)].of(JobKind::Audio).get("/ok/h.wav"),
+            Some(&4)
+        );
         assert!(forgotten.1.contains_key(DEAD));
         assert!(gate.claimed.is_empty());
         assert!(!gate.stalled(DEAD));

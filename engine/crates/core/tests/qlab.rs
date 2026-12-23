@@ -1686,6 +1686,7 @@ fn a_mic_cue_imports_with_its_input_patch_channels_and_levels() {
         patch,
         duration,
         levels,
+        ..
     } = &by_number(ws, "1").kind
     else {
         panic!("{:?}", by_number(ws, "1").kind)
@@ -2270,4 +2271,77 @@ fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
     // The converted workspace is one the show file holds and loads back.
     let json = serde_json::to_string(ws).unwrap();
     assert!(serde_json::from_str::<Workspace>(&json).is_ok());
+}
+
+/// A QLab list is a cue in its file: its number, colour, flag, notes, armed state, auto-load and
+/// triggers come with it. A list whose own data cannot be read keeps its cues and says so.
+#[test]
+fn a_qlab_lists_own_settings_and_triggers_import() {
+    let mut cues = Archive::new();
+    let a = memo(&mut cues, "a", &[]);
+    let b = memo(&mut cues, "b", &[]);
+    let text = |cues: &mut Archive, s: &str| cues.string(s);
+    let fields = vec![
+        ("groupMode", V::Int(0)),
+        ("number", text(&mut cues, "FX")),
+        ("notes", text(&mut cues, "Fly cues")),
+        ("colorName", text(&mut cues, "green")),
+        ("flagged", V::Bool(true)),
+        ("armed", V::Bool(false)),
+        ("autoLoad", V::Bool(true)),
+        ("useWallClock", V::Bool(true)),
+        ("wallHours", V::Int(19)),
+        ("secondTriggerAction", V::Int(2)),
+    ];
+    let bad = vec![("groupMode", V::Int(0)), ("notes", V::Ref(99_999))];
+    let lists = vec![("Effects", fields, vec![a]), ("Broken", bad, vec![b])];
+    let file = qlab_file_with("lists", Archive::new(), None, cues, lists);
+    let import = read(&file).unwrap();
+    let notes = import.report.notes.clone();
+    let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    let list = &ws.cue_lists[0];
+    assert_eq!(list.number.as_deref(), Some("FX"));
+    let s = &list.settings;
+    assert_eq!((s.notes.as_str(), s.color), ("Fly cues", CueColor::Green));
+    assert!(s.flagged && !s.armed && s.auto_load);
+    assert!(s.triggers.wall_clock.enabled);
+    assert_eq!(s.triggers.wall_clock.hours, 19);
+    assert_eq!(s.second_trigger, SecondTrigger::Stop);
+    assert!(ws.cue_lists[1].settings.is_default());
+    assert_eq!(ws.cue_lists[1].cues.len(), 1);
+    assert!(
+        notes.iter().any(|n| n.detail.contains("Broken")),
+        "{notes:?}"
+    );
+}
+
+/// A cue aimed at a cue list has no target here, and its note says why; one aimed at a cue the file
+/// lacks is told apart from it.
+#[test]
+fn a_cue_aimed_at_a_cue_list_is_noted_as_such_and_not_as_missing_from_the_file() {
+    let mut cues = Archive::new();
+    let to_list = cues.string("list-1");
+    let a = qcue(
+        &mut cues,
+        "StartCue",
+        "a",
+        &[("cueTargetUniqueID", to_list)],
+    );
+    let to_none = cues.string("gone");
+    let b = qcue(
+        &mut cues,
+        "StartCue",
+        "b",
+        &[("cueTargetUniqueID", to_none)],
+    );
+    let lists = vec![("Main", vec![], vec![a, b]), ("Effects", vec![], vec![])];
+    let file = qlab_file_with("targets", Archive::new(), None, cues, lists);
+    let import = read(&file).unwrap();
+    let detail = |id: &str| {
+        let notes = &import.report.notes;
+        let note = notes.iter().find(|n| n.qlab_id.as_deref() == Some(id));
+        note.unwrap().detail.clone()
+    };
+    assert!(detail("a").contains("cannot target yet"), "{}", detail("a"));
+    assert!(detail("b").contains("not in the file"), "{}", detail("b"));
 }

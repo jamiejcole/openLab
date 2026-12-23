@@ -166,7 +166,10 @@ fn undo_of_adding_a_previewed_cue_stops_the_preview() {
     let path = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![]));
     add(&mut s, audio(1, &path, 0));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(500);
     assert!(s.control().engine().is_previewing(id(1)));
     undo(&mut s);

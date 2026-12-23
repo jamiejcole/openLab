@@ -325,6 +325,7 @@ pub fn new_patch(name: String) -> OutputPatch {
         level_db: 0.0,
         mute: false,
         polarity_inverted: false,
+        chain: Default::default(),
     };
     OutputPatch {
         id: PatchId(uuid::Uuid::new_v4()),

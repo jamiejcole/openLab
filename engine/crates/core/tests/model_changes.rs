@@ -184,6 +184,7 @@ fn moves_between_groups_and_lists_and_out_of_a_removed_group() {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let (mut mirror, mut history) = (ws.clone(), History::new());
     let to_other_list = Command::ReparentCue {
@@ -324,6 +325,7 @@ fn an_empty_footprint_emits_nothing_and_settings_style_upserts_apply() {
                     index: 0,
                     timecode: Default::default(),
                     cart: None,
+                    settings: Default::default(),
                 },
             ],
             &[],

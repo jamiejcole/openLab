@@ -18,7 +18,7 @@
 //!   [`SaveWriter::shed_autosaves`]). That is safe: an autosave is a recovery convenience and
 //!   the next autosave of a still-open workspace replaces it anyway;
 //! - manual saves run before pending autosaves, and an autosave whose revision is not newer
-//!   than the last durably saved one of its workspace is dropped (no recovery file for
+//!   than the last durably saved one of its doc is dropped (no recovery file for
 //!   already-saved state).
 //!
 //! A job stuck on a hung volume must not hold up every other show's saves and autosaves. The
@@ -50,6 +50,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use openlab_core::protocol::DocId;
 use openlab_core::{Workspace, WorkspaceId};
 
 use super::backup::{backup_workspace, rotate};
@@ -85,6 +86,15 @@ pub struct Autosaved {
     pub backup_warning: Option<String>,
 }
 
+/// An edit count of one open doc. Counts start again at each opening, so one is only comparable
+/// with another of the same doc (doc ids are never reused in a run): a show closed and opened
+/// again is another doc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocRevision {
+    pub doc: DocId,
+    pub revision: u64,
+}
+
 /// `Ok(None)`: nothing written, because a newer autosave replaced this one, the state is
 /// already saved, or the writer is shutting down.
 type AutosaveReply = Sender<Result<Option<Autosaved>, PersistError>>;
@@ -93,7 +103,7 @@ struct SaveJob {
     workspace: Box<Workspace>,
     path: PathBuf,
     now_ms: i64,
-    revision: u64,
+    revision: DocRevision,
     /// Show files of other open workspaces: the save is refused if `path` is one of them.
     others: Holdings,
     /// Filled with the file's key before it is written: what others compare with.
@@ -199,7 +209,7 @@ impl Running {
 struct AutosaveJob {
     workspace: Box<Workspace>,
     show_path: Option<PathBuf>,
-    revision: u64,
+    revision: DocRevision,
     /// Names the backup this autosave makes.
     now_ms: i64,
     reply: AutosaveReply,
@@ -271,9 +281,9 @@ struct State {
     forced: VecDeque<AutosaveJob>,
     /// Autosaves shed because `forced` was full.
     shed: u64,
-    /// Newest revision per workspace that a manual save has made durable (the most recent
-    /// [`MAX_PENDING_TARGETS`] workspaces; an evicted one only risks one redundant autosave).
-    saved: VecDeque<(WorkspaceId, u64)>,
+    /// Newest revision per doc that a manual save has made durable (the most recent
+    /// [`MAX_PENDING_TARGETS`] docs; an evicted one only risks one redundant autosave).
+    saved: VecDeque<DocRevision>,
     closing: bool,
     /// Jobs being run, one per busy thread.
     running: Vec<Running>,
@@ -506,14 +516,14 @@ impl SaveWriter {
     }
 
     /// Queues a manual save of `workspace` (a clone taken by the caller, so edits can go on),
-    /// tagged with the workspace's edit `revision`. A save still pending for the same `path`
+    /// tagged with its doc's edit `revision`. A save still pending for the same `path`
     /// is replaced and answers [`PersistError::Superseded`].
     pub fn save(
         &self,
         workspace: Workspace,
         path: PathBuf,
         now_ms: i64,
-        revision: u64,
+        revision: DocRevision,
     ) -> Receiver<Result<SaveReport, PersistError>> {
         self.save_unless(
             workspace,
@@ -536,7 +546,7 @@ impl SaveWriter {
         workspace: Workspace,
         path: PathBuf,
         now_ms: i64,
-        revision: u64,
+        revision: DocRevision,
         others: Holdings,
         resolved: Key,
         before: Option<BeforeWrite>,
@@ -576,12 +586,12 @@ impl SaveWriter {
     /// Queues an autosave of `workspace` to its recovery file, bound to `show_path` (`None`
     /// before the first save). It is skipped (`Ok(None)`) if a newer autosave of the same
     /// workspace and show path replaces it (other targets are untouched), or
-    /// a manual save of this revision or a later one has completed by the time it would run.
+    /// a manual save of the same doc at this revision or a later one has completed by the time it would run.
     pub fn autosave(
         &self,
         workspace: Workspace,
         show_path: Option<PathBuf>,
-        revision: u64,
+        revision: DocRevision,
         now_ms: i64,
     ) -> Receiver<Result<Option<Autosaved>, PersistError>> {
         let (reply, answer) = mpsc::channel();
@@ -755,7 +765,7 @@ fn next_job(shared: &Shared) -> Option<(u64, Next)> {
             let covered = state
                 .saved
                 .iter()
-                .any(|&(id, rev)| id == job.workspace.id && job.revision <= rev);
+                .any(|s| s.doc == job.revision.doc && job.revision.revision <= s.revision);
             if covered {
                 let _ = job.reply.send(Ok(None));
                 continue;
@@ -859,13 +869,13 @@ fn run(shared: &Shared, dirs: &AppDirs, hook: Option<&(dyn Fn(JobKind) + Send + 
                 };
                 if result.is_ok() {
                     let mut state = shared.lock();
-                    let id = job.workspace.id;
-                    let newest = match state.saved.iter().position(|&(i, _)| i == id) {
-                        Some(i) => state.saved.remove(i).map_or(0, |(_, rev)| rev),
-                        None => 0,
+                    let mut newest = job.revision;
+                    if let Some(i) = state.saved.iter().position(|s| s.doc == newest.doc)
+                        && let Some(old) = state.saved.remove(i)
+                    {
+                        newest.revision = newest.revision.max(old.revision);
                     }
-                    .max(job.revision);
-                    state.saved.push_back((id, newest));
+                    state.saved.push_back(newest);
                     if state.saved.len() > MAX_PENDING_TARGETS {
                         state.saved.pop_front();
                     }

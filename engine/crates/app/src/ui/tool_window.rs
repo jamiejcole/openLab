@@ -90,7 +90,7 @@ impl Tool {
             // The macOS window grows from 500 by 330 until its General form fits.
             Self::Preferences => Spec::sized(509.0, 446.0, 509.0, 446.0),
             Self::MissingFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
-            Self::Overrides => Spec::fixed(320.0, 220.0),
+            Self::Overrides => Spec::fixed(320.0, 240.0),
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
@@ -869,11 +869,13 @@ pub(crate) mod tests {
             problems: Vec::new(),
             group_warnings: Vec::new(),
             playheads: Vec::new(),
+            active_list: None,
             previewing: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),
             media_durations: Vec::new(),
+            auditioning: Vec::new(),
         }))
     }
 

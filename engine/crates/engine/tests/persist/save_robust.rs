@@ -7,6 +7,7 @@
 use std::fs;
 
 use crate::common::*;
+use crate::writer::at_rev;
 use openlab_core::backup_file_name;
 use openlab_engine::persist::save_workspace;
 
@@ -210,7 +211,7 @@ fn worker_save(
     path: &std::path::Path,
 ) -> Result<openlab_engine::persist::SaveReport, openlab_engine::persist::PersistError> {
     writer
-        .save(ws.clone(), path.to_path_buf(), 1000, 1)
+        .save(ws.clone(), path.to_path_buf(), 1000, at_rev(1))
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("the worker hung on the target")
 }

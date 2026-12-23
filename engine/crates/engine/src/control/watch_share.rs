@@ -24,7 +24,7 @@
 
 use std::borrow::Borrow;
 use std::collections::hash_map::{self, Entry};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -148,7 +148,7 @@ struct Watched {
     /// file): told right after it.
     failed: Option<bool>,
     /// The files its subscribers' probes read before the watch thread was told of it, likewise.
-    probed: Vec<Fingerprint>,
+    probed: Vec<Option<Fingerprint>>,
     /// Every doc key that names this file, with that doc's watch id for it.
     subs: Subs,
 }
@@ -345,12 +345,14 @@ impl WatchShare {
             Some((_, waiting)) => waiting.extend(changes),
             None => self.joining.push((doc, changes.into())),
         }
-        self.join();
+        self.join(&[]);
         self.pump();
     }
 
-    /// Takes the docs' waiting key changes, in order, until this wake's budget for them is spent.
-    fn join(&mut self) {
+    /// Takes the docs' waiting key changes, in order, until this wake's budget for them is
+    /// spent. `events`: about to be passed on. What a waiting probe read of a file they report
+    /// is out of date (its doc is told now, and probes it again), so the watch is not told.
+    fn join(&mut self, events: &[WatchEvent]) {
         let mut out = Vec::new();
         let mut i = 0;
         while self.join_budget > 0 {
@@ -369,14 +371,20 @@ impl WatchShare {
             self.join_budget -= n;
             self.take(doc, part, &mut out);
         }
+        if !events.is_empty() {
+            let reported: HashSet<&str> = events.iter().map(WatchEvent::key).collect();
+            out.retain(
+                |c| !matches!(c, KeyChange::Probed { key, .. } if reported.contains(key.as_str())),
+            );
+        }
         self.watch.apply(out);
     }
 
     /// Every doc's waiting key changes, taken now whatever the budget: an event about to be
     /// passed on finds every key a doc gave before it.
-    fn join_all(&mut self) {
+    fn join_all(&mut self, events: &[WatchEvent]) {
         self.join_budget = usize::MAX;
-        self.join();
+        self.join(events);
         // This wake has paid for them: the next one goes on as before.
         self.join_budget = 0;
     }
@@ -410,7 +418,8 @@ impl WatchShare {
                                 missing,
                             });
                         } else {
-                            file.failed = Some(missing);
+                            // A doc that found no file hears of it, whatever another found.
+                            file.failed = Some(missing || file.failed == Some(true));
                         }
                     }
                 }
@@ -467,7 +476,7 @@ impl WatchShare {
     /// thread of new files, each until this wake's budget for it is spent.
     pub fn pump(&mut self) {
         if !self.joining.is_empty() && self.join_budget > 0 {
-            self.join();
+            self.join(&[]);
         }
         if self.budget == 0 {
             return;
@@ -699,7 +708,7 @@ impl WatchShare {
     /// more, or of an earlier watch of it, are dropped.
     pub fn accept(&mut self, batch: WatchBatch) -> Vec<(DocId, WatchEvent)> {
         if !batch.events.is_empty() && !self.joining.is_empty() {
-            self.join_all();
+            self.join_all(&batch.events);
         }
         let Some(events) = self.watch.accept(batch) else {
             return Vec::new();
@@ -993,7 +1002,11 @@ mod tests {
         for told in [true, false] {
             for old_first in [true, false] {
                 let (mut s, fs) = share();
-                let read = || fs.stat(std::path::Path::new("/show/a.wav")).unwrap().fp;
+                let read = || {
+                    fs.stat(std::path::Path::new("/show/a.wav"))
+                        .ok()
+                        .map(|s| s.fp)
+                };
                 fs.put("/show/a.wav", 1);
                 let old = read();
                 fs.replace("/show/a.wav");
@@ -1021,6 +1034,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// One doc's probe found no file, another's the file half written, both before the watch
+    /// thread was told of it: finished or not, both hear that it is there.
+    #[test]
+    fn a_file_missing_for_one_doc_and_unfinished_for_another_is_reported_to_both() {
+        use super::super::watch::WatchFs;
+        let (mut s, fs) = share();
+        fs.put("/show/a.wav", 1);
+        let fp = fs.stat(std::path::Path::new("/show/a.wav")).ok();
+        s.budget = 0;
+        let failed = |missing| KeyChange::ProbeFailed {
+            key: "a.wav".into(),
+            id: 1,
+            missing,
+        };
+        s.apply(A, vec![watch("a.wav", "/show/a.wav", 1), failed(true)]);
+        let read = KeyChange::Probed {
+            key: "a.wav".into(),
+            id: 1,
+            fp: fp.map(|s| s.fp),
+        };
+        s.apply(
+            B,
+            vec![watch("a.wav", "/show/a.wav", 1), failed(false), read],
+        );
+        wake(&mut s);
+        assert!(pass(&mut s).is_empty(), "seen once");
+        assert_eq!(pass(&mut s).len(), 2);
     }
 
     fn many(from: u64, to: u64) -> Vec<KeyChange> {

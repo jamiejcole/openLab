@@ -25,8 +25,10 @@ use openlab_core::protocol::{
 use openlab_core::{
     Command, CueKind, CueList, CueProperty, MediaRef, PatchMapping, Workspace, load_show, save_show,
 };
+#[cfg(unix)]
+use openlab_engine::control::SaveHook;
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocHook, Flow, Inbox, SaveHook, reply_channel};
+use openlab_engine::control::{ControlConfig, DocHook, Flow, Inbox, reply_channel};
 use openlab_engine::persist::load_machine_settings_checked;
 
 /// A hook a test can make block, on the worker that runs it.
@@ -337,7 +339,10 @@ fn flow_1_save_and_reuse() {
     assert_eq!(got.settings.cue_templates["memo"].pre_wait, 2.5);
     assert_eq!(got.settings.osc_access, ws.settings.osc_access);
     // The patch plays on the same device outputs.
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(2000);
     assert!(r.s.channel(0).iter().all(|&x| x == 0.0));
     assert!(first_nonzero(&r.s.channel(2)).is_some());
@@ -415,7 +420,10 @@ fn flow_4_default_gone_while_a_cue_plays() {
     put(&r, "Tour", &memos(&[5]));
     ok(set_default(&mut r, Some("Tour")));
     let playing = r.s.control().doc_ids()[0];
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(500);
     fs::remove_file(file(&r, "Tour")).unwrap();
 
@@ -439,6 +447,7 @@ fn a_default_that_cannot_be_read_gives_a_blank_workspace_and_keeps_the_choice() 
     fs::create_dir_all(folder(&r)).unwrap();
     let path = file(&r, "Tour");
     type Make<'a> = Box<dyn Fn(&Path) + 'a>;
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut kinds: Vec<(&str, Make)> = vec![
         ("damaged", Box::new(|p| fs::write(p, "{ no").unwrap())),
         ("not text", Box::new(|p| fs::write(p, [0xff, 0]).unwrap())),
@@ -678,7 +687,10 @@ fn flow_7_media_stays_where_it_is() {
     };
     assert_eq!(Path::new(media(&r, doc).as_str()), audio_file);
     assert_eq!(files_under(&folder(&r)), [file(&r, "Tour")], "no copy");
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(2000);
     assert!(first_nonzero(&r.s.channel(0)).is_some());
 
@@ -713,7 +725,10 @@ fn flow_7_media_stays_where_it_is() {
 fn flow_9_saving_a_template_changes_nothing_that_plays() {
     let path = wav(&dc(48_000 * 4, 0.5));
     let mut r = rig(workspace(vec![audio(1, &path, 0)]));
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(500);
     ok(save_as_template(&mut r, "Tour", false));
     r.s.run(500);
@@ -1102,7 +1117,55 @@ fn a_new_workspace_from_a_template_is_in_edit_mode_with_full_paths() {
     );
 }
 
+/// Effects of a cue's sound and picture and of a patch, a blend mode, what a Fade holds for an effect
+/// and a list's own trigger come with a template; in the new workspace the trigger starts the
+/// cue, heard through its effect.
+#[test]
+fn a_template_keeps_effects_blend_modes_and_a_lists_own_trigger() {
+    use serde_json::json;
+    let key = openlab_core::Hotkey {
+        key: "f5".into(),
+        modifiers: Default::default(),
+    };
+    let sound = audio(1, &wav(&dc(48_000, 0.5)), 0);
+    let picture = json!([{ "id": id(8), "kind": "invert", "on": false, "params": {} }]);
+    let text: CueKind = serde_json::from_value(json!({
+        "type": "text", "text": "x", "stage": null, "blend_mode": "multiply",
+        "picture_effects": picture,
+    }))
+    .unwrap();
+    let fade: CueKind = with_effects(
+        crate::live_levels::master_fade(3, 1, 800, 0.5),
+        &[trim(1, -3.0)],
+    )
+    .kind;
+    let mut ws = workspace(vec![
+        with_effects(sound, &[trim(1, -12.0)]),
+        cue(2, text),
+        cue(3, fade),
+    ]);
+    let triggers = &mut ws.cue_lists[0].settings.triggers;
+    (triggers.hotkey, triggers.hotkey_enabled) = (Some(key.clone()), true);
+    let chain = json!({ "effects": [trim(7, -1.0)] });
+    ws.patches[0].outputs[0].chain = serde_json::from_value(chain).unwrap();
+    let mut r = rig(ws.clone());
+    ok(save_as_template(&mut r, "Tour", false));
+    let doc = open_new(&mut r, from("Tour"));
+    let got = r.s.control().doc(doc).unwrap().snapshot().workspace.clone();
+    assert_eq!(got.cue_lists, ws.cue_lists);
+    assert_eq!(got.patches, ws.patches);
+
+    r.s.settle_media();
+    r.s.run(BLOCK * 10);
+    let at = r.s.now() as usize;
+    r.s.hotkey(&key);
+    r.s.run(1000);
+    let quieter = 0.5 * openlab_core::db_to_gain(-12.0);
+    assert_level(&r.s.channel(0)[at + 200..], quieter, 0.005, "its effect");
+}
+
 /// Who can hold `Tour.openlab`.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HeldBy {
     OpenThroughALink,
@@ -1115,6 +1178,7 @@ enum HeldBy {
 
 /// Sends a request from the first doc (or `from`) and waits for its result alone: a held
 /// worker stays busy meanwhile.
+#[cfg(unix)]
 fn ask_from(r: &mut Rig, from: Option<DocId>, request: Request) -> Outcome {
     let (reply, replies) = openlab_engine::control::reply_channel();
     let id = r.s.request_id();
@@ -1138,6 +1202,7 @@ fn ask_from(r: &mut Rig, from: Option<DocId>, request: Request) -> Outcome {
     result_of(replies.into_inner().1)
 }
 
+#[cfg(unix)]
 fn ask(r: &mut Rig, request: Request) -> Outcome {
     ask_from(r, None, request)
 }

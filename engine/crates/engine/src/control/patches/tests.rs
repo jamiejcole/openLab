@@ -79,6 +79,7 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             midi_controls: Default::default(),
             log_midi_in: false,
             log_midi_out: false,
+            audition: openlab_core::AuditionOutputs::default(),
             min_go_interval: 0.0,
             panic_duration: 1.0,
             osc_access: openlab_core::OscAccess::default(),
@@ -130,6 +131,7 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             cues: vec![],
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         }],
     }
 }
@@ -140,6 +142,7 @@ fn out(level_db: f64, mute: bool, polarity_inverted: bool) -> PatchOutput {
         level_db,
         mute,
         polarity_inverted,
+        chain: Default::default(),
     }
 }
 
@@ -578,12 +581,14 @@ fn crosspoints_and_device_outputs_multiply_into_the_matrix() {
             level_db: -10.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         },
         openlab_core::DeviceOutputLevel {
             device_output: 3,
             level_db: 0.0,
             mute: true,
             solo: false,
+            chain: Default::default(),
         },
     ];
     let s = settings(&ws, vec![0, 1]);
@@ -620,6 +625,7 @@ fn a_soloed_device_output_silences_the_others_of_its_patch() {
         level_db: 0.0,
         mute,
         solo,
+        chain: Default::default(),
     };
     let s = settings(&ws, vec![0, 1]);
     let mut p = Patches::new(1, 2, 2, 240);
@@ -679,6 +685,7 @@ fn a_retired_slot_follows_crosspoint_and_device_output_edits() {
         level_db: 0.0,
         mute: true,
         solo: false,
+        chain: Default::default(),
     }];
     p.sync(
         D0,

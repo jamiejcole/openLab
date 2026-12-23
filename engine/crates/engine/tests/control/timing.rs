@@ -74,7 +74,10 @@ fn a_batch_starts_and_stops_its_cues_on_the_same_sample() {
     let mut s = show(workspace(vec![audio(1, &a, 0), audio(2, &b, 1)]));
     s.run(BLOCK * 3 + 17);
     let at = s.now() as usize;
-    let starts = [2, 1].map(|n| TransportAction::Start { cue: id(n) });
+    let starts = [2, 1].map(|n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    });
     s.transport(TransportAction::Batch {
         actions: starts.to_vec(),
     });
@@ -110,9 +113,15 @@ fn lone_starts_handled_in_different_wakes_land_a_block_apart() {
     let mut s = show(workspace(vec![audio(1, &a, 0), audio(2, &b, 1)]));
     s.run(BLOCK * 3 + 17);
     let at = s.now() as usize;
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK);
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     assert_eq!(first_nonzero(&s.channel(1)), Some(at));
     assert_eq!(first_nonzero(&s.channel(0)), Some(at + BLOCK as usize));
@@ -130,7 +139,10 @@ fn a_batch_with_an_unknown_cue_warns_and_starts_the_rest() {
     let at = s.now() as usize;
     let replies = s.transport(TransportAction::Batch {
         actions: [1, 99, 2]
-            .map(|n| TransportAction::Start { cue: id(n) })
+            .map(|n| TransportAction::Start {
+                cue: id(n),
+                audition: false,
+            })
             .to_vec(),
     });
     assert!(
@@ -315,6 +327,7 @@ fn a_fade_cue_ramps_a_running_voice() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(800),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -333,6 +346,7 @@ fn a_fade_cue_ramps_a_running_voice() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut s = show(workspace(vec![audio(1, &a, 0), fade]));

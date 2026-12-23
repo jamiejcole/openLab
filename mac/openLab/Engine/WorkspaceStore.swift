@@ -610,7 +610,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @discardableResult
     func receive(_ message: ServerMessage) -> ApplyOutcome {
         switch message {
-        case .welcome(_, let snapshot):
+        case .welcome(_, let snapshot, _):
             // A new connection may be a new engine run, whose records count from 1 again; a same-run
             // resync (`snapshot`) keeps the number, or the first entry after it could not show a gap.
             logSeq = 0
@@ -706,6 +706,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
+        case .collaboration, .remoteShow:
+            // NET-06: no engine sends these yet, and the app shows none of it.
+            break
         }
         return .applied
     }
@@ -788,8 +791,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 } else {
                     m.cueLists[li].cues.insert(cue, at: min(max(index, 0), m.cueLists[li].cues.count))
                 }
-            case .cueList(let id, let name, let number, let index, let timecode, let cart):
-                var list = CueList(id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart)
+            case .cueList(let id, let name, let number, let index, let timecode, let cart, let settings):
+                var list = CueList(
+                    id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart, settings: settings)
                 if let old = m.cueLists.firstIndex(where: { $0.id == id }) {
                     list.cues = m.cueLists.remove(at: old).cues
                 }
@@ -887,7 +891,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var noticed = false
         for change in changes {
             switch change {
-            case .cueState(let cue, let state, let reason):
+            case .cueState(let cue, let state, let reason, _):
                 cueStates[cue] = CueRunState(state: state, reason: reason)
                 cues.insert(cue)
                 // A paused or stopping cue keeps its (frozen or elapsed) progress: the engine still
@@ -936,6 +940,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 cues.insert(group)
             case .goProtection(let active):
                 goProtected = active
+            // Nothing auditions from this app yet (#692), so no row shows it.
+            case .auditioning: continue
             case .warning(let w):
                 // A GO inside the protection time is the protection working, not a fault: the GO
                 // button flashes instead of a warning being listed.

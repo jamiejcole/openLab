@@ -104,6 +104,157 @@ fn refused(ws: &Workspace, command: Command) -> CommandError {
     error
 }
 
+// ---- Audition outputs (PB-09) ----
+
+fn audition(row: AuditionRow) -> Command {
+    setting(WorkspaceSetting::Audition { row })
+}
+
+fn audition_ws() -> Workspace {
+    let mut ws = workspace(vec![]);
+    ws.patches.push(patch(2, 2));
+    ws.network_patches.push(net(2));
+    ws.midi_patches.push(MidiPatch {
+        id: MidiPatchId(uuid::Uuid::from_u128(0xD5)),
+        name: "Desk".into(),
+        device: None,
+    });
+    ws.stages.push(stage_n(1));
+    ws
+}
+
+#[test]
+fn each_audition_output_can_be_set_and_undone_and_must_name_what_the_show_has() {
+    let ws = audition_ws();
+    let (desk, gone) = (ws.midi_patches[0].id, uuid::Uuid::from_u128(0xDEAD));
+    let patch = AuditionOutput::Patch(patch_id(2));
+    let after = round_trip(&ws, audition(AuditionRow::Audio { value: patch }));
+    assert_eq!(after.settings.audition.audio, patch);
+    assert_eq!(after.settings.audition.timecode, AuditionOutput::Unchanged);
+    for row in [
+        AuditionRow::Timecode { value: patch },
+        AuditionRow::Midi {
+            value: AuditionOutput::Patch(desk),
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Patch(net_id(2)),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Stage(stage_n(1).id),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Window,
+        },
+        AuditionRow::PatchCues {
+            value: AuditionPatchCues::Unchanged,
+        },
+    ] {
+        round_trip(&ws, audition(row));
+    }
+    for row in [
+        AuditionRow::Audio {
+            value: AuditionOutput::Patch(PatchId(gone)),
+        },
+        AuditionRow::Timecode {
+            value: AuditionOutput::Patch(PatchId(gone)),
+        },
+        AuditionRow::Midi {
+            value: AuditionOutput::Patch(MidiPatchId(gone)),
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Patch(NetworkPatchId(gone)),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Stage(StageId(gone)),
+        },
+    ] {
+        let error = refused(&ws, audition(row)).to_string();
+        assert!(error.contains(&gone.to_string()), "{row:?}: {error}");
+    }
+    // The value it has is no edit; two rows set in one gesture are both undone.
+    let (mut work, mut history) = (ws.clone(), History::new());
+    let same = audition(AuditionRow::Audio {
+        value: AuditionOutput::Unchanged,
+    });
+    assert!(!history.execute(&mut work, same).unwrap());
+    for row in [
+        AuditionRow::Audio { value: patch },
+        AuditionRow::Timecode { value: patch },
+        AuditionRow::Audio {
+            value: AuditionOutput::None,
+        },
+    ] {
+        (history.execute_coalescing(&mut work, audition(row), Some("k"))).unwrap();
+    }
+    assert!(history.undo(&mut work).unwrap());
+    assert_eq!(work, ws);
+}
+
+/// Removing the patch or stage an audition output names sends that output nowhere, never back to
+/// the show's, in the same undo step, and a client is told of both.
+#[test]
+fn removing_an_audition_output_silences_it_and_undo_restores_both() {
+    let mut ws = audition_ws();
+    let desk = ws.midi_patches[0].id;
+    ws.settings.audition = AuditionOutputs {
+        audio: AuditionOutput::Patch(patch_id(2)),
+        video: AuditionVideo::Stage(stage_n(1).id),
+        midi: AuditionOutput::Patch(desk),
+        timecode: AuditionOutput::Patch(patch_id(2)),
+        network: AuditionOutput::Patch(net_id(2)),
+        patch_cues: AuditionPatchCues::Unchanged,
+    };
+    let set = ws.settings.audition;
+    let even_if_used = false;
+    for (command, expected) in [
+        (
+            Command::RemovePatch {
+                id: patch_id(2),
+                even_if_used,
+            },
+            AuditionOutputs {
+                audio: AuditionOutput::None,
+                timecode: AuditionOutput::None,
+                ..set
+            },
+        ),
+        (
+            Command::RemoveStage { id: stage_n(1).id },
+            AuditionOutputs {
+                video: AuditionVideo::None,
+                ..set
+            },
+        ),
+        (
+            Command::RemoveMidiPatch {
+                id: desk,
+                even_if_used,
+            },
+            AuditionOutputs {
+                midi: AuditionOutput::None,
+                ..set
+            },
+        ),
+        (
+            Command::RemoveNetworkPatch {
+                id: net_id(2),
+                even_if_used,
+            },
+            AuditionOutputs {
+                network: AuditionOutput::None,
+                ..set
+            },
+        ),
+    ] {
+        let after = round_trip(&ws, command.clone());
+        assert_eq!(after.settings.audition, expected, "{command:?}");
+        let (upserts, deletes) = model_changes(&after, &command.footprint());
+        let mut client = ws.clone();
+        client.apply_changes(&upserts, &deletes).unwrap();
+        assert_eq!(client, after, "{command:?}");
+    }
+}
+
 // ---- Settings ----
 
 #[test]
@@ -1441,6 +1592,7 @@ fn crosspoints_and_device_outputs_can_be_edited_and_undone() {
             level_db: -10.0,
             mute: true,
             solo: false,
+            chain: Default::default(),
         }
     );
     // A solo is its own flag: the entry stays while only it differs from the default, clearing it
@@ -1493,6 +1645,7 @@ fn crosspoints_and_device_outputs_can_be_edited_and_undone() {
                     level_db: -6.0,
                     mute: true,
                     solo: false,
+                    chain: Default::default(),
                 }],
             },
         ),
@@ -1556,6 +1709,7 @@ fn bad_crosspoint_and_device_output_edits_are_refused() {
                         level_db: 0.0,
                         mute: true,
                         solo: false,
+                        chain: Default::default(),
                     };
                     2
                 ],
@@ -1570,6 +1724,7 @@ fn bad_crosspoint_and_device_output_edits_are_refused() {
                         level_db: 0.0,
                         mute: true,
                         solo: false,
+                        chain: Default::default(),
                     };
                     65
                 ],
@@ -1662,6 +1817,7 @@ fn narrowing_the_maximum_limits_crosspoints_and_device_outputs() {
         level_db: 9.0,
         mute: true,
         solo: false,
+        chain: Default::default(),
     }];
     let clamps = ws.limit_clamps(LevelLimits {
         max_db: 0.0,
@@ -1704,6 +1860,7 @@ fn raising_the_minimum_over_a_dense_matrix_is_one_command_per_list() {
             level_db: -50.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         })
         .collect();
     let before = ws.clone();
@@ -1743,12 +1900,14 @@ fn a_device_output_clamped_to_its_default_leaves_the_list() {
             level_db: 6.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         },
         DeviceOutputLevel {
             device_output: 1,
             level_db: -6.0,
             mute: false,
             solo: false,
+            chain: Default::default(),
         },
     ];
     let clamps = ws.limit_clamps(LevelLimits {
@@ -3142,6 +3301,7 @@ fn removing_a_cue_list_with_cues_takes_them_along_and_undo_restores_both() {
         cues: vec![cue(3, CueKind::Memo)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let after = round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
     assert_eq!(after.cue_lists.len(), 1);
@@ -3224,6 +3384,137 @@ fn bad_cue_list_edits_are_refused() {
         name: "Main".into(),
     };
     assert!(!history.execute(&mut work, same).unwrap());
+}
+
+fn list_set(property: CueProperty) -> Command {
+    Command::SetCueListProperty {
+        id: list_id(1),
+        property,
+    }
+}
+
+/// Triggers with F6 as the hotkey and a time of day.
+fn list_triggers() -> Triggers {
+    let mut triggers = ListSettings::default().triggers;
+    triggers.hotkey = Some(plain("f6"));
+    triggers.hotkey_enabled = true;
+    triggers.wall_clock.enabled = true;
+    triggers.wall_clock.hours = 19;
+    triggers
+}
+
+#[test]
+fn a_lists_own_settings_are_set_undone_and_come_back_with_a_removed_list() {
+    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
+    ws.cue_lists.push(CueList {
+        id: list_id(2),
+        name: "B".into(),
+        number: None,
+        cues: vec![],
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    });
+    for property in [
+        CueProperty::Notes {
+            value: "Fly cues".into(),
+            runs: Vec::new(),
+        },
+        CueProperty::Color {
+            value: CueColor::Green,
+        },
+        CueProperty::Flagged { value: true },
+        CueProperty::Armed { value: false },
+        CueProperty::AutoLoad { value: true },
+        CueProperty::Triggers {
+            value: list_triggers(),
+        },
+        CueProperty::SecondTrigger {
+            value: SecondTrigger::Stop,
+        },
+        CueProperty::SecondTriggerOnRelease { value: true },
+        CueProperty::FadeAndStopOthers {
+            value: FadeAndStopOthers {
+                enabled: true,
+                ..Default::default()
+            },
+        },
+        CueProperty::DuckOthers {
+            value: DuckOthers {
+                enabled: true,
+                ..Default::default()
+            },
+        },
+    ] {
+        let after = round_trip(&ws, list_set(property));
+        assert_ne!(after.cue_lists[0].settings, ws.cue_lists[0].settings);
+        ws = after;
+    }
+    assert!(ws.cue_lists[1].settings.is_default());
+    assert_eq!(load_show(&save_show(&ws).unwrap()).unwrap().workspace, ws);
+    // The inverse of the removal carries every one of them (`round_trip` undoes it).
+    round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
+    let again = list_set(CueProperty::Armed { value: false });
+    assert!(!History::new().execute(&mut ws, again).unwrap());
+}
+
+#[test]
+fn a_list_refuses_what_a_cue_refuses_and_what_a_list_has_not() {
+    let ws = workspace(vec![]);
+    let mut late = list_triggers();
+    late.wall_clock.hours = 24;
+    refused(&ws, list_set(CueProperty::Triggers { value: late }));
+    let long = "x".repeat(MAX_CUE_NOTES_BYTES + 1);
+    refused(
+        &ws,
+        list_set(CueProperty::Notes {
+            value: long,
+            runs: Vec::new(),
+        }),
+    );
+    for property in [
+        CueProperty::PreWait { value: 1.0 },
+        CueProperty::Name { value: "x".into() },
+        CueProperty::Kind {
+            value: CueKind::Memo,
+        },
+        // Nor has a list a sound or a picture for effects.
+        CueProperty::Effects {
+            list: Medium::Sound,
+            value: Default::default(),
+        },
+        CueProperty::BlendMode {
+            value: BlendMode::Multiply,
+        },
+    ] {
+        assert!(matches!(
+            refused(&ws, list_set(property)),
+            CommandError::InvalidValue(_)
+        ));
+    }
+    let gone = Command::SetCueListProperty {
+        id: list_id(9),
+        property: CueProperty::Armed { value: false },
+    };
+    assert!(matches!(
+        refused(&ws, gone),
+        CommandError::CueListNotFound(_)
+    ));
+}
+
+#[test]
+fn a_lists_hotkey_is_refused_as_a_workspace_key_naming_the_list() {
+    let mut ws = workspace(vec![]);
+    ws.cue_lists[0].settings.triggers = list_triggers();
+    let (_, reason, message) = refusal(&ws, set_key(TransportKey::Go, Some(plain("f6"))));
+    assert_eq!(
+        reason,
+        HotkeyClash::CueList {
+            list: list_id(1),
+            name: "Main".into()
+        }
+    );
+    assert!(message.contains("Main"), "{message}");
 }
 
 // ---- Transactions mixing everything ----
@@ -3662,10 +3953,10 @@ fn model_changed_for_model_edits_names_just_what_changed() {
         even_if_used: false,
     };
     history.execute(&mut ws, c.clone()).unwrap();
-    assert_eq!(
-        sent(&ws, &c),
-        (vec![], vec![Delete::Patch { id: patch_id(2) }])
-    );
+    // The settings too: an audition output may have named the patch.
+    let (upserts, deletes) = sent(&ws, &c);
+    assert!(matches!(upserts.as_slice(), [Upsert::Settings { .. }]));
+    assert_eq!(deletes, vec![Delete::Patch { id: patch_id(2) }]);
 
     let c = Command::RenameCueList {
         id: list_id(1),
@@ -3682,6 +3973,7 @@ fn model_changed_for_model_edits_names_just_what_changed() {
                 index: 0,
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
             vec![]
         )
@@ -3914,6 +4206,7 @@ fn a_merged_step_touching_several_lists_keeps_a_client_in_order() {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let (mut mirror, mut history) = (ws.clone(), History::new());
     let steps = [

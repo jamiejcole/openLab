@@ -21,6 +21,7 @@ fn fade_to(
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(curve),
@@ -33,6 +34,7 @@ fn fade_to(
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -183,6 +185,7 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 5.12,
             curve,
@@ -195,6 +198,7 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -675,6 +679,7 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
         cue(
             3,
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: None,
                 duration: 1.0,
                 curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -687,6 +692,7 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         ),
         fade_to(4, 99, 1.0, FadeCurve::Linear, master(0.0), true),
@@ -809,6 +815,129 @@ fn pausing_the_target_keeps_the_fade_running() {
     assert_eq!(rig.state(1), CueState::Fading);
     rig.tick(2000);
     assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// QLab check F3: a Fade that ran while its target was paused is there on the resume. The mixer
+/// moves no gain of a paused voice, so the resumed one is given the level, at once.
+#[test]
+fn a_fade_that_ended_while_its_target_was_paused_is_there_on_the_resume() {
+    for (pause, fade) in [(500, 600), (600, 500)] {
+        let mut rig = Rig::new(vec![sound(1), master_fade(2, 1.0, SILENCE_DB)]);
+        rig.start(0, 1);
+        if fade < pause {
+            rig.start(fade, 2);
+        }
+        rig.pause(pause, 1);
+        if fade > pause {
+            rig.start(fade, 2);
+        }
+        rig.tick(fade + 1000);
+        let resume = rig.resume(3000, 1);
+        assert_eq!(ramps(&resume), vec![ramp(1, 3000, M, 0.0, 0)]);
+        // It comes after the resume, for the resumed voice.
+        let run = rig.run(1);
+        let order: Vec<_> = (resume.iter())
+            .filter(|a| matches!(a, Action::ResumeVoice { .. } | Action::Ramp { .. }))
+            .collect();
+        assert!(matches!(order[0], Action::ResumeVoice { .. }));
+        assert!(matches!(order[1], Action::Ramp { run: r, .. } if *r == run));
+        assert_eq!(rig.level(1, M, 3000), Some(0.0));
+        // Paused and resumed again: nothing has moved since.
+        rig.pause(4000, 1);
+        assert!(ramps(&rig.resume(5000, 1)).is_empty());
+    }
+}
+
+/// One still moving on the resume goes on from where it has come to by then, to its own end; what
+/// the engine tracks is what the mixer is told.
+#[test]
+fn a_fade_still_running_when_its_target_resumes_goes_on_from_where_it_is() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        fade_to(2, 1, 2.0, FadeCurve::SCurve, master(SILENCE_DB), false),
+    ]);
+    rig.start(0, 1);
+    rig.start(500, 2);
+    rig.pause(1000, 1);
+    let resume = rig.resume(1500, 1);
+    let sent = ramps(&resume);
+    let s_curve = RampCurve::from(FadeCurve::SCurve);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let now = sent[0].gain;
+    assert!((now - 0.5).abs() < 1e-6, "{now}");
+    assert_eq!(sent[0], ramp(1, 1500, M, now, 0));
+    let rest = R {
+        curve: s_curve.clone(),
+        ..ramp(1, 1500, M, 0.0, 1000)
+    };
+    assert_eq!(sent[1], rest);
+    for at in [1500, 1700, 2100, 2499, 2500] {
+        let want = s_curve.gain(now, 0.0, at - 1500, 1000);
+        assert_eq!(rig.level(1, M, at), Some(want));
+    }
+    assert_eq!(rig.state(1), CueState::Fading);
+    rig.tick(2500);
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// The levels a Fade of a paused group moves by its dB, on every child in it, in
+/// two lots of one date: the values, then the ramps.
+#[test]
+fn a_group_fade_over_a_pause_is_there_on_every_childs_resume() {
+    let mut rig = Rig::new(vec![
+        cue(1, group(vec![sound(2), sound(3)])),
+        fade_to(4, 1, 2.0, FadeCurve::Linear, master(-20.0), false),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.start(0, 3);
+    rig.pause(100, 1);
+    rig.start(500, 4);
+    let resume = rig.resume(1500, 1);
+    let to = db_to_gain(-20.0);
+    let now = (1.0 + to) / 2.0;
+    for n in [2, 3] {
+        let sent: Vec<R> = (ramps(&resume).into_iter())
+            .filter(|r| r.cue == id(n))
+            .collect();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!((sent[0].gain - now).abs() < 1e-6);
+        assert_eq!((sent[0].at, sent[0].frames), (1500, 0));
+        assert_eq!((sent[1].gain, sent[1].frames), (to, 1000));
+    }
+}
+
+/// A Fade that stops its target when done, ended while the target was paused, ends it: a resume
+/// then starts nothing. A stop, with a fade or not, and a panic end a paused cue at once.
+#[test]
+fn a_paused_target_is_stopped_by_its_fades_end_a_stop_or_a_panic() {
+    let out = fade_to(2, 1, 1.0, FadeCurve::Linear, master(SILENCE_DB), true);
+    let mut rig = Rig::new(vec![sound(1), out]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.pause(500, 1);
+    assert_eq!(voice_stops(&rig.tick(1000)), vec![(id(1), 1000, None)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert!(voice_starts(&rig.resume(2000, 1)).is_empty());
+
+    let fade_out = Some(FadeSpec {
+        duration: 1.0,
+        curve: FadeCurve::Linear,
+    });
+    for input in [
+        Input::Panic,
+        Input::Stop {
+            cue: id(1),
+            fade_out,
+        },
+    ] {
+        let mut rig = Rig::new(vec![sound(1), master_fade(2, 1.0, -6.0)]);
+        rig.start(0, 1);
+        rig.start(0, 2);
+        rig.pause(500, 1);
+        assert_eq!(voice_stops(&rig.at(700, input)), vec![(id(1), 700, None)]);
+        assert_eq!(rig.state(1), CueState::Idle);
+    }
 }
 
 #[test]
@@ -1111,6 +1240,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -1129,6 +1259,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
             target_patch: Some(patch_id(1)),
             patch_levels: Box::new(levels),
             rate: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -1772,4 +1903,188 @@ fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
         rig.engine.fade_level(id(1), LevelParam::Input(0), 600),
         None
     );
+}
+
+// ---- Effects (AUD-16) ----
+
+const TIME: LevelParam = LevelParam::Effect {
+    effect: EffectId(uuid::Uuid::from_u128(1)),
+    kind: EffectKind::Delay,
+    param: "time",
+};
+
+/// A Fade of cue 1 over `seconds` that moves delay 1 to `time` ms and nothing else.
+fn delay_fade(n: u128, seconds: f64, time: f64) -> Cue {
+    let mut c = master_fade(n, seconds, 0.0);
+    if let CueKind::Fade { levels, .. } = &mut c.kind {
+        levels.master_db = None;
+    }
+    set_effects(&mut c.kind, effects(serde_json::json!([delay(1, time)])));
+    c
+}
+
+/// Flow 8: a changed band glides over the Fade's duration from where it is; what the Fade leaves as
+/// it is is not touched, and a switch is set as the Fade starts.
+#[test]
+fn a_fade_glides_the_ticked_effects_of_its_target() {
+    let eq = |on: bool, gain: f64| {
+        effects(serde_json::json!([
+            { "id": effect_id(1), "kind": "eq", "params": { "band_1": { "on": on, "gain": gain } } },
+            { "id": effect_id(2), "kind": "eq", "params": { "output": gain }, "on": false },
+        ]))
+    };
+    let param = |param| LevelParam::Effect {
+        effect: effect_id(1),
+        kind: EffectKind::Eq,
+        param,
+    };
+    // The same in either mode, and whether the target's effect is on or not.
+    for (mode, on) in [(FadeMode::Absolute, true), (FadeMode::Relative, false)] {
+        let mut first = sound(1);
+        let mut own = serde_json::to_value(eq(false, 2.0)).unwrap();
+        own[0]["on"] = on.into();
+        set_effects(&mut first.kind, effects(own));
+        let mut fade = delay_fade(2, 4.0, 0.0);
+        set_effects(&mut fade.kind, eq(true, -10.0));
+        if let CueKind::Fade { mode: m, .. } = &mut fade.kind {
+            *m = mode;
+        }
+        let mut rig = Rig::new(vec![first, fade]);
+        rig.start(0, 1);
+        let go = rig.start(1000, 2);
+        assert_eq!(
+            ramps(&go),
+            vec![
+                ramp(1, 1000, param("band_1.on"), 1.0, 0),
+                ramp(1, 1000, param("band_1.gain"), -10.0, 4000),
+            ]
+        );
+        assert_eq!(rig.state(1), CueState::Fading);
+        assert_eq!(rig.level(1, param("band_1.gain"), 3000), Some(-4.0));
+        rig.tick(5000);
+        assert_eq!(
+            (rig.state(1), rig.state(2)),
+            (CueState::Running, CueState::Idle)
+        );
+        assert_eq!(rig.level(1, param("band_1.gain"), 9000), Some(-10.0));
+    }
+}
+
+/// Paused it holds the value, resumed it goes on; a later Fade takes it over and the first does no
+/// more; stopped it stays; a revert puts it back.
+#[test]
+fn a_faded_effect_is_held_resumed_taken_over_and_reverted_as_a_level_is() {
+    let mut rig = Rig::new(vec![
+        echoing(1),
+        delay_fade(2, 1.0, 1350.0),
+        delay_fade(3, 1.0, 350.0),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    assert_eq!(
+        ramps(&rig.pause(500, 2)),
+        vec![ramp(1, 500, TIME, 850.0, 0)]
+    );
+    assert_eq!(
+        ramps(&rig.resume(2000, 2)),
+        vec![ramp(1, 2000, TIME, 1350.0, 500)]
+    );
+    // Both on it: the later one has it, also where it is already where that one wants it.
+    assert_eq!(
+        ramps(&rig.start(2250, 3)),
+        vec![ramp(1, 2250, TIME, 350.0, 1000)]
+    );
+    assert!(ramps(&rig.stop(2300, 2)).is_empty());
+    assert_eq!(
+        ramps(&rig.stop(2750, 3)),
+        vec![ramp(1, 2750, TIME, 725.0, 0)]
+    );
+    assert_eq!(
+        ramps(&revert(&mut rig, 3000, 3)),
+        vec![ramp(1, 3000, TIME, 1100.0, 0)]
+    );
+    // The next run starts from the cue's own.
+    rig.stop(3100, 1);
+    rig.start(3200, 1);
+    assert_eq!(rig.level(1, TIME, 3200), None);
+}
+
+/// An effect removed from the target while a Fade moves it: the Fade goes on with the rest, ends on
+/// its time and still does what it does then. Moved about, the effect keeps where the Fade has it.
+#[test]
+fn a_fade_goes_on_when_the_effects_of_its_target_are_moved_or_removed() {
+    let mut fade = delay_fade(2, 1.0, 1350.0);
+    if let CueKind::Fade {
+        levels,
+        stop_target_when_done,
+        ..
+    } = &mut fade.kind
+    {
+        levels.master_db = Some(-6.0);
+        *stop_target_when_done = true;
+    }
+    let mut rig = Rig::new(vec![echoing(1), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let run = rig.run(1);
+    let set = |rig: &mut Rig, now, list| {
+        set_effects(&mut rig.find_mut(1).kind, effects(list));
+        rig.tick(now)
+    };
+    let moved = serde_json::json!([delay(2, 90.0), delay(1, 350.0)]);
+    let a = set(&mut rig, 500, moved.clone());
+    assert_eq!(
+        a.first(),
+        Some(&Action::SetEffects {
+            cue: id(1),
+            run,
+            at: 500,
+            list: Medium::Sound,
+            effects: effects(moved),
+        })
+    );
+    assert_eq!(
+        ramps(&a),
+        vec![
+            ramp(1, 500, TIME, 850.0, 0),
+            ramp(1, 500, TIME, 1350.0, 500)
+        ]
+    );
+    let a = set(&mut rig, 600, serde_json::json!([delay(2, 90.0)]));
+    assert!(ramps(&a).is_empty());
+    assert_eq!(rig.level(1, TIME, 600), None);
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Fading, CueState::Running)
+    );
+    // Back (an undo), at its own value and nobody's.
+    assert!(ramps(&set(&mut rig, 700, serde_json::json!([delay(1, 350.0)]))).is_empty());
+    let a = rig.tick(1000);
+    assert_eq!(rings(&a), vec![(run, 1000, None, true)]);
+    assert_eq!(rig.state(2), CueState::Idle);
+}
+
+/// The voice is sent the rest of a curve as a ramp of its own when its effects are laid anew, so a
+/// hold after that is where that ramp is, not where the first one would have been.
+#[test]
+fn a_fade_held_after_its_targets_effects_were_moved_does_not_jump() {
+    let mut first = sound(1);
+    set_effects(
+        &mut first.kind,
+        effects(serde_json::json!([delay(1, 100.0)])),
+    );
+    let mut fade = delay_fade(2, 10.0, 900.0);
+    if let CueKind::Fade { curve, .. } = &mut fade.kind {
+        *curve = FadeCueCurve::like(FadeCurve::SCurve);
+    }
+    let mut rig = Rig::new(vec![first, fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let list = effects(serde_json::json!([delay(2, 90.0), delay(1, 100.0)]));
+    set_effects(&mut rig.find_mut(1).kind, list);
+    let sent = ramps(&rig.tick(5000));
+    assert_eq!((sent[1].gain, sent[1].frames), (900.0, 5000));
+    let halfway = sent[1].curve.gain(sent[0].gain, 900.0, 2500, 5000);
+    assert!((halfway - 700.0).abs() < 0.01, "{halfway}");
+    assert_eq!(ramps(&rig.pause(7500, 2))[0].gain, halfway);
 }

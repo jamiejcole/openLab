@@ -100,6 +100,7 @@ pub fn audio() -> CueKind {
         preload: false,
         rate: 1.0,
         preserve_pitch: false,
+        effects: Default::default(),
     }
 }
 
@@ -137,6 +138,7 @@ pub fn mic() -> CueKind {
             trim_db: 0.0,
             output_trim_db: vec![],
         }),
+        effects: Default::default(),
     }
 }
 
@@ -158,6 +160,7 @@ pub fn stage_id(n: u128) -> StageId {
 /// Video cue on stage 1 (which a test adds to the workspace: [`workspace`] has no stage).
 pub fn video() -> CueKind {
     CueKind::Video {
+        picture: Default::default(),
         media: Some(MediaRef::new("media/v.mov")),
         stage: Some(stage_id(1)),
         duration: None,
@@ -170,6 +173,7 @@ pub fn video() -> CueKind {
 /// A Text cue on stage 1 with the default text and style.
 pub fn text() -> CueKind {
     CueKind::Text {
+        picture: Default::default(),
         stage: Some(stage_id(1)),
         geometry: Default::default(),
         style: Default::default(),
@@ -189,6 +193,7 @@ pub fn timecode(channel: u16) -> CueKind {
 
 pub fn fade(target: u128) -> CueKind {
     CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(cue_id(target)),
         duration: 5.0,
         curve: Default::default(),
@@ -207,6 +212,7 @@ pub fn fade(target: u128) -> CueKind {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     }
 }
 
@@ -220,6 +226,7 @@ pub fn patch_output() -> PatchOutput {
         level_db: 0.0,
         mute: false,
         polarity_inverted: false,
+        chain: Default::default(),
     }
 }
 
@@ -252,6 +259,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             midi_controls: Default::default(),
             log_midi_in: false,
             log_midi_out: false,
+            audition: openlab_core::AuditionOutputs::default(),
             min_go_interval: 0.0,
             panic_duration: 5.0,
             osc_access: openlab_core::OscAccess::default(),
@@ -303,6 +311,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             cues,
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         }],
     }
 }
@@ -624,5 +633,116 @@ impl Rig {
             None
         }
         find(&mut self.ws.cue_lists[0].cues, id(n)).unwrap()
+    }
+}
+
+// ---- Effects (AUD-16) ----
+
+pub fn effect_id(n: u128) -> EffectId {
+    EffectId(Uuid::from_u128(n))
+}
+
+/// Effects as a file holds them.
+pub fn effects(json: serde_json::Value) -> Effects {
+    serde_json::from_value(json).unwrap()
+}
+
+/// Effect `n`, a delay of `time` ms, the rest at its defaults.
+pub fn delay(n: u128, time: f64) -> serde_json::Value {
+    serde_json::json!({
+        "id": effect_id(n), "on": true, "kind": "delay", "params": { "time": time },
+    })
+}
+
+pub fn set_effects(kind: &mut CueKind, new: Effects) {
+    match kind {
+        CueKind::Audio { effects, .. } | CueKind::Mic { effects, .. } => *effects = new,
+        CueKind::Fade { effects, .. } => **effects = new,
+        CueKind::Video { sound, .. } => sound.effects = new,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Effect `n` of a picture, of `kind`, with these `params`; in a Fade cue `ticks` are the
+/// numbers it moves.
+pub fn picture_effect(
+    n: u128,
+    kind: &str,
+    params: serde_json::Value,
+    ticks: &[&str],
+) -> serde_json::Value {
+    serde_json::json!({ "id": effect_id(n), "kind": kind, "params": params, "fade": ticks })
+}
+
+pub fn set_picture_effects(kind: &mut CueKind, new: Effects) {
+    match kind {
+        CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
+            picture.picture_effects = new;
+        }
+        CueKind::Fade {
+            picture_effects, ..
+        } => **picture_effects = new,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An Audio cue whose sound goes through delay 1.
+pub fn echoing(n: u128) -> Cue {
+    let mut c = sound(n);
+    set_effects(&mut c.kind, effects(serde_json::json!([delay(1, 350.0)])));
+    c
+}
+
+/// What the tails did: `(cue, sounding, at)`.
+pub fn tail_changes(actions: &[Action]) -> Vec<(CueId, bool, SampleTime)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::TailChanged { cue, tailing, at } => Some((*cue, *tailing, *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether each `StopVoice` lets its voice ring: `(run, at, fade frames, ring)`.
+pub fn rings(actions: &[Action]) -> Vec<(RunId, SampleTime, Option<SampleTime>, bool)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::StopVoice {
+                run,
+                at,
+                fade,
+                ring,
+                ..
+            } => Some((*run, *at, fade.map(|f| f.frames), *ring)),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Rig {
+    pub fn tail_began(&mut self, now: SampleTime, n: u128, run: RunId) -> Vec<Action> {
+        let (cue, at) = (id(n), now);
+        self.at(now, Input::TailBegan { cue, run, at })
+    }
+
+    pub fn tail_ended(&mut self, now: SampleTime, n: u128, run: RunId) -> Vec<Action> {
+        let (cue, at) = (id(n), now);
+        self.at(now, Input::TailEnded { cue, run, at })
+    }
+
+    pub fn hard_stop(&mut self, now: SampleTime, n: u128) -> Vec<Action> {
+        self.at(now, Input::HardStop { cue: id(n) })
+    }
+
+    /// Starts cue `n` on `now`, stops it 100 samples later and hears that it rings.
+    pub fn ringing(&mut self, now: SampleTime, n: u128) -> RunId {
+        self.start(now, n);
+        let run = self.run(n);
+        self.stop(now + 100, n);
+        self.tail_began(now + 100, n, run);
+        assert!(self.engine.is_tailing(id(n)));
+        run
     }
 }

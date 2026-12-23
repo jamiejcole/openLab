@@ -6,9 +6,11 @@ mod controller;
 mod decode;
 #[cfg(feature = "device")]
 mod device;
+pub mod effects;
 mod fade_shape;
 mod fuzzing;
 mod gain;
+mod guests;
 mod input;
 mod kept_file;
 mod ltc;
@@ -49,6 +51,10 @@ pub use gain::{
     Curve, Fade, MAX_GAIN, MAX_GAIN_DB, RAMP_TOLERANCE, SILENCE_DB, db_to_linear, linear_to_db,
     ramp_value, sanitize_gain,
 };
+pub use guests::{
+    GUEST_BUDGET_BYTES, GUEST_COMMANDS, GUEST_EFFECTS_BUDGET, GUEST_STREAMS, GUEST_TAPS,
+    GUEST_VOICES,
+};
 pub use input::{
     INPUT_SCRATCH_FRAMES, InputHost, InputMonitor, InputReporter, InputSample, InputTaps,
     MAX_CALLBACK_FRAMES, MAX_CORRECTION, MAX_INPUT_CHANNELS, MAX_TAPS, Tap, TapError,
@@ -58,11 +64,12 @@ pub use ltc::{LTC_LEVEL, LtcSignal, LtcSpec, frame_word};
 pub use ltc_read::{LtcFrame, LtcReader, LtcTap};
 pub use meter::XrunNotifier;
 pub use mixer::{
-    COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, Event, FAULT_LIMIT, FAULT_WINDOW,
-    FadeEnvelope, FaultStage, FinishReason, GainTarget, MAX_BLOCK_FRAMES, MAX_CUE_OUTPUTS,
-    MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET, MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS, Mixer,
-    MixerConfig, PENDING_CAPACITY, PatchRamp, RejectReason, SLIP_EVERY, SLIP_LEAST_SEGMENT,
-    SampleTime, ShapedRamp, VoiceId, VoiceStart, dezip_frames,
+    AdmittedEffects, COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, EFFECTS_BUDGET,
+    EVENT_CAPACITY, EffectCommand, EffectEvent, EffectParam, EffectsRefused, Event, FAULT_LIMIT,
+    FAULT_WINDOW, FadeEnvelope, FaultStage, FinishReason, GainTarget, MAX_BLOCK_FRAMES,
+    MAX_CUE_OUTPUTS, MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET, MAX_SAMPLE_RATE,
+    MAX_VOICE_CHANNELS, Mixer, MixerConfig, PENDING_CAPACITY, PatchRamp, RejectReason, SLIP_EVERY,
+    SLIP_LEAST_SEGMENT, SampleTime, ShapedRamp, VoiceEffects, VoiceId, VoiceStart, dezip_frames,
 };
 pub use negotiate::{
     BufferChoice, BufferRange, ConfigRange, Latency, NegotiateError, Negotiated, Request,
@@ -75,7 +82,7 @@ pub use output::{
 };
 pub use plan::{
     MAX_SLICES, MIN_LOOP_MS, PlanError, Plays, Slice, StreamLink, check_loop_lengths,
-    frames_at_rate, min_loop_frames, plan, plan_at_rate, rescale, total_frames,
+    frames_at_rate, min_loop_frames, plan, plan_at_rate, rescale, slice_loops, total_frames,
 };
 #[cfg(unix)]
 pub use regular_file::O_NONBLOCK;
@@ -85,7 +92,7 @@ pub use stream::{
     DEFAULT_BUFFER_MS, DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_EXIT_BUDGET_BYTES, DEFAULT_EXIT_BYTES,
     DEFAULT_EXIT_MS, DEFAULT_LOOP_CACHE_BYTES, DEFAULT_MAX_STREAMS, DEFAULT_OPENERS,
     DEFAULT_STEP_FRAMES, DEFAULT_WORKERS, DiskStreamer, MAX_EXTRA_OPENERS, PreparedStream,
-    StreamHandle, StreamRequest, StreamerConfig,
+    StreamFor, StreamHandle, StreamRequest, StreamerConfig,
 };
 pub use varispeed::Gliding;
 

@@ -6,20 +6,26 @@
 
 #![forbid(unsafe_code)]
 
+mod audition;
 mod backup;
 mod cart;
 mod changes;
+mod collab;
 mod command;
 mod command_model;
 mod command_prepare;
 mod cue;
 mod cue_engine;
 mod cue_index;
+mod edit_cost;
+mod effects;
 mod fade_curve;
 mod fade_path;
 pub mod first_frame;
+mod histories;
 mod history;
 mod limits;
+mod list_settings;
 mod media_copy;
 mod media_path;
 mod mic;
@@ -29,6 +35,7 @@ mod network;
 mod network_send;
 mod osc_access;
 mod osc_controls;
+mod picture;
 mod playback_rate;
 pub mod protocol;
 mod qlab;
@@ -56,21 +63,27 @@ mod video_warp;
 mod wall_clock;
 mod weight;
 
+pub use audition::*;
 pub use backup::*;
 pub use cart::*;
 pub use changes::*;
+pub use collab::*;
 pub use command::*;
 pub use command_model::{
     HotkeyClash, InputPatchProperty, MidiPatchProperty, NetworkPatchProperty, OscRightsTarget,
-    PatchProperty, TransportKey, WorkspaceSetting,
+    PatchPlace, PatchProperty, TransportKey, WorkspaceSetting,
 };
 pub use command_prepare::MediaPaths;
 pub use cue::*;
 pub use cue_engine::*;
 pub use cue_index::*;
+pub use edit_cost::*;
+pub use effects::*;
 pub use fade_curve::*;
 pub use fade_path::*;
+pub use histories::*;
 pub use history::*;
+pub use list_settings::*;
 pub use media_copy::*;
 pub use media_path::*;
 pub use mic::*;
@@ -80,6 +93,7 @@ pub use network::*;
 pub use network_send::*;
 pub use osc_access::*;
 pub use osc_controls::*;
+pub use picture::*;
 pub use playback_rate::{FadeRate, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, rate_ok};
 pub use qlab::*;
 pub use rate_line::{Glide, RateLine, RateWarp};

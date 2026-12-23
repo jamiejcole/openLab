@@ -122,6 +122,7 @@ fn mic_cue_edits_undo_and_redo_and_refuse_values_out_of_range() {
                     patch,
                     duration,
                     levels: Box::new(levels),
+                    effects: Default::default(),
                 },
             },
         },

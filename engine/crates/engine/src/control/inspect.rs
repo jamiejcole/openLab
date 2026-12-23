@@ -98,17 +98,20 @@ impl Control {
                     live_fade_preview: false,
                     osc_capture: None,
                     midi_capture: None,
+                    always_audition: false,
                 },
                 workspace: self.none.ws.clone(),
                 cue_states: Vec::new(),
                 problems: Vec::new(),
                 group_warnings: Vec::new(),
                 playheads: Vec::new(),
+                active_list: None,
                 previewing: Vec::new(),
                 played: Vec::new(),
                 playlist_next: Vec::new(),
                 warnings: Vec::new(),
                 media_durations: Vec::new(),
+                auditioning: Vec::new(),
             },
         }
     }
@@ -202,6 +205,11 @@ impl Control {
         self.eng.timecode_disabled()
     }
 
+    /// Whether the timecode input override is on.
+    pub fn timecode_input_disabled(&self) -> bool {
+        self.eng.timecode_input_disabled
+    }
+
     /// The first open doc's workspace.
     pub fn workspace(&self) -> &Workspace {
         self.first().map_or(&self.none.ws, |d| d.model.ws())
@@ -260,12 +268,16 @@ impl Control {
     /// Voice records alive in every doc (none once a show has stopped and every voice has
     /// ended).
     pub fn live_voices(&self) -> usize {
-        self.docs.iter().map(|d| d.voices.live()).sum()
+        (self.docs.iter())
+            .map(|d| d.voices.live() + d.auditions.live())
+            .sum()
     }
 
     /// Stream handles the loop holds (voices, loads and primes), every doc's.
     pub fn held_streams(&self) -> usize {
-        self.docs.iter().map(|d| d.voices.streams()).sum()
+        (self.docs.iter())
+            .map(|d| d.voices.streams() + d.auditions.streams())
+            .sum()
     }
 
     /// Streams the disk workers have open.
@@ -313,6 +325,39 @@ impl Control {
     /// Preload jobs started and not answered yet, every doc's.
     pub fn preloads_pending(&self) -> usize {
         self.docs.iter().map(|d| d.media.preloads_pending()).sum()
+    }
+
+    /// Test support: the effects of `cue`'s voices fault in the mixer, which takes them out: a
+    /// chain made for another number of channels is put in their place.
+    #[cfg(feature = "test-support")]
+    pub fn break_effects(&mut self, cue: CueId) {
+        let at = self.eng.now();
+        let voices: Vec<openlab_audio::VoiceId> = (self.docs.iter())
+            .flat_map(|d| d.voices.sounding())
+            .filter_map(|(voice, of, _)| (of == cue).then_some(voice))
+            .collect();
+        for voice in voices {
+            let key = self.eng.outputs.output_of(voice);
+            let rate = self.eng.outputs.rate_of(key);
+            let chain = openlab_audio::VoiceEffects::new(rate, 7, &[]).ok();
+            let Some(o) = self.eng.outputs.get_mut(key) else {
+                continue;
+            };
+            let effects = chain.and_then(|c| o.mixer.admit_effects(c, 0).ok());
+            let command = openlab_audio::EffectCommand::Replace { voice, effects };
+            self.eng.send_effects(at, command);
+        }
+    }
+
+    /// Test support: no effect chain is built while `hold`, as on a machine too slow for them.
+    #[cfg(feature = "test-support")]
+    pub fn hold_chains(&mut self, hold: bool) {
+        self.eng.chains.hold(hold);
+    }
+
+    /// Effect chains asked for and not built yet, every doc's.
+    pub fn chains_pending(&self) -> usize {
+        self.eng.chains.pending()
     }
 
     /// Waveform reads (AUD-14) running or waiting to, every doc's.
@@ -429,11 +474,22 @@ impl Control {
     }
 
     /// Playing streams of every doc and the frames each must have written before rendered
-    /// sample `t` can be rendered without an underrun (offline driver).
+    /// sample `t` of the master clock ([`Self::rendered`]) can be rendered without an underrun
+    /// (offline driver). While the primary is away and the clock runs without it, a voice on it
+    /// is counted on from the primary's own last sample: it reads nothing until that plays.
     pub fn stream_needs(&self, t: SampleTime) -> Vec<(&openlab_audio::StreamHandle, u64)> {
+        let outputs = &self.eng.outputs;
+        let ahead = t.saturating_sub(outputs.rendered());
+        let local = outputs.primary().mixer.samples_rendered();
+        let on_primary = outputs.master_date(0, local.saturating_add(ahead));
+        let until = move |v| match outputs.output_of(v) {
+            0 => on_primary,
+            _ => t,
+        };
         self.docs
             .iter()
-            .flat_map(|d| d.voices.stream_needs(t))
+            .flat_map(|d| [&d.voices, &d.auditions])
+            .flat_map(move |v| v.stream_needs(until))
             .collect()
     }
 
@@ -441,7 +497,8 @@ impl Control {
     pub fn prepared_streams(&self) -> Vec<&openlab_audio::StreamHandle> {
         self.docs
             .iter()
-            .flat_map(|d| d.voices.waiting_streams())
+            .flat_map(|d| [&d.voices, &d.auditions])
+            .flat_map(|v| v.waiting_streams())
             .collect()
     }
 
@@ -481,7 +538,7 @@ impl Control {
     pub fn is_idle(&self) -> bool {
         self.docs
             .iter()
-            .all(|d| d.voices.is_idle() && d.deferred.is_empty())
+            .all(|d| d.voices.is_idle() && d.auditions.is_idle() && d.deferred.is_empty())
     }
 }
 
@@ -525,7 +582,7 @@ impl<'a> DocView<'a> {
 
     /// Voice records alive.
     pub fn live_voices(&self) -> usize {
-        self.doc.voices.live()
+        self.doc.voices.live() + self.doc.auditions.live()
     }
 
     /// Mixer events routed to this doc so far.
@@ -535,7 +592,7 @@ impl<'a> DocView<'a> {
 
     /// No voice, alias or deferred report is left.
     pub fn is_idle(&self) -> bool {
-        self.doc.voices.is_idle() && self.doc.deferred.is_empty()
+        self.doc.voices.is_idle() && self.doc.auditions.is_idle() && self.doc.deferred.is_empty()
     }
 
     /// Probes still running.

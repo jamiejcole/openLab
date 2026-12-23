@@ -94,8 +94,7 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, width: f32) {
     if show_mode && view.win.settings.osc_capture.take().is_some() {
         view.out.push(Do::OscCapture(false));
     }
-    let names = OscControlAction::ALL
-        .iter()
+    let names = listed()
         .map(|a| label_width(ui, a.words()))
         .fold(0.0_f32, f32::max);
     let capture_w = [words::CAPTURE, words::WAITING]
@@ -112,7 +111,7 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, width: f32) {
     let small = Size::Small.height();
     let text_top = (field_h - Size::Regular.line()) / 2.0;
 
-    for action in OscControlAction::ALL {
+    for action in listed() {
         let top = form.y;
         if let Some(note) = group_note(action) {
             // The group's thin line runs down its rows; the note is at the top of the first.
@@ -196,6 +195,17 @@ fn capture_button(title: &str, on: bool) -> Button<'_> {
         .on(on)
 }
 
+/// The actions with a row here and on the MIDI page, in core's order. The audition ones have none
+/// until the engine can audition (#692); an address or message set for one is kept.
+pub(super) fn listed() -> impl Iterator<Item = OscControlAction> {
+    OscControlAction::ALL.into_iter().filter(|action| {
+        !matches!(
+            action,
+            OscControlAction::AuditionGo | OscControlAction::AuditionPreview
+        )
+    })
+}
+
 /// The note at the top of a group: the selected cue's actions, then the workspace's.
 fn group_note(action: OscControlAction) -> Option<&'static str> {
     match action {
@@ -216,9 +226,9 @@ fn group_len(action: OscControlAction) -> usize {
                 | OscControlAction::ResetAll
         )
     };
-    let all = OscControlAction::ALL.iter();
+    let all = listed();
     if wide(&action) {
-        all.filter(|a| wide(a)).count()
+        all.filter(wide).count()
     } else {
         all.filter(|a| !wide(a)).count()
     }
