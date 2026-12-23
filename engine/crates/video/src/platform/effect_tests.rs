@@ -1349,6 +1349,9 @@ enum At {
     Apart,
     /// On another display, which is unplugged.
     Unplugged,
+    /// On a stage of its own on the show's display, stopped as the show's cue starts or soon
+    /// after: what it was drawn with is left.
+    Stopped,
 }
 
 /// Fourteen frames of `show`'s cue on display 0, from the fourth on if an audition is first,
@@ -1387,12 +1390,17 @@ fn beside_the_show(
         if frame == 5 && matches!(tried, Some((_, At::Unplugged))) {
             room.painter.target_gone(1);
         }
+        let stop = if tried_first { 3 } else { 5 };
+        if frame == stop && matches!(tried, Some((_, At::Stopped))) {
+            room.gone(5);
+        }
         match &tried {
             _ if room.broken.contains(&5) || (!tried_first && frame < 3) => {}
             Some((l, At::Mixed)) if shows => on[0][0].cues.extend(l.cues.clone()),
             Some((l, At::Beside | At::Mixed)) => on[0].push(l.clone()),
             Some((l, At::Apart)) => on[1].push(l.clone()),
             Some((l, At::Unplugged)) if frame < 5 => on[1].push(l.clone()),
+            Some((l, At::Stopped)) if frame < stop => on[0].push(l.clone()),
             _ => {}
         }
         for display in [1, 0] {
@@ -1438,7 +1446,7 @@ fn beside_the_show(
 /// new kind of texture belongs in `KINDS`.
 #[test]
 fn with_auditions_the_show_draws_what_it_draws_alone() {
-    let ats = [At::Beside, At::Mixed, At::Apart, At::Unplugged];
+    let ats = [At::Beside, At::Mixed, At::Apart, At::Unplugged, At::Stopped];
     for show in KINDS {
         for most in 1..=5 {
             for held in [0, 2] {
@@ -1446,6 +1454,11 @@ fn with_auditions_the_show_draws_what_it_draws_alone() {
                     let want = beside_the_show(most, held, show, None, tried_first);
                     for tried in KINDS {
                         for at in ats {
+                            // Once stopped, what frames under way still hold is nobody's: the
+                            // show's blends do not wait for it, whoever's cue it was.
+                            if at == At::Stopped && held > 0 {
+                                continue;
+                            }
                             let mut got =
                                 beside_the_show(most, held, show, Some((tried, at)), tried_first);
                             if at == At::Mixed && got.0 == want.0 {
