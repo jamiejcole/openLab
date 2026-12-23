@@ -7,12 +7,12 @@
 //! A frame is its body's length (4 bytes, big-endian) and the body: a tag byte, then the
 //! message's fields. Numbers are big-endian; text is its length in one byte, then UTF-8.
 
+use openlab_core::{MAX_COMPUTER_NAME_BYTES, computer_name_problem};
+
 use super::keys::Proof;
 
-/// The longest body. A hello is at most about 170 bytes.
+/// The longest body. A hello is at most about 200 bytes.
 pub const MAX_FRAME_BYTES: usize = 1024;
-/// The longest computer name, in bytes.
-pub const MAX_NAME_BYTES: usize = 64;
 /// The longest version string, in bytes.
 pub const MAX_VERSION_BYTES: usize = 32;
 
@@ -31,7 +31,8 @@ pub struct Hello {
     pub protocol: u32,
     /// The openLab version, for people.
     pub version: String,
-    /// The computer's name, for people. Whoever sends it chose it.
+    /// The computer's name, for people. Whoever sends it chose it; one it cannot be listed by
+    /// ([`computer_name_problem`]) is not a hello.
     pub name: String,
     /// On a first join: that the sender knows the code.
     pub proof: Option<Proof>,
@@ -46,8 +47,12 @@ pub enum Refusal {
     CodeNeeded,
     /// Not the code shown now: mistyped, used or expired.
     WrongCode,
-    /// Too many wrong codes, or joining again too soon: wait.
+    /// Too many wrong codes: wait half a minute.
+    Locked,
+    /// Joining again too soon, or sharing is just being switched off.
     Wait,
+    /// Known here, and not allowed to watch.
+    NoAccess,
     /// As many computers are connected as may be.
     Full,
     /// The show computer could not keep the new computer in its list.
@@ -59,8 +64,10 @@ pub enum Refusal {
 pub enum Bye {
     /// Sharing was switched off, or openLab quit.
     Off,
-    /// This computer was removed.
-    Removed,
+    /// This computer may not watch any more.
+    AccessEnded,
+    /// This computer was forgotten: it needs a code.
+    Forgotten,
     /// This computer connected again; the newer link holds.
     Replaced,
 }
@@ -92,15 +99,17 @@ pub enum FromHost {
     Bye(Bye),
 }
 
-const REFUSALS: [Refusal; 6] = [
+const REFUSALS: [Refusal; 8] = [
     Refusal::Version,
     Refusal::CodeNeeded,
     Refusal::WrongCode,
+    Refusal::Locked,
     Refusal::Wait,
+    Refusal::NoAccess,
     Refusal::Full,
     Refusal::NotKept,
 ];
-const BYES: [Bye; 3] = [Bye::Off, Bye::Removed, Bye::Replaced];
+const BYES: [Bye; 4] = [Bye::Off, Bye::AccessEnded, Bye::Forgotten, Bye::Replaced];
 
 /// `text` as a name or version may be sent: no control or direction characters (they could
 /// disguise what a log line or a list says), cut to `max` bytes.
@@ -138,7 +147,7 @@ impl Writer {
 
     fn text(self, text: &str, max: usize) -> Self {
         let text = fit(text, max);
-        // `max` is under 256.
+        // Every `max` is under 256.
         self.bytes(&[u8::try_from(text.len()).unwrap_or(0)])
             .bytes(text.as_bytes())
     }
@@ -147,7 +156,7 @@ impl Writer {
         let w = self
             .bytes(&hello.protocol.to_be_bytes())
             .text(&hello.version, MAX_VERSION_BYTES)
-            .text(&hello.name, MAX_NAME_BYTES);
+            .text(&hello.name, MAX_COMPUTER_NAME_BYTES);
         match &hello.proof {
             None => w.bytes(&[0]),
             Some(proof) => w.bytes(&[1]).bytes(&proof.0),
@@ -191,10 +200,16 @@ impl<'a> Reader<'a> {
     }
 
     fn hello(&mut self) -> Result<Hello, WireError> {
+        let protocol = u32::from_be_bytes(self.array()?);
+        let version = self.text(MAX_VERSION_BYTES)?;
+        let name = self.text(MAX_COMPUTER_NAME_BYTES)?;
+        if computer_name_problem(&name).is_some() {
+            return Err(WireError::Message);
+        }
         Ok(Hello {
-            protocol: u32::from_be_bytes(self.array()?),
-            version: self.text(MAX_VERSION_BYTES)?,
-            name: self.text(MAX_NAME_BYTES)?,
+            protocol,
+            version,
+            name,
             proof: match self.byte()? {
                 0 => None,
                 1 => Some(Proof(self.array()?)),
@@ -403,7 +418,7 @@ mod tests {
         let FromGuest::Hello(read) = FromGuest::decode(&sly.encode()[4..]).unwrap() else {
             panic!("not a hello");
         };
-        assert_eq!(read.name, format!("a{}", "é".repeat(31)));
+        assert_eq!(read.name, format!("a{}", "é".repeat(63)));
         // Cut at a space, or a space behind a character that goes: still sent as it reads back.
         assert_eq!(fit("ab cd", 3), "ab");
         assert_eq!(fit("\u{200b} a", 9), "a");
@@ -415,6 +430,11 @@ mod tests {
         // The same name sent raw, by a peer that does not clean it.
         let mut raw = vec![1, 0, 0, 0, 7, 0, 2, b'a', b'\n', 0];
         assert_eq!(FromGuest::decode(&raw), Err(WireError::Message));
+        // None at all.
+        assert_eq!(
+            FromGuest::decode(&[1, 0, 0, 0, 7, 0, 0, 0]),
+            Err(WireError::Message)
+        );
         raw[8] = b'b';
         assert!(FromGuest::decode(&raw).is_ok());
     }

@@ -12,10 +12,9 @@ mod link;
 mod listener;
 mod wire;
 
-pub use keys::{Identity, IdentityError, JoinCode, KeyFile, PeerKey, Proof};
+pub use keys::{Identity, IdentityError, KeyFile, Proof};
 pub use link::{Credential, Ended, HostInfo, JoinError, Joined, Link, connect};
-pub use listener::{Connected, HostState, Listener, ListenerConfig, People};
+pub use listener::{Admission, Connected, HostState, Listener, ListenerConfig, People, STOP_WAIT};
 pub use wire::{
-    Bye, Frames, FromGuest, FromHost, Hello, MAX_FRAME_BYTES, MAX_NAME_BYTES, MAX_VERSION_BYTES,
-    Refusal, WireError,
+    Bye, Frames, FromGuest, FromHost, Hello, MAX_FRAME_BYTES, MAX_VERSION_BYTES, Refusal, WireError,
 };

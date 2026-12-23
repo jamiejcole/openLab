@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The collaboration link's fuzz body: arbitrary bytes as what a stranger may send inside the
-//! TLS session, either way round, what a user may type as a code, and what a damaged key file
-//! may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
+//! TLS session, either way round, and what a damaged key file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
 //! back to itself. Shared with the engine's `fuzz_protocol` test.
 
-use openlab_engine::net::collab::{
-    Frames, FromGuest, FromHost, Identity, JoinCode, MAX_FRAME_BYTES, PeerKey,
-};
+use openlab_engine::net::collab::{Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES};
 
 pub fn run(data: &[u8]) -> Result<(), String> {
     // The length of the pieces the bytes arrive in.
@@ -28,18 +25,6 @@ pub fn run(data: &[u8]) -> Result<(), String> {
         }
     }
     decode(data)?;
-    if let Ok(typed) = std::str::from_utf8(data) {
-        if let Some(code) = JoinCode::parse(typed)
-            && JoinCode::parse(&code.shown()) != Some(code)
-        {
-            return Err("a code does not read back as it is shown".into());
-        }
-        if let Some(key) = PeerKey::parse(typed)
-            && key.to_string() != typed.to_ascii_lowercase()
-        {
-            return Err("a key does not read back".into());
-        }
-    }
     let _ = Identity::from_pkcs8(data.to_vec());
     Ok(())
 }

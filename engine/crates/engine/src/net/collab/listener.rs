@@ -8,7 +8,8 @@
 //! sharing is first switched on; switched off, the socket is closed.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,13 +17,15 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{LogLevel, PROTOCOL_VERSION};
+use openlab_core::{CollabCode, CollabKey};
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
-use super::keys::{CodeKey, Identity, JoinCode, KeyFile, PeerKey, Proof, Session, Side};
+use super::keys::{CodeKey, Identity, KeyFile, PeerKey, Proof, Session, Side, new_code, stretch};
 use super::link::{Link, LinkError, host_tls};
 use super::wire::{Bye, FromGuest, FromHost, Hello, Refusal};
 use crate::control::Inbox;
@@ -47,16 +50,26 @@ pub const STOP_WAIT: Duration = Duration::from_secs(2);
 /// How often something that failed (a port in use, an unreadable key) is tried again.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// The computers admitted before, kept by whoever owns this machine's settings.
+/// What the list of computers says of one that asks to join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// Not in the list: it needs a code.
+    Unknown,
+    /// In the list without View.
+    NoAccess,
+    Welcome,
+}
+
+/// The computers that joined before, kept by whoever owns this machine's settings.
 ///
-/// To remove one, first make `knows` say no, then call [`Listener::forget`]: in that order no
-/// link of it can slip through.
+/// To let one go, first change what `admission` answers, then call [`Listener::let_go`]: in that
+/// order no link of it can slip through.
 pub trait People: Send + Sync + 'static {
     /// Asked for every joining computer, on the link's thread: answer from memory.
-    fn knows(&self, key: &PeerKey) -> bool;
+    fn admission(&self, key: &CollabKey) -> Admission;
     /// A computer proved the code: keep it. Called on a thread that may block. An error refuses
     /// the join; its text goes to the log.
-    fn remember(&self, key: &PeerKey, name: &str) -> Result<(), String>;
+    fn remember(&self, key: &CollabKey, name: &str) -> Result<(), String>;
 }
 
 /// What the listener needs from the engine. The durations are for production; tests shorten them.
@@ -72,7 +85,7 @@ pub struct ListenerConfig {
     /// Called whenever [`Listener::state`] has changed, on the link's thread or that of whoever
     /// called the listener; must not block.
     pub changed: Arc<dyn Fn() + Send + Sync>,
-    /// The interface to listen on: all of them.
+    /// The interface to listen on: all of them, IPv4 and IPv6.
     pub bind: IpAddr,
     /// Monotonic; codes and lockouts are timed by it.
     pub clock: Arc<dyn Fn() -> Duration + Send + Sync>,
@@ -103,7 +116,7 @@ impl ListenerConfig {
             people,
             inbox,
             changed,
-            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            bind: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             clock: Arc::new(move || start.elapsed()),
             hello_timeout: Duration::from_secs(10),
             ping_interval: Duration::from_secs(10),
@@ -118,7 +131,7 @@ impl ListenerConfig {
 /// A computer connected now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connected {
-    pub key: PeerKey,
+    pub key: CollabKey,
     pub name: String,
     pub address: SocketAddr,
 }
@@ -131,7 +144,7 @@ pub struct HostState {
     /// Why nobody can join, or what the user should know about this computer's key.
     pub problem: Option<String>,
     /// The code to show. A secret: for the local screen only.
-    pub code: Option<JoinCode>,
+    pub code: Option<CollabCode>,
     pub connected: Vec<Connected>,
 }
 
@@ -216,10 +229,17 @@ impl Listener {
         self.shared.withdraw_code();
     }
 
-    /// Ends the link of a computer that was just removed ([`People`] says in which order).
-    pub fn forget(&self, key: &PeerKey) {
+    /// How much longer the code shown now is good; `None`: none is shown.
+    pub fn code_expires_in(&self) -> Option<Duration> {
+        let until = lock(&self.shared.desk).code.as_ref()?.until;
+        Some(until.saturating_sub(self.shared.now()))
+    }
+
+    /// Ends the link of a computer that was just forgotten or lost its View ([`People`] says in
+    /// which order), telling it `why`.
+    pub fn let_go(&self, key: &CollabKey, why: Bye) {
         if let Some(slot) = lock(&self.shared.links).by_key.get(key) {
-            let _ = slot.end.send(Some(Bye::Removed));
+            let _ = slot.end.send(Some(why));
         }
     }
 
@@ -263,7 +283,7 @@ impl Desk {
     ) -> Result<CodeKey, Refusal> {
         // Refused unread, so a guess during a lockout learns nothing, right or wrong.
         if self.lockouts.own_locked(from, now) || self.lockouts.global_locked(now) {
-            return Err(Refusal::Wait);
+            return Err(Refusal::Locked);
         }
         let right = self
             .code
@@ -289,9 +309,9 @@ struct Slot {
 struct Links {
     /// False while the socket is closed: a hello still being answered then gets no link.
     open: bool,
-    by_key: HashMap<PeerKey, Slot>,
+    by_key: HashMap<CollabKey, Slot>,
     /// When each computer last joined, for as long as that matters.
-    joined: HashMap<PeerKey, Duration>,
+    joined: HashMap<CollabKey, Duration>,
 }
 
 struct Shared {
@@ -340,7 +360,10 @@ impl Shared {
     }
 
     fn refused(&self, from: SocketAddr, why: &str) {
-        lock(&self.refusals).refused(&self.config.inbox, format!("{} {why}", from.ip()));
+        lock(&self.refusals).refused(
+            &self.config.inbox,
+            format!("{} {why}", from.ip().to_canonical()),
+        );
     }
 
     fn withdraw_code(&self) {
@@ -355,7 +378,7 @@ impl Shared {
             .values()
             .map(|slot| slot.shown.clone())
             .collect();
-        connected.sort_by_key(|c| c.key);
+        connected.sort_by(|a, b| a.key.cmp(&b.key));
         self.show(|s| s.connected = connected);
     }
 }
@@ -396,7 +419,7 @@ impl Drop for AtDoor {
 /// An accepted computer's place, given back when dropped.
 struct Place {
     shared: Arc<Shared>,
-    key: PeerKey,
+    key: CollabKey,
     id: u64,
     end: watch::Receiver<Option<Bye>>,
 }
@@ -406,7 +429,10 @@ impl Place {
     /// dropped the old one without either side having noticed.
     fn take(shared: &Arc<Shared>, who: Connected) -> Result<Self, Refusal> {
         let now = shared.now();
-        let (key, id) = (who.key, shared.next_link.fetch_add(1, Ordering::Relaxed));
+        let (key, id) = (
+            who.key.clone(),
+            shared.next_link.fetch_add(1, Ordering::Relaxed),
+        );
         let (tx, end) = watch::channel(None);
         {
             let mut links = lock(&shared.links);
@@ -418,13 +444,13 @@ impl Place {
             if !links.by_key.contains_key(&key) && links.by_key.len() >= MAX_LINKS {
                 return Err(Refusal::Full);
             }
-            links.joined.insert(key, now);
+            links.joined.insert(key.clone(), now);
             let slot = Slot {
                 id,
                 end: tx,
                 shown: who,
             };
-            if let Some(old) = links.by_key.insert(key, slot) {
+            if let Some(old) = links.by_key.insert(key.clone(), slot) {
                 let _ = old.end.send(Some(Bye::Replaced));
             }
         }
@@ -576,7 +602,7 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
                     }
                 }
                 accepted = listener.accept() => match accepted {
-                    Ok((tcp, from)) => match AtDoor::take(shared, from.ip()) {
+                    Ok((tcp, from)) => match AtDoor::take(shared, counted(from.ip())) {
                         Some(door) => {
                             tasks.spawn(serve(shared.clone(), host.clone(), tcp, from, door));
                         }
@@ -628,18 +654,63 @@ async fn prepare(shared: &Arc<Shared>, port: u16) -> Result<Ready, String> {
     });
     let tls = host_tls(&identity)
         .map_err(|e| format!("this computer's collaboration key cannot be used: {e}"))?;
-    let listener = TcpListener::bind((shared.config.bind, port))
-        .await
+    let listener = listen(shared.config.bind, port)
         .map_err(|e| format!("other computers cannot join: port {port} cannot be used ({e})"))?;
     let key = identity.public();
     Ok((listener, Host { tls, key }, note))
+}
+
+/// All interfaces means IPv6 and, on the same socket, IPv4; IPv4 alone where there is no IPv6.
+fn listen(bind: IpAddr, port: u16) -> io::Result<TcpListener> {
+    let open = |bind: IpAddr| {
+        let address = SocketAddr::new(bind, port);
+        let socket = Socket::new(
+            Domain::for_address(address),
+            Type::STREAM,
+            Some(Protocol::TCP),
+        )?;
+        if address.is_ipv6() {
+            socket.set_only_v6(false)?;
+        }
+        // On Unix, so that switching off and on again finds the port free at once. On Windows it
+        // would let two programs share the port.
+        #[cfg(unix)]
+        socket.set_reuse_address(true)?;
+        socket.bind(&address.into())?;
+        socket.listen(128)?;
+        socket.set_nonblocking(true)?;
+        TcpListener::from_std(socket.into())
+    };
+    match open(bind) {
+        Err(e) if bind == IpAddr::V6(Ipv6Addr::UNSPECIFIED) && no_ipv6(&e) => {
+            open(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        }
+        opened => opened,
+    }
+}
+
+/// The machine has IPv6 switched off, as opposed to the port being in use.
+fn no_ipv6(error: &io::Error) -> bool {
+    !matches!(
+        error.kind(),
+        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+    )
+}
+
+/// Whom a connection's guesses and places are counted for. One computer has a whole /64 of IPv6
+/// addresses to call from, so those count as one.
+fn counted(from: IpAddr) -> IpAddr {
+    match from.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX))),
+        v4 => v4,
+    }
 }
 
 /// Has a code open at all times: a new one after each is used, withdrawn or [`CODE_LIFE`] old.
 /// Never returns.
 async fn keep_code(shared: &Shared) {
     loop {
-        let made = spawn_blocking(|| JoinCode::generate().map(|code| (code.stretch(), code)));
+        let made = spawn_blocking(|| new_code().map(|code| (stretch(&code), code)));
         let Ok(Ok((key, code))) = made.await else {
             shared.problem(Some("no code could be made for a new computer".into()));
             sleep(shared.config.retry).await;
@@ -694,7 +765,10 @@ async fn serve(shared: Arc<Shared>, host: Host, tcp: TcpStream, from: SocketAddr
     };
     shared.log(
         LogLevel::Info,
-        format!("collaboration: {name} ({}) left: {over}", from.ip()),
+        format!(
+            "collaboration: {name} ({}) left: {over}",
+            from.ip().to_canonical()
+        ),
     );
     drop(place);
 }
@@ -724,7 +798,11 @@ async fn admit(
             link.send(&welcome.encode()).await.map_err(broken)?;
             shared.log(
                 LogLevel::Info,
-                format!("collaboration: {} ({}) joined", hello.name, from.ip()),
+                format!(
+                    "collaboration: {} ({}) joined",
+                    hello.name,
+                    from.ip().to_canonical()
+                ),
             );
             Ok((link, place, hello.name))
         }
@@ -741,7 +819,9 @@ async fn admit(
                 Refusal::Version => "runs another version of openLab".into(),
                 Refusal::CodeNeeded => "is not known here and gave no code".into(),
                 Refusal::WrongCode => "gave a wrong code".into(),
-                Refusal::Wait => "must wait before it tries again".into(),
+                Refusal::Locked => "gave too many wrong codes and must wait".into(),
+                Refusal::Wait => "joined again too soon".into(),
+                Refusal::NoAccess => "may not watch the show".into(),
                 Refusal::Full => "found every place taken".into(),
                 Refusal::NotKept => "could not be added to the list of computers".into(),
             })
@@ -771,18 +851,24 @@ async fn judge(
     if hello.protocol != PROTOCOL_VERSION {
         return Err(Refusal::Version);
     }
-    let people = &shared.config.people;
+    let (people, key) = (&shared.config.people, peer.name());
+    let allowed = || match people.admission(&key) {
+        Admission::Welcome => Ok(()),
+        Admission::NoAccess => Err(Refusal::NoAccess),
+        Admission::Unknown => Err(Refusal::CodeNeeded),
+    };
     let proof = match &hello.proof {
         None => None,
         // Also for a computer that is known: it may have lost its own list, and it must be shown
         // that this one knows the code.
         Some(proof) => {
             let session = link.session(peer, own).map_err(|_| Refusal::WrongCode)?;
-            let redeemed = lock(&shared.desk).redeem(from.ip(), shared.now(), &session, proof);
-            let key = redeemed?;
+            let redeemed =
+                lock(&shared.desk).redeem(counted(from.ip()), shared.now(), &session, proof);
+            let code = redeemed?;
             shared.withdraw_code();
-            let (people, name) = (people.clone(), hello.name.clone());
-            let kept = spawn_blocking(move || people.remember(&peer, &name)).await;
+            let (people, key, name) = (people.clone(), key.clone(), hello.name.clone());
+            let kept = spawn_blocking(move || people.remember(&key, &name)).await;
             if let Err(e) = kept.unwrap_or_else(|_| Err("a fault".into())) {
                 shared.log(
                     LogLevel::Error,
@@ -790,24 +876,20 @@ async fn judge(
                 );
                 return Err(Refusal::NotKept);
             }
-            Some(key.prove(Side::Host, &session))
+            Some(code.prove(Side::Host, &session))
         }
     };
-    if !people.knows(&peer) {
-        return Err(Refusal::CodeNeeded);
-    }
+    allowed()?;
     let place = Place::take(
         shared,
         Connected {
-            key: peer,
+            key: key.clone(),
             name: hello.name.clone(),
-            address: from,
+            address: SocketAddr::new(from.ip().to_canonical(), from.port()),
         },
     )?;
-    // Again, now that `forget` can find the link: a removal in between is not missed.
-    if !people.knows(&peer) {
-        return Err(Refusal::CodeNeeded);
-    }
+    // Again, now that `let_go` can find the link: a removal in between is not missed.
+    allowed()?;
     Ok((place, proof))
 }
 
@@ -875,7 +957,8 @@ mod tests {
     /// The list of admitted computers, in memory.
     #[derive(Default)]
     struct Book {
-        known: Mutex<HashSet<PeerKey>>,
+        known: Mutex<HashSet<CollabKey>>,
+        blind: AtomicBool,
         full: AtomicBool,
         /// Everybody is removed right after the next question.
         removing: AtomicBool,
@@ -883,21 +966,25 @@ mod tests {
     }
 
     impl People for Book {
-        fn knows(&self, key: &PeerKey) -> bool {
+        fn admission(&self, key: &CollabKey) -> Admission {
             assert!(!self.faulty.load(Ordering::SeqCst), "a fault in the list");
             let mut known = lock(&self.known);
             let knows = known.contains(key);
             if self.removing.swap(false, Ordering::SeqCst) {
                 known.clear();
             }
-            knows
+            match knows {
+                false => Admission::Unknown,
+                true if self.blind.load(Ordering::SeqCst) => Admission::NoAccess,
+                true => Admission::Welcome,
+            }
         }
 
-        fn remember(&self, key: &PeerKey, _name: &str) -> Result<(), String> {
+        fn remember(&self, key: &CollabKey, _name: &str) -> Result<(), String> {
             if self.full.load(Ordering::SeqCst) {
                 return Err("disk full".into());
             }
-            lock(&self.known).insert(*key);
+            lock(&self.known).insert(key.clone());
             Ok(())
         }
     }
@@ -965,7 +1052,7 @@ mod tests {
             .await
         }
 
-        async fn code(&self) -> JoinCode {
+        async fn code(&self) -> CollabCode {
             self.until("a code", |s| s.code.is_some())
                 .await
                 .code
@@ -1077,7 +1164,7 @@ mod tests {
         let state = host.listener.state();
         assert_eq!(
             (&state.connected[0].key, state.connected[0].name.as_str()),
-            (&anna.public(), "Laptop")
+            (&anna.key(), "Laptop")
         );
 
         // Used: worth nothing to the next, who gets in with the one that replaced it.
@@ -1087,7 +1174,7 @@ mod tests {
         host.first_join(&ben).await;
 
         // The network drops Anna's link and she comes back before the show computer noticed.
-        let known = Credential::Known(joined.host.key);
+        let known = Credential::Known(joined.host.key.clone());
         let again = host.join(&anna, known.clone()).await.unwrap();
         assert!(matches!(
             ended(&mut joined).await,
@@ -1095,7 +1182,7 @@ mod tests {
         ));
         again.leave().await;
         host.until("Anna gone", |s| {
-            s.connected.iter().all(|c| c.key != anna.public())
+            s.connected.iter().all(|c| c.key != anna.key())
         })
         .await;
         host.join(&anna, known.clone()).await.unwrap();
@@ -1109,7 +1196,9 @@ mod tests {
     async fn an_expired_or_withdrawn_code_is_a_wrong_one() {
         let host = Host::on(|_| {}).await;
         let old = host.code().await;
+        assert_eq!(host.listener.code_expires_in(), Some(CODE_LIFE));
         host.advance(CODE_LIFE);
+        assert_eq!(host.listener.code_expires_in(), Some(Duration::ZERO));
         let late = host.join(&someone(), Credential::Code(old.clone())).await;
         assert_eq!(refusal(late), Refusal::WrongCode);
         let next = host
@@ -1132,13 +1221,13 @@ mod tests {
         let key = host.first_join(&anna).await.host.key;
         let right = host.code().await;
         for _ in 0..5 {
-            let guess = JoinCode::generate().unwrap();
+            let guess = new_code().unwrap();
             let wrong = host.join(&someone(), Credential::Code(guess)).await;
             assert_eq!(refusal(wrong), Refusal::WrongCode);
         }
         let ben = someone();
         let locked = host.join(&ben, Credential::Code(right.clone())).await;
-        assert_eq!(refusal(locked), Refusal::Wait, "even with the right code");
+        assert_eq!(refusal(locked), Refusal::Locked, "even with the right code");
         host.join(&anna, Credential::Known(key)).await.unwrap();
         host.advance(crate::osc::LOCKOUT);
         host.join(&ben, Credential::Code(right)).await.unwrap();
@@ -1156,7 +1245,7 @@ mod tests {
     /// by two computers at once lets in one.
     #[test]
     fn guesses_are_limited_in_all_and_a_code_is_taken_once() {
-        let code = JoinCode::generate().unwrap().stretch();
+        let code = stretch(&new_code().unwrap());
         let session = a_session();
         let right = code.prove(Side::Joining, &session);
         let until = CODE_LIFE;
@@ -1172,7 +1261,7 @@ mod tests {
         }
         let fresh = from(1000);
         let blocked = desk.redeem(fresh, now, &session, &right);
-        assert_eq!(blocked.err(), Some(Refusal::Wait));
+        assert_eq!(blocked.err(), Some(Refusal::Locked));
         let now = now + crate::osc::GLOBAL_WINDOW;
         assert!(desk.redeem(fresh, now, &session, &right).is_ok());
         let second = desk.redeem(fresh, now, &session, &right);
@@ -1265,15 +1354,24 @@ mod tests {
         let anna = someone();
         let mut joined = host.first_join(&anna).await;
         lock(&host.book.known).clear();
-        host.listener.forget(&anna.public());
-        assert!(matches!(ended(&mut joined).await, Ended::Bye(Bye::Removed)));
-        let known = Credential::Known(joined.host.key);
+        host.listener.let_go(&anna.key(), Bye::Forgotten);
+        assert!(matches!(
+            ended(&mut joined).await,
+            Ended::Bye(Bye::Forgotten)
+        ));
+        let known = Credential::Known(joined.host.key.clone());
         assert_eq!(refusal(host.join(&anna, known).await), Refusal::CodeNeeded);
         host.first_join(&anna).await;
 
+        // Known, and not allowed to watch any more.
+        host.book.blind.store(true, Ordering::SeqCst);
+        let known = Credential::Known(joined.host.key.clone());
+        assert_eq!(refusal(host.join(&anna, known).await), Refusal::NoAccess);
+        host.book.blind.store(false, Ordering::SeqCst);
+
         // Removed while her hello is being answered, before there is a link to end.
         host.book.removing.store(true, Ordering::SeqCst);
-        let known = Credential::Known(joined.host.key);
+        let known = Credential::Known(joined.host.key.clone());
         assert_eq!(refusal(host.join(&anna, known).await), Refusal::CodeNeeded);
     }
 
@@ -1411,6 +1509,28 @@ mod tests {
         host.first_join(&someone()).await;
     }
 
+    /// Everybody can reach it: over IPv4, and over IPv6 where the machine has it. On Linux only: a
+    /// Mac's or a PC's firewall may ask the user about a test that listens to the network.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn it_listens_on_every_interface_and_counts_one_computer_once() {
+        let host = Host::on(|c| c.bind = IpAddr::V6(Ipv6Addr::UNSPECIFIED)).await;
+        let _held = host.first_join(&someone()).await;
+        let from = host.listener.state().connected[0].address.ip();
+        assert_eq!(from, IpAddr::V4(Ipv4Addr::LOCALHOST), "as IPv4 is written");
+        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            let with = Credential::Code(host.code().await);
+            connect("::1", host.port(), &someone(), &with, &laptop(), LONG)
+                .await
+                .unwrap();
+        }
+        let ip = |text: &str| counted(text.parse().unwrap());
+        assert_eq!(ip("2001:db8::1"), ip("2001:db8::2:3:4:5"));
+        assert_ne!(ip("2001:db8::1"), ip("2001:db8:0:1::1"));
+        assert_eq!(ip("::ffff:10.0.0.1"), ip("10.0.0.1"));
+        assert_ne!(ip("10.0.0.1"), ip("10.0.0.2"));
+    }
+
     #[test]
     fn the_door_and_the_links_have_limits_of_their_own() {
         let host = Host::new(|c| c.rejoin_after = Duration::from_secs(1));
@@ -1430,24 +1550,24 @@ mod tests {
             name: String::new(),
             address: SocketAddr::from(([10, 0, 0, 1], 1)),
         };
-        let first = someone().public();
+        let first = someone().key();
         assert_eq!(
-            Place::take(shared, who(first)).err(),
+            Place::take(shared, who(first.clone())).err(),
             Some(Refusal::Wait),
             "closed"
         );
         lock(&shared.links).open = true;
-        let places: Vec<_> = std::iter::once(first)
-            .chain((1..MAX_LINKS).map(|_| someone().public()))
+        let places: Vec<_> = std::iter::once(first.clone())
+            .chain((1..MAX_LINKS).map(|_| someone().key()))
             .map(|key| Place::take(shared, who(key)).unwrap())
             .collect();
-        let extra = Place::take(shared, who(someone().public()));
+        let extra = Place::take(shared, who(someone().key()));
         assert_eq!(extra.err(), Some(Refusal::Full));
-        let soon = Place::take(shared, who(first));
+        let soon = Place::take(shared, who(first.clone()));
         assert_eq!(soon.err(), Some(Refusal::Wait), "again within a second");
         host.advance(Duration::from_secs(1));
         // Its own place, though all are taken; the old link going does not take the new one's.
-        let _again = Place::take(shared, who(first)).unwrap();
+        let _again = Place::take(shared, who(first.clone())).unwrap();
         drop(places);
         assert_eq!(host.listener.state().connected.len(), 1);
     }
@@ -1561,7 +1681,7 @@ mod tests {
         host.book.full.store(false, Ordering::SeqCst);
 
         host.book.faulty.store(true, Ordering::SeqCst);
-        let known = Credential::Known(anna.host.key);
+        let known = Credential::Known(anna.host.key.clone());
         let fault = host.join(&someone(), known).await;
         assert!(matches!(fault, Err(JoinError::Link(_))), "{fault:?}");
         host.book.faulty.store(false, Ordering::SeqCst);
@@ -1582,7 +1702,7 @@ mod tests {
             let code = if right {
                 host.code().await
             } else {
-                JoinCode::generate().unwrap()
+                new_code().unwrap()
             };
             written += &format!("{:?}", host.listener.state());
             let with = Credential::Code(code.clone());
@@ -1597,8 +1717,7 @@ mod tests {
         written += &host.log_text();
         assert!(written.contains("wrong code") && written.contains("Laptop"));
         for code in codes {
-            let shown = code.shown();
-            assert!(!written.contains(&shown) && !written.contains(&shown.replace('-', "")));
+            assert!(!written.contains(code.as_str()));
         }
     }
 }

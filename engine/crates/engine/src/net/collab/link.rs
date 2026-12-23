@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use openlab_core::{CollabCode, CollabKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{
@@ -28,7 +29,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
-use super::keys::{CodeKey, Identity, JoinCode, PeerKey, Session, Side};
+use super::keys::{CodeKey, Identity, PeerKey, Session, Side, stretch};
 use super::wire::{Bye, Frames, FromGuest, FromHost, Hello, Refusal, WireError};
 use crate::net::gated::Gated;
 
@@ -45,14 +46,18 @@ const CHANNEL_BINDING: &[u8] = b"EXPORTER-Channel-Binding";
 /// caller must then have the code proved, or look the key up.
 #[derive(Debug)]
 struct RawKeys {
-    pinned: Option<PeerKey>,
+    pinned: Option<CollabKey>,
     provider: Arc<CryptoProvider>,
 }
 
 impl RawKeys {
     fn check(&self, shown: &CertificateDer<'_>) -> Result<(), rustls::Error> {
         let key = PeerKey::from_spki(shown).ok_or(CertificateError::BadEncoding)?;
-        if self.pinned.is_some_and(|pinned| pinned != key) {
+        if self
+            .pinned
+            .as_ref()
+            .is_some_and(|pinned| *pinned != key.name())
+        {
             return Err(CertificateError::ApplicationVerificationFailure.into());
         }
         Ok(())
@@ -160,7 +165,7 @@ impl ClientCertVerifier for RawKeys {
     }
 }
 
-fn verifier(pinned: Option<PeerKey>) -> Arc<RawKeys> {
+fn verifier(pinned: Option<CollabKey>) -> Arc<RawKeys> {
     // rustls marks its ring provider deprecated for having no post-quantum key exchange: traffic
     // recorded today could be read by a quantum computer some day. What a show sends is worth
     // nothing by then, and nobody can join a show afterwards.
@@ -195,7 +200,7 @@ pub(super) fn host_tls(identity: &Identity) -> Result<TlsAcceptor, rustls::Error
 
 fn joining_tls(
     identity: &Identity,
-    pinned: Option<PeerKey>,
+    pinned: Option<CollabKey>,
 ) -> Result<TlsConnector, rustls::Error> {
     let keys = verifier(pinned);
     let mut config = ClientConfig::builder_with_provider(keys.provider.clone())
@@ -361,16 +366,16 @@ impl Link {
 #[derive(Clone, Debug)]
 pub enum Credential {
     /// The code on the show computer's screen: a first join.
-    Code(JoinCode),
+    Code(CollabCode),
     /// The show computer's key, kept from the first join ([`HostInfo::key`]).
-    Known(PeerKey),
+    Known(CollabKey),
 }
 
 /// The show computer, as an accepted link found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostInfo {
     /// Proved: pin it.
-    pub key: PeerKey,
+    pub key: CollabKey,
     pub name: String,
     pub version: String,
 }
@@ -420,12 +425,12 @@ pub async fn connect(
         Credential::Known(_) => None,
         Credential::Code(code) => {
             let code = code.clone();
-            let stretched = tokio::task::spawn_blocking(move || code.stretch()).await;
+            let stretched = tokio::task::spawn_blocking(move || stretch(&code)).await;
             Some(stretched.map_err(|_| LinkError::Tls)?)
         }
     };
     let pinned = match credential {
-        Credential::Known(key) => Some(*key),
+        Credential::Known(key) => Some(key.clone()),
         Credential::Code(_) => None,
     };
     let tls = joining_tls(identity, pinned).map_err(|_| LinkError::Tls)?;
@@ -502,7 +507,7 @@ async fn introduce(
     Ok(Joined {
         link,
         host: HostInfo {
-            key,
+            key: key.name(),
             name: host.name,
             version: host.version,
         },

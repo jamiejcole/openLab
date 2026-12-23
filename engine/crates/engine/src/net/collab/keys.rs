@@ -14,6 +14,8 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Mutex;
 
+use openlab_core::{COLLAB_CODE_LEN, CollabCode, CollabKey};
+use ring::digest;
 use ring::hmac;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
@@ -27,9 +29,9 @@ const SPKI_PREFIX: [u8; 12] = [
 /// A key file is 83 bytes; anything near this is not one.
 const MAX_KEY_FILE_BYTES: usize = 1024;
 
-/// A computer's public key: what the other side pins. Not a secret.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PeerKey([u8; 32]);
+/// A computer's public key, as TLS shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PeerKey([u8; 32]);
 
 impl PeerKey {
     /// From the raw public key TLS carries; `None` for anything but Ed25519.
@@ -42,28 +44,12 @@ impl PeerKey {
         [SPKI_PREFIX.as_slice(), &self.0].concat()
     }
 
-    /// Reads the form [`fmt::Display`] writes (64 hex digits), as settings keep it.
-    pub fn parse(text: &str) -> Option<Self> {
-        if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let mut key = [0u8; 32];
-        for (i, byte) in key.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
-        }
-        Some(Self(key))
-    }
-}
-
-impl fmt::Display for PeerKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
-    }
-}
-
-impl fmt::Debug for PeerKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PeerKey({self})")
+    /// What the computer is known by, and what the other side pins: the SHA-256 of the whole
+    /// `SubjectPublicKeyInfo`, as key pins usually are (RFC 7469).
+    pub(super) fn name(self) -> CollabKey {
+        let hash = digest::digest(&digest::SHA256, &self.to_spki());
+        // SHA-256's digest is 32 bytes.
+        CollabKey::from_hash(hash.as_ref().try_into().unwrap_or([0; 32]))
     }
 }
 
@@ -77,7 +63,7 @@ impl fmt::Debug for Identity {
     // The private key is a secret: never printed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Identity")
-            .field("public", &self.public)
+            .field("key", &self.key())
             .finish_non_exhaustive()
     }
 }
@@ -157,7 +143,12 @@ impl Identity {
         Some(Self { pkcs8, public })
     }
 
-    pub fn public(&self) -> PeerKey {
+    /// What other computers know this one by.
+    pub fn key(&self) -> CollabKey {
+        self.public.name()
+    }
+
+    pub(super) fn public(&self) -> PeerKey {
         self.public
     }
 
@@ -186,10 +177,6 @@ fn keep_private(path: &Path) -> Result<(), PersistError> {
     Ok(())
 }
 
-/// Characters of a code: no I, L, O or U, which are misread or mistyped (Crockford's base 32).
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-/// 10 characters of 5 bits: 50 bits.
-const CODE_CHARS: usize = 10;
 /// PBKDF2 rounds. The joining side proves first, so an impostor posing as the show computer gets
 /// one proof to test guesses against on its own machines, for as long as the code lives. Without
 /// these rounds a few hundred graphics cards search 2^50 codes in that time; with them they need
@@ -198,70 +185,24 @@ const ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(599_999); // 600 000
 /// Separates these keys from any other use of PBKDF2. It need not be random: a code is.
 const SALT: &[u8] = b"openLab collaboration join code 1";
 
-/// A one-time code, as the show computer shows it and the other types it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct JoinCode([u8; CODE_CHARS]);
-
-impl fmt::Debug for JoinCode {
-    // A secret: never printed.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JoinCode(..)")
-    }
+/// A new code: 50 bits from the operating system.
+pub(super) fn new_code() -> Result<CollabCode, IdentityError> {
+    let mut bytes = [0u8; COLLAB_CODE_LEN];
+    getrandom::fill(&mut bytes).map_err(|_| IdentityError::Entropy)?;
+    Ok(CollabCode::from_random(bytes))
 }
 
-impl JoinCode {
-    pub(super) fn generate() -> Result<Self, IdentityError> {
-        let mut bytes = [0u8; CODE_CHARS];
-        getrandom::fill(&mut bytes).map_err(|_| IdentityError::Entropy)?;
-        // 32 characters divide 256, so every one is equally likely.
-        Ok(Self(bytes.map(|b| symbol(b & 31))))
-    }
-
-    /// What was typed: any case, with or without the dash and spaces, and the letters left out of
-    /// the alphabet read as the digits they look like. `None`: this cannot be a code.
-    pub fn parse(typed: &str) -> Option<Self> {
-        let mut code = [0u8; CODE_CHARS];
-        let mut n = 0;
-        for c in typed.chars() {
-            let c = match c.to_ascii_uppercase() {
-                '-' | ' ' => continue,
-                'O' => '0',
-                'I' | 'L' => '1',
-                c => c,
-            };
-            let c = u8::try_from(c).ok().filter(|b| ALPHABET.contains(b))?;
-            *code.get_mut(n)? = c;
-            n += 1;
-        }
-        (n == CODE_CHARS).then_some(Self(code))
-    }
-
-    /// The code to show a person: two groups of five. Only for the screen, never for a log.
-    pub fn shown(&self) -> String {
-        let text: String = self.0.iter().copied().map(char::from).collect();
-        let (a, b) = text.split_at(CODE_CHARS / 2);
-        format!("{a}-{b}")
-    }
-
-    /// The key both sides prove they hold. Slow on purpose (see [`ROUNDS`]).
-    pub(super) fn stretch(&self) -> CodeKey {
-        let mut key = [0u8; 32];
-        ring::pbkdf2::derive(
-            ring::pbkdf2::PBKDF2_HMAC_SHA256,
-            ROUNDS,
-            SALT,
-            &self.0,
-            &mut key,
-        );
-        CodeKey(hmac::Key::new(hmac::HMAC_SHA256, &key))
-    }
-}
-
-fn symbol(five_bits: u8) -> u8 {
-    ALPHABET
-        .get(usize::from(five_bits))
-        .copied()
-        .unwrap_or(b'0')
+/// The key both sides prove they hold. Slow on purpose (see [`ROUNDS`]).
+pub(super) fn stretch(code: &CollabCode) -> CodeKey {
+    let mut key = [0u8; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        ROUNDS,
+        SALT,
+        code.as_str().as_bytes(),
+        &mut key,
+    );
+    CodeKey(hmac::Key::new(hmac::HMAC_SHA256, &key))
 }
 
 /// A stretched code.
@@ -328,31 +269,6 @@ impl CodeKey {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_code_is_read_however_it_is_typed_and_never_printed() {
-        let code = JoinCode::generate().unwrap();
-        let shown = code.shown();
-        assert_eq!(shown.len(), 11);
-        assert_eq!(JoinCode::parse(&shown), Some(code.clone()));
-        let loose = format!(" {} ", shown.to_lowercase().replace('-', " "));
-        assert_eq!(JoinCode::parse(&loose), Some(code.clone()));
-        assert_eq!(
-            JoinCode::parse("oil00-00000"),
-            JoinCode::parse("01100-00000")
-        );
-        assert_ne!(JoinCode::generate().unwrap(), code);
-        for bad in [
-            "",
-            "ABCDE",
-            "ABCDE-FGHJKM",
-            "ABCDE-FGHJU",
-            "ABCDE-FGHJ\u{e9}",
-        ] {
-            assert_eq!(JoinCode::parse(bad), None, "{bad:?}");
-        }
-        assert_eq!(format!("{code:?}"), "JoinCode(..)");
-    }
-
     /// A proof holds only for its side, its session, both its keys and its code.
     #[test]
     fn a_proof_is_worth_nothing_anywhere_else() {
@@ -365,7 +281,7 @@ mod tests {
             joining: a,
             host: b,
         };
-        let key = JoinCode::generate().unwrap().stretch();
+        let key = stretch(&new_code().unwrap());
         let proof = key.prove(Side::Joining, &session);
         assert!(key.check(Side::Joining, &session, &proof));
         assert!(!key.check(Side::Host, &session, &proof), "reflected");
@@ -382,7 +298,7 @@ mod tests {
         ] {
             assert!(!key.check(Side::Joining, &other, &proof));
         }
-        let wrong = JoinCode::generate().unwrap().stretch();
+        let wrong = stretch(&new_code().unwrap());
         assert!(!wrong.check(Side::Joining, &session, &proof));
         assert_eq!(format!("{proof:?}"), "Proof(..)");
     }
@@ -410,12 +326,9 @@ mod tests {
         assert_eq!((loaded.public(), how), (made.public(), KeyFile::Loaded));
         #[cfg(unix)]
         assert_eq!(mode(&path), 0o600);
-        let text = made.public().to_string();
-        assert_eq!(PeerKey::parse(&text), Some(made.public()));
-        assert_eq!(PeerKey::parse(&text[1..]), None);
         assert_eq!(
             format!("{made:?}"),
-            format!("Identity {{ public: PeerKey({text}), .. }}")
+            format!("Identity {{ key: {:?}, .. }}", made.key())
         );
     }
 

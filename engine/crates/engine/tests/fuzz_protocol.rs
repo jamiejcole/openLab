@@ -67,7 +67,7 @@ fn every_seed_passes() {
 #[test]
 fn every_collaboration_seed_passes_in_any_pieces() {
     let found = files("../../fuzz/collab-seeds");
-    assert!(found.len() >= 4, "seeds missing");
+    assert!(found.len() >= 3, "seeds missing");
     for (path, bytes) in found {
         // The first byte is also the length of the pieces; a zero in front makes it one byte.
         for front in [&[][..], &[0], &[0, 0, 0, 1, 3]] {
