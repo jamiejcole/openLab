@@ -9,7 +9,7 @@ use openlab_audio::Curve;
 use openlab_core::protocol::{LogLevel, RuntimeChange, WireWarning};
 use openlab_core::{
     Action, CueEngine, CueId, CueListId, Footprint, Input, PatchId, PatchParam, PlayheadMove,
-    RampCurve, SampleTime, Workspace,
+    RampCurve, SampleTime, Workspace, is_audition_run,
 };
 
 use super::patches::LiveRamp;
@@ -100,6 +100,8 @@ impl DocCx<'_> {
             };
             self.doc.voices.media_ready(&key, &mut env, &mut fx);
             self.follow(fx, now);
+            let fx = self.with_auditions(now, |v, _, env, fx| v.media_ready(&key, env, fx));
+            self.follow_auditions(fx, now);
             self.release_pictures(&key, now);
         }
     }
@@ -146,8 +148,23 @@ impl DocCx<'_> {
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
         let mut queue = VecDeque::from([input]);
         let mut rounds = 0;
+        // The auditions' feedback counts for itself: theirs never cuts the show's short.
+        let mut of_auditions = 0;
         while let Some(input) = queue.pop_front() {
-            rounds += 1;
+            if input.run().is_some_and(is_audition_run) {
+                of_auditions += 1;
+                if of_auditions > FEEDBACK_LIMIT {
+                    if of_auditions == FEEDBACK_LIMIT + 1 {
+                        self.eng.seen.feedback_overflow += 1;
+                        let limit =
+                            format!("the auditions' feedback cut after {FEEDBACK_LIMIT} rounds");
+                        self.log(LogLevel::Error, limit);
+                    }
+                    continue;
+                }
+            } else {
+                rounds += 1;
+            }
             if rounds > FEEDBACK_LIMIT {
                 self.eng.seen.feedback_overflow += 1;
                 self.log(
@@ -286,6 +303,8 @@ impl DocCx<'_> {
             feedback.extend(self.model_changed(&Footprint::edited(armed)));
             self.document();
         }
+        // After the show's, in batches of their own: its commands go out as without them.
+        feedback.extend(self.execute_auditions(actions, now));
         feedback
     }
 
@@ -345,7 +364,7 @@ impl DocCx<'_> {
 
     /// Sends the mixer commands and notices of `fx`; queues its deferred feedback; returns its
     /// immediate feedback (which `feed` hands to the engine).
-    fn after(&mut self, fx: Effects) -> Vec<Input> {
+    pub(super) fn after(&mut self, fx: Effects) -> Vec<Input> {
         let Effects {
             commands,
             chains,
@@ -383,12 +402,12 @@ impl DocCx<'_> {
         for message in warnings {
             self.log(LogLevel::Warn, message);
         }
-        let chains = self.place_chains(&mut commands, chains, &mut notices);
+        let chains = self.place_chains(false, &mut commands, chains, &mut notices);
         self.send_commands(commands);
         for (at, command) in chains {
             self.eng.send_effects(at, command);
         }
-        self.order_chains();
+        self.order_chains(false);
         self.doc.deferred.extend(deferred);
         for key in reprobe {
             self.doc.media.reprobe(&key);

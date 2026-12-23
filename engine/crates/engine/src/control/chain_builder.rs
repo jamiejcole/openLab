@@ -3,7 +3,7 @@
 //! The thread that builds voices' effect chains (AUD-16). Building one allocates and clears
 //! megabytes of delay lines, so the control loop never does it: it asks here and takes the
 //! chain from its inbox a moment later. A chain a start waits for goes before those built ahead
-//! for cues that may start, also when it was asked for as one of these.
+//! for cues that may start, also when it was asked for as one of these; an audition's goes between.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -26,6 +26,8 @@ pub(super) struct ChainJob {
     pub effects: Vec<EffectSpec>,
     /// A voice that has started waits for it.
     pub urgent: bool,
+    /// An audition's, started or not: it goes after what the show waits for.
+    pub audition: bool,
 }
 
 /// A chain built, or in plain words why it could not be.
@@ -50,12 +52,14 @@ pub(super) enum Order {
 #[derive(Default)]
 struct Queue {
     urgent: VecDeque<(DocId, ChainJob)>,
+    auditions: VecDeque<(DocId, ChainJob)>,
     ahead: VecDeque<(DocId, ChainJob)>,
 }
 
 impl Queue {
     fn take(&mut self, (doc, order): (DocId, Order)) {
         match order {
+            Order::Build(job) if job.audition => self.auditions.push_back((doc, job)),
             Order::Build(job) if job.urgent => self.urgent.push_back((doc, job)),
             Order::Build(job) => self.ahead.push_back((doc, job)),
             // One not there is being built, or was.
@@ -68,7 +72,9 @@ impl Queue {
     }
 
     fn next(&mut self) -> Option<(DocId, ChainJob)> {
-        self.urgent.pop_front().or_else(|| self.ahead.pop_front())
+        (self.urgent.pop_front())
+            .or_else(|| self.auditions.pop_front())
+            .or_else(|| self.ahead.pop_front())
     }
 }
 
@@ -168,19 +174,22 @@ fn build(job: &ChainJob) -> Result<Box<VoiceEffects>, String> {
 mod tests {
     use super::*;
 
-    /// A GO on a cue whose chain waits behind those of others built ahead has it next, not last.
+    /// A GO on a cue whose chain waits behind those of others built ahead has it next, not last, and
+    /// before any an audition waits for.
     #[test]
     fn a_chain_built_ahead_goes_first_once_its_cue_has_started() {
         let doc = DocId(1);
-        let build = |ticket, urgent| {
+        let job = |ticket, urgent, audition| {
             Order::Build(ChainJob {
                 ticket,
                 rate: 48_000,
                 channels: 2,
                 effects: Vec::new(),
                 urgent,
+                audition,
             })
         };
+        let build = |ticket, urgent| job(ticket, urgent, false);
         let mut queue = Queue::default();
         for order in [build(1, false), build(2, false), build(3, false)] {
             queue.take((doc, order));
@@ -189,8 +198,10 @@ mod tests {
             orders.into_iter().for_each(|o| queue.take((doc, o)));
             queue.next().map(|(_, job)| job.ticket)
         };
-        assert_eq!(next(vec![build(4, true), Order::Hurry(3)]), Some(4));
+        let first = vec![job(5, true, true), build(4, true), Order::Hurry(3)];
+        assert_eq!(next(first), Some(4));
         assert_eq!(next(vec![Order::Hurry(4)]), Some(3));
+        assert_eq!(next(vec![]), Some(5), "the audition's");
         assert_eq!(next(vec![]), Some(1));
         assert_eq!(next(vec![]), Some(2));
         assert_eq!(next(vec![]), None);

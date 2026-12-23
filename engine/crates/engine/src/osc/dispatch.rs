@@ -907,6 +907,8 @@ fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Re
     let selected = |verb, budget: &mut u64| cue_message(show, &CueRef::Selected, verb, &[], budget);
     match action {
         OscControlAction::Go => go(show, &[]),
+        OscControlAction::AuditionGo => auditioned(go(show, &[])),
+        OscControlAction::AuditionPreview => auditioned(selected(Verb::Preview, budget)),
         OscControlAction::PreviewSelected => selected(Verb::Preview, budget),
         OscControlAction::LoadSelected => selected(Verb::Load, budget),
         OscControlAction::PanicSelected => selected(Verb::Panic, budget),
@@ -938,6 +940,21 @@ fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Re
         OscControlAction::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         OscControlAction::ResetAll => Resolved::input(TransportAction::ResetAll),
     }
+}
+
+/// What a GO or a preview asks for, on the audition outputs; nothing else it might ask for, which
+/// would act in the show.
+fn auditioned(mut resolved: Resolved) -> Resolved {
+    resolved.inputs.retain_mut(|input| match input {
+        OscInput::Transport(
+            TransportAction::Go { audition, .. } | TransportAction::Preview { audition, .. },
+        ) => {
+            *audition = true;
+            true
+        }
+        _ => false,
+    });
+    resolved
 }
 
 /// `/liveFadePreview` and `/toggleLiveFadePreview`. The new state is worked out from the copy; a
@@ -990,7 +1007,10 @@ pub fn override_message(address: &Address, args: &[OscType], off: u16) -> Option
 fn go(show: &dyn OscShow, args: &[OscType]) -> Resolved {
     let Some(OscType::String(number)) = args.first() else {
         return match show.active_list() {
-            Some(list) => Resolved::input(TransportAction::Go { list }),
+            Some(list) => Resolved::input(TransportAction::Go {
+                list,
+                audition: false,
+            }),
             None => Resolved::error(),
         };
     };
@@ -1003,7 +1023,11 @@ fn go(show: &dyn OscShow, args: &[OscType]) -> Resolved {
         return Resolved::error();
     };
     // One input: if the copy is stale and the cue is gone, the engine starts nothing.
-    Resolved::input(TransportAction::GoFrom { list, cue })
+    Resolved::input(TransportAction::GoFrom {
+        list,
+        cue,
+        audition: false,
+    })
 }
 
 fn playhead(show: &dyn OscShow, target: &PlayheadTarget) -> Resolved {
@@ -1297,7 +1321,13 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
         {
             bad(out);
         }
-        Verb::Start => transport(out, TransportAction::Start { cue }),
+        Verb::Start => transport(
+            out,
+            TransportAction::Start {
+                cue,
+                audition: false,
+            },
+        ),
         Verb::Stop => transport(
             out,
             TransportAction::Stop {
@@ -1310,7 +1340,13 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
         Verb::Pause => transport(out, TransportAction::Pause { cue }),
         Verb::Resume => transport(out, TransportAction::Resume { cue }),
         Verb::Reset => transport(out, TransportAction::Reset { cue }),
-        Verb::Preview => transport(out, TransportAction::Preview { cue }),
+        Verb::Preview => transport(
+            out,
+            TransportAction::Preview {
+                cue,
+                audition: false,
+            },
+        ),
         Verb::Load => match args {
             [] => transport(out, TransportAction::Load { cue, at: 0.0 }),
             [one] => match number_arg(one).filter(|t| *t >= 0.0) {

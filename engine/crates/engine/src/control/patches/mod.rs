@@ -181,6 +181,10 @@ pub struct Patches {
     docs: BTreeMap<DocId, DocSlots>,
     /// Free slots, the least recently freed first (a slot is reused as late as possible).
     free: VecDeque<u16>,
+    /// The mixers' silent patch, where auditions that go nowhere play.
+    silent: u16,
+    /// Slots handed out since [`Self::take_handed`].
+    handed: Vec<u16>,
     /// A slot went back to the free list since [`Self::take_freed`]: a doc waiting for one
     /// can have it.
     freed: bool,
@@ -224,6 +228,8 @@ impl Patches {
         Self {
             docs: BTreeMap::new(),
             free: (0..count).filter_map(|p| u16::try_from(p).ok()).collect(),
+            silent: u16::MAX,
+            handed: Vec::new(),
             freed: false,
             sent: HashMap::new(),
             slot_out: vec![0; count],
@@ -310,6 +316,10 @@ impl Patches {
 
     /// The output slot `slot`'s gains are on.
     pub fn slot_output(&self, slot: u16) -> Option<OutputKey> {
+        if slot == self.silent {
+            // The primary's: the same silence on any.
+            return Some(0);
+        }
         self.slot_out.get(usize::from(slot)).copied()
     }
 
@@ -635,6 +645,7 @@ impl Patches {
                     }
                     d.slots.insert(patch.id, (slot, patch.outputs.len()));
                     given.push(slot);
+                    self.handed.push(slot);
                 }
                 None => d.exhausted.push(patch.id),
             }
@@ -645,6 +656,23 @@ impl Patches {
             self.diff(slot, &zero, None, now, &LiveRamp::NOW, commands);
         }
         given
+    }
+
+    /// The mixers' silent patch is `patch` ([`Self::silent`]).
+    pub fn with_silent(mut self, patch: usize) -> Self {
+        self.silent = u16::try_from(patch).unwrap_or(u16::MAX);
+        self
+    }
+
+    /// The slot nothing is heard through: the mixers' silent patch, no doc's and never handed out.
+    pub fn silent(&self) -> u16 {
+        self.silent
+    }
+
+    /// The slots handed out of the free list since the last call: nothing that played through one
+    /// before may still.
+    pub fn take_handed(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.handed)
     }
 
     /// Whether a retired slot of `doc` could be freed now that only `busy` slots are in use

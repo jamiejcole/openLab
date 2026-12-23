@@ -2,5 +2,5 @@
   "type": "error",
   "code": "file_outside_show",
   "message": "message",
-  "protocol_version": 5
+  "protocol_version": 6
 }

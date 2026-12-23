@@ -91,6 +91,7 @@ fn snapshot() -> Snapshot {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
         workspace: workspace(vec![sample_cue(), {
             // A Fade that moves its target's first input level, the second left alone.
@@ -141,6 +142,7 @@ fn snapshot() -> Snapshot {
             audio_tracks: Vec::new(),
             audio_track: None,
         }],
+        auditioning: Vec::new(),
     }
 }
 
@@ -173,7 +175,13 @@ fn sample_list_settings() -> ListSettings {
 fn all_actions() -> Vec<(&'static str, TransportAction)> {
     let c = cue_id(10);
     vec![
-        ("go", TransportAction::Go { list: list() }),
+        (
+            "go",
+            TransportAction::Go {
+                list: list(),
+                audition: false,
+            },
+        ),
         ("panic", TransportAction::Panic),
         ("pause_all", TransportAction::PauseAll),
         ("resume_all", TransportAction::ResumeAll),
@@ -199,7 +207,13 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "playhead_previous",
             TransportAction::PlayheadPrevious { list: list() },
         ),
-        ("start", TransportAction::Start { cue: c }),
+        (
+            "start",
+            TransportAction::Start {
+                cue: c,
+                audition: false,
+            },
+        ),
         (
             "stop",
             TransportAction::Stop {
@@ -219,7 +233,13 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "trigger_released",
             TransportAction::TriggerReleased { cue: c },
         ),
-        ("preview", TransportAction::Preview { cue: c }),
+        (
+            "preview",
+            TransportAction::Preview {
+                cue: c,
+                audition: false,
+            },
+        ),
         (
             "stop_preview",
             TransportAction::StopPreview { cue: Some(c) },
@@ -233,6 +253,7 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             TransportAction::GoFrom {
                 list: list(),
                 cue: c,
+                audition: false,
             },
         ),
         // Start/Pause Selected: items in selection order, one scheduling time.
@@ -240,8 +261,14 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "batch",
             TransportAction::Batch {
                 actions: vec![
-                    TransportAction::Start { cue: c },
-                    TransportAction::Start { cue: cue_id(11) },
+                    TransportAction::Start {
+                        cue: c,
+                        audition: false,
+                    },
+                    TransportAction::Start {
+                        cue: cue_id(11),
+                        audition: false,
+                    },
                     TransportAction::Pause { cue: cue_id(12) },
                     TransportAction::Resume { cue: cue_id(13) },
                 ],
@@ -269,6 +296,24 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "list_trigger_released",
             TransportAction::ListTriggerReleased { list: list() },
         ),
+    ]
+}
+
+/// The four actions that can go to the audition outputs (PB-09), doing so.
+fn audition_actions() -> Vec<(&'static str, TransportAction)> {
+    let (list, cue, audition) = (list(), cue_id(10), true);
+    vec![
+        ("go", TransportAction::Go { list, audition }),
+        (
+            "go_from",
+            TransportAction::GoFrom {
+                list,
+                cue,
+                audition,
+            },
+        ),
+        ("start", TransportAction::Start { cue, audition }),
+        ("preview", TransportAction::Preview { cue, audition }),
     ]
 }
 
@@ -649,6 +694,14 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         ("list_hosts", Request::ListHosts),
         ("forget_host", Request::ForgetHost { key: collab_key(2) }),
+        (
+            "set_always_audition",
+            Request::SetAlwaysAudition { on: true },
+        ),
+        (
+            "set_audition_windows",
+            Request::SetAuditionWindows { open: true },
+        ),
     ]
 }
 
@@ -1801,6 +1854,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
         }),
     );
@@ -1818,6 +1872,17 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: false,
                 live_fade_preview: true,
                 osc_capture: None,
+                always_audition: false,
+            },
+        }),
+    );
+    add(
+        "document_always_audition",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                show_mode: true,
+                always_audition: true,
+                ..DocumentState::default()
             },
         }),
     );
@@ -1835,6 +1900,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: Some(3),
+                always_audition: false,
             },
         }),
     );
@@ -2018,6 +2084,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: true,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
         }),
     );
@@ -3463,7 +3530,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 68);
+    assert_eq!(all_requests().len(), 70);
 }
 
 #[test]
@@ -3950,7 +4017,10 @@ fn a_batch_is_refused_whole_unless_well_formed() {
         decode_client(&text)
     };
     let field = |field| Err(ProtocolError::OutOfRange { field });
-    let start = |n| TransportAction::Start { cue: cue_id(n) };
+    let start = |n| TransportAction::Start {
+        cue: cue_id(n),
+        audition: false,
+    };
     assert_eq!(batch(vec![]), field("transport.batch.actions"));
     assert_eq!(
         batch((0..=MAX_BATCH_ACTIONS as u128).map(start).collect()),
@@ -3969,7 +4039,10 @@ fn a_batch_is_refused_whole_unless_well_formed() {
         field("transport.batch.actions.cue")
     );
     for not_per_cue in [
-        TransportAction::Go { list: list() },
+        TransportAction::Go {
+            list: list(),
+            audition: false,
+        },
         TransportAction::Panic,
         TransportAction::StopAll,
         TransportAction::PauseAll,
@@ -4018,7 +4091,10 @@ fn a_batch_is_refused_whole_unless_well_formed() {
             position: 1.5,
         },
         TransportAction::Reset { cue: cue_id(8) },
-        TransportAction::Preview { cue: cue_id(9) },
+        TransportAction::Preview {
+            cue: cue_id(9),
+            audition: false,
+        },
         TransportAction::StopPreview {
             cue: Some(cue_id(10)),
         },
@@ -4522,7 +4598,7 @@ fn assert_covered(what: &str, seen: impl Iterator<Item = usize>, count: usize) {
 // Each `*_idx` is an exhaustive match: a new variant stops compiling here until it is given
 // the next index and bumped in its `*_COUNT`, and the coverage tests then want a sample for it.
 
-const ENGINE_WARNING_COUNT: usize = 16;
+const ENGINE_WARNING_COUNT: usize = 20;
 fn engine_warning_idx(w: &EngineWarning) -> usize {
     match w {
         EngineWarning::UnknownList { .. } => 0,
@@ -4541,6 +4617,10 @@ fn engine_warning_idx(w: &EngineWarning) -> usize {
         EngineWarning::PreviewIgnored { .. } => 13,
         EngineWarning::PreviewFailed { .. } => 14,
         EngineWarning::DevampIgnored { .. } => 15,
+        EngineWarning::AuditionInShow { .. } => 16,
+        EngineWarning::AuditionOutputUnusable { .. } => 17,
+        EngineWarning::AuditionFailed { .. } => 18,
+        EngineWarning::AuditionRefused { .. } => 19,
     }
 }
 
@@ -4867,6 +4947,78 @@ fn warning_table() -> Vec<(EngineWarning, WireWarning)> {
         (
             EngineWarning::DevampIgnored { cue: c },
             WireWarning::DevampIgnored { cue: c },
+        ),
+    ]
+}
+
+/// The engine's warnings about auditions, which go as notices: a client that does not know their
+/// codes shows their text.
+fn audition_notices() -> Vec<(EngineWarning, WireWarning)> {
+    let (c, t, _) = ids();
+    let notice = |code: &str, message: &str, patch| WireWarning::Notice {
+        code: code.into(),
+        message: message.into(),
+        cue: Some(c),
+        device: None,
+        patch,
+        count: None,
+    };
+    let patch = patch_id(1);
+    let missing = CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::DeviceMissing {
+            device: "Phones".into(),
+        },
+    };
+    let unusable = format!("not auditioned, and not sent to the show's output: {missing}");
+    vec![
+        (
+            EngineWarning::AuditionInShow { cue: c, by: None },
+            notice(
+                "audition_in_show",
+                "not auditioned: it is playing in the show",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionInShow {
+                cue: c,
+                by: Some(t),
+            },
+            notice(
+                "audition_in_show",
+                "an auditioned cue left it as it is: it is playing in the show",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionOutputUnusable {
+                cue: c,
+                problem: missing,
+            },
+            notice("audition_output_unusable", &unusable, Some(patch)),
+        ),
+        (
+            EngineWarning::AuditionFailed {
+                cue: c,
+                reason: BrokenReason::DeviceLost,
+            },
+            notice(
+                "audition_failed",
+                "its audition ended: its audio device was lost",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionRefused {
+                cue: c,
+                why: AuditionLimit::Room,
+            },
+            notice(
+                "audition_failed",
+                "not auditioned: too many cues are being auditioned at once",
+                None,
+            ),
         ),
     ]
 }
@@ -5470,6 +5622,37 @@ fn runtime(changes: Vec<RuntimeChange>) -> Sample {
 /// One fixture per variant (and per reason) of the nested enums Swift must decode.
 fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     let (c, _, l) = ids();
+    for (n, (name, action)) in audition_actions().into_iter().enumerate() {
+        let name = format!("transport_{name}_audition");
+        add(&name, client(transport(300 + n as u64, action)));
+    }
+    add(
+        "runtime_auditioning",
+        runtime(vec![
+            RuntimeChange::Auditioning {
+                cue: c,
+                active: true,
+            },
+            RuntimeChange::Auditioning {
+                cue: cue_id(11),
+                active: false,
+            },
+        ]),
+    );
+    let mut auditioning = snapshot();
+    auditioning.auditioning = vec![c];
+    auditioning.workspace.settings.audition = AuditionOutputs {
+        audio: AuditionOutput::Patch(patch_id(1)),
+        video: AuditionVideo::Window,
+        midi: AuditionOutput::None,
+        ..AuditionOutputs::default()
+    };
+    add(
+        "snapshot_auditioning",
+        server(ServerMessage::Snapshot {
+            snapshot: Box::new(auditioning),
+        }),
+    );
     let warnings = |w: WireWarning| server(ServerMessage::Warnings { warnings: vec![w] });
     for w in all_warnings() {
         if !matches!(
@@ -5871,6 +6054,30 @@ fn sample_effects() -> Effects {
     effects.into()
 }
 
+/// Every row of the audition outputs, with each shape its value has.
+fn audition_rows() -> Vec<AuditionRow> {
+    vec![
+        AuditionRow::Audio {
+            value: AuditionOutput::Patch(patch_id(1)),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Stage(sample_stage().id),
+        },
+        AuditionRow::Midi {
+            value: AuditionOutput::None,
+        },
+        AuditionRow::Timecode {
+            value: AuditionOutput::Unchanged,
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Patch(net_id(1)),
+        },
+        AuditionRow::PatchCues {
+            value: AuditionPatchCues::Unchanged,
+        },
+    ]
+}
+
 /// One sample of every tagged variant of the setting and property enums, named by its tag.
 fn property_commands() -> Vec<(String, Command)> {
     let settings = [
@@ -6035,6 +6242,11 @@ fn property_commands() -> Vec<(String, Command)> {
         },
     ];
     let mut out = Vec::new();
+    out.extend(audition_rows().into_iter().map(|row| {
+        let setting = WorkspaceSetting::Audition { row };
+        let name = format!("set_workspace_setting_audition_{}", row.name());
+        (name, Command::SetWorkspaceSetting { setting })
+    }));
     for setting in settings {
         out.push((
             format!("set_workspace_setting_{}", tag(&setting)),
@@ -6482,9 +6694,15 @@ fn every_engine_warning_maps_to_its_wire_form() {
     let table = warning_table();
     assert_covered(
         "EngineWarning",
-        table.iter().map(|(e, _)| engine_warning_idx(e)),
+        table
+            .iter()
+            .chain(&audition_notices())
+            .map(|(e, _)| engine_warning_idx(e)),
         ENGINE_WARNING_COUNT,
     );
+    for (engine, wire) in audition_notices() {
+        assert_eq!(WireWarning::from_engine(&engine, rate), wire, "{engine:?}");
+    }
     for (engine, wire) in &table {
         assert_eq!(&WireWarning::from_engine(engine, rate), wire, "{engine:?}");
         // The wire form keeps the engine's variant name as its tag (snake case).
@@ -6688,7 +6906,8 @@ fn arb_abs_path() -> impl Strategy<Value = String> {
 
 fn arb_action() -> impl Strategy<Value = TransportAction> {
     prop_oneof![
-        arb_list().prop_map(|list| TransportAction::Go { list }),
+        (arb_list(), any::<bool>())
+            .prop_map(|(list, audition)| TransportAction::Go { list, audition }),
         Just(TransportAction::Panic),
         Just(TransportAction::PauseAll),
         Just(TransportAction::ResumeAll),
@@ -6703,7 +6922,8 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         arb_list().prop_map(|list| TransportAction::PlayheadPrevious { list }),
         arb_list().prop_map(|list| TransportAction::StartList { list }),
         arb_list().prop_map(|list| TransportAction::ListTriggerReleased { list }),
-        arb_cue().prop_map(|cue| TransportAction::Start { cue }),
+        (arb_cue(), any::<bool>())
+            .prop_map(|(cue, audition)| TransportAction::Start { cue, audition }),
         (arb_cue(), proptest::option::of(arb_time())).prop_map(|(cue, d)| TransportAction::Stop {
             cue,
             fade_out: d.map(|duration| FadeSpec {
@@ -6713,7 +6933,13 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         }),
         arb_cue().prop_map(|cue| TransportAction::HardStop { cue }),
         arb_cue().prop_map(|cue| TransportAction::PanicCue { cue }),
-        (arb_list(), arb_cue()).prop_map(|(list, cue)| TransportAction::GoFrom { list, cue }),
+        (arb_list(), arb_cue(), any::<bool>()).prop_map(|(list, cue, audition)| {
+            TransportAction::GoFrom {
+                list,
+                cue,
+                audition,
+            }
+        }),
         Just(TransportAction::StopAll),
         Just(TransportAction::HardStopAll),
         arb_cue().prop_map(|cue| TransportAction::Pause { cue }),
@@ -6723,7 +6949,8 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         arb_cue().prop_map(|cue| TransportAction::Reset { cue }),
         arb_cue().prop_map(|cue| TransportAction::TriggerReleased { cue }),
         arb_cue().prop_map(|cue| TransportAction::RevertFade { cue }),
-        arb_cue().prop_map(|cue| TransportAction::Preview { cue }),
+        (arb_cue(), any::<bool>())
+            .prop_map(|(cue, audition)| TransportAction::Preview { cue, audition }),
         proptest::option::of(arb_cue()).prop_map(|cue| TransportAction::StopPreview { cue }),
         // Distinct cues: a batch naming one twice is refused by design.
         (
@@ -6734,7 +6961,10 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
                 actions: cues
                     .into_iter()
                     .map(|n| match n % 3 {
-                        0 => TransportAction::Start { cue: cue_id(n) },
+                        0 => TransportAction::Start {
+                            cue: cue_id(n),
+                            audition: false
+                        },
                         1 => TransportAction::Load { cue: cue_id(n), at },
                         _ => TransportAction::HardStop { cue: cue_id(n) },
                     })
@@ -6870,6 +7100,8 @@ fn arb_request() -> impl Strategy<Value = Request> {
             .prop_map(|(device, frames)| Request::SetBufferSize { device, frames }),
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
         any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
+        any::<bool>().prop_map(|on| Request::SetAlwaysAudition { on }),
+        any::<bool>().prop_map(|open| Request::SetAuditionWindows { open }),
         any::<bool>().prop_map(|on| Request::SetOscCapture { on }),
         (
             any::<u128>(),
@@ -7102,6 +7334,8 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
         "cycle_continue",
         "toggle_flag",
         "cycle_target_type",
+        "audition_go",
+        "audition_preview",
     ];
     let all = |extra: &str| {
         let body: Vec<String> = keys.iter().map(|k| format!(r#""{k}":null"#)).collect();
@@ -7448,6 +7682,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .collect(),
         active_list: Some(list()),
         previewing: ids.clone(),
+        auditioning: ids.clone(),
         played: ids.clone(),
         playlist_next: groups
             .iter()

@@ -6,6 +6,7 @@
 use crate::cue::{Cue, CueKind, FadeSpec, SecondTrigger};
 use crate::model::{CueId, CueListId};
 
+use super::audition::Route;
 use super::run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, StopFade};
@@ -50,10 +51,15 @@ impl CueEngine {
 
     /// Starts `cue` at sample `at`. On a cue that is already active its second-trigger option
     /// applies (`second.rs`); with `nothing` the trigger is ignored, or a paused cue resumes.
-    pub(super) fn start(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+    /// `route` says whether it plays in the show or as an audition, and is asked of every caller:
+    /// what a cue starts goes the way the cue itself does.
+    pub(super) fn start(&mut self, cue: CueId, at: SampleTime, route: Route, cx: &mut Ctx) {
         let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        if !self.takes(cue, route, cx) {
+            return;
+        }
         self.touch(cue);
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
@@ -137,11 +143,13 @@ impl CueEngine {
         new.started_in = super::group::ancestors(cx.ws, cue).first().copied();
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
         // so its auto-continue fires on schedule (user decision).
-        if self.refuses(cue, cx) {
-            cx.warn(EngineWarning::CueBroken { cue });
+        let route = self.take_route(cue, voice, route);
+        if self.refuses(cue, route, cx) {
+            self.warn_refused(cue, route, cx);
             new.static_broken = true;
         }
         self.slots.insert(cue, Slot::Active(new));
+        self.started.push(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
             cx.out.push(Action::PlayedChanged { cue, played: true });
@@ -204,7 +212,7 @@ impl CueEngine {
         }
         // The cue alone (and a group's first children): auto-load is a head start for the coming GO,
         // not a load of the sequence (Q576).
-        self.load_tree(next.id, 0.0, false, cx);
+        self.load_tree(next.id, 0.0, false, Route::Show, cx);
     }
 
     /// Forgets that `cue` was started: its row shows its first colour again.
@@ -417,10 +425,13 @@ impl CueEngine {
         self.report(cue, before, at, cx);
     }
 
-    pub(super) fn load(&mut self, cue: CueId, time: f64, cx: &mut Ctx) {
+    pub(super) fn load(&mut self, cue: CueId, time: f64, route: Route, cx: &mut Ctx) {
         let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        if !self.takes(cue, route, cx) {
+            return;
+        }
         // A skipped cue is not there to load.
         if self.is_skipped(model) {
             return;
@@ -428,8 +439,10 @@ impl CueEngine {
         if !self.clear_lost_to_start(cue, cx.now, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
-        if matches!(self.slots.get(&cue), Some(Slot::Loaded(_)) | None) && self.refuses(cue, cx) {
-            return cx.warn(EngineWarning::CueBroken { cue });
+        if matches!(self.slots.get(&cue), Some(Slot::Loaded(_)) | None)
+            && self.refuses(cue, route, cx)
+        {
+            return self.warn_refused(cue, route, cx);
         }
         match self.slots.get(&cue) {
             Some(Slot::Broken(_) | Slot::Lost(_)) => {
@@ -445,6 +458,7 @@ impl CueEngine {
         if let Some(old) = self.slots.remove(&cue) {
             release(cue, &old, false, cx);
         }
+        self.take_route(cue, Voice::None, route);
         let run = self.new_run();
         let offset = cx.secs(time, &self.config);
         let voice = self.is_armed(model) && model.kind.has_media();

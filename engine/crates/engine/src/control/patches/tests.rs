@@ -79,6 +79,7 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             midi_controls: Default::default(),
             log_midi_in: false,
             log_midi_out: false,
+            audition: openlab_core::AuditionOutputs::default(),
             min_go_interval: 0.0,
             panic_duration: 1.0,
             osc_access: openlab_core::OscAccess::default(),

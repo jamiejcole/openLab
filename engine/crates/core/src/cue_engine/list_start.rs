@@ -11,6 +11,7 @@ use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
 use crate::model::{CueId, CueList, CueListId};
 use crate::tree;
 
+use super::audition::Route;
 use super::control::DevampOrder;
 use super::operations::{StartPath, StopHow};
 use super::others::Duck;
@@ -63,7 +64,7 @@ impl CueEngine {
         if plays {
             self.stop_other_lists(model, cx);
         }
-        if let Err(reason) = self.go_on(list, cx.now, cx) {
+        if let Err(reason) = self.go_on(list, cx.now, Route::Show, cx) {
             return ignored(reason, cx);
         }
         if let Some(playhead) = self.playheads.get_mut(&list) {
@@ -96,7 +97,7 @@ impl CueEngine {
             self.list_second_trigger(model, option, cx);
             if settings.armed
                 && !model.is_cart()
-                && let Err(reason) = self.go_on(list, cx.now, cx)
+                && let Err(reason) = self.go_on(list, cx.now, Route::Show, cx)
             {
                 cx.out.push(Action::GoIgnored { list, reason });
             }
@@ -251,7 +252,7 @@ impl CueEngine {
         left.sort_by_key(|(tile, _)| *tile);
         self.cart_left = left.len().saturating_sub(room);
         for (_, cue) in left.into_iter().take(room) {
-            self.load_tree(cue, 0.0, false, cx);
+            self.load_tree(cue, 0.0, false, Route::Show, cx);
         }
     }
 

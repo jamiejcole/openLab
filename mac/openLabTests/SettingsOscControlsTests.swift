@@ -11,7 +11,7 @@ import XCTest
 @MainActor
 func assertGroupLines(in grid: NSGridView, column: Int, rowsAbove: Int, line: UInt = #line) throws {
     grid.window?.layoutIfNeeded()
-    let actions = OscControlAction.allCases
+    let actions = OscControlAction.listed
     for wide in [false, true] {
         let first = try XCTUnwrap(actions.firstIndex { $0.isWorkspaceWide == wide }) + rowsAbove
         let last = try XCTUnwrap(actions.lastIndex { $0.isWorkspaceWide == wide }) + rowsAbove
@@ -129,8 +129,8 @@ final class SettingsOscControlsTests: XCTestCase {
         sc.pageBar.selectedSegment = 1
         _ = sc.pageBar.target?.perform(sc.pageBar.action, with: sc.pageBar)
         XCTAssertEqual(sc.shownPage, .oscControls)
-        XCTAssertEqual(Set(sc.oscControlFields.keys), Set(OscControlAction.allCases))
-        for action in OscControlAction.allCases {
+        XCTAssertEqual(Set(sc.oscControlFields.keys), Set(OscControlAction.listed))
+        for action in OscControlAction.listed {
             let field = try field(action, sc)
             XCTAssertEqual(field.stringValue, "", "\(action) starts empty")
             XCTAssertTrue(field.isEnabled && field.isEditable)

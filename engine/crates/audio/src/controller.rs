@@ -13,13 +13,15 @@
 //! [`pump`]: MixerController::pump
 //! [`send`]: MixerController::send
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rtrb::{Consumer, Producer};
 
 use crate::gain::{Fade, MAX_GAIN_DB, SILENCE_DB, db_to_linear};
+use crate::guests::GUEST_COMMANDS;
 use crate::meter::MeterReader;
 use crate::mixer::{
     AdmittedEffects, AnyCommand, COMMAND_CAPACITY, Command, CommandKind, EffectCommand,
@@ -53,6 +55,11 @@ pub struct MixerController {
     /// batch is released whole or not at all.
     held: BTreeMap<(SampleTime, u64), Vec<Command>>,
     held_commands: usize,
+    /// The guests' batches waiting, as `held`.
+    guests: BTreeMap<(SampleTime, u64), Vec<Command>>,
+    /// The guests' commands released and maybe not applied yet: each the sample it is applied by.
+    guests_out: BinaryHeap<Reverse<SampleTime>>,
+    silent_patch: usize,
     seq: u64,
     meters: MeterReader,
 }
@@ -69,6 +76,7 @@ impl MixerController {
         device_outputs: usize,
         sample_rate: u32,
         lookahead: u64,
+        silent_patch: usize,
     ) -> Self {
         MixerController {
             commands,
@@ -83,6 +91,9 @@ impl MixerController {
             lookahead,
             held: BTreeMap::new(),
             held_commands: 0,
+            guests: BTreeMap::new(),
+            guests_out: BinaryHeap::with_capacity(GUEST_COMMANDS),
+            silent_patch,
             seq: 0,
         }
     }
@@ -102,6 +113,12 @@ impl MixerController {
     /// and sample date sent to it is in frames at this rate.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// The patch matrix after the configured ones: silent, for a guest that is to be heard
+    /// nowhere.
+    pub fn silent_patch(&self) -> usize {
+        self.silent_patch
     }
 
     /// Schedules a command for sample `at`. Never drops it: if it is beyond the lookahead or the
@@ -125,7 +142,18 @@ impl MixerController {
         replaces: u64,
     ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
         self.collect_returns();
-        AdmittedEffects::admit(effects, replaces, self.sample_rate, &self.shared)
+        AdmittedEffects::admit(effects, false, replaces, self.sample_rate, &self.shared)
+    }
+
+    /// [`Self::admit_effects`] for a guest's voice ([`crate::VoiceStart::guest`]): against a budget
+    /// of the guests' own ([`crate::GUEST_EFFECTS_BUDGET`]), which leaves the others theirs.
+    pub fn admit_guest_effects(
+        &mut self,
+        effects: VoiceEffects,
+        replaces: u64,
+    ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
+        self.collect_returns();
+        AdmittedEffects::admit(effects, true, replaces, self.sample_rate, &self.shared)
     }
 
     /// What the effects of this mixer may cost together at its device's present block size:
@@ -133,12 +161,23 @@ impl MixerController {
     ///
     /// [`EFFECTS_BUDGET`]: crate::EFFECTS_BUDGET
     pub fn effects_budget(&self) -> u64 {
-        self.shared.effects.budget()
+        self.shared.effects.budget(false)
     }
 
-    /// What every chain admitted and not yet freed takes of the budget together, tails included.
+    /// [`Self::effects_budget`] of the guests' voices.
+    pub fn guest_effects_budget(&self) -> u64 {
+        self.shared.effects.budget(true)
+    }
+
+    /// What every chain admitted and not yet freed takes of the budget together, tails included; the
+    /// guests' not counted.
     pub fn effects_cost(&self) -> u64 {
-        self.shared.effects.held()
+        self.shared.effects.held(false)
+    }
+
+    /// [`Self::effects_cost`] of the guests' voices.
+    pub fn guest_effects_cost(&self) -> u64 {
+        self.shared.effects.held(true)
     }
 
     /// Schedules a command to a voice's effects for sample `at`, as [`Self::send`] does: among equal
@@ -229,6 +268,12 @@ impl MixerController {
 
     /// Stamps each command with its send order and holds the batch, keyed by its earliest `at`.
     fn hold(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) {
+        let (key, cmds) = self.stamp(cmds);
+        self.held_commands += cmds.len();
+        self.held.insert(key, cmds);
+    }
+
+    fn stamp(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) -> ((SampleTime, u64), Vec<Command>) {
         let first = self.seq + 1;
         let cmds: Vec<Command> = cmds
             .into_iter()
@@ -242,8 +287,64 @@ impl MixerController {
             })
             .collect();
         let at = cmds.iter().map(|c| c.at).min().unwrap_or(0);
-        self.held_commands += cmds.len();
-        self.held.insert((at, first), cmds);
+        ((at, first), cmds)
+    }
+
+    /// Schedules commands of guests' voices ([`crate::VoiceStart::guest`]). At most
+    /// [`GUEST_COMMANDS`] of them are in the mixer at a time, in room of their own, so they never
+    /// hold up a command sent another way; the rest wait here, in order. A batch longer than that
+    /// is sent in parts.
+    pub fn send_guest_batch(&mut self, cmds: Vec<(SampleTime, CommandKind)>) {
+        let kind = |(at, kind)| (at, AnyCommand::Mixer(kind));
+        self.hold_guests(cmds.into_iter().map(kind).collect());
+    }
+
+    /// [`Self::send_effects`] for guests' voices, in the guests' room ([`Self::send_guest_batch`]).
+    pub fn send_guest_effects(&mut self, cmds: Vec<(SampleTime, EffectCommand)>) {
+        let kind = |(at, cmd)| (at, AnyCommand::Effects(cmd));
+        self.hold_guests(cmds.into_iter().map(kind).collect());
+    }
+
+    fn hold_guests(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) {
+        let mut rest = cmds;
+        while !rest.is_empty() {
+            let later = rest.split_off(rest.len().min(GUEST_COMMANDS));
+            let (key, part) = self.stamp(rest);
+            self.guests.insert(key, part);
+            rest = later;
+        }
+        self.pump();
+    }
+
+    /// Drops the guests' commands still waiting here for which `of` holds (a voice that must not
+    /// start any more). What the mixer has already is applied.
+    pub fn withdraw_guests(&mut self, of: impl Fn(&CommandKind) -> bool) {
+        self.guests.retain(|_, cmds| {
+            cmds.retain(|c| !matches!(&c.kind, AnyCommand::Mixer(kind) if of(kind)));
+            !cmds.is_empty()
+        });
+    }
+
+    fn pump_guests(&mut self, horizon: SampleTime) -> usize {
+        let now = self.samples_rendered();
+        while self.guests_out.peek().is_some_and(|Reverse(by)| *by < now) {
+            self.guests_out.pop();
+        }
+        let mut released = 0;
+        while let Some(batch) = self.guests.first_entry() {
+            let n = batch.get().len();
+            if batch.key().0 > horizon || self.guests_out.len() + n > GUEST_COMMANDS {
+                break;
+            }
+            let Ok(chunk) = self.commands.write_chunk_uninit(n) else {
+                break;
+            };
+            let cmds = batch.remove();
+            // A late one is applied as the next block begins.
+            (self.guests_out).extend(cmds.iter().map(|c| Reverse(c.at.max(now))));
+            released += chunk.fill_from_iter(cmds);
+        }
+        released
     }
 
     /// Frees returned voice starts, then releases held commands due within the lookahead, in
@@ -271,7 +372,7 @@ impl MixerController {
                 None => break,
             }
         }
-        released
+        released + self.pump_guests(horizon)
     }
 
     /// The due batches of stops that only batches of ramps are queued ahead of, in order. A
@@ -295,6 +396,11 @@ impl MixerController {
     /// or none. `None` if it does not fit (it stays held).
     fn release(&mut self, key: (SampleTime, u64)) -> Option<usize> {
         let n = self.held.get(&key)?.len();
+        // The guests' part of the queue is kept for them, as theirs is all they take.
+        let kept = GUEST_COMMANDS.saturating_sub(self.guests_out.len());
+        if self.commands.slots() < n.saturating_add(kept) {
+            return None;
+        }
         let chunk = self.commands.write_chunk_uninit(n).ok()?;
         let cmds = self.held.remove(&key)?;
         self.held_commands -= n;

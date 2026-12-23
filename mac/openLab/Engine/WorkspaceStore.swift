@@ -940,6 +940,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 cues.insert(group)
             case .goProtection(let active):
                 goProtected = active
+            // Nothing auditions from this app yet (#692), so no row shows it.
+            case .auditioning: continue
             case .warning(let w):
                 // A GO inside the protection time is the protection working, not a fault: the GO
                 // button flashes instead of a warning being listed.

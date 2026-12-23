@@ -334,7 +334,10 @@ fn hold(n: u128) -> Cue {
 }
 
 fn start_cue(n: u128) -> TransportAction {
-    TransportAction::Start { cue: id(n) }
+    TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    }
 }
 
 fn released(n: u128) -> TransportAction {
@@ -676,6 +679,39 @@ fn list_set(property: CueProperty) -> Command {
     }
 }
 
+/// A guest with Control auditions, which takes GO away from the operator no more than its GO in the
+/// show does; whether the app's GO auditions is the operator's own switch, which the guest is told.
+#[test]
+fn a_guest_auditions_and_moves_neither_the_active_list_nor_always_audition() {
+    let mut r = two_lists();
+    let mut g = r.join(1, CONTROL);
+    let main = r.s.control().workspace().cue_lists[0].id;
+    let (list, audition) = (second(), true);
+    let go = TransportAction::Go { list, audition };
+    assert_eq!(r.transport(&mut g, go), Ok(()));
+    let engine = r.s.control().engine();
+    assert!(engine.is_auditioning(id(11)) && !engine.state(id(11)).is_active());
+    assert_eq!(engine.playhead(list), Some(id(12)));
+    let snapshot = r.s.control().doc(DocId(0)).unwrap().snapshot();
+    assert_eq!(snapshot.active_list, Some(main));
+    let told = openlab_core::guest_message(ServerMessage::Snapshot {
+        snapshot: Box::new(snapshot),
+    });
+    let Some(ServerMessage::Snapshot { snapshot }) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(snapshot.auditioning, [id(11)]);
+    for request in [
+        Request::SetAlwaysAudition { on: true },
+        Request::SetAuditionWindows { open: true },
+    ] {
+        let id = RequestId(1);
+        let message = ClientMessage::Request { id, request };
+        let class = openlab_core::message_class(&message, r.s.control().workspace());
+        assert_eq!(class, openlab_core::GuestClass::HostOnly);
+    }
+}
+
 /// A guest starts a list as its trigger does and lets it go; that and its own GO on it leave the
 /// list the operator, a console and MIDI are on as it was, which only a move made here changes.
 #[test]
@@ -692,7 +728,16 @@ fn a_guest_starts_and_lets_go_of_a_list_and_never_takes_go_away_from_the_operato
     r.s.take_outbound();
     assert_eq!(r.transport(&mut g, release.clone()), Ok(()));
     assert!(!r.sounds_on(11));
-    assert_eq!(r.transport(&mut g, TransportAction::Go { list }), Ok(()));
+    assert_eq!(
+        r.transport(
+            &mut g,
+            TransportAction::Go {
+                list,
+                audition: false
+            }
+        ),
+        Ok(())
+    );
     assert!(r.active(12));
     let to = TransportAction::SetPlayhead {
         list,

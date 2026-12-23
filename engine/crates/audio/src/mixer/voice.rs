@@ -1526,8 +1526,10 @@ impl Voice {
             return Step::End;
         };
         let voice = self.id;
-        // Voices without a slice table report only VoiceFinished.
-        let events = self.has_slices();
+        // Voices without a slice table report only VoiceFinished, and a guest's no slices and
+        // loops: a short loop's would crowd the others' events out of the queue.
+        let guest = self.start.as_ref().is_some_and(|s| s.guest);
+        let events = self.has_slices() && !guest;
         let mut emit = |e: Event| {
             if events {
                 outbox.emit(e);

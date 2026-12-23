@@ -161,7 +161,15 @@ impl CueEngine {
         let post_wait = cx.secs(model.effective_post_wait(), &self.config);
         // A run that broke during its pre-wait, or a cue that has static problems now, skips its
         // action but keeps its timing.
-        let problems = self.refuses(cue, cx);
+        let route = self.route_of(cue);
+        let problems = self.refuses(cue, route, cx);
+        // An audition whose output has gone since it started says so once, here.
+        if problems
+            && self.side.is_some()
+            && matches!(self.slots.get(&cue), Some(Slot::Active(r)) if !r.is_broken())
+        {
+            self.warn_refused(cue, route, cx);
+        }
         // Broke at run time (feedback during its pre-wait): it never auto-follows (rule 2),
         // unless it failed before playing anything (skipped, as for static problems).
         let failed = matches!(self.slots.get(&cue),
@@ -270,13 +278,13 @@ impl CueEngine {
                 } = &model.kind
                 {
                     let (address, args) = send.single_message(address, args);
-                    cx.out.push(Action::SendOsc {
+                    cx.out.extend(route.send(Action::SendOsc {
                         cue,
                         at,
                         destination: *destination,
                         address,
                         args,
-                    });
+                    }));
                 }
                 // A cue with a message that cannot be sent has a problem and does not get here.
                 if let CueKind::Midi {
@@ -285,12 +293,12 @@ impl CueEngine {
                 } = &model.kind
                     && let Ok(bytes) = message.single_message()
                 {
-                    cx.out.push(Action::SendMidi {
+                    cx.out.extend(route.send(Action::SendMidi {
                         cue,
                         at,
                         patch: *patch,
                         bytes,
-                    });
+                    }));
                 }
                 if run.voice == Voice::Loaded {
                     cx.out.push(Action::UnloadVoice { cue, run: run.run });
@@ -379,7 +387,7 @@ impl CueEngine {
             self.continued.insert(cue);
         }
         if let Some(next) = self.next_sibling(cx.ws, cue) {
-            self.start(next, at, cx);
+            self.start(next, at, self.route_of(cue), cx);
         }
     }
 

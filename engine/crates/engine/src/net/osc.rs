@@ -2190,7 +2190,7 @@ impl Actor {
     /// of the broadcast that will say so: a `/go` that follows in the same breath must act on it.
     fn note_active_list(&mut self, doc: DocId, input: &OscInput) {
         let OscInput::Transport(
-            TransportAction::Go { list }
+            TransportAction::Go { list, .. }
             | TransportAction::GoFrom { list, .. }
             | TransportAction::SetPlayhead { list, .. }
             | TransportAction::SetPlayheadByNumber { list, .. }

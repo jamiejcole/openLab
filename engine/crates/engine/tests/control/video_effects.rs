@@ -524,7 +524,10 @@ fn an_edit_before_the_start_is_not_lost() {
                 rig.s.transport(load);
             }
             "preview" => {
-                rig.s.transport(TransportAction::Preview { cue: id(1) });
+                rig.s.transport(TransportAction::Preview {
+                    cue: id(1),
+                    audition: false,
+                });
                 rig.s.run(BLOCK);
             }
             _ => {}
@@ -942,7 +945,10 @@ fn a_device_move_leaves_an_effect_where_the_fade_has_it() {
     s.wait_until(|c| c.stage_host_pid().is_some());
     let mut start = |n| {
         let at = s.now();
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
         s.run(4 * BLOCK);
         at
     };

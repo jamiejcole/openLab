@@ -140,6 +140,7 @@ impl DocCx<'_> {
         }
         self.follow(fx, now);
         self.follow_plans(now, footprint.edited.iter().copied().collect());
+        self.follow_audition_ends(now, &footprint.edited.iter().copied().collect());
     }
 
     /// Slice markers or play counts edited while their cue plays are heard at once: each
@@ -284,6 +285,9 @@ impl DocCx<'_> {
             &busy,
             now,
         );
+        // An audition on a slot that is another's now, or no one's, is cut before that slot is
+        // routed: the slots are the show's to give, as without auditions.
+        let cut = self.cut_displaced_auditions(now);
         // One batch per device (split only past the queue's size), so a limit change moves
         // every patch on the same sample.
         self.eng.send_on(now, cmds);
@@ -303,13 +307,14 @@ impl DocCx<'_> {
         if !moves.is_empty() {
             self.send_commands(moves);
         }
+        self.follow_audition_patches(now);
         self.doc.warnings_dirty = true;
         let patches = if all {
             self.eng.patches.resolutions(self.doc.id)
         } else {
             changed
         };
-        let mut inputs = Vec::new();
+        let mut inputs = cut;
         if !patches.is_empty() {
             inputs.push(Input::Availability {
                 media: Vec::new(),
@@ -345,7 +350,10 @@ mod tests {
     fn a_failed_rollback_is_treated_as_an_edit() {
         let mut s = memo_show();
         let cue = CueId(uuid_zero());
-        s.transport(openlab_core::protocol::TransportAction::Start { cue });
+        s.transport(openlab_core::protocol::TransportAction::Start {
+            cue,
+            audition: false,
+        });
         assert_eq!(s.control().engine().state(cue), CueState::PreWaiting);
         let revision = s.control().revision();
         s.take_outbound();

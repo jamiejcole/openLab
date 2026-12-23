@@ -9,6 +9,7 @@ use crate::cue::CueKind;
 use crate::fade_curve::RampCurve;
 use crate::model::CueId;
 
+use super::audition::Route;
 use super::level::{self, Level, LevelParam};
 use super::run::{DuckLevel, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
@@ -35,10 +36,14 @@ impl CueEngine {
         if !video {
             self.seek_preview(cue, position, cx);
         }
+        // An audition is moved, never loaded: a cue at rest is loaded for the show.
+        if self.side.is_some() && !self.busy(cue) {
+            return;
+        }
         match self.slots.get(&cue) {
             // Loaded to the point past its pre-wait: GO starts the action there.
             None | Some(Slot::Loaded(_) | Slot::Lost(_)) if video => {
-                self.load(cue, pre_wait + seconds, cx);
+                self.load(cue, pre_wait + seconds, Route::Show, cx);
             }
             None | Some(Slot::Loaded(_) | Slot::Lost(_)) => self.seek_load(cue, position, cx),
             Some(Slot::Broken(_)) => cx.warn(EngineWarning::CueBroken { cue }),
@@ -62,7 +67,7 @@ impl CueEngine {
         if !self.clear_lost_to_start(cue, cx.now, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
-        if self.refuses(cue, cx) {
+        if self.refuses(cue, Route::Show, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
         let before = self.state(cue);

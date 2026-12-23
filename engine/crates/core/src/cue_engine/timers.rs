@@ -37,7 +37,12 @@ impl CueEngine {
     /// (an audio cue's action too: its voice is gone) frozen where the loss stopped it. Loaded and idle cues
     /// have none. Allocates nothing itself.
     pub fn timers(&self, at: SampleTime) -> impl Iterator<Item = TimerProgress> + '_ {
-        self.slots.iter().flat_map(move |(cue, slot)| {
+        // One row per cue: an audition's while nothing of the cue plays in the show.
+        let auditions = self.awake().into_iter().flat_map(|a| a.slots.iter());
+        let shown = (self.slots.iter())
+            .filter(|(cue, _)| !self.shows_audition(**cue))
+            .chain(auditions.filter(|(cue, _)| self.shows_audition(**cue)));
+        shown.flat_map(move |(cue, slot)| {
             let [pre, action, post] = match slot {
                 Slot::Active(run) => run_timers(*cue, run, at),
                 // Its time stands where the device loss left it.

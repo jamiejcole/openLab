@@ -232,14 +232,20 @@ fn a_long_show_leaves_no_voice_or_stream_behind() {
         go(&mut s);
         s.run(700);
         if round % 4 == 1 {
-            s.transport(TransportAction::Start { cue: id(100) });
+            s.transport(TransportAction::Start {
+                cue: id(100),
+                audition: false,
+            });
             s.transport(TransportAction::PauseAll);
             s.run(300);
             s.transport(TransportAction::ResumeAll);
         }
         if round % 4 == 2 {
             // A second trigger and a stop of a looping cue.
-            s.transport(TransportAction::Start { cue: id(5) });
+            s.transport(TransportAction::Start {
+                cue: id(5),
+                audition: false,
+            });
             s.transport(TransportAction::Stop {
                 cue: id(10),
                 fade_out: None,
@@ -297,7 +303,8 @@ fn a_lost_rejection_breaks_the_cue() {
     s.settle_media();
     start(&mut s, 1);
     s.run(BLOCK * 12);
-    s.render_only(400 * 1100);
+    // More loops than the event queue holds, the guests' part of it included.
+    s.render_only(400 * 1500);
     start(&mut s, 2);
     s.render_only(BLOCK * 4);
     assert!(s.control().mixer().dropped_events() > 0);
@@ -373,8 +380,14 @@ fn a_stop_all_and_a_cues_own_panic_end_playback_through_the_control_loop() {
     // OSC `/cue/{n}/panic`, `/stop` and `/hardStop` arrive as these transport actions.
     let long = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &long, 0), audio(2, &long, 1)]));
-    s.transport(TransportAction::Start { cue: id(1) });
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     // One cue's own panic fades that cue out and leaves the other playing.
     s.transport(TransportAction::PanicCue { cue: id(1) });
@@ -394,7 +407,10 @@ fn a_stop_all_and_a_cues_own_panic_end_playback_through_the_control_loop() {
     );
     assert_eq!(s.control().live_voices(), 0);
     // The same for the hard form.
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::HardStopAll);
     s.run(BLOCK * 4);
@@ -408,8 +424,14 @@ fn a_second_panic_on_a_fading_cue_stops_it_within_the_next_blocks() {
     // panic time, the second hard-stops it at once; the other cue plays on.
     let long = wav(&dc(80_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &long, 0), audio(2, &long, 1)]));
-    s.transport(TransportAction::Start { cue: id(1) });
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::PanicCue { cue: id(1) });
     s.run(BLOCK * 4);
@@ -440,7 +462,10 @@ fn panic_selected_fades_only_the_selection_and_a_second_press_cuts_it() {
     ]);
     let mut s = show(ws);
     for n in 1..=3 {
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
     }
     s.run(BLOCK * 4);
     let selected = || TransportAction::Batch {
@@ -485,7 +510,10 @@ fn a_batch_panicking_a_group_and_its_child_fades_the_child() {
         },
     );
     let mut s = show(workspace(vec![group]));
-    s.transport(TransportAction::Start { cue: id(10) });
+    s.transport(TransportAction::Start {
+        cue: id(10),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::Batch {
         actions: vec![
@@ -545,7 +573,10 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
     go(&mut s);
     s.run(BLOCK * 4);
     s.take_outbound();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     s.run(BLOCK * 8);
     let sent = warnings(&s.take_outbound());
     assert!(
@@ -1025,8 +1056,14 @@ fn a_restart_and_a_preview_have_their_effects_from_the_first_sample() {
         s.control_mut().hold_chains(true);
         let t = s.now() as usize;
         s.transport(match preview {
-            true => TransportAction::Preview { cue: id(1) },
-            false => TransportAction::Start { cue: id(1) },
+            true => TransportAction::Preview {
+                cue: id(1),
+                audition: false,
+            },
+            false => TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            },
         });
         s.run(1000);
         let x = &s.channel(0)[t + 41..t + 900];
@@ -1261,8 +1298,14 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
             let what = next(18);
             done.push((what, n));
             let action = match what {
-                0..=3 => TransportAction::Start { cue: c },
-                4 => TransportAction::Start { cue: id(5) },
+                0..=3 => TransportAction::Start {
+                    cue: c,
+                    audition: false,
+                },
+                4 => TransportAction::Start {
+                    cue: id(5),
+                    audition: false,
+                },
                 5 | 6 => TransportAction::Stop {
                     cue: c,
                     fade_out: None,
@@ -1276,7 +1319,10 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
                 },
                 11 if next(3) == 0 => TransportAction::Panic,
                 11 => TransportAction::StopAll,
-                12 => TransportAction::Preview { cue: c },
+                12 => TransportAction::Preview {
+                    cue: c,
+                    audition: false,
+                },
                 13 => {
                     let db = next(12) as f64 - 6.0;
                     let edit = json!({"type": "set_param", "id": uuid(2), "param": "output",

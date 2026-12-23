@@ -153,7 +153,10 @@ fn a_new_workspace_plays_without_a_mapping_step() {
     let path = wav(&dc(400, 0.5));
     add_audio(&mut s, &snap, &path);
     assert_eq!(s.control().engine().state(id(50)), CueState::Idle);
-    s.transport(TransportAction::Start { cue: id(50) });
+    s.transport(TransportAction::Start {
+        cue: id(50),
+        audition: false,
+    });
     s.run(1000);
     assert!(
         first_nonzero(&s.channel(0)).is_some(),

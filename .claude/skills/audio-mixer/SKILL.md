@@ -29,10 +29,10 @@ The mixer renders voices into the device buffer on the audio thread. The control
 
 | Queue | Direction | Capacity | Contents |
 |---|---|---|---|
-| commands | control to audio | `COMMAND_CAPACITY` 1024 | `Command { at, kind }` |
-| effect events | audio to control | 1024 | `EffectEvent` (`poll_effect_event`), kept apart from `Event` so that only who gives voices effects has to know them |
-| events | audio to control | 1024 | small `Copy` `Event` with exact sample `at`; when full, dropped and counted. Not sorted by `at` within a block |
-| returns | audio to control | commands + `PENDING_CAPACITY` + 4 x voices + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
+| commands | control to audio | `COMMAND_CAPACITY` 1024 (+ `GUEST_COMMANDS`, kept for guests) | `Command { at, kind }` |
+| effect events | audio to control | `EVENT_CAPACITY` 1280 | `EffectEvent` (`poll_effect_event`), kept apart from `Event` so that only who gives voices effects has to know them |
+| events | audio to control | `EVENT_CAPACITY` 1280 | small `Copy` `Event` with exact sample `at`; when full, dropped and counted. Not sorted by `at` within a block |
+| returns | audio to control | commands + `PENDING_CAPACITY` + `GUEST_COMMANDS` (theirs pending) + 4 x voices, `GUEST_VOICES` among them, + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
 
 ## `MixerConfig` limits (validated in `Mixer::new`)
 | Field | Default | Limit |
@@ -45,6 +45,11 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | `max_voice_channels` | 8 | 1 to 64; a device's mixer (`host::device_mixer_config`, also the base of every other output device's) raises it to the widest cue, `MAX_MIC_CHANNELS` (24), so the mixer never refuses a Mic cue the model accepts (`a_mic_cue_of_the_most_channels_plays`) |
 | `patches` | 8 | 1 to 64 |
 | `lookahead_ms` | 500 | 10 to 60000 |
+
+**Guests** (`guests.rs`; auditions). `Mixer::new` allocates on top of the configuration: `GUEST_VOICES` (32) slots at the end of the pool, used only by a `VoiceStart::guest` (the others never use them: each part is full on its own, and the others sit where they would without guests, so sums are bit-equal), and one patch after the configured ones (`silent_patch`) that starts silent, ignores routing and takes guests only.
+- Their effects have a budget of their own, `GUEST_EFFECTS_BUDGET` (6 % of a core, shrinking in short blocks as the others' does): `admit_guest_effects`, `guest_effects_cost`. `make_way` looks at each part of the pool alone, so a guest's tail never makes way for another voice nor the other way round. `EffectLoad` tells the parts apart by pool slot.
+- `send_guest_batch` and `send_guest_effects` keep at most `GUEST_COMMANDS` (256) in the queue and the pending set, both that much larger; the rest wait on the control thread, `withdraw_guests` drops them. A guest reports no loops or slice ends.
+- Cost: about 9 MiB (measured) per output device's mixer at 24 channels a voice, 128 cue outputs and 1024-frame blocks; processor time only while guests play.
 
 ## Faults
 - The mixer notes the stage it is in (a plain field write) and `process_guarded` blames a panic on it.

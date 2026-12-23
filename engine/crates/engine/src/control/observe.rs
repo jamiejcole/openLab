@@ -229,6 +229,18 @@ impl Engine {
         );
     }
 
+    /// An audition was refused: `why`, a few times a window at most.
+    pub(super) fn observe_refused_audition(&mut self, why: String) {
+        self.limited_many(
+            LogKind::Trigger,
+            LogLevel::Warn,
+            OSC_LOGGED_PER_WINDOW,
+            "audition".to_owned(),
+            Some(why),
+            1,
+        );
+    }
+
     /// Records `detail` as `kind` from `source` unless that source has used its `limit` for the
     /// current window; what is held back is counted and summarised when the window ends (or
     /// the next record of the source opens a new one).
@@ -700,6 +712,10 @@ impl DocCx<'_> {
             return;
         }
         for action in actions {
+            let (action, how) = match action {
+                Action::Audition { action, .. } => (&**action, "audition of "),
+                action => (action, ""),
+            };
             let (cue, what, needs) = match action {
                 Action::StartVoice { cue, at, .. } => {
                     (*cue, format!("starts playing at sample {at}"), 1)
@@ -713,7 +729,7 @@ impl DocCx<'_> {
             };
             if level >= needs {
                 let label = self.cue_label(cue);
-                self.log(LogLevel::Debug, format!("playback: {label} {what}"));
+                self.log(LogLevel::Debug, format!("playback: {how}{label} {what}"));
             }
         }
     }

@@ -192,6 +192,7 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
         playheads,
         active_list,
         previewing,
+        auditioning,
         played,
         playlist_next,
         warnings,
@@ -214,6 +215,7 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
         playheads,
         active_list,
         previewing,
+        auditioning,
         played,
         playlist_next,
         warnings: warnings.into_iter().map(guest_warning).collect(),
@@ -265,6 +267,8 @@ fn guest_document(mut document: DocumentState) -> DocumentState {
         live_fade_preview: _,
         osc_capture: _,
         midi_capture: _,
+        // Told: its own GO auditions too while this is on.
+        always_audition: _,
     } = &document;
     document.path = document.path.as_deref().map(guest_path);
     document
@@ -340,6 +344,7 @@ fn guest_settings(mut settings: WorkspaceSettings) -> WorkspaceSettings {
         midi_controls: _,
         log_midi_in: _,
         log_midi_out: _,
+        audition: _,
     } = &settings;
     settings.osc_access = OscAccess {
         no_passcode: OscRights::NONE,
@@ -422,6 +427,7 @@ fn guest_change(change: RuntimeChange) -> RuntimeChange {
         | RuntimeChange::GroupWarning { .. }
         | RuntimeChange::Playhead { .. }
         | RuntimeChange::Preview { .. }
+        | RuntimeChange::Auditioning { .. }
         | RuntimeChange::Played { .. }
         | RuntimeChange::PlaylistNext { .. }
         | RuntimeChange::GoProtection { .. }

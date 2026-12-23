@@ -11,10 +11,10 @@ use common::*;
 use openlab_audio::effects::{Chain, EffectKind, EffectSpec};
 use openlab_audio::{
     AdmittedEffects, CommandKind, Curve, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam,
-    EffectsRefused, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
-    MixerController, OfflineRenderer, PatchRamp, Plays, RAMP_TOLERANCE, RejectReason, SILENCE_DB,
-    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
-    db_to_linear, ramp_value,
+    EffectsRefused, Event, Fade, FadeShape, FinishReason, GUEST_EFFECTS_BUDGET, GainTarget,
+    MAX_GAIN, MixerConfig, MixerController, OfflineRenderer, PatchRamp, Plays, RAMP_TOLERANCE,
+    RejectReason, SILENCE_DB, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects,
+    VoiceId, VoiceStart, db_to_linear, ramp_value,
 };
 use proptest::prelude::*;
 
@@ -2654,4 +2654,139 @@ fn random_shows_with_effects_are_the_same_in_any_blocks() {
         close_to(&whole.0, &parts.0);
         assert_eq!(whole.1, parts.1, "seed {seed}");
     }
+}
+
+/// What guests have is their own: with their part of the pool full and their commands piled up, a
+/// voice of the others starts in the slot it has without them and its commands apply on their
+/// samples, a guest past the part is refused, and one on the silent patch is heard nowhere, however
+/// it is routed.
+#[test]
+fn guests_take_nothing_of_the_others() {
+    let render = |guests: bool| {
+        let (mut ctl, mut r) = setup(MixerConfig {
+            max_voices: 2,
+            patches: 1,
+            ..config(2)
+        });
+        let silent = u16::try_from(ctl.silent_patch()).unwrap();
+        let start = |id: u64, guest: bool, patch: u16| {
+            let tone: Vec<f32> = (0..4096).map(|k| (k as f32 * 0.37).sin() * 0.3).collect();
+            let rx = source(&tone);
+            let mut v = VoiceStart::new(VoiceId(id), rx, 1, 2);
+            v.set_crosspoint(0, 0, 1.0);
+            (v.guest, v.patch) = (guest, patch);
+            (0, CommandKind::StartVoice(Box::new(v)))
+        };
+        if guests {
+            let starts = 0..=openlab_audio::GUEST_VOICES as u64;
+            ctl.send_guest_batch(starts.map(|k| start(100 + k, true, silent)).collect());
+            ctl.send(0, CommandKind::SnapPatch { patch: silent });
+            let gain = CommandKind::SetPatchRouting {
+                patch: silent,
+                cue_output: 0,
+                device_output: 0,
+                gain: 1.0,
+            };
+            ctl.send(0, gain);
+            let ramp = |_| {
+                let (voice, target) = (VoiceId(100), GainTarget::Master);
+                let (gain, fade) = (1.0, Fade::NONE);
+                let ramp = CommandKind::Ramp {
+                    voice,
+                    target,
+                    gain,
+                    fade,
+                };
+                (0, ramp)
+            };
+            ctl.send_guest_batch((0..20_000).map(ramp).collect());
+        }
+        ctl.send_batch(vec![start(1, false, 0), start(2, false, 0)])
+            .unwrap();
+        ctl.send_batch(vec![start(3, false, 0)]).unwrap();
+        let mut out = Vec::new();
+        for _ in 0..16 {
+            out.extend(r.render(64, &[64]));
+            ctl.pump();
+        }
+        let mut refused = Vec::new();
+        while let Some(e) = ctl.poll_event() {
+            if let Event::VoiceRejected { voice, reason, .. } = e {
+                assert_eq!(reason, RejectReason::PoolFull);
+                refused.push(voice.0);
+            }
+        }
+        (out, refused)
+    };
+    let (alone, refused) = render(false);
+    assert_eq!(refused, vec![3]);
+    let (beside, mut refused) = render(true);
+    refused.sort_unstable();
+    assert_eq!(refused, vec![3, 100 + openlab_audio::GUEST_VOICES as u64]);
+    assert!(alone.iter().any(|x| *x != 0.0));
+    assert!(alone == beside, "the others were changed");
+}
+
+/// The guests' effects have a budget of their own: full, it refuses a guest and nobody else, and
+/// the other way round; and tails make way only on their own side.
+#[test]
+fn the_effects_of_guests_take_nothing_of_the_others_budget() {
+    let hall = [EffectSpec::new(EffectKind::Reverb); 8];
+    let chain = || VoiceEffects::new(48_000, 1, &hall).unwrap();
+    let cost = chain().cost();
+    let (fit, theirs) = (EFFECTS_BUDGET / cost, GUEST_EFFECTS_BUDGET / cost);
+    let (mut ctl, mut r) = setup(config(1));
+    let guests: Vec<_> = (0..theirs)
+        .map(|_| ctl.admit_guest_effects(chain(), 0).unwrap())
+        .collect();
+    assert_eq!(ctl.guest_effects_cost(), theirs * cost);
+    assert_eq!(ctl.effects_cost(), 0);
+    let free = GUEST_EFFECTS_BUDGET - theirs * cost;
+    let refused = EffectsRefused::Budget { cost, free };
+    assert_eq!(ctl.admit_guest_effects(chain(), 0).unwrap_err(), refused);
+    let show: Vec<_> = (0..fit)
+        .map(|_| ctl.admit_effects(chain(), 0).unwrap())
+        .collect();
+    assert!(ctl.admit_effects(chain(), 0).is_err());
+
+    // All ring, then one voice more starts on each side.
+    let silent = u16::try_from(ctl.silent_patch()).unwrap();
+    let mut starts = Vec::new();
+    for (id, fx) in (0..).zip(show) {
+        let mut v = voice(&ctl, id, source(&[0.5; 1000]), 1);
+        v.effects = Some(fx);
+        send_start(&mut ctl, id, v);
+    }
+    for (id, fx) in (100..).zip(guests) {
+        let mut v = voice(&ctl, id, source(&[0.5; 1000]), 1);
+        (v.effects, v.guest, v.patch) = (Some(fx), true, silent);
+        starts.push((id, CommandKind::StartVoice(Box::new(v))));
+    }
+    ctl.send_guest_batch(starts);
+    r.render(3000, &[512]);
+    assert_eq!(ctl.ringing_voices().count() as u64, fit + theirs);
+    let mut v = voice(&ctl, 200, source(&vec![0.0; 90_000]), 1);
+    v.effects = Some(ctl.admit_guest_effects(chain(), 0).unwrap());
+    (v.guest, v.patch) = (true, silent);
+    ctl.send_guest_batch(vec![(4000, CommandKind::StartVoice(Box::new(v)))]);
+    r.render(3000, &[512]);
+    let gone = effect_events(&mut ctl);
+    assert_eq!(gone.len(), 1, "one guest made way: {gone:?}");
+    assert!(
+        gone.iter().any(|e| tail_ended(100)(e).is_some()),
+        "{gone:?}"
+    );
+    let mut v = voice(&ctl, 201, source(&vec![0.0; 90_000]), 1);
+    v.effects = Some(ctl.admit_effects(chain(), 0).unwrap());
+    send_start(&mut ctl, 7000, v);
+    r.render(3000, &[512]);
+    let gone = effect_events(&mut ctl);
+    assert_eq!(gone.len(), 1, "one of the others made way: {gone:?}");
+    assert!(gone.iter().any(|e| tail_ended(0)(e).is_some()), "{gone:?}");
+    // A guest's effects are told what to do in the guests' own room for commands.
+    let (voice, effects) = (VoiceId(200), None);
+    ctl.send_guest_effects(vec![(0, EffectCommand::Replace { voice, effects })]);
+    r.render(3000, &[512]);
+    ctl.collect_returns();
+    assert_eq!(ctl.guest_effects_cost(), (theirs - 1) * cost);
 }

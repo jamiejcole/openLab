@@ -87,6 +87,18 @@ pub enum ChainCommand {
     Settle { voice: VoiceId },
 }
 
+impl ChainCommand {
+    pub fn voice(&self) -> VoiceId {
+        match self {
+            Self::Release { voice, .. }
+            | Self::Install { voice, .. }
+            | Self::Set { voice, .. }
+            | Self::SetOn { voice, .. }
+            | Self::Settle { voice } => *voice,
+        }
+    }
+}
+
 /// A value on its way: where a Fade cue has it on each sample.
 #[derive(Clone, Debug)]
 struct Glide {
@@ -349,6 +361,7 @@ impl Rack {
             channels,
             effects,
             urgent,
+            audition: false,
         })
     }
 
@@ -515,6 +528,8 @@ pub(super) struct Ring {
     pub(super) preview: bool,
     /// The patch slots it sounds through.
     pub(super) slots: Vec<u16>,
+    /// The outputs it was given levels for.
+    pub(super) levelled: usize,
 }
 
 /// A run whose own voice is over: the cue engine is told when what it left ringing is too.
@@ -885,6 +900,8 @@ impl Voices {
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable_by_key(|id| id.0);
+        let audition = self.auditions;
+        let build = |job| Order::Build(ChainJob { audition, ..job });
         for id in ids {
             let Some(r) = self.recs.get_mut(&id) else {
                 continue;
@@ -900,7 +917,7 @@ impl Voices {
             }
             rack.format = format.or(rack.format);
             if rack.format.is_some() {
-                orders.extend(rack.order(ticket(), now, urgent).map(Order::Build));
+                orders.extend(rack.order(ticket(), now, urgent).map(build));
             }
         }
         for cue in std::mem::take(&mut self.ahead) {
@@ -909,6 +926,14 @@ impl Voices {
             }
         }
         orders
+    }
+
+    /// Whether a voice here waits for the chain asked for as `ticket`.
+    pub(in crate::control) fn waits_for_chain(&self, ticket: u64) -> bool {
+        let racks = self.recs.values().filter_map(|r| r.rack.as_ref());
+        racks
+            .chain(self.spares.values())
+            .any(|k| k.waits_for(ticket))
     }
 
     /// A chain asked for as `ticket` is there: it goes into its voice, or waits for its start.
@@ -1118,6 +1143,7 @@ impl Voices {
             run: trail.unwrap_or(r.run),
             preview: r.preview,
             slots: r.slot.iter().chain(&r.former).copied().collect(),
+            levelled: r.levelled,
         };
         self.rings.insert(voice, ring);
     }
@@ -1243,10 +1269,13 @@ impl Voices {
                 continue;
             };
             // Not known before its file is probed, or its input open.
-            let Ok((ready, _)) = priming::cue_file(c, env) else {
+            let Ok((ready, _)) = priming::cue_file(c, AuditionOutput::Unchanged, env) else {
                 continue;
             };
-            let format = (rate_for(env, cue), ready.probed.info.channels);
+            let format = (
+                rate_for(env, cue, AuditionOutput::Unchanged),
+                ready.probed.info.channels,
+            );
             let kinds = list.iter().filter_map(|e| dsp_kind(e.kind()?));
             let takes = Chain::line_bytes(format.0, usize::from(format.1), kinds);
             if bytes > 0.0 && bytes + takes > AHEAD_BYTES {

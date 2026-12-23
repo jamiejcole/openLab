@@ -380,6 +380,8 @@ impl Converter<'_, '_> {
             cycle_continue: None,
             toggle_flag: None,
             cycle_target_type: None,
+            audition_go: None,
+            audition_preview: None,
         };
         for (name, value) in entries {
             let slot = match name.as_str() {
@@ -400,7 +402,7 @@ impl Converter<'_, '_> {
                 "cycleContinue" => &mut keys.cycle_continue,
                 "flag" => &mut keys.toggle_flag,
                 "cycleTargetType" => &mut keys.cycle_target_type,
-                // QLab actions openLab lacks (audition): nothing to keep and nothing the
+                // QLab actions the import does not read (audition): nothing to keep and nothing the
                 // operator needs told (owner, 2026-11-26).
                 _ => continue,
             };

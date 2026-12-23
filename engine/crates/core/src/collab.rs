@@ -389,6 +389,8 @@ fn request_class(request: &Request) -> GuestClass {
         | Request::SetTimecodeInputOverride { .. }
         | Request::SetShowMode { .. }
         | Request::SetLiveFadePreview { .. }
+        | Request::SetAlwaysAudition { .. }
+        | Request::SetAuditionWindows { .. }
         | Request::SetOscCapture { .. }
         | Request::SetMidiCapture { .. }
         // Who else may join, and the shows this computer has joined.

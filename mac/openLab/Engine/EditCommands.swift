@@ -135,6 +135,8 @@ enum WorkspaceKey: String, CaseIterable, Hashable, Sendable {
     case cycleContinue = "cycle_continue"
     case toggleFlag = "toggle_flag"
     case cycleTargetType = "cycle_target_type"
+    case auditionGo = "audition_go"
+    case auditionPreview = "audition_preview"
 }
 
 /// The on/off switches of the workspace settings that are the engine's to store (`WorkspaceSetting`
@@ -272,6 +274,14 @@ extension Command {
     /// or Reset). `hotkeys` is the `settings.hotkeys` object with every key, null for none.
     static func setKeyMap(_ hotkeys: JSONValue) -> Command {
         let setting = JSONValue.object(["type": .string("hotkeys"), "value": hotkeys])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+
+    /// `SetWorkspaceSetting { audition { row } }`: where one kind of auditioned output goes (PB-09).
+    /// The engine refuses a patch or stage the workspace does not have.
+    static func setAudition(_ row: AuditionRow, _ value: AuditionValue) -> Command {
+        let choice = JSONValue.object(["type": .string(row.rawValue), "value": value.json])
+        let setting = JSONValue.object(["type": .string("audition"), "row": choice])
         return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
     }
 

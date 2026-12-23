@@ -26,7 +26,7 @@ use crate::common::{Env, env, names, set_mtime};
 use crate::show::*;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, RecoveryChoice, Request, RequestId,
-    ResultData, ServerMessage, Snapshot, WireCueState, WireProblem, WireWarning,
+    ResultData, ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem, WireWarning,
 };
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
 use openlab_engine::control::offline::OfflineShow;
@@ -3016,6 +3016,71 @@ fn show_mode_is_saved_with_the_workspace_and_restored_on_open() {
     assert!(!fs::read_to_string(&a).unwrap().contains("show_mode"));
     assert!(!opens_in_show_mode(&mut r, &b));
     assert!(!opens_in_show_mode(&mut r, &a), "saved in Edit Mode");
+}
+
+/// Always audition is kept for every client to see (PB-09): in `document`, in a snapshot, and as a
+/// warning the pre-show check counts, in Show Mode too. It is no edit and never written to the
+/// file; a panic leaves it on, and a workspace opened, this one again too, starts with it off.
+#[test]
+fn always_audition_is_seen_by_all_unsaved_and_off_at_open() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let path = r.env.show_path();
+    let warned = |s: &mut OfflineShow| {
+        let done = request(s, Request::PreshowCheck {});
+        let report = (done.iter()).find_map(|m| match m {
+            ServerMessage::Result {
+                outcome:
+                    Outcome::Ok(OkBody {
+                        data: Some(ResultData::PreshowCheck(report)),
+                        ..
+                    }),
+                ..
+            } => Some(report.clone()),
+            _ => None,
+        });
+        let is = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "always_audition");
+        report.expect("no report").system.iter().any(is)
+    };
+    let says = |msgs: &[ServerMessage]| -> Vec<bool> {
+        (msgs.iter())
+            .filter_map(|m| match m {
+                ServerMessage::Document { document } => Some(document.always_audition),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(!warned(&mut r.s));
+    ok_result(&request(&mut r.s, Request::SetShowMode { on: true }));
+    r.s.take_outbound();
+    ok_result(&request(&mut r.s, Request::SetAlwaysAudition { on: true }));
+    ok_result(&request(&mut r.s, Request::SetAlwaysAudition { on: true }));
+    r.s.run(100);
+    assert_eq!(says(&r.s.take_outbound()), vec![true]);
+    assert!(r.s.control().snapshot().document.always_audition);
+    assert!(warned(&mut r.s));
+    assert!(!r.s.control().is_unsaved(), "a switch is not an edit");
+    r.s.transport(TransportAction::Panic);
+    r.s.run(100);
+    assert!(r.s.control().snapshot().document.always_audition);
+    save_as(&mut r.s, &path);
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("always_audition"));
+    for source in [Request::New {}, open(&path)] {
+        let replies = request(&mut r.s, source);
+        assert!(!snapshot(&replies).document.always_audition);
+    }
+    assert!(!warned(&mut r.s));
+    ok_result(&request(&mut r.s, Request::SetAlwaysAudition { on: true }));
+    ok_result(&request(&mut r.s, Request::SetAlwaysAudition { on: false }));
+    assert!(!warned(&mut r.s));
+}
+
+/// The audition windows are refused by name: pictures are not auditioned yet.
+#[test]
+fn audition_windows_are_refused() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let replies = request(&mut r.s, Request::SetAuditionWindows { open: true });
+    assert_eq!(error_code(&replies), ErrorCode::Unsupported);
 }
 
 /// The live fade preview belongs to one workspace: it is reported in `document`, is no edit,

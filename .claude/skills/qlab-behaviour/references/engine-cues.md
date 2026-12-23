@@ -91,6 +91,25 @@ C-Q8 | Preview uses the cue's own levels and built-in fade-in (linear curve) | u
 Q209 | Preview skips pre-waits, ignores auto-continue/auto-follow; several previews start through normal outputs | manual: auditioning-cues
 Q210 | StopPreview fade is 50 ms | assumed
 Q211 | Audio, Video (and Image) cues preview, and groups of them; other kinds do not (Video: Q843) | manual: auditioning-cues
+Q1720 | Audition (PB-09) is built: outputs of its own for auditioned cues, rows for audio, video, MIDI, timecode, network and cues aimed at a patch; keys Option-Space and Option-V; rows for both in the OSC and MIDI controls | user 2026-12-23 (#692)
+Q1721 | With nothing set, an audition uses the show's own outputs. A chosen output that is missing (patch deleted, device gone) skips the cue with a notice, never the show's output | user 2026-12-23 (#692)
+Q1722 | An auditioned Stop, Fade or other control cue never touches a cue of the show. QLab's Stop does stop it: deliberate deviation | user 2026-12-23 (#692)
+Q1723 | An auditioned Fade or Reset aimed at a patch changes nothing by default (row `patch_cues`), as show cues may play through that patch; the row can let it act | assumed 2026-12-23 (searched: audition target patch; manual out of reach)
+Q1724 | Always audition is kept per open workspace, off at open and not saved; allowed in Show Mode with a warning | user 2026-12-23 (#692)
+Q1725 | A cue of the show that stops, fades, pauses, resets, ducks or stops others never touches an auditioning cue either; only starting the cue in the show does: its audition fades out over 50 ms (at once if paused or waiting) and the cue plays from its start | assumed 2026-12-23 (searched: audition, preview, stop others)
+Q1726 | A cue playing in the show, paused too, is not auditioned: a notice says so, the show's cue goes on, an audition's GO still moves the playhead past it. Its Audition Preview plays beside it | assumed 2026-12-23 (searched: audition, preview V4)
+Q1727 | The operator's own Stop, Pause, Resume, Reset, panic, seek and Revert on a cue act on its audition too; Load is the show's. A hotkey's release and incoming timecode never act on an audition | assumed 2026-12-23 (searched: audition, trigger released, revert fade)
+Q1728 | An audition, with all it starts, keeps the outputs chosen when it began: a row changed meanwhile counts from the next audition, so nothing begun in headphones moves to the house | assumed 2026-12-23 (searched: audition, patch change)
+Q1729 | An audition marks no cue as played, loads nothing ahead for auto-load, and has random picks of its own, so it changes nothing the show does next but the playhead (GO) and what Q1730 names | assumed 2026-12-23 (searched: second colour, auto-load, random)
+Q1730 | An auditioned Arm, Disarm, Target or GoTo acts as in the show, for the show too: they change the list, not a sound | assumed 2026-12-23 (searched: audition, arm, goto)
+Q1731 | An audition whose device is lost ends with what it would have started, is not left paused or broken, and can be tried again at once | assumed 2026-12-23 (searched: device lost, audition)
+Q1770 | Clearing the device of the patch an audition plays through, or deleting the patch, ends that audition, with a notice; a cue playing in the show on it pauses, or plays on, as before | assumed 2026-12-23 (searched: audition, unmapped, clear patch)
+Q1771 | At most 16 cues audition at once, over all open workspaces; one more is skipped with a notice. Auditions never take a voice, stream, patch or input the show could use, and none is ended for the show | assumed 2026-12-23 (searched: audition, limit, voices)
+Q1772 | An audition with no output, while the primary audio device is lost and another plays, ends as one on a lost device does | assumed 2026-12-23 (searched: audition, device lost, no output)
+Q1773 | An auditioning cue shows its time and its level meter as a playing one does; when the cue also plays in the show, those are the show's | assumed 2026-12-23 (searched: audition, meters, progress)
+Q1774 | Always audition turns only the app's own GO and Preview into auditions; cue hotkeys, cart tiles, triggers, MIDI GO and OSC `/go` play in the show, and what runs when it is switched goes on where it is | assumed 2026-12-23 (#692 design; searched: always audition)
+Q1775 | While always audition is on, a warning stands in the workspace's warnings and the pre-show check counts it as a problem, in Show Mode or not | assumed 2026-12-23 (searched: always audition, show mode)
+Q1776 | Audition GO and Audition Preview by MIDI or a custom OSC address act on the active list as GO and Preview Selected do, with the right GO needs, whether always audition is on or off | assumed 2026-12-23 (searched: audition, osc controls)
 
 ## Basics and Triggers fields
 Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarmed, broken, already loaded or running is left alone; a group auto-loads as Load does | manual p. 128 + assumed

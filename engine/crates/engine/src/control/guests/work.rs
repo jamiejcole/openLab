@@ -90,7 +90,11 @@ impl<'a> Wake<'a> {
 /// The cues `action` starts, one by one or in a batch.
 fn started(action: &TransportAction) -> Vec<CueId> {
     let one = |action: &TransportAction| match action {
-        TransportAction::Start { cue } => Some(*cue),
+        // Letting go of a press ends nothing on the audition outputs.
+        TransportAction::Start {
+            cue,
+            audition: false,
+        } => Some(*cue),
         _ => None,
     };
     match action {
@@ -103,9 +107,16 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 /// cues that stop names; `None`: everything. A playhead move or a load starts nothing.
 fn may_start(action: &TransportAction, stopped: Option<&Stopped<'_>>) -> bool {
     match action {
-        TransportAction::Start { cue }
+        TransportAction::Start {
+            cue,
+            audition: true,
+        } => stopped.is_none_or(|s| !s.release && s.touches(*cue)),
+        TransportAction::Start {
+            cue,
+            audition: false,
+        }
         | TransportAction::Resume { cue }
-        | TransportAction::Preview { cue }
+        | TransportAction::Preview { cue, .. }
         // One that waits here starts its cue again.
         | TransportAction::TriggerReleased { cue } => stopped.is_none_or(|s| s.touches(*cue)),
         // Which cue it starts is not known before it does.

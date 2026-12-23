@@ -118,6 +118,7 @@ fn snapshot(revision: u64) -> Snapshot {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
         workspace: workspace(vec![]),
         cue_states: vec![],
@@ -130,6 +131,7 @@ fn snapshot(revision: u64) -> Snapshot {
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        auditioning: Vec::new(),
     }
 }
 
@@ -365,7 +367,10 @@ fn rename(n: u128) -> ClientMessage {
 fn go(n: u64) -> ClientMessage {
     ClientMessage::Transport {
         id: RequestId(n),
-        action: TransportAction::Go { list: list_id() },
+        action: TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        },
     }
 }
 

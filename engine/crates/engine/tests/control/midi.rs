@@ -174,7 +174,10 @@ fn a_new_workspace_gets_one_midi_patch_per_output() {
 fn go_sends_the_exact_bytes_once_and_send_message_leaves_the_playhead() {
     let midi = devices();
     let mut s = midi_show(vec![midi_cue(1, note_on()), memo(2)], &midi, |_| {});
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     assert_eq!(
         sent(&mut s, &midi),
         [("Desk".to_owned(), vec![0x90, 60, 64])]
@@ -220,7 +223,10 @@ fn an_output_unplugged_mid_show_breaks_its_cues_until_it_comes_back() {
     assert!(sent(&mut s, &midi).is_empty());
     midi.plug_output("Desk");
     assert!(s.wait_for(|c| c.engine().problems(id(3)).is_empty()));
-    s.transport(TransportAction::Start { cue: id(3) });
+    s.transport(TransportAction::Start {
+        cue: id(3),
+        audition: false,
+    });
     s.run(BLOCK);
     assert_eq!(
         sent(&mut s, &midi),
@@ -505,6 +511,64 @@ fn workspace_controls_run_by_note_controller_and_program_on_their_channel() {
     });
     play(&mut s, &midi, &[0x92, 60, 100]);
     assert_eq!(state(&s, 3), CueState::Idle);
+}
+
+/// The audition rows of the MIDI controls audition, in Show Mode too: Audition GO the cue standing
+/// by, moving the playhead on, Audition Preview the one then standing by, which stays there.
+/// Nothing runs in the show, whose GO row and cue triggers still do with always audition on. A cue
+/// with a picture is not auditioned, and the log says why.
+#[test]
+fn the_audition_controls_audition_and_the_others_stay_in_the_show() {
+    let midi = devices();
+    let file = wav(&dc(40_000, 0.5));
+    let text = CueKind::Text {
+        stage: None,
+        geometry: Default::default(),
+        style: Default::default(),
+        picture: Default::default(),
+    };
+    let cues = vec![
+        audio(1, &file, 0),
+        audio(2, &file, 0),
+        cue(3, text),
+        triggered(wait(4), 70),
+    ];
+    let mut s = midi_show(cues, &midi, |ws| {
+        ws.settings.midi_controls = MidiControls {
+            channel: Some(1),
+            musical: true,
+            controls: vec![
+                control(OscControlAction::AuditionGo, MidiCommand::NoteOn, 60),
+                control(OscControlAction::AuditionPreview, MidiCommand::NoteOn, 61),
+                control(OscControlAction::Go, MidiCommand::NoteOn, 62),
+            ],
+            msc: false,
+            msc_device_id: 0,
+        };
+    });
+    request(&mut s, Request::SetShowMode { on: true });
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    play(&mut s, &midi, &[0x90, 61, 100]);
+    let engine = s.control().engine();
+    let tried: Vec<_> = engine.auditioning().collect();
+    assert_eq!(tried, vec![id(1), id(2)]);
+    let running = engine.cue_states().any(|(_, state)| state.is_active());
+    assert!(!running, "something runs in the show");
+    assert_eq!(playhead(&s), Some(id(2)));
+    request(&mut s, Request::SetAlwaysAudition { on: true });
+    play(&mut s, &midi, &[0x90, 62, 100]);
+    play(&mut s, &midi, &[0x90, 70, 127]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    assert_eq!(state(&s, 4), CueState::Running);
+    assert_eq!(playhead(&s), Some(id(3)));
+    for note in [60, 61] {
+        play(&mut s, &midi, &[0x90, note, 100]);
+    }
+    assert_eq!(playhead(&s), Some(id(3)));
+    let warned = (log(&s).iter())
+        .filter(|e| e.level == LogLevel::Warn && e.message.contains("cannot audition"))
+        .count();
+    assert_eq!(warned, 2);
 }
 
 fn msc(device: u8, command: u8, fields: &[&[u8]]) -> Vec<u8> {

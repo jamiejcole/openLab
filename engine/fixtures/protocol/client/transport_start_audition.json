@@ -1,0 +1,9 @@
+{
+  "type": "transport",
+  "id": 302,
+  "action": {
+    "type": "start",
+    "cue": "00000000-0000-0000-0000-00000000000a",
+    "audition": true
+  }
+}

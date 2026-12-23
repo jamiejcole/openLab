@@ -61,13 +61,19 @@ fn device_show(ws: Workspace) -> DeviceShow {
 
 fn go(s: &mut DeviceShow) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     at
 }
 
 fn start(s: &mut DeviceShow, n: u128) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(n) });
+    s.transport(TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    });
     at
 }
 
@@ -1141,7 +1147,10 @@ fn a_lost_device_stops_exactly_the_runs_on_it_and_breaks_the_cues_routed_to_it()
         )
     )));
     // While the device is away, a cue routed to it does not start: broken, as a missing device.
-    s.transport(TransportAction::Start { cue: id(4) });
+    s.transport(TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    });
     let msgs = s.take_outbound();
     assert!(warnings(&msgs).contains(&WireWarning::CueBroken { cue: id(4) }));
 
@@ -1193,7 +1202,10 @@ fn a_cue_started_during_an_outage_is_refused_and_plays_from_its_start_once_the_d
     lose(&mut s);
     s.take_outbound();
     // The next cue is routed to the missing device: broken, not queued for the return.
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     let msgs = s.take_outbound();
     assert!(warnings(&msgs).contains(&WireWarning::CueBroken { cue: id(2) }));
     s.wait_wall(Duration::from_secs(4), 4);
@@ -2313,12 +2325,12 @@ fn a_workspace_created_during_an_outage_is_mapped_when_the_device_is_back() {
 pub(super) const DEV2: &str = "fake:2";
 pub(super) const DEV2_NAME: &str = "Fake 2";
 
-fn patch_b() -> openlab_core::PatchId {
+pub(super) fn patch_b() -> openlab_core::PatchId {
     openlab_core::PatchId(uuid::Uuid::from_u128(902))
 }
 
 /// Audio cue `n` on patch B.
-fn audio_b(n: u128, path: &std::path::Path, out: u32) -> openlab_core::Cue {
+pub(super) fn audio_b(n: u128, path: &std::path::Path, out: u32) -> openlab_core::Cue {
     let mut c = audio(n, path, out);
     if let CueKind::Audio { patch, .. } = &mut c.kind {
         *patch = patch_b();
@@ -7443,7 +7455,10 @@ fn with_no_output_device_the_show_runs_every_cue_but_sound_and_audio_cues_are_br
     assert!(list_devices(&mut s).is_empty());
 
     // GO on the audio cue is refused as broken.
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
     // The memo's pre-wait runs, then it continues into the Wait cue, which ends.
     let at = s.control().rendered();

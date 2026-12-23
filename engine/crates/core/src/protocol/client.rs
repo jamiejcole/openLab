@@ -131,6 +131,9 @@ pub enum ClientMessage {
 pub enum TransportAction {
     Go {
         list: CueListId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     Panic,
     /// GO from `cue` in one step (OSC `/go "3"`): the playhead moves to it, then GO. Nothing is
@@ -138,6 +141,9 @@ pub enum TransportAction {
     GoFrom {
         list: CueListId,
         cue: CueId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     /// Stops every cue and preview at once (`Input::StopAll`).
     StopAll,
@@ -182,6 +188,9 @@ pub enum TransportAction {
     /// Starts the cue without moving the playhead.
     Start {
         cue: CueId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     /// Stops the cue, fading out if `fade_out` has a duration.
     Stop {
@@ -234,9 +243,12 @@ pub enum TransportAction {
     ListTriggerReleased {
         list: CueListId,
     },
-    /// Audition an audio cue outside the show.
+    /// Plays a cue outside the show: no pre-wait, no continue, the playhead stays.
     Preview {
         cue: CueId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     /// End the cue's preview; `null` ends every preview.
     StopPreview {
@@ -261,7 +273,7 @@ impl TransportAction {
     /// workspace and release actions, a `stop_preview` of every preview, a nested batch).
     pub fn batch_cue(&self) -> Option<CueId> {
         match self {
-            Self::Start { cue }
+            Self::Start { cue, .. }
             | Self::Stop { cue, .. }
             | Self::HardStop { cue }
             | Self::PanicCue { cue }
@@ -270,7 +282,7 @@ impl TransportAction {
             | Self::Load { cue, .. }
             | Self::Seek { cue, .. }
             | Self::Reset { cue }
-            | Self::Preview { cue }
+            | Self::Preview { cue, .. }
             | Self::StopPreview { cue: Some(cue) } => Some(*cue),
             Self::Go { .. }
             | Self::Panic
@@ -292,6 +304,25 @@ impl TransportAction {
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
+        }
+    }
+
+    /// Whether the action, or an item of a batch, asks for the audition outputs. One the engine
+    /// cannot audition must not start in the show instead.
+    pub fn auditions(&self) -> bool {
+        match self {
+            Self::Go { audition, .. }
+            | Self::GoFrom { audition, .. }
+            | Self::Start { audition, .. }
+            | Self::Preview { audition, .. } => *audition,
+            // A batch in a batch is refused by `validate`, so this goes one deep.
+            Self::Batch { actions } => actions.iter().any(|a| {
+                matches!(
+                    a,
+                    Self::Start { audition: true, .. } | Self::Preview { audition: true, .. }
+                )
+            }),
+            _ => false,
         }
     }
 
@@ -544,6 +575,20 @@ pub enum Request {
     /// Answers `ok` with no data. Workspace-bound.
     SetLiveFadePreview {
         on: bool,
+    },
+    /// Turns the connection's workspace's always audition on or off (PB-09): while it is on, the
+    /// app's GO and Preview audition; cue hotkeys, cart tiles and OSC and MIDI starts stay in the
+    /// show. The engine keeps it per open workspace, off at open, not saved in the show file and
+    /// no undo step, and reports it in `document.always_audition`. Allowed in Show Mode. Answers
+    /// `ok` with no data. Workspace-bound.
+    SetAlwaysAudition {
+        on: bool,
+    },
+    /// Opens (`open`) or closes the audition windows of the connection's workspace: one per stage
+    /// whose pictures are auditioned in a window (`settings.audition.video`). Closing them stops
+    /// no cue. Not saved. Answers `ok` with no data. Workspace-bound.
+    SetAuditionWindows {
+        open: bool,
     },
     /// Starts (`on`) or ends a wait for the next OSC message that reaches the connection's
     /// workspace (Workspace Settings, Controls, OSC, Capture): its address goes to the

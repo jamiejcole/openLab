@@ -113,6 +113,7 @@ fn each_right_allows_its_own_and_nothing_else() {
     let stop = transport(TransportAction::StopAll);
     let go = transport(TransportAction::Go {
         list: ws.cue_lists[0].id,
+        audition: false,
     });
     let result = |message: &ClientMessage, cx: &GuestCx<'_>| {
         admit(message.clone(), cx).map(|admitted| assert_eq!(admitted.message, *message))
@@ -169,7 +170,10 @@ fn each_right_allows_its_own_and_nothing_else() {
                 cue: id(1),
                 fade_out: None,
             },
-            TransportAction::Start { cue: id(2) },
+            TransportAction::Start {
+                cue: id(2),
+                audition: false,
+            },
         ],
     });
     assert_eq!(result(&go, &late(MAX_GUEST_START_AGE_MS)), Ok(()));

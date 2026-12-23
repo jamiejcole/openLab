@@ -910,6 +910,7 @@ pub(super) mod head_tests {
             playlist_next: Vec::new(),
             warnings: Vec::new(),
             media_durations: Vec::new(),
+            auditioning: Vec::new(),
         })
     }
 

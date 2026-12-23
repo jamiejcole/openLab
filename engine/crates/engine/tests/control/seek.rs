@@ -399,7 +399,10 @@ fn a_group_child_moved_while_its_group_runs_leaves_its_sibling_alone() {
 fn previewing_cue_click_jumps_the_preview_and_does_not_end_it() {
     let path = wav(&ramp(8000));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(800);
     seek(&mut s, 1, 0.5);
     s.run(800);
@@ -1184,8 +1187,14 @@ fn a_hard_stop_cuts_the_fade_of_a_cue_panicked_during_a_click() {
             crate::show::edit_effects(&mut s, 1, more);
         }
         s.transport(match preview {
-            true => TransportAction::Preview { cue: id(1) },
-            false => TransportAction::Start { cue: id(1) },
+            true => TransportAction::Preview {
+                cue: id(1),
+                audition: false,
+            },
+            false => TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            },
         });
         s.run(1024);
         seek(&mut s, 1, 4.0);

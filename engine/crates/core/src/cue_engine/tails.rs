@@ -61,12 +61,18 @@ impl CueEngine {
     /// Whether the cue's effects still sound after it ended. The cue may be running again
     /// meanwhile: the tail is that of an earlier run.
     pub fn is_tailing(&self, cue: CueId) -> bool {
+        self.own_tailing(cue) || self.awake().is_some_and(|a| a.own_tailing(cue))
+    }
+
+    /// [`Self::is_tailing`] of the runs this engine holds itself (the show's, or the auditions').
+    pub(super) fn own_tailing(&self, cue: CueId) -> bool {
         (self.tails.values()).any(|t| t.cue == cue && t.heard && !t.preview)
     }
 
     /// Every cue whose effects still sound after it ended, in id order.
     pub fn tailing(&self) -> impl Iterator<Item = CueId> + '_ {
-        let cues: std::collections::BTreeSet<CueId> = (self.tails.values())
+        let auditions = self.awake().into_iter().flat_map(|a| a.tails.values());
+        let cues: std::collections::BTreeSet<CueId> = (self.tails.values().chain(auditions))
             .filter(|t| t.heard && !t.preview)
             .map(|t| t.cue)
             .collect();
@@ -76,7 +82,7 @@ impl CueEngine {
     /// Whether the voice of `run`, which has ended, is let ring: what it still sounds is not to
     /// be silenced as a voice nobody owns.
     pub fn lets_ring(&self, run: RunId) -> bool {
-        self.tails.contains_key(&run)
+        self.holder(run).tails.contains_key(&run)
     }
 
     /// When a tail that starts on `at` is over at the latest.
@@ -111,7 +117,7 @@ impl CueEngine {
     pub(super) fn tail_began(&mut self, cue: CueId, run: RunId, at: SampleTime, cx: &mut Ctx) {
         // The end itself, should its report have been lost; stale otherwise.
         self.action_ended(cue, run, at, cx);
-        let before = self.is_tailing(cue);
+        let before = self.own_tailing(cue);
         if let Some(tail) = self.tails.get_mut(&run)
             && tail.cue == cue
         {
@@ -189,13 +195,13 @@ impl CueEngine {
         let Some(cue) = self.tails.get(&run).map(|t| t.cue) else {
             return;
         };
-        let before = self.is_tailing(cue);
+        let before = self.own_tailing(cue);
         self.tails.remove(&run);
         self.report_tail(cue, before, at, cx);
     }
 
     fn report_tail(&self, cue: CueId, before: bool, at: SampleTime, cx: &mut Ctx) {
-        let tailing = self.is_tailing(cue);
+        let tailing = self.own_tailing(cue);
         if tailing != before {
             cx.out.push(Action::TailChanged { cue, tailing, at });
         }

@@ -73,7 +73,13 @@ impl DocCx<'_> {
             return;
         }
         on_cue(self, cue);
-        self.transport(TransportAction::Start { cue }, now);
+        self.transport(
+            TransportAction::Start {
+                cue,
+                audition: false,
+            },
+            now,
+        );
     }
 
     /// A list's own MIDI trigger is also a workspace control's message: it did not start.
@@ -98,8 +104,10 @@ impl Engine {
     pub(super) fn cart_room(&self) -> usize {
         let loaded: usize = self.loaded.values().sum();
         let streams = self.config.streamer.max_streams / 2;
+        // The auditions' are none of the show's.
+        let open = (self.streamer.open_streams()).saturating_sub(self.streamer.guest_streams());
         MAX_CART_LOADS
             .saturating_sub(loaded)
-            .min(streams.saturating_sub(self.streamer.open_streams()))
+            .min(streams.saturating_sub(open))
     }
 }

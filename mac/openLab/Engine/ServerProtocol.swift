@@ -67,6 +67,8 @@ enum RuntimeChange: Sendable, Decodable {
     case mediaDuration(CueMediaDuration)
     /// TRG-04: what a cue list following timecode reads now.
     case timecodeInput(TimecodeInputStatus)
+    /// PB-09: the cue started or stopped running or previewing on the audition outputs.
+    case auditioning(cue: ModelID, active: Bool)
     case unknown(String)
 
     init(from decoder: Decoder) throws {
@@ -106,6 +108,9 @@ enum RuntimeChange: Sendable, Decodable {
             self = .mediaDuration(try CueMediaDuration(from: decoder))
         case "timecode_input":
             self = .timecodeInput(try TimecodeInputStatus(from: decoder))
+        case "auditioning":
+            self = .auditioning(
+                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
         case let other:
             self = .unknown(other)
         }
@@ -251,8 +256,10 @@ struct Snapshot: Sendable, Decodable {
     var warnings: [WireWarning]
     /// Absent (none known): nil.
     var mediaDurations: [CueMediaDuration]?
+    /// Cues on the audition outputs (PB-09; absent: none).
+    var auditioning: [ModelID]?
     enum CodingKeys: String, CodingKey {
-        case revision, document, workspace, problems, playheads, previewing, played, warnings
+        case revision, document, workspace, problems, playheads, previewing, played, warnings, auditioning
         case runtimeSeq = "runtime_seq"
         case cueStates = "cue_states"
         case groupWarnings = "group_warnings"

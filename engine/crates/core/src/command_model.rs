@@ -21,6 +21,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::audition::{AuditionRow, silence_missing};
 use crate::cart::CartGrid;
 use crate::command::{Command, CommandError, EffectEdit, Inverse, Position, edited_effects};
 use crate::cue::{CueKind, Hotkey, LevelLimits, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
@@ -79,6 +80,8 @@ pub enum TransportKey {
     CycleContinue,
     ToggleFlag,
     CycleTargetType,
+    AuditionGo,
+    AuditionPreview,
 }
 
 /// One workspace setting. Each variant is the whole new value.
@@ -217,6 +220,10 @@ pub enum WorkspaceSetting {
         on: bool,
         cue: Option<CueId>,
     },
+    /// One row of the audition outputs (PB-09). A patch or stage it names must exist.
+    Audition {
+        row: AuditionRow,
+    },
 }
 
 /// The wire form of [`WorkspaceSetting::Hotkeys`]: every key present (`null` = no key) and no
@@ -260,6 +267,10 @@ struct StrictHotkeys {
     toggle_flag: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     cycle_target_type: Option<Hotkey>,
+    #[serde(deserialize_with = "required")]
+    audition_go: Option<Hotkey>,
+    #[serde(deserialize_with = "required")]
+    audition_preview: Option<Hotkey>,
 }
 
 /// A key that must be in the map, as a value or `null`. (Serde treats a missing `Option` field
@@ -290,6 +301,8 @@ fn strict_hotkeys<'de, D: serde::Deserializer<'de>>(
         cycle_continue: w.cycle_continue,
         toggle_flag: w.toggle_flag,
         cycle_target_type: w.cycle_target_type,
+        audition_go: w.audition_go,
+        audition_preview: w.audition_preview,
     }))
 }
 
@@ -390,6 +403,9 @@ impl WorkspaceSetting {
                 on: s.close_cue_on,
                 cue: s.close_cue,
             },
+            Self::Audition { row } => Self::Audition {
+                row: row.current(&s.audition),
+            },
         }
     }
 
@@ -428,6 +444,7 @@ impl WorkspaceSetting {
             Self::ToolboxOrder { value } => s.toolbox_order.clone_from(value),
             Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
             Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
+            Self::Audition { row } => row.write(&mut s.audition),
         }
     }
 
@@ -436,9 +453,24 @@ impl WorkspaceSetting {
         match (self, other) {
             (Self::Hotkey { key: a, .. }, Self::Hotkey { key: b, .. }) => a == b,
             (Self::OscControl { action: a, .. }, Self::OscControl { action: b, .. }) => a == b,
+            (Self::Audition { row: a }, Self::Audition { row: b }) => a.name() == b.name(),
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
+}
+
+/// After a patch or stage was removed: the audition rows that named it go nowhere in the same
+/// step, and the inverse is `add`, which puts it back, followed by those rows.
+fn with_auditions(ws: &mut Workspace, add: Command) -> Inverse {
+    let rows = silence_missing(ws);
+    if rows.is_empty() {
+        return add;
+    }
+    let mut commands = vec![add];
+    commands.extend(rows.into_iter().map(|row| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::Audition { row },
+    }));
+    Command::Transaction { commands }
 }
 
 /// The [`TransportHotkeys::slots`] name of `key`.
@@ -461,6 +493,8 @@ fn key_name(key: TransportKey) -> &'static str {
         TransportKey::CycleContinue => "cycle_continue",
         TransportKey::ToggleFlag => "toggle_flag",
         TransportKey::CycleTargetType => "cycle_target_type",
+        TransportKey::AuditionGo => "audition_go",
+        TransportKey::AuditionPreview => "audition_preview",
     }
 }
 
@@ -484,6 +518,8 @@ fn hotkey_slot(s: &WorkspaceSettings, key: TransportKey) -> &Option<Hotkey> {
         TransportKey::CycleContinue => &keys.cycle_continue,
         TransportKey::ToggleFlag => &keys.toggle_flag,
         TransportKey::CycleTargetType => &keys.cycle_target_type,
+        TransportKey::AuditionGo => &keys.audition_go,
+        TransportKey::AuditionPreview => &keys.audition_preview,
     }
 }
 
@@ -507,6 +543,8 @@ fn hotkey_slot_mut(s: &mut WorkspaceSettings, key: TransportKey) -> &mut Option<
         TransportKey::CycleContinue => &mut keys.cycle_continue,
         TransportKey::ToggleFlag => &mut keys.toggle_flag,
         TransportKey::CycleTargetType => &mut keys.cycle_target_type,
+        TransportKey::AuditionGo => &mut keys.audition_go,
+        TransportKey::AuditionPreview => &mut keys.audition_preview,
     }
 }
 
@@ -643,6 +681,9 @@ fn set_setting(
     }
     if !restoring {
         check_key_map(ws, &ws.settings.hotkeys, &candidate.hotkeys)?;
+        if let WorkspaceSetting::Audition { row } = setting {
+            row.check(ws)?;
+        }
         // A ticked row needs a cue, and a cue named anew or ticked must exist now. One deleted
         // later stays named (an undo of the delete brings it back), so unticking it is allowed;
         // an undo or redo of this setting is not judged.
@@ -1276,7 +1317,7 @@ fn remove_patch(
         return Err(CommandError::PatchInUse { patch: id, cue });
     }
     let patch = ws.patches.remove(at);
-    Ok(Command::AddPatch { index: at, patch })
+    Ok(with_auditions(ws, Command::AddPatch { index: at, patch }))
 }
 
 fn set_patch_property(
@@ -1434,7 +1475,10 @@ fn remove_network_patch(
         return Err(CommandError::NetworkPatchInUse { patch: id, cue });
     }
     let patch = ws.network_patches.remove(at);
-    Ok(Command::AddNetworkPatch { index: at, patch })
+    Ok(with_auditions(
+        ws,
+        Command::AddNetworkPatch { index: at, patch },
+    ))
 }
 
 fn set_network_patch_property(
@@ -1587,7 +1631,10 @@ fn remove_midi_patch(
         return Err(CommandError::MidiPatchInUse { patch: id, cue });
     }
     let patch = ws.midi_patches.remove(at);
-    Ok(Command::AddMidiPatch { index: at, patch })
+    Ok(with_auditions(
+        ws,
+        Command::AddMidiPatch { index: at, patch },
+    ))
 }
 
 fn set_midi_patch_property(
@@ -1785,7 +1832,7 @@ fn add_stage(
 fn remove_stage(ws: &mut Workspace, id: StageId) -> Result<Inverse, CommandError> {
     let at = stage_index(ws, id)?;
     let stage = ws.stages.remove(at);
-    Ok(Command::AddStage { index: at, stage })
+    Ok(with_auditions(ws, Command::AddStage { index: at, stage }))
 }
 
 fn set_stage_property(
@@ -2683,6 +2730,9 @@ impl Command {
                     std::mem::discriminant(setting).hash(h);
                     if let WorkspaceSetting::Hotkey { key, .. } = setting {
                         (*key as u8).hash(h);
+                    }
+                    if let WorkspaceSetting::Audition { row } = setting {
+                        row.name().hash(h);
                     }
                 }),
             ),

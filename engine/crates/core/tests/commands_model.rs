@@ -104,6 +104,157 @@ fn refused(ws: &Workspace, command: Command) -> CommandError {
     error
 }
 
+// ---- Audition outputs (PB-09) ----
+
+fn audition(row: AuditionRow) -> Command {
+    setting(WorkspaceSetting::Audition { row })
+}
+
+fn audition_ws() -> Workspace {
+    let mut ws = workspace(vec![]);
+    ws.patches.push(patch(2, 2));
+    ws.network_patches.push(net(2));
+    ws.midi_patches.push(MidiPatch {
+        id: MidiPatchId(uuid::Uuid::from_u128(0xD5)),
+        name: "Desk".into(),
+        device: None,
+    });
+    ws.stages.push(stage_n(1));
+    ws
+}
+
+#[test]
+fn each_audition_output_can_be_set_and_undone_and_must_name_what_the_show_has() {
+    let ws = audition_ws();
+    let (desk, gone) = (ws.midi_patches[0].id, uuid::Uuid::from_u128(0xDEAD));
+    let patch = AuditionOutput::Patch(patch_id(2));
+    let after = round_trip(&ws, audition(AuditionRow::Audio { value: patch }));
+    assert_eq!(after.settings.audition.audio, patch);
+    assert_eq!(after.settings.audition.timecode, AuditionOutput::Unchanged);
+    for row in [
+        AuditionRow::Timecode { value: patch },
+        AuditionRow::Midi {
+            value: AuditionOutput::Patch(desk),
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Patch(net_id(2)),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Stage(stage_n(1).id),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Window,
+        },
+        AuditionRow::PatchCues {
+            value: AuditionPatchCues::Unchanged,
+        },
+    ] {
+        round_trip(&ws, audition(row));
+    }
+    for row in [
+        AuditionRow::Audio {
+            value: AuditionOutput::Patch(PatchId(gone)),
+        },
+        AuditionRow::Timecode {
+            value: AuditionOutput::Patch(PatchId(gone)),
+        },
+        AuditionRow::Midi {
+            value: AuditionOutput::Patch(MidiPatchId(gone)),
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Patch(NetworkPatchId(gone)),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Stage(StageId(gone)),
+        },
+    ] {
+        let error = refused(&ws, audition(row)).to_string();
+        assert!(error.contains(&gone.to_string()), "{row:?}: {error}");
+    }
+    // The value it has is no edit; two rows set in one gesture are both undone.
+    let (mut work, mut history) = (ws.clone(), History::new());
+    let same = audition(AuditionRow::Audio {
+        value: AuditionOutput::Unchanged,
+    });
+    assert!(!history.execute(&mut work, same).unwrap());
+    for row in [
+        AuditionRow::Audio { value: patch },
+        AuditionRow::Timecode { value: patch },
+        AuditionRow::Audio {
+            value: AuditionOutput::None,
+        },
+    ] {
+        (history.execute_coalescing(&mut work, audition(row), Some("k"))).unwrap();
+    }
+    assert!(history.undo(&mut work).unwrap());
+    assert_eq!(work, ws);
+}
+
+/// Removing the patch or stage an audition output names sends that output nowhere, never back to
+/// the show's, in the same undo step, and a client is told of both.
+#[test]
+fn removing_an_audition_output_silences_it_and_undo_restores_both() {
+    let mut ws = audition_ws();
+    let desk = ws.midi_patches[0].id;
+    ws.settings.audition = AuditionOutputs {
+        audio: AuditionOutput::Patch(patch_id(2)),
+        video: AuditionVideo::Stage(stage_n(1).id),
+        midi: AuditionOutput::Patch(desk),
+        timecode: AuditionOutput::Patch(patch_id(2)),
+        network: AuditionOutput::Patch(net_id(2)),
+        patch_cues: AuditionPatchCues::Unchanged,
+    };
+    let set = ws.settings.audition;
+    let even_if_used = false;
+    for (command, expected) in [
+        (
+            Command::RemovePatch {
+                id: patch_id(2),
+                even_if_used,
+            },
+            AuditionOutputs {
+                audio: AuditionOutput::None,
+                timecode: AuditionOutput::None,
+                ..set
+            },
+        ),
+        (
+            Command::RemoveStage { id: stage_n(1).id },
+            AuditionOutputs {
+                video: AuditionVideo::None,
+                ..set
+            },
+        ),
+        (
+            Command::RemoveMidiPatch {
+                id: desk,
+                even_if_used,
+            },
+            AuditionOutputs {
+                midi: AuditionOutput::None,
+                ..set
+            },
+        ),
+        (
+            Command::RemoveNetworkPatch {
+                id: net_id(2),
+                even_if_used,
+            },
+            AuditionOutputs {
+                network: AuditionOutput::None,
+                ..set
+            },
+        ),
+    ] {
+        let after = round_trip(&ws, command.clone());
+        assert_eq!(after.settings.audition, expected, "{command:?}");
+        let (upserts, deletes) = model_changes(&after, &command.footprint());
+        let mut client = ws.clone();
+        client.apply_changes(&upserts, &deletes).unwrap();
+        assert_eq!(client, after, "{command:?}");
+    }
+}
+
 // ---- Settings ----
 
 #[test]
@@ -3802,10 +3953,10 @@ fn model_changed_for_model_edits_names_just_what_changed() {
         even_if_used: false,
     };
     history.execute(&mut ws, c.clone()).unwrap();
-    assert_eq!(
-        sent(&ws, &c),
-        (vec![], vec![Delete::Patch { id: patch_id(2) }])
-    );
+    // The settings too: an audition output may have named the patch.
+    let (upserts, deletes) = sent(&ws, &c);
+    assert!(matches!(upserts.as_slice(), [Upsert::Settings { .. }]));
+    assert_eq!(deletes, vec![Delete::Patch { id: patch_id(2) }]);
 
     let c = Command::RenameCueList {
         id: list_id(1),

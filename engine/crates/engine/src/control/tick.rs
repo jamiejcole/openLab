@@ -401,7 +401,12 @@ impl DocCx<'_> {
         self.part_mixed_pairs(&mut fx);
         // The mixer's events of this doc's voices, routed here by the engine this wake.
         let mut events = std::mem::take(&mut self.doc.events);
+        let mut of_auditions = Vec::new();
         for e in events.drain(..) {
+            if event_voice(&e).is_some_and(|v| self.doc.auditions.knows(v)) {
+                of_auditions.push(e);
+                continue;
+            }
             let model = &self.doc.model;
             let held = |cue, run| model.holds_run(cue, run);
             self.doc.voices.event(e, &held, &mut fx);
@@ -435,6 +440,7 @@ impl DocCx<'_> {
         self.follow_sound_clocks(now, &mut fx);
         self.tell_effects_not_drawn(&mut fx);
         self.follow(fx, now);
+        self.auditions_tick(of_auditions, (start_limit, hold), now);
         self.flush_underruns();
         // A move to another device given up on a slow disk is tried again when due.
         if self.doc.voices.take_due_moves(now) {

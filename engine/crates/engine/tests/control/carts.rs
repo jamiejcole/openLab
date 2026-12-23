@@ -111,7 +111,10 @@ fn key(name: &str) -> Hotkey {
 }
 
 fn go_on(s: &mut OfflineShow, list: CueListId) -> Vec<ServerMessage> {
-    s.transport(TransportAction::Go { list })
+    s.transport(TransportAction::Go {
+        list,
+        audition: false,
+    })
 }
 
 /// Flow "Create a cart from the sidebar": a new cart is 4 x 4 and empty, clients are told of it
@@ -173,7 +176,10 @@ fn add_a_cue_to_a_tile() {
     assert_eq!(tile_of(&s, 2), Some(tile(3, 4)));
     assert_eq!(tile_of(&s, 3), Some(tile(1, 1)));
     assert_eq!(tile_of(&s, 4), Some(tile(1, 2)));
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK);
     assert_eq!(state(&s, 2), CueState::Running);
 }
@@ -202,7 +208,10 @@ fn fire_a_tile_by_click() {
     assert_eq!(first_nonzero(&s.channel(0)), Some(at));
     // Again while it plays: nothing by default.
     s.take_outbound();
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK);
     let out = s.take_outbound();
     assert!(
@@ -221,7 +230,10 @@ fn fire_a_tile_by_click() {
     run_until_idle(&mut s, id(3), 48_000);
     // A broken cue is broken and says why (the reason its tooltip gives); a start plays nothing.
     let voices = s.control().live_voices();
-    s.transport(TransportAction::Start { cue: id(4) });
+    s.transport(TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    });
     s.run(BLOCK);
     assert_eq!(state(&s, 4), CueState::Broken);
     assert_eq!(s.control().live_voices(), voices);
@@ -250,7 +262,10 @@ fn fire_by_key_preview_and_space() {
     ));
     // A preview plays the cue outside the show: a voice, no cue state, no playhead move.
     let at = s.now() as usize;
-    s.transport(TransportAction::Preview { cue: id(2) });
+    s.transport(TransportAction::Preview {
+        cue: id(2),
+        audition: false,
+    });
     s.run(1000);
     assert_eq!(s.control().live_voices(), 1);
     assert_eq!(first_nonzero(&s.channel(0)), Some(at));

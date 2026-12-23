@@ -185,6 +185,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
         workspace: ws.clone(),
         cue_states: vec![],
@@ -203,6 +204,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        auditioning: Vec::new(),
     }
 }
 
@@ -695,7 +697,10 @@ fn ws_id() -> String {
 fn go() -> ClientMessage {
     ClientMessage::Transport {
         id: RequestId(0),
-        action: TransportAction::Go { list: list_id() },
+        action: TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        },
     }
 }
 
@@ -751,7 +756,10 @@ async fn go_over_udp_reaches_control() {
         inputs[2],
         ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }
     );
 }
@@ -1831,6 +1839,25 @@ impl RealLoop {
         .await;
     }
 
+    /// The show as a client that connects now gets it.
+    async fn snapshot(&self) -> Snapshot {
+        let (tx, mut rx) = openlab_engine::control::reply_channel();
+        let message = ClientMessage::Request {
+            id: RequestId(9),
+            request: Request::Snapshot,
+        };
+        self.inbox
+            .send(Inbox::Client { message, reply: tx })
+            .unwrap();
+        loop {
+            if let ServerMessage::Snapshot { snapshot } =
+                guard("a snapshot", rx.recv()).await.unwrap()
+            {
+                return *snapshot;
+            }
+        }
+    }
+
     /// Sends an app message to the control loop and returns what its `ok` result carries.
     async fn call(&self, message: ClientMessage) -> OkBody {
         let (tx, mut rx) = openlab_engine::control::reply_channel();
@@ -2103,6 +2130,38 @@ async fn a_custom_address_the_app_sets_fires_go_over_the_wire_and_undo_puts_the_
     real.edit(None).await;
     real.until_answered("/my/go", 3, true).await;
     real.until_answered("/my/go2", 0, false).await;
+    real.stop();
+}
+
+/// Flow "Audition GO on the OSC page: set it, use it, it auditions", in the real control loop: the
+/// address an app sets for the row starts the cue as an audition, never in the show.
+#[tokio::test]
+async fn a_custom_audition_go_address_auditions_over_the_wire() {
+    use openlab_core::{Command, OscControlAction, WorkspaceSetting};
+    let mut ws = test_workspace();
+    ws.cue_lists[0]
+        .cues
+        .insert(0, cue(3, CueKind::Wait { duration: 600.0 }));
+    let first = ws.cue_lists[0].cues[0].id;
+    let real = RealLoop::start(ws).await;
+    real.edit(Some(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OscControl {
+            action: OscControlAction::AuditionGo,
+            address: Some("/my/try".into()),
+        },
+    }))
+    .await;
+    // Sent until the OSC side has the edit; once taken, the playhead is past the cue.
+    let seen = loop {
+        real.send(msg("/my/try", vec![])).await;
+        let seen = real.snapshot().await;
+        if !seen.auditioning.is_empty() {
+            break seen;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(seen.auditioning[0], first);
+    assert!(seen.played.is_empty(), "started in the show");
     real.stop();
 }
 
@@ -2502,7 +2561,10 @@ async fn inputs_of_one_go(f: &Fix, port: u16) -> usize {
         .await;
     let marker = ClientMessage::Transport {
         id: RequestId(0),
-        action: TransportAction::Start { cue: id(2) },
+        action: TransportAction::Start {
+            cue: id(2),
+            audition: false,
+        },
     };
     let is_marker = |m: &ClientMessage| blank_ids(vec![m.clone()]) == vec![marker.clone()];
     f.control
@@ -2744,6 +2806,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -3648,7 +3711,11 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
     let go_list = |f: &Fix| -> Option<openlab_core::CueListId> {
         f.control.inputs().iter().rev().find_map(|m| match m {
             ClientMessage::Transport {
-                action: TransportAction::Go { list },
+                action:
+                    TransportAction::Go {
+                        list,
+                        audition: false,
+                    },
                 ..
             } => Some(*list),
             _ => None,
@@ -3687,6 +3754,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
         })
         .await
@@ -4708,7 +4776,10 @@ async fn a_text_datagram_acts_as_the_osc_message_to_the_osc_port() {
         blank_ids(f.control.inputs())[1],
         ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }
     );
 }
@@ -5208,7 +5279,10 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
         blank_ids(starts),
         vec![ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }]
     );
     assert!(
@@ -5351,7 +5425,11 @@ async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_wh
     let [
         ClientMessage::Command { command, .. },
         ClientMessage::Transport {
-            action: TransportAction::Start { cue },
+            action:
+                TransportAction::Start {
+                    cue,
+                    audition: false,
+                },
             ..
         },
     ] = inputs.as_slice()

@@ -469,6 +469,7 @@ mod tests {
                     show_mode: false,
                     live_fade_preview: false,
                     osc_capture: None,
+                    always_audition: false,
                 },
                 workspace,
                 cue_states: vec![],
@@ -481,6 +482,7 @@ mod tests {
                 playlist_next: vec![],
                 warnings: vec![],
                 media_durations: vec![],
+                auditioning: Vec::new(),
             }),
         }));
         assert_eq!(
@@ -583,6 +585,7 @@ mod tap_tests {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
             workspace: Workspace::new_empty(
                 WorkspaceId(uuid::Uuid::from_u128(1)),
@@ -600,6 +603,7 @@ mod tap_tests {
             playlist_next: vec![],
             warnings: vec![],
             media_durations: vec![],
+            auditioning: Vec::new(),
         }
     }
 
@@ -636,6 +640,7 @@ mod tap_tests {
                     show_mode: false,
                     live_fade_preview: false,
                     osc_capture: None,
+                    always_audition: false,
                 },
             },
         ));

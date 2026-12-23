@@ -96,7 +96,7 @@ impl CueEngine {
         if self.slots.contains_key(&cue) {
             return;
         }
-        self.start(cue, at, cx);
+        self.start(cue, at, self.route_of(cue), cx);
         self.keep_playlist_place(cue, seq, cx);
     }
 

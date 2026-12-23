@@ -19,6 +19,7 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
+mod auditions;
 mod chain_builder;
 mod chains;
 mod checks;
@@ -477,6 +478,9 @@ struct Engine {
     streamer: DiskStreamer,
     /// Mixer voice ids: engine-wide, never reused (shared by every workspace).
     voice_ids: VoiceIds,
+    /// The auditions' voices each doc holds, for the most there may be together
+    /// ([`auditions::MAX_AUDITIONS`]).
+    auditions: std::collections::BTreeMap<DocId, usize>,
     patches: Patches,
     /// What patches resolve against: the devices that play, each with its output (a device is
     /// left out while it is away).
@@ -574,7 +578,7 @@ struct Engine {
     ringing: std::collections::HashSet<VoiceId>,
     /// Looks in a row, while it played on, that found an output's effects over what its blocks
     /// leave room for, and where its clock was.
-    over_budget: std::collections::BTreeMap<OutputKey, (u32, SampleTime)>,
+    over_budget: std::collections::BTreeMap<(OutputKey, bool), (u32, SampleTime)>,
     /// The stage host and what it last said (video output).
     stages: stages::Stages,
     /// The fonts Text cues name, and which this machine lacks (the stage host's word).
@@ -660,6 +664,8 @@ struct Doc {
     /// The cue engine's temporary-target changes already primed for.
     seen_temp_targets: u64,
     voices: Voices,
+    /// The voices of this doc's auditions, which no function of the show's reaches.
+    auditions: Voices,
     checks: PlanChecks,
     /// The show file, if saved: relative media references resolve against its folder.
     show_path: Option<PathBuf>,
@@ -706,6 +712,9 @@ struct Doc {
     /// Other computers may join it (NET-06): kept in this machine's settings for its file, and
     /// moved with it by a save elsewhere.
     sharing: bool,
+    /// The app's GO and Preview audition (`set_always_audition`): it sends them so, and the
+    /// engine only keeps the switch, for every client to show. Off at open, never saved.
+    always_audition: bool,
     /// Output routes whose alignment guides show (`set_route_guides`): a view aid, never saved
     /// and no undo step, so a reopened workspace shows none. A route that goes takes its
     /// guides with it (`DocCx::edited`), and the doc's closing takes them all.
@@ -887,7 +896,8 @@ impl Control {
         }
         let (cue_outputs, device_outputs) = (mixer.cue_outputs(), mixer.device_outputs());
         let dezip = openlab_audio::dezip_frames(mixer.sample_rate());
-        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip);
+        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip)
+            .with_silent(mixer.silent_patch());
         let name = match backend.device() {
             Some(d) => d.info().name.clone(),
             None => config
@@ -930,6 +940,7 @@ impl Control {
             patches,
             playable: Vec::new(),
             outputs_dirty: true,
+            auditions: Default::default(),
             output_warned: std::collections::HashSet::new(),
             unusable: std::collections::HashMap::new(),
             settings_writer,
@@ -1273,6 +1284,12 @@ impl Engine {
     /// Sends commands, each to the mixer of the device its voice plays on, as batches each
     /// mixer applies whole.
     fn send_commands(&mut self, commands: Vec<(SampleTime, CommandKind)>) {
+        self.send_routed(commands, false);
+    }
+
+    /// [`Self::send_commands`]; `guest`: commands of auditions' voices, in the room the mixers
+    /// set aside for them.
+    fn send_routed(&mut self, commands: Vec<(SampleTime, CommandKind)>, guest: bool) {
         for commands in stops_apart(commands) {
             let commands = ramps_together(commands);
             let patches = &self.patches;
@@ -1280,7 +1297,11 @@ impl Engine {
                 .outputs
                 .route(commands, |slot| patches.slot_output(slot));
             for (key, batch) in routed {
-                self.send_to(key, batch);
+                if !guest {
+                    self.send_to(key, batch);
+                } else if let Some(output) = self.outputs.get_mut(key) {
+                    output.mixer.send_guest_batch(batch);
+                }
             }
         }
     }
@@ -1463,6 +1484,8 @@ impl Doc {
             seen_unsignalled: 0,
             seen_temp_targets: 0,
             voices: Voices::new(),
+            auditions: Voices::for_auditions(),
+            always_audition: false,
             checks: PlanChecks::default(),
             show_path,
             file: DocFile::new(),
@@ -1528,6 +1551,7 @@ impl Doc {
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
             midi_capture: self.midi_capture,
+            always_audition: self.always_audition,
         }
     }
 
@@ -1542,9 +1566,9 @@ impl Doc {
         let engine = self.model.engine();
         // A cue whose effects ring on may have no state of its own any more.
         let mut states: std::collections::BTreeMap<CueId, openlab_core::CueState> =
-            engine.cue_states().collect();
+            engine.shown_states().collect();
         for cue in engine.tailing() {
-            states.entry(cue).or_insert_with(|| engine.state(cue));
+            states.entry(cue).or_insert_with(|| engine.shown_state(cue));
         }
         let cue_states = states
             .into_iter()
@@ -1602,6 +1626,7 @@ impl Doc {
                 .collect(),
             warnings: self.warnings.clone(),
             media_durations: self.checks.media_durations(),
+            auditioning: self.model.engine().auditioning().collect(),
         }
     }
 }
@@ -1758,6 +1783,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::SequenceSpan { .. } => "sequence_span",
         Request::SetShowMode { .. } => "set_show_mode",
         Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
+        Request::SetAlwaysAudition { .. } => "set_always_audition",
+        Request::SetAuditionWindows { .. } => "set_audition_windows",
         Request::SetOscCapture { .. } => "set_osc_capture",
         Request::SetMidiCapture { .. } => "set_midi_capture",
         Request::ListMidiDevices => "list_midi_devices",
@@ -2001,6 +2028,7 @@ mod tests {
                 midi_controls: Default::default(),
                 log_midi_in: false,
                 log_midi_out: false,
+                audition: openlab_core::AuditionOutputs::default(),
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
                 osc_access: openlab_core::OscAccess::default(),

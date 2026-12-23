@@ -1195,6 +1195,10 @@ pub struct DocumentState {
     /// As `osc_capture`, for a MIDI voice message (`set_midi_capture`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_capture: Option<u64>,
+    /// The workspace's always audition is on (`set_always_audition`): kept by the engine while it
+    /// runs, not saved. Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_audition: bool,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and
@@ -1313,6 +1317,10 @@ pub struct Snapshot {
     /// later changes come as `media_duration` runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_durations: Vec<CueMediaDuration>,
+    /// Cues running or previewing on the audition outputs; later changes come as `auditioning`
+    /// runtime changes. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auditioning: Vec<CueId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

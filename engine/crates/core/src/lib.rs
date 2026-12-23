@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod audition;
 mod backup;
 mod cart;
 mod changes;
@@ -62,6 +63,7 @@ mod video_warp;
 mod wall_clock;
 mod weight;
 
+pub use audition::*;
 pub use backup::*;
 pub use cart::*;
 pub use changes::*;

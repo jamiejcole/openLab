@@ -22,6 +22,7 @@ use rtrb::{Consumer, RingBuffer};
 use crate::controller::MixerController;
 use crate::fade_shape::FadeShape;
 use crate::gain::{Curve, Fade, Param, Shapes};
+use crate::guests::{GUEST_COMMANDS, GUEST_VOICES};
 use crate::meter::{Meters, XrunNotifier};
 use crate::plan::{Slice, StreamLink};
 
@@ -56,7 +57,11 @@ pub const COMMAND_CAPACITY: usize = 1024;
 pub const MAX_RAMP_SET: usize = 1 + MAX_CUE_OUTPUTS + MAX_VOICE_CHANNELS * MAX_CUE_OUTPUTS;
 /// Capacity of the mixer's time-ordered pending set.
 pub const PENDING_CAPACITY: usize = 4096;
-const EVENT_CAPACITY: usize = 1024;
+/// Events that wait for the control thread: 1024, and room for the guests', a few a voice (they
+/// report no loops).
+pub const EVENT_CAPACITY: usize = 1024 + 8 * GUEST_VOICES;
+/// The pending set with the guests' part.
+const PENDING_ROOM: usize = PENDING_CAPACITY + GUEST_COMMANDS;
 /// A slipping voice ([`CommandKind::SlipVoice`]) slips at most one frame in this many output
 /// frames, on average and at any block size: 1000 parts per million, ten times the drift of the
 /// crystals a display's and an audio device's clocks run on, so a sound following a display's
@@ -256,6 +261,9 @@ pub struct VoiceStart {
     /// is paused, so the voice goes on taking from it (and dropping it) at its own pace, and a
     /// ring that runs dry is the input's doing, not the disk's (counted apart).
     pub live: bool,
+    /// It plays in the part of the pool set aside for guests ([`GUEST_VOICES`]), never in a slot
+    /// of the others', and is refused (`PoolFull`) when that part is full.
+    pub guest: bool,
     /// The effects its sound goes through before its levels (the gains above, a stop's fade
     /// included); its integrated fades and `crossfade` come before them. For as many channels
     /// as the voice has, admitted by the mixer it is started in: anything else is taken out and
@@ -293,6 +301,7 @@ impl VoiceStart {
             link: None,
             held: Vec::new(),
             live: false,
+            guest: false,
             effects: None,
             effects_within: 0,
         }
@@ -725,12 +734,14 @@ pub struct Mixer {
     dezip: u64,
     now: SampleTime,
     commands: Consumer<Command>,
-    /// Earliest `(at, seq)` on top. Never grows past [`PENDING_CAPACITY`].
+    /// Earliest `(at, seq)` on top. Never grows past [`PENDING_ROOM`].
     pending: BinaryHeap<Pending>,
     pending_full: bool,
     /// Voices or effects came in on this sample: tails may have to make way.
     crowded: bool,
     outbox: Outbox,
+    /// Voices of the pool that are not guests': the first ones.
+    show_voices: usize,
     voices: Vec<Voice>,
     patches: Vec<Patch>,
     /// Per device output; a disabled output is silent.
@@ -810,17 +821,19 @@ impl Mixer {
         let dezip = dezip_frames(sample_rate);
         let lookahead = u64::from(sample_rate) * u64::from(lookahead_ms) / 1000;
 
-        let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);
+        let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY + GUEST_COMMANDS);
         let (ev_tx, ev_rx) = RingBuffer::new(EVENT_CAPACITY);
+        let show_voices = max_voices;
+        let max_voices = max_voices + GUEST_VOICES;
         let (fx_tx, fx_rx) = RingBuffer::new(EVENT_CAPACITY);
         // Every box the mixer can hold at once: queued, pending, playing (a voice's start, and the
         // effect chains it plays, fades out of and waits with), plus one in flight. A `RampSet`'s
         // list takes the queue or pending slot of its command.
         let (ret_tx, ret_rx) =
-            RingBuffer::new(COMMAND_CAPACITY + PENDING_CAPACITY + 4 * max_voices + 1);
+            RingBuffer::new(COMMAND_CAPACITY + PENDING_ROOM + GUEST_COMMANDS + 4 * max_voices + 1);
         let shared = Arc::new(Shared {
             meters: Meters::new(outs, max_voices, cue_outputs).with_patches(patches),
-            effects: EffectLoad::new(max_voices),
+            effects: EffectLoad::new(max_voices, show_voices),
             ..Shared::default()
         });
 
@@ -834,7 +847,7 @@ impl Mixer {
             dezip,
             now: 0,
             commands: cmd_rx,
-            pending: BinaryHeap::with_capacity(PENDING_CAPACITY),
+            pending: BinaryHeap::with_capacity(PENDING_ROOM),
             pending_full: false,
             crowded: false,
             outbox: Outbox {
@@ -843,13 +856,15 @@ impl Mixer {
                 returns: ret_tx,
                 shared: Arc::clone(&shared),
             },
+            show_voices,
             voices: (0..max_voices)
                 .map(|k| Voice::new(k, cue_outputs, max_voice_channels, block, dezip as usize))
                 .collect(),
-            patches: (0..patches)
-                .map(|_| Patch {
+            // One more than asked for, silent: where a guest that is to be heard nowhere plays.
+            patches: (0..=patches)
+                .map(|p| Patch {
                     gains: (0..cue_outputs * outs)
-                        .map(|k| Param::new(identity(k)))
+                        .map(|k| Param::new(if p < patches { identity(k) } else { 0.0 }))
                         .collect(),
                     bus: vec![0.0; cue_outputs * block],
                     live: false,
@@ -908,6 +923,7 @@ impl Mixer {
             outs,
             sample_rate,
             lookahead,
+            patches,
         );
         Ok((controller, mixer))
     }

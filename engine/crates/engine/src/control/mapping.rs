@@ -48,6 +48,7 @@ impl Control {
                     let now = cx.now();
                     if cleared && Some(cx.doc.model.ws().id) == workspace {
                         cx.pause_cues_on(patch, now);
+                        cx.end_auditions_on(patch, now);
                     }
                     for input in cx.sync_patches(false) {
                         cx.feed(input, now);
@@ -159,7 +160,8 @@ impl DocCx<'_> {
             .filter(|id| self.cue_patch(*id) == Some(patch))
             .collect();
         for cue in playing {
-            self.feed(Input::Pause { cue }, now);
+            // In the show: an audition of the cue may play on another patch.
+            self.feed(Input::InShow(Box::new(Input::Pause { cue })), now);
         }
     }
 

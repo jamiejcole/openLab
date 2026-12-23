@@ -299,7 +299,14 @@ fn each_supported_address_becomes_its_protocol_input() {
     let show = Show::open();
     let mut osc = quiet_osc();
     let cases: Vec<(&str, Vec<OscType>, OscInput)> = vec![
-        ("/go", vec![], transport(TransportAction::Go { list: LIST })),
+        (
+            "/go",
+            vec![],
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false,
+            }),
+        ),
         ("/panic", vec![], transport(TransportAction::Panic)),
         ("/pause", vec![], transport(TransportAction::PauseAll)),
         ("/resume", vec![], transport(TransportAction::ResumeAll)),
@@ -338,7 +345,10 @@ fn each_supported_address_becomes_its_protocol_input() {
         (
             "/cue/1/start",
             vec![],
-            transport(TransportAction::Start { cue: CUE_1 }),
+            transport(TransportAction::Start {
+                cue: CUE_1,
+                audition: false,
+            }),
         ),
         (
             "/cue/2.5/stop",
@@ -387,12 +397,18 @@ fn each_supported_address_becomes_its_protocol_input() {
         (
             "/cue/1/preview",
             vec![],
-            transport(TransportAction::Preview { cue: CUE_1 }),
+            transport(TransportAction::Preview {
+                cue: CUE_1,
+                audition: false,
+            }),
         ),
         (
             "/cue_id/00000000-0000-0000-0000-000000000102/start",
             vec![],
-            transport(TransportAction::Start { cue: CUE_25 }),
+            transport(TransportAction::Start {
+                cue: CUE_25,
+                audition: false,
+            }),
         ),
     ];
     for (addr, args, expected) in cases {
@@ -647,7 +663,10 @@ fn osc_has_no_then_go_stop_fade_out_or_removed_key_action_and_keeps_serving() {
     assert_eq!(osc.stats().unknown_address, 6);
     assert_eq!(
         one_input(&mut osc, &show, "/go", vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
 }
 
@@ -696,7 +715,10 @@ fn unknown_addresses_get_an_error_reply_and_unusable_ones_are_dropped_and_counte
     // A trailing slash is tolerated.
     assert_eq!(
         one_input(&mut osc, &show, "/go/", vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
 }
 
@@ -709,7 +731,10 @@ fn workspace_prefix_with_the_right_id_works_for_every_form() {
     let id = upper(workspace());
     assert_eq!(
         one_input(&mut osc, &show, &format!("/workspace/{id}/go"), vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(
@@ -718,7 +743,10 @@ fn workspace_prefix_with_the_right_id_works_for_every_form() {
             &format!("/workspace/{id}/cue/1/start"),
             vec![]
         ),
-        transport(TransportAction::Start { cue: CUE_1 })
+        transport(TransportAction::Start {
+            cue: CUE_1,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(
@@ -2116,8 +2144,14 @@ fn an_action_through_a_pattern_applies_to_every_match() {
     assert_eq!(
         out.inputs,
         vec![
-            transport(TransportAction::Start { cue: CUE_1 }),
-            transport(TransportAction::Start { cue: CUE_20 }),
+            transport(TransportAction::Start {
+                cue: CUE_1,
+                audition: false
+            }),
+            transport(TransportAction::Start {
+                cue: CUE_20,
+                audition: false
+            }),
         ]
     );
     // `*` acts on the cues in every list and group, not on the cue lists.
@@ -2339,7 +2373,8 @@ fn go_with_a_string_goes_from_that_cue_and_numbers_are_ignored() {
         out.inputs,
         vec![transport(TransportAction::GoFrom {
             list: LIST,
-            cue: CUE_7
+            cue: CUE_7,
+            audition: false
         }),]
     );
     // A cue in the other list goes from that list's playhead.
@@ -2348,14 +2383,18 @@ fn go_with_a_string_goes_from_that_cue_and_numbers_are_ignored() {
         out.inputs,
         vec![transport(TransportAction::GoFrom {
             list: LIST_B,
-            cue: CUE_20
+            cue: CUE_20,
+            audition: false
         }),]
     );
     // Integer and float arguments are ignored: a plain GO.
     for arg in [OscType::Int(7), OscType::Float(7.0), OscType::Double(7.0)] {
         assert_eq!(
             one_input(&mut osc, &show, "/go", vec![arg]),
-            transport(TransportAction::Go { list: LIST })
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false
+            })
         );
     }
     // No such cue, no number, or a cue no playhead can rest on (inside a group): an error, and
@@ -2433,23 +2472,35 @@ fn a_cue_number_is_found_in_any_list_and_go_acts_on_the_active_one() {
     // The active list is the main one: cue 20 of the second list is still reachable.
     assert_eq!(
         one_input(&mut osc, &show, "/cue/20/start", vec![]),
-        transport(TransportAction::Start { cue: CUE_20 })
+        transport(TransportAction::Start {
+            cue: CUE_20,
+            audition: false
+        })
     );
     let out = send(&mut osc, &show, udp(), T0, &msg("/cue/20/name", vec![]));
     assert_eq!(reply_json(&out.replies[0])["data"], "Cue 20");
     assert_eq!(
         one_input(&mut osc, &show, "/go", vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
     // With the second list active `/go` is its GO, and cue 1 is still reachable.
     show.list = Some(LIST_B);
     assert_eq!(
         one_input(&mut osc, &show, "/go", vec![]),
-        transport(TransportAction::Go { list: LIST_B })
+        transport(TransportAction::Go {
+            list: LIST_B,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(&mut osc, &show, "/cue/1/start", vec![]),
-        transport(TransportAction::Start { cue: CUE_1 })
+        transport(TransportAction::Start {
+            cue: CUE_1,
+            audition: false
+        })
     );
     // A playhead set to a cue in another list goes to that list, whichever is active.
     assert_eq!(
@@ -2556,7 +2607,10 @@ fn actions_and_writes_go_through_selected_playhead_and_active() {
     show.playheads.insert(LIST, CUE_1);
     assert_eq!(
         one_input(&mut osc, &show, "/cue/selected/start", vec![]),
-        transport(TransportAction::Start { cue: CUE_1 })
+        transport(TransportAction::Start {
+            cue: CUE_1,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(&mut osc, &show, "/cue/playhead/hardStop", vec![]),
@@ -3309,7 +3363,10 @@ fn a_tcp_stream_dispatches_and_counts_oversize_and_garbage() {
     assert_eq!(
         inputs,
         vec![
-            transport(TransportAction::Go { list: LIST }),
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false
+            }),
             transport(TransportAction::Panic)
         ]
     );
@@ -3345,7 +3402,10 @@ fn a_bundle_is_flattened_in_order_and_time_tags_are_ignored() {
     assert_eq!(
         out.inputs,
         vec![
-            transport(TransportAction::Go { list: LIST }),
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false
+            }),
             transport(TransportAction::PauseAll),
             transport(TransportAction::Panic)
         ]
@@ -4866,6 +4926,50 @@ fn a_custom_address_runs_its_action_as_the_dictionary_address_does() {
     }
 }
 
+/// An audition row's address asks for GO's or Preview's audition and nothing in the show, answered
+/// as those are; the peer needs the right `/go` needs, and without it nothing is asked for.
+#[test]
+fn a_custom_audition_address_auditions_with_the_right_go_needs() {
+    let mut show = show_with_controls();
+    let audition = true;
+    let rows = [
+        (
+            OscControlAction::AuditionGo,
+            "/go",
+            TransportAction::Go {
+                list: LIST,
+                audition,
+            },
+        ),
+        (
+            OscControlAction::AuditionPreview,
+            "/cue/selected/preview",
+            TransportAction::Preview {
+                cue: CUE_1,
+                audition,
+            },
+        ),
+    ];
+    for allowed in [true, false] {
+        show.access.no_passcode = OscRights {
+            view: true,
+            edit: true,
+            control: allowed,
+        };
+        for (action, dictionary, expected) in &rows {
+            let address = show.controls.get(*action).unwrap().to_owned();
+            let args = vec![OscType::Int(5), s("x")];
+            let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(&address, args));
+            let built_in = send(&mut quiet_osc(), &show, udp(), T0, &msg(dictionary, vec![]));
+            assert_eq!(out.replies.len(), built_in.replies.len(), "{action:?}");
+            assert_eq!(built_in.inputs.is_empty(), !allowed, "{action:?}");
+            let expected = transport(expected.clone());
+            let asked = if allowed { vec![expected] } else { vec![] };
+            assert_eq!(out.inputs, asked, "{action:?}");
+        }
+    }
+}
+
 /// Playhead Previous Sequence and Playhead Next Sequence by custom address move the active
 /// list's playhead one cue sequence, as MSC SEQUENCE- and + do.
 #[test]
@@ -4891,8 +4995,9 @@ fn a_custom_sequence_address_moves_the_playhead_one_cue_sequence() {
 /// idle one alone, and with no cue at the playhead answers as `/cue/selected/resume` does.
 #[test]
 fn pause_or_resume_selected_by_custom_address_follows_the_cue_state() {
-    let address = "/my/4";
     let mut show = show_with_controls();
+    let address = show.controls.get(OscControlAction::PauseResumeSelected);
+    let address = &address.unwrap().to_owned();
     let input = |show: &Show| {
         let out = send(&mut quiet_osc(), show, udp(), T0, &msg(address, vec![]));
         (out.inputs, out.replies.len())
@@ -4932,7 +5037,10 @@ fn pause_or_resume_selected_by_custom_address_follows_the_cue_state() {
 #[test]
 fn a_custom_address_matches_exactly_with_or_without_the_workspace_prefix() {
     let show = show_with_controls();
-    let go = vec![transport(TransportAction::Go { list: LIST })];
+    let go = vec![transport(TransportAction::Go {
+        list: LIST,
+        audition: false,
+    })];
     let mut osc = quiet_osc();
     for addr in [
         "/my/0".to_owned(),
@@ -4985,7 +5093,10 @@ fn a_custom_address_is_refused_as_its_dictionary_address_is() {
     let out = send(&mut osc, &show, udp(), T0, &msg("/my/0", vec![]));
     assert_eq!(
         out.inputs,
-        vec![transport(TransportAction::Go { list: LIST })]
+        vec![transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })]
     );
 }
 

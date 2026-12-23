@@ -76,7 +76,13 @@ fn docs_show_with(
 }
 
 fn start_in(s: &mut OfflineShow, doc: DocId, n: u128) {
-    s.transport_doc(doc, TransportAction::Start { cue: id(n) });
+    s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        },
+    );
 }
 
 fn state(s: &OfflineShow, doc: DocId, n: u128) -> CueState {
@@ -822,8 +828,20 @@ fn device_loss_stops_every_doc() {
     let mut s = DeviceShow::new(a_ws, vec![listed(DEV, DEV_NAME, 2)], c);
     let da = s.control().doc_ids()[0];
     let db = s.open_doc(b_ws);
-    s.transport_doc(da, TransportAction::Start { cue: id(1) });
-    s.transport_doc(db, TransportAction::Start { cue: id(1) });
+    s.transport_doc(
+        da,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
+    s.transport_doc(
+        db,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
     s.run(BLOCK * 4);
     assert_eq!(s.control_mut().mixer_voice_count(), 2);
     s.take_outbound();
@@ -979,7 +997,13 @@ fn a_random_operator_over_several_docs_leaves_nothing_behind() {
                 1 => s.transport_doc(doc, TransportAction::StopAll),
                 2 => s.transport_doc(doc, TransportAction::PauseAll),
                 3 => s.transport_doc(doc, TransportAction::ResumeAll),
-                4 => s.transport_doc(doc, TransportAction::Go { list: list_id() }),
+                4 => s.transport_doc(
+                    doc,
+                    TransportAction::Go {
+                        list: list_id(),
+                        audition: false,
+                    },
+                ),
                 5 if ids.len() < 3 => {
                     let ws = ws_n(10 + ids.len() as u128, cues());
                     ids.push(s.open_doc(DocSource::Workspace(Box::new(ws))).unwrap());
@@ -991,7 +1015,13 @@ fn a_random_operator_over_several_docs_leaves_nothing_behind() {
                     ids.retain(|d| *d != doc);
                     Vec::new()
                 }
-                _ => s.transport_doc(doc, TransportAction::Start { cue: id(n) }),
+                _ => s.transport_doc(
+                    doc,
+                    TransportAction::Start {
+                        cue: id(n),
+                        audition: false,
+                    },
+                ),
             };
             s.run(BLOCK * (1 + next(6)));
         }

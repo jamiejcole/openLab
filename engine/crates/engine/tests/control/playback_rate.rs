@@ -482,7 +482,10 @@ fn a_cue_moved_to_another_device_while_its_rate_fades_goes_on_along_the_fade() {
     let mut s = two_device_show(vec![audio(1, &path, 0), rate_fade(2, 2.0, 2.0, false)]);
     let start = |s: &mut DeviceShow, n: u128| {
         let at = s.now() as usize;
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
         at
     };
     let at = start(&mut s, 1);

@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use std::fmt;
 
+use crate::audition::AuditionOutputs;
 use crate::cue::{FadeCurve, FadeSpec, MediaRef, OscArg};
 use crate::effects::Medium;
 use crate::fade_curve::RampCurve;
@@ -23,9 +24,9 @@ pub const MAX_SAMPLE_RATE: u32 = 384_000;
 /// which checks them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
-    sample_rate: NonZeroU32,
-    lookahead: SampleTime,
-    seed: u64,
+    pub(super) sample_rate: NonZeroU32,
+    pub(super) lookahead: SampleTime,
+    pub(super) seed: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -110,6 +111,28 @@ pub enum Input {
     Start {
         cue: CueId,
     },
+    /// GO whose cue, and all it starts, plays as an audition (PB-09): on the workspace's audition
+    /// outputs, beside the show. The playhead and double-GO protection go as for [`Self::Go`].
+    AuditionGo {
+        list: CueListId,
+    },
+    /// [`Self::GoFrom`] as an audition.
+    AuditionGoFrom {
+        list: CueListId,
+        cue: CueId,
+    },
+    /// Start a cue, and all it starts, as an audition. No other input starts one: a hotkey, MIDI,
+    /// timecode or the clock start in the show.
+    AuditionStart {
+        cue: CueId,
+    },
+    /// [`Self::Preview`] on the audition outputs.
+    AuditionPreview {
+        cue: CueId,
+    },
+    /// The input, for the show alone: a Stop, Pause or Resume that is not the operator's own hand
+    /// (incoming timecode's) leaves the cue's audition be.
+    InShow(Box<Input>),
     /// The hotkey or MIDI key that triggers `cue` was released (the binary sends it on key-up).
     /// Acts as a second trigger if the cue has `second_trigger_on_release` set and is active;
     /// otherwise it is ignored without a warning.
@@ -234,6 +257,13 @@ pub enum Input {
         cue: CueId,
         run: RunId,
         reason: BrokenReason,
+    },
+    /// Feedback: the binary did not start or load this run of an audition: skipped as for
+    /// `StartFailed`, `why` told in place of a failure. Ignored for a run of the show.
+    AuditionRefused {
+        cue: CueId,
+        run: RunId,
+        why: AuditionLimit,
     },
     /// From the binary, when it starts (or devamps) a voice whose end it knows in advance: the
     /// run's action is `frames` samples long, counted from the action's start (a load-to-time
@@ -1008,13 +1038,39 @@ pub enum Action {
         cue: CueId,
         armed: bool,
     },
-    /// Start the preview voice of `cue` on sample `at`, from the start of the cue's action. The
-    /// binary plays it on the audition output (PB-09; until there is one, on the cue's own
-    /// patch) and tags feedback with `run`: `Input::ActionEnded` / `ActionFailed` for it end the
-    /// preview. A preview's `run` never equals a show run's.
+    /// Start the preview voice of `cue` on sample `at`, from the start of the cue's action, on the
+    /// cue's own patch (an audition's comes in [`Self::Audition`]). The binary tags feedback with
+    /// `run`: `Input::ActionEnded` / `ActionFailed` for it end the preview. A preview's `run`
+    /// never equals a show run's.
     PreviewStart {
         cue: CueId,
         run: RunId,
+        at: SampleTime,
+    },
+    /// An audition's (PB-09): `action`, a voice action or a picture's, is for a run or preview
+    /// that plays on `outputs` as they were when it began, never on the cue's own outputs unless a
+    /// row there says `unchanged`. They say where the voice goes for an action that makes one
+    /// (`LoadVoice`, `LoadVoiceAt`, `StartVoice`, `PreviewStart`, `SeekVoice`, `RelocateVoice`); any
+    /// other acts on the voice its run has. The run ids are apart from the show's
+    /// ([`is_audition_run`](super::is_audition_run)); feedback carries them back as for any run.
+    /// A binary that cannot send it there must drop it.
+    Audition {
+        outputs: AuditionOutputs,
+        action: Box<Action>,
+    },
+    /// The cue started or stopped running or previewing as an audition
+    /// ([`CueEngine::is_auditioning`](super::CueEngine::is_auditioning)).
+    AuditionChanged {
+        cue: CueId,
+        active: bool,
+        at: SampleTime,
+    },
+    /// The state of the cue's audition changed
+    /// ([`CueEngine::audition_state`](super::CueEngine::audition_state)). `StateChanged` is the
+    /// show's alone, whatever auditions.
+    AuditionStateChanged {
+        cue: CueId,
+        state: CueState,
         at: SampleTime,
     },
     /// Stop the preview voice on sample `at` (never before its start), fading out if `fade`.
@@ -1087,6 +1143,36 @@ pub enum PreviewIgnoredReason {
     /// A group with no audio cue that can be previewed (armed, without problems, not being
     /// previewed already) inside it.
     NothingToPreview,
+}
+
+impl Input {
+    /// The run whose voice this is feedback about.
+    pub fn run(&self) -> Option<RunId> {
+        match self {
+            Self::ActionEnded { run, .. }
+            | Self::TailBegan { run, .. }
+            | Self::TailEnded { run, .. }
+            | Self::ActionFailed { run, .. }
+            | Self::StartFailed { run, .. }
+            | Self::AuditionRefused { run, .. }
+            | Self::ActionLength { run, .. }
+            | Self::ActionLengthUnknown { run, .. }
+            | Self::DevampScheduled { run, .. }
+            | Self::DevampIgnored { run, .. }
+            | Self::DeviceMoved { run, .. }
+            | Self::PlanEdited { run, .. } => Some(*run),
+            _ => None,
+        }
+    }
+}
+
+/// Why the binary cannot carry out an audition (`Input::AuditionRefused`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditionLimit {
+    /// The cue shows a picture, which has no audition output here.
+    Picture,
+    /// As many cues are auditioned as can be: what the show may need is not theirs to take.
+    Room,
 }
 
 /// Things the operator or the log should hear about. Nothing here stops the show.
@@ -1168,6 +1254,29 @@ pub enum EngineWarning {
     PreviewFailed {
         cue: CueId,
         reason: BrokenReason,
+    },
+    /// An audition was not started, or passed over its target: the cue is playing in the show,
+    /// which an audition never touches. `by`: the auditioned cue aimed at it (or stopping or
+    /// ducking others), `None` when the cue itself was to be auditioned.
+    AuditionInShow {
+        cue: CueId,
+        by: Option<CueId>,
+    },
+    /// An auditioned cue was skipped: `problem` is why its audition output cannot be used. Its
+    /// sequence keeps its time, as for any skipped cue.
+    AuditionOutputUnusable {
+        cue: CueId,
+        problem: CueProblem,
+    },
+    /// An audition's voice or stream failed; its cue is not broken in the show.
+    AuditionFailed {
+        cue: CueId,
+        reason: BrokenReason,
+    },
+    /// The binary did not audition the cue (`Input::AuditionRefused`).
+    AuditionRefused {
+        cue: CueId,
+        why: AuditionLimit,
     },
     /// A devamp of `cue` could not be carried out: the audio side ignored it (no loop to leave),
     /// a devamp of it is already under way, or it is a playlist group that does not loop.

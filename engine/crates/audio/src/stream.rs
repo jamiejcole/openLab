@@ -26,6 +26,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::decode::{
     Media, MediaError, MediaInfo, MediaWarning, MovieTrack, Seeking, contain, open_source,
 };
+use crate::guests::{GUEST_BUDGET_BYTES, GUEST_STREAMS};
 use crate::mixer::{VoiceId, VoiceStart};
 use crate::plan::{Exit, MAX_SLICES, Plays, Slice, StreamLink, total_frames};
 
@@ -120,6 +121,11 @@ pub struct StreamerConfig {
     /// slowest point. Test support only: not in a shipped build.
     #[cfg(any(test, feature = "test-support"))]
     pub after_failure: fn(),
+    /// Called with each stream as it is made, before whoever asked for it goes on: a test that
+    /// must not depend on how fast the disk workers are waits for it here. Test support only: not
+    /// in a shipped build.
+    #[cfg(any(test, feature = "test-support"))]
+    pub after_prepare: fn(&StreamHandle),
 }
 
 impl StreamerConfig {
@@ -141,6 +147,8 @@ impl StreamerConfig {
             before_open: |_| {},
             #[cfg(any(test, feature = "test-support"))]
             after_failure: || {},
+            #[cfg(any(test, feature = "test-support"))]
+            after_prepare: |_| {},
         }
     }
 }
@@ -444,6 +452,17 @@ enum Msg {
     Shutdown,
 }
 
+/// Whom a stream is for ([`DiskStreamer::prepare_for`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamFor {
+    #[default]
+    Show,
+    /// One of the [`GUEST_STREAMS`] set aside, with a worker, an opener and loop memory
+    /// ([`GUEST_BUDGET_BYTES`]) of their own: it takes nothing of the others', the disk's own time
+    /// apart.
+    Guest,
+}
+
 /// One slot of the open-stream limit, released when the stream's task is dropped.
 struct Permit(Arc<AtomicUsize>);
 
@@ -458,6 +477,15 @@ struct Worker {
     tx: Sender<Msg>,
 }
 
+/// The guests' part of a [`DiskStreamer`].
+struct Guests {
+    open: Arc<AtomicUsize>,
+    worker: Worker,
+    opener: Arc<OpenQueue>,
+    budget: Arc<Budget>,
+    exit_budget: Arc<Budget>,
+}
+
 pub struct DiskStreamer {
     config: StreamerConfig,
     workers: Vec<Worker>,
@@ -465,6 +493,7 @@ pub struct DiskStreamer {
     opener: Arc<OpenQueue>,
     next: usize,
     open: Arc<AtomicUsize>,
+    guests: Guests,
     budget: Arc<Budget>,
     exit_budget: Arc<Budget>,
 }
@@ -529,15 +558,18 @@ impl DiskStreamer {
             return Err(MediaError::Worker);
         }
         let opener = OpenQueue::new(config.openers);
-        let mut workers = Vec::with_capacity(config.workers);
+        let guest_opener = OpenQueue::new(1);
+        let mut workers = Vec::with_capacity(config.workers + 1);
         let spawned = (|| {
-            for _ in 0..config.openers {
-                opener.lock().threads += 1;
-                if !opener.start(false) {
+            let ours = std::iter::repeat_n(&opener, config.openers);
+            for queue in ours.chain([&guest_opener]) {
+                queue.lock().threads += 1;
+                if !queue.start(false) {
                     return Err(std::io::Error::other("opener"));
                 }
             }
-            for i in 0..config.workers {
+            // The last is the guests'.
+            for i in 0..=config.workers {
                 let (tx, rx) = mpsc::channel();
                 #[cfg(any(test, feature = "test-support"))]
                 let after_failure = config.after_failure;
@@ -557,14 +589,23 @@ impl DiskStreamer {
         if spawned.is_err() {
             // The openers started so far exit; workers end with their channel.
             opener.close();
+            guest_opener.close();
             return Err(MediaError::Worker);
         }
+        let worker = workers.pop().ok_or(MediaError::Worker)?;
         Ok(DiskStreamer {
             config,
             workers,
             opener,
             next: 0,
             open: Arc::new(AtomicUsize::new(0)),
+            guests: Guests {
+                open: Arc::new(AtomicUsize::new(0)),
+                worker,
+                opener: guest_opener,
+                budget: Arc::new(Budget::new(GUEST_BUDGET_BYTES)),
+                exit_budget: Arc::new(Budget::new(GUEST_BUDGET_BYTES)),
+            },
             budget: Arc::new(Budget::new(config.cache_budget_bytes)),
             exit_budget: Arc::new(Budget::new(config.exit_budget_bytes)),
         })
@@ -576,7 +617,12 @@ impl DiskStreamer {
 
     /// Streams currently open.
     pub fn open_streams(&self) -> usize {
-        self.open.load(Ordering::Acquire)
+        (self.open.load(Ordering::Acquire)).saturating_add(self.guests.open.load(Ordering::Acquire))
+    }
+
+    /// Of them the guests' ([`StreamFor::Guest`]), which take none of [`StreamerConfig::max_streams`].
+    pub fn guest_streams(&self) -> usize {
+        self.guests.open.load(Ordering::Acquire)
     }
 
     /// Opener threads alive: the base pool plus extras started while opens hang (at most
@@ -605,7 +651,7 @@ impl DiskStreamer {
         req: StreamRequest,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
-        self.prepare_as(req, None, device_rate)
+        self.prepare_for(StreamFor::Show, req, None, device_rate)
     }
 
     /// [`Self::prepare_at`] for a voice whose rate moves while it plays (a Fade cue of it):
@@ -619,18 +665,21 @@ impl DiskStreamer {
         gliding: Gliding,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
-        if !req.speed.is_one() {
-            return Err(MediaError::BadSlices);
-        }
-        self.prepare_as(req, Some(Arc::new(gliding)), device_rate)
+        self.prepare_for(StreamFor::Show, req, Some(gliding), device_rate)
     }
 
-    fn prepare_as(
+    /// [`Self::prepare_at`], or [`Self::prepare_gliding`] with `gliding`, for `holder`.
+    pub fn prepare_for(
         &mut self,
+        holder: StreamFor,
         req: StreamRequest,
-        gliding: Option<Arc<Gliding>>,
+        gliding: Option<Gliding>,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
+        if gliding.is_some() && !req.speed.is_one() {
+            return Err(MediaError::BadSlices);
+        }
+        let gliding = gliding.map(Arc::new);
         if device_rate == 0 {
             return Err(MediaError::Worker);
         }
@@ -639,19 +688,24 @@ impl DiskStreamer {
                 return Err(MediaError::BadSlices);
             }
             let spec = spec.clone();
-            return self.live(req, &spec);
+            return self.live(holder, req, &spec);
         }
-        let worker = self
-            .workers
-            .get(self.next % self.workers.len())
-            .ok_or(MediaError::Worker)?;
-        self.next = self.next.wrapping_add(1);
+        let worker = match holder {
+            StreamFor::Guest => &self.guests.worker,
+            StreamFor::Show => {
+                let turn = self.next % self.workers.len();
+                self.next = self.next.wrapping_add(1);
+                self.workers.get(turn).ok_or(MediaError::Worker)?
+            }
+        };
         let wake = worker.tx.clone();
-        let (task, prepared) = self.task_at(req, gliding, device_rate, wake)?;
+        let (task, prepared) = self.task_at(holder, req, gliding, device_rate, wake)?;
         worker
             .tx
             .send(Msg::Add(task))
             .map_err(|_| MediaError::Worker)?;
+        #[cfg(any(test, feature = "test-support"))]
+        (self.config.after_prepare)(&prepared.handle);
         Ok(prepared)
     }
 
@@ -661,6 +715,7 @@ impl DiskStreamer {
     /// input it reads runs on the same rendered clock).
     fn live(
         &self,
+        holder: StreamFor,
         req: StreamRequest,
         spec: &crate::decode::LiveSpec,
     ) -> Result<PreparedStream, MediaError> {
@@ -677,18 +732,19 @@ impl DiskStreamer {
             .first()
             .map(|w| w.tx.clone())
             .ok_or(MediaError::Worker)?;
-        let source = spec
-            .taps
-            .tap(spec.first, spec.channels, spec.ratio)
-            .map_err(|e| match e {
-                crate::input::TapError::Channels => {
-                    MediaError::Unsupported("the input has no such channels".into())
-                }
-                crate::input::TapError::Rate => MediaError::Unsupported(
-                    "the output device's rate is too far from the input's".into(),
-                ),
-                crate::input::TapError::Full => MediaError::Worker,
-            })?;
+        let source = match holder {
+            StreamFor::Show => spec.taps.tap(spec.first, spec.channels, spec.ratio),
+            StreamFor::Guest => (spec.taps).tap_guest(spec.first, spec.channels, spec.ratio),
+        }
+        .map_err(|e| match e {
+            crate::input::TapError::Channels => {
+                MediaError::Unsupported("the input has no such channels".into())
+            }
+            crate::input::TapError::Rate => MediaError::Unsupported(
+                "the output device's rate is too far from the input's".into(),
+            ),
+            crate::input::TapError::Full => MediaError::Worker,
+        })?;
         let shared = Arc::new(Shared::default());
         shared.update(|s| {
             s.primed = true;
@@ -716,12 +772,13 @@ impl DiskStreamer {
         req: StreamRequest,
         wake: Sender<Msg>,
     ) -> Result<(Box<Task>, PreparedStream), MediaError> {
-        self.task_at(req, None, self.config.device_rate, wake)
+        self.task_at(StreamFor::Show, req, None, self.config.device_rate, wake)
     }
 
     /// The task a worker runs for `req` at `device_rate`, and the stream it fills.
     fn task_at(
         &self,
+        holder: StreamFor,
         req: StreamRequest,
         gliding: Option<Arc<Gliding>>,
         device_rate: u32,
@@ -745,13 +802,24 @@ impl DiskStreamer {
             None => (slices, None),
             Some(g) => (vec![glided(&slices, &g, device_rate)], Some((g, slices))),
         };
-        let max = self.config.max_streams;
-        self.open
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < max).then_some(n + 1)
-            })
-            .map_err(|_| MediaError::TooManyStreams)?;
-        let permit = Permit(Arc::clone(&self.open));
+        let (open, max, opener, budget, exit_budget) = match holder {
+            StreamFor::Show => (
+                &self.open,
+                self.config.max_streams,
+                &self.opener,
+                &self.budget,
+                &self.exit_budget,
+            ),
+            StreamFor::Guest => {
+                let g = &self.guests;
+                (&g.open, GUEST_STREAMS, &g.opener, &g.budget, &g.exit_budget)
+            }
+        };
+        open.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < max).then_some(n + 1)
+        })
+        .map_err(|_| MediaError::TooManyStreams)?;
+        let permit = Permit(Arc::clone(open));
 
         let ch = usize::from(info.channels).max(1);
         let ring_frames = (u64::from(device_rate) * u64::from(self.config.buffer_ms) / 1000)
@@ -772,7 +840,7 @@ impl DiskStreamer {
                     (Media::Track(t), Some(volume_of)) => Some(volume_of(&t.path)),
                     _ => None,
                 };
-                self.opener
+                opener
                     .push(OpenJob {
                         volume,
                         media,
@@ -825,8 +893,8 @@ impl DiskStreamer {
             seen: vec![false; entries],
             cache: None,
             cache_cap: self.config.loop_cache_bytes,
-            budget: Arc::clone(&self.budget),
-            exit_budget: Arc::clone(&self.exit_budget),
+            budget: Arc::clone(budget),
+            exit_budget: Arc::clone(exit_budget),
             cached_frames: 0,
             step_frames: self.config.step_frames.max(1),
             handled_cut: None,
@@ -859,10 +927,11 @@ impl Drop for DiskStreamer {
     /// disk must not hang the caller. Each worker exits after its current step, dropping its
     /// streams (their voices then end).
     fn drop(&mut self) {
-        for w in &self.workers {
+        for w in self.workers.iter().chain([&self.guests.worker]) {
             let _ = w.tx.send(Msg::Shutdown);
         }
         self.opener.close();
+        self.guests.opener.close();
     }
 }
 
@@ -2441,7 +2510,21 @@ mod tests {
             .unwrap();
         assert!(b.handle.wait_primed(Duration::from_secs(10)).is_err());
         crate::spin::spin_until("the stream's slot to be released", || d.open_streams() == 0);
-        assert!(d.prepare(req(Media::Preloaded(pre))).is_ok());
+        // The guests have their own: the show's one stream is there whatever they hold.
+        let for_guest = |d: &mut DiskStreamer| {
+            let req = req(Media::Preloaded(pre.clone()));
+            d.prepare_for(StreamFor::Guest, req, None, 48_000)
+        };
+        let guests: Vec<_> = (0..GUEST_STREAMS)
+            .map(|_| for_guest(&mut d).unwrap())
+            .collect();
+        assert_eq!(for_guest(&mut d).err(), Some(MediaError::TooManyStreams));
+        let show = d.prepare(req(Media::Preloaded(pre.clone()))).unwrap();
+        assert!(d.prepare(req(Media::Preloaded(pre.clone()))).is_err());
+        drop(guests);
+        crate::spin::spin_until("the guests' slots to be released", || d.open_streams() == 1);
+        assert!(for_guest(&mut d).is_ok());
+        drop(show);
     }
 
     fn mark(i: u64) -> f32 {

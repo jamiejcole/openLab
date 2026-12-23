@@ -413,10 +413,14 @@ impl DocCx<'_> {
         let engine = self.doc.model.engine();
         let playhead = list.and_then(|l| engine.playhead(l));
         let transport = match action {
-            OscControlAction::Go => list.map(|list| TransportAction::Go { list }),
-            OscControlAction::PreviewSelected => {
-                playhead.map(|cue| TransportAction::Preview { cue })
-            }
+            OscControlAction::Go => list.map(|list| TransportAction::Go {
+                list,
+                audition: false,
+            }),
+            OscControlAction::PreviewSelected => playhead.map(|cue| TransportAction::Preview {
+                cue,
+                audition: false,
+            }),
             OscControlAction::LoadSelected => {
                 playhead.map(|cue| TransportAction::Load { cue, at: 0.0 })
             }
@@ -424,7 +428,7 @@ impl DocCx<'_> {
                 playhead.map(|cue| TransportAction::PanicCue { cue })
             }
             OscControlAction::PauseResumeSelected => {
-                playhead.and_then(|cue| match engine.state(cue) {
+                playhead.and_then(|cue| match engine.shown_state(cue) {
                     CueState::Paused | CueState::Broken => Some(TransportAction::Resume { cue }),
                     s if s.is_active() => Some(TransportAction::Pause { cue }),
                     _ => None,
@@ -446,8 +450,19 @@ impl DocCx<'_> {
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
             OscControlAction::ResumeAll => Some(TransportAction::ResumeAll),
             OscControlAction::ResetAll => Some(TransportAction::ResetAll),
+            OscControlAction::AuditionGo => list.map(|list| TransportAction::Go {
+                list,
+                audition: true,
+            }),
+            OscControlAction::AuditionPreview => playhead.map(|cue| TransportAction::Preview {
+                cue,
+                audition: true,
+            }),
         };
         if let Some(transport) = transport {
+            if let Some(why) = self.audition_refusal(&transport) {
+                return self.msc_warning(format!("{}: {why}", action.words()), "midi");
+            }
             self.transport(transport, now);
         }
     }
@@ -499,8 +514,14 @@ impl DocCx<'_> {
         };
         let playhead = list.and_then(|l| self.doc.model.engine().playhead(l));
         let transport = match (message.command, cue) {
-            (MscCommand::Go, None) => list.map(|list| TransportAction::Go { list }),
-            (MscCommand::Go, Some(cue)) => Some(TransportAction::Start { cue }),
+            (MscCommand::Go, None) => list.map(|list| TransportAction::Go {
+                list,
+                audition: false,
+            }),
+            (MscCommand::Go, Some(cue)) => Some(TransportAction::Start {
+                cue,
+                audition: false,
+            }),
             (MscCommand::Stop, None) => Some(TransportAction::PauseAll),
             (MscCommand::Stop, Some(cue)) => Some(TransportAction::Pause { cue }),
             (MscCommand::Resume, None) => Some(TransportAction::ResumeAll),

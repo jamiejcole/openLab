@@ -177,7 +177,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if send_now && !refused && !view.doc.show_mode() {
         let actions = chosen
             .iter()
-            .map(|c| TransportAction::Preview { cue: c.id })
+            .map(|c| TransportAction::Preview {
+                cue: c.id,
+                audition: false,
+            })
             .collect();
         view.out.push(Do::Transport(actions));
     }

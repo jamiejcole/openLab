@@ -483,6 +483,24 @@
               "alt": true,
               "command": false
             }
+          },
+          "audition_go": {
+            "key": "space",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": true,
+              "command": false
+            }
+          },
+          "audition_preview": {
+            "key": "v",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": true,
+              "command": false
+            }
           }
         },
         "osc_controls": {},

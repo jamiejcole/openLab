@@ -339,7 +339,10 @@ fn flow_1_save_and_reuse() {
     assert_eq!(got.settings.cue_templates["memo"].pre_wait, 2.5);
     assert_eq!(got.settings.osc_access, ws.settings.osc_access);
     // The patch plays on the same device outputs.
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(2000);
     assert!(r.s.channel(0).iter().all(|&x| x == 0.0));
     assert!(first_nonzero(&r.s.channel(2)).is_some());
@@ -417,7 +420,10 @@ fn flow_4_default_gone_while_a_cue_plays() {
     put(&r, "Tour", &memos(&[5]));
     ok(set_default(&mut r, Some("Tour")));
     let playing = r.s.control().doc_ids()[0];
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(500);
     fs::remove_file(file(&r, "Tour")).unwrap();
 
@@ -681,7 +687,10 @@ fn flow_7_media_stays_where_it_is() {
     };
     assert_eq!(Path::new(media(&r, doc).as_str()), audio_file);
     assert_eq!(files_under(&folder(&r)), [file(&r, "Tour")], "no copy");
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(2000);
     assert!(first_nonzero(&r.s.channel(0)).is_some());
 
@@ -716,7 +725,10 @@ fn flow_7_media_stays_where_it_is() {
 fn flow_9_saving_a_template_changes_nothing_that_plays() {
     let path = wav(&dc(48_000 * 4, 0.5));
     let mut r = rig(workspace(vec![audio(1, &path, 0)]));
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.s.run(500);
     ok(save_as_template(&mut r, "Tour", false));
     r.s.run(500);

@@ -500,6 +500,7 @@ extension ClientMessage {
                 .setOutputOverrides, .setTimecodeInputOverride,
                 .listMidiDevices, .listInputDevices, .setMidiCapture,
                 .setShowMode, .setLiveFadePreview, .setOscCapture, .setPatchMapping, .storePatchMapping,
+                .setAlwaysAudition, .setAuditionWindows,
                 .storeRouteDisplay, .listDisplays, .listRouteDisplays,
                 .setRouteDisplay,
                 .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan,
