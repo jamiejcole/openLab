@@ -1529,6 +1529,25 @@ pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don't Save";
 pub const DISMISS: &str = "Dismiss";
+
+// Notes that could not be stored
+pub const NOTES_NOT_SAVED: &str = "Notes not saved";
+pub const NOTES_COPY: &str = "Copy Text";
+pub const NOTES_CUE_GONE: &str = "The cue these notes were typed for was deleted.";
+pub const NOTES_WORKSPACE_GONE: &str = "The workspace these notes were typed in has closed.";
+
+pub fn notes_refused(cue: &str, why: &str) -> String {
+    format!("The notes for \u{201c}{cue}\u{201d} could not be stored. {why}")
+}
+
+pub fn notes_kept(message: &str, file: &str) -> String {
+    format!("{message} Their text is also in {file}.")
+}
+
+/// The footer's line: the file first, or the reason would push it out.
+pub fn notes_kept_in(file: &str) -> String {
+    format!("Notes not saved: their text is in {file}")
+}
 pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";

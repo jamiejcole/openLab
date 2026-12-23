@@ -33,6 +33,7 @@ mod matrix;
 mod menus;
 mod midi;
 mod missing_files;
+mod notes_notice;
 mod open;
 mod path_canvas;
 mod perform;
@@ -123,6 +124,8 @@ pub struct App {
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
     alarm: Option<alarm::Shown>,
+    /// Notes that could not be stored, until the operator puts each away.
+    notes_notices: Vec<notes_notice::Notice>,
     leaving: Option<Leaving>,
     /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
     after_typing: Option<AfterTyping>,
@@ -207,6 +210,7 @@ impl App {
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
+            notes_notices: Vec::new(),
             leaving: None,
             after_typing: None,
             waited: false,
@@ -358,6 +362,13 @@ impl App {
                 self.windows.push(Window::new(doc, layout));
                 // The workspace that was asked for is what the operator is after.
                 self.launcher_open = false;
+            }
+        }
+        // Notes being typed in a workspace that went are its window's no more.
+        for at in 0..self.windows.len() {
+            let gone = (self.windows.get_mut(at)).filter(|w| self.client.doc(w.key).is_none());
+            if let Some(notes) = gone.and_then(|w| inspector::take_notes(&mut w.inspector)) {
+                self.notes_lost(None, strings::NOTES_WORKSPACE_GONE.to_owned(), notes);
             }
         }
         let client = &self.client;
@@ -559,6 +570,7 @@ impl App {
         self.launcher_row = row;
         if !beside {
             self.ask(ui.ctx(), None);
+            self.show_notes_notices(ui.ctx(), None);
         }
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             let files = i.raw.dropped_files.iter();
@@ -805,6 +817,7 @@ impl App {
             self.typed_drawn(&ctx, key);
         }
         self.ask(&ctx, Some(key));
+        self.show_notes_notices(&ctx, Some(key));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.ended {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

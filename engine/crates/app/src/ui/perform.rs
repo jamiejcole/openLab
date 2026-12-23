@@ -49,6 +49,18 @@ impl App {
                     self.forget_refusals(key, refused);
                     self.edit(key, command, coalesce);
                 }
+                Do::Notes(command, cue, text) => {
+                    self.forget_refusals(key, refused);
+                    let call = self.client.edit_call(key, command);
+                    self.then(call, move |app, answer| {
+                        if let Err(why) = answer {
+                            app.notes_refused(key, cue, text, &why);
+                        }
+                    });
+                }
+                Do::NotesLost(text) => {
+                    self.notes_lost(Some(key), strings::NOTES_CUE_GONE.to_owned(), text);
+                }
                 Do::Relink(command, owners) => self.relink_found(key, command, owners),
                 Do::CartGrid(list, grid) => {
                     let call = self

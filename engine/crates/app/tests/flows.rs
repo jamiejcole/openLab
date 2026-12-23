@@ -7731,3 +7731,63 @@ fn an_audio_cues_levels_are_pasted_on_a_fade_as_what_it_fades_to() {
     paste_levels(&mut s, 0, 1);
     assert_eq!(kind_at(&s, 1)["levels"]["master_db"], -3.0);
 }
+
+/// The notes of the cue shown are typed, and the typing is not ended.
+fn notes_being_typed(s: &mut Screen, text: &str) {
+    let first = s.row(&title_at(s, 0)).center();
+    s.click_at(first, NONE);
+    s.settle();
+    s.key(NONE, Key::O);
+    s.settle();
+    s.type_text(text);
+    s.frame();
+}
+
+fn kept_notes(s: &Screen) -> String {
+    let file = s.dir.path().join("openLab").join("unsaved-notes.txt");
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
+/// Notes whose cue goes as they are typed cannot be stored: their text goes in a file, and a notice
+/// that holds up nothing says so and copies it (Q79).
+#[test]
+fn typed_notes_whose_cue_is_gone_are_kept_and_said() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0]);
+    let id = s.window().rows.all()[0].cue;
+    notes_being_typed(&mut s, "Wait for the soprano");
+    s.edit(openlab_core::Command::RemoveCue { id });
+    s.settle();
+    assert!(s.store().cue(id).is_none());
+    assert!(kept_notes(&s).contains("Wait for the soprano"));
+    assert!(s.shows(strings::NOTES_NOT_SAVED), "it is said");
+    // GO works under it.
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(s.store().is_playing());
+    s.click(strings::NOTES_COPY);
+    s.frame();
+    assert!(!s.shows(strings::NOTES_NOT_SAVED), "put away");
+    assert_eq!(s.clipboard, "Wait for the soprano");
+}
+
+/// Notes ended while the engine is away are kept and said too.
+#[test]
+fn notes_typed_while_the_engine_is_gone_are_kept_and_said() {
+    use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    notes_being_typed(&mut s, "blackout late");
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let key = s.window().key;
+    s.until("the engine is gone", |s| !s.h.state().client.is_bound(key));
+    s.key(NONE, Key::Tab);
+    s.until("it is said", |s| s.shows(strings::NOTES_NOT_SAVED));
+    assert!(kept_notes(&s).contains("blackout late"));
+}

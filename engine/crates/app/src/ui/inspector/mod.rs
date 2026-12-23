@@ -224,6 +224,8 @@ struct Draft {
     /// each an edit as they are typed, and the notes beside GO, which its Esc keeps); else it
     /// drops it.
     kept: bool,
+    /// A cue's notes: what cannot be stored of them is kept in a file.
+    notes: bool,
 }
 
 /// A type's template as the inspector's tabs show it on the settings' Cue Templates page: a cue
@@ -518,6 +520,12 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
     }
 }
 
+/// The notes being typed, of a window that goes with its workspace.
+pub(super) fn take_notes(state: &mut State) -> Option<String> {
+    let draft = state.draft.take_if(|d| d.notes)?;
+    (draft.text != draft.shown).then_some(draft.text)
+}
+
 /// Sends what is being typed now, before something that needs it: a save, a close.
 pub fn commit_now(view: &mut View<'_>) {
     if let Some(draft) = view.win.inspector.draft.take() {
@@ -536,6 +544,10 @@ fn send(view: &mut View<'_>, draft: Draft) {
         return;
     }
     let store = &view.doc.store;
+    if draft.notes && !draft.cues.iter().any(|id| store.cue(*id).is_some()) {
+        view.out.push(Do::NotesLost(draft.text));
+        return;
+    }
     if let Some(template) = &draft.template {
         match (draft.commit)(store, &template.cue, &draft.text) {
             Ok(command) => {
@@ -556,7 +568,10 @@ fn send(view: &mut View<'_>, draft: Draft) {
     match commands {
         Ok(commands) => {
             if let Some(command) = cues::all(commands.into_iter().flatten().collect()) {
-                view.edit(command);
+                view.out.push(match draft.cues.first() {
+                    Some(cue) if draft.notes => Do::Notes(command, *cue, draft.text),
+                    _ => Do::Edit(command, None),
+                });
             }
         }
         Err(why) => view.out.push(Do::Refuse(why.to_owned())),
@@ -862,6 +877,7 @@ fn typed_in(
             pass,
             template: view.win.inspector.template.clone(),
             kept: name == strings::TEXT_FIELD || name == crate::ui::masthead::NOTES_FIELD,
+            notes: name == strings::NOTES || name == crate::ui::masthead::NOTES_FIELD,
         });
         if let Some(old) = old {
             send(view, old);

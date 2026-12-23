@@ -65,7 +65,7 @@ impl Sent {
             .filter(|(_, call)| !call.is_answered())
             .map(|(command, _)| command);
         let made = out.iter().filter_map(|one| match one {
-            Do::Edit(command, _) | Do::Settings(command) => Some(command),
+            Do::Edit(command, _) | Do::Notes(command, ..) | Do::Settings(command) => Some(command),
             _ => None,
         });
         held.chain(made)

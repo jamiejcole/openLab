@@ -34,6 +34,11 @@ pub enum Do {
     /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
     /// undo step.
     Edit(Command, Option<String>),
+    /// The notes typed for cues, the first of them this one: what cannot be stored is kept in a
+    /// file and said.
+    Notes(Command, CueId, String),
+    /// Notes typed for a cue that is gone.
+    NotesLost(String),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
     /// [`Do::Settings`] whose answer the caller looks at, a refusal included. The text joins
