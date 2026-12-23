@@ -110,7 +110,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         for (rising, rect) in [(true, rising_rect), (false, falling_rect)] {
             let shape = if rising { &now.rising } else { &now.falling };
             let graph = Graph {
-                id: egui::Id::unique(("curve", rising)),
+                // A drag stays with the Fade it began on.
+                id: egui::Id::unique(("curve", chosen.key, rising)),
                 shape,
                 rising,
                 duration,
@@ -121,6 +122,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     strings::CURVE_FALLING
                 },
                 dark: view.look.dark,
+                readout: None,
             };
             view.win.inspector.take_keys(graph.id);
             if let Some((points, phase)) = graph.show(ui, rect) {

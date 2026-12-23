@@ -726,16 +726,18 @@ pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// A Fade's Preview button, `width` wide: the workspace's live fade preview, on or off. It runs
 /// nothing.
 pub fn preview(ui: &mut Ui, view: &mut View<'_>, width: f32) {
+    let tips = (strings::LIVE_PREVIEW_ON, strings::LIVE_PREVIEW_OFF);
+    preview_told(ui, view, width, tips);
+}
+
+/// [`preview`] with its own words for what it does while on and off.
+pub fn preview_told(ui: &mut Ui, view: &mut View<'_>, width: f32, tips: (&str, &str)) {
     let on = view.doc.store.document.live_fade_preview;
     let button = ctl::Button::new(strings::PREVIEW)
         .size(Size::Small)
         .width(width)
         .crossed(!on);
-    let tip = if on {
-        strings::LIVE_PREVIEW_ON
-    } else {
-        strings::LIVE_PREVIEW_OFF
-    };
+    let tip = if on { tips.0 } else { tips.1 };
     let shown = ui.add_enabled_ui(view.bound, |ui| button.show(ui)).inner;
     if shown.on_hover_text(tip).clicked() {
         view.act(Action::LiveFadePreview);

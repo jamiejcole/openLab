@@ -18,6 +18,7 @@ mod list;
 mod mic;
 mod midi;
 mod network;
+mod network_fade;
 mod scrub;
 mod text;
 mod time_loops;
@@ -78,6 +79,7 @@ impl Tab {
                 | Self::TimeLoops
                 | Self::Geometry
                 | Self::Text
+                | Self::Network
                 | Self::FadeGeometry
         )
     }
@@ -1021,6 +1023,7 @@ const TAB_MARGIN: Margin = Margin {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     view.win.inspector.keys.clear();
+    crate::ui::curve::set_home(ui);
     let look = view.look;
     let doc = view.doc;
     let all = selected(doc, &view.win.selection);
@@ -1179,7 +1182,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let tab = view.win.inspector.tab;
     if tab.fills() {
         // A Geometry tab's columns and preview run to the tab's edges.
-        let edges = matches!(tab, Tab::Geometry | Tab::FadeGeometry);
+        let edges = matches!(tab, Tab::Geometry | Tab::Network | Tab::FadeGeometry);
         let margin = if edges { Margin::ZERO } else { TAB_MARGIN };
         Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
@@ -1190,6 +1193,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 Tab::TimeLoops => time_loops::show(ui, view, chosen),
                 Tab::Geometry => geometry::show(ui, view, chosen),
                 Tab::Text => text::show(ui, view, chosen),
+                Tab::Network => network::show(ui, view, chosen),
                 Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
                 _ => {
                     let side = levels::fade_side(chosen.first());
@@ -1228,7 +1232,6 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             Tab::LoadTime => controls::load_time(ui, view, chosen),
             Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
             Tab::Devamp => controls::devamp(ui, view, chosen),
-            Tab::Network => network::show(ui, view, chosen),
             Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
             Tab::AudioFx => fade_rate::show(ui, view, chosen),
@@ -1240,6 +1243,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             | Tab::TimeLoops
             | Tab::Geometry
             | Tab::Text
+            | Tab::Network
             | Tab::FadeGeometry => {}
         });
 }
